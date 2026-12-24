@@ -49,7 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import sandbox_enabled
+from moshpit.workers.claude import edit_scopes, sandbox_enabled
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -98,6 +98,9 @@ RULES_FOOTER = (
     "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
     "no reminders, no sign-offs."
 )
+# For a role that may edit: the CLI words some refused edits itself and no hook can add to them.
+EDIT_NOTE = ("\n\nIf an edit is refused for a file under .claude, or for a tool setting, shell start or git file, do "
+             "not work around it: name the file in your report and say that a person has to make the change.")
 
 
 def build_system_prompt(role_prompt: str, additions: str, rules: list[str]) -> str:
@@ -116,8 +119,10 @@ def rule_bodies(c, pid: str, rule_sets: list[str]) -> list[tuple[str, str]]:
 
 def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, str]]) -> str:
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
+    allow = list(setup["tools"].get("allow", []))
+    edits = setup["mode"] != "plan" and edit_scopes(allow)
     return build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
-        + bash_hint(list(setup["tools"].get("allow", [])))
+        + bash_hint(allow) + (EDIT_NOTE if edits else "")
 
 
 def bash_hint(allow: list[str]) -> str:

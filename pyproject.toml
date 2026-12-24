@@ -10,7 +10,8 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "claude-agent-sdk>=0.2.190",
+    # Exact: the edit boundary rests on behaviour of the CLI this brings, so it changes only on purpose.
+    "claude-agent-sdk==0.2.190",
     "mcp>=2.3.0",
     "fastapi>=0.165.2",
     "pydantic>=2.14.4",

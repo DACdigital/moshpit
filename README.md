@@ -93,6 +93,15 @@ With the Bash sandbox on, agent Bash reads only:
 
 The home folder and the rest of the disk are hidden, and so are the git-ignored `.env` and `.env.*` files of the main checkout that exist when the run starts, also those in submodules and other repos inside it. `.env` files in task worktrees are not hidden. `/tmp` is empty for each command. Your global git config does not apply: when a run starts, moshpit gives the repo a neutral git name and email if it has none, and your own commits in that repo then use them too. Agents can still read all of `.git`, with every branch and `.git/config`, so do not keep a token in a remote URL: the project page warns when it finds one.
 
+With the edit tools, agents edit only files inside their task's worktree, and only with the tools their role lists. They cannot edit the following, at any depth; a person makes such a change, and the agent says so in its report:
+
+- everything in these folders: `.git` (also the `.git` file of a worktree), `.claude`, `.vscode`, `.idea`, `.husky`, `.devcontainer`, `.cargo`, `.yarn`, `.mvn`, `.claude-science`
+- `.config/git`, `.docker/config.json`, `.docker/contexts`, `.docker/cli-plugins`
+- shell and git files: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`, `.zlogout`, `.envrc`, `.gitconfig`, `.gitmodules`
+- tool settings: `.mcp.json`, `.claude.json`, `.ripgreprc`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnp.cjs`, `.pnp.js`, `.pnp.loader.mjs`, `.pnp.data.json`, `.pnpmfile.cjs`, `bunfig.toml`, `.bunfig.toml`, `.bazelrc`, `.bazelversion`, `.bazeliskrc`, `.pre-commit-config.yaml`, `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `gradle-wrapper.properties`, `maven-wrapper.properties`, `.devcontainer.json`, `pyrightconfig.json`
+
+No run starts when the path of a worktree has characters other than letters, digits, spaces and `. _ - + @ = , ( ) ~ # & '`, or a folder name that ends in a space or a dot.
+
 Main settings, all optional:
 
 | Variable | Meaning |
