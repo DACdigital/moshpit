@@ -370,6 +370,8 @@ def _changes(files):
     async def fn(client, text, tools):
         if text.startswith("Task"):
             cwd = Path(client.options.cwd)
+            for n in files:
+                (cwd / n).parent.mkdir(parents=True, exist_ok=True)
             commit_in(cwd, {"add.py": GOOD_ADD, **{n: edit(_text(cwd / n)) for n, edit in files.items()}})
             await tools.done("implemented", [])
     return fn

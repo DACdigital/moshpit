@@ -27,8 +27,13 @@ DEFINITION = ".moshpit"
 # A merge that changes a file in the definition folder needs a person, whatever the approval mode: these files decide what
 # the agents are told and may run, and agents are told to open the folder. There are no exceptions: moshpit commits its
 # own records on main, not on a task branch.
-# tests/test_cli_project_files.py pins what the CLI loads by itself from the rest of the project: nothing.
-CONFIG_NAMES = ("mcp.json", ".mcp.json")  # in any folder
+# The other names are files and folders whose content tools on the person's computer (an editor, a shell, a git hook
+# manager) can run by themselves. moshpit's own agents load none of them (tests/test_cli_project_files.py).
+CONFIG_NAMES = (  # in any folder
+    "mcp.json", ".mcp.json", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".devcontainer.json", ".envrc",
+    ".pre-commit-config.yaml", ".lefthook", ".lefthook-local",
+    *(f"{dot}lefthook{local}.{end}" for dot in ("", ".") for local in ("", "-local")
+      for end in ("yml", "yaml", "toml", "json", "jsonc")))
 DIFF_LINES, DIFF_CHARS = 400, 20_000  # what the card shows of such a change; it names the files that do not fit
 
 
@@ -135,8 +140,8 @@ class ConfigChange:
 
 
 def _is_config(path: bytes) -> bool:
-    """True for the definition folder, for mcp.json, and for anything inside them: a folder can take the place of a
-    file."""
+    """True for the definition folder, for a name in CONFIG_NAMES, and for anything inside them: a folder can take the
+    place of a file."""
     parts = _plain(path.decode(errors="replace")).split("/")
     return parts[0] == DEFINITION or any(p in CONFIG_NAMES for p in parts)
 

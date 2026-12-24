@@ -100,6 +100,8 @@ With the edit tools, agents edit only files inside their task's worktree, and on
 - shell and git files: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`, `.zlogout`, `.envrc`, `.gitconfig`, `.gitmodules`
 - tool settings: `.mcp.json`, `.claude.json`, `.ripgreprc`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnp.cjs`, `.pnp.js`, `.pnp.loader.mjs`, `.pnp.data.json`, `.pnpmfile.cjs`, `bunfig.toml`, `.bunfig.toml`, `.bazelrc`, `.bazelversion`, `.bazeliskrc`, `.pre-commit-config.yaml`, `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `gradle-wrapper.properties`, `maven-wrapper.properties`, `.devcontainer.json`, `pyrightconfig.json`
 
+A merge needs a person, whatever the approval mode, when it adds, changes or deletes anything in `.moshpit/`, or one of these at any depth: `mcp.json`, `.mcp.json`, `.claude`, `.vscode`, `.idea`, `.husky`, `.devcontainer`, `.devcontainer.json`, `.envrc`, `.pre-commit-config.yaml`, `.lefthook`, `.lefthook-local`, and the lefthook config files (`lefthook.yml`, `.lefthook-local.toml` and so on). When one of them is, or is inside, a link, every change of the merge counts. The card names the files. `package.json` and `Makefile` are not on this list.
+
 No run starts when the path of a worktree has characters other than letters, digits, spaces and `. _ - + @ = , ( ) ~ # & '`, or a folder name that ends in a space or a dot.
 
 Main settings, all optional:
