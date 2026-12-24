@@ -99,9 +99,12 @@ def add_submodule(tmp_path, repo):
     return repo / "sm"
 
 
-@pytest.mark.parametrize("name, where", [("fake", "repo"), ("a=b.c d", "repo"), ("fake", "switch named"), ("fake", "submodule")])
-def test_no_hook_of_the_config_runs(made, tmp_path, name, where):
+@pytest.mark.parametrize("name, where", [("fake", "repo"), ("a=b.c d", "repo"), ("fake", "switch named"), ("fake", "submodule"),
+                                         (b"\xff", "repo")], ids=["plain", "equals", "switch-named", "submodule", "not-utf8"])
+def test_no_hook_of_the_config_runs(made, tmp_path, monkeypatch, name, where):
     repo, marker, prog = made
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")  # in this locale a pattern of git does not match a byte that is not UTF-8
+    name = os.fsdecode(name)
     target = add_submodule(tmp_path, repo) if where == "submodule" else repo
     run_git(target, "config", f"hook.{name}.command", str(prog))
     for event in HOOKS:
