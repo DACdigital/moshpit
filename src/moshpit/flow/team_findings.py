@@ -12,7 +12,7 @@ from pathlib import Path
 
 from moshpit import db
 from moshpit.flow.gitio import branch_sha, git
-from moshpit.flow.paths import normalise_owns
+from moshpit.flow.paths import normalise_owns, normalise_stored
 from moshpit.flow.plan import NOT_BUILDERS, overlaps
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
@@ -129,6 +129,7 @@ def matching(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: 
     finding is still true, it is left out."""
     if not owns:
         return []
+    owns = normalise_stored(owns)  # a stored `./a.py` must rank as the file it is
     exact: list[dict] = []
     inside: list[dict] = []
     for row in conn.execute("SELECT * FROM team_finding WHERE project_id = ? AND task_id != ? AND state = 'active'"
@@ -136,19 +137,18 @@ def matching(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: 
         files = json.loads(row["files"])
         matched = [f for f in files if overlaps(owns, [f])]
         if matched:
-            found = {**dict(row), "files": files, "matched": matched,
-                     "fact": _clean(row["fact"]), "checked": _clean(row["checked"])}
-            (exact if set(matched) & {o.strip("/") for o in owns} else inside).append(found)
+            found = {**dict(row), "files": files, "matched": matched}
+            (exact if set(matched) & set(owns) else inside).append(found)
     deadline = time.monotonic() + budget_s
     fresh = []
     try:
-        main = branch_sha(repo, main_branch)
-    except GateError:
+        main = branch_sha(repo, main_branch, timeout=budget_s / 2)  # two git calls, inside the same budget
+    except (GateError, OSError, ValueError):
         return []
     for found in (exact + inside)[:MAX_CHECKED]:
         try:
             if not any(_stale(repo, found["base_commit"], main, f, deadline) for f in found["files"]):
-                fresh.append(found)
+                fresh.append({**found, "fact": _clean(found["fact"]), "checked": _clean(found["checked"])})
         except (GateError, OSError, ValueError):  # TimeoutError is an OSError
             continue
     return fresh
