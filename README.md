@@ -39,6 +39,8 @@ moshpit asks git not to look inside submodules: one with only local edits does n
 
 A project with its own filter or merge driver (other than git-lfs) is refused: to keep it, first set it in your user git config (`git config --global`), then remove the entry with `git config --local --unset-all filter.<name>.clean` (also `.smudge` and `.process`, or `merge.<name>.driver`). Removed without that it is off: files may then be committed as they are (for a filter that encrypts, in plain text), or `git add` fails where the filter is required.
 
+moshpit does not start in a project with a git filter it cannot run: a filter other than git-lfs (`lfs`) that a `.gitattributes` on the main branch, in any folder, or `.git/info/attributes` names. Agents do not see your user git config, so their git would skip the filter without an error. This also holds for a filter set only in your user config. The error names the filter and the file. Remove `filter=<name>` there and keep the files it covered out of the repository.
+
 ### Linux sandbox
 
 `bwrap` must be allowed to create user namespaces, also inside a sandbox it made: agent commands run in a sandbox inside a sandbox. Ubuntu 24.04 and later restrict this by default (AppArmor), so installing the packages is not enough there, and no agent run starts until an administrator allows it.

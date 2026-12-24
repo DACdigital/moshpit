@@ -148,6 +148,9 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
 MOVE_IT = (". To keep using it, first set it in your own git config (`git config --global`), then remove it here. "
            "Removed without that it is off: files may then be committed as they are (for a filter that encrypts, in "
            "plain text), or `git add` fails where the filter is required.")
+# Added for a filter: the user's config is not enough where an attributes file names it (`check_filters`).
+AGENTS_CANNOT = (" Agents cannot run a filter from your own config: if `.gitattributes` names this one, "
+                 "remove it there too.")
 
 
 def _in_project_files(path: Path, root: Path) -> bool:
@@ -175,7 +178,7 @@ def _check_entry(repo: Path, root: Path, at: str, scope: str, origin: str, key: 
             refuse("an include of a file among the project's files", value)
     kind, _, variable = key.rpartition(".")
     if kind.startswith("filter.") and variable in GIT_LFS and value not in GIT_LFS[variable]:
-        refuse("a filter that is not git-lfs", advice=MOVE_IT)
+        refuse("a filter that is not git-lfs", advice=MOVE_IT + AGENTS_CANNOT)
     if kind.startswith("merge.") and variable == "driver":
         refuse("a merge driver", advice=MOVE_IT)
     # git-lfs, which moshpit lets run, starts the programs these name.
@@ -198,6 +201,53 @@ def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str) -> set[
         if key.startswith("hook.") and key.endswith(".event"):
             names.add(key[len("hook."):-len(".event")])
     return names
+
+
+def _filters(text: str) -> Iterator[str]:
+    """The filter names that the lines of an attributes file set."""
+    for line in text.removeprefix("\ufeff").split("\n"):
+        line = line.strip(" \t\r")
+        if not line.startswith("#"):
+            line = re.sub(r'\A"(?:\\.|[^"\\])*"', "pattern", line)  # a quoted pattern may hold spaces
+            yield from (word[7:] for word in re.split(r"[ \t\r]+", line)[1:] if word.startswith("filter=") and word[7:])
+
+
+def _attribute_files(repo: Path, main_branch: str) -> Iterator[tuple[str, str]]:
+    """(how to name it, text) of every `.gitattributes` on `main_branch` and of the repo's `info/attributes`."""
+    env = host_env(repo)
+    git = ["git", "-C", str(repo), *no_programs(repo, env)]
+
+    def out(*args: str) -> bytes:
+        return subprocess.run([*git, *args], capture_output=True, env=env, check=True).stdout
+
+    ref = f"refs/heads/{main_branch}"
+    if subprocess.run([*git, "rev-parse", "-q", "--verify", ref], capture_output=True, env=env).returncode == 0:
+        for entry in out("ls-tree", "-r", "-z", "--full-tree", ref).split(b"\0"):
+            meta, _, path = entry.partition(b"\t")
+            # git reads no `.gitattributes` that is a link in the tree (mode 120000)
+            if path.rpartition(b"/")[2] == b".gitattributes" and meta.startswith(b"100"):
+                yield (f"`{os.fsdecode(path)}` on `{main_branch}`",
+                       os.fsdecode(out("cat-file", "blob", os.fsdecode(meta.split()[2]))))
+    common = _common_dir(repo)
+    if common:  # git follows a link here, so this read does too
+        yield ("`.git/info/attributes`",
+               read_text_safe(common / "info" / "attributes", default="", max_bytes=1_000_000,
+                              errors="replace", follow_symlinks=True))
+
+
+def check_filters(repo: Path | str, main_branch: str) -> None:
+    """Raise GateError 409 when an attributes file names a filter other than git-lfs. No such filter can run for an
+    agent: moshpit refuses one in the repo's own config (`_check_entry`), and the sandbox of agent Bash hides the
+    user's config, so the agent's git would store the files unfiltered and say nothing."""
+    for file, text in _attribute_files(Path(repo), main_branch):
+        for name in _filters(text):
+            if name != "lfs":
+                from moshpit.gates.errors import GateError
+                raise GateError(409, "GIT_FILTER_REFUSED", (
+                    f"moshpit does not start in a project with a git filter it cannot run: `{name[:80]}`, named in "
+                    f"{file}. Agents cannot run it, and git would skip it without an error. To start, remove "
+                    f"`filter={name[:80]}` from that file and keep the files it covered out of the repository. "
+                    "Only git-lfs works."))
 
 
 def check_add(repo: Path | str, env: Mapping[str, str], paths: Sequence[str]) -> None:
