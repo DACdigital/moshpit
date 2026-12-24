@@ -11,7 +11,7 @@ from moshpit.integrations import push
 from tests.conftest import run_git
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
 from tests.test_push_repo_identity import set_refstorage
-from tests.test_push_task import go, rows, sx, task_commit  # noqa: F401  (fixtures and helpers)
+from tests.test_push_repo_checks import go, main_moved, merged, sx  # noqa: F401  (fixtures and helpers)
 
 SECRET_KEYS = [
     ("url.https://x:FAKE-SECRET@h/.insteadOf", "url"),
@@ -32,17 +32,6 @@ def assert_names_only_a_category(text, key, section):
 
 
 @pytest.mark.parametrize("key,section", SECRET_KEYS)
-def test_a_task_push_refusal_carries_no_key_and_no_value(sx, key, section):
-    task_commit(sx)
-    run_git(sx.repo, "config", key, "v-FAKE-SECRET")
-    out = go(sx)
-    assert out["outcome"] == "refused", out
-    assert_names_only_a_category(out["reason"], key, section)
-    assert rows(sx), "the refusal is audited"
-    assert "FAKE-SECRET" not in json.dumps([audit.list_events(sx.conn, "p")[0]], default=str)
-
-
-@pytest.mark.parametrize("key,section", SECRET_KEYS)
 def test_a_main_push_refusal_carries_no_key_and_no_value(env, key, section):
     env.configure(branches=["main", "task/*"])
     run_git(env.repo, "config", key, "v-FAKE-SECRET")
@@ -58,7 +47,7 @@ def test_a_main_push_refusal_carries_no_key_and_no_value(env, key, section):
 
 
 def test_two_refusals_can_be_told_apart_by_their_id(sx):
-    task_commit(sx)
+    merged(sx)
     ids = []
     for key in ("url.https://x:FAKE-A@h/.insteadOf", "url.https://x:FAKE-B@h/.insteadOf"):
         run_git(sx.repo, "config", key, "v")
@@ -74,14 +63,6 @@ def test_a_wrong_origin_url_with_a_token_is_not_echoed_by_the_main_push(env):
     assert out["outcome"] == "refused" and "FAKE-SECRET" not in everything(env) + out["reason"]
 
 
-def test_a_wrong_origin_url_with_a_token_is_not_echoed_by_the_task_push(sx):
-    task_commit(sx)
-    run_git(sx.repo, "remote", "set-url", "origin", "https://x:FAKE-SECRET@h/r.git")
-    out = go(sx)
-    assert out["outcome"] == "refused" and "configured remote" in out["reason"]
-    assert "FAKE-SECRET" not in json.dumps([out, audit.list_events(sx.conn, "p")[0]], default=str)
-
-
 # Keys an ordinary repo has. The push reads none of them for its destination: it uses the configured URL and an
 # explicit refspec, never the remote name or a submodule.
 HARMLESS = [
@@ -94,11 +75,11 @@ HARMLESS = [
 ]
 
 
-# extensions.refstorage is left out of the two full-push tests below. A repo with it at format version 0 is one git
+# extensions.refstorage is left out of the full-push test below. A repo with it at format version 0 is one git
 # 2.45+ ignores ("repo version is 0, but v1-only extension found": every later `git config` exits 128), while git
 # before 2.45 refuses the version-1 repo that would make it valid. No repo can carry it on both, so a push cannot
 # be driven through it on both. The key stays in HARMLESS for test_each_harmless_key_is_allowed.
-# So CI never pushes with extensions.refstorage in these tests. The refusal of such a repo (git 2.45+ lists nothing
+# So CI never pushes with extensions.refstorage in this test. The refusal of such a repo (git 2.45+ lists nothing
 # for it) is tested in test_push_repo_identity.py::test_git_that_ignores_a_v0_repo_with_refstorage_gets_no_push.
 PUSHABLE = [(k, v) for k, v in HARMLESS if k != "extensions.refstorage"]
 
@@ -110,18 +91,6 @@ def test_each_harmless_key_is_allowed(sx, key, value):
     else:
         run_git(sx.repo, "config", key, value)
     assert push._config_problem(sx.repo, push._env({"key": "~/.ssh/FAKE"})) is None
-
-
-def test_a_task_push_with_those_keys_present_goes_to_the_configured_remote_only(sx):
-    sha = task_commit(sx)
-    for k, v in PUSHABLE:
-        run_git(sx.repo, "config", k, v.replace("git@elsewhere.invalid:", str(sx.evil) + "#"))
-    run_git(sx.repo, "config", "remote.upstream.url", str(sx.evil))
-    run_git(sx.repo, "config", "submodule.lib.url", str(sx.evil))
-    out = go(sx)
-    assert out["outcome"] == "ok", out
-    assert run_git(sx.bare, "rev-parse", "task/T-1") == sha
-    assert run_git(sx.evil, "for-each-ref") == ""
 
 
 def test_a_main_push_with_those_keys_present_goes_to_the_configured_remote_only(env, tmp_path):
@@ -155,7 +124,7 @@ REFUSED = [
 
 
 def test_an_include_of_a_file_with_only_allowed_keys_is_refused(sx):
-    task_commit(sx)
+    merged(sx)
     inc = sx.dir / "FAKE-include.cfg"
     inc.write_text("[user]\n\tname = fake\n")
     run_git(sx.repo, "config", "include.path", str(inc))
@@ -165,7 +134,7 @@ def test_an_include_of_a_file_with_only_allowed_keys_is_refused(sx):
 
 
 def test_a_conditional_include_of_a_file_with_only_allowed_keys_is_refused(sx):
-    task_commit(sx)
+    merged(sx)
     inc = sx.dir / "FAKE-include.cfg"
     inc.write_text("[user]\n\tname = fake\n")
     run_git(sx.repo, "config", "includeIf.gitdir:**.path", str(inc))
@@ -176,18 +145,18 @@ def test_a_conditional_include_of_a_file_with_only_allowed_keys_is_refused(sx):
 
 @pytest.mark.parametrize("key,value", REFUSED, ids=[k for k, _ in REFUSED])
 def test_a_key_that_can_run_code_or_reroute_is_refused(sx, key, value):
-    task_commit(sx)
+    merged(sx)
     run_git(sx.repo, "config", key, value)
     out = go(sx)
     assert out["outcome"] == "refused" and "not allowed" in out["reason"], out
-    assert not sx.marker.exists() and run_git(sx.bare, "branch", "--list", "task/*") == ""
+    assert not sx.marker.exists() and not main_moved(sx)
     assert "FAKE" not in out["reason"] and key.lower() not in out["reason"].lower()
 
 
 def test_a_subsection_that_looks_like_a_key_is_not_read_as_that_key(sx):
     """`remote."origin.url=x".uploadpack` is one key with a subsection; a parser that splits at the first `=` or
     the first dot would read it as the allowed remote.origin.url."""
-    task_commit(sx)
+    merged(sx)
     run_git(sx.repo, "config", 'remote.origin.url=x.uploadpack', "touch FAKE-marker")
     out = go(sx)
     assert out["outcome"] == "refused" and "remote.* key" in out["reason"], out
@@ -195,7 +164,7 @@ def test_a_subsection_that_looks_like_a_key_is_not_read_as_that_key(sx):
 
 
 def test_a_multi_line_value_cannot_hide_a_key(sx):
-    task_commit(sx)
+    merged(sx)
     run_git(sx.repo, "config", "user.name", "FAKE\ncore.sshcommand=touch FAKE-marker")
     assert push._config_problem(sx.repo, push._env({"key": "~/.ssh/FAKE"})) is None  # one key: user.name
     run_git(sx.repo, "config", "alias.x", "!a\nuser.name=b")
@@ -203,7 +172,7 @@ def test_a_multi_line_value_cannot_hide_a_key(sx):
 
 
 def test_the_config_is_listed_with_nul_separators(sx, monkeypatch):
-    task_commit(sx)
+    merged(sx)
     seen = []
     real = push.subprocess.run
 
@@ -218,8 +187,8 @@ def test_the_config_is_listed_with_nul_separators(sx, monkeypatch):
 
 def test_the_main_push_sends_the_merge_commit_not_the_branch(env):
     env.configure()
-    merged = env.commit("merged")
+    sha = env.commit("merged")
     later = env.commit("main moved after the merge")
-    out = env.run(merged)
-    assert out["outcome"] == "pushed" and out["new"] == merged, out
-    assert run_git(env.bare, "rev-parse", "main") == merged != later
+    out = env.run(sha)
+    assert out["outcome"] == "pushed" and out["new"] == sha, out
+    assert run_git(env.bare, "rev-parse", "main") == sha != later

@@ -67,6 +67,20 @@ NO_LEAD_REASON = "no lead agent is available to answer it"
 RULE_REASON = "a gate rule keeps this question with the human"
 
 
+def settle_prompt(decision, *, leads_own: bool, by_lead: bool, has_lead: bool):
+    """Who decides about a prompt text an agent proposed. `decision` is what the gate rules and the autonomy mode gave.
+
+    Nobody approves a change to their own prompt or their own proposal. An agent that is not the lead proposes only for
+    its own prompt, so `auto` sends it to the lead. A proposal for the lead's own prompt (`leads_own`), and one by the
+    lead that would wait for the lead, goes to the human."""
+    from moshpit.gates.engine import Decision
+
+    mode = "lead" if decision.mode == "auto" and not by_lead else decision.mode
+    if leads_own or (by_lead and mode != "auto") or (mode == "lead" and not has_lead):
+        mode = "human"
+    return Decision(decision.configured_mode, mode, decision.level, decision.reviewer_role)
+
+
 def settle_question(conn, project_id: str, decision, *, kind: object, role: str | None, lead_role: str | None,
                     autonomy: str):
     """Fix the route of a crew question that carries a `kind` key. Returns (decision, human_reason).

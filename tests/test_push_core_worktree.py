@@ -8,7 +8,7 @@ import pytest
 from moshpit.integrations import push
 from tests.conftest import run_git
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
-from tests.test_push_task import contained, go, sx, task_commit  # noqa: F401  (fixtures and helpers)
+from tests.test_push_repo_checks import contained, go, merged, sx  # noqa: F401  (fixtures and helpers)
 
 KEY = {"key": "~/.ssh/FAKE"}
 
@@ -56,7 +56,7 @@ PLACES = [set_in_config, set_in_worktree_config, set_in_include]
 
 @pytest.mark.parametrize("place", PLACES, ids=lambda p: p.__name__)
 def test_core_worktree_pointing_at_another_repo_is_refused_and_that_repo_is_untouched(sx, other, place):
-    task_commit(sx)
+    merged(sx)
     before = snapshot(other)
     place(sx, other)
     problem = push._config_problem(sx.repo, push._env(KEY))
@@ -71,7 +71,7 @@ def test_core_worktree_pointing_at_another_repo_is_refused_and_that_repo_is_unto
 
 @pytest.mark.parametrize("place", PLACES, ids=lambda p: p.__name__)
 def test_core_worktree_pointing_at_the_repo_itself_is_refused(sx, place):
-    task_commit(sx)
+    merged(sx)
     place(sx, sx.repo)
     problem = push._config_problem(sx.repo, push._env(KEY))
     assert problem is not None and "not allowed" in problem, problem
