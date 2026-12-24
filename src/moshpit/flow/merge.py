@@ -123,7 +123,7 @@ def refuse_credentials(repo: str, main_sha: str, sha: str, task: dict) -> None:
             "new title"))
 
 
-def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
+def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_dir: str) -> str:
     """The commit to merge: the branch head, checked against the approved gate. Under REPO_LOCK, so the commit
     checked is the commit merged (the merge takes this id, not the branch name). The rules are recomputed here, not
     taken from the payload: a gate raised some other way can lack them, and a lead or the auto rule must not decide
@@ -135,7 +135,9 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha))
     deps = hygiene.dependency_files(repo, main_sha, sha)
     seen = merge_guard.preview(repo, main_sha, sha)
-    config = {} if seen.conflict else merge_guard.config_changes(repo, main_sha, seen.changes).payload()  # no merge then
+    # No merge follows a conflict or a change of moshpit's own paths: those say what is wrong, a new gate would not.
+    refused = seen.conflict or merge_guard.moshpit_paths(seen.changes, worktree_dir)
+    config = {} if refused else merge_guard.config_changes(repo, main_sha, seen.changes).payload()
     if (rules or deps or config) and approval["decider_kind"] != "human":
         raise HumanOnly(tid, payload.get("head"))
     if not payload.get("head"):
@@ -202,7 +204,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         keep = keep_branches(conn, project, actor_type, actor_id)
     except Exception:
         keep = False
-    sha = _approved_commit(repo, main, task, approval)
+    sha = _approved_commit(repo, main, task, approval, project["worktree_dir"])
     _require_checks(conn, project, task, approval, sha)
     seen = merge_guard.check(repo, branch_sha(repo, main), sha, project["worktree_dir"], tid)
     if seen.conflict:  # never started, so there is nothing to undo

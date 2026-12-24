@@ -20,7 +20,6 @@ from moshpit.worktree import DEFAULT_WORKTREE_DIR
 SUBMODULE = b"160000"
 ABSENT = b"000000"
 LINK = b"120000"
-PLAIN_FILE = b"100644"
 DEFINITION = ".moshpit"
 
 # A merge that changes the definition folder needs a person, whatever the approval mode: its files decide what the agents
@@ -138,11 +137,6 @@ def _is_config(path: bytes) -> bool:
     return parts[0] == DEFINITION or any(p in CONFIG_NAMES for p in parts)
 
 
-def _is_record(c: Change) -> bool:
-    """A plain file with the exact name of a record, before and after."""
-    return c.path.decode(errors="replace") in RECORDS and not {c.old, c.new} - {PLAIN_FILE, ABSENT}
-
-
 def config_changes(repo: Path | str, main_sha: str, found: list[Change]) -> ConfigChange:
     """The changes in `found` (a preview against `main_sha`) that only a person may approve, as names for a card. With a
     link at a config path, in main or in the merge, any file can be the config, so every change counts. The card names
@@ -155,7 +149,7 @@ def config_changes(repo: Path | str, main_sha: str, found: list[Change]) -> Conf
     config: list[Change] = []
     others: list[Change] = []
     for c in found:
-        (config if _is_config(c.path) and not _is_record(c) else others).append(c)
+        (config if _is_config(c.path) and c.path.decode(errors="replace") not in RECORDS else others).append(c)
     if not any(_is_config(p) for p in links):
         others = []
     raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config + others)
