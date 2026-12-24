@@ -107,7 +107,7 @@ def _scan(m: Path, base: str | None, sha: str) -> None:
     try:
         hit = push_scan.find_credential(m, base, sha)
     except push_scan.ScanFailed as e:
-        if base is None and e.reason == push_scan.ScanFailed.TOO_LARGE:
+        if base is None and e.reason in (push_scan.ScanFailed.TOO_LARGE, push_scan.ScanFailed.TOO_LONG):
             raise _Stop("refused", "HISTORY_TOO_LARGE", (
                 "moshpit knows no commit of the server's main branch, so it must check the whole history for "
                 "credentials, and the history is over the limit of that check")) from None

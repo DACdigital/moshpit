@@ -404,6 +404,14 @@ def test_too_much_to_check_is_refused_and_an_unknown_server_main_is_named_as_the
     assert BRANCH not in w.refs()
 
 
+def test_a_whole_history_that_takes_too_long_to_check_names_the_same_cause(w, monkeypatch):
+    someone_pushes_to_main(w)
+    w.task()
+    monkeypatch.setattr(push_scan, "TIME_LIMIT_S", 0)
+    out = w.push()
+    assert (out["outcome"], out["code"]) == ("refused", "HISTORY_TOO_LARGE") and BRANCH not in w.refs()
+
+
 def test_a_start_commit_that_is_not_in_the_branch_gives_no_count(w):
     w.task()
     w.sql("UPDATE task SET base_commit = ?", "0" * 40)
