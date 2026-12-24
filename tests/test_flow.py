@@ -896,6 +896,8 @@ def test_review_and_test_result(build_flow):
 
     f.script.on["reviewer"] = reviewer
     ids = build_one(f)
+    f.until(lambda: "prompt" in seen, "the review prompt")
+    assert "rework: true" in seen["prompt"]
     t = f.task(ids[0])
     # tests ran by themselves and the result is stored
     res = f.until(lambda: (x := f.get(f"/tasks/{ids[0]}/checks").json())["results"] and x["reviews"] and x, "tests and review")
@@ -1033,6 +1035,63 @@ def test_stated_approve_with_blocking_is_still_refused(build_flow):
     f.script.on["reviewer"] = reviewer
     build_one(f)
     f.until(lambda: len(refused) == 2, "both refused")
+
+
+@pytest.mark.parametrize("stated,severity,rework,stored", [
+    ("changes", "blocking", True, 1),
+    ("approve", "should-fix", True, 1),  # the should-fix makes it changes
+    ("changes", "blocking", None, 0),
+    ("changes", "blocking", "true", 0),  # only a real true counts
+])
+def test_review_stores_whether_it_asks_for_rework(build_flow, stated, severity, rework, stored):
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report(stated, "s", [{"severity": severity, "file": "add.py", "line": 1, "text": "wrong"}],
+                                  rework)
+
+    f.script.on["reviewer"] = reviewer
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+    ids = f.plan_and_approve_specs()
+    f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    reviews = f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "a review")
+    assert reviews[0]["rework"] == stored
+
+
+def test_review_that_approves_cannot_ask_for_rework(build_flow):
+    f = build_flow
+    refused = []
+
+    async def reviewer(client, text, tools):
+        try:
+            await tools.review_report("approve", "x", [], True)
+        except ValueError as e:
+            refused.append(str(e))
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    ids = build_one(f)
+    reviews = f.until(lambda: f.get(f"/tasks/{ids[0]}/checks").json()["reviews"], "a review")
+    assert refused and "rework needs verdict changes" in refused[0]
+    assert [(r["summary"], r["rework"]) for r in reviews] == [("ok", 0)]
+
+
+def test_review_rows_from_before_rework_read_as_no_rework(tmp_path):
+    path = tmp_path / "db" / "old.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
+    conn.execute("INSERT INTO review (project_id, uid, task_id, verdict, created_at) VALUES ('p', 'r', 'T-1', 'changes', 't')")
+    conn.execute("ALTER TABLE review DROP COLUMN rework")
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version VALUES (33)")
+    conn.commit()
+    conn.close()
+    db.init_db(path)
+    conn = db.connect(path)
+    assert conn.execute("SELECT rework FROM review").fetchone()["rework"] == 0
+    conn.close()
 
 
 def test_review_with_missing_or_null_severity_is_blocking(build_flow):
