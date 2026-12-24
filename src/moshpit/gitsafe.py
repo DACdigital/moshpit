@@ -1378,3 +1378,26 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
     finally:
         for fd in fds:
             os.close(fd)
+
+
+def fetch_to_project(mirror: Path | str, repo: Path | str, sha: str, *, timeout: float = 300) -> subprocess.CompletedProcess:
+    """Copy the commit `sha`, with all it needs, from the moshpit mirror into the project's main checkout. The only way from
+    the mirror to the project. Only objects are written, each one checked: no ref, no FETCH_HEAD, no file of the checkout.
+    Both sides run on the host: no agent can write in the mirror, and of the project's config no program runs. The caller
+    holds the mirror's lock. A failed copy is a non-zero return code. Raises ArgRefused, GitTooOld, MirrorRefused,
+    AgentRepoRefused (`repo` is not a main checkout), RunnerTimeout and OutputTooLarge."""
+    _limits(timeout, MAX_OUTPUT)
+    if not _SHA_RE.fullmatch(sha):
+        raise ArgRefused("a copy takes a full commit sha")
+    require_git()
+    source = check_mirror(mirror)
+    try:
+        own = registered_gitdir(repo)
+    except ValueError:  # its text holds host paths
+        raise AgentRepoRefused from None
+    argv = ["git", *no_programs(repo), *fixed_options(("file",)), *_FSCK, "fetch", *_FETCH_FLAGS,
+            "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", str(source), sha]
+    with _scratch_dir(None) as sc:
+        env = fixed_env("mirror", own, sc)
+        env.update(MOSHPIT_OFF="false", MOSHPIT_DIRTY="dirty")  # `no_programs` options read these
+        return _spawn(argv, env, sc, None, timeout, MAX_OUTPUT)

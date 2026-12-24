@@ -189,6 +189,17 @@ def _refuse_commondir(repo: str) -> None:
                         "has. Nothing was merged. Remove .git/commondir, then ask for the merge again")
 
 
+def require_checkout(repo: str, main: str) -> None:
+    """The project's own checkout can take a merge: it is on main, with no uncommitted change. Call it under REPO_LOCK."""
+    _refuse_commondir(repo)
+    cur = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()  # a full ref name: no tag can match it
+    if cur != f"refs/heads/{main}":
+        raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur.removeprefix('refs/heads/') or 'no branch'}', "
+                        f"not '{main}'; check out {main} first")
+    if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+        raise GateError(409, "REPO_DIRTY", "the project repo has uncommitted changes to tracked files; commit or stash them")
+
+
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
     """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
@@ -200,13 +211,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         raise GateError(409, "GATE_REQUIRED", f"task {tid} needs an approved merge gate")
     approval = approvals.get(conn, pid, latest["id"])
     main = project["main_branch"]
-    _refuse_commondir(repo)
-    cur = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()  # a full ref name: no tag can match it
-    if cur != f"refs/heads/{main}":
-        raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur.removeprefix('refs/heads/') or 'no branch'}', "
-                        f"not '{main}'; check out {main} first")
-    if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
-        raise GateError(409, "REPO_DIRTY", "the project repo has uncommitted changes to tracked files; commit or stash them")
+    require_checkout(repo, main)
     # Read the opt-out from main BEFORE the merge, so a task cannot switch it on for itself (review of #17).
     try:
         keep = keep_branches(conn, project, actor_type, actor_id)

@@ -20,7 +20,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
@@ -1289,11 +1289,44 @@ class FlowService:
             return
         if task:
             tasks.publish_task(self.bus, pid, task)
+        if out["code"] in task_push.DONE:
+            self._look_at_github(pid)
+
+    # GitHub's main ---------------------------------------------------------------------------
+
+    def _look_at_github(self, pid: str) -> None:
+        self._spawn(self._take_github_main(pid), ("github_main_held", [pid]))
+
+    def github_main_held(self, pid: str) -> None:
+        """The held step of a look at GitHub's main. In the background, as `push_held`."""
+        with self.conn() as c:
+            self._refuse_held(stops.holds_posts(c, pid))
+        self._look_at_github(pid)
+
+    async def _take_github_main(self, pid: str) -> None:
+        def work() -> tuple[dict | None, bool]:
+            with self.conn() as c:
+                before = github_main.note(c, pid)
+                out = github_main.take(c, self.project(c, pid), stopping=self._stopping)
+                return out, github_main.note(c, pid) != before
+        async with self._push_locks[pid]:
+            out, changed = await _in_daemon_thread(work)
+        if out is None:
+            return
+        self._refuse_held(out["outcome"] == "held")
+        if changed:
+            publish(self.bus, pid, "push", outcome=out["outcome"], code=out["code"])
+
+    async def _look_at_every_main(self) -> None:
+        with self.conn() as c:
+            pids = [r["id"] for r in c.execute("SELECT id FROM project")]
+        for pid in pids:
+            self._look_at_github(pid)
 
     async def stop_pushes(self) -> None:
         """The server stops: the git call of a push is killed, and the push is stored for the next start."""
         self._stopping.set()
-        pushes = [t for t in self.background if getattr(t.get_coro(), "__name__", "") == "_push_task"]
+        pushes = [t for t in self.background if getattr(t.get_coro(), "__name__", "") in ("_push_task", "_take_github_main")]
         if pushes:
             await asyncio.wait(pushes, timeout=PUSH_STOP_S)
 
@@ -1675,6 +1708,7 @@ class FlowService:
 
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
+        self._later(self._look_at_every_main)
 
     async def _after_run_end(self) -> None:
         await self.drain_start_queue()

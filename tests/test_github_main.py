@@ -318,6 +318,9 @@ def a(forge):  # noqa: F811
     """The app with a project on GitHub. `on_github` is a commit of a person there."""
     configure(forge.data, "demo", forge.key)
     forge.flow = forge.f.c.app.state.flow
+    with forge.flow.conn() as c:
+        c.execute("UPDATE project SET autonomy = 'autonomous'")
+        c.commit()
     forge.flow.pr_runner = FakeGh()
     there = forge.dir / "there"
     run_git(forge.dir, "clone", "-q", str(forge.server), str(there))
