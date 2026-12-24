@@ -166,7 +166,7 @@ class FlowService:
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
-        self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
+        self.forge_for: Callable[[dict, str], forge.Forge | None] = self._default_forge_for
         self.pr_runner = forge.default_runner  # runs `gh` and `glab`; tests inject a fake
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
@@ -181,17 +181,17 @@ class FlowService:
 
     # helpers ---------------------------------------------------------------------------------
 
-    def _default_forge_for(self, p: dict) -> forge.Forge | None:
-        """The host of a project's pull requests with its own token; None (and one project note) without a token."""
+    def _default_forge_for(self, p: dict, tid: str) -> forge.Forge | None:
+        """The host of a project's pull requests with its own token, for a step of task `tid`; None (and one project note) without a token."""
         with self.conn() as c:
             data_dir = integrations_config.data_dir_of(c)
-            return review_post.host_for(c, p, data_dir, self._run_unless_stopped(p["id"])) if data_dir else None
+            return review_post.host_for(c, p, data_dir, self._run_unless_stopped(p["id"], tid)) if data_dir else None
 
-    def _run_unless_stopped(self, pid: str) -> forge.Runner:
+    def _run_unless_stopped(self, pid: str, tid: str) -> forge.Runner:
         """Asked before each call to the host: a stop can come between two of them."""
         def ask() -> None:
             with self.conn() as c:
-                if stops.holds_posts(c, pid):
+                if stops.holds_posts(c, pid, tid):
                     raise forge.Stopped()
         return forge.asked_first(self.pr_runner, ask)
 
@@ -1332,7 +1332,7 @@ class FlowService:
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
                 sha = (git(p["repo_path"], "rev-parse", "--short", f"refs/heads/{t['branch']}", check=False).stdout or "").strip()
                 if sha:
-                    out = review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
+                    out = review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p, tid),
                                                   pushed=review_post.sha_on_remote(p["repo_path"], sha))
                     self._refuse_held(out.get("held", False))
         async with self._post_lock(pid, tid):
@@ -1956,7 +1956,7 @@ class FlowService:
                 data_dir = integrations_config.data_dir_of(c)
                 if data_dir:
                     text = review or forge.load_review(forge.review_path(data_dir, pid, tid, uid))
-                    out = review_post.post_round(c, data_dir, pid, tid, uid, text, t["branch"], self.forge_for(p))
+                    out = review_post.post_round(c, data_dir, pid, tid, uid, text, t["branch"], self.forge_for(p, tid))
                     self._refuse_held(out["outcome"] == "held")
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)

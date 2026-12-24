@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 ACTION = "forge push"  # the audit action of every attempt
 KILLED = "Not pushed: the project is stopped. Start the lead to push again."
 HELD_STEP = "push_held"  # the held step of a push that Kill the amps held: a method of the flow service
+TASK_STOPPED = "a person stopped this task. moshpit opens the pull request when a person starts it again."
 SERVER_STOPPED = "Not pushed: moshpit was stopped during the push. It tries again when it starts."
 QUIET = ("MOVED", "TASK_STATUS")  # a skip that says nothing about the work that waits
 DONE = ("OK", "NO_NEW_COMMITS")  # the server has the commit
@@ -334,14 +335,16 @@ def is_on(conn: sqlite3.Connection, pid: str) -> bool:
 
 def why_not(conn: sqlite3.Connection, pid: str, task_id: str, run_id: str, sha: str,
             stopping: threading.Event | None) -> str:
-    """Why the next step after the push of `sha` may not run now, or "". Kill the amps and a stop of the server store the
-    push again, so that the step is tried when they are over."""
+    """Why the next step after the push of `sha` may not run now, or "". Kill the amps, a stop of the task and a stop of the
+    server store the push again, so that the step is tried when they are over."""
     try:
         if stopping and stopping.is_set():
             raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
         _task_may_leave(conn, pid, task_id, run_id)
+        if stops.holds_posts(conn, pid, task_id):  # Kill and a pause are refused above: a person stopped this task
+            raise _Stop("skipped", "STOPPED", TASK_STOPPED)
     except _Stop as e:
-        if e.text in (KILLED, SERVER_STOPPED):
+        if e.text in (KILLED, SERVER_STOPPED, TASK_STOPPED):
             with conn:
                 _keep(conn, pid, task_id, run_id, sha)
         return e.text.removeprefix("Not pushed: ")

@@ -325,15 +325,16 @@ _NOT_TEXT = {"head", "base", "path", "old_path", "new_path", "side", "event", "p
 
 
 def refuse_credential(value) -> None:
-    """Raises CredentialFound when any string in `value` has one, by the rules of the push. `neutralise` can have put its
-    joiner into it already."""
+    """Raises CredentialFound when any string in `value` has one, by the rules of the push. Read as it is written, and
+    without the joiner that `neutralise` can have put into it already."""
     if isinstance(value, dict):
         for v in value.values():
             refuse_credential(v)
     elif isinstance(value, list):
         for v in value:
             refuse_credential(v)
-    elif isinstance(value, str) and (kind := push_scan.credential_in(value.replace(_ZWJ, ""))):
+    elif isinstance(value, str) and (
+            kind := push_scan.credential_in(value) or push_scan.credential_in(value.replace(_ZWJ, ""))):
         raise CredentialFound(kind)
 
 
