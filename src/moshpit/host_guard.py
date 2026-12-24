@@ -10,7 +10,8 @@ import ipaddress
 import re
 
 from fastapi.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # host[:port], an IPv6 address in brackets
 _AUTHORITY = re.compile(r"(?P<host>\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?")
@@ -37,7 +38,7 @@ def _refusal(scope: Scope) -> tuple[str, str] | None:
     """(code, message) of the refusal, or None to serve the request."""
     seen: dict[bytes, list[str]] = {}
     for name, value in scope["headers"]:
-        seen.setdefault(name.lower(), []).append(value.decode("latin-1"))
+        seen.setdefault(name, []).append(value.decode("latin-1"))  # ASGI gives names in lower case
     scheme: str = scope.get("scheme", "http")
     scheme = {"ws": "http", "wss": "https"}.get(scheme, scheme)
     hosts = seen.get(b"host", [])
@@ -60,6 +61,17 @@ def _refusal(scope: Scope) -> tuple[str, str] | None:
     return None
 
 
+def _same_origin_frames(send: Send) -> Send:
+    """Answers are sent with X-Frame-Options: SAMEORIGIN."""
+
+    async def framed(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            MutableHeaders(scope=message)["x-frame-options"] = "SAMEORIGIN"
+        await send(message)
+
+    return framed
+
+
 class HostOriginGuard:
     """ASGI middleware, so it stands before the router, every mount and every route added later."""
 
@@ -67,6 +79,8 @@ class HostOriginGuard:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            send = _same_origin_frames(send)
         refused = _refusal(scope) if scope["type"] in ("http", "websocket") else None
         if refused is None:
             await self.app(scope, receive, send)
