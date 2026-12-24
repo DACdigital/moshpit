@@ -252,6 +252,11 @@ def _system_attributes(repo: Path, env: Mapping[str, str]) -> Path:
     return Path(os.fsdecode(r.stdout.removesuffix(b"\n"))) if r.returncode == 0 else SYSTEM_ATTRIBUTES
 
 
+def _without_user_config(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` as an agent's git reads config: the user's and the system's are off."""
+    return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
 def _lfs_in_own_config(repo: Path, env: Mapping[str, str]) -> bool:
     """True when the repo's own config sets up git-lfs as `git lfs install --local` does, and no included file or
     worktree config turns `required` off. Without `required`, a git that cannot start git-lfs stores the file as it
@@ -260,9 +265,8 @@ def _lfs_in_own_config(repo: Path, env: Mapping[str, str]) -> bool:
         r = _read(repo, env, "config", "--local", *args)
         return r.stdout.strip() if r.returncode == 0 else b""
 
-    # the value git ends with for an agent: the user's and the system's config are off there
-    agent = {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-    effective = _read(repo, agent, "config", "--type=bool", "--get", "filter.lfs.required")
+    # the value git ends with for an agent
+    effective = _read(repo, _without_user_config(env), "config", "--type=bool", "--get", "filter.lfs.required")
     return (value("--type=bool", "--get", "filter.lfs.required") == effective.stdout.strip() == b"true"
             and bool(value("--get", "filter.lfs.process") or value("--get", "filter.lfs.clean")))
 
@@ -294,12 +298,12 @@ def _tree_files(repo: Path, branch: str) -> Iterator[tuple[str, str]]:
                    os.fsdecode(out("cat-file", "blob", os.fsdecode(meta.split()[2]))))
 
 
-def _is_repository(folder: str) -> bool:
-    """True when `folder` holds a repository of its own, which git does not enter."""
-    dot = Path(folder, ".git")
-    if dot.is_dir():
-        return (dot / "HEAD").is_file()
-    return dot.is_file() and read_text_safe(dot, max_bytes=4096, errors="replace").startswith("gitdir:")
+def _is_repository(top: Path, env: Mapping[str, str], folder: str) -> bool:
+    """True when `folder` holds a repository of its own, as git judges it; git does not enter one."""
+    dot = os.path.join(folder, ".git")
+    # without the task folder's own git dirs: with them git would judge `folder` by the project's objects and refs
+    plain = {k: v for k, v in env.items() if k not in ("GIT_DIR", "GIT_COMMON_DIR")}
+    return os.path.lexists(dot) and _read(top, plain, "rev-parse", "--resolve-git-dir", dot).returncode == 0
 
 
 def _folder_files(top: Path, env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
@@ -308,7 +312,7 @@ def _folder_files(top: Path, env: Mapping[str, str]) -> Iterator[tuple[str, str,
     and does not enter a repository inside."""
     seen = set()
     for folder, dirs, files in os.walk(top):
-        if folder != str(top) and _is_repository(folder):
+        if folder != str(top) and _is_repository(top, env, folder):
             dirs.clear()
             continue
         dirs[:] = [d for d in dirs if d != ".git"]
@@ -324,7 +328,7 @@ def _folder_files(top: Path, env: Mapping[str, str]) -> Iterator[tuple[str, str,
         meta, _, raw = entry.partition(b"\t")
         name = os.fsdecode(raw)
         # unlike a tree's, a staged link is read too: git takes its target as the text
-        if name.rpartition("/")[2] == ".gitattributes" and not meta.startswith(b"160000") and name not in seen:
+        if name.rpartition("/")[2] == ".gitattributes" and name not in seen:
             blob = _read(top, env, "cat-file", "blob", os.fsdecode(meta.split()[1]))
             blob.check_returncode()
             yield f"`{name}` staged in the task folder", os.fsdecode(blob.stdout), os.path.dirname(name)
@@ -336,7 +340,7 @@ def _never_added(top: Path, env: Mapping[str, str], folder: str) -> bool:
     does not count: the agent does not see it."""
     if not folder:
         return False
-    plain = {k: v for k, v in env.items() if k != "GIT_LITERAL_PATHSPECS"}  # check-ignore takes no literal mode
+    plain = {k: v for k, v in _without_user_config(env).items() if k != "GIT_LITERAL_PATHSPECS"}  # check-ignore takes no literal mode
     ignored = _read(top, plain, "-c", f"core.excludesFile={os.devnull}", "check-ignore", "-q", f"./{folder}")
     if ignored.returncode == 1:  # not ignored
         return False
@@ -392,7 +396,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
 
         lfs_ready = _lfs_in_own_config(folder, env)
         for file, text, of_project, inside in sources():
-            for name in _filters(text):
+            for name in dict.fromkeys(_filters(text)):  # once each: a check may run git
                 if name == "lfs":
                     # git-lfs only: a dependency in an ignored folder often ships such a file
                     if not lfs_ready and not _never_added(folder, env, inside):

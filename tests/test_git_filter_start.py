@@ -353,14 +353,16 @@ def test_the_system_attributes_file_is_the_one_git_names(env, tmp_path, monkeypa
     assert gitsafe._system_attributes(env.repo, gitsafe.host_env(env.repo)) == Path(said)
 
 
-@pytest.mark.parametrize("dot_git", ["folder", "file"])
+@pytest.mark.parametrize("dot_git", ["folder", "file", "folder with only HEAD", "file that points nowhere"])
 def test_an_entry_named_git_that_is_no_repository_hides_nothing(env, dot_git):
     _, folder = finished_task(env)
     (folder / "sub").mkdir()
-    if dot_git == "folder":
+    if dot_git.startswith("folder"):
         (folder / "sub" / ".git").mkdir()
+        if dot_git == "folder with only HEAD":
+            (folder / "sub" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     else:
-        (folder / "sub" / ".git").write_text("")
+        (folder / "sub" / ".git").write_text("gitdir: /nowhere\n" if "nowhere" in dot_git else "")
     (folder / "sub" / ".gitattributes").write_text("*.cfg filter=fake\n")
 
     with pytest.raises(GateError, match="`sub/.gitattributes` in the task folder"):
@@ -478,3 +480,35 @@ def test_an_ignore_check_that_fails_is_refused(env, monkeypatch):
 
     with pytest.raises(GateError, match="cannot read"):
         gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_your_own_config_does_not_decide_what_is_ignored(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".gitconfig").write_text("[core]\n\tignoreCase = true\n")
+    _, folder = finished_task(env)
+    dependency(folder, "NODE_MODULES/\n")
+
+    with pytest.raises(GateError, match="`node_modules/dep/.gitattributes` in the task folder"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_git_lfs_at_the_top_of_the_task_folder_is_never_passed_over(env):
+    _, folder = finished_task(env)
+    run_git(folder, "rm", "-r", "-q", "--cached", ".")  # git calls a top folder with nothing tracked ignored
+    (folder / ".gitignore").write_text("*\n!*.big\n")
+    (folder / ".gitattributes").write_text("*.big filter=lfs\n")
+
+    with pytest.raises(GateError, match="`.gitattributes` in the task folder"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_an_ignored_folder_is_asked_about_once_for_each_file(env, monkeypatch):
+    _, folder = finished_task(env)
+    dependency(folder, "node_modules/\n", "*.bin filter=lfs\n" * 3)
+    read, asked = gitsafe._read, []
+    monkeypatch.setattr(gitsafe, "_read", lambda repo, e, *args: asked.append(args) or read(repo, e, *args))
+
+    gitsafe.check_filters(env.repo, "main", None, folder)
+
+    assert sum("check-ignore" in args for args in asked) == 1
+    assert not any("--resolve-git-dir" in args for args in asked)  # no folder here holds a `.git`
