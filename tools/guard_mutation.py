@@ -376,6 +376,12 @@ class Scratch:
         return (code, *first_failure(report)) if code == 1 else (code, "", "")
 
 
+def case_name(case: ET.Element) -> str:
+    """The node id of a junit test case, its parameters included: each parameter is a test of its own."""
+    name = case.get("name", "")
+    return fail_to_pass.case_to_id(case.get("classname", ""), name) + name[len(name.split("[")[0]):]
+
+
 def first_failure(report: Path) -> tuple[str, str]:
     """(node id, message) of the first failed test in a junit report; ("", "") when there is none to read."""
     try:
@@ -385,24 +391,19 @@ def first_failure(report: Path) -> tuple[str, str]:
             if bad is None:
                 bad = case.find("error")
             if bad is not None and case.get("classname"):
-                return (fail_to_pass.case_to_id(case.get("classname", ""), case.get("name", "")),
-                        (bad.get("message") or "") + (bad.text or ""))
+                return case_name(case), (bad.get("message") or "") + (bad.text or "")
     except (OSError, ET.ParseError):
         pass
     return "", ""
 
 
 def passed_tests(report: Path) -> set[str]:
-    """Node ids a junit report shows as run and neither failed nor broken; empty when there is none to read."""
-    passed: set[str] = set()
-    failed: set[str] = set()
+    """Node ids a junit report shows as run and neither failed, broken nor skipped; empty when there is none to read."""
     try:
-        for case in ET.parse(report).getroot().iter("testcase"):
-            node = fail_to_pass.case_to_id(case.get("classname", ""), case.get("name", ""))
-            (failed if any(case.find(tag) is not None for tag in ("failure", "error", "skipped")) else passed).add(node)
+        return {case_name(case) for case in ET.parse(report).getroot().iter("testcase")
+                if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))}
     except (OSError, ET.ParseError):
-        pass
-    return passed - failed
+        return set()
 
 
 def module_of(path: str) -> str:
