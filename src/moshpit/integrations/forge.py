@@ -501,7 +501,7 @@ CLOSING_KEYWORD = re.compile(r"(?<![A-Za-z0-9])(clos(?:e|es|ed|ing)|fix(?:es|ed|
                              r"([^A-Za-z0-9#\[<]{0,8})"
                              r"(?=(?:issues?[ \t]+)?"
                              r"(?:(?:[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)?#\d|GH-\d|\[|<|https?://))", re.I | re.ASCII)
-_MENTION = re.compile(r"(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_])", re.ASCII)
+_MENTION = re.compile(r"(?<![A-Za-z0-9])@(?=[A-Za-z0-9_])", re.ASCII)
 _SLASH = re.compile(r"((?:^|[\r\n])[^\S\r\n]*)/(?=[A-Za-z])")  # GitLab runs "/merge" on its own line as a command
 
 
