@@ -77,9 +77,9 @@ def take(p: Path, how: int = fcntl.LOCK_EX) -> int | None:
     try:
         try:
             return _lock(p, how)
-        except PermissionError:  # closed by its run: opened again, then asked for the lock
-            unlock(p)
-            return _lock(p, how)
+        except PermissionError:  # closed by its run: this one folder is opened again, then asked for the lock
+            with _reopened(p):
+                return _lock(p, how)
     except OSError:
         return None
 
@@ -96,12 +96,21 @@ def create(data_dir: Path | str) -> tuple[Path, int]:
     return p, fd
 
 
-def unlock(path: Path | str, parent: int | None = None) -> None:
-    """Make a tree removable: an agent's tool may leave folders closed. Each folder is opened with no link followed,
-    so a swapped-in link changes nothing outside."""
+@contextlib.contextmanager
+def _reopened(path: Path | str, parent: int | None = None) -> Iterator[int]:
+    """Give one folder mode 0700, with no link followed; an O_PATH fd of it."""
     fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         os.chmod(f"/proc/self/fd/{fd}", 0o700)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def unlock(path: Path | str, parent: int | None = None) -> None:
+    """Make a tree removable: an agent's tool may leave folders closed. Each folder is opened with no link followed,
+    so a swapped-in link changes nothing outside. Only for `remove_in`: a very deep tree raises RecursionError."""
+    with _reopened(path, parent) as fd:
         listing = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
         try:
             with os.scandir(listing) as entries:
@@ -110,8 +119,6 @@ def unlock(path: Path | str, parent: int | None = None) -> None:
                         unlock(e.name, listing)
         finally:
             os.close(listing)
-    finally:
-        os.close(fd)
 
 
 def remove_in(r: Path, path: Path | str, prefix: str) -> None:
