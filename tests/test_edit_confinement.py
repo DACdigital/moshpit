@@ -4,6 +4,9 @@ The rule rests on behaviour of the CLI, so these tests are the alarm for a new C
 on a machine without what they need.
 """
 
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -133,16 +136,24 @@ while not os.path.exists("stop") and time.monotonic() < end:
         if libc.renameat2(-100, b"d", -100, b"link", 2):
             raise OSError(ctypes.get_errno(), "renameat2")
         n += 1
-        time.sleep(0.0005)
+        time.sleep(0.002)  # slower changes let enough calls through, faster ones refuse nearly all
     with open("swaps.tmp", "w") as out:
         out.write(str(n))
     os.replace("swaps.tmp", "swaps")
 """
 
 
-def test_nothing_is_written_outside_while_the_files_change(place, monkeypatch):
+@pytest.fixture
+def disk_place(place) -> Iterator[Place]:
+    """Outside /dev: the temp folder of a test run is usually in /dev/shm, where the Bash sandbox lets nothing write."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as top:
+        yield Place(Path(top))
+
+
+def test_nothing_is_written_outside_while_the_files_change(disk_place, monkeypatch):
     """With the Bash sandbox on: the loop that changes the folder is a background command of the agent itself."""
     monkeypatch.delenv("MOSHPIT_BASH_SANDBOX")
+    place = disk_place
     work = place.work
     (work / "swap.py").write_text(SWAP)
     edited = [f"e{i}.txt" for i in range(20)]
