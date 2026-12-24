@@ -780,6 +780,21 @@ def run_read_paths(workdir: str, own: Sequence[str], deny: Sequence[str], repo: 
     return out
 
 
+def run_path(path: str, readable: Sequence[str], deny: Sequence[str], repo: str | None = None) -> tuple[str, list[str]]:
+    """The PATH for the Bash of an agent run, and the link names to open with it. A tool is opened where it really is, and
+    a link on the way there does not exist in the sandbox: so each entry is its real folder, and the real folder of node
+    comes before the one node was found in. `uv`, `uvx` and `socat` may be links to a file with another name: their own
+    name is opened too (it shows only that file), unless it is in a `deny` path or the main checkout `repo`."""
+    closed = names_and_targets([Path(d) for d in deny]) + ([Path(os.path.realpath(repo))] if repo else [])
+    entries = [os.path.realpath(d) if d.startswith("/") else d for d in path.split(":")]
+    found = {name: exe for name in ("node", "uv", "uvx", "socat")
+             if (exe := shutil.which(name, path=":".join(d for d in entries if d.startswith("/"))))}
+    if (node := found.pop("node", None)) and (folder := os.path.dirname(os.path.realpath(node))) in readable:
+        entries.insert(entries.index(os.path.dirname(node)), folder)
+    return ":".join(entries), [exe for exe in found.values() if os.path.islink(exe) and os.path.realpath(exe) in readable
+                               and not _inside(Path(exe), closed)]
+
+
 def python_runtime() -> list[Path]:
     """Read-only trees a python child of moshpit needs inside the sandbox: its venv, the base python, and the dir
     that holds the moshpit package (the source tree of an editable install). moshpit's own, so resolved here: the
