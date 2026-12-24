@@ -156,28 +156,6 @@ def test_the_reports_outlive_a_late_rerun_of_one_part(part):
     assert JOBS[part]["steps"][-1]["with"]["retention-days"] >= 7
 
 
-@pytest.mark.parametrize(("part", "in_memory"), [("pytest-part", True), ("git-matrix-part", False)])
-def test_only_the_pytest_parts_keep_their_files_in_memory_and_show_how_low_memory_went(tmp_path, part, in_memory):
-    tests = next(s for s in JOBS[part]["steps"] if "scripts/test.sh" in s.get("run", ""))
-    assert (tests.get("env", {}).get("TEST_TMP_CI_MEMORY") == "1") is in_memory
-    assert ("lowest free memory" in tests["run"]) is in_memory
-
-
-@pytest.mark.parametrize("code", [0, 1, 124])
-def test_the_memory_watch_keeps_the_exit_code_of_the_tests(tmp_path, code):
-    tests = next(s for s in JOBS["pytest-part"]["steps"] if "scripts/test.sh" in s.get("run", ""))
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "test.sh").write_text(f"#!/bin/sh\nsleep 0.3\nexit {code}\n", encoding="utf-8")
-    (tmp_path / "scripts" / "test.sh").chmod(0o755)
-
-    done = subprocess.run(["bash", "-e", "-c", tests["run"]], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=60, env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path), "PART": "1",
-                                           "PARTS": str(PARTS)})
-
-    assert done.returncode == code, done.stdout + done.stderr
-    assert "lowest free memory: " in done.stdout and " kB" in done.stdout
-
-
 def test_the_pytest_parts_install_the_browser_without_a_package_download():
     run = next(s["run"] for s in JOBS["pytest-part"]["steps"] if "playwright install" in s.get("run", ""))
     assert run == "uv run playwright install chromium"  # the runner image has the system libraries

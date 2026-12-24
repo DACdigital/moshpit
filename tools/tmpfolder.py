@@ -4,8 +4,7 @@
 every process CMD left behind and deletes the folder, also after TERM, HUP or INT. Python tools use `folder()`.
 
 A folder goes into /dev/shm when MemAvailable covers a reserve plus RUN_CAP for each live run in memory, this one
-included, and /dev/shm itself has RUN_CAP free. Else it goes into /tmp (or PREPUSH_TMP_BASE). In CI it goes into
-/tmp unless the job sets TEST_TMP_CI_MEMORY.
+included, and /dev/shm itself has RUN_CAP free. Else it goes into /tmp (or PREPUSH_TMP_BASE), as it does in CI.
 
 Every run first deletes the leftovers of killed runs. It deletes a folder only when the folder has our name, is a real
 folder of this user and carries our mark (process id, start time, boot, pid namespace) of a run that is gone. A folder
@@ -244,7 +243,7 @@ def make(env: Mapping[str, str]) -> tuple[Path, str]:
     disk = Path(given or env.get("TEST_TMP_DISK_ROOT") or "/tmp").resolve()
     for root in (shm, disk):
         sweep(root)
-    if env.get("CI") and not env.get("TEST_TMP_CI_MEMORY"):
+    if env.get("CI"):
         reason = "CI"
     elif given:
         reason = "PREPUSH_TMP_BASE is set"

@@ -112,24 +112,12 @@ jobs:
         env:
           TEST_SH_WORKERS: "4"  # the runner has 4 vCPUs; locally scripts/test.sh runs one process
           TEST_SH_TIMEOUT: "2400"  # above test.sh's own 30 minutes, below the job's 45
-          TEST_TMP_CI_MEMORY: "1"  # test files in memory when there is room, else on disk (tools/tmpfolder.py)
           PART: ${{ matrix.part }}
           # So that -p tests.ci_part below finds the plugin: `uv run pytest` does not put the checkout on sys.path.
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          # The test files share the runner's memory with the tests: the log says how low it went.
-          low="$RUNNER_TEMP/lowest-kb"
-          free() { awk '/^MemAvailable:/ {print $2}' /proc/meminfo; }
-          free > "$low"
-          (while sleep 5; do now="$(free)"; if [ "$now" -lt "$(cat "$low")" ]; then echo "$now" > "$low"; fi; done) \
-            > /dev/null 2>&1 &
-          watch=$!
-          status=0
           scripts/test.sh -rs -p no:cacheprovider -p tests.ci_part --ci-part="$PART/$PARTS" \
-            --ci-part-report="$RUNNER_TEMP/report/part.json" || status=$?
-          kill "$watch"
-          echo "lowest free memory: $(cat "$low") kB"
-          exit "$status"
+            --ci-part-report="$RUNNER_TEMP/report/part.json"
       - name: Only the sandbox runner imports what starts a process (import-linter)
         if: matrix.part == 1  # the same in every part: once is enough
         run: uv run lint-imports
