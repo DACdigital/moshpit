@@ -213,7 +213,8 @@ def test_only_a_task_under_work_is_pushed(w, status, outcome):
 
 STOPS = {
     "run": ("UPDATE run SET exit_reason = 'stopped'", "UPDATE run SET exit_reason = NULL", "stopped this run"),
-    "kill": ("INSERT INTO start_stop VALUES ('p','project','t')", "DELETE FROM start_stop", "Kill the amps"),
+    "kill": ("INSERT INTO start_stop VALUES ('p','project','t')", "DELETE FROM start_stop",
+             "Not pushed: the project is stopped. Start the lead to push again."),
     "pause": ("INSERT INTO dispatch_state VALUES ('p','po','why','t')", "DELETE FROM dispatch_state", "paused"),
     "hold": ("INSERT INTO dispatch_hold VALUES ('p','T-1','po','why','t')", "DELETE FROM dispatch_hold", "holds this task"),
 }
@@ -228,6 +229,40 @@ def test_nothing_leaves_while_a_persons_stop_holds(w, stop, lift, says):
     assert w.calls() == []
     w.sql(lift)
     assert w.push()["outcome"] == "ok" and w.refs()[BRANCH] == sha
+
+
+def test_a_push_held_by_kill_is_told_once_per_kill_and_goes_out_after_the_lead_starts(w):
+    """Kill the amps also stops the runs, so the Kill is named and not the stopped run."""
+    text = "Not pushed: the project is stopped. Start the lead to push again."
+    w.task()
+    stops.stop(w.conn, "p", stops.PROJECT)
+    w.sql("UPDATE run SET exit_reason = 'stopped'")
+    outs = [w.push(), w.push()]
+    sha = w.imported(w.commit({"t.txt": "more\n"}))
+    outs.append(w.push())
+    assert [(o["code"], o["text"], o["first"]) for o in outs] == [("STOPPED", text, n == 0) for n in range(3)]
+    assert [r["text"] for r in w.rows()] == [text] and w.calls() == []
+
+    stops.lift(w.conn, "p")  # the lead is started; a run that was not stopped has the commit
+    w.sql("UPDATE run SET exit_reason = NULL")
+    assert w.push()["outcome"] == "ok" and w.refs()[BRANCH] == sha
+
+    stops.stop(w.conn, "p", stops.PROJECT)
+    w.conn.commit()
+    again = w.push()
+    assert (again["text"], again["first"]) == (text, True)
+    assert [r["code"] for r in w.rows()] == ["STOPPED", "OK", "STOPPED"]
+
+
+def test_after_a_kill_the_held_commits_are_checked_when_they_go_out(w):
+    w.start()
+    w.imported(w.commit({"a.txt": f"{KEY}\n"}))
+    stops.stop(w.conn, "p", stops.PROJECT)
+    w.conn.commit()
+    assert w.push()["code"] == "STOPPED"
+    stops.lift(w.conn, "p")
+    w.conn.commit()
+    assert w.push()["code"] == "CREDENTIAL" and BRANCH not in w.refs()
 
 
 def test_a_stop_of_something_else_does_not_hold_the_push(w):
