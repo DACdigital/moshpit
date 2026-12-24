@@ -64,6 +64,39 @@ def _common_dir(path: Path | str) -> Path | None:
     return None
 
 
+# What moshpit's git calls still take from the user's global config: whose folders git may work in, and what decides
+# whether a file of a checkout counts as changed or new, or which attributes it has. `git lfs install` writes its
+# filter there.
+GLOBAL_KEPT = ("safe.directory", "core.excludesfile", "core.attributesfile", "core.autocrlf", "core.eol", "core.safecrlf")
+
+
+def _with_user_config(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` with the user's global config read again: for a call that only reads config."""
+    return {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"}
+
+
+def _keep_global(repo: Path | str, env: dict[str, str]) -> dict[str, str]:
+    """Add to `env`, in git's order, the entries of the global config that `GLOBAL_KEPT` and the standard git-lfs filter
+    name. They are read as git reads them for `repo`, so that an `includeIf` of the user still counts. They end up in
+    command scope, which beats the repository's config: a key that the repository sets itself is left out."""
+    listed = _listed(Path(repo), _with_user_config(env), "config", "--includes", "--show-scope", "-z", "--list")
+    entries = []  # (scope, key, value); a key without a value means true
+    for scope, entry in zip(listed[0::2], listed[1::2], strict=False):  # the output ends in a NUL
+        key, separator, value = entry.partition("\n")
+        entries.append((scope, key, value if separator else "true"))
+    # git reads `safe.directory` from no repository config, so none there can stand against the user's.
+    own = {key for scope, key, _ in entries if scope in ("local", "worktree")} - {"safe.directory"}
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))  # `git_env` may have entries of its own
+    for scope, key, value in entries:
+        lfs = key.removeprefix("filter.lfs.") if key.startswith("filter.lfs.") else ""
+        if scope == "global" and key not in own and (key in GLOBAL_KEPT or value in GIT_LFS.get(lfs, ()) or (
+                lfs == "required" and value in ("true", "false"))):
+            env[f"GIT_CONFIG_KEY_{count}"], env[f"GIT_CONFIG_VALUE_{count}"] = key, value
+            count += 1
+    env["GIT_CONFIG_COUNT"] = str(count)
+    return env
+
+
 def host_env(repo: Path | str) -> dict[str, str]:
     """The env of a git call on a project repo or one of its worktrees: `git_env`, and the repo's own common git dir, so
     that no file inside the git dir picks it."""
@@ -71,7 +104,7 @@ def host_env(repo: Path | str) -> dict[str, str]:
     common = _common_dir(repo)
     if common:
         env["GIT_COMMON_DIR"] = str(common)
-    return env
+    return _keep_global(repo, env)
 
 
 def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[str]:
@@ -164,9 +197,8 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
            else f"--fixed-value --unset-all {shlex.quote(key)} {shlex.quote(value)}") + advice))
 
 
-# Said with a merge driver: how to keep using it.
-MOVE_IT = (". To keep using it, first set it in your own git config (`git config --global`), then remove it here. "
-           "Removed without that it is off, and git uses its normal merge.")
+# Said with a merge driver. There is no other place to keep it: moshpit does not read the user's git config.
+NO_DRIVER = ". Removed, it is off, and git uses its normal merge."
 
 
 def _in_project_files(path: Path, root: Path) -> bool:
@@ -196,12 +228,12 @@ def _check_entry(repo: Path, root: Path, at: str, scope: str, origin: str, key: 
     if kind.startswith("filter.") and variable in GIT_LFS and value not in GIT_LFS[variable]:
         refuse("a filter that is not git-lfs")
     if kind.startswith("merge.") and variable == "driver":
-        refuse("a merge driver", advice=MOVE_IT)
+        refuse("a merge driver", advice=NO_DRIVER)
     # git-lfs, which moshpit lets run, starts the programs these name.
     lower = key.lower()
     if lower.startswith(("lfs.extension.", "lfs.customtransfer.")) or (
             lower.startswith("lfs.") and variable.lower() == "standalonetransferagent"):
-        refuse("a git-lfs setting that names a program", advice=". To keep using it, set it in your own git config.")
+        refuse("a git-lfs setting that names a program")
 
 
 def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str) -> set[str]:
@@ -404,7 +436,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
                                "config does not set up git-lfs, so agents would store these files without it and say "
                                "nothing. Run `git lfs install --local` in the project.")
                 # `filter=` runs a filter only when the config has a section with the empty name
-                elif name or _read(folder, env, "config", "--get-regexp", r"^filter\.\.").returncode == 0:
+                elif name or _read(folder, _with_user_config(env), "config", "--get-regexp", r"^filter\.\.").returncode == 0:
                     scope = "" if of_project else " in any of your projects"
                     refuse(f"with a git filter it cannot run: `{name}`, named in {file}. Agents cannot run it, and "
                            f"git would skip it without an error. Only if the filter does not protect secrets{scope}: "
@@ -441,6 +473,7 @@ def pinned(repo: Path | str, cwd: Path | str | None = None) -> tuple[list[str], 
     gitdir, common = _locate(repo, cwd)
     env = git_env()
     env.update(GIT_DIR=str(gitdir), GIT_COMMON_DIR=str(common))
+    env = _keep_global(repo, env)
     return no_programs(cwd or repo, env), env
 
 

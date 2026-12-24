@@ -3,7 +3,10 @@ fail, and do not skip, on a machine without the sandbox tools."""
 
 import asyncio
 import dataclasses
+import hashlib
 import os
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -13,6 +16,7 @@ from claude_agent_sdk import ClaudeSDKClient, PermissionResultAllow
 from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, extra_path, resolve_cli, stage_wrapper
+from moshpit.worktree import WorktreeManager
 from tests import fake_model
 from tests.conftest import init_repo
 
@@ -33,10 +37,10 @@ def disk():
 
 
 def drive(folder, commands, path_front=None, client=None, main_checkout=False, api_key="fake-key", keys=None,
-          mode="build"):
-    """One run of the real CLI in `folder/work`: the events it gave, what the commands wrote, and the whole tool
+          mode="build", work=None, repo=None):
+    """One run of the real CLI in `folder/work` (or `work`): the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
-    work, config = folder / "work", folder / "config"
+    work, config = work or folder / "work", folder / "config"
     work.mkdir(exist_ok=True)
     config.mkdir(exist_ok=True)
     stage_wrapper(folder / "data")
@@ -52,7 +56,8 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, a
         adapter = ClaudeAdapter(client or (lambda options: ClaudeSDKClient(options)))
         handle = await adapter.start(RunSpec(
             run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode=mode, prompt="go",
-            allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env, main_checkout=main_checkout))
+            allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env, main_checkout=main_checkout,
+            repo=str(repo) if repo else None))
         seen = []
         async with asyncio.timeout(90):
             async for event in adapter.events(handle):
@@ -119,11 +124,13 @@ def test_a_main_checkout_run_cannot_write_git_or_moshpit_and_still_reads_the_log
     work = init_repo(disk / "work")
     (work / ".moshpit").mkdir()
     (work / ".moshpit" / "project.yaml").write_text("name: x\n")
+    (work / ".worktrees" / "T-1").mkdir(parents=True)
     before, own = _files(work / ".git"), _files(work / ".moshpit")
     commands = ["git log -1 --format=%s > log", "cat .moshpit/project.yaml > read", "git status --porcelain > status", "echo x > new && git add new",
                 "git -c user.name=t -c user.email=t@example.invalid commit -q -m x", "git update-ref refs/heads/other HEAD", "echo x >> .git/info/exclude",
                 "touch .git/made", "mv .git moved", "echo x >> .moshpit/project.yaml",
-                "touch .moshpit/made", "mv .moshpit moved-too", IN_SANDBOX]
+                "touch .moshpit/made", "mv .moshpit moved-too", "touch .worktrees/T-1/made", "mv .worktrees moved-tasks",
+                IN_SANDBOX]
 
     _, ran, full = drive(disk, commands, client=_every_command_allowed, main_checkout=main_checkout)
 
@@ -136,3 +143,76 @@ def test_a_main_checkout_run_cannot_write_git_or_moshpit_and_still_reads_the_log
     written += ["made"] if "made" in now else []
     assert (written == []) is main_checkout, (written, full)
     assert ((work / ".moshpit").is_dir() and _files(work / ".moshpit") == own) is main_checkout, full
+    assert ((work / ".worktrees" / "T-1").is_dir() and not (work / ".worktrees" / "T-1" / "made").exists()) is main_checkout, full
+
+
+def test_a_task_run_with_its_own_git_folder_leaves_the_projects_git_dir_unchanged(disk):
+    """The command check is off: only the sandbox holds the run."""
+    repo = init_repo(disk / "project")
+    folder = WorktreeManager(repo).create_own("T-1").path
+
+    def git(*args, text=None):
+        return subprocess.run(["git", "-C", str(repo), *args], input=text, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    main = git("rev-parse", "main")
+    blob = git("hash-object", "-w", "--stdin", text="borrowed\n")
+    tree = git("mktree", text=f"100644 blob {blob}\tfile\n")
+    side = git("commit-tree", tree, "-p", main, "-m", "side")
+    git("update-ref", "refs/heads/task/T-1", side)
+    (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    (repo / ".git" / "lfs" / "objects" / "one").write_text("large\n")
+    before, config = _files(repo / ".git"), (folder / ".git" / "config").read_bytes()
+    commands = [f"git cat-file blob {blob} > read", "echo x > new && git add new && git commit -qm work",
+                "git log -1 --format=%s > log", "git update-ref refs/heads/main HEAD",
+                "cat ../../.git/config > project-config",
+                "cat ../../.git/lfs/objects/one > large", "touch ../../.git/lfs/objects/made",
+                f"git --git-dir=../../.git update-ref refs/heads/main {side}",
+                "touch ../../.git/objects/made", "echo x >> ../../.git/info/exclude",
+                f"git update-index --add --cacheinfo 160000,{side},sub", "git ls-files -s sub > staged",
+                "git config core.fsmonitor false", "echo /nowhere >> .git/objects/info/alternates",
+                "mkdir -p .git/hooks; touch .git/hooks/pre-commit", IN_SANDBOX]
+
+    _, ran, full = drive(disk, commands, client=_every_command_allowed, work=folder, repo=repo)
+
+    assert ran == ["1"], full
+    # The control: the task's own git folder works, the gitlink included.
+    assert (folder / "read").read_text() == "borrowed\n" and (folder / "log").read_text() == "work\n", full
+    assert (folder / "staged").read_text().startswith("160000"), full
+    assert (folder / "project-config").read_text() == "" and (folder / "large").read_text() == "large\n", full
+    assert (folder / ".git" / "config").read_bytes() == config, full
+    assert (folder / ".git" / "objects" / "info" / "alternates").read_text() == f"{repo}/.git/objects\n", full
+    assert not (folder / ".git" / "hooks" / "pre-commit").exists(), full
+    assert _files(repo / ".git") == before, full
+
+
+def test_a_task_run_with_its_own_git_folder_merges_a_branch_with_a_large_file(disk):
+    """Real git-lfs: it finds the file in the project's LFS folder. CI must have it; elsewhere the test may skip."""
+    lfs = shutil.which("git-lfs")
+    if not lfs and not os.environ.get("CI"):
+        pytest.skip("git-lfs is not installed")
+    assert lfs, "git-lfs is not installed"
+    repo = init_repo(disk / "project")
+    folder = WorktreeManager(repo).create_own("T-1").path
+    shutil.copy(lfs, folder / "git-lfs")  # the run sees the system folders and its own
+
+    def git(*args, text=None):
+        return subprocess.run(["git", "-C", str(repo), *args], input=text, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    content = "large\n"
+    oid = hashlib.sha256(content.encode()).hexdigest()
+    kept = repo / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4]
+    kept.mkdir(parents=True)
+    (kept / oid).write_text(content)
+    pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(content)}\n"
+    entries = {".gitattributes": "*.bin filter=lfs\n", "big.bin": pointer}
+    tree = git("mktree", text="".join(f"100644 blob {git('hash-object', '-w', '--stdin', text=text)}\t{name}\n"
+                                      for name, text in entries.items()))
+    side = git("commit-tree", tree, "-p", "main", "-m", "side")
+    merge = ('PATH="$PWD:$PATH" git -c filter.lfs.smudge="git-lfs smudge -- %f" -c filter.lfs.required=true '
+             f"merge -q {side}")
+
+    _, ran, full = drive(disk, [merge, IN_SANDBOX], client=_every_command_allowed, work=folder, repo=repo)
+
+    assert ran == ["1"] and (folder / "big.bin").read_text() == content, full

@@ -67,13 +67,14 @@ export default function Audit() {
 
 /** The detail of one row: cut off in the cell, and a tap or Enter opens all of it. Nothing to open when it is empty.
  *  btn-sm is worn for its one phone rule, min-height 44 px (app.css, "touch targets"): under 900 px a finger gets a
- *  target that size, above it the row keeps the height it had. The rest is reset here, so it reads as text, not a pill. */
+ *  target that size, above it the row keeps the height it had. The rest is reset here, so it reads as text, not a pill.
+ *  maxWidth is the column's 360 px less its padding: a table cell's own max-width does not stop spare width. */
 function Detail({ e, onOpen }: { e: AuditEvent; onOpen: (e: AuditEvent) => void }) {
   const text = Object.keys(e.detail).length ? JSON.stringify(e.detail) : ''
   if (!text) return null
   return (
     <button type="button" className="btn-sm" aria-haspopup="dialog" title={text} onClick={() => onOpen(e)}
-      style={{ display: 'block', width: '100%', padding: 0, border: 0, background: 'none', fontSize: 'inherit', textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{text}</button>
+      style={{ display: 'block', width: '100%', maxWidth: 340, padding: 0, border: 0, background: 'none', fontSize: 'inherit', textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{text}</button>
   )
 }
 

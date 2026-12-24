@@ -23,6 +23,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import FastAPI
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -315,30 +316,37 @@ def install(app: FastAPI) -> MCPServer:
         turned on mcp_can_decide for the project. A reason is required; it goes to the audit log with your name.
         `covers` (approve only) records a PO decision that answers the same narrow gates from now on, e.g.
         "risky Bash(npm install*)" or "spec T-35": one command or one spec, no wider wildcards."""
-        with conn() as c:
-            row = c.execute("SELECT mcp_can_decide FROM project WHERE id = ?", (project_id,)).fetchone()
-            if not row:
-                raise GateError(404, "PROJECT_NOT_FOUND", f"project '{project_id}' not found")
-            if not row["mcp_can_decide"]:
-                a = approvals.get(c, project_id, approval_id)
-                audit.record(c, project_id, "refused mcp decide", "approval", approval_id,
-                             {"tool": "decide", "outcome": outcome, "gate": a["gate"], "mode": a["mode"],
-                              "reason": clip(reason)}, actor_type="mcp", actor_id=caller_of(ctx))
-                c.commit()
-                raise GateError(403, "MCP_DECIDE_OFF", "deciding through MCP is off for this project; a human decides "
-                                "in the UI (or turns on mcp_can_decide). Use draft_answer to suggest an answer")
-            cov = check_covers(outcome, covers)
-            a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
-                                 decider_id=caller_of(ctx), note=note, answer=answer, reason=reason)
-            fx = flow().after_decision(c, a)
-            if cov:
-                try:
-                    fx = {**(fx or {}), "decision": flow().record_cover(c, a, cov, by=f"po agent {caller_of(ctx)}")}
-                except StepFailed as e:  # the gate is decided; say the cover was not saved
-                    fx = {**(fx or {}), "decision_error": e.message}  # already cleaned up, short, no path
-        record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
-               answer=answer)
-        return {**a, "effects": fx} if fx else a
+        def work() -> dict:
+            with conn() as c:
+                row = c.execute("SELECT mcp_can_decide FROM project WHERE id = ?", (project_id,)).fetchone()
+                if not row:
+                    raise GateError(404, "PROJECT_NOT_FOUND", f"project '{project_id}' not found")
+                if not row["mcp_can_decide"]:
+                    a = approvals.get(c, project_id, approval_id)
+                    audit.record(c, project_id, "refused mcp decide", "approval", approval_id,
+                                 {"tool": "decide", "outcome": outcome, "gate": a["gate"], "mode": a["mode"],
+                                  "reason": clip(reason)}, actor_type="mcp", actor_id=caller_of(ctx))
+                    c.commit()
+                    raise GateError(403, "MCP_DECIDE_OFF", "deciding through MCP is off for this project; a human decides "
+                                    "in the UI (or turns on mcp_can_decide). Use draft_answer to suggest an answer")
+                cov = check_covers(outcome, covers)
+                fx: dict = {}
+
+                def effects(a: dict) -> None:
+                    fx.update(flow().after_decision(c, a) or {})
+                    if cov:
+                        try:
+                            fx["decision"] = flow().record_cover(c, a, cov, by=f"po agent {caller_of(ctx)}")
+                        except StepFailed as e:  # the gate is decided; say the cover was not saved
+                            fx["decision_error"] = e.message  # already cleaned up, short, no path
+
+                a = approvals.decide(c, app.state.bus, project_id, approval_id, outcome, decider_kind="mcp",
+                                     decider_id=caller_of(ctx), note=note, answer=answer, reason=reason, effects=effects)
+            record(ctx, "decide", project_id, approval_id=approval_id, outcome=outcome, reason=reason, note=note,
+                   answer=answer)
+            return {**a, "effects": fx} if fx else a
+        # A merge can wait for minutes. An anyio thread, as for the HTTP route: the flow reaches the loop from it.
+        return await anyio.to_thread.run_sync(work)
 
     # status, runs ---
 
