@@ -13,7 +13,7 @@ from moshpit.runs.manager import build_prompt
 from moshpit.workers.base import RunSpec, Seat, SessionRef
 from moshpit.workers.claude import ClaudeAdapter, ClaudeSDKClient, stage_wrapper
 from moshpit.workers.mcp import build_server, tool_names
-from tests.fake_claude_api import serve
+from tests.fake_claude_api import Call, serve
 from tests.test_worker_mcp import Recorder
 
 BUNDLED_CLI = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
@@ -36,11 +36,13 @@ def client(options):
     return ClaudeSDKClient(dataclasses.replace(options, env=env))
 
 
-def converse(top: Path, texts: list[str], resumed: str | None = None, **role: Any) -> list[dict]:
-    """A run that gets `texts` one by one, then is resumed with `resumed`. Returns the requests to the model."""
+def converse(top: Path, texts: list[str], resumed: str | None = None, calls: list[Call] | None = None,
+             **role: Any) -> list[dict]:
+    """A run that gets `texts` one by one, then is resumed with `resumed`. The model makes `calls` before it answers.
+    Returns the requests to the model."""
     async def turn(adapter, handle):
         async for event in adapter.events(handle):
-            assert event.kind != "error", event.data
+            assert event.kind not in ("error", "permission_request"), event.data
             if event.kind == "turn_end":
                 return
 
@@ -66,8 +68,9 @@ def converse(top: Path, texts: list[str], resumed: str | None = None, **role: An
         finally:
             await adapter.stop(handle)
 
-    with serve([]) as api:
+    with serve(calls or []) as api:
         asyncio.run(go(api))
+    assert len(api.results) == len(calls or [])
     return api.bodies
 
 
@@ -126,9 +129,20 @@ def test_text_in_a_prompt_stays_text(top, form):
 
 @pytest.mark.parametrize("text", ["see @agent-general-purpose now", 'see @"general-purpose (agent)" now'])
 def test_an_agent_name_in_a_prompt_stays_text(top, text):
-    bodies = converse(top, [text, text], resumed=text)
-    assert text in user_texts(bodies)
-    assert "invoke the agent" not in json.dumps(bodies)
+    def conversation(sent: str) -> str:
+        bodies = converse(top, [sent, sent], resumed=sent)
+        assert sent in user_texts(bodies)
+        return json.dumps([b["messages"] for b in bodies]).replace(json.dumps(sent)[1:-1], "SENT")
+
+    # Nothing is added to the conversation, whatever words the CLI would use for it.
+    assert conversation(text) == conversation("see nobody now")
+
+
+def test_text_in_a_prompt_stays_text_over_a_tool_call(top):
+    text = f"see {absolute(top, 'first', 'FAKE-marker-first')} now"
+    own = in_a_file(top / "work" / "own.txt", "FAKE-own")
+    bodies = converse(top, [text], calls=[("Read", {"file_path": str(own)})])
+    assert "FAKE-own" in json.dumps(bodies) and "FAKE-marker-first" not in json.dumps(bodies)
 
 
 def test_text_from_a_handoff_note_stays_text(top):
