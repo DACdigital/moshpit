@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 
+from moshpit import gitsafe
 from moshpit.worktree import WorktreeError, WorktreeManager
 from tests.conftest import run_git
 
@@ -41,15 +42,20 @@ def test_the_folder_has_its_own_git_dir_with_the_projects_main_and_tags(repo):
     assert refs(wt.path) == {**refs(repo, "refs/tags"), "refs/heads/main": main, "refs/heads/task/T-1": main,
                              "refs/remotes/origin/main": run_git(repo, "rev-parse", "origin/main")}
     assert refs(repo, "refs/heads/task") == {"refs/heads/task/T-1": main}
-    assert refs(repo, "refs/moshpit") == {"refs/moshpit/base/T-1": main}
+    tag = run_git(repo, "rev-parse", "refs/tags/v1")  # annotated: the tag object needs a ref
+    assert refs(repo, "refs/moshpit") == {"refs/moshpit/base/T-1": main, f"refs/moshpit/kept/T-1/{tag}": tag}
     assert str(wt.path) not in run_git(repo, "worktree", "list") and run_git(repo, "status", "--porcelain") == ""
 
 
 def test_work_in_the_folder_leaves_the_projects_git_dir_unchanged(repo, tmp_path, monkeypatch):
-    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # one that moshpit inherited is not used
+    index = (repo / ".git/index").read_bytes()
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # what moshpit inherited is not used
+    monkeypatch.setenv("GIT_INDEX_FILE", str(repo / ".git/index"))
     wt = WorktreeManager(repo).create_own("T-1")
     monkeypatch.delenv("GIT_DIR")
-    assert not (tmp_path / "elsewhere").exists()
+    monkeypatch.delenv("GIT_INDEX_FILE")
+    assert not (tmp_path / "elsewhere").exists() and (repo / ".git/index").read_bytes() == index
+    assert run_git(wt.path, "status", "--porcelain") == ""
     before = tree(repo / ".git")
     commit(wt.path, "b.txt")
     run_git(wt.path, "branch", "side")
@@ -200,6 +206,160 @@ def test_a_create_that_fails_leaves_nothing(repo, tmp_path, monkeypatch):
     with pytest.raises(WorktreeError, match="git reset"):
         m.create_own("T-1")
     assert not m.path_for("T-1").exists() and set(refs(repo)) == {"refs/heads/main"}
+    assert not (repo / ".git/moshpit/new/T-1").exists()
+
+
+def around(monkeypatch, name, word, then):
+    """Run `then` right after moshpit's own git call that has `word` among its words."""
+    real = getattr(gitsafe, name)
+
+    def run(where, *args, **more):
+        done = real(where, *args, **more)
+        if word in args:
+            then()
+        return done
+
+    monkeypatch.setattr(gitsafe, name, run)
+
+
+def fail():
+    raise OSError(5, "injected")
+
+
+@pytest.mark.parametrize("planted", ["base/T-1", "kept/T-1/{tip}"])
+def test_a_planted_symbolic_ref_never_moves_main(repo, planted):
+    first = run_git(repo, "rev-parse", "main")
+    tip = commit(repo, "a.txt")
+    m = WorktreeManager(repo)
+    m.create_own("T-1")
+    newer = commit(repo, "b.txt")
+    run_git(repo, "symbolic-ref", "refs/moshpit/" + planted.format(tip=tip), "refs/heads/main")
+    m.set_base("T-1", first)
+    assert refs(repo)["refs/heads/main"] == newer and refs(repo)["refs/moshpit/base/T-1"] == first
+
+
+def test_dropping_the_kept_refs_never_deletes_main(repo, monkeypatch):
+    main = run_git(repo, "rev-parse", "main")
+    run_git(repo, "checkout", "-q", "--detach")
+    run_git(repo, "symbolic-ref", "refs/moshpit/kept/T-1/x", "refs/heads/main")
+    around(monkeypatch, "run_new", "reset", fail)
+    with pytest.raises(WorktreeError):
+        WorktreeManager(repo).create_own("T-1")
+    assert refs(repo) == {"refs/heads/main": main}
+
+
+@pytest.mark.parametrize("target", ["refs/heads/main", "refs/heads/evil"])
+def test_a_task_branch_that_is_a_symbolic_ref_is_refused(repo, target):
+    run_git(repo, "symbolic-ref", "refs/heads/task/T-1", target)
+    before = refs(repo, "refs/heads/main")
+    with pytest.raises(WorktreeError, match="task/T-1 in the project is a symbolic ref"):
+        WorktreeManager(repo).create_own("T-1")
+    assert refs(repo, "refs/heads/main") == before and "refs/heads/evil" not in refs(repo)
+    assert run_git(repo, "symbolic-ref", "refs/heads/task/T-1") == target
+
+
+def test_git_never_runs_on_a_git_dir_inside_the_worktree_dir(repo, monkeypatch):
+    m = WorktreeManager(repo)
+    used, real = [], gitsafe.run_new
+    (repo / ".git/moshpit/new/T-1/.git/hooks").mkdir(parents=True)  # what a crash left
+    (repo / ".git/moshpit/new/T-1/.git/hooks/old").write_text("x\n")
+    monkeypatch.setattr(gitsafe, "run_new", lambda where, *a, **k: used.append(where) or real(where, *a, **k))
+    path = m.create_own("T-1").path
+    assert used and not [d for d in used if d.is_relative_to(m.root)]
+    assert run_git(path, "config", "--local", "core.bare") == "false" and run_git(path, "status", "--porcelain") == ""
+    assert "core.worktree" not in run_git(path, "config", "--local", "--list")
+    assert not (repo / ".git/moshpit/new/T-1").exists() and not (path / ".git/hooks").exists()
+
+
+def test_a_folder_that_somebody_else_made_meanwhile_is_left_alone(repo, monkeypatch):
+    m = WorktreeManager(repo)
+
+    def other():
+        m.path_for("T-1").mkdir()
+        (m.path_for("T-1") / "theirs").write_text("x\n")
+
+    around(monkeypatch, "run", "update-ref", other)
+    with pytest.raises(WorktreeError, match="could not make"):
+        m.create_own("T-1")
+    assert (m.path_for("T-1") / "theirs").exists() and set(refs(repo)) == {"refs/heads/main"}
+
+
+def test_the_persons_template_hooks_are_not_copied(repo, tmp_path, monkeypatch):
+    hooks = tmp_path / "home/template/hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "post-checkout").write_text("#!/bin/sh\n")
+    (tmp_path / "home/.gitconfig").write_text(f"[init]\n\ttemplateDir = {hooks.parent}\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert not (WorktreeManager(repo).create_own("T-1").path / ".git/hooks").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes anything")
+@pytest.mark.parametrize("damage", ["locked file", "linked worktree dir", "linked folder", "moved branch"])
+def test_a_create_that_cannot_be_undone_keeps_what_the_leftover_needs(repo, tmp_path, monkeypatch, damage):
+    m = WorktreeManager(repo)
+    other = tmp_path / "other"
+    other.mkdir()
+    theirs = run_git(repo, "commit-tree", "-m", "theirs", "HEAD^{tree}")
+
+    def spoil():
+        path = m.path_for("T-1")
+        if damage == "locked file":
+            (path / "locked/sub").mkdir(parents=True)
+            (path / "locked").chmod(0o500)
+        elif damage == "linked worktree dir":
+            m.root.rename(other / "root")
+            m.root.symlink_to(other / "root")
+        elif damage == "linked folder":
+            path.rename(tmp_path / "moved")
+            path.symlink_to(other)
+            return
+        else:
+            run_git(repo, "update-ref", "refs/heads/task/T-1", theirs)
+        fail()
+
+    around(monkeypatch, "run_new", "reset", spoil)
+    try:
+        with pytest.raises(WorktreeError):
+            m.create_own("T-1")
+    finally:
+        if (m.path_for("T-1") / "locked").exists():
+            (m.path_for("T-1") / "locked").chmod(0o700)
+    assert "refs/heads/task/T-1" in refs(repo) and not (other / ".git").exists()
+    if damage == "moved branch":
+        assert refs(repo)["refs/heads/task/T-1"] == theirs and not m.path_for("T-1").exists()
+    else:
+        assert "refs/moshpit/base/T-1" in refs(repo)
+
+
+def test_tags_stay_whole_in_the_folder_after_the_project_drops_and_prunes_them(repo):
+    run_git(repo, "tag", "-a", "v1", "-m", "v1")  # annotated, on main: the tag object has no other ref
+    run_git(repo, "checkout", "-qb", "release")
+    commit(repo, "r.txt")
+    run_git(repo, "tag", "v9")  # off main
+    run_git(repo, "checkout", "-q", "main")
+    path = WorktreeManager(repo).create_own("T-1").path
+    run_git(repo, "tag", "-d", "v1", "v9")
+    run_git(repo, "branch", "-qD", "release")
+    prune(repo)
+    run_git(path, "log", "--all", "--oneline")
+    run_git(path, "gc", "-q")
+
+
+def test_a_sha256_project_gets_a_task_folder(tmp_path):
+    repo = tmp_path / "sha256"
+    run_git(tmp_path, "init", "-q", "-b", "main", "--object-format=sha256", str(repo))
+    head = commit(repo, "a.txt")
+    wt = WorktreeManager(repo).create_own("T-1")
+    assert wt.head == head and run_git(wt.path, "rev-parse", "HEAD") == head
+
+
+def test_a_shallow_project_is_refused_with_the_way_out(repo, tmp_path):
+    commit(repo, "a.txt")
+    shallow = tmp_path / "shallow"
+    run_git(tmp_path, "clone", "-q", "--depth=1", repo.as_uri(), str(shallow))
+    with pytest.raises(WorktreeError, match="git fetch --unshallow"):
+        WorktreeManager(shallow).create_own("T-1")
+    assert set(refs(shallow, "refs/heads")) == {"refs/heads/main"} and not (shallow / ".worktrees").exists()
 
 
 def test_remove_follows_no_link_put_in_place_of_the_worktree_dir(repo, tmp_path):

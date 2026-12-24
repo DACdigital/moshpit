@@ -168,12 +168,23 @@ def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool 
                           check=check)
 
 
-def run_new(folder: Path, *args: str, input: str | None = None) -> subprocess.CompletedProcess:
-    """`git <args>` in a folder with its own `.git` that moshpit is making and no agent has seen yet: never call it on
-    one later. The git dir is named, so git cannot go up to the project's when `.git` is not there yet."""
-    env = git_env()
-    env.update(GIT_DIR=str(folder / ".git"), GIT_COMMON_DIR=str(folder / ".git"), GIT_WORK_TREE=str(folder))
-    return subprocess.run(["git", "-C", str(folder), *no_programs(folder, env), *args], capture_output=True, text=True,
+# What `git rev-parse --local-env-vars` lists and git_env keeps, and the namespace: inherited, they would point the
+# calls of `run_new` at another index, object store or set of refs.
+_LOCATION_ENV = frozenset({"GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+                           "GIT_SHALLOW_FILE", "GIT_NAMESPACE"})
+
+
+def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
+            input: str | None = None) -> subprocess.CompletedProcess:
+    """`git <args>` on a git dir that moshpit is making and no agent can write yet: never call it on one later. The git
+    dir is named, so git cannot go up to the project's when it is not there yet."""
+    env = {k: v for k, v in git_env().items() if k not in _LOCATION_ENV}
+    env.update(GIT_DIR=str(git_dir), GIT_COMMON_DIR=str(git_dir))
+    if work_tree:
+        env["GIT_WORK_TREE"] = str(work_tree)
+    cwd = work_tree or git_dir.parent
+    return subprocess.run(["git", "-C", str(cwd), *no_programs(cwd, env), *args], capture_output=True, text=True,
                           env=env, input=input)
 
 

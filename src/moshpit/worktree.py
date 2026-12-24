@@ -1,5 +1,6 @@
 """Git worktree manager: one worktree per task, branch task/<T-id>."""
 
+import contextlib
 import os
 import re
 import stat
@@ -8,8 +9,8 @@ from pathlib import Path
 
 from moshpit import branchname, gitsafe, sandbox
 from moshpit.privacy import git_identity_args
-from moshpit.safe_read import (FileMissing, NotARegularFile, ReadError, make_dirs_under, read_text_safe, rmtree_under,
-                               write_bytes_under)
+from moshpit.safe_read import (FileMissing, NotARegularFile, ReadError, make_dirs_under, read_text_safe,
+                               rename_under, rmtree_under, write_bytes_under)
 
 SETUP_TIMEOUT_S = 900
 
@@ -40,6 +41,8 @@ def _git(repo: Path, *args: str, cwd: Path | None = None) -> str:
 
 
 DEFAULT_WORKTREE_DIR = ".worktrees"
+# A task's git dir is built here, inside the project's `.git`, and moved into the task folder when it is complete.
+_BUILD_DIR = (".git", "moshpit", "new")
 WORKTREE_DIR_REFUSED = "worktree_dir must be a relative path of plain folder names inside the repo"
 WORKTREE_DIR_LINK = "worktree_dir has a link or a file in its path"
 
@@ -124,21 +127,33 @@ class WorktreeManager:
     # ---- a task folder with its own `.git`, which borrows the project's objects. No flow uses it yet.
 
     def create_own(self, task_id: str) -> Worktree:
-        """Make the task folder, and the branch in the project. No setup command runs. moshpit runs git in the folder
-        here and never again. A failure leaves no folder, branch or ref of this task."""
+        """Make the task folder, and the branch in the project. No setup command runs. moshpit runs git on the folder's
+        git dir only before it is in the folder. A failure leaves no folder, branch or ref of this task, or raises an
+        error that says something is still there, and keeps the refs it needs."""
         _check_task_id(task_id)
         path = self._new_path(task_id)
+        if _git(self.repo, "rev-parse", "--is-shallow-repository") == "true":
+            raise WorktreeError("the project repo is a shallow clone: run `git fetch --unshallow` in it first")
         branch, start = self._new_start(task_id)
-        _git(self.repo, "update-ref", f"refs/heads/{branch}", start, "0" * 40)  # refuses a branch that is there
+        ref = f"refs/heads/{branch}"
+        if gitsafe.run(self.repo, "symbolic-ref", "--quiet", ref).returncode == 0:
+            raise WorktreeError(f"{branch} in the project is a symbolic ref")
+        _git(self.repo, "update-ref", "--no-deref", ref, start, "")  # refuses a branch that is there
         made = False
         try:
             os.mkdir(path)
             made = True
             self._fill_own(path, task_id, branch, start)
         except BaseException as e:
-            if made:
-                rmtree_under(self.repo, self.root.relative_to(self.repo).parts, task_id)
-            self._drop_refs(task_id, delete_branch=True)
+            try:
+                with contextlib.suppress(FileMissing):
+                    rmtree_under(self.repo, _BUILD_DIR, task_id)
+                if made:
+                    self._remove_folder(task_id)
+                self._drop_refs(task_id)
+                _git(self.repo, "update-ref", "--no-deref", "-d", ref, start)  # not when somebody moved it
+            except (OSError, ReadError, WorktreeError):
+                raise WorktreeError("could not make the task folder, and not all that was made could be removed") from e
             if isinstance(e, (OSError, ReadError)):
                 why = e.strerror if isinstance(e, OSError) else e  # no path in the text
                 raise WorktreeError(f"could not make the task folder: {why}") from None
@@ -146,30 +161,44 @@ class WorktreeManager:
         return Worktree(path, branch, start)
 
     def _fill_own(self, path: Path, task_id: str, branch: str, start: str) -> None:
-        def own(*args: str, input: str | None = None) -> None:
-            r = gitsafe.run_new(path, *args, input=input)
+        parts = (*_BUILD_DIR, task_id)
+        common = gitsafe.registered_gitdir(self.repo)
+        build = self.repo.joinpath(*parts)
+        git_dir = build / ".git"
+
+        def own(*args: str, work_tree: Path | None = None, input: str | None = None) -> None:
+            r = gitsafe.run_new(git_dir, *args, work_tree=work_tree, input=input)
             if r.returncode != 0:
                 raise WorktreeError(f"git {args[0]} failed in the task folder: {r.stderr.strip()}")
 
         self.set_base(task_id, start)  # before anything is borrowed
-        own("init", "--quiet", "--template=", f"--initial-branch={branch}")
-        common = gitsafe.registered_gitdir(self.repo)
-        write_bytes_under(path, (".git", "objects", "info"), "alternates", os.fsencode(f"{common / 'objects'}\n"))
+        make_dirs_under(self.repo, _BUILD_DIR)
+        rmtree_under(self.repo, _BUILD_DIR, task_id)  # what a crash left
+        make_dirs_under(self.repo, parts)
+        hashes = "sha256" if len(start) == 64 else "sha1"
+        own("init", "--quiet", "--template=", f"--initial-branch={branch}", f"--object-format={hashes}")
+        write_bytes_under(build, (".git", "objects", "info"), "alternates", os.fsencode(f"{common / 'objects'}\n"))
         excluded = read_text_safe(common / "info" / "exclude", default="")
-        write_bytes_under(path, (".git", "info"), "exclude", excluded.encode())
+        write_bytes_under(build, (".git", "info"), "exclude", excluded.encode())
         name, email = (gitsafe.run(self.repo, "config", "--local", "--get", f"user.{key}").stdout.strip()
                        for key in ("name", "email"))
         neutral = git_identity_args(name, email)  # empty when the project's own identity is neutral
         for pair in neutral[1::2] or (f"user.name={name}", f"user.email={email}"):
             own("config", *pair.split("=", 1))
-        shown = _git(self.repo, "for-each-ref", "--format=create %(refname) %(objectname)", "refs/tags",
-                     f"refs/remotes/origin/{self.main_branch}")
-        for line in shown.splitlines():
-            if line.split()[1].startswith("refs/remotes/"):
-                self._keep(task_id, line.split()[2], start)
+        given = ("refs/tags", f"refs/remotes/origin/{self.main_branch}")
+        shown = _git(self.repo, "for-each-ref", "--format=create %(refname) %(objectname)", *given)
+        # What main does not hold needs a ref of its own in the project: a commit off main, and a tag object.
+        off_main = set(_git(self.repo, "for-each-ref", f"--no-merged={start}", "--format=%(objectname)", *given).split())
+        for entry in _git(self.repo, "for-each-ref", "--format=%(objecttype) %(objectname)", *given).splitlines():
+            kind, sha = entry.split()
+            if kind != "commit" or sha in off_main:
+                _git(self.repo, "update-ref", "--no-deref", f"refs/moshpit/kept/{task_id}/{sha}", sha)
         mine = [f"create refs/heads/{name} {start}" for name in (self.main_branch, branch)]
         own("update-ref", "--stdin", input="".join(f"{line}\n" for line in [*mine, *shown.splitlines()]))
-        own("reset", "--hard", "--quiet")
+        own("reset", "--hard", "--quiet", work_tree=path)
+        # The last step: from here on the git dir can be written by a run, and host git does not run on it.
+        rename_under(self.repo, parts, ".git", (*self.root.relative_to(self.repo).parts, task_id))
+        rmtree_under(self.repo, _BUILD_DIR, task_id)
 
     def set_base(self, task_id: str, commit: str) -> None:
         """Keep in the project what the task folder borrows: `refs/moshpit/base/<id>` names the newest main given to
@@ -177,14 +206,20 @@ class WorktreeManager:
         _check_task_id(task_id)
         base = f"refs/moshpit/base/{task_id}"
         old = gitsafe.run(self.repo, "rev-parse", "--verify", "--quiet", base).stdout.strip()
-        if old:
-            self._keep(task_id, old, commit)
-        _git(self.repo, "update-ref", base, commit)
+        if old and gitsafe.run(self.repo, "merge-base", "--is-ancestor", old, commit).returncode != 0:
+            _git(self.repo, "update-ref", "--no-deref", f"refs/moshpit/kept/{task_id}/{old}", old)
+        _git(self.repo, "update-ref", "--no-deref", base, commit)
 
-    def _keep(self, task_id: str, commit: str, base: str) -> None:
-        """A ref of its own for `commit`, unless `base` holds it already."""
-        if gitsafe.run(self.repo, "merge-base", "--is-ancestor", commit, base).returncode != 0:
-            _git(self.repo, "update-ref", f"refs/moshpit/kept/{task_id}/{commit}", commit)
+    def _remove_folder(self, task_id: str) -> None:
+        """Remove the task folder, following no link. Raises WorktreeError while something is still there."""
+        try:
+            rmtree_under(self.repo, self.root.relative_to(self.repo).parts, task_id)
+        except FileMissing:
+            pass
+        except ReadError:  # a link in place of the worktree dir
+            raise WorktreeError("could not remove the task folder") from None
+        if os.path.lexists(self.path_for(task_id)):
+            raise WorktreeError("could not remove the task folder")
 
     def remove_own(self, task_id: str, delete_branch: bool = False) -> None:
         """Remove a task folder with its own `.git` and all in it, also work that was never committed or taken into
@@ -199,22 +234,18 @@ class WorktreeManager:
             pass
         else:
             raise WorktreeError("this task folder is a worktree: remove it as one")
-        try:
-            rmtree_under(self.repo, self.root.relative_to(self.repo).parts, task_id)
-        except FileMissing:
-            pass
-        except ReadError:  # a link in place of the worktree dir
-            raise WorktreeError("could not remove the task folder") from None
-        if os.path.lexists(path):
-            raise WorktreeError("could not remove the task folder")
-        self._drop_refs(task_id, delete_branch)
-
-    def _drop_refs(self, task_id: str, delete_branch: bool) -> None:
-        names = [f"refs/moshpit/base/{task_id}", f"refs/moshpit/kept/{task_id}"]
+        self._remove_folder(task_id)
+        self._drop_refs(task_id)
         if delete_branch:
-            names.append(f"refs/heads/{self.branch_for(task_id)}")
+            ref = f"refs/heads/{self.branch_for(task_id)}"
+            for name in _git(self.repo, "for-each-ref", "--format=%(refname)", ref).splitlines():
+                _git(self.repo, "update-ref", "--no-deref", "-d", name)
+
+    def _drop_refs(self, task_id: str) -> None:
+        """Delete the refs the project keeps for a task folder: the refs themselves, never what one points to."""
+        names = [f"refs/moshpit/base/{task_id}", f"refs/moshpit/kept/{task_id}"]
         for ref in _git(self.repo, "for-each-ref", "--format=%(refname)", *names).splitlines():
-            _git(self.repo, "update-ref", "-d", ref)
+            _git(self.repo, "update-ref", "--no-deref", "-d", ref)
 
     def run_setup(self, path: Path) -> None:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
