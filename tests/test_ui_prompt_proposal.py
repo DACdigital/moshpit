@@ -73,6 +73,7 @@ def test_a_person_sees_the_whole_change_and_approves_it(site, page):  # noqa: F8
     expect(c).to_contain_text("Proposed by Garage Gus (A-05)")
     expect(c).to_contain_text("Why: two bugs came back")
     expect(c).to_contain_text("Goes to Garage Gus (A-05), Second Sue")
+    expect(c).to_contain_text("An approval counts from the next run. A run that is live now keeps the old text.")
     expect(c.locator("pre.diff .add")).to_have_count(41)  # all of it, as text, never as HTML
     expect(c.locator("pre.diff .add").first).to_have_text("+<b>Test first.</b>\n")
     expect(c.locator("pre.diff .add").last).to_contain_text("+Rule 39")
