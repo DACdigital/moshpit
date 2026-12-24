@@ -190,6 +190,28 @@ def test_a_config_that_cannot_be_read_is_failed_and_named(w):
     assert w.calls() == []
 
 
+@pytest.mark.parametrize("config", ["filter.lfs.process", "include.path"])
+def test_a_project_that_uses_git_lfs_is_not_pushed(w, tmp_path, config):
+    w.task()
+    w.project["repo_path"] = str(w.work)
+    if config == "include.path":  # set in a file the project's config pulls in
+        (tmp_path / "lfs.cfg").write_text('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n')
+        run_git(w.work, "config", config, str(tmp_path / "lfs.cfg"))
+    else:
+        run_git(w.work, "config", config, "git-lfs filter-process")
+    out = w.push()
+    assert (out["outcome"], out["code"]) == ("refused", "LFS_PROJECT") and "git-lfs" in out["text"]
+    assert w.calls() == [] and BRANCH not in w.refs()
+    assert [t["id"] for t in task_push.not_pushed(w.conn, "p")] == ["T-1"]  # the project page lists it
+
+
+def test_a_project_config_that_cannot_be_read_is_not_pushed(w):
+    w.task()
+    w.project["repo_path"] = str(w.work)
+    (w.work / ".git" / "config").write_text("[broken\n")
+    assert not w.push()["ok"] and w.calls() == []
+
+
 def test_a_host_key_nobody_confirmed_stops_the_push(w):
     w.task()
     (w.data / "known_hosts" / "p").unlink()

@@ -29,6 +29,7 @@ class PushRefused(Exception):
 
 
 NEEDS_MIRROR = "push needs the moshpit mirror"
+LFS_PROJECT = "this project uses git-lfs, and moshpit does not push such a project: push it yourself"
 PUSH_NOTE = "pushing the main branch is off until merges run in the moshpit mirror"
 
 
@@ -389,6 +390,10 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
         env = _env(cfg, config.data_dir_of(conn), pid)
     except PushRefused as e:
         return refuse(str(e))
+    # A push of a project with git-lfs would send pointers without the files.
+    if _pinned_git_dir(repo) and _git(repo, "config", "--local", "--includes", "--get-regexp", r"^filter\.lfs\.",
+                                      env=env).returncode == 0:
+        return refuse(LFS_PROJECT)
     # The repo config is not trusted: only known keys, and every push URL must be the configured remote.
     bad = _repo_problem(repo, remote, env)
     if bad:

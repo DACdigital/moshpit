@@ -188,6 +188,50 @@ def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
                           env=env, input=input)
 
 
+# ---------------------------------------------------------------- git-lfs
+
+# What `git lfs install --local` writes, and what it writes with --skip-smudge.
+_LFS_STANDARD = {"clean": ("git-lfs clean -- %f",), "smudge": ("git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"),
+                 "process": ("git-lfs filter-process", "git-lfs filter-process --skip")}
+LFS_ENTRIES = (*((key, values[0]) for key, values in _LFS_STANDARD.items()), ("required", "true"))
+# For a checkout on the host: git-lfs, also one of the user's own config, is not started and pointers stay. git-lfs
+# links an object of the project into a new git dir, and a run of the task could then change the project's copy.
+NO_LFS_FILTER = ("-c", "filter.lfs.clean=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=",
+                 "-c", "filter.lfs.required=false")
+
+
+def _lfs_config(repo: Path | str, *args: str) -> str:
+    """A read of the project's own config, "" when the key is not there. Raises ValueError when it cannot be read."""
+    pre, env = pinned(repo)
+    env = {k: v for k, v in env.items() if k not in _LOCATION_ENV}  # an inherited GIT_CONFIG would refuse --local
+    r = subprocess.run(["git", "-C", str(repo), *pre, "config", "--local", "--includes", *args], capture_output=True,
+                       text=True, env=env)
+    if r.returncode not in (0, 1):
+        raise ValueError("the project's git config cannot be read")
+    return r.stdout.strip()
+
+
+def lfs_set_up(repo: Path | str) -> bool:
+    """True when the project's own config has git-lfs entries: moshpit does not push such a project."""
+    if not os.path.lexists(Path(repo) / ".git"):  # no project repo here: the task push reads only the mirror
+        return False
+    return bool(_lfs_config(repo, "--get-regexp", r"^filter\.lfs\."))
+
+
+def lfs_standard(repo: Path | str) -> bool:
+    """True when the project's own config has the standard git-lfs entries."""
+    return all(_lfs_config(repo, "--get", f"filter.lfs.{key}") in values for key, values in _LFS_STANDARD.items())
+
+
+def run_lfs(repo: Path, git_dir: Path, work_tree: Path, *args: str, timeout: float) -> "sandbox.RunResult":
+    """`git lfs <args>` for a task folder that is being made, in the sandbox: no network, and of the project only its
+    objects and LFS objects, read only. git-lfs finds the latter through the folder's alternates, and copies them."""
+    common = repo / ".git"
+    return sandbox.run_project_command(
+        ["git", f"--git-dir={git_dir}", f"--work-tree={work_tree}", "lfs", *args], kind="git", cwd=work_tree,
+        timeout=timeout, ro=[common / "objects", common / "lfs"], rw=[git_dir])
+
+
 # Not `\b`: it also matches after each `-`, and a long value then takes minutes. NUL ends an entry of `config -z`.
 _USERINFO = re.compile(r"(?<![a-z0-9+-])([a-z][a-z0-9+-]*)://([^/\s\0]+)@", re.I)
 
