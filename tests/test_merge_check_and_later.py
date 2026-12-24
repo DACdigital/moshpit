@@ -1,6 +1,7 @@
 """Merge check collisions, and background work that starts after the commit."""
 
 import asyncio
+import gc
 import sqlite3
 import subprocess
 import threading
@@ -417,6 +418,16 @@ def test_later_starts_the_step_once_from_every_thread(later_env, run_from, in_a_
 
     asyncio.run(main())
     assert ran == [("p", 7)]  # and it keeps the decision it was made in
+
+
+def test_a_step_without_a_server_is_dropped_quietly(later_env, caplog, recwarn):
+    flow, _, _ = later_env
+
+    async def step(pid):
+        raise AssertionError("never")
+    flow._later(step, "p")
+    gc.collect()
+    assert not flow.background and caplog.records == [] and [str(w.message) for w in recwarn] == []
 
 
 def test_a_step_after_the_end_of_the_server_is_in_the_log(later_env, caplog):
