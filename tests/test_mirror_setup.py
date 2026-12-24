@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -419,6 +420,58 @@ def test_a_refused_import_whose_row_cannot_be_written_is_not_called_a_set_main(p
     assert project.ref(MAIN) == ""
 
 
+@pytest.mark.parametrize("forge_has_it", [True, False], ids=["fetch", "confirm"])
+def test_a_holding_ref_left_after_its_row_adds_no_second_row(project, monkeypatch, forge_has_it):
+    if not forge_has_it:
+        project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    if not forge_has_it:
+        assert confirm(project, monkeypatch, project.head()) == 0
+    main, rows = project.ref(MAIN), project.audit()
+    run_git(project.clone, "push", "-q", str(project.mirror), f"{main}:{HOLDING}")  # a stop after the row
+    assert project.setup() == 0
+    assert project.audit() == rows and project.ref(HOLDING) == ""
+
+
+def test_every_audit_row_is_written_with_the_mirror_unlocked(project, monkeypatch):
+    """Spec 4.8: the database is never written under the mirror lock, which server code takes inside it."""
+    real, rows = audit.record, []
+
+    def record(conn, pid, action, *args, **kw):
+        with mirror.opened(project.data, PID, "main") if project.mirror.exists() else nullcontext():
+            rows.append(action)  # a lock this thread holds would have refused the open
+        return real(conn, pid, action, *args, **kw)
+
+    monkeypatch.setattr(audit, "record", record)
+    assert project.setup() == 0  # main from the forge
+    shutil.rmtree(project.mirror)
+    sha = project.commit(project.clone, "one.txt")
+    assert project.setup() == 0
+    assert confirm(project, monkeypatch, sha) == 0
+    assert rows == ["mirror create", "mirror import", "mirror fetch", "mirror create", "mirror import", "mirror confirm"]
+
+
+@pytest.mark.parametrize("lost", ["mirror fetch", "mirror confirm"])
+def test_a_rewritten_row_is_written_with_the_mirror_unlocked(project, monkeypatch, lost):
+    if lost == "mirror confirm":
+        project.commit(project.clone, "one.txt")
+    works = failing_audit(monkeypatch, lost)
+    project.setup()
+    if lost == "mirror confirm":
+        confirm(project, monkeypatch, project.head())
+    works()
+    real, rows = audit.record, []
+
+    def record(conn, pid, action, *args, **kw):
+        with mirror.opened(project.data, PID, "main"):
+            rows.append(action)
+        return real(conn, pid, action, *args, **kw)
+
+    monkeypatch.setattr(audit, "record", record)
+    assert project.setup() == 0
+    assert rows == [lost]
+
+
 # ---------------------------------------------------------------- the forge's side
 
 
@@ -630,6 +683,16 @@ def test_a_forge_without_the_main_branch_sets_nothing(project, capsys):
     assert project.setup() == 1
     assert "nothing was set" in capsys.readouterr().err
     assert project.ref(MAIN) == "" and project.ref(HOLDING) == ""
+
+
+def test_a_ready_mirror_with_no_usable_server_main_says_so(project, capsys):
+    assert project.setup() == 0
+    project.forge_commit("b.txt")
+    (project.forge / "shallow").write_text(run_git(project.forge, "rev-parse", "main") + "\n")
+    capsys.readouterr()
+    assert project.setup() == 1
+    err = capsys.readouterr().err
+    assert "main branch could not be found on the server" in err and "task" not in err
 
 
 def test_a_shallow_forge_sets_nothing(project, capsys):
