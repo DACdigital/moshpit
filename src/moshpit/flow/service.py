@@ -16,7 +16,7 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, db, stops
+from moshpit import audit, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
@@ -2139,6 +2139,7 @@ class FlowService:
         note = (note or "").strip()
         if not note:
             raise GateError(422, "NOTE_REQUIRED", "say why the acceptance of the item is waived")
+        db.begin_write(c)  # a decision on the scenarios gate lands before the checks below, or waits
         p = self.project(c, pid)
         if not c.execute("SELECT 1 FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone():
             raise GateError(404, "ITEM_NOT_FOUND", f"no roadmap item {item}")
@@ -2638,6 +2639,28 @@ class FlowService:
                                        role="advisor", agent_id=agent_id, run_id=run_id, payload=payload)
         return cast(dict, res.approval)
 
+    def propose_prompt(self, pid: str, agent_id: str, run_id: str | None, kind: str, oid: str, text: str, reason: str,
+                       *, lead: bool) -> dict:
+        """An agent proposes a new text for its own role or itself, the lead (`lead`: the run says so) for any. The
+        `role` gate decides; returns the approval, already approved when the gate mode applied it at once."""
+        with self.conn() as c:
+            db.begin_write(c)  # the checks and the new gate are one step
+            own = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?", (pid, agent_id)).fetchone()
+            if not own:
+                raise GateError(404, "AGENT_NOT_FOUND", f"agent '{agent_id}' not found")
+            prompt = prompt_edit.proposal(c, pid, kind, oid, text, reason)
+            if not lead and (kind, oid) not in (("agent", agent_id), ("role", own["role_id"])):
+                raise GateError(403, "NOT_YOUR_PROMPT", "you propose only for your own role text and your own extra "
+                                "instructions; for another agent, tell the lead")
+            known = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'role' AND status = 'open'"
+                              " AND json_extract(payload, '$.prompt.kind') = ? AND json_extract(payload, '$.prompt.id') = ?",
+                              (pid, kind, oid)).fetchone()
+            if known:
+                raise GateError(409, "DUPLICATE_GATE", f"{known['id']} already proposes a change of this text; wait for its decision")
+            res = approvals.raise_gate(c, self.bus, pid, "role", f"Prompt change: {kind} {oid}", agent_id=agent_id,
+                                       run_id=run_id, prompt=prompt)
+        return cast(dict, res.approval)
+
     def request_dependency(self, pid: str, agent_id: str, run_id: str, task_id: str, package: str, version: str,
                            reason: str, dev: bool) -> dict:
         """D-29: an agent asks for a Python package. Always the human; moshpit installs it on approval."""
@@ -2821,6 +2844,14 @@ class FlowService:
             return self.question_decided(c, a)
         if a["gate"] == "proposal" and a["status"] in ("approved", "rejected"):
             return self.proposal_decided(c, a)
+        if approvals.is_prompt_change(a) and a["status"] in ("approved", "rejected"):
+            if a.get("run_id"):
+                note, p = (a["decision_note"] or "").strip(), a["payload"]["prompt"]
+                self._later(self.get_mgr().deliver, a["project_id"], a["run_id"],
+                            f"{a['id']}: your proposed text for {p['kind']} {p['id']} was {a['status']}."
+                            + (" It counts from the next run." if a["status"] == "approved" else "")
+                            + (f" {note}" if note else ""))
+            return {"prompt": a["status"]}
         if a["gate"] == "merge" and a["status"] == "rejected" and a["task_id"]:
             return self.merge_rejected(c, a)
         if a["gate"] == "spec" and a["status"] == "rejected":
