@@ -667,7 +667,10 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
                 continue
         visible_path.append(d)
     for tree in toolchain_ro():  # moshpit's own list; uv may link its pythons: judged by where they lead
-        bind_fd(str(Path(tree).resolve()), source="toolchain", writable=False, refuse=False, holds_secret=True,
+        rp = Path(tree).resolve()
+        if _inside(rp, checkouts):
+            continue
+        bind_fd(str(rp), source="toolchain", writable=False, refuse=False, holds_secret=True,
                 inside_secret=True)
     for ro_tree in ro:  # a read-only tree that is HOME, a secret, holds one or is inside a HOME secret is skipped; a
         # symlink in its path is refused. A tree the operator keeps under the data dir (a repo there) is bound.
@@ -698,13 +701,26 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     return a
 
 
+_NODE_VERSION = re.compile(r"v?\d+(\.\d+)*", re.ASCII)
+
+
 def toolchain_ro() -> list[Path]:
-    """Read-only trees every project command may see besides the system dirs and PATH: the python builds that uv
-    manages (a project's .venv/bin/python links into them) and the Playwright browsers. None holds a credential.
-    A fixed list: no env var or config adds a bind, so nothing hidden can be re-exposed from outside the code.
-    Other caches and tools are the call site's own `ro`."""
+    """The one list of tool paths for every sandbox, read-only, besides the system dirs: the python builds that uv
+    manages (a project's .venv/bin/python links into them), the Playwright browsers, `uv` and `uvx` as single files
+    (their folder can hold anything), and the active node: `bin` and `lib` (npm) of its version folder. A node in a
+    folder that is not named after a version is left out: that folder can hold other things too.
+    The names are fixed; only the operator's PATH says where uv and node are. Other caches and tools are the call
+    site's own `ro`."""
     home = Path.home()
-    return [home / ".local/share/uv/python", home / ".cache/ms-playwright"]
+    out = [home / ".local/share/uv/python", home / ".cache/ms-playwright"]
+    # An empty or relative entry means "the folder moshpit happens to be in": never a tool folder.
+    path = ":".join(d for d in os.environ.get("PATH", DEFAULT_PATH).split(":") if d.startswith("/"))
+    found = {name: Path(exe).resolve() for name in ("uv", "uvx", "node") if (exe := shutil.which(name, path=path))}
+    node = found.pop("node", None)
+    out.extend(found.values())
+    if node and node.parent.name == "bin" and _NODE_VERSION.fullmatch(node.parent.parent.name):
+        out.extend([node.parent, node.parent.parent / "lib"])
+    return out
 
 
 def python_runtime() -> list[Path]:
