@@ -18,7 +18,7 @@ ZWJ = "\u200d"
 
 # Neutralising -------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("text", ["hi @@user", "x `@user", "é@user", "ping @user", "(@user)"])
+@pytest.mark.parametrize("text", ["hi @@user", "x `@user", "é@user", "ping @user", "(@user)", "_@user_"])
 def test_a_mention_is_neutralised(text):
     out = forge.neutralise(text)
     assert ZWJ in out and out.replace(ZWJ, "") == text

@@ -49,7 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import edit_scopes, sandbox_enabled
+from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sandbox_enabled, sets_custom_headers
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -572,6 +572,7 @@ class RunManager:
         self._cache_lock = asyncio.Lock()  # a prune never runs while a run takes its task's uv cache
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
+        self._said_headers_ignored = False
         self._launching = 0
         # (project, task) -> launches between the queue and `live`. A count, not a set: resume_run has no TASK_BUSY
         # guard, so two launches for one task can overlap, and the first to end must not clear the other's mark.
@@ -1439,6 +1440,8 @@ class RunManager:
         return sorted(self.queue, key=key)
 
     async def _drain(self) -> None:
+        if (task := asyncio.current_task()) and task.cancelling():  # loop closing: nothing would end what starts now
+            return
         while True:
             nxt = next((e for e in self._ordered() if self._can_start(e)), None)
             if nxt is None:
@@ -1664,6 +1667,8 @@ class RunManager:
         self.live[(e.project_id, e.run_id)] = live
         if e.task_id and live.role_id != "reviewer":  # before the worker starts: see task_push.run_commit
             self.task_run[(e.project_id, e.task_id)] = e.run_id
+        if auth_mode == "api_key" and not self._said_headers_ignored and sets_custom_headers(seat):
+            self._said_headers_ignored, warning = True, HEADERS_IGNORED  # said once while moshpit runs
         if warning:
             log.warning("%s", warning)
             self._event(live, None, "system", {"event": "warning", "message": warning})
