@@ -5,6 +5,7 @@ agents and the ssh in front of the server are fake. Keys are FAKE."""
 import asyncio
 import fcntl
 import json
+import shutil
 import threading
 from types import SimpleNamespace
 
@@ -75,6 +76,94 @@ def test_with_the_flag_off_nothing_changes_at_all(w, monkeypatch, flag):  # noqa
     before = list(w.conn.iterdump()), run_git(w.mirror, "for-each-ref")
     assert noted(w) is None and w.push()["outcome"] == "off" and task_push.not_pushed(w.conn, "p") == [] and w.calls() == []
     assert (list(w.conn.iterdump()), run_git(w.mirror, "for-each-ref")) == before
+
+
+# ---------------------------------------------------------------- the default of the autonomous mode
+
+
+def autonomous(w, **push):
+    w.sql("UPDATE project SET autonomy = 'autonomous'")
+    w.configure(**{"task_branches": None, "branches": None, **push})
+
+
+def test_in_autonomous_mode_a_task_branch_is_pushed_without_a_switch(w):  # noqa: F811
+    sha = w.task()
+    autonomous(w)
+    assert w.push()["outcome"] == "ok" and w.refs() == {"refs/heads/main": w.first, BRANCH: sha}
+    assert task_push.not_pushed(w.conn, "p") == []
+
+
+@pytest.mark.parametrize(("push", "outcome"), [
+    ({"task_branches": False}, "off"), ({"branches": []}, "skipped"), ({"branches": ["main"]}, "skipped")], ids=str)
+def test_what_the_person_wrote_wins_over_the_default(w, push, outcome):  # noqa: F811
+    w.task()
+    autonomous(w, **push)
+    assert w.push()["outcome"] == outcome and w.calls() == []
+
+
+def test_a_switch_to_supervised_while_the_push_asks_the_server_lets_nothing_leave(w):  # noqa: F811
+    w.task()
+    autonomous(w)
+    t, out = w.push_in_a_thread(hold=LS_REMOTE)
+    w.sql("UPDATE project SET autonomy = 'supervised'")
+    w.release(t)
+    assert out["code"] == "SETTINGS_CHANGED" and BRANCH not in w.refs()
+
+
+def no_host_key(w):
+    (w.data / "known_hosts" / "p").unlink()
+
+
+def no_mirror(w):
+    shutil.rmtree(w.mirror)
+
+
+def no_main(w):
+    run_git(w.mirror, "update-ref", "-d", "refs/heads/main")
+
+
+def altered_mirror(w):
+    (w.mirror / "config").write_text("")
+
+
+MISSING = {
+    "no push section": (lambda w: (w.data / "integrations.yaml").unlink(), ("push.remote", "push.key")),
+    "no remote": (lambda w: autonomous(w, remote=None), ("push.remote",)),
+    "a remote that is no ssh address": (lambda w: autonomous(w, remote="https://x@forge.invalid/r.git"), ("push.remote",)),
+    "no key": (lambda w: autonomous(w, key=None), ("push.key",)),
+    "no key file": (lambda w: autonomous(w, key="/no/such/key"), ("push.key",)),
+    "a key of an unknown user": (lambda w: autonomous(w, key="~no-such-user-fake/k"), ("push.key",)),
+    "no confirmed host key": (no_host_key, ("mirror trust-host p",)),
+    "no mirror": (no_mirror, ("mirror setup p",)),
+    "no main in the mirror": (no_main, ("mirror confirm-main",)),
+    "a mirror that cannot be used": (altered_mirror, ("the mirror config or its check file does not match",)),
+    "a file that cannot be read": (lambda w: (w.data / "integrations.yaml").write_text("a: ["), ("integrations.yaml",)),
+}
+
+
+@pytest.mark.parametrize(("change", "says"), MISSING.values(), ids=MISSING)
+def test_in_autonomous_mode_the_page_names_what_the_push_still_needs(w, change, says):  # noqa: F811
+    autonomous(w)
+    change(w)
+    [note] = task_push.not_pushed(w.conn, "p")
+    assert note["title"] == "Task branches are not pushed yet" and all(s in note["text"] for s in says)
+    hints = ("push.remote", "push.key", "trust-host", "mirror setup", "confirm-main")
+    if len(says) == 1:  # only what is missing
+        assert [h for h in hints if h in note["text"]] == [h for h in hints if h in says[0]]
+    assert "no/such" not in note["text"] and "x@" not in note["text"]
+    w.sql("UPDATE project SET autonomy = 'supervised'")
+    assert task_push.not_pushed(w.conn, "p") == []
+
+
+def test_the_page_says_nothing_when_the_push_is_switched_off(w):  # noqa: F811
+    autonomous(w, task_branches=False, remote=None)
+    assert task_push.not_pushed(w.conn, "p") == []
+
+
+def test_a_run_of_an_autonomous_project_without_a_server_leaves_no_audit_row(w):  # noqa: F811
+    w.task()
+    autonomous(w, remote=None, key=None)
+    assert noted(w) is None and w.push()["outcome"] == "off" and w.rows() == []
 
 
 def test_a_run_whose_end_is_not_recorded_is_not_pushed(w):  # noqa: F811

@@ -151,7 +151,8 @@ def test_a_clone_that_is_equal_or_behind_takes_the_forge_main(project, capsys, f
     mine = project.head()
     theirs = project.forge_commit("b.txt") if forge_ahead else mine
     assert project.setup() == 0
-    assert f"main is set to {theirs}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"main is set to {theirs}" in out and "plan files and earlier approved tasks" in out
     assert project.ref(MAIN) == theirs and project.ref(HOLDING) == ""
     assert project.ref("refs/moshpit/forge/main") == ""
     assert project.audit() == [created(), imported(mine), fetched(theirs)]
