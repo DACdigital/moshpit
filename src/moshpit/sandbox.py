@@ -780,13 +780,38 @@ def run_read_paths(workdir: str, own: Sequence[str], deny: Sequence[str], repo: 
     return out
 
 
+MAX_LINKS = 40  # as Linux does in one lookup
+
+
+def steps_to(path: Path) -> list[Path]:
+    """Every folder, link and file that a lookup of the absolute `path` passes, in order; the last one is the real path.
+    Whoever can write in one of them can change what `path` leads to. ValueError for a link loop."""
+    out, at, links = [], Path("/"), 0
+    todo = list(reversed(path.parts[1:]))
+    while todo:
+        part = todo.pop()
+        at = at.parent if part == ".." else at / part
+        out.append(at)
+        if at.is_symlink():
+            links += 1
+            if links > MAX_LINKS:
+                raise ValueError("too many links")
+            target = Path(os.readlink(at))
+            todo += reversed(target.parts[1:] if target.is_absolute() else target.parts)
+            at = Path("/") if target.is_absolute() else at.parent
+    return [*out, at]
+
+
 def operator_read_paths(paths: Sequence[str], deny: Sequence[str], repo: str | None = None) -> list[str]:
-    """The operator's extra read paths for the Bash of an agent run, links followed. BindRefused when one is HOME, the
-    root, above HOME or in a `deny` path, or is in or around the main checkout `repo`: that would open other tasks."""
+    """The operator's extra read paths for the Bash of an agent run. BindRefused when one is HOME, the root, above HOME or
+    in a `deny` path, or is in or around the main checkout `repo`: that would open other tasks. Also when one is a link
+    or passes through one: whoever can change the link would choose what is opened."""
     home, closed = Path(os.path.realpath(Path.home())), names_and_targets([Path(d) for d in deny])
     checkout = Path(os.path.realpath(repo)) if repo else None
     out = [Path(os.path.realpath(p)) for p in paths]
-    for p in out:
+    for named, p in zip(paths, out, strict=True):
+        if os.path.normpath(named) != str(p):
+            raise BindRefused("an extra read path is a link or passes through one")
         if why := _unsafe_source(p, home, closed, inside_secret=True):
             raise BindRefused(f"an extra read path {why}")
         if checkout and (p.is_relative_to(checkout) or checkout.is_relative_to(p)):

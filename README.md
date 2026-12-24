@@ -74,7 +74,6 @@ With the Bash sandbox on, agent Bash reads only:
 - the run's worktree and the repo's `.git`, or the main checkout for a run without a task
 - the run's temporary folder and uv cache
 - `uv` and `uvx`, uv's Python builds, the Playwright browsers and the active Node.js (`bin` and `lib` of a folder named after its version, as nvm makes them)
-
 - the folders and files you add in the user config (`MOSHPIT_CONFIG`), for tools moshpit does not know:
 
   ```yaml
@@ -82,7 +81,7 @@ With the Bash sandbox on, agent Bash reads only:
     read_paths: [/home/me/.pyenv, /home/me/.local/bin/just]
   ```
 
-  Give absolute paths of real folders, not of links. Agents of every project can then read all of it, so name the smallest folder that works. The tool must also be on the `PATH` of moshpit. A change counts from the next run start. No run starts when an entry is missing, is or holds the home folder or the project, or is in a folder agents may not read, or when the config file is inside a project.
+  Give absolute paths of real folders, not of links. Agents of every project can then read all of it, so name the smallest folder that works. The tool must also be on the `PATH` of moshpit. A change counts from the next run start. No run starts when an entry is missing, is a link or passes through one, has one of `* ? [ ] { }` in it, is or holds the home folder, is in or around the project, or is in a folder agents may not read, or when the config file, or a link on the way to it, is inside a project.
 
 The home folder and the rest of the disk are hidden, and so are the git-ignored `.env` and `.env.*` files of the main checkout that exist when the run starts, also those in submodules and other repos inside it. `.env` files in task worktrees are not hidden. `/tmp` is empty for each command. Your global git config does not apply: when a run starts, moshpit gives the repo a neutral git name and email if it has none, and your own commits in that repo then use them too. Agents can still read all of `.git`, with every branch and `.git/config`, so do not keep a token in a remote URL.
 

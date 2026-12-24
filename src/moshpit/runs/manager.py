@@ -226,16 +226,23 @@ def _claude_binaries() -> list[Path]:
     return out
 
 
-def extra_read_paths(c: sqlite3.Connection) -> tuple[str, ...]:
-    """`sandbox.read_paths` of the user config. Refused when the file is in the repo of a project: agents write there."""
+def extra_read_paths(c: sqlite3.Connection, data_dir: Path) -> tuple[str, ...]:
+    """`sandbox.read_paths` of the user config. Refused when the file, or a link or folder on the way to it, is where
+    agents write: the repo of a project, or the run folders and uv caches. The file that was checked is the one read."""
     try:
-        paths = userconfig.sandbox_read_paths()
+        steps = sandbox.steps_to(Path.cwd() / userconfig.path())
+    except (OSError, ValueError):
+        raise RunError(409, "READ_PATHS", "sandbox.read_paths: the user config cannot be found: check the links on the "
+                       "way to it") from None
+    try:
+        paths = userconfig.sandbox_read_paths(steps[-1])
     except userconfig.ConfigError as ex:
         raise RunError(409, "READ_PATHS", str(ex)) from None
-    file = userconfig.path().resolve()
-    if paths and any(file.is_relative_to(Path(r["repo_path"]).resolve()) for r in c.execute("SELECT repo_path FROM project")):
-        raise RunError(409, "READ_PATHS", "sandbox.read_paths works only in a user config outside every project: move "
-                       "the config file")
+    written = [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project")]
+    written += [scratch.root(data_dir), uvcache.root(data_dir)]
+    if paths and any(p.is_relative_to(w) for p in steps for w in written):
+        raise RunError(409, "READ_PATHS", "sandbox.read_paths works only in a user config outside every project and run "
+                       "folder, with no link that passes through one: move the config file")
     return tuple(paths)
 
 
@@ -1579,7 +1586,7 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
-            read_paths = extra_read_paths(c) if sandbox_enabled() else ()
+            read_paths = extra_read_paths(c, self.data_dir) if sandbox_enabled() else ()
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
@@ -1739,7 +1746,7 @@ class RunManager:
                 async with self._cache_lock:
                     cache, held = uvcache.open_task(self.data_dir, live.project_id, live.task_id)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
-                                            closed_roots=(str(closed),))
+                                            closed_roots=(str(closed), str(Path(self.data_dir).resolve())))
             if e.resume_session_id:
                 live.turn_active = bool(live.spec.prompt)
                 live.handle = await self.adapter.resume(SessionRef(e.resume_session_id, live.spec.workdir), live.spec)

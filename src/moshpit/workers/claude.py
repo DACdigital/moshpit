@@ -828,12 +828,15 @@ class ClaudeAdapter:
                 raise SandboxUnavailable("a folder of the run is or holds the home folder, or is a folder agents may not "
                                          "read, so its commands cannot be isolated: move the project or the moshpit "
                                          "data folder") from None
+            beside = [str(Path(spec.scratch).parent)] if spec.scratch else []
             try:
-                readable += project_sandbox.operator_read_paths(spec.read_paths, spec.deny_read, spec.repo)
+                readable += project_sandbox.operator_read_paths(
+                    spec.read_paths, [*spec.deny_read, *beside, *spec.closed_roots], spec.repo)
             except project_sandbox.BindRefused:
-                raise SandboxUnavailable("an entry of sandbox.read_paths in the user config is or holds the home folder "
-                                         "or this project, or is in a folder agents may not read: name a smaller "
-                                         "folder, or the tool itself") from None
+                raise SandboxUnavailable("an entry of sandbox.read_paths in the user config is a link or passes through "
+                                         "one, is or holds the home folder, is in or around this project, or is in a "
+                                         "folder agents may not read: name the real path of a smaller folder, or of "
+                                         "the tool itself") from None
             if _read_only(spec):
                 readable.append(run_env["CLAUDE_CODE_SHELL"])
             path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)
@@ -842,7 +845,6 @@ class ClaudeAdapter:
             run_env["PATH"], names = project_sandbox.run_path(
                 run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo)
             readable += names
-            beside = [str(Path(spec.scratch).parent)] if spec.scratch else []
             sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
                                      "denyRead": ["/", *beside, *spec.closed_roots]}
             kw["sandbox"] = sandbox
