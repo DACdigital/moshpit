@@ -24,8 +24,9 @@ def _plain(args: tuple[str, ...]) -> tuple[str, ...]:
     return (args[0], *PLAIN_DIFF, *args[1:]) if args[0] in DIFF_LIKE else args
 
 
-def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True, env=host_env(repo))
+def git(repo: Path | str, *args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
+    r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True,
+                       env=host_env(repo), timeout=timeout)
     if check and r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
     return r

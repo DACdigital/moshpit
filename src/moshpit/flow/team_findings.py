@@ -6,19 +6,25 @@ says `team_findings: {enabled: true}` for the project. Nothing here may block th
 
 import json
 import sqlite3
+import subprocess
+import time
 import unicodedata
 from pathlib import Path
 
 from moshpit import db
 from moshpit.flow.gitio import branch_sha, git
 from moshpit.flow.paths import normalise_owns
-from moshpit.flow.plan import NOT_BUILDERS
+from moshpit.flow.plan import NOT_BUILDERS, overlaps
+from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.privacy import safe_text
 
 MAX_PER_TASK = 3
 MAX_FILES = 5
 MAX_TEXT = {"fact": 300, "checked": 150}
+MAX_CHECKED = 20  # matches checked for staleness per read
+CHANGED_SHARE = 0.3  # of the lines a file had at the merge
+READ_BUDGET_S = 5.0  # for all the git calls of one read
 
 
 def enabled(data_dir: Path | str, project_id: str, role_id: str | None) -> bool:
@@ -94,3 +100,54 @@ def merged(conn: sqlite3.Connection, project_id: str, task_id: str, commit: str)
     """The task merged: its findings are true on main from `commit` on. The caller commits."""
     conn.execute("UPDATE team_finding SET base_commit = ? WHERE project_id = ? AND task_id = ? AND state = 'active'",
                  (commit, project_id, task_id))
+
+
+def _stale(repo: str, base: str, main: str, path: str, deadline: float) -> bool:
+    """True when `path` is gone from `main`, or changed since `base` in more than CHANGED_SHARE of its lines."""
+    def run(*args: str) -> str:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        return git(repo, *args, timeout=left).stdout
+
+    if not run("ls-tree", "-z", main, "--", path).startswith("100"):
+        return True
+    changed = run("diff", "--numstat", "--no-renames", base, main, "--", path).split()
+    if not changed:
+        return False
+    if changed[0] == "-":  # binary
+        return True
+    empty = run("hash-object", "-t", "tree", "/dev/null").strip()
+    lines = run("diff", "--numstat", "--no-renames", empty, base, "--", path).split()
+    return int(changed[0]) + int(changed[1]) > CHANGED_SHARE * (int(lines[0]) if lines else 0)
+
+
+def matching(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: str, task_id: str,
+             owns: list[str] | None, *, budget_s: float = READ_BUDGET_S) -> list[dict]:
+    """The merged, fresh findings of other tasks about files under `owns`: exact files first, then files in an
+    owned folder, newest first in each group. `matched` holds the files that fit. When git cannot say whether a
+    finding is still true, it is left out."""
+    if not owns:
+        return []
+    exact, inside = [], []
+    for row in conn.execute("SELECT * FROM team_finding WHERE project_id = ? AND task_id != ? AND state = 'active'"
+                            " AND base_commit IS NOT NULL ORDER BY rowid DESC", (project_id, task_id)):
+        files = json.loads(row["files"])
+        matched = [f for f in files if overlaps(owns, [f])]
+        if matched:
+            found = {**dict(row), "files": files, "matched": matched,
+                     "fact": _clean(row["fact"]), "checked": _clean(row["checked"])}
+            (exact if set(matched) & {o.strip("/") for o in owns} else inside).append(found)
+    deadline = time.monotonic() + budget_s
+    fresh = []
+    try:
+        main = branch_sha(repo, main_branch)
+    except GateError:
+        return []
+    for found in (exact + inside)[:MAX_CHECKED]:
+        try:
+            if not any(_stale(repo, found["base_commit"], main, f, deadline) for f in found["files"]):
+                fresh.append(found)
+        except (GateError, OSError, subprocess.SubprocessError, ValueError):  # TimeoutError is an OSError
+            continue
+    return fresh
