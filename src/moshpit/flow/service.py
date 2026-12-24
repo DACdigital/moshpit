@@ -20,7 +20,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
@@ -1510,6 +1510,7 @@ class FlowService:
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
                 if t["status"] not in ("review", "building"):
                     raise GateError(409, "BAD_TASK_STATE", f"task {tid} is {t['status']}; checks run in building or review")
+                self._take_over(c, p, tid)
                 return checks.run_checks(c, self.bus, p, t, mgr.data_dir, timeout=self.check_timeout)
         self.checking[(pid, tid)] = "tests"
         try:
@@ -1811,6 +1812,13 @@ class FlowService:
         """Start the reviewer agent on the task branch (it reads the diff and may run tests)."""
         with self.conn() as c:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
+        if t["status"] == "review" and takeover.has_own_folder(p, tid):
+            def work():
+                with self.conn() as c:
+                    self._take_over(c, p, tid)
+            await asyncio.to_thread(work)
+        with self.conn() as c:
+            p, t = self.project(c, pid), tasks.get(c, pid, tid)
             if t["status"] != "review":
                 raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
             reviewer = self.pick_agent(c, pid, "reviewer")
@@ -1971,6 +1979,7 @@ class FlowService:
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         if t["status"] != "review":
             raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
+        self._take_over(c, p, tid)
         ok, why = checks.passing(c, p, t)
         if not ok:
             raise GateError(409, "CHECKS_REQUIRED", f"task {tid}: {why}")
@@ -2333,6 +2342,11 @@ class FlowService:
         assert res.approval is not None  # human-only, so never denied
         return res.approval
 
+    def _take_over(self, c, p: dict, tid: str) -> None:
+        """The task's branch in the project repo, up to date, before a step that reads it (`flow/takeover.py`)."""
+        if takeover.has_own_folder(p, tid):
+            takeover.bring_up_to_date(c, self.bus, p, tid, data_dir=self.get_mgr().data_dir)
+
     def ask_merge(self, c, pid: str, tid: str) -> dict:
         """`request_merge` for a person."""
         try:
@@ -2349,6 +2363,11 @@ class FlowService:
         approved = bool(gate and gate["status"] == "approved")
         commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"]) if approved else None
         try:
+            if gate:
+                self._take_over(c, self.project(c, pid), tid)
+                if approved and approvals.get(c, pid, gate["id"])["status"] != "approved":
+                    raise GateError(409, "BRANCH_REWRITTEN", f"task {tid}: the task branch was rewritten, so the "
+                                    "approval is withdrawn; ask for the merge again")
             return self._merge(c, pid, tid)
         except GateError as e:
             if approved:

@@ -1,4 +1,4 @@
-"""Takes the commits of a task that has its own git folder into the project repo. Nothing calls it yet.
+"""Takes the commits of a task that has its own git folder into the project repo.
 The task folder is not trusted: its `task/<id>` is a claim, read and sent from inside the project-command sandbox. The
 project repo checks every object. Host git never runs in the folder.
 
@@ -18,7 +18,9 @@ from typing import IO, Any
 from moshpit import audit, db, gitsafe, mirror, mirror_import
 from moshpit.flow.gitio import REPO_LOCK, git
 from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
 from moshpit.safe_read import FileMissing, ReadError, unlink_under
+from moshpit.worktree import WorktreeManager
 
 MESSAGES = {
     "agent_repo": "the task folder or the project repo is not one that moshpit can read",
@@ -186,6 +188,24 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
         except gitsafe.RunnerError:  # a time or output limit, or an old git
             raise TakeoverRefused("import_failed") from None
     return sha
+
+
+def _folders(project: dict) -> WorktreeManager:
+    return WorktreeManager(project["repo_path"], project["worktree_dir"], project["main_branch"])
+
+
+def has_own_folder(project: dict, task_id: str) -> bool:
+    return _folders(project).is_own(task_id)
+
+
+def bring_up_to_date(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, *,
+                     data_dir: Path | str) -> None:
+    """Take over the task's branch before a step that reads it from the project repo. Nothing for a task whose folder
+    is a worktree: its branch is there already. `conn` as for `take_over`. A refusal stops the step, as a GateError."""
+    try:
+        take_over(conn, bus, project, task_id, _folders(project).path_for(task_id), data_dir=data_dir)
+    except TakeoverRefused as e:
+        raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {e}") from None
 
 
 def drop_replaced(repo: Path | str, task_id: str) -> None:

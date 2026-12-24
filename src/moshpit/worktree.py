@@ -92,6 +92,15 @@ class WorktreeManager:
     def path_for(self, task_id: str) -> Path:
         return self.root / task_id
 
+    def is_own(self, task_id: str) -> bool:
+        """True when the task's folder has its own git dir (`create_own`): the project does not list the folder as a
+        worktree and keeps a base ref for it. Both are read from the project, never from the folder."""
+        try:
+            gitsafe.registered_gitdir(self.repo, self.path_for(task_id))
+        except ValueError:
+            return gitsafe.run(self.repo, "show-ref", "--verify", "--quiet", f"refs/moshpit/base/{task_id}").returncode == 0
+        return False
+
     def create(self, task_id: str) -> Worktree:
         path = self._new_path(task_id)
         if self.setup and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
