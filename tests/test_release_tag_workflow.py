@@ -50,7 +50,9 @@ def test_the_workflow_triggers_still_include_pull_requests_but_the_job_is_not_on
 
 
 def test_the_job_waits_for_every_job_that_runs_on_a_push(wf, job):
-    on_push = {n for n, j in wf["jobs"].items() if n != "release-tag" and "pull_request" not in str(j.get("if", ""))}
+    on_push = {n for n, j in wf["jobs"].items()
+               if n != "release-tag" and "github.event_name == 'pull_request' &&" not in " ".join(str(j.get("if", "")).split())
+               and str(j.get("if", "")) != "github.event_name == 'pull_request'"}
     needs = job["needs"]
     needs = {needs} if isinstance(needs, str) else set(needs)
     assert on_push and needs == on_push
