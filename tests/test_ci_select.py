@@ -108,7 +108,9 @@ def test_every_test_runs_when_nothing_changed_or_a_guard_is_gone(repo):
 
 @pytest.mark.parametrize("pattern", ci_select.RUNS_ALL)
 def test_every_entry_of_the_list_matches_a_file_of_the_repo(pattern):
-    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    # In a CI container the checkout has another owner than the test user, and the test HOME has no safe.directory.
+    tracked = subprocess.run(["git", "-c", f"safe.directory={ROOT}", "ls-files"], cwd=ROOT,
+                             capture_output=True, text=True, check=True).stdout
     assert any(ci_select.fnmatch.fnmatchcase(path, pattern) for path in tracked.splitlines())
 
 
