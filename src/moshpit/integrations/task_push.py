@@ -345,7 +345,21 @@ def why_not(conn: sqlite3.Connection, pid: str, task_id: str, run_id: str, sha: 
             with conn:
                 _keep(conn, pid, task_id, run_id, sha)
         return e.text.removeprefix("Not pushed: ")
-    return "" if is_on(conn, pid) else "the push of task branches was switched off"
+    return "" if is_on(conn, pid) else "the push of task branches was switched off. The next push of this task tries again."
+
+
+def adds_nothing(conn: sqlite3.Connection, project: dict, task: dict, sha: str, stopping: threading.Event | None) -> bool:
+    """The pushed `sha` has no commit of the task itself. False when that cannot be told."""
+    pid, data_dir = project["id"], config.data_dir_of(conn)
+    try:
+        settings = _settings(conn, data_dir, pid, f"task/{task['id']}")
+        if settings is None or data_dir is None:
+            return False
+        with sandbox.stoppable(stopping or threading.Event()):
+            return mirror_remote.adds_nothing(data_dir, pid, project["main_branch"], remote=settings.remote,
+                                              start=task["base_commit"], sha=sha)
+    except (_Stop, config.ConfigError, mirror.MirrorUnavailable):
+        return False
 
 
 def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
@@ -365,19 +379,19 @@ def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
 
 
 def _last_pushes(conn: sqlite3.Connection, pid: str) -> list[sqlite3.Row]:
-    """The last push of each task under work: id, title, code, text."""
+    """The last push of each task under work: id, title, code, text, sha."""
     marks, quiet = ",".join("?" * len(PUSHABLE)), ",".join("?" * len(QUIET))
     return conn.execute(
-        "SELECT t.id, t.title, json_extract(a.detail, '$.code') AS code, json_extract(a.detail, '$.text') AS text"
-        " FROM (SELECT object_id, MAX(id) AS id FROM audit_event WHERE project_id = ? AND action = ?"
+        "SELECT t.id, t.title, json_extract(a.detail, '$.code') AS code, json_extract(a.detail, '$.text') AS text,"
+        " json_extract(a.detail, '$.commit') AS sha FROM (SELECT object_id, MAX(id) AS id FROM audit_event WHERE project_id = ? AND action = ?"
         f" AND json_extract(detail, '$.code') NOT IN ({quiet}) GROUP BY object_id) last"
         " JOIN audit_event a ON a.id = last.id JOIN task t ON t.project_id = ? AND t.id = last.object_id"
         f" WHERE t.status IN ({marks}) ORDER BY t.rowid", (pid, ACTION, *QUIET, pid, *PUSHABLE)).fetchall()
 
 
-def pushed(conn: sqlite3.Connection, pid: str) -> list[str]:
-    """The tasks under work whose last push left their commit on the server."""
-    return [r["id"] for r in _last_pushes(conn, pid) if r["code"] in DONE]
+def pushed(conn: sqlite3.Connection, pid: str) -> list[tuple[str, str]]:
+    """The tasks under work whose last push left their commit on the server, with that commit."""
+    return [(r["id"], r["sha"]) for r in _last_pushes(conn, pid) if r["code"] in DONE]
 
 
 def run_commit(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str,

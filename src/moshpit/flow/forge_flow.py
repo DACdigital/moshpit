@@ -4,13 +4,17 @@ The adapter makes the network call and writes its audit row. This module writes 
 write transaction that starts after the network call is over, never across it. Every write is one conditional UPDATE
 on the states it may start from, so a concurrent writer's later state is never moved back."""
 
+import json
 import sqlite3
 import threading
 
-from moshpit import db
+from moshpit import audit, db
 from moshpit.integrations import config, forge, forge_config, task_push
 
 PR_FAILED = "pr_failed"
+ACTION = "forge pr"  # the audit action of every step
+STOPPED = "stopped: "  # how the reason of a step starts that a stop held back
+AGAIN = "The next push of this task tries again."
 # The closed sets of the forge spec (task columns forge_state and forge_error).
 FORGE_STATES = ("pending", "pushed", "pr_open", "pr_ready", "merging", "merged_on_forge", "synced")
 FORGE_ERRORS = ("push_failed", "pr_failed", "merge_refused", "merge_failed", "sync_failed", "not_approved")
@@ -103,26 +107,50 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
                     runner=forge.default_runner, stopping: threading.Event | None = None) -> dict | None:
     """Open the task's pull request once its commit `sha` is on the server. None when there is nothing to do: not wanted,
     not set up (`waiting` says so), or the task has one, also one that a person closed. Asked again before each call: a
-    stop lets nothing more leave."""
+    stop lets nothing more leave. A commit that adds nothing to main waits for the task's first one: GitHub refuses it."""
     mode, task = _wanted(conn, project), _fresh(conn, project, {"id": task_id})
     if mode is None or not mode.on or task.get("pr_number"):
         return None
     if task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
         return None
+    if task_push.adds_nothing(conn, project, task, sha, stopping):
+        if _last(conn, project["id"], task_id).get("empty") != sha:
+            audit.record(conn, project["id"], ACTION, "task", task_id, {"task": task_id, "step": "create", "outcome": "skipped",
+                         "reason": "the task has no commit of its own yet", "empty": sha}, actor_type="moshpit", actor_id="moshpit")
+            conn.commit()
+        return None
 
     def guarded(argv, **kw):
         if why := task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
-            raise forge.ForgeError(why)
+            raise forge.ForgeError(STOPPED + why)
         return runner(argv, **kw)
     return ensure_pr(conn, project, task, runner=guarded)
 
 
-def _plain(reason: str) -> str:
-    """A reason for the page. What `gh` printed stays in the audit row: it holds words of the server."""
-    if not reason.startswith("gh "):
-        return reason
-    status = forge.http_status(reason)
-    return f"GitHub did not do it (HTTP {status})" if status else "GitHub did not do it"
+def _last(conn: sqlite3.Connection, pid: str, task_id: str) -> dict:
+    """The last audit row of the task's pull request step."""
+    row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?"
+                       " ORDER BY id DESC LIMIT 1", (pid, ACTION, task_id)).fetchone()
+    return json.loads(row["detail"]) if row else {}
+
+
+def _failure(reason: str) -> str:
+    """The end of the page's sentence for a failed step. Only a reason moshpit wrote is shown as it is; the audit row keeps
+    the others."""
+    if reason.startswith(STOPPED):  # it says itself when it goes on
+        return f": {reason.removeprefix(STOPPED)}"
+    if reason.startswith((forge.CREDENTIAL, forge.TOKEN_REFUSED)):
+        why = reason
+    elif reason.startswith("gh "):
+        status = forge.http_status(reason)
+        why = f"GitHub did not do it (HTTP {status})" if status else "GitHub did not do it"
+    elif reason.startswith("TimeoutExpired:"):
+        why = "GitHub did not answer in time"
+    elif reason.startswith("FileNotFoundError:"):
+        why = "moshpit could not start `gh`; is it installed?"
+    else:
+        why = "moshpit could not open it; the audit log says why"
+    return f": {why}. {AGAIN}"
 
 
 def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
@@ -138,14 +166,11 @@ def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
             why = (f"Missing: a forge section in {config.FILE} with kind: github, host: github.com, the name of a token "
                    "file and approved: {by, at}.")
         return [*out, {"id": "", "title": "Pull requests are not opened yet", "text": why}]
-    for tid in task_push.pushed(conn, pid):
-        task = _fresh(conn, project, {"id": tid})
-        if not task["pr_number"]:
-            last = conn.execute("SELECT json_extract(detail, '$.reason') FROM audit_event WHERE project_id = ? AND action ="
-                                " 'forge pr' AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
-            why = f": {_plain(last[0])}" if last and task["forge_error"] == PR_FAILED else ""
-            out.append({"id": tid, "title": task["title"],
-                        "text": f"No pull request yet{why}. The next push of this task tries again."})
+    for tid, sha in task_push.pushed(conn, pid):
+        task, last = _fresh(conn, project, {"id": tid}), _last(conn, pid, tid)
+        if not task["pr_number"] and last.get("empty") != sha:
+            why = _failure(last.get("reason") or "") if task["forge_error"] == PR_FAILED else f". {AGAIN}"
+            out.append({"id": tid, "title": task["title"], "text": f"No pull request yet{why}"})
     return out
 
 

@@ -1272,12 +1272,12 @@ class FlowService:
                 return
             async with self._push_locks[pid]:
                 out = await _in_daemon_thread(work)
+                if out["outcome"] != "off":
+                    publish(self.bus, pid, "push", task_id=tid, outcome=out["outcome"], code=out["code"])
                 task = await _in_daemon_thread(open_pr) if out["code"] in task_push.DONE else None
         except Exception as e:  # noqa: BLE001 - nobody awaits this step; the type only, the text may name a path
             log.warning("the push of a task branch did not run: %s", type(e).__name__)
             return
-        if out["outcome"] != "off":
-            publish(self.bus, pid, "push", task_id=tid, outcome=out["outcome"], code=out["code"])
         if task:
             tasks.publish_task(self.bus, pid, task)
 

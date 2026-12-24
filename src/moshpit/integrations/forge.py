@@ -464,6 +464,9 @@ def safe_reason(text: str | None, token: str | None = None) -> str:
     return _ABS_PATH.sub("<path>", clean(s)).replace("\n", " ")[:300]
 
 
+# How a reason starts that moshpit wrote itself, so a page may show it. Any other can hold words of `gh` or the server.
+CREDENTIAL = "the title or the description of the task has a credential"
+TOKEN_REFUSED = "token file refused: "
 TITLE_MAX = 256
 BODY_MAX = 65_000  # GitHub refuses 65536 and more
 _ZWJ = "\u200d"
@@ -484,7 +487,7 @@ def neutralise(text: str) -> str:
 
 
 def pr_title(task: dict) -> str:
-    return neutralise(clean(f"{task['id']}: {task['title']}").replace("\n", " "))[:TITLE_MAX].rstrip()
+    return neutralise(_ABS_PATH.sub("<path>", clean(f"{task['id']}: {task['title']}")).replace("\n", " "))[:TITLE_MAX].rstrip()
 
 
 def pr_body(task: dict, criteria: list[str] | None = None) -> str:
@@ -581,7 +584,7 @@ def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, ca
         try:
             token = cfg.token()
         except ValueError as e:  # TokenFileError: its text has no path and no token
-            reason = f"token file refused: {e}"
+            reason = f"{TOKEN_REFUSED}{e}"
             _try_audit(conn, project, task, step, "refused", reason)
             return {"ok": False, "kind": "refused", "reason": reason}
         got = call(GitHubPulls(cfg.owner_repo, token, runner, data_dir_of(conn)))
@@ -601,11 +604,12 @@ def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_ru
     in_transaction: the caller has a database write open; nothing was called or committed. A credential in the text
     is a refusal before any call."""
     def call(gh: GitHubPulls) -> dict:
-        title, body = pr_title(task), pr_body(task, criteria)
-        raw = [task["title"], task.get("description") or "", *(criteria or [])]  # as written, and as it would be sent
-        if kind := push_scan.credential_in("\n".join([*raw, title, body])):
-            raise ForgeError(f"the title or the description of the task has a credential ({kind})")
-        return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], title, body, draft)
+        # The text as written: the cleaning only removes and replaces, so it can hide a key from the check, not make one.
+        raw = "\n".join([task["title"], task.get("description") or "", *(criteria or [])])
+        if kind := push_scan.credential_in(raw):
+            raise ForgeError(f"{CREDENTIAL} ({kind})")
+        return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], pr_title(task),
+                            pr_body(task, criteria), draft)
     return _guarded(conn, project, task, cfg, "create", runner, call,
                     lambda got: "created" if got["created"] else "reused an open pull request")
 
