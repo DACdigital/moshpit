@@ -708,8 +708,8 @@ _NODE_VERSION = re.compile(r"v?\d+(\.\d+)+", re.ASCII)
 
 
 def _in_tool_config(p: Path) -> bool:
-    """Agent and tool config: never a tool folder for a command."""
-    return _inside(p, [Path.home() / ".claude", Path.home() / ".config"])
+    """Agent and tool config, also where a linked config folder leads: never a tool folder for a command."""
+    return _inside(p, _names_and_targets([Path.home() / ".claude", Path.home() / ".config"]))
 
 
 def toolchain_ro() -> list[Path]:
