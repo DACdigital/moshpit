@@ -170,7 +170,7 @@ def _resolve(policy: Policy, gate: str, role: str | None, action: str | None) ->
     stricter = [r for r in rules if r.mode != "auto" or r.action_pattern in (None, "Bash", "Bash(*)")]
     exact = [r for r in rules if _names_chain(r, text) and r.role_id in (None, role)]
     if not is_compound(text):
-        return _resolve_one(policy, rules if parts else stricter, role, action, written=parts[0] if parts else None)
+        return _resolve_one(policy, rules, role, action, written=parts[0] if parts else None)
     if exact:
         found = [("auto", 1 if exact[0].role_id else 2, exact[0].reviewer_role)]
     elif parts is None:

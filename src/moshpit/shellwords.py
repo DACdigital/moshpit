@@ -274,8 +274,6 @@ def read_strictly(command: str) -> _Reading | None:
             word = None
             raw.append(c)
         elif c == "#" and word is None:
-            if target:
-                return None
             i = n if (at := command.find("\n", i)) < 0 else at
             continue
         elif c in "<>" or c == "&" and nxt == ">":
@@ -289,9 +287,7 @@ def read_strictly(command: str) -> _Reading | None:
                 i = m.end()
                 continue
             if c == "<":
-                if nxt and nxt in "<>&(":
-                    return None  # a heredoc, a here-string, `<>`, `<&` or a process substitution
-                operator = c
+                operator = c  # one `<`: what would make it a heredoc, `<>`, `<&` or `<(` finds no file and ends below
             else:
                 operator = _WRITE.match(command, i).group(0)  # type: ignore[union-attr]
                 out.writes = True

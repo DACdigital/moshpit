@@ -94,6 +94,20 @@ UNSURE = [
     "git add x\rcat y",
     "git commit -F - <<'EOF'\nm\nEOF",
     "git add x <<<y",
+    "git add x <>y",
+    "git add x <&1",
+    "cat y (git add x)",
+    "((git add x))",
+    "git add x)",
+    "git add x) ; (git add y",
+    "(git add x",
+    "(git add x) git add y",
+    "git add x >",
+    "git add x '",
+    'git add "x',
+    'git add "`cat y`"',
+    'git add $"x"',
+    "git add " + "x" * 9000,
 ]
 
 
@@ -252,3 +266,13 @@ def test_a_quoted_command_word_is_not_the_command_the_rule_names():
     for command in ('"git add/y"', "'git add' y"):
         assert not _bash(command)
         assert _mode(AUTO, command) == "human"
+
+
+def test_an_exact_chain_rule_of_another_role_covers_nothing():
+    policy = Policy(rules=[Rule("risky", "auto", "ops", f"Bash({CHAIN})")], default_mode="human")
+    assert _mode(policy, CHAIN) == "human"
+
+
+def test_a_blanket_auto_rule_still_holds_for_a_command_that_cannot_be_read():
+    assert _mode(_policy(("auto", "Bash")), "git add $(cat y)") == "auto"
+    assert _mode(_policy(("auto", "Bash(git*)")), "git add $(cat y)") == "human"
