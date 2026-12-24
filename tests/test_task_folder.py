@@ -157,6 +157,7 @@ def test_a_create_that_fails_leaves_nothing(repo, tmp_path, monkeypatch):
     with pytest.raises(WorktreeError, match="git reset"):
         m.create_own("T-1")
     assert not m.path_for("T-1").exists() and set(refs(repo)) == {"refs/heads/main"}
+    assert not (repo / ".git/moshpit/new/T-1").exists()
 
 
 def around(monkeypatch, name, word, then):
@@ -211,12 +212,14 @@ def test_a_task_branch_that_is_a_symbolic_ref_is_refused(repo, target):
 def test_git_never_runs_on_a_git_dir_inside_the_worktree_dir(repo, monkeypatch):
     m = WorktreeManager(repo)
     used, real = [], gitsafe.run_new
+    (repo / ".git/moshpit/new/T-1/.git/hooks").mkdir(parents=True)  # what a crash left
+    (repo / ".git/moshpit/new/T-1/.git/hooks/old").write_text("x\n")
     monkeypatch.setattr(gitsafe, "run_new", lambda where, *a, **k: used.append(where) or real(where, *a, **k))
     path = m.create_own("T-1").path
     assert used and not [d for d in used if d.is_relative_to(m.root)]
     assert run_git(path, "config", "--local", "core.bare") == "false" and run_git(path, "status", "--porcelain") == ""
     assert "core.worktree" not in run_git(path, "config", "--local", "--list")
-    assert not (repo / ".git/moshpit/new/T-1").exists()
+    assert not (repo / ".git/moshpit/new/T-1").exists() and not (path / ".git/hooks").exists()
 
 
 def test_a_folder_that_somebody_else_made_meanwhile_is_left_alone(repo, monkeypatch):
