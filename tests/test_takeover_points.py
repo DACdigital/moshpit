@@ -282,3 +282,9 @@ def test_work_started_by_a_step_in_a_thread_reaches_the_loop(manual, monkeypatch
         f.c.portal.call(flow.scenarios_write, "demo", "agent", "US-1", [], None)
 
     f.until(lambda: later, "the work started from the thread ran")
+
+
+def test_an_mcp_decision_for_a_project_that_is_not_there_says_so(manual):  # noqa: F811
+    failed, said = Mcp(manual).call("decide", project_id="nope", approval_id="A-1", outcome="approve", reason="r")
+
+    assert failed and "project 'nope' not found" in str(said)
