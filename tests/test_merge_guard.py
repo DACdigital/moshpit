@@ -11,6 +11,7 @@ import pytest
 from moshpit import db
 from moshpit.flow import merge
 from moshpit.gates.errors import GateError
+from tests.command_store import set_command
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import build_flow, build_one, flow, manual  # noqa: F401  (fixtures and helper)
@@ -72,7 +73,7 @@ def on_disk(repo):
 
 
 class Case:
-    """One task in review with an approved gate for the commit on its branch."""
+    """One task in review with passing tests and an approved gate for the commit on its branch."""
 
     def __init__(self, conn, repo, *, main=None, branch=None, main_later=None, worktree_dir=".worktrees"):
         self.conn, self.repo = conn, repo
@@ -91,7 +92,9 @@ class Case:
         conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode,"
                      " status, decider_kind, created_at) VALUES ('p','A-1',?,'merge','m','T-1',?,'human','human',"
                      "'approved','human',?)", (db.new_uid(), json.dumps({"head": self.head}), now))
-        conn.commit()
+        conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, ran_at)"
+                     " VALUES ('p',?,'T-1','tests','fake-test',?,'pass',?)", (db.new_uid(), self.head, now))
+        set_command(conn, "test", "fake-test", "p")
 
     def merge(self):
         project = dict(self.conn.execute("SELECT * FROM project WHERE id = 'p'").fetchone())
