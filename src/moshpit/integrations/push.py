@@ -93,8 +93,8 @@ def _pinned_git_dir(repo) -> str | None:
 
     This is a check, not a boundary. Git's files ref backend reads `$GIT_DIR/commondir` even when GIT_COMMON_DIR is
     set (seen with 2.43 and 2.56.1), so only this lstat check stops a commondir, and an agent can write one between the
-    check and the git call (a race). An agent can also point loose refs, `objects` or its fan-out dirs at another repo with no file this
-    function can see. The boundary is `mirror_source`."""
+    check and the git call (a race). An agent can also point loose refs, `objects` or its fan-out dirs at another repo
+    with no file this function can see. The boundary is `mirror_source`."""
     dot_git = os.path.join(repo, ".git")
     try:
         if (not stat.S_ISDIR(os.lstat(dot_git).st_mode) or os.path.lexists(os.path.join(dot_git, "commondir"))

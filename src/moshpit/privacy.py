@@ -406,7 +406,7 @@ def git_env(base: dict | None = None) -> dict:
     Forge tokens are dropped too: a git hook or filter is code of the project."""
     # GIT_CONFIG_* can set user.name or user.email too, on the path where no -c identity is passed.
     env = {k: v for k, v in forge_free_env(base).items()
-           if k not in GIT_IDENTITY_ENV and k not in GIT_LOCATION_VARS and not k.startswith("GIT_CONFIG_")}
+           if k not in GIT_IDENTITY_ENV and k not in GIT_LOCATION_VARS and k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
     # An agent that can write .git can `git replace` a commit; with this set, a commit id always means that commit.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     # A path from an agent or a user is a file name, never a pattern: `a*` must not also match `ab`, and `:(top)` or
