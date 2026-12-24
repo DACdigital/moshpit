@@ -22,15 +22,10 @@ ABSENT = b"000000"
 LINK = b"120000"
 DEFINITION = ".moshpit"
 
-# A merge that changes the definition folder needs a person, whatever the approval mode: its files decide what the agents
-# are told and may run. The exceptions are RECORDS, exact paths. A file belongs there only when moshpit never puts its
-# text in a prompt, never tells an agent to work from it, and takes no command, tool, connector or gate from it.
+# A merge that changes a file in the definition folder needs a person, whatever the approval mode: these files decide what
+# the agents are told and may run, and agents are told to open the folder. There are no exceptions: moshpit commits its
+# own records on main, not on a task branch.
 # tests/test_cli_project_files.py pins what the CLI loads by itself from the rest of the project: nothing.
-RECORDS = frozenset((
-    ".moshpit/discovery/verdict.md",  # written for people, never read back
-    ".moshpit/discovery/roadmap-draft.yaml",  # only shown on the roadmap screen
-    ".moshpit/design/accepted",  # only compared with the database, which decides
-))
 CONFIG_NAMES = ("mcp.json", ".mcp.json")  # in any folder
 
 
@@ -149,7 +144,7 @@ def config_changes(repo: Path | str, main_sha: str, found: list[Change]) -> Conf
     config: list[Change] = []
     others: list[Change] = []
     for c in found:
-        (config if _is_config(c.path) and c.path.decode(errors="replace") not in RECORDS else others).append(c)
+        (config if _is_config(c.path) else others).append(c)
     if not any(_is_config(p) for p in links):
         others = []
     raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config + others)
