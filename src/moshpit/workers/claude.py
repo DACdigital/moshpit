@@ -957,10 +957,21 @@ class ClaudeAdapter:
             # only reads them: moshpit writes both on the host. Only what is there: the CLI puts a stand-in file on a
             # missing path.
             if spec.main_checkout:
-                names = [os.path.join(spec.workdir, name) for name in (".git", ".moshpit")]
-                if os.path.islink(names[1]):  # the rule would hold its target, and the run could replace the link
-                    raise SandboxUnavailable("`.moshpit` in the project folder is a link, so a run there could replace "
-                                             "it: make it a plain folder")
+                # A run with no task of its own writes no task folder. The top folder that holds them is made first:
+                # the rule holds only what is there when the run starts.
+                tops = [os.path.join(spec.workdir, name) for name in dict.fromkeys((".worktrees", spec.task_root))]
+                for top in tops:
+                    try:
+                        with contextlib.suppress(FileExistsError):
+                            os.mkdir(top)
+                    except OSError:
+                        raise SandboxUnavailable("the folder for the task folders cannot be made in the project "
+                                                 "folder") from None
+                names = [*(os.path.join(spec.workdir, name) for name in (".git", ".moshpit")), *tops]
+                for named in names:  # the rule would hold the target of a link, and the run could replace the link
+                    if os.path.islink(named):
+                        raise SandboxUnavailable(f"`{os.path.basename(named)}` in the project folder is a link, so a "
+                                                 "run there could replace it: make it a plain folder")
                 sandbox["filesystem"]["denyWrite"] = [p for p in map(os.path.realpath, names) if os.path.exists(p)]
             elif borrowed:  # the task's own git folder stays writable, but not what makes git run or read elsewhere
                 own_git = os.path.join(os.path.realpath(spec.workdir), ".git")

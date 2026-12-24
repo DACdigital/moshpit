@@ -296,6 +296,12 @@ def _deploy_keys(c, data_dir) -> list[Path]:
     return out
 
 
+def _task_root(project: dict) -> str:
+    """The top folder of the project that holds its task folders."""
+    mgr = WorktreeManager(project["repo_path"], project["worktree_dir"])
+    return mgr.root.relative_to(mgr.repo).parts[0]
+
+
 def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     """What a run must not read: moshpit's own source (when run from a checkout), its data dir, the private home
     files (sandbox.private_home_paths), the repos of the other projects, and MOSHPIT_DENY_READ (paths split by
@@ -1634,7 +1640,8 @@ class RunManager:
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
-            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths)
+            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
+            task_root=_task_root(project))
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,

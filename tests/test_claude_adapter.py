@@ -550,14 +550,33 @@ def test_only_a_main_checkout_run_has_its_own_folders_closed(tmp_path, main, the
     link.symlink_to(tmp_path)
     asyncio.run(go())
     denied = sdk.clients[0].options.sandbox["filesystem"].get("denyWrite", [])
-    assert denied == [str(tmp_path.resolve() / name) for name in closed]
+    assert denied == [str(tmp_path.resolve() / name) for name in (*closed, *((".worktrees",) if main else ()))]
 
 
-def test_a_main_checkout_run_is_refused_when_moshpit_is_a_link(tmp_path):
+def test_a_main_checkout_run_closes_the_top_folder_of_the_task_folders_and_makes_it(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, main_checkout=True, task_root="build")))
+
+    asyncio.run(go())
+    denied = sdk.clients[0].options.sandbox["filesystem"]["denyWrite"]
+    assert denied == [str(tmp_path.resolve() / name) for name in (".worktrees", "build")]
+    assert (tmp_path / ".worktrees").is_dir() and (tmp_path / "build").is_dir()
+
+
+def test_a_main_checkout_run_is_refused_when_the_task_folders_cannot_be_made(tmp_path):
+    with pytest.raises(SandboxUnavailable, match="cannot be made"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True, task_root="no/such")))
+
+
+@pytest.mark.parametrize("name", [".git", ".moshpit", ".worktrees"])
+def test_a_main_checkout_run_is_refused_when_its_own_folder_is_a_link(tmp_path, name):
     (tmp_path / "real").mkdir()
-    (tmp_path / ".moshpit").symlink_to(tmp_path / "real")
+    (tmp_path / name).symlink_to(tmp_path / "real")
 
-    with pytest.raises(SandboxUnavailable, match="`.moshpit` in the project folder is a link"):
+    with pytest.raises(SandboxUnavailable, match=f"`{name}` in the project folder is a link"):
         asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True)))
 
 

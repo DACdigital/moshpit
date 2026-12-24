@@ -444,11 +444,13 @@ def test_the_kept_ref_of_a_tag_never_moves_main(repo):
     assert refs(repo)["refs/heads/main"] == main and refs(repo)[f"refs/moshpit/kept/T-1/{off}"] == off
 
 
-def test_a_project_command_in_the_folder_reads_the_borrowed_history_and_writes_no_git(repo):
+def test_a_project_command_in_the_folder_reads_the_borrowed_history_and_writes_no_git(repo, monkeypatch):
     """Setup and the mobile check run like this: real bubblewrap."""
     folder = WorktreeManager(repo).create_own("T-1").path
+    (repo / "bin").mkdir()  # a PATH folder of the project stays hidden, as it does from a worktree
+    monkeypatch.setenv("PATH", f"{repo / 'bin'}{os.pathsep}{os.environ['PATH']}")
     script = ('git log -1 --format=%s && echo x > made && ! test -e "$1/config" && test -d "$1/objects" '
-              '&& ! touch "$1/objects/x" 2>/dev/null && ! touch .git/x 2>/dev/null')
+              '&& ! touch "$1/objects/x" 2>/dev/null && ! touch .git/x 2>/dev/null && ! test -e "$1/../bin"')
 
     r = sandbox.run_project_command(["sh", "-c", script, "sh", str(repo / ".git")], kind="setup", cwd=folder,
                                     repo=repo, timeout=60, network="none")

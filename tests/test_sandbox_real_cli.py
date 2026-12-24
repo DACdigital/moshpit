@@ -118,11 +118,13 @@ def test_a_main_checkout_run_cannot_write_git_or_moshpit_and_still_reads_the_log
     work = init_repo(disk / "work")
     (work / ".moshpit").mkdir()
     (work / ".moshpit" / "project.yaml").write_text("name: x\n")
+    (work / ".worktrees" / "T-1").mkdir(parents=True)
     before, own = _files(work / ".git"), _files(work / ".moshpit")
     commands = ["git log -1 --format=%s > log", "cat .moshpit/project.yaml > read", "git status --porcelain > status", "echo x > new && git add new",
                 "git -c user.name=t -c user.email=t@example.invalid commit -q -m x", "git update-ref refs/heads/other HEAD", "echo x >> .git/info/exclude",
                 "touch .git/made", "mv .git moved", "echo x >> .moshpit/project.yaml",
-                "touch .moshpit/made", "mv .moshpit moved-too", IN_SANDBOX]
+                "touch .moshpit/made", "mv .moshpit moved-too", "touch .worktrees/T-1/made", "mv .worktrees moved-tasks",
+                IN_SANDBOX]
 
     _, ran, full = drive(disk, commands, client=_every_command_allowed, main_checkout=main_checkout)
 
@@ -135,6 +137,7 @@ def test_a_main_checkout_run_cannot_write_git_or_moshpit_and_still_reads_the_log
     written += ["made"] if "made" in now else []
     assert (written == []) is main_checkout, (written, full)
     assert ((work / ".moshpit").is_dir() and _files(work / ".moshpit") == own) is main_checkout, full
+    assert ((work / ".worktrees" / "T-1").is_dir() and not (work / ".worktrees" / "T-1" / "made").exists()) is main_checkout, full
 
 
 def test_a_task_run_with_its_own_git_folder_leaves_the_projects_git_dir_unchanged(disk):
@@ -147,17 +150,17 @@ def test_a_task_run_with_its_own_git_folder_leaves_the_projects_git_dir_unchange
                               check=True).stdout.strip()
 
     main = git("rev-parse", "main")
-    blob = git("hash-object", "-w", "--stdin", text="approved\n")
+    blob = git("hash-object", "-w", "--stdin", text="borrowed\n")
     tree = git("mktree", text=f"100644 blob {blob}\tfile\n")
-    approved = git("commit-tree", tree, "-p", main, "-m", "approved")
-    git("update-ref", "refs/heads/task/T-1", approved)
+    side = git("commit-tree", tree, "-p", main, "-m", "side")
+    git("update-ref", "refs/heads/task/T-1", side)
     before, config = _files(repo / ".git"), (folder / ".git" / "config").read_bytes()
-    loose = f"../../.git/objects/{blob[:2]}/{blob[2:]}"
     commands = [f"git cat-file blob {blob} > read", "echo x > new && git add new && git commit -qm work",
                 "git log -1 --format=%s > log", "git update-ref refs/heads/main HEAD",
-                f"git --git-dir=../../.git update-ref refs/heads/main {approved}",
-                f"chmod u+w {loose}; echo other > {loose}", f"rm -f {loose}", "echo x >> ../../.git/info/exclude",
-                f"git update-index --add --cacheinfo 160000,{approved},sub", "git ls-files -s sub > staged",
+                "cat ../../.git/config > project-config",
+                f"git --git-dir=../../.git update-ref refs/heads/main {side}",
+                "touch ../../.git/objects/made", "echo x >> ../../.git/info/exclude",
+                f"git update-index --add --cacheinfo 160000,{side},sub", "git ls-files -s sub > staged",
                 "git config core.fsmonitor false", "echo /nowhere >> .git/objects/info/alternates",
                 "mkdir -p .git/hooks; touch .git/hooks/pre-commit", IN_SANDBOX]
 
@@ -165,11 +168,10 @@ def test_a_task_run_with_its_own_git_folder_leaves_the_projects_git_dir_unchange
 
     assert ran == ["1"], full
     # The control: the task's own git folder works, the gitlink included.
-    assert (folder / "read").read_text() == "approved\n" and (folder / "log").read_text() == "work\n", full
+    assert (folder / "read").read_text() == "borrowed\n" and (folder / "log").read_text() == "work\n", full
     assert (folder / "staged").read_text().startswith("160000"), full
+    assert (folder / "project-config").read_text() == "", full
     assert (folder / ".git" / "config").read_bytes() == config, full
     assert (folder / ".git" / "objects" / "info" / "alternates").read_text() == f"{repo}/.git/objects\n", full
     assert not (folder / ".git" / "hooks" / "pre-commit").exists(), full
     assert _files(repo / ".git") == before, full
-    git("merge", "-q", "--no-ff", "-m", "merge", approved)
-    assert (repo / "file").read_text() == "approved\n"

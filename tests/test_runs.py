@@ -295,6 +295,13 @@ def test_a_bad_read_programs_file_gives_the_run_the_defaults_and_one_audit_row(e
     assert set(json.loads(rows[0]["detail"])) == {"problem"} and text not in json.loads(rows[0]["detail"])["problem"]
 
 
+def test_a_run_is_told_the_top_folder_of_the_projects_task_folders(env):
+    env.conn.execute("UPDATE project SET worktree_dir = 'build/trees'")
+    env.conn.commit()
+    _start_lead(env)
+    assert env.sdk.specs[-1].task_root == "build"
+
+
 def test_a_read_programs_file_adds_its_programs_to_the_run(env):
     from moshpit.workers.readonly import DEFAULT_PROGRAMS, PROGRAMS_FILE
     env.mgr.data_dir.mkdir(parents=True, exist_ok=True)
