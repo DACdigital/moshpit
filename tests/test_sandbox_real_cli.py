@@ -32,7 +32,8 @@ def disk():
         yield Path(folder)
 
 
-def drive(folder, commands, path_front=None, client=None, main_checkout=False, api_key="fake-key", keys=None):
+def drive(folder, commands, path_front=None, client=None, main_checkout=False, api_key="fake-key", keys=None,
+          mode="build"):
     """One run of the real CLI in `folder/work`: the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
     work, config = folder / "work", folder / "config"
@@ -48,7 +49,7 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, a
         # The suite refuses the default SDK client because a session costs money and needs a seat; this one has neither.
         adapter = ClaudeAdapter(client or (lambda options: ClaudeSDKClient(options)))
         handle = await adapter.start(RunSpec(
-            run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode="build", prompt="go",
+            run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode=mode, prompt="go",
             allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env, main_checkout=main_checkout))
         seen = []
         async with asyncio.timeout(90):

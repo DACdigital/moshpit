@@ -13,12 +13,15 @@ from tests.test_sandbox_real_cli import disk, drive  # noqa: F401  (`disk` is a 
 # Built from parts, so that neither this file nor a command line holds the whole value.
 KEY = "-".join(["FAKE", "agent", "shell", "key"])
 
+# A second made-up key, for the CLI's own config file.
+OTHER = "-".join(["FAKE", "config", "key"])
+
 # Run by Bash: looks in its own env, in the env and command line of every process it can see (Bash is one of them) and
 # in every file it was started with already open.
 LOOK = """
 import glob, os
-key = "-".join(["FAKE", "agent", "shell", "key"]).encode()
-found = ["own env" for value in os.environ.values() if key.decode() in value]
+keys = [("-".join(parts)).encode() for parts in (["FAKE", "agent", "shell", "key"], ["FAKE", "config", "key"])]
+found = ["own env" for value in os.environ.values() if any(key.decode() in value for key in keys)]
 read = 0
 for path in glob.glob("/proc/[0-9]*/environ") + glob.glob("/proc/[0-9]*/cmdline"):
     try:
@@ -26,11 +29,12 @@ for path in glob.glob("/proc/[0-9]*/environ") + glob.glob("/proc/[0-9]*/cmdline"
     except OSError:
         continue
     read += 1
-    found += [path] if key in data else []
+    found += [path] if any(key in data for key in keys) else []
 for fd in [int(name) for name in os.listdir("/proc/self/fd") if int(name) > 2]:
     try:
         os.set_blocking(fd, False)
-        found += [f"descriptor {fd}"] if key in os.read(fd, 65536) else []
+        data = os.read(fd, 65536)
+        found += [f"descriptor {fd}"] if any(key in data for key in keys) else []
     except OSError:
         pass
 print("looked at", "some" if read else "no", "processes; found:", found)
@@ -65,6 +69,42 @@ def test_bash_and_a_program_it_starts_cannot_read_the_api_key(disk):  # noqa: F8
     assert signed and set(signed) == {KEY}  # the CLI works, with this key
     assert len(results) == 2 and "ANTHROPIC_BASE_URL" in str(results[0]) and KEY not in str(results), results
     assert "looked at some processes; found: []" in str(results[1]), results
+
+
+def own_config(folder, env: dict) -> None:
+    """The CLI applies the `env` of its own config file over the env it was started with."""
+    config = folder / "config"
+    config.mkdir()
+    (config / ".claude.json").write_text(json.dumps({"env": env}))
+
+
+@pytest.mark.parametrize("env, mode", [
+    ({"ANTHROPIC_API_KEY": OTHER}, "build"),
+    ({"ANTHROPIC_API_KEY": OTHER}, "plan"),
+    ({"ANTHROPIC_CUSTOM_HEADERS": f"x-api-key: {OTHER}"}, "build"),
+    ({"ANTHROPIC_CUSTOM_HEADERS": f"Authorization: Bearer {OTHER}"}, "build"),
+], ids=["a key", "a key, read only", "a key header", "another auth header"])
+def test_a_credential_in_the_clis_own_config_is_not_used(disk, env, mode):  # noqa: F811
+    own_config(disk, env)
+    work = disk / "work"
+    work.mkdir()
+    (work / "look.py").write_text(LOOK)
+    signed: list = []
+
+    _, _, results = drive(disk, ["python3 look.py"], api_key=KEY, keys=signed, mode=mode)
+
+    assert signed and set(signed) == {KEY}
+    assert len(results) == 1 and "looked at some processes; found: []" in str(results[0]), results
+
+
+def test_no_run_starts_with_a_token_in_the_clis_own_config(disk):  # noqa: F811
+    own_config(disk, {"ANTHROPIC_AUTH_TOKEN": OTHER})
+    signed: list = []
+
+    with pytest.raises(RuntimeError, match="API key"):
+        drive(disk, ["true"], api_key=KEY, keys=signed)
+
+    assert signed == []
 
 
 def test_no_request_is_sent_by_a_cli_that_does_not_read_the_key(disk, monkeypatch):  # noqa: F811
