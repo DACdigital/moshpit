@@ -41,7 +41,7 @@ moshpit does not support a project with its own filter (other than git-lfs) and 
 
 A project with its own merge driver is refused too: remove the entry with `git config --local --unset-all merge.<name>.driver`, and git uses its normal merge.
 
-moshpit's git calls do not read your user git config, except `safe.directory`, `core.excludesFile`, the line ending settings (`core.autocrlf`, `core.eol`, `core.safecrlf`) and the standard git-lfs filter.
+moshpit's git calls do not read your user git config, except `safe.directory`, `core.excludesFile`, the line ending settings (`core.autocrlf`, `core.eol`, `core.safecrlf`) and the standard git-lfs filter. What a project sets itself wins over them.
 
 ### Linux sandbox
 
@@ -94,6 +94,15 @@ With the Bash sandbox on, agent Bash reads only:
   Give absolute paths of real folders, not of links. Agents of every project can then read all of it, so name the smallest folder that works. The tool must also be on the `PATH` of moshpit. A change counts from the next run start. No run starts when an entry is missing, is a link or passes through one, has one of `* ? [ ] { }` in it, is or holds the home folder, is in or around the project, or is in a folder agents may not read, or when the config file, or a link on the way to it, is inside a project.
 
 The home folder and the rest of the disk are hidden, and so are the git-ignored `.env` and `.env.*` files of the main checkout that exist when the run starts, also those in submodules and other repos inside it. `.env` files in task worktrees are not hidden. `/tmp` is empty for each command. Your global git config does not apply: when a run starts, moshpit gives the repo a neutral git name and email if it has none, and your own commits in that repo then use them too. Agents can still read all of `.git`, with every branch and `.git/config`, so do not keep a token in a remote URL: the project page warns when it finds one.
+
+With the edit tools, agents edit only files inside their task's worktree, and only with the tools their role lists. They cannot edit the following, at any depth; a person makes such a change, and the agent says so in its report:
+
+- everything in these folders: `.git` (also the `.git` file of a worktree), `.claude`, `.vscode`, `.idea`, `.husky`, `.devcontainer`, `.cargo`, `.yarn`, `.mvn`, `.claude-science`
+- `.config/git`, `.docker/config.json`, `.docker/contexts`, `.docker/cli-plugins`
+- shell and git files: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`, `.zlogout`, `.envrc`, `.gitconfig`, `.gitmodules`
+- tool settings: `.mcp.json`, `.claude.json`, `.ripgreprc`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnp.cjs`, `.pnp.js`, `.pnp.loader.mjs`, `.pnp.data.json`, `.pnpmfile.cjs`, `bunfig.toml`, `.bunfig.toml`, `.bazelrc`, `.bazelversion`, `.bazeliskrc`, `.pre-commit-config.yaml`, `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `gradle-wrapper.properties`, `maven-wrapper.properties`, `.devcontainer.json`, `pyrightconfig.json`
+
+No run starts when the path of a worktree has characters other than letters, digits, spaces and `. _ - + @ = , ( ) ~ # & '`, or a folder name that ends in a space or a dot.
 
 Main settings, all optional:
 
@@ -220,6 +229,7 @@ my-project:
   - The `review_posting` section must be a mapping. The only key is `enabled`, and it must be `true` or `false`; unknown keys are rejected. An empty section counts as missing (on).
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
+- **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
@@ -362,7 +372,7 @@ uv run pre-commit install
 
 `pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet. Do not put tracker ids (`MOSH-n`) in code, comments or tests; a hook and CI fail on them.
 
-GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). Each suite runs as three parallel jobs; the `pytest` and `git matrix (...)` checks are green only when every part succeeded and the parts together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. A second job there, `git-matrix`, runs the whole suite on two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The job also fails on any skipped test outside its short allow list.
+GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). Each suite runs as three parallel jobs on a push to `main`; the `pytest` and `git matrix (...)` checks are green only when the parts they stand for succeeded and together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. The `git matrix` checks cover two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. On a push to `main` each runs the whole suite in three parts. On a pull request, to keep the number of jobs down, git 2.43 runs it in two parts, and `git matrix (latest)` judges the `pytest` parts when the git they ran on has the major.minor of the latest stable (the run's summary says so); otherwise the latest git runs it in two parts of its own (`tools/git_latest.py`). That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The checks also fail on any skipped test outside its short allow list.
 
 Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs all three (the full suite, and the `fail-to-pass` and `guard-mutation` jobs). It installs nothing beyond `uv sync --locked`.
 

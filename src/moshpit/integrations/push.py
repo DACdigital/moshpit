@@ -93,8 +93,8 @@ def _pinned_git_dir(repo) -> str | None:
 
     This is a check, not a boundary. Git's files ref backend reads `$GIT_DIR/commondir` even when GIT_COMMON_DIR is
     set (seen with 2.43 and 2.56.1), so only this lstat check stops a commondir, and an agent can write one between the
-    check and the git call (a race). An agent can also point loose refs, `objects` or its fan-out dirs at another repo with no file this
-    function can see. The boundary is `mirror_source`."""
+    check and the git call (a race). An agent can also point loose refs, `objects` or its fan-out dirs at another repo
+    with no file this function can see. The boundary is `mirror_source`."""
     dot_git = os.path.join(repo, ".git")
     try:
         if (not stat.S_ISDIR(os.lstat(dot_git).st_mode) or os.path.lexists(os.path.join(dot_git, "commondir"))
@@ -315,8 +315,10 @@ def _env(cfg, data_dir=None, pid: str = "") -> dict:
     for a call that reaches the network, ssh is gitsafe's one command, with the configured key and the project's
     confirmed host key file; raises PushRefused (a plain reason, no path) before any network call."""
     # No identity or GIT_CONFIG_* variables, and no forge or product tokens: git and ssh never need them.
+    # Not the GIT_CONFIG_* of `git_env` either: the check of the repo's config below reads every setting in force and
+    # would refuse them. A push checks out and merges nothing.
     base = {k: v for k, v in git_env().items()
-            if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_")) and not _dropped_var(k)}
+            if not k.startswith(("MOSHPIT_FORGE_", "MOSHPIT_PRODUCT_", "GIT_CONFIG_")) and not _dropped_var(k)}
     base.update(gitsafe.no_ssh_env(), GIT_TERMINAL_PROMPT="0",
                 GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")  # only the repo config is read, and vetted
     if data_dir is None:

@@ -9,7 +9,9 @@ import pytest
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "moshpit"
 SETTINGS = {"no_programs", "NO_PROGRAMS", "fixed_options"}
-ENVS = {"env", "host_env", "git_env"}
+ENVS = {"host_env", "git_env"}
+# The functions that take the env as a parameter: (file, function). Only there a bare `env` is the shared one.
+TAKES_ENV = {("gitsafe.py", "_read"), ("gates/autonomy.py", "_run")}
 # Calls that build their settings another way: (file, function).
 GIT_OWN_WAY = {
     ("gitsafe.py", "run"),  # `pinned` gives the settings and the env
@@ -22,6 +24,20 @@ TOOL_OWN_WAY = {("integrations/gitlab.py", "_glab")}  # the argv goes to `run_to
 def name_of(node) -> str:
     node = node.func if isinstance(node, ast.Call) else node
     return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+
+
+def shared_env(node, takes_env: bool) -> bool:
+    """True when the expression `node` is the shared env, with nothing laid over it but keys written out."""
+    if isinstance(node, ast.Call):
+        return name_of(node) in ENVS
+    if isinstance(node, ast.Name):
+        return takes_env and node.id == "env"
+    if isinstance(node, ast.BoolOp):
+        return all(shared_env(value, takes_env) for value in node.values)
+    if isinstance(node, ast.Dict):
+        return bool(node.keys) and node.keys[0] is None and shared_env(node.values[0], takes_env) and all(
+            isinstance(key, ast.Constant) for key in node.keys[1:])
+    return False
 
 
 def bare_calls(source: str, rel: str) -> list[str]:
@@ -41,10 +57,10 @@ def bare_calls(source: str, rel: str) -> list[str]:
             ok = where in TOOL_OWN_WAY
         else:
             call = parent[node]
-            env = [name_of(n) for k in getattr(call, "keywords", []) if k.arg == "env" for n in ast.walk(k.value)]
+            env = [k.value for k in getattr(call, "keywords", []) if k.arg == "env"]
             ok = where in GIT_OWN_WAY or (
                 any(isinstance(e, ast.Starred) and name_of(e.value) in SETTINGS for e in node.elts)
-                and (not isinstance(call, ast.Call) or any(e in ENVS for e in env)))
+                and (not isinstance(call, ast.Call) or any(shared_env(e, where in TAKES_ENV) for e in env)))
         if not ok:
             bad.append(f"{rel}:{node.lineno}")
     return bad
@@ -59,6 +75,9 @@ def test_every_git_gh_and_glab_call_goes_the_shared_way():
 @pytest.mark.parametrize("line", ['subprocess.run(["git", "-C", repo, "status"], env=host_env(repo))',
                                   'subprocess.run(["git", *no_programs(repo), "status"])',
                                   'subprocess.run(["git", *no_programs(repo), "status"], env=os.environ.copy())',
+                                  'env = dict(os.environ); subprocess.run(["git", *no_programs(repo), "status"], env=env)',
+                                  'subprocess.run(["git", *no_programs(repo)], env={**host_env(repo), **os.environ})',
+                                  'subprocess.run(["git", *no_programs(repo)], env=host_env(repo) | os.environ)',
                                   'argv = ["git", "fetch"]', 'subprocess.run(["gh", "pr", "list"])',
                                   'argv = ["glab", "api", "x"]'])
 def test_the_guard_sees_a_bare_call(line):

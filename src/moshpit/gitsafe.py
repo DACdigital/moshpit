@@ -36,7 +36,7 @@ from pathlib import Path
 
 from moshpit import branchname, neutral
 from moshpit import sandbox
-from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env
+from moshpit.privacy import DIFF_LIKE, NO_LFS_DOWNLOAD, NO_PROGRAMS, git_env
 from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 
 
@@ -71,14 +71,20 @@ GLOBAL_KEPT = ("safe.directory", "core.excludesfile", "core.autocrlf", "core.eol
 
 def _keep_global(repo: Path | str, env: dict[str, str]) -> dict[str, str]:
     """Add to `env`, in git's order, the entries of the global config that `GLOBAL_KEPT` and the standard git-lfs filter
-    name. They are read as git reads them for `repo`, so that an `includeIf` of the user still counts."""
+    name. They are read as git reads them for `repo`, so that an `includeIf` of the user still counts. They end up in
+    command scope, which beats the repository's config: a key that the repository sets itself is left out."""
     listed = _listed(Path(repo), {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"},
                      "config", "--includes", "--show-scope", "-z", "--list")
-    count = 0
+    entries = []  # (scope, key, value); a key without a value means true
     for scope, entry in zip(listed[0::2], listed[1::2], strict=False):  # the output ends in a NUL
-        key, _, value = entry.partition("\n")
+        key, separator, value = entry.partition("\n")
+        entries.append((scope, key, value if separator else "true"))
+    # git reads `safe.directory` from no repository config, so none there can stand against the user's.
+    own = {key for scope, key, _ in entries if scope in ("local", "worktree")} - {"safe.directory"}
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))  # `git_env` may have entries of its own
+    for scope, key, value in entries:
         lfs = key.removeprefix("filter.lfs.") if key.startswith("filter.lfs.") else ""
-        if scope == "global" and (key in GLOBAL_KEPT or value in GIT_LFS.get(lfs, ()) or (
+        if scope == "global" and key not in own and (key in GLOBAL_KEPT or value in GIT_LFS.get(lfs, ()) or (
                 lfs == "required" and value in ("true", "false"))):
             env[f"GIT_CONFIG_KEY_{count}"], env[f"GIT_CONFIG_VALUE_{count}"] = key, value
             count += 1
@@ -466,7 +472,7 @@ def fixed_env(mode: str, git_dir: Path | str, scratch: Path | str, *, common_dir
         raise ValueError("an ssh command goes with remote mode and nothing else")
     env = {"PATH": FIXED_PATH, "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": str(scratch), "TMPDIR": str(scratch),
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
-           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_DIR": str(git_dir)}
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_DIR": str(git_dir), **NO_LFS_DOWNLOAD}
     if mode == "agent":
         if common_dir is None:
             raise ValueError("agent mode pins the common dir too")
