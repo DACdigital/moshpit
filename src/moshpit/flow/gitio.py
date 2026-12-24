@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
-from moshpit.privacy import agent_text, cut_file_quotes, git_env, git_identity_args, safe_text, scrub_paths
+from moshpit.privacy import NO_PROGRAMS, agent_text, cut_file_quotes, git_env, git_identity_args, safe_text, scrub_paths
 from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
 
@@ -17,7 +17,7 @@ REPO_LOCK = threading.RLock()
 
 
 def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=git_env())
+    r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, text=True, env=git_env())
     if check and r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
     return r
@@ -131,7 +131,7 @@ def head_blob(repo: Path | str, rel: str) -> bytes | None:
     Raises GitReadError when git itself fails: the answer is then unknown."""
     def run(*args: str) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=git_env())
+            return subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=git_env())
         except OSError as e:
             raise GitReadError(type(e).__name__) from None
 

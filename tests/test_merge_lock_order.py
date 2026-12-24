@@ -53,13 +53,13 @@ def test_a_db_writer_does_not_wait_for_the_push_after_a_branch_delete(build_flow
     real_git, in_push, writer_done = push._git, threading.Event(), threading.Event()
     seen: dict = {}
 
-    def slow_push(repo, *args, env=None):
+    def slow_push(repo, *args, env=None, **kw):
         if "push" in args and any(a.endswith(":refs/heads/main") for a in args):  # the merge commit is pinned
             in_push.set()
             # a push over a slow network: it goes on until the DB writer is done. A writer that waits for the push
             # cannot finish first, so this wait ends by its limit and `writer_done` is still unset.
             seen["writer_done_inside_push"] = writer_done.wait(20)
-        return real_git(repo, *args, env=env)
+        return real_git(repo, *args, env=env, **kw)
 
     monkeypatch.setattr(push, "_git", slow_push)
 

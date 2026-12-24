@@ -4,14 +4,14 @@ A reviewer sees a task branch alone; the map shows what main already has, so the
 import ast
 import subprocess
 
-from moshpit.privacy import git_env
+from moshpit.privacy import NO_PROGRAMS, git_env
 
 MAX_CHARS = 6000
 SKIP_PREFIXES = (".moshpit/", ".worktrees/", "docs/", ".github/")
 
 
 def _git(repo: str, *args: str) -> str:
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=git_env())
+    r = subprocess.run(["git", "-C", repo, *NO_PROGRAMS, *args], capture_output=True, text=True, env=git_env())
     return r.stdout if r.returncode == 0 else ""
 
 

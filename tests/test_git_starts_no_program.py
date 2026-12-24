@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from moshpit import gitsafe, privacy, template
-from moshpit.flow import codemap, gitio, hygiene, plan
+from moshpit.flow import checks, codemap, gitio, hygiene, plan
 from moshpit.gates import approvals, autonomy
 from moshpit.integrations import push, review_post
 from tests.conftest import init_repo, run_git
@@ -173,3 +173,26 @@ def test_the_settings_beat_the_callers_environment():
     assert env["GIT_NO_LAZY_FETCH"] == "1" and env["GIT_ALLOW_PROTOCOL"] == ""
     fixed = gitsafe.fixed_env("mirror", "/g", "/s")
     assert fixed["GIT_NO_LAZY_FETCH"] == "1"
+
+
+def test_a_changed_pointer_file_of_a_task_worktree_leads_no_call_of_moshpit_elsewhere(made, tmp_path):
+    """A task worktree's `.git` is a one-line file. Point it at another git dir with its own config: moshpit's calls
+    take the git dir from the main repo, so that config is never read."""
+    repo, marker, prog = made
+    wt = tmp_path / "wt"
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(wt), "main")
+    (wt / "new.txt").write_text("x\n")
+    run_git(wt, "add", "new.txt")
+    run_git(wt, "commit", "-q", "-m", "task work")
+    other = init_repo(tmp_path / "other")
+    run_git(other, "config", "core.fsmonitor", str(prog))
+    (wt / ".git").write_text(f"gitdir: {other / '.git'}\n")
+    plain(wt, "status")
+    assert marker.exists()
+    marker.unlink()
+    assert gitsafe.run(repo, "status", "--porcelain", cwd=wt).returncode == 0
+    merged = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"},
+                                     {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)})
+    assert merged["ok"]
+    every_call(repo)
+    assert not marker.exists()

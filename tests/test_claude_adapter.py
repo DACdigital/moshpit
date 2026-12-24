@@ -906,3 +906,29 @@ def test_the_cap_boundary_in_a_role_allows_8192_and_denies_8193_with_the_message
     assert _reason(out) == _cap_message()
 
 
+
+
+@pytest.mark.parametrize("path", [".git", "{wt}/.git", ".git/config", "sub/.git/hooks/pre-commit", ".GIT/config",
+                                  "a/../.git", "into-git/config", "named/.git/config"])
+def test_no_edit_tool_writes_git_metadata_even_when_the_role_may_edit(tmp_path, path):
+    """git reads `.git` (also a worktree's one-line pointer file) before any command, so the file tools never write it."""
+    wt = tmp_path / "wt"
+    for d in (wt / "real.git-data" / ".git", wt / "named", wt / "plain"):
+        d.mkdir(parents=True)
+    (wt / "into-git").symlink_to(wt / "real.git-data" / ".git")  # an innocent name that leads into a .git
+    (wt / "named" / ".git").symlink_to(wt / "plain")  # a .git name that leads elsewhere
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(wt, allowed_tools=["Write", "Edit"]))
+        await collect(a, h)
+        c = sdk.clients[0]
+        refused = await c.call_tool_gate("Write", {"file_path": path.format(wt=wt)})
+        fine = [await c.call_tool_gate("Edit", {"file_path": p}) for p in (".gitignore", ".gitattributes", ".github/ci.yml", "a.git")]
+        await a.stop(h)
+        return refused, fine
+
+    refused, fine = asyncio.run(go())
+    assert isinstance(refused, PermissionResultDeny) and ".git" in refused.message
+    assert all(isinstance(r, PermissionResultAllow) for r in fine)

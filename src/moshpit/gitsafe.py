@@ -36,10 +36,8 @@ from pathlib import Path
 
 from moshpit import branchname
 from moshpit import sandbox
-from moshpit.privacy import git_env
+from moshpit.privacy import NO_PROGRAMS, git_env
 from moshpit.safe_read import read_text_safe, write_new_under
-
-NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"]
 
 
 # ---------------------------------------------------------------- the older pinned calls
@@ -232,7 +230,7 @@ def fixed_env(mode: str, git_dir: Path | str, scratch: Path | str, *, common_dir
         raise ValueError("an ssh command goes with remote mode and nothing else")
     env = {"PATH": FIXED_PATH, "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": str(scratch), "TMPDIR": str(scratch),
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
-           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_DIR": str(git_dir)}
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_DIR": str(git_dir)}
     if mode == "agent":
         if common_dir is None:
             raise ValueError("agent mode pins the common dir too")

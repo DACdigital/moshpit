@@ -344,6 +344,18 @@ def read_target(tool: str, tool_input: dict) -> str:
     return path
 
 
+GIT_PATH_DENY = "Never write a .git file or folder: git reads it before every command. Use git commands in Bash."
+
+
+def in_git_metadata(workdir: str, path: str) -> bool:
+    """True when `path` (inside `workdir`) has a `.git` part, as it is written or where its links lead. A worktree's
+    `.git` is a one-line file that names the git dir, so writing it gives a later git call another config."""
+    root = Path(workdir).resolve()
+    named = root / Path(path).expanduser()
+    return any(part.lower() == ".git" for p in (named, named.resolve()) if p != root
+               for part in (p.relative_to(root).parts if p.is_relative_to(root) else p.parts))
+
+
 class SandboxUnavailable(RuntimeError):
     pass
 
@@ -986,6 +998,8 @@ class ClaudeAdapter:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
             if path and not inside(sess.spec.workdir, path):
                 return PermissionResultDeny(message="Outside your worktree.")
+            if path and in_git_metadata(sess.spec.workdir, path):
+                return PermissionResultDeny(message=GIT_PATH_DENY)
         if tool in READ_TOOLS:
             path = read_target(tool, tool_input)
             if path and not inside(sess.spec.workdir, path):

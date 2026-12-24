@@ -13,7 +13,7 @@ import yaml
 
 from moshpit import userconfig
 from moshpit.flow.deps import is_dep_file
-from moshpit.privacy import git_env
+from moshpit.privacy import NO_PROGRAMS, git_env
 from moshpit.safe_read import read_text_safe
 
 ATTRIBUTION = re.compile(
@@ -41,10 +41,13 @@ def seat_credential_hits(text: str) -> list[str]:
     return out
 
 
+PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")  # no program of the config turns a file into the diff text
+
+
 def _git(repo: str, *args: str) -> str:
     """Git output as text. `core.quotepath=off` keeps non-ASCII file names unquoted in diff headers; bytes that are
     not UTF-8 are replaced, not an error."""
-    out = subprocess.run(["git", "-C", repo, "-c", "core.quotepath=off", *args], capture_output=True, check=True,
+    out = subprocess.run(["git", "-C", repo, *NO_PROGRAMS, "-c", "core.quotepath=off", *args], capture_output=True, check=True,
                          env=git_env()).stdout
     return out.decode("utf-8", errors="replace")
 
@@ -96,11 +99,11 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
     blockers += [f"seat credential file committed: {f}" for f in files if f.rsplit("/", 1)[-1] == ".credentials.json"]
     # git's own "binary" mark must not stop the credential check, so the diff is read as text; the home path check
     # stays with text files (a binary often carries the path of the tool that made it).
-    binary = {f.removeprefix("-\t-\t") for f in _git(repo, "diff", "--numstat", "--no-renames", f"{base}...{branch}").split("\n")
+    binary = {f.removeprefix("-\t-\t") for f in _git(repo, "diff", "--numstat", *PLAIN_DIFF, "--no-renames", f"{base}...{branch}").split("\n")
               if f.startswith("-\t-\t")}
     path = None
     in_header = False  # between "diff --git" and the first "@@": only here do "---" and "+++" lines mean a file
-    for line in _git(repo, "diff", "-U0", "--text", "--no-color", "--no-renames", f"{base}...{branch}").split("\n"):
+    for line in _git(repo, "diff", *PLAIN_DIFF, "-U0", "--text", "--no-color", "--no-renames", f"{base}...{branch}").split("\n"):
         if line.startswith("diff --git "):
             path, in_header = None, True
         elif in_header and line.startswith("+++ "):
@@ -144,7 +147,7 @@ GATES_FILE = ".moshpit/gates.yaml"
 
 def _gates_at(repo: str, ref: str):
     """The parsed gates.yaml at `ref`: {} if the file is not there, None if it cannot be parsed."""
-    r = subprocess.run(["git", "-C", repo, "show", f"{ref}:{GATES_FILE}"], capture_output=True,
+    r = subprocess.run(["git", "-C", repo, *NO_PROGRAMS, "show", f"{ref}:{GATES_FILE}"], capture_output=True,
                        env=git_env())
     if r.returncode != 0:
         return {}

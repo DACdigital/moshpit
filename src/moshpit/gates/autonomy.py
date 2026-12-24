@@ -12,14 +12,14 @@ from moshpit.gates import approvals
 from moshpit.flow.gitio import REPO_LOCK, identity_args
 from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
-from moshpit.privacy import git_env
+from moshpit.privacy import NO_PROGRAMS, git_env
 from moshpit.sync import committed_gates
 
 MODES = ("supervised", "autonomous")
 
 
 def _run(repo: Path, *args: str, env: dict | None = None, stdin: str | None = None) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
+    return subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], check=True, capture_output=True, text=True,
                           input=stdin, env=env or git_env()).stdout.strip()
 
 
@@ -35,7 +35,7 @@ def _follow_in_working_tree(repo: Path, rel: str, old_blob: str, new: str) -> No
     tmp_name = f".{path.name}.{os.getpid()}.tmp"
     dir_fd = None
     try:
-        r = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", old_blob], capture_output=True,
+        r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, "cat-file", "blob", old_blob], capture_output=True,
                            env=git_env())
         if r.returncode != 0:
             return
@@ -106,7 +106,7 @@ def _commit_gates_file(repo: Path, main_branch: str, autonomy: str) -> str | Non
             except subprocess.CalledProcessError:
                 on_main = False
             if on_main:
-                old = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{parent}:{rel}"],
+                old = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, "rev-parse", "-q", "--verify", f"{parent}:{rel}"],
                                      capture_output=True, text=True, env=git_env()).stdout.strip()
                 staged = _run(repo, "ls-files", "-s", "--", rel).split()
                 if (staged[1] if staged else "") == old:  # not staged by anyone else

@@ -8,7 +8,7 @@ from importlib import resources
 from pathlib import Path
 
 from moshpit import branchname
-from moshpit.privacy import git_env, git_identity_args
+from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
 from moshpit.project_types import as_list
 from moshpit.safe_read import read_text_safe, write_new_under
 
@@ -34,7 +34,7 @@ def slugify(name: str) -> str:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check, env=git_env())
+    return subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, text=True, check=check, env=git_env())
 
 
 def identity_args(repo: Path) -> list[str]:
@@ -133,7 +133,7 @@ def _is_repo_top(repo: Path) -> bool:
     is a ceiling, so git cannot look above `repo` for an enclosing repo."""
     real = Path(repo).resolve()
     env = {**git_env(), "GIT_CEILING_DIRECTORIES": str(real.parent)}
-    r = subprocess.run(["git", "-C", str(real), "rev-parse", "--path-format=absolute", "--show-toplevel",
+    r = subprocess.run(["git", "-C", str(real), *NO_PROGRAMS, "rev-parse", "--path-format=absolute", "--show-toplevel",
                         "--git-dir", "--git-common-dir"], capture_output=True, text=True, env=env)
     lines = r.stdout.splitlines()
     if r.returncode != 0 or len(lines) != 3:
@@ -159,7 +159,7 @@ def ensure_identity(repo: Path, project_id: str) -> bool:
 def git_init(repo: Path, project_id: str | None = None) -> None:
     """Make `repo` a git repository on main with an empty first commit (local identity only if none is set)."""
     repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], capture_output=True, text=True, check=True, env=git_env())
+    subprocess.run(["git", *NO_PROGRAMS, "init", "-q", "-b", "main", str(repo)], capture_output=True, text=True, check=True, env=git_env())
     if project_id:
         ensure_identity(repo, project_id)
     git(repo, *identity_args(repo), "commit", "-q", "--allow-empty", "-m", "Initial commit")
