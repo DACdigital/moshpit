@@ -82,5 +82,6 @@ def test_no_command_runs_and_the_run_stops_when_the_sandbox_does_not_start(tmp_p
 @pytest.mark.parametrize("text", ["Exit code 1\nSandbox is required but failed to initialize: x", "no such file"])
 def test_the_output_of_a_failed_command_stops_no_run(tmp_path, text):
     command = "printf '%s\\n' " + " ".join(f"'{line}'" for line in text.split("\n")[1:] or [text]) + "; exit 1"
-    events, ran, full = drive(tmp_path, [command, IN_SANDBOX])
+    succeeds = command.removesuffix("; exit 1")  # the same words from a command that did not fail
+    events, ran, full = drive(tmp_path, [command, succeeds, IN_SANDBOX])
     assert ran == ["1"] and not [e for e in events if e.kind == "error"], full
