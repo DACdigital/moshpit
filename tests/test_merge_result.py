@@ -1,9 +1,11 @@
 """An approved merge that does not happen: its approval says why and whether asking again can work, for as long as that
 is true (moshpit.flow.service, moshpit.gates.approvals)."""
 
+import shutil
+
 import pytest
 
-from moshpit.flow import service
+from moshpit.flow import merge, service
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.decide_failures import db_fails
@@ -237,15 +239,61 @@ def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merge
     assert "not merged" not in (shown(f, aid)[0] or "")
 
 
-def test_a_merge_of_a_repo_with_a_commondir_file_says_so_and_can_be_retried(gate, tmp_path):
+def copy_of_the_git_folder(f, tmp_path):
+    shutil.copytree(f.repo / ".git", tmp_path / "copy.git", symlinks=True)
+    return tmp_path / "copy.git"
+
+
+@pytest.mark.parametrize("names", ["nothing", "a copy whose branch differs"])
+def test_a_merge_of_a_repo_with_a_commondir_file_says_so_and_can_be_retried(gate, tmp_path, names):
     f, tid, aid = gate
     before = run_git(f.repo, "rev-parse", "main")
-    (f.repo / ".git" / "commondir").write_text(f"{tmp_path / 'nowhere'}\n")
+    target = tmp_path / "nowhere"
+    if names != "nothing":
+        target = copy_of_the_git_folder(f, tmp_path)
+        run_git(f.repo, f"--git-dir={target}", "update-ref", f"refs/heads/task/{tid}", before)
+    (f.repo / ".git" / "commondir").write_text(f"{target}\n")
     reply = f.ok(f.decide(aid))["effects"]["merge"]
     assert reply["code"] == "GIT_COMMONDIR" and ".git/commondir" in reply["message"]
     warning, retry = shown(f, aid)
     assert reply["message"] in warning and retry
     (f.repo / ".git" / "commondir").unlink()
-    assert run_git(f.repo, "rev-parse", "main") == before and shown(f, aid)[1]
+    assert run_git(f.repo, "rev-parse", "main") == before
+    warning, retry = shown(f, aid)
+    assert reply["message"] in warning and retry
     f.ok(f.post(f"/tasks/{tid}/merge"))
     assert f.task(tid)["status"] == "done"
+
+
+@pytest.mark.parametrize("when", ["after the merge preview", "as git merges, and it stays", "as git merges, then it goes"])
+def test_a_commondir_file_that_appears_during_a_merge_leaves_the_task_open(gate, tmp_path, monkeypatch, when):
+    f, tid, aid = gate
+    before = run_git(f.repo, "rev-parse", "main")
+    file = f.repo / ".git" / "commondir"
+    plant = lambda: file.write_text(f"{copy_of_the_git_folder(f, tmp_path)}\n")  # noqa: E731
+    check, git = merge.merge_guard.check, merge.git
+
+    def preview(*args, **kwargs):
+        seen = check(*args, **kwargs)
+        plant()
+        return seen
+
+    def merging(repo, *args, **kwargs):
+        if "--no-ff" not in args:
+            return git(repo, *args, **kwargs)
+        plant()
+        r = git(repo, *args, **kwargs)
+        if when.endswith("goes"):
+            file.unlink()
+        return r
+
+    if when == "after the merge preview":
+        monkeypatch.setattr(merge.merge_guard, "check", preview)
+    else:
+        monkeypatch.setattr(merge, "git", merging)
+    reply = f.ok(f.decide(aid))["effects"]["merge"]
+    assert reply["outcome"] == "failed" and reply["code"] == "GIT_COMMONDIR"
+    file.unlink(missing_ok=True)
+    assert f.task(tid)["status"] == "review" and run_git(f.repo, "rev-parse", "main") == before
+    if when == "after the merge preview":
+        assert run_git(f.repo, "status", "--porcelain", "--untracked-files=no") == ""  # git merge never ran
