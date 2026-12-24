@@ -380,6 +380,19 @@ def project_env(base: Mapping[str, str] | None = None, extra: tuple[str, ...] = 
     return minimal_env(base, (*PROJECT_ENV, *extra))
 
 
+# The `-c` options of every git call of moshpit on a repo, before the subcommand: the repo's (and the user's) config
+# cannot start a program through fsmonitor, a hook file, a signing or signature check, or a background gc. -c beats
+# it. `gitsafe.no_programs` adds what depends on the repo: the hooks that only its config defines.
+NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0",
+               "-c", "maintenance.auto=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
+               "-c", "log.showSignature=false", "-c", "merge.verifySignatures=false", "-c", "gpg.program=/bin/false",
+               "-c", "gpg.ssh.program=/bin/false", "-c", "gpg.x509.program=/bin/false",
+               "-c", "diff.submodule=short"]  # git would diff inside a submodule with a second git, without PLAIN_DIFF
+# The git subcommands that print a diff, and the flags that keep a program of the config out of it.
+DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files", "format-patch", "whatchanged"})
+PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")
+
+
 def git_env(base: dict | None = None) -> dict:
     """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*`.
     Forge tokens are dropped too: a git hook or filter is code of the project."""
@@ -391,6 +404,12 @@ def git_env(base: dict | None = None) -> dict:
     # A path from an agent or a user is a file name, never a pattern: `a*` must not also match `ab`, and `:(top)` or
     # `:(exclude)` in a name is part of the name. Every git call of moshpit passes a path as a plain string.
     env["GIT_LITERAL_PATHSPECS"] = "1"
+    # No network: an object that a partial clone lacks is not fetched, as that starts ssh or a helper of the config's
+    # choosing. Older git does not know the first name, so no protocol is allowed either (the list is empty). A call
+    # that needs the network sets its own GIT_ALLOW_PROTOCOL.
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = ""
+    env["MOSHPIT_OFF"] = "false"  # the value `gitsafe.no_programs` gives a switch with `--config-env`
     return env
 
 

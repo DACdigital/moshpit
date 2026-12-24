@@ -617,6 +617,7 @@ def test_step2_decide_leaves_nothing_behind_when_the_design_dir_is_read_only(des
     check_left_clean(f, done, step="accepted")
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_step3_decide_leaves_nothing_behind_when_the_accepted_commit_fails(design_flow, lock_probe):
     f = design_flow
     a = _design_gate(f)
@@ -650,6 +651,7 @@ def test_step3_an_accepted_file_that_git_committed_stays_when_a_later_step_fails
 
 # Step 4: the counter UPDATE. Step 5: decisions.md is written. Step 6: the note is committed.
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_step3_a_git_error_keeps_the_new_accepted_file_says_so_and_the_next_accept_commits_it(design_flow):
     """The commit fails and the branch ref is garbage, so git cannot say what HEAD holds. The new bytes stay on disk,
     uncommitted; the warning says so (not "not updated"); the next accept commits them instead of seeing the file
@@ -723,6 +725,7 @@ def test_step5_decide_leaves_nothing_behind_when_decisions_file_cannot_be_writte
     assert f.sql("SELECT value FROM counter WHERE name = 'decision'") in ([], [{"value": 0}])
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_step6_decide_leaves_nothing_behind_when_the_note_commit_fails(design_flow, lock_probe):
     f = design_flow
     a = _design_gate(f)
@@ -740,6 +743,7 @@ def test_step6_decide_leaves_nothing_behind_when_the_note_commit_fails(design_fl
     assert f.decide(a["id"]).status_code == 409
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_both_commits_failing_leave_nothing_behind(design_flow, lock_probe):
     f = design_flow
     a = _design_gate(f)

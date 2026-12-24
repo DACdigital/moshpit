@@ -228,6 +228,7 @@ def failing_hook(repo, script):
     hook.chmod(0o755)
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_the_undo_of_a_reorder_replaces_a_linked_roadmap(conn, project, repo, outside):
     write(conn, project)
     path = repo / ".moshpit" / "roadmap.yaml"
@@ -239,6 +240,7 @@ def test_the_undo_of_a_reorder_replaces_a_linked_roadmap(conn, project, repo, ou
     assert not path.is_symlink() and path.read_bytes() == before
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_the_undo_of_a_reorder_changes_nothing_through_a_linked_project_folder(conn, project, repo, outside):
     write(conn, project)
     moved = outside / "moved"

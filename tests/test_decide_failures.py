@@ -11,6 +11,8 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
 from tests.test_control_mcp import Mcp
 from tests.test_exception_decisions import env, raise_gate  # noqa: F401 (env is a fixture)
 
+pytestmark = pytest.mark.usefixtures("repo_hooks_run")
+
 DECISIONS = ".moshpit/decisions.md"
 OUTSIDE = {"branch": "feat/widget", "outside_owns": ["src/shared/util.py"]}
 RISKY = {"gate": "risky", "title": "Allow npm install", "role": "frontend-dev", "action": "Bash(npm install left-pad)"}

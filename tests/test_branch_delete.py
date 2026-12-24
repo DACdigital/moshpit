@@ -97,10 +97,10 @@ def test_remote_delete_failure_does_not_fail_the_merge(build_flow, tmp_path, mon
     f = build_flow
     real = push._git
 
-    def flaky(repo, *args, env=None):
+    def flaky(repo, *args, env=None, **kw):
         if "--delete" in args:
             raise subprocess.TimeoutExpired("git", 1)
-        return real(repo, *args, env=env)
+        return real(repo, *args, env=env, **kw)
 
     monkeypatch.setattr(push, "_git", flaky)
     tid, branch, bare, m = merged_flow(f, data_dir, push_on=True)

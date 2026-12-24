@@ -4,6 +4,8 @@ reaches the stuck task, the audit row and the reply is the cleaned short reason,
 import json
 import subprocess
 
+import pytest
+
 from tests.conftest import run_git
 from tests.decide_failures import db_fails
 from tests.flow_env import BAD_ADD, GOOD_ADD, builder, noop
@@ -39,6 +41,7 @@ def _merge_request(f, tmp):
     return tid, res
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_a_merge_git_refuses_leaves_a_cleaned_cause_in_the_audit_row_and_the_reply(manual):
     f = manual
     f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
@@ -60,6 +63,7 @@ def test_a_merge_git_refuses_leaves_a_cleaned_cause_in_the_audit_row_and_the_rep
     assert f.git("status", "--porcelain").strip() == ""  # the merge was aborted: the repo is left clean
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
 def test_a_commit_msg_hook_that_prints_a_blank_line_first_still_names_the_reason(build_flow, data_dir):
     f = build_flow
     tid, res = _merge_request(f, data_dir)
