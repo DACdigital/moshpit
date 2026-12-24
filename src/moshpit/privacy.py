@@ -393,6 +393,11 @@ DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-f
 PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")
 
 
+# In every env that moshpit builds for a git call on the host: git-lfs then downloads no file and leaves the pointer.
+# Set after anything inherited, so a `0` from outside does not count.
+NO_LFS_DOWNLOAD = {"GIT_LFS_SKIP_SMUDGE": "1"}
+
+
 def git_env(base: dict | None = None) -> dict:
     """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*`.
     Forge tokens are dropped too: a git hook or filter is code of the project."""
@@ -410,6 +415,7 @@ def git_env(base: dict | None = None) -> dict:
     env["GIT_NO_LAZY_FETCH"] = "1"
     env["GIT_ALLOW_PROTOCOL"] = ""
     env["MOSHPIT_OFF"] = "false"  # the value `gitsafe.no_programs` gives a switch with `--config-env`
+    env.update(NO_LFS_DOWNLOAD)
     return env
 
 

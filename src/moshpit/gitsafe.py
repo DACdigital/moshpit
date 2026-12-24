@@ -36,7 +36,7 @@ from pathlib import Path
 
 from moshpit import branchname
 from moshpit import sandbox
-from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env
+from moshpit.privacy import DIFF_LIKE, NO_LFS_DOWNLOAD, NO_PROGRAMS, git_env
 from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 
 
@@ -306,7 +306,7 @@ def fixed_env(mode: str, git_dir: Path | str, scratch: Path | str, *, common_dir
         raise ValueError("an ssh command goes with remote mode and nothing else")
     env = {"PATH": FIXED_PATH, "LANG": "C.UTF-8", "LC_ALL": "C", "HOME": str(scratch), "TMPDIR": str(scratch),
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
-           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_DIR": str(git_dir)}
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_DIR": str(git_dir), **NO_LFS_DOWNLOAD}
     if mode == "agent":
         if common_dir is None:
             raise ValueError("agent mode pins the common dir too")

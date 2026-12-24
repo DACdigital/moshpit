@@ -100,7 +100,7 @@ jobs:
         # namespaces by default, and bubblewrap needs them.
         run: |
           # A slow or stuck package mirror must not hold the job: each command is cut off, and there is a second try.
-          packages() { sudo timeout 180 apt-get update && sudo timeout 120 apt-get install -y bubblewrap socat passt; }
+          packages() { sudo timeout 180 apt-get update && sudo timeout 120 apt-get install -y bubblewrap socat passt git-lfs; }
           packages || packages
           # The README's setup for Ubuntu ("Linux sandbox"): the sandbox tests need a sandbox inside a sandbox.
           sudo install -m 644 packaging/apparmor/moshpit-bwrap /etc/apparmor.d/moshpit-bwrap
@@ -219,7 +219,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server socat  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests; socat: the sandbox tests
+          apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server socat git-lfs  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests; socat: the sandbox tests; git-lfs: the LFS tests
           # The host blocks a sandbox inside a sandbox, which the sandbox tests need.
           echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
           # This job runs as root: CAP_SETFCAP is kept, as the CLI keeps it, to map root in the inner sandbox.
