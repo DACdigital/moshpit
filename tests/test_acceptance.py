@@ -312,7 +312,7 @@ def test_prune_keeps_the_newest_and_the_failures(tmp_path):
     for name, outcome in [("a", "pass"), ("b", "fail"), ("c", "pass"), ("d", "pass")]:
         (tmp_path / "S1" / name).mkdir(parents=True)
         (tmp_path / "S1" / name / "result.json").write_text(json.dumps({"outcome": outcome}))
-    acceptance.prune(tmp_path / "S1")
+    acceptance.prune(tmp_path, ("S1",))
     assert sorted(p.name for p in (tmp_path / "S1").iterdir()) == ["b", "d"]
 
 
@@ -515,7 +515,7 @@ def test_prune_keeps_five_failures_and_runs_in_progress(tmp_path):
     (d / "zlast").mkdir()
     (d / "zlast" / "result.json").write_text(json.dumps({"outcome": "pass"}))
     (d / "zrunning").mkdir()                                   # no result yet, just made: a run in progress
-    acceptance.prune(d)
+    acceptance.prune(tmp_path, ("S1",))
     assert sorted(p.name for p in d.iterdir()) == ["f3", "f4", "f5", "f6", "f7", "zlast", "zrunning"]
 
 
