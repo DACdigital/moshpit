@@ -32,7 +32,6 @@ src/moshpit/control_mcp.py:_create_token_file:write: not agent-writable: the ope
 src/moshpit/control_mcp.py:load_token:write: not agent-writable: the operator's token folder and file
 src/moshpit/runs/manager.py:_launch_inner:write: not agent-writable: the operator's seat config folder
 src/moshpit/db.py:connect:write: not agent-writable: opens the operator's database file
-src/moshpit/runs/routes.py:start_run:write: not agent-writable: opens the operator's database file
 src/moshpit/integrations/plane.py:dry_run:write: not agent-writable: opens a copy of the operator's database made for the dry run
 src/moshpit/template.py:_copy:write: not agent-writable: fills .moshpit, a folder that did not exist when the call began (write_template refuses an existing one)
 src/moshpit/template.py:git_init:write: not agent-writable: makes the repository the operator named

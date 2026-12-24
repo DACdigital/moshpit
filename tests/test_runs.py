@@ -639,7 +639,8 @@ def test_queue_at_parallel_limit_and_order(env):
         for expected in ("A-01", "A-04", "A-06"):
             running = next(iter(env.mgr.live.values()))
             await env.mgr.stop("demo", running.run_id)
-            await env.until(lambda: any(lv.agent_id == expected for lv in env.mgr.live.values()))
+            # a run is in `live` before it has a handle, and until then it cannot be stopped
+            await env.until(lambda: any(lv.agent_id == expected and lv.handle for lv in env.mgr.live.values()))
             order.append(next(iter(env.mgr.live.values())).agent_id)
         await env.mgr.stop_all()
         return order
