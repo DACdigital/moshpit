@@ -520,6 +520,25 @@ def test_main_checkout_runs_only_read(tmp_path):
         assert isinstance(out[k], PermissionResultDeny) and "main checkout" in out[k].message
 
 
+@pytest.mark.parametrize("main,there,closed", [
+    (True, (".git", ".moshpit"), (".git", ".moshpit")), (True, (), ()), (False, (".git", ".moshpit"), ())])
+def test_only_a_main_checkout_run_has_its_own_folders_closed(tmp_path, main, there, closed):
+    """A missing folder gets no rule: the CLI would put a stand-in file there."""
+    for name in there:
+        (tmp_path / name).mkdir()
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, workdir=str(link), main_checkout=main)))
+
+    link = tmp_path / "link"  # a project reached through a link: the rule names the real folder
+    link.symlink_to(tmp_path)
+    asyncio.run(go())
+    denied = sdk.clients[0].options.sandbox["filesystem"].get("denyWrite", [])
+    assert denied == [str(tmp_path.resolve() / name) for name in closed]
+
+
 @pytest.mark.parametrize("cmd,hit", [
     ("git fetch origin", True), ("cd wt && git fetch", True), ("git -C . pull --rebase", True),
     ("git -c a=b fetch", True), ("git remote add up x", True), ("git remote set-url origin x", True),
