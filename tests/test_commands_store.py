@@ -308,7 +308,7 @@ def test_pending_lists_what_adopt_would_store(store):
     propose(store, "setup", "make && make install")
     rows = {r["name"]: r for r in commands.pending(store, "p")}
     assert rows["test"] | {"created_at": None} == {
-        "name": "test", "text": "pytest -q 'a b'", "sha256": sha("pytest -q 'a b'"), "argv": ["pytest", "-q", "a b"],
+        "name": "test", "text": "pytest -q 'a b'", "sha256": sha("pytest -q 'a b'"), "argv": ["pytest", "-q", "a b"], "value": None, "current": None,
         "shell": False, "source_file": ".moshpit/project.yaml", "source_commit": "abc",
         "reason": "changed in project.yaml", "created_at": None}
     assert rows["setup"]["argv"] == ["sh", "-c", "make && make install"] and rows["setup"]["shell"] is True

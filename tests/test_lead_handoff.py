@@ -9,6 +9,7 @@ import pytest
 from moshpit import db
 from moshpit.handoff import HandoffConfig, build_handoff, check_trigger, read_config
 from moshpit.integrations.config import ConfigError
+from tests.command_store import set_setting
 from tests.test_lead import Crew, env, lead_agent  # noqa: F401  (env is a fixture)
 
 CFG = HandoffConfig()
@@ -1795,8 +1796,7 @@ def test_a_seat_mismatch_refuses_the_handoff_through_the_real_switch_and_the_old
     for uid, name in (("ada", "Ada Owner"), ("bob", "Bob Other")):
         env.conn.execute("INSERT INTO user (id, uid, name, claude_config_dir, created_at) VALUES (?, ?, ?, ?, 'now')",
                          (uid, "uid-" + uid, name, "/seats/" + uid))
-    proj = env.repo / ".moshpit" / "project.yaml"
-    proj.write_text(proj.read_text() + "seat_owner: ada\n")
+    set_setting(env.conn, "seat_owner", "ada")
     env.conn.execute("UPDATE agent SET seat_user_id = 'ada'")
     env.conn.commit()
     seen = {}
