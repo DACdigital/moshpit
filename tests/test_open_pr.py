@@ -60,6 +60,8 @@ def test_a_pull_request_that_moshpit_did_not_note_is_found_again(p):
 
 OFF = {
     "supervised": lambda p: p.sql("UPDATE project SET autonomy = 'supervised'"),
+    "supervised with the push on": lambda p: (configure(p.data, "p", p.key, task_branches=True, branches=["task/*"]),
+                                              OFF["supervised"](p)),
     "push switched off": lambda p: configure(p.data, "p", p.key, task_branches=False),
     "branch not allowed": lambda p: configure(p.data, "p", p.key, branches=["main"]),
     "gitlab": lambda p: configure(p.data, "p", p.key, remote="git@gitlab.com:acme/repo.git",
@@ -96,6 +98,12 @@ def test_a_failure_is_shown_and_the_next_push_tries_again(p):
     [note] = p.notes()
     assert note["id"] == "T-1" and "No pull request" in note["text"] and "502" in note["text"]
     assert p.push()["code"] == "NO_NEW_COMMITS"  # the push itself is not lost
+    kill(p)
+    assert p.push()["code"] == "STOPPED"  # a push that did not happen is told alone
+    assert [n["text"].split(":")[0] for n in p.notes()] == ["Not pushed"]
+    stops.lift(p.conn, "p")
+    p.conn.commit()
+    p.push()
     assert p.open()["ok"] and p.notes() == [] and p.row()["forge_error"] is None
 
 
@@ -133,6 +141,8 @@ def test_after_a_stop_nothing_is_created(p, stop, again, when):
         stop(p)
     p.open(p.stopping, p.gh if when == "before" else runner)
     assert p.gh.prs == [] and len(p.gh.calls) == (0 if when == "before" else 1)
+    if when == "before":  # no attempt, so no failure either
+        assert p.row()["forge_error"] is None
     assert held(p.conn) == ([["p", "T-1", "R-1", p.sha]] if again else [])
 
 
