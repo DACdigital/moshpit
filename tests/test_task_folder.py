@@ -465,8 +465,11 @@ def test_borrowed_objects_are_never_reached_through_a_link(repo, tmp_path, linke
 
     with pytest.raises(sandbox.BindRefused, match="through a link"):
         sandbox.borrowed_objects(folder, repo)
+    assert sandbox.borrowed_objects(repo, repo) is None  # the main folder itself borrows nothing
 
 
 def test_only_a_task_folder_of_the_project_borrows_its_objects(repo, tmp_path):
     worktree = WorktreeManager(repo).create("T-1").path
     assert [sandbox.borrowed_objects(d, repo) for d in (worktree, repo, tmp_path)] == [None, None, None]
+    (tmp_path / "plain" / "sub").mkdir(parents=True)  # a project that is no git repo has nothing to lend
+    assert sandbox.borrowed_objects(tmp_path / "plain" / "sub", tmp_path / "plain") is None
