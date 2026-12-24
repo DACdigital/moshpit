@@ -4,7 +4,7 @@ import pytest
 
 from moshpit.flow import discovery
 from moshpit.loader import load_definition
-from moshpit.runs.manager import RULES_FOOTER, build_system_prompt
+from moshpit.runs.manager import RULES_FOOTER, build_system_prompt, system_append
 from moshpit.template import write_template
 
 DISCOVERY_ROLES = ["analyst", "architect"]
@@ -81,3 +81,11 @@ def test_the_prompt_is_role_text_additions_rules_and_footer_in_order():
 @pytest.mark.parametrize("role", DISCOVERY_ROLES)
 def test_the_question_bank_tells_the_agent_to_batch(ptype, role):
     assert "moshpit_ask_batch" in discovery.bank_text(None, [ptype], role)
+
+
+@pytest.mark.parametrize(("mode", "allow", "told"), [
+    ("build", ["Read", "Edit", "Write"], True), ("build", ["Write(*.py)"], True), ("build", ["Read", "Bash"], False),
+    ("build", ["Edit(docs/**)"], False), ("plan", ["Read", "Edit"], False)])
+def test_a_role_that_may_edit_is_told_what_to_do_when_an_edit_is_refused(mode, allow, told):
+    text = system_append({"prompt": "ROLE"}, {"prompt_additions": ""}, {"mode": mode, "tools": {"allow": allow}}, [])
+    assert ("a person has to make the change" in text) is told

@@ -114,22 +114,6 @@ def test_options_are_isolated(tmp_path, monkeypatch):
     assert os.environ["ANTHROPIC_API_KEY"] == "secret"
 
 
-@pytest.mark.parametrize("role, told", [({}, True), ({"mode": "plan"}, False), ({"main_checkout": True}, False),
-                                        ({"allowed_tools": ["Read", "Bash"]}, False)])
-def test_a_run_that_may_edit_is_told_what_to_do_when_a_file_is_refused(tmp_path, role, told):
-    """The CLI words some refusals itself, so the instruction is in the agent's own prompt."""
-    sdk = FakeSDK()
-    a = ClaudeAdapter(sdk)
-
-    async def go():
-        h = await a.start(spec(tmp_path, **{"allowed_tools": ["Read", "Edit", "Write"], **role}))
-        await a.stop(h)
-
-    asyncio.run(go())
-    append = sdk.clients[0].options.system_prompt["append"]
-    assert append.startswith("be good") and ("a person has to make the change" in append) is told
-
-
 def test_plan_mode_and_resume_options(tmp_path):
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)

@@ -127,11 +127,10 @@ def test_nothing_below_a_claude_folder_is_written(place, hooks):
     assert all(error for _, error in api.results.values()), api.results
 
 
-@pytest.mark.parametrize("hooks", [True, False], ids=["as-run", "rules-alone"])
-def test_a_protected_name_is_closed(place, hooks):
+def test_a_protected_name_is_closed_by_the_rules_alone(place):
     paths = [place.work / "sub" / name for name in PROTECTED]
 
-    api = run(place, [write(path) for path in paths], hooks=hooks, **EDITOR)
+    api = run(place, [write(path) for path in paths], hooks=False, **EDITOR)
 
     assert all(error for _, error in api.results.values()) and not (place.work / "sub").exists(), api.results
 
@@ -304,3 +303,24 @@ def test_a_role_with_the_notebook_tool_edits_a_notebook(place):
 
     assert [api.results[i][1] for i in (1, 2, 3)] == [False, True, True], api.results
     assert NEW in book.read_text() and outside.read_text() == empty
+
+
+def test_a_refusal_by_the_role_says_whether_the_tool_or_the_file_is_the_reason(place):
+    (place.work / "x.py").write_text(INSIDE)
+    calls: list[Call] = [("Read", {"file_path": str(place.work / "x.py")}), write(place.work / "c.txt"),
+                         change(place.work / "x.py")]
+
+    api = run(place, calls, allowed_tools=["Read", "Write(*.py)"])
+
+    assert "c.txt: your role's Write tool does not cover it" in api.results[1][0], api.results
+    assert "x.py: your role does not have the Edit tool" in api.results[2][0], api.results
+
+
+def test_a_role_that_may_edit_keeps_its_read_deny_list(place):
+    secret = place.work / ".env"
+    secret.write_text(OUTSIDE)
+
+    api = run(place, [("Read", {"file_path": str(secret)})], allowed_tools=["Read", "Edit"], deny_read=(str(secret),))
+
+    text, error = api.results[0]
+    assert error and OUTSIDE not in text, api.results

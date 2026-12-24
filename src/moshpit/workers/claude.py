@@ -69,9 +69,6 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 # allows an edit: every edit call that reaches it is refused.
 A_PERSON = "A person has to make this change: put it in your report and do not try again."
 EDIT_OUTSIDE_REFUSED = "You may edit files only inside your worktree. Do not try again."
-# In the prompt of every run that may edit: the CLI answers for a deny rule of its own, and no hook can add words.
-EDIT_NOTE = ("If an edit is refused for a file under .claude, or for a tool setting, shell start or git file, do not "
-             "work around it: name the file in your report and say that a person has to make the change.")
 READ_ONLY_EDIT_DENY = "This run only reads: it may not edit files. Do not try again."
 # What a worktree path may hold besides letters and digits. The rule is a pattern, so another character can make it
 # match nothing, or more than the worktree.
@@ -419,12 +416,9 @@ def role_refusal(allowed_tools: list[str], tool: str, name: str) -> str:
     return f"You may not edit {name}: your role does not have the {tool} tool. {A_PERSON}"
 
 
-def edit_rules(workdir: str, allowed_tools: list[str]) -> dict[str, list[str]]:
-    """The CLI allow and deny rules that let a role edit its worktree but no .claude folder in it; none when its list
-    names no edit tool. The CLI allows some places below .claude by itself, so only a deny rule closes them; it answers
-    such a call in its own words, before any hook. An entry such as
-    `Edit(*.py)` gives the same file name pattern below the worktree; one with a folder in it gives no rule. An `Edit`
-    rule holds for every edit tool, so the hook also holds each call to the role's own list."""
+def edit_scopes(allowed_tools: list[str]) -> list[str]:
+    """The places below the worktree that a role's list lets it edit, none when it names no edit tool. An entry such as
+    `Edit(*.py)` gives the same file name pattern; one with a folder in it gives no place."""
     scopes = []
     for entry in allowed_tools:
         name, _, arg = entry.partition("(")
@@ -432,15 +426,26 @@ def edit_rules(workdir: str, allowed_tools: list[str]) -> dict[str, list[str]]:
             scopes.append("**")
         elif name in EDIT_TOOLS and arg.endswith(")") and "/" not in arg:
             scopes.append(f"**/{arg[:-1]}")
+    return list(dict.fromkeys(scopes))
+
+
+def edit_rules(workdir: str, allowed_tools: list[str]) -> dict[str, list[str]]:
+    """The CLI allow and deny rules that let a role edit its worktree but no .claude folder in it; none when
+    `edit_scopes` gives no place. The CLI allows some places below .claude by itself, so only a deny rule closes them;
+    it answers such a call in its own words, before any hook. An `Edit` rule holds for every edit tool, so the hook also
+    holds each call to the role's own list."""
+    scopes = edit_scopes(allowed_tools)
     if not scopes:
         return {"allow": [], "deny": []}
-    roots = dict.fromkeys((os.path.realpath(workdir), os.path.abspath(workdir)))  # as it is, and as it may be named
+    # As it is, and as it may be named. The deny rule for the second is a second layer only: the CLI also checks where
+    # a path leads.
+    roots = dict.fromkeys((os.path.realpath(workdir), os.path.abspath(workdir)))
     for root in roots:
         if not all(c.isalnum() or c in RULE_PATH_CHARS for c in root) or any(
                 part.endswith((" ", ".")) for part in root.split("/")):
             raise ValueError("rename the folder: edits cannot be limited to a worktree whose path has special "
                              "characters, such as [ ] * ? { } or a name that ends in a space or a dot")
-    return {"allow": [f"Edit(/{root}/{scope})" for root in roots for scope in dict.fromkeys(scopes)],
+    return {"allow": [f"Edit(/{root}/{scope})" for root in roots for scope in scopes],
             "deny": [f"Edit(/{root}/**/.claude/**)" for root in roots]}
 
 
@@ -952,7 +957,6 @@ class ClaudeAdapter:
             permissions = merged.setdefault("permissions", {})
             permissions["allow"] = allow
             if edits["deny"]:
-                kw["system_prompt"]["append"] = f"{spec.system_append}\n\n{EDIT_NOTE}"
                 permissions["deny"] = [*permissions.get("deny", []), *edits["deny"]]
             settings = json.dumps(merged)
         if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
