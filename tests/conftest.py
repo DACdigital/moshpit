@@ -164,6 +164,15 @@ def _no_machine_forge_token(monkeypatch):
     monkeypatch.setattr(startup, "start_env_names", lambda: real() - set(startup.GITHUB_TOKEN_NAMES))
 
 
+@pytest.fixture
+def short_stop_grace(monkeypatch):
+    """For tests where a stop waits out a turn that ignores the interrupt and the length of that wait is not under
+    test: the same interrupt, then cancel, after a fraction of a second."""
+    from moshpit.workers import claude
+
+    monkeypatch.setattr(claude, "STOP_GRACE_S", 0.2)
+
+
 @pytest.fixture(autouse=True)
 def _forge_scope(tmp_path):
     """Hosts built by tests.forge_helpers use a data dir inside tmp."""
@@ -221,11 +230,12 @@ def _fresh_load_warning_dedup():
 
 
 def fake_push_files(folder, data_dir, pid):
-    """What a push needs before it may reach the network: a fake deploy key in `folder` and the project's confirmed
-    host key file in the data dir. Returns the key path."""
+    """What a push needs before it may reach the network: a fake deploy key in `folder`, and in the data dir the folder
+    of the mirrors (for the push lock) and the project's confirmed host key file. Returns the key path."""
     key = folder / "fake_deploy"
     key.write_text("FAKE")
     key.chmod(0o600)
+    (data_dir / "mirrors").mkdir(mode=0o700, exist_ok=True)
     hosts = data_dir / "known_hosts"
     hosts.mkdir(mode=0o700, exist_ok=True)
     (hosts / pid).write_text("fake.invalid ssh-ed25519 FAKE\n")

@@ -109,7 +109,7 @@ An approval with an exception is a decision too. A merge that touches files outs
 
 **Lead and advisor.** The lead is a long-lived agent that handles approvals sent to it and escalates the rest to a human. The advisor checks the plan against the brief and files proposals. A human accepts or rejects each proposal.
 
-**Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.
+**Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, the seat owner named in `.moshpit/project.yaml` is not accepted yet, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.
 
 **Plane and git push.** moshpit can sync the roadmap one way to Plane, and push merged branches to a git remote. Both are set in `integrations.yaml`, outside the project repo, so agents cannot change them.
 
@@ -178,7 +178,7 @@ my-project:
     enabled: false                      # default true: post review rounds on the task's pull request
 ```
 
-- **Task branches:** off unless `push.task_branches` is `true`, and then `push.branches` must allow them too (`task/*`). Not used yet: no step pushes a task branch so far. A task branch also carries earlier approved work and moshpit's plan files that the server's main does not have yet. Before each push moshpit checks every commit that would leave for credentials, and one finding stops the push. It pushes from its own mirror of the project, never by force, and not while a person's stop, pause or hold is on. After Kill the amps nothing is pushed until the lead is started, also not for a task that a person started alone.
+- **Task branches:** off unless `push.task_branches` is `true`, and then `push.branches` must allow them too (`task/*`). moshpit pushes the branch each time a run of the task ends. A task branch also carries earlier approved work and moshpit's plan files that the server's main does not have yet. Before each push moshpit checks every commit that would leave for credentials, and one finding stops the push. It pushes from its own mirror of the project, never by force, and not while a person's stop, pause or hold is on. After Kill the amps nothing is pushed until the lead is started, also not for a task that a person started alone; what waited is pushed then. The work of a run that was stopped goes with the next push of the task. The project page shows each task whose last push did not happen, with the reason.
 - **Review posting:** on by default. Each review round goes on the task branch's open pull request as one review.
   - The verdict and summary are in the review body. Each finding on a line of the PR diff is an inline comment; the other findings are in the body. The review event is always a comment, because an account cannot approve its own pull request.
   - The review text is saved under `<data dir>/reviews/` when it arrives and posted from that file.
@@ -218,6 +218,7 @@ Each takes `--db <file>` when the database is not `~/.moshpit/moshpit.db`.
 
 - `trust-host` and `setup` with a forge use `push.remote` and `push.key` from `integrations.yaml`. `push.remote` must name the real host: a `Host` alias from `~/.ssh/config` does not work.
 - `setup` takes the forge's main when your clone's main is equal to it or behind it. Otherwise it lists the commits the forge does not have and waits for `confirm-main`. With no `push.remote` it always waits. It can be run again: while the mirror has no main, it replaces the waiting commit with your clone's main of now, so to refuse a commit, change your clone and run `setup` again. On a set-up mirror it only fetches the forge's main; the mirror's main does not move.
+- If you rewrite main on the server, run `setup` again. Until then moshpit may not check the old commits again.
 - One import of your clone may send at most 2 GiB (compressed).
 
 ## Lead and reviews

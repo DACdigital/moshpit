@@ -16,7 +16,6 @@ src/moshpit/loader.py :: raise LoadError([str(e)]) from None :: response
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{e}"]) from None :: response
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e :: response
 src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
-src/moshpit/seat.py :: return str(e) # the run is refused and the dispatcher waits, with this reason shown :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "BANK_UNREADABLE", str(e)) from None :: response
@@ -54,14 +53,13 @@ src/moshpit/integrations/push.py :: return refuse(str(e)) :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
 src/moshpit/integrations/push.py :: problem = str(e) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
 src/moshpit/integrations/push.py :: or branch in [e for e in (cfg.get("branches") or []) if not str(e).endswith("/*")]): :: comparison; a branch name, not an exception
-src/moshpit/integrations/task_push.py :: outcome, code, text = "failed", "PUSH_CONFIG", str(e) :: response; a ConfigError is moshpit's own text
+src/moshpit/integrations/task_push.py :: return _Stop("failed", "PUSH_CONFIG", str(e)) :: response; a ConfigError is moshpit's own text
 src/moshpit/integrations/review_post.py :: return forge.safe_reason(agent_text(f"{type(e).__name__}: {e}")) :: stored field; scrubbed by agent_text and safe_reason
 src/moshpit/runs/manager.py :: problem = str(e) :: stored field
 src/moshpit/runs/manager.py :: msg = f"{err}. Fix {config.FILE} and start again." :: response
 src/moshpit/runs/manager.py :: return f"{err}. Fix {config.FILE} and start again." :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", str(e)) :: response
 src/moshpit/runs/manager.py :: return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)" :: response
-src/moshpit/runs/manager.py :: raise RunError(409, "SEAT_CONFIG", str(e)) from None :: response
 src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(ex): :: comparison
 src/moshpit/privacy.py :: return agent_text((isinstance(e, OSError) and e.strerror) or str(e)) :: response; this is the scrubber itself
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))}) :: event; scrubbed by short_reason

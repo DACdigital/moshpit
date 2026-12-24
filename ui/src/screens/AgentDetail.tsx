@@ -14,10 +14,10 @@ const list = (items: string[]) => (items.length ? items.join(', ') : 'none')
 const Row = ({ name, children }: { name: string; children: ReactNode }) => <><dt>{name}</dt><dd>{children}</dd></>
 
 /** Text an agent or a project file wrote: shown as it is, never rendered. */
-const Text = ({ name, text }: { name: string; text: string }) => (
+const Text = ({ name, text, empty = '(empty)' }: { name: string; text: string; empty?: string }) => (
   <details>
     <summary>{name}</summary>
-    <pre>{text || '(empty)'}</pre>
+    <pre>{text || empty}</pre>
   </details>
 )
 
@@ -44,11 +44,11 @@ function Config({ a, onEdit }: { a: Detail; onEdit: (kind: PromptKind) => void }
       <p>Secrets and local paths that moshpit recognises are hidden. You can edit the role text and the extra instructions; moshpit adds the rest.</p>
       <div className="row">
         <button className="btn btn-line btn-sm" type="button" onClick={() => onEdit('role')}>Edit the role text</button>
-        <button className="btn btn-line btn-sm" type="button" onClick={() => onEdit('agent')}>Edit the extra instructions</button>
+        <button className="btn btn-line btn-sm" type="button" onClick={() => onEdit('agent')}>Extra instructions</button>
       </div>
       <Text name="System prompt added to Claude Code" text={a.prompt.system} />
       <Text name="Role file" text={a.prompt.role} />
-      <Text name="Agent additions" text={a.prompt.additions} />
+      <Text name="Extra instructions" text={a.prompt.additions} empty="(empty: this agent has only its role text and the rules)" />
       {a.prompt.rules.map((r) => <Text key={r.id} name={`Rules: ${r.id}`} text={r.body} />)}
     </>
   )

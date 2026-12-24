@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import gitsafe, mirror, mirror_remote
+from moshpit import gitsafe, mirror, mirror_remote, sandbox
 from moshpit.flow.gitio import REPO_LOCK
 from tests.test_mirror_remote import KEY_LINE
 from tests.waiting import until
@@ -411,7 +411,7 @@ def test_a_repo_beside_the_data_dir_is_fine(data, tmp_path):
 def test_every_category_has_a_message_and_a_row_in_the_tables():
     covered = {r[1] for r in STATUS_ROWS} | {r[1] for r in CREATE_ROWS} | {"missing", "bad_project_id",
                                                                            "bad_main_branch", "task_main_branch",
-                                                                           "long_main_branch", "nested"} | {
+                                                                           "long_main_branch", "nested", "stopped"} | {
         "host_key", "bad_remote", "bad_ref", "missing_ref", "moved", "main_pending", "no_server_main", "remote_failed", "bad_path", "bad_key", "bad_timeout",
         "git_failed", "git_too_old"} | {  # the network side and the runner: tests/test_mirror_remote.py
         "no_sandbox", "agent_repo", "no_branch", "main_set", "import_failed",
@@ -528,6 +528,28 @@ def test_who_waits_for_a_mirror_leaves_the_repo_lock_free(made, data):
         assert entered.wait(30), "the worker got the lock after the outside holder left"
         t.join(30)
     assert _flock_free(lock)
+
+
+@pytest.mark.parametrize("take", [mirror.locks, mirror.push_lock], ids=["mirror lock", "push lock"])
+def test_a_stop_ends_the_wait_for_a_lock_and_leaves_none_behind(made, data, take):
+    stop, waiting = threading.Event(), threading.Event()
+
+    def wait():
+        with sandbox.stoppable(stop):
+            waiting.set()
+            return _refusal(lambda: take(data, PID).__enter__()).category
+    with take(data, PID):
+        out: list = []
+        t = threading.Thread(target=lambda: out.append(wait()), daemon=True)
+        t.start()
+        assert waiting.wait(30)
+        t.join(0.3)
+        assert t.is_alive()  # it waits while nobody stops it
+        stop.set()
+        t.join(30)
+        assert out == ["stopped"]
+    with sandbox.stoppable(threading.Event()), take(data, PID):
+        pass
 
 
 def test_the_mirrors_of_two_projects_do_not_wait_for_each_other(made, data):

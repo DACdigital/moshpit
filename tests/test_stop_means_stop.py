@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from moshpit import db, stops
+from moshpit import lead as lead_module
 from moshpit.api import create_app
 from moshpit.flow import retry
 from moshpit.flow import start_queue
@@ -29,6 +30,8 @@ from tests.test_control_mcp import Mcp, mc  # noqa: F401  (mc is a fixture)
 from tests.test_lead import env, lead_agent, tools_of  # noqa: F401  (env is a fixture)
 from tests.test_runs import hang_behavior
 from tests.test_lead_run_ended import WITH_HUMAN, ask, autonomous, state
+
+pytestmark = pytest.mark.usefixtures("short_stop_grace")
 
 LEAD_RUN = "A-01.1"
 
@@ -791,7 +794,15 @@ def test_a_kill_during_the_checks_leaves_the_task_in_review(env, then):  # noqa:
         await flow.review_step_failed("demo", tid, "BROKEN", "the reviewer could not start")
         await flow.retry_review("demo", tid)
         await env.until(lambda: flow.checking, 30)
+        stop = env.mgr.adapter.stop
+
+        async def held(*args):  # the checks end while the Kill still waits for the lead's turn
+            await env.until(lambda: not flow.background, 60)
+            await stop(*args)
+
+        env.mgr.adapter.stop = held
         await env.mgr.kill_all()
+        env.mgr.adapter.stop = stop
         if then == "lead started again":
             await wire(env).ensure("demo", manual=True)
         await env.until(lambda: not flow.background, 60)
@@ -905,8 +916,9 @@ def test_a_queued_start_of_stopped_work_is_dropped_not_counted(env):  # noqa: F8
     assert ['"why": "stopped by you"' in r["detail"] for r in logged] == [True]
 
 
-def test_a_persons_lead_start_gives_up_on_a_lead_that_does_not_end(env):  # noqa: F811
+def test_a_persons_lead_start_gives_up_on_a_lead_that_does_not_end(env, monkeypatch):  # noqa: F811
     hang(env)
+    monkeypatch.setattr(lead_module, "STOPPING_WAIT_S", 0.2)  # that it gives up is under test, not after how long
 
     async def go():
         lead = wire(env)
