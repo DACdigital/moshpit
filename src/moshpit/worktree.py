@@ -8,7 +8,7 @@ from pathlib import Path
 
 from moshpit import branchname, gitsafe, sandbox
 from moshpit.privacy import git_identity_args
-from moshpit.safe_read import (NotARegularFile, ReadError, make_dirs_under, read_text_safe, rmtree_under,
+from moshpit.safe_read import (FileMissing, NotARegularFile, ReadError, make_dirs_under, read_text_safe, rmtree_under,
                                write_bytes_under)
 
 SETUP_TIMEOUT_S = 900
@@ -185,6 +185,29 @@ class WorktreeManager:
         """A ref of its own for `commit`, unless `base` holds it already."""
         if gitsafe.run(self.repo, "merge-base", "--is-ancestor", commit, base).returncode != 0:
             _git(self.repo, "update-ref", f"refs/moshpit/kept/{task_id}/{commit}", commit)
+
+    def remove_own(self, task_id: str, delete_branch: bool = False) -> None:
+        """Remove a task folder with its own `.git` and all in it, also work that was never committed or taken into
+        the project: the caller decides that. The refs kept for it go only once the folder is gone."""
+        _check_task_id(task_id)
+        if self.dir_error:
+            raise WorktreeError(self.dir_error)
+        path = self.path_for(task_id)
+        try:  # read from the project's list of worktrees, never from the folder
+            gitsafe.registered_gitdir(self.repo, path)
+        except ValueError:
+            pass
+        else:
+            raise WorktreeError("this task folder is a worktree: remove it as one")
+        try:
+            rmtree_under(self.repo, self.root.relative_to(self.repo).parts, task_id)
+        except FileMissing:
+            pass
+        except ReadError as e:
+            raise WorktreeError(f"could not remove the task folder: {e}") from None
+        if os.path.lexists(path):
+            raise WorktreeError("could not remove the task folder")
+        self._drop_refs(task_id, delete_branch)
 
     def _drop_refs(self, task_id: str, delete_branch: bool) -> None:
         names = [f"refs/moshpit/base/{task_id}", f"refs/moshpit/kept/{task_id}"]
