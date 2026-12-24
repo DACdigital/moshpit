@@ -54,7 +54,7 @@ MERGE_STEP = "merge"  # the step of an approved merge that was refused or failed
 # While one of these holds, moshpit runs no git in the project, so no commit can be read.
 UNREAD_CODES = ("GIT_CONDITIONAL_INCLUDE", "GIT_CONFIG_REFUSED", "GIT_COMMONDIR")
 MERGE_RETRY_CODES = ("MERGE_BLOCKED", "REPO_DIRTY", "WRONG_BRANCH", "MERGE_CHECK_ERROR", "MERGE_SCAN_FAILED",
-                     "CHECKS_REQUIRED", "GIT_FAILED",
+                     "CHECKS_REQUIRED", "GIT_FAILED", "TAKEOVER_REFUSED",
                      *UNREAD_CODES)
 
 
