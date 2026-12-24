@@ -4,7 +4,7 @@ import { api, type SpecReviewItem } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
-import { Empty, ErrorBox, Guard, NoteDialog, PageHead, useAction } from '../ui'
+import { Diff, Empty, ErrorBox, Guard, NoteDialog, PageHead, useAction } from '../ui'
 
 /** Every open spec gate with its diff on one page. Each spec is still its own decision. */
 export default function SpecReview() {
@@ -35,7 +35,7 @@ function SpecCard({ it, pid, onDone }: { it: SpecReviewItem; pid: string; onDone
         {it.approval_id}{it.item_id ? ` · ${it.item_id}` : ''}{it.held_tasks.length ? ` · holds ${it.held_tasks.join(', ')}` : ''}
       </p>
       {it.diff
-        ? <pre className="diff">{it.diff.split('\n').map((l, i) => <span key={i} className={l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : ''}>{l}{'\n'}</span>)}</pre>
+        ? <Diff text={it.diff} />
         : <p className="note">No diff found for {it.spec_path || 'this spec'}.</p>}
       <div className="acts">
         <button className="btn btn-go" disabled={act.busy} onClick={() => go(() => api.decide(pid, it.approval_id, 'approve'))}><Icon name="check" />Approve</button>
