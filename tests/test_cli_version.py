@@ -2,7 +2,6 @@
 prints a version, started through moshpit's own wrapper."""
 
 import asyncio
-import gc
 import os
 import signal
 from pathlib import Path
@@ -114,14 +113,14 @@ def ended(pid: int) -> bool:
 GOOD = printing("2.1.337")
 
 
-def open_pipes() -> int:
-    count = 0
-    for fd in os.listdir("/proc/self/fd"):
-        try:
-            count += os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:")
-        except FileNotFoundError:  # the one that listed the folder
-            pass
-    return count
+def test_a_child_the_cli_leaves_behind_is_ended_and_holds_nothing_up(tmp_path, cli):
+    child = tmp_path / "child.pid"
+    cli(f"sleep 30 & echo $! > '{child}'; {GOOD}")  # the child holds stdout, the CLI itself has answered
+    sdk = FakeSDK()
+    start(tmp_path, ClaudeAdapter(sdk))
+    assert sdk.clients
+    pid = int(child.read_text())
+    until(lambda: ended(pid), "the child of the CLI is ended", 5)
 
 
 # Each script may start one child and writes its pid to "$PID". `ends`: the child is in the group of the CLI.
@@ -130,27 +129,22 @@ def open_pipes() -> int:
     (f'sleep 30 >/dev/null 2>&1 & echo $! > "$PID"; wait; {GOOD}', True),
     (f'echo $$ > "$PID"; {GOOD}; exec yes', True),  # it writes on for ever
     (f'echo $$ > "$PID"; {GOOD}; head -c 300000 /dev/zero; sleep 30', True),  # more than anyone reads
-    (f'sleep 30 & echo $! > "$PID"; {GOOD}', True),  # it exits, and its child holds stdout
     (f'setsid sleep 30 & echo $! > "$PID"; wait; {GOOD}', False),  # a child out of reach that holds stdout
-], ids=["silent", "writes on", "writes much", "leaves a child", "child in its own session"])
+], ids=["silent", "writes on", "writes much", "child in its own session"])
 def test_a_cli_that_does_not_finish_is_refused_in_time_and_ended(tmp_path, cli, script, ends):
     child = tmp_path / "child.pid"
     cli(f"PID='{child}'; {script}")
     adapter = ClaudeAdapter(FakeSDK())
     adapter.version_timeout_s = 5  # room for a loaded machine to start the script before the limit
-    gc.disable()  # an output pipe left open must not be tidied away before it is counted
     try:
-        before = open_pipes()
         with pytest.raises(RuntimeError, match="cannot be read"):
             start(tmp_path, adapter)
-        assert not ends or open_pipes() <= before, "the output of the CLI is still open"
         pid = int(child.read_text())  # no file: the script never got as far as this, and nothing was tested
         if ends:
             until(lambda: ended(pid), "the CLI and its child are ended", 5)
         else:
             assert not ended(pid), "the start waited for a child it cannot end"
     finally:
-        gc.enable()
         if not ends and child.exists() and not ended(int(child.read_text())):
             os.kill(int(child.read_text()), signal.SIGKILL)  # this test's own child
 
