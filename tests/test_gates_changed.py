@@ -106,12 +106,12 @@ def _gates_builder(edit):
     return fn
 
 
-def _to_merge_request(f, builder_fn):
+def _to_merge_request(f, builder_fn, outside=(GATES, GATES + ".bak")):
     async def reviewer(client, text, tools):
         # a file outside the task's owns needs its own verdict; naming one that is not outside is harmless
         await tools.review_report("approve", "ok",
                                   [{"severity": "advisory", "file": name, "text": "rules file: the human decides"}
-                                   for name in (GATES, GATES + ".bak")])
+                                   for name in outside])
 
     f.script.on["reviewer"] = reviewer
     f.script.on["backend-dev"] = builder_fn

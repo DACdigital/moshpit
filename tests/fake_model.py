@@ -1,5 +1,5 @@
-"""A model API on 127.0.0.1 for tests of the real CLI: it asks for the given Bash commands, one per reply, then ends.
-No login and no network."""
+"""A model API on 127.0.0.1 for tests of the real CLI: it asks for the given tool calls, one per reply, then ends. A call
+is a Bash command, or (tool name, input). No login and no network."""
 
 import contextlib
 import json
@@ -7,12 +7,13 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-def _reply(body: dict, commands: list[str]) -> tuple[dict, str]:
+def _reply(body: dict, commands: list) -> tuple[dict, str]:
     done = sum(1 for m in body.get("messages", []) if isinstance(m.get("content"), list)
                for b in m["content"] if b.get("type") == "tool_result")
     if done < len(commands) and any(t.get("name") == "Bash" for t in body.get("tools", [])):
-        return {"type": "tool_use", "id": f"toolu_{done}", "name": "Bash",
-                "input": {"command": commands[done], "description": "test"}}, "tool_use"
+        call = commands[done]
+        name, tool_input = ("Bash", {"command": call, "description": "test"}) if isinstance(call, str) else call
+        return {"type": "tool_use", "id": f"toolu_{done}", "name": name, "input": tool_input}, "tool_use"
     return {"type": "text", "text": "done"}, "end_turn"
 
 
@@ -33,14 +34,16 @@ def _events(model: str, block: dict, stop: str):
 
 
 @contextlib.contextmanager
-def serve(commands: list[str], results: list | None = None):
+def serve(commands: list, results: list | None = None, requests: list | None = None):
     """The base URL of a server that lives as long as the block. `results` gets each tool result as the CLI sent it,
-    whole: the events a run gives are shortened."""
+    whole: the events a run gives are shortened. `requests` gets the text of every request."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             block, stop = _reply(body, commands)
+            if requests is not None:
+                requests.append(json.dumps(body))
             if results is not None:
                 for m in body.get("messages", []):
                     for b in m["content"] if isinstance(m.get("content"), list) else []:
