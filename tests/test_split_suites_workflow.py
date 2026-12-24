@@ -340,6 +340,18 @@ def test_tests_are_picked_only_off_main_and_a_choice_that_does_not_run_leaves_ev
     assert (tmp_path / "s").read_text().startswith("all tests: ")
 
 
+def test_the_merge_queue_compares_schema_versions_with_the_entry_before_it():
+    steps = JOBS["pytest-part"]["steps"]
+    step = step_of("pytest-part", "Schema versions follow merge order (merge queue)")
+    assert step["run"] == "python3 tools/check_schema_versions.py --base 'HEAD^1'"
+    for event, depth, runs in (("merge_group", "2", True), ("push", "1", False), ("pull_request", "1", False),
+                               ("stacked", "0", False)):
+        for part in (1, 2, 3):
+            ctx = {**context(event, None, ""), "matrix.part": part}
+            assert bool(expr(f"${{{{ {step['if']} }}}}", ctx)) is (runs and part == 1)
+        assert expr(steps[0]["with"]["fetch-depth"], context(event, None, "")) == depth
+
+
 @pytest.mark.parametrize("part", ["pytest-part", "git-matrix-part"])
 def test_a_part_may_run_longer_than_the_local_limit_and_ends_before_its_job_does(part):
     tests = next(s for s in JOBS[part]["steps"] if "scripts/test.sh" in s.get("run", ""))
