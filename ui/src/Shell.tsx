@@ -208,7 +208,8 @@ export default function Shell() {
             <span className="ttl">{d?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
             {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
               <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
-            {d?.seat_owner && <span className="chip" title="Every agent of this project runs on this person's Claude seat"><Icon name="user" />Claude seat: {d.seat_owner.name}</span>}
+            {d?.seat_waiting && <span className="chip" title={d.seat_waiting}><Icon name="user" />Claude seat: not accepted yet</span>}
+            {d?.seat_owner && !d.seat_waiting && <span className="chip" title="Every agent of this project runs on this person's Claude seat"><Icon name="user" />Claude seat: {d.seat_owner.name}</span>}
             {d?.seats && !d.config_error && <span className="chip" tabIndex={0} aria-label="Project seats"><Icon name="users" />Seats
               <span className="hc seats" role="tooltip"><b>Project seats</b>
                 {SEAT_ORDER.map((s) => <span key={s} className="seat-row" data-seat={s}><span>{SEAT_LABEL[s]}</span> {holderText(d.seats![s])}</span>)}</span></span>}

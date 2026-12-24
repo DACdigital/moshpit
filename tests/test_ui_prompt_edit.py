@@ -234,7 +234,7 @@ def test_a_change_made_meanwhile_is_shown_and_the_typed_text_stays(site, page):
 def test_typed_text_is_not_lost_by_closing(site, page):
     from playwright.sync_api import expect
 
-    dialog = open_editor(page, site, "Edit the extra instructions")
+    dialog = open_editor(page, site, "Extra instructions")
     expect(dialog).to_contain_text("Only Garage Gus (A-05)")
     field = dialog.get_by_label("Extra instructions")
     field.fill("Use tabs.")

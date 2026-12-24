@@ -1,8 +1,9 @@
-"""Push one task branch to the server, from the project's mirror. No caller yet, and off by default.
+"""Push one task branch to the server, from the project's mirror, at the end of each run of the task. Off by default.
 
-The source is only ever the mirror, which agents cannot write; nothing here opens the project's own repo. The rules:
+The source is only ever the mirror, which agents cannot write. The project's own repo is read by `mirror_import` only. The rules:
 - it runs only with `push.task_branches: true` in integrations.yaml, and `push.branches` must allow the branch too;
-- it sends the exact commit the caller imported, as `refs/heads/task/<id>`, never forced, never another branch;
+- it sends the commit the run left on the task branch, noted when the run ended, as `refs/heads/task/<id>`: never what a
+  later run added, never forced, never another branch;
 - a person's stop holds it back: a stopped run, Kill the amps, a paused dispatcher, a held task;
 - every commit the server's main does not have is scanned for credentials first. One finding refuses the push.
 
@@ -10,16 +11,21 @@ Lock order: the push lock, then per step the mirror's own locks. Only the push l
 repo lock and no DB transaction is. The settings and the person's stops are read again right before the push, after
 the last wait for a lock.
 
+A push that Kill the amps held back is kept as a held step (`stops`), and made when the lead is started. So is a push
+that a stop of the server ended; it is made at the next start. Both are made with every check, as if they were new.
+
 Limits: a Kill pressed when the push already runs does not take it back; a branch deleted on the server between the
-last look and the push is made again; after a timeout or a crash of moshpit the server may still take the push, and
-moshpit then does not know that it did."""
+last look and the push is made again; after a push that failed moshpit asks the server if it has the commit, but a server
+that takes it later, or a crash of moshpit, leaves a push that moshpit does not know of until the next one."""
 
 import logging
 import sqlite3
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from moshpit import audit, db, gitsafe, mirror, mirror_remote, push_scan, stops
+from moshpit import audit, db, gitsafe, mirror, mirror_import, mirror_remote, push_scan, sandbox, stops
 from moshpit.integrations import config
 from moshpit.integrations.push import HOST_NOT_CONFIRMED, NEEDS_MIRROR, branch_allowed
 
@@ -27,6 +33,10 @@ log = logging.getLogger(__name__)
 
 ACTION = "forge push"  # the audit action of every attempt
 KILLED = "Not pushed: the project is stopped. Start the lead to push again."
+HELD_STEP = "push_held"  # the held step of a push that Kill the amps held: a method of the flow service
+SERVER_STOPPED = "Not pushed: moshpit was stopped during the push. It tries again when it starts."
+QUIET = ("MOVED", "TASK_STATUS")  # a skip that says nothing about the work that waits
+DONE = ("OK", "NO_NEW_COMMITS")  # the server has the commit
 PUSHABLE = ("building", "review", "stuck")  # a done or cancelled task may have had its branch deleted on the server
 
 
@@ -65,19 +75,22 @@ def _settings(data_dir: Path | None, pid: str, branch: str) -> _Settings | None:
 def _task_may_leave(conn: sqlite3.Connection, pid: str, task_id: str, run_id: str) -> str | None:
     """Read fresh: the task is under work and no person stopped it. Returns the commit the task started from."""
     task = conn.execute("SELECT status, base_commit FROM task WHERE project_id = ? AND id = ?", (pid, task_id)).fetchone()
-    run = conn.execute("SELECT exit_reason FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
+    run = conn.execute("SELECT status, exit_reason FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
     if task is None or run is None:
         raise _Stop("refused", "UNKNOWN_RUN", "the project has no such task or run")
     if task["status"] not in PUSHABLE:
         raise _Stop("skipped", "TASK_STATUS", f"the task is {task['status']}")
+    if run["status"] == "running":  # its end could not be stored, so nobody can tell if a person stopped it
+        raise _Stop("skipped", "RUN_NOT_ENDED", "Not pushed: the end of the last run is not recorded")
     if stops.killed(conn, pid):  # first: Kill the amps also stops the runs, and the person must know which stop it is
         raise _Stop("skipped", "STOPPED", KILLED)
     paused = conn.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL", (pid,)).fetchone()
     held = conn.execute("SELECT 1 FROM dispatch_hold WHERE project_id = ? AND task_id = ?", (pid, task_id)).fetchone()
-    for stopped, text in ((run["exit_reason"] == "stopped", "a person stopped this run"),
-                          (paused, "a person paused the project"), (held, "a person holds this task")):
+    for stopped, text in ((run["exit_reason"] == "stopped", "Not pushed: the last run was stopped"),
+                          (paused, "Not pushed: a person paused the project"),
+                          (held, "Not pushed: a person holds this task")):
         if stopped:
-            raise _Stop("skipped", "STOPPED", f"{text}; the commits go with the next push of this task")
+            raise _Stop("skipped", "STOPPED", f"{text}. The commits go with the next push of this task.")
     return task["base_commit"]
 
 
@@ -131,7 +144,16 @@ def _also_sent(server: mirror_remote.ServerMain, ahead: int | None) -> str:
     return f"It also contains {count} from main that {'is' if ahead == 1 else 'are'} not on the server yet."
 
 
-def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sha: str, data_dir: Path | None) -> str:
+def _server_has(at: tuple[Path, str, str], net: dict, ref: str, sha: str) -> bool:
+    """After a push that failed: the server took the commit all the same, for example before the time limit."""
+    try:
+        return mirror_remote.ls_remote(*at, **net).get(ref) == sha
+    except mirror.MirrorUnavailable:
+        return False
+
+
+def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sha: str, data_dir: Path | None,
+          stopping: threading.Event | None = None) -> str:
     """The text of a push that worked. Everything else is a `_Stop` or a MirrorUnavailable."""
     pid, branch = project["id"], f"task/{task_id}"
     settings = _settings(data_dir, pid, branch)
@@ -139,6 +161,10 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
         raise _Stop("off", "OFF", "")
     at, ref = (data_dir, pid, project["main_branch"]), f"refs/heads/{branch}"
     net = settings._asdict()
+    _task_may_leave(conn, pid, task_id, run_id)  # before the waits: work that a person stopped is not even imported
+    if stopping and stopping.is_set():
+        raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
+    mirror_import.import_task(data_dir, pid, task_id, project["main_branch"], repo_path=project["repo_path"], sha=sha)
     with mirror.push_lock(data_dir, pid):
         start = _task_may_leave(conn, pid, task_id, run_id)
         m = mirror_remote.check_ready(*at, ref=ref, sha=sha)
@@ -162,10 +188,16 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
                 "the branch on the server has a commit that is not in this one; moshpit never forces a push"))
 
         def last_check() -> None:
+            if stopping and stopping.is_set():
+                raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
             if _settings(data_dir, pid, branch) != settings:
                 raise _Stop("skipped", "SETTINGS_CHANGED", "the push settings changed while this push waited")
             _task_may_leave(conn, pid, task_id, run_id)
-        mirror_remote.push_ref(*at, **net, ref=ref, sha=sha, last_check=last_check)
+        try:
+            mirror_remote.push_ref(*at, **net, ref=ref, sha=sha, last_check=last_check)
+        except mirror_remote.RemoteFailed:
+            if not _server_has(at, net, ref, sha):
+                raise
         text = _also_sent(server, ahead)
         try:
             mirror_remote.set_pushed(*at, remote=settings.remote, ref=ref, sha=sha)
@@ -185,8 +217,88 @@ def _told_before(conn: sqlite3.Connection, pid: str, task_id: str, code: str, te
     return row is not None
 
 
-def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str) -> dict:
-    """Push the commit `sha`, which run `run_id` made and moshpit imported, as the branch of the task. Never raises.
+def _keep(conn: sqlite3.Connection, pid: str, task_id: str, run_id: str, sha: str) -> None:
+    """Which run and commit wait: the newest of each task. No commit here."""
+    conn.execute("DELETE FROM held_step WHERE project_id = ? AND step = ? AND json_extract(args, '$[1]') = ?",
+                 (pid, HELD_STEP, task_id))
+    stops.keep(conn, pid, HELD_STEP, [pid, task_id, run_id, sha])
+
+
+def _tell(conn: sqlite3.Connection, pid: str, task_id: str, run_id: str, sha: str | None, end: _Stop) -> dict:
+    """The result of a push for the caller, with its audit row. A push that waits is stored in the same transaction, so
+    that the person always sees why."""
+    outcome, code, text, first = end.outcome, end.code, end.text, True
+    if outcome != "off":
+        try:
+            db.begin_write(conn)
+            if sha and text in (KILLED, SERVER_STOPPED):
+                _keep(conn, pid, task_id, run_id, sha)
+            first = not _told_before(conn, pid, task_id, code, text)
+            if first or text != KILLED:
+                audit.record(conn, pid, ACTION, "task", task_id,
+                             {"task": task_id, "run": run_id, "commit": sha, "outcome": outcome, "code": code, "text": text},
+                             actor_type="moshpit", actor_id="moshpit")
+            conn.commit()
+        except Exception as e:  # the push outcome stands; only the row is missing
+            conn.rollback()
+            log.warning("the audit row of a task push is missing: %s", type(e).__name__)
+            text = f"{text} The audit row could not be written ({type(e).__name__}).".strip()
+    return {"ok": outcome in ("ok", "skipped", "off"), "outcome": outcome, "code": code, "text": text, "first": first}
+
+
+def _end(e: Exception) -> _Stop:
+    """What an error of a push means for the person."""
+    if isinstance(e, _Stop):
+        return e
+    if isinstance(e, mirror.MirrorUnavailable):
+        return _mirror_stop(e)
+    if isinstance(e, config.ConfigError):
+        return _Stop("failed", "PUSH_CONFIG", str(e))
+    log.warning("task push failed: %s", type(e).__name__)  # the type only: the text may name a host path or the remote
+    return _Stop("failed", "FAILED", f"the push failed ({type(e).__name__})")
+
+
+def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
+    """The tasks under work whose last push did not happen, with the reason for the person. None while it is off."""
+    try:
+        data_dir = config.data_dir_of(conn)
+        if data_dir is None or _settings(data_dir, pid, "task/any") is None:
+            return []
+    except (_Stop, config.ConfigError):
+        pass  # wanted, but the settings are wrong: that is a reason too
+    marks, quiet = ",".join("?" * len(PUSHABLE)), ",".join("?" * len(QUIET))
+    rows = conn.execute(
+        "SELECT t.id, t.title, json_extract(a.detail, '$.code') AS code, json_extract(a.detail, '$.text') AS text"
+        " FROM (SELECT object_id, MAX(id) AS id FROM audit_event WHERE project_id = ? AND action = ?"
+        f" AND json_extract(detail, '$.code') NOT IN ({quiet}) GROUP BY object_id) last"
+        " JOIN audit_event a ON a.id = last.id JOIN task t ON t.project_id = ? AND t.id = last.object_id"
+        f" WHERE t.status IN ({marks}) ORDER BY t.rowid", (pid, ACTION, *QUIET, pid, *PUSHABLE))
+    return [{"id": r["id"], "title": r["title"], "text": r["text"]} for r in rows if r["code"] not in DONE]
+
+
+def run_commit(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str,
+               is_last: Callable[[], bool]) -> str | None:
+    """The commit that run `run_id`, which just ended, leaves on the task branch: the only one its push may send. None
+    when there is nothing to push: it is off, a later run of the task started (it has its own push), or the branch
+    cannot be read (told like a push that did not happen). `is_last` is asked after the read: a later run is known
+    before it can commit, so a commit read while `is_last` holds is not from one."""
+    pid = project["id"]
+    try:
+        data_dir = config.data_dir_of(conn)
+        if data_dir is None or _settings(data_dir, pid, f"task/{task_id}") is None:
+            return None
+        sha = mirror_import.task_head(data_dir, task_id, repo_path=project["repo_path"])
+        return sha if is_last() else None
+    except Exception as e:
+        _tell(conn, pid, task_id, run_id, None, _end(e))
+        return None
+
+
+def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,
+                     stopping: threading.Event | None = None) -> dict:
+    """Push the commit `sha`, which run `run_id` left (`run_commit`), as the branch of the task. It is imported first
+    when the mirror does not have it. Never raises. Once `stopping` is set, a git call or a wait for a lock ends and
+    nothing new is sent.
 
     Returns {ok, outcome, code, text, first}. `outcome` is ok, skipped, refused, failed or off. `text` is for the person.
     `first` is False when an earlier push of this task ended with the same `code` and `text`: a caller shows
@@ -195,31 +307,11 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, r
     if conn.in_transaction:  # the audit write needs the lock; a rollback would drop the caller's work
         return {"ok": False, "outcome": "failed", "code": "IN_TRANSACTION", "first": True,
                 "text": "a database transaction is open; nothing was pushed"}
-    pid = project["id"]
     try:
-        outcome, code, text = "ok", "OK", _push(conn, project, task_id, run_id, sha, config.data_dir_of(conn))
-    except _Stop as e:
-        outcome, code, text = e.outcome, e.code, e.text
-    except mirror.MirrorUnavailable as e:
-        stop = _mirror_stop(e)
-        outcome, code, text = stop.outcome, stop.code, stop.text
-    except config.ConfigError as e:
-        outcome, code, text = "failed", "PUSH_CONFIG", str(e)
-    except Exception as e:  # the type only: the text may name a host path or the remote
-        log.warning("task push failed: %s", type(e).__name__)
-        outcome, code, text = "failed", "FAILED", f"the push failed ({type(e).__name__})"
-    first = True
-    if outcome != "off":
-        try:
-            first = not _told_before(conn, pid, task_id, code, text)
-            if first or text != KILLED:
-                db.begin_write(conn)
-                audit.record(conn, pid, ACTION, "task", task_id,
-                             {"task": task_id, "run": run_id, "commit": sha, "outcome": outcome, "code": code, "text": text},
-                             actor_type="moshpit", actor_id="moshpit")
-                conn.commit()
-        except Exception as e:  # the push outcome stands; only the row is missing
-            conn.rollback()
-            log.warning("the audit row of a task push is missing: %s", type(e).__name__)
-            text = f"{text} The audit row could not be written ({type(e).__name__}).".strip()
-    return {"ok": outcome in ("ok", "skipped", "off"), "outcome": outcome, "code": code, "text": text, "first": first}
+        with sandbox.stoppable(stopping or threading.Event()):
+            end = _Stop("ok", "OK", _push(conn, project, task_id, run_id, sha, config.data_dir_of(conn), stopping))
+    except Exception as e:
+        end = _end(e)
+    if stopping and stopping.is_set() and end.outcome in ("refused", "failed"):
+        end = _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
+    return _tell(conn, project["id"], task_id, run_id, sha, end)
