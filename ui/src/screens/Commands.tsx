@@ -23,6 +23,8 @@ type Proposal = Commands['proposals'][number]
 const Argv = ({ argv }: { argv: string[] }) =>
   <ol className="cmd-argv">{argv.map((a, i) => <li key={i}><code><Exact text={a} /></code></li>)}</ol>
 
+const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b)
+
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
 
@@ -38,14 +40,17 @@ export function ToCommands({ detail }: { detail?: string }) {
   return <button className="btn btn-go btn-big" onClick={go}>Show the command<Icon name="chevron" /></button>
 }
 
-/** The commands in force. Removing one takes a second click. */
+/** The commands in force. Removing one takes a second click, about the words that were on screen at the first. */
 function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => void }) {
   const act = useAction()
-  const [asked, setAsked] = useState<string | null>(null)
+  const [asked, setAsked] = useState<Commands['accepted'][number] | null>(null)
   if (!d.accepted.length && !act.error) return null
-  const remove = async (name: string) => {
-    await act.run(() => api.removeCommand(pid, name))
-    setAsked(null)
+  const remove = async ({ name, argv }: Commands['accepted'][number]) => {
+    const done = await act.run(async () => {
+      const now = (await api.commands(pid)).accepted.find((c) => c.name === name)
+      return now && !same(now.argv, argv) ? 'changed' : api.removeCommand(pid, name)
+    })
+    if (done !== 'changed') setAsked(null)
     reload()
   }
   return (
@@ -59,12 +64,14 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
             <h3>{c.name}</h3>
             <Argv argv={c.argv} />
             {c.dropped && <div className="note">The repository no longer has it. It stays required until you remove it.</div>}
-            {asked === c.name
+            {asked?.name === c.name && !same(asked.argv, c.argv) &&
+              <div className="errbox" role="alert"><Icon name="alert" /><div>This command changed since you asked to remove it. It was not removed.</div></div>}
+            {asked?.name === c.name && same(asked.argv, c.argv)
               ? <div className="row wrap cmd-act">
-                  <button className="btn btn-go" disabled={act.busy || !!d.blocked} onClick={() => remove(c.name)}>Yes, remove {c.name}</button>
+                  <button className="btn btn-go" disabled={act.busy || !!d.blocked} onClick={() => remove(asked)}>Yes, remove {c.name}</button>
                   <button className="btn btn-line" disabled={act.busy} onClick={() => setAsked(null)}>Keep {c.name}</button>
                 </div>
-              : <button className="btn btn-line cmd-act" disabled={act.busy || !!d.blocked} onClick={() => setAsked(c.name)}>Remove {c.name}</button>}
+              : <button className="btn btn-line cmd-act" disabled={act.busy || !!d.blocked} onClick={() => setAsked(c)}>Remove {c.name}</button>}
           </div>
         ))}
       </section>
@@ -95,7 +102,8 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
     if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256)) !== undefined) setSaved(p)
     q.reload()
   }
-  const review = d.proposals.length > 0 || d.skipped.length > 0 || saved
+  const inForce = saved && d.accepted.some((c) => c.name === saved.name)  // not once it is removed, here or elsewhere
+  const review = d.proposals.length > 0 || d.skipped.length > 0 || inForce
   return (
     <>
       {review && <>
@@ -103,7 +111,7 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
       <section className="card stack cmds" aria-label={TO_REVIEW} tabIndex={-1}>
         {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
-        {saved && <div className="note" role="status">Saved {saved.name}.</div>}
+        {inForce && <div className="note" role="status">Saved {saved.name}.</div>}
         {d.proposals.map((latest) => {
           const p = held[latest.name] ?? latest
           const changed = p.sha256 !== latest.sha256
