@@ -859,6 +859,11 @@ class ClaudeAdapter:
             readable += names
             sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
                                      "denyRead": ["/", *beside, *spec.closed_roots]}
+            # The CLI lets sandboxed Bash write in the run's folder, `.git` too. A run there only reads it, and moshpit
+            # writes git on the host. Only when it is there: the CLI puts a stand-in file on a missing path.
+            git_dir = os.path.realpath(os.path.join(spec.workdir, ".git"))
+            if spec.main_checkout and os.path.exists(git_dir):
+                sandbox["filesystem"]["denyWrite"] = [git_dir]
             kw["sandbox"] = sandbox
         kw["cli_path"], kw["env"] = cli_launch(run_env)
         if spec.scratch:  # the one place outside the workdir that the read tools may read

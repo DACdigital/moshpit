@@ -123,4 +123,8 @@ def test_a_main_checkout_run_cannot_write_the_git_folder_and_still_reads_the_log
 
     assert ran == ["1"], full
     assert (work / "log").read_text() == "init\n", full
-    assert (_files(work / ".git") == before) is main_checkout, full
+    now = _files(work / ".git")
+    # The CLI itself leaves empty stand-ins on paths it protects, so a new empty entry says nothing.
+    written = [k for k, v in before.items() if now.get(k) != v] + [k for k, v in now.items() if k not in before and v]
+    written += ["made"] if "made" in now else []
+    assert (written == []) is main_checkout, (written, full)
