@@ -57,8 +57,9 @@ def _hook_names(repo: Path, env: Mapping[str, str]) -> set[str]:
         r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=env)
         return os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []  # no key, or no repo yet
 
-    keys = read("config", "-z", "--name-only", "--get-regexp", r"^hook\..*\.event$")
-    names = {key.removeprefix("hook.").removesuffix(".event") for key in keys if key}
+    # Every key is listed and filtered here: a pattern of git can miss a name, by the locale.
+    names = {key[len("hook."):-len(".event")] for key in read("config", "-z", "--name-only", "--list")
+             if key.startswith("hook.") and key.endswith(".event") and key.count(".") > 1}
     for entry in read("ls-files", "-s", "-z"):  # git runs a second git in a checked-out submodule
         sub = repo / entry.partition("\t")[2]
         if entry.startswith("160000 ") and (sub / ".git").exists():

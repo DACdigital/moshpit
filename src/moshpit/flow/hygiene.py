@@ -42,8 +42,6 @@ def seat_credential_hits(text: str) -> list[str]:
     return out
 
 
-
-
 def _git(repo: str, *args: str) -> str:
     """Git output as text. `core.quotepath=off` keeps non-ASCII file names unquoted in diff headers; bytes that are
     not UTF-8 are replaced, not an error."""
