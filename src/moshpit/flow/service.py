@@ -20,7 +20,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
@@ -167,6 +167,7 @@ class FlowService:
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
+        self.pr_runner = forge.default_runner  # runs `gh` for the pull request after a push; tests inject a fake
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
         self._stopping = threading.Event()  # the server stops
@@ -1258,17 +1259,27 @@ class FlowService:
             with self.conn() as c:
                 return task_push.push_task_branch(c, self.project(c, pid), tid, run_id=run_id, sha=sha,
                                                   stopping=self._stopping)
+
+        def open_pr() -> dict | None:
+            assert sha
+            with self.conn() as c:
+                out = forge_flow.open_after_push(c, self.project(c, pid), tid, run_id=run_id, sha=sha,
+                                                 runner=self.pr_runner, stopping=self._stopping)
+                return tasks.get(c, pid, tid) if out else None
         try:
             sha = sha or await _in_daemon_thread(commit)  # before any wait: the branch can get a newer run's commits
             if sha is None:
                 return
             async with self._push_locks[pid]:
                 out = await _in_daemon_thread(work)
+                task = await _in_daemon_thread(open_pr) if out["code"] in task_push.DONE else None
         except Exception as e:  # noqa: BLE001 - nobody awaits this step; the type only, the text may name a path
             log.warning("the push of a task branch did not run: %s", type(e).__name__)
             return
         if out["outcome"] != "off":
             publish(self.bus, pid, "push", task_id=tid, outcome=out["outcome"], code=out["code"])
+        if task:
+            tasks.publish_task(self.bus, pid, task)
 
     async def stop_pushes(self) -> None:
         """The server stops: the git call of a push is killed, and the push is stored for the next start."""

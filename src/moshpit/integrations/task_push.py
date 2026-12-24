@@ -324,6 +324,30 @@ def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     return out
 
 
+def is_on(conn: sqlite3.Connection, pid: str) -> bool:
+    """The project is in autonomous mode and its settings let task branches out."""
+    try:
+        return _autonomous(conn, pid) and _settings(conn, config.data_dir_of(conn), pid, "task/any") is not None
+    except (_Stop, config.ConfigError):
+        return False
+
+
+def why_not(conn: sqlite3.Connection, pid: str, task_id: str, run_id: str, sha: str,
+            stopping: threading.Event | None) -> str:
+    """Why the next step after the push of `sha` may not run now, or "". Kill the amps and a stop of the server store the
+    push again, so that the step is tried when they are over."""
+    try:
+        if stopping and stopping.is_set():
+            raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
+        _task_may_leave(conn, pid, task_id, run_id)
+    except _Stop as e:
+        if e.text in (KILLED, SERVER_STOPPED):
+            with conn:
+                _keep(conn, pid, task_id, run_id, sha)
+        return e.text.removeprefix("Not pushed: ")
+    return "" if is_on(conn, pid) else "the push of task branches was switched off"
+
+
 def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
     """The tasks under work whose last push did not happen, with the reason for the person. None while it is off. In
     autonomous mode, while the push is not set up: one entry with no task, which says what is missing."""
@@ -336,14 +360,24 @@ def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
             return []
     except (_Stop, config.ConfigError):
         pass  # wanted, but the settings are wrong: that is a reason too
+    return [{"id": r["id"], "title": r["title"], "text": r["text"]} for r in _last_pushes(conn, pid)
+            if r["code"] not in DONE]
+
+
+def _last_pushes(conn: sqlite3.Connection, pid: str) -> list[sqlite3.Row]:
+    """The last push of each task under work: id, title, code, text."""
     marks, quiet = ",".join("?" * len(PUSHABLE)), ",".join("?" * len(QUIET))
-    rows = conn.execute(
+    return conn.execute(
         "SELECT t.id, t.title, json_extract(a.detail, '$.code') AS code, json_extract(a.detail, '$.text') AS text"
         " FROM (SELECT object_id, MAX(id) AS id FROM audit_event WHERE project_id = ? AND action = ?"
         f" AND json_extract(detail, '$.code') NOT IN ({quiet}) GROUP BY object_id) last"
         " JOIN audit_event a ON a.id = last.id JOIN task t ON t.project_id = ? AND t.id = last.object_id"
-        f" WHERE t.status IN ({marks}) ORDER BY t.rowid", (pid, ACTION, *QUIET, pid, *PUSHABLE))
-    return [{"id": r["id"], "title": r["title"], "text": r["text"]} for r in rows if r["code"] not in DONE]
+        f" WHERE t.status IN ({marks}) ORDER BY t.rowid", (pid, ACTION, *QUIET, pid, *PUSHABLE)).fetchall()
+
+
+def pushed(conn: sqlite3.Connection, pid: str) -> list[str]:
+    """The tasks under work whose last push left their commit on the server."""
+    return [r["id"] for r in _last_pushes(conn, pid) if r["code"] in DONE]
 
 
 def run_commit(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str,

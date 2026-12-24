@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from moshpit import audit, privacy
+from moshpit import audit, privacy, push_scan
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
 from moshpit.integrations.config import data_dir_of
 from moshpit.safe_read import read_text_safe, write_bytes_under
@@ -598,10 +598,14 @@ def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_ru
             criteria: list[str] | None = None, draft: bool = True) -> dict:
     """Find or create the task's pull request (head `task/<id>`, base the project's main branch). Returns
     {ok: True, number, url, created} or {ok: False, kind: unreachable|refused|unsupported|in_transaction, reason}.
-    in_transaction: the caller has a database write open; nothing was called or committed."""
+    in_transaction: the caller has a database write open; nothing was called or committed. A credential in the text
+    is a refusal before any call."""
     def call(gh: GitHubPulls) -> dict:
-        return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], pr_title(task),
-                            pr_body(task, criteria), draft)
+        title, body = pr_title(task), pr_body(task, criteria)
+        raw = [task["title"], task.get("description") or "", *(criteria or [])]  # as written, and as it would be sent
+        if kind := push_scan.credential_in("\n".join([*raw, title, body])):
+            raise ForgeError(f"the title or the description of the task has a credential ({kind})")
+        return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], title, body, draft)
     return _guarded(conn, project, task, cfg, "create", runner, call,
                     lambda got: "created" if got["created"] else "reused an open pull request")
 

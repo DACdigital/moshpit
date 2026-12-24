@@ -5,9 +5,10 @@ write transaction that starts after the network call is over, never across it. E
 on the states it may start from, so a concurrent writer's later state is never moved back."""
 
 import sqlite3
+import threading
 
 from moshpit import db
-from moshpit.integrations import forge, forge_config
+from moshpit.integrations import config, forge, forge_config, task_push
 
 PR_FAILED = "pr_failed"
 # The closed sets of the forge spec (task columns forge_state and forge_error).
@@ -84,6 +85,59 @@ def ensure_pr(conn: sqlite3.Connection, project: dict, task: dict, *, runner=for
         return out
     _write(conn, project, task, {"pr_number": out["number"], "pr_url": out["url"], "forge_state": "pr_open"},
            _OPEN_FROM, clear_pr_failed=True)
+    return out
+
+
+def _wanted(conn: sqlite3.Connection, project: dict) -> forge_config.ForgeMode | None:
+    """The forge mode of a project whose pushed tasks get a pull request: autonomous mode, the push on, GitHub. Else None."""
+    pid = project["id"]
+    if not task_push.is_on(conn, pid):
+        return None
+    push = config.section(config.data_dir_of(conn), pid, "push") or {}
+    if (forge_config.split_remote(str(push.get("remote") or "")) or ("",))[0] != "github.com":
+        return None
+    return forge_config.forge_mode(conn, project)
+
+
+def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,
+                    runner=forge.default_runner, stopping: threading.Event | None = None) -> dict | None:
+    """Open the task's pull request once its commit `sha` is on the server. None when there is nothing to do: not wanted,
+    not set up (`waiting` says so), or the task has one, also one that a person closed. Asked again before each call: a
+    stop lets nothing more leave."""
+    mode, task = _wanted(conn, project), _fresh(conn, project, {"id": task_id})
+    if mode is None or not mode.on or task.get("pr_number"):
+        return None
+    if task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
+        return None
+
+    def guarded(argv, **kw):
+        if why := task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
+            raise forge.ForgeError(why)
+        return runner(argv, **kw)
+    return ensure_pr(conn, project, task, runner=guarded)
+
+
+def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
+    """For the project page: the task work that is not on the server, and the pushed tasks with no pull request, each with
+    the reason. An entry with no task id says what the setup misses."""
+    pid = project["id"]
+    out = task_push.not_pushed(conn, pid)
+    if any(not n["id"] for n in out) or (mode := _wanted(conn, project)) is None:
+        return out
+    if not mode.on:
+        why = mode.reason
+        if mode.code in ("absent", "not_approved"):
+            why = (f"Missing: a forge section in {config.FILE} with kind: github, host: github.com, the name of a token "
+                   "file and approved: {by, at}.")
+        return [*out, {"id": "", "title": "Pull requests are not opened yet", "text": why}]
+    for tid in task_push.pushed(conn, pid):
+        task = _fresh(conn, project, {"id": tid})
+        if not task["pr_number"]:
+            last = conn.execute("SELECT json_extract(detail, '$.reason') FROM audit_event WHERE project_id = ? AND action ="
+                                " 'forge pr' AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
+            why = f": {last[0]}" if last and task["forge_error"] == PR_FAILED else ""
+            out.append({"id": tid, "title": task["title"],
+                        "text": f"No pull request yet{why}. The next push of this task tries again."})
     return out
 
 
