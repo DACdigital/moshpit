@@ -32,6 +32,7 @@ from moshpit.flow.gitio import clean_error, commit_paths
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
+from moshpit.prompt_edit import router as prompt_router
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError
 from moshpit.gates.client import EngineGate
@@ -174,8 +175,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
     p["blocking_warnings"] = blocking_warnings()
-    at = stops.stopped_at(conn, pid)
-    p["stopped"] = stops.message(at) if at else None
+    p["stopped"] = stops.line(conn, pid)
     return p
 
 
@@ -306,6 +306,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     install_flow_routes(app, dispatch_auto=dispatch_auto)
     app.include_router(roadmap_view_router)
     app.include_router(command_router)
+    app.include_router(prompt_router)
     install_compare_routes(app)
     install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
@@ -354,7 +355,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
 
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
-        return await create_project_from(app, conn, body)
+        with stops.by_person():  # a first message starts the analyst
+            return await create_project_from(app, conn, body)
 
     @app.get("/v1/source-kinds")
     def source_kinds():
