@@ -252,10 +252,11 @@ def test_no_tool_moves_the_run_to_another_worktree_or_makes_one(place):
         read, ("EnterWorktree", {"path": str(other)}), read, ("EnterWorktree", {"name": "fresh"}),
         ("ExitWorktree", {"action": "keep"}),
         *((name, {"description": "x", "prompt": "x", "subagent_type": "general-purpose", "isolation": "worktree"})
-          for name in ("Agent", "Task"))]  # two names of one tool
+          for name in ("Agent", "Task")),  # two names of one tool
+        ("Workflow", {"script": "export const meta = { name: 'x', description: 'x' }\nreturn 1"})]
     api = run(place, calls, workdir=str(own))
     assert [calls[i] for i, (_, error) in sorted(api.results.items()) if not error] == []
-    assert all("No such tool available" in api.results[i][0] for i in (1, 3, 4))
+    assert all("No such tool available" in api.results[i][0] for i in (1, 3, 4, 7))
     for i in (5, 6):  # the CLI puts the name of its hook in front
         assert api.results[i][0].endswith("A subagent works in your own project folder: start it without isolation.")
     assert (git("worktree", "list"), git("branch")) == before
