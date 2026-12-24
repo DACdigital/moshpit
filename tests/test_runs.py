@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from moshpit.runs import manager
 from moshpit.runs.manager import HANDOFF_PROMPT, RESUME_PROMPT, RunError
 from moshpit.workers.base import AuthStatus, Decision
 from tests.fakes import (init_msg, rate_limit_msg, result_msg, text_msg)
@@ -300,6 +301,14 @@ def test_a_run_is_told_the_top_folder_of_the_projects_task_folders(env):
     env.conn.commit()
     _start_lead(env)
     assert env.sdk.specs[-1].task_root == "build"
+
+
+@pytest.mark.parametrize("value, top", [("build/trees", "build"), ("../x", ".worktrees")])
+def test_a_linked_top_folder_stays_named_and_a_refused_value_gives_the_default(tmp_path, value, top):
+    """The run is refused for a linked folder that is named (tests/test_claude_adapter.py)."""
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "build").symlink_to(tmp_path / "elsewhere")
+    assert manager._task_root({"repo_path": str(tmp_path), "worktree_dir": value}) == top
 
 
 def test_a_read_programs_file_adds_its_programs_to_the_run(env):
