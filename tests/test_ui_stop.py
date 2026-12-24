@@ -3,6 +3,7 @@ button leaves nothing to start, and the project says it is stopped until a perso
 SDK. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import asyncio
+import re
 import socket
 import threading
 
@@ -18,7 +19,7 @@ from tests.ui_routes import close_page
 from tests.waiting import until
 
 BACKOFF_S = 3.0  # longer than it takes to press the button
-STOPPED = "The lead stays stopped until you start it. Other agents can still start; check Runs."
+STOPPED = "Nothing starts until you start the lead."
 
 
 @pytest.fixture
@@ -66,6 +67,8 @@ def server(tmp_path, repo, monkeypatch):
 def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # noqa: F811
     base, e, crash, logged_out = server
     one, two = e.task("one"), e.task("two")
+    e.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")  # the home screen lists tasks
+    e.conn.commit()
     page = browser.new_page(viewport={"width": 1440, "height": 900})
     banner = page.locator("[role=status].note", has_text=STOPPED)  # the project line, not the message on a save
 
@@ -106,6 +109,11 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         page.reload()
         banner.wait_for()
         page.screenshot(path=str(tmp_path / "reloaded.png"))
+        rows = e.q("SELECT status FROM task WHERE id IN (?, ?)", one, two)
+        assert [r["status"] for r in rows] == ["stuck", "stuck"]  # both set aside: the live one and the queued one
+        why = page.locator("span.plain", has_text=re.compile(r"stuck, Stopped by you at \d\d:\d\d")).first
+        why.scroll_into_view_if_needed()
+        page.screenshot(path=str(tmp_path / "set-aside.png"))
         page.set_viewport_size({"width": 390, "height": 844})  # the line shows on a phone too
         page.reload()
         banner.wait_for()
@@ -142,5 +150,36 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
             banner.wait_for(state="detached")
             until(lambda: statuses().count("running") == 1, "the lead runs", observe=statuses)
             page.screenshot(path=str(tmp_path / f"{name}-after-button.png"))
+    finally:
+        close_page(page)
+
+
+def test_a_stopped_worker_is_started_again_from_its_run_page(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    tid = e.task("one")
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+
+    def runs() -> list[tuple[str, str]]:
+        items = page.request.get(f"{base}/v1/projects/demo/runs").json()["items"]
+        return sorted((r["id"], r["status"]) for r in items)
+
+    try:
+        first = page.request.post(f"{base}/v1/projects/demo/runs", data={"agent_id": "A-05", "task_id": tid}).json()["id"]
+        until(lambda: runs() == [(first, "running")], "the worker runs", observe=runs)
+        page.goto(f"{base}/#/p/demo/runs/{first}")
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        resume = page.get_by_role("button", name="Resume run")
+        resume.wait_for()
+        assert runs() == [(first, "interrupted")]  # the run end started nothing by itself
+        page.screenshot(path=str(tmp_path / "worker-stopped-desktop.png"))
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.reload()
+        resume.scroll_into_view_if_needed()
+        page.screenshot(path=str(tmp_path / "worker-stopped-phone.png"))
+        resume.click()
+        until(lambda: [s for _, s in runs()] == ["interrupted", "running"], "the worker runs again", observe=runs)
+        page.get_by_role("heading", name=re.compile(f"Run (?!{re.escape(first)}$)A-05")).wait_for()
+        page.screenshot(path=str(tmp_path / "worker-resumed-phone.png"))
     finally:
         close_page(page)

@@ -79,8 +79,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap socat passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The runner's bwrap profile blocks a sandbox inside a sandbox, which the sandbox tests need.
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || { echo "::error::could not unload the bwrap-userns-restrict profile"; exit 1; }
           pasta --version
           bwrap --version
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
       - name: Git identity for tests that commit
         run: |
           git config --global user.name "moshpit ci"
@@ -148,6 +151,10 @@ jobs:
         run: |
           apt-get update
           apt-get install -y git ca-certificates curl software-properties-common libatomic1 bubblewrap jq openssh-server socat  # libatomic1: Playwright's node; jq: the agent-review workflow tests; openssh-server: the sshd tests; socat: the sandbox tests
+          # The host blocks a sandbox inside a sandbox, which the sandbox tests need.
+          echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          # This job runs as root: CAP_SETFCAP is kept, as the CLI keeps it, to map root in the inner sandbox.
+          bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --cap-add CAP_SETFCAP --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
           mkdir -p /run/sshd  # sshd does not start without it, and a container has no init that makes it
           if [ "$LEG" = "latest" ]; then
             add-apt-repository -y ppa:git-core/ppa

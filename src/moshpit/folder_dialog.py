@@ -169,14 +169,14 @@ def _portal(gdbus: str, deadline: float) -> str | None:
             if lines.get(timeout=5) is None:
                 raise _Unavailable
         except queue.Empty:
-            raise _Unavailable
+            raise _Unavailable from None
         opts = f"{{'directory': <true>, 'handle_token': <'moshpit{secrets.token_hex(6)}'>}}"
         try:
             rc, out, _ = _run([gdbus, "call", *PORTAL, "--object-path", "/org/freedesktop/portal/desktop",
                                "--method", "org.freedesktop.portal.FileChooser.OpenFile", "", TITLE, opts],
                               min(10.0, max(deadline - time.monotonic(), 0.01)))
         except TimeoutError:
-            raise _Unavailable
+            raise _Unavailable from None
         except OSError:  # the call would not start: no answer yet, so the next way is allowed
             raise _Unavailable from None
         m = re.search(r"'(/[^']*)'", out)
@@ -190,7 +190,7 @@ def _portal(gdbus: str, deadline: float) -> str | None:
             try:
                 line = lines.get(timeout=left)
             except queue.Empty:
-                raise TimeoutError
+                raise TimeoutError from None
             if line is None:
                 raise DialogError(502, "FOLDER_DIALOG_FAILED", "the desktop portal stopped answering")
             m = _RESPONSE.match(line)
@@ -265,8 +265,9 @@ def choose_folder(timeout: float | None = None) -> str | None:
         for attempt in attempts:
             try:
                 return attempt()
-            except TimeoutError:  # before OSError: TimeoutError is one
-                raise DialogError(504, "FOLDER_DIALOG_TIMEOUT", "nobody chose a folder in time; the dialog was closed")
+            except TimeoutError as err:  # before OSError: TimeoutError is one
+                raise DialogError(504, "FOLDER_DIALOG_TIMEOUT",
+                                  "nobody chose a folder in time; the dialog was closed") from err
             except OSError:  # not a reason for another dialog either: it ends here as an error
                 raise DialogError(502, "FOLDER_DIALOG_FAILED", "the folder dialog failed") from None
             except _Unavailable:  # the ONLY reason to try the next tool; a failed first start is turned into it inside

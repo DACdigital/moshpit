@@ -7,11 +7,11 @@ when an agent is added, and right after a start was queued while nothing is live
 
 import json
 
-from moshpit import db
+from moshpit import db, stops
 
 KINDS = ("builder_restart", "review", "scenarios")
 MAX_FAILURES = 3  # errors that are not "busy" before the start is given up
-BUSY_CODES = ("TASK_BUSY", "AGENT_BUSY", "NO_AGENT")
+BUSY_CODES = ("TASK_BUSY", "AGENT_BUSY", "NO_AGENT", stops.HELD)  # and a start a pause holds; a stopped one is dropped
 
 
 def item_key(item: str) -> str:

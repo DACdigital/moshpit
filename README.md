@@ -234,7 +234,7 @@ Other agents can drive moshpit through the control MCP server at `/mcp` on the m
 - Send `X-Moshpit-Caller: <name>`. Changes are audited under that name.
 - The read tools cover projects, status, runs, approvals, decisions, the roadmap and the audit log. The change tools create projects, add sources, draft answers, stop runs, and so on.
 - `decide` is off until a human turns on `mcp_can_decide` for the project. Until then, use `draft_answer`.
-- The control MCP never lifts a stop: after Kill the amps, or a stop of the lead run, `resume_run` answers `START_STOPPED` until a person starts the lead in the UI.
+- The control MCP never lifts a stop: after Kill the amps, a stop of the lead run or a stop of one worker, `resume_run` answers `START_STOPPED` until a person starts the lead (or, for one worker, presses Resume run on its run page) in the UI.
 
 ```
 claude mcp add --transport http moshpit http://127.0.0.1:8765/mcp \
@@ -262,7 +262,7 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `POST .../runs/{rid}/messages`, `redirect`, `interrupt`, `stop`, `resume` | Talk to or control a run. A message sent while a turn runs is queued and sent at turn end (`GET .../messages` lists the queue). `redirect` cuts the turn, keeps the run, and sends the text next |
 | `GET /projects/{id}/audit` | Audit log, newest first |
 | `GET /projects/{id}/events` | Server-sent events |
-| `POST /stop-all` | Stop every live run and drop the queue; no lead starts again until a person starts it |
+| `POST /stop-all` | Stop every live run, drop the queue and set their tasks aside; nothing starts on its own until a person starts the lead |
 
 The routers are in `src/moshpit/gates/routes.py`, `src/moshpit/runs/routes.py` and `src/moshpit/flow/routes.py`.
 
