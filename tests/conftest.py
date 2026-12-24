@@ -192,10 +192,12 @@ def _no_real_cli(monkeypatch):
     monkeypatch.setattr(claude, "resolve_cli", lambda: "/FAKE/claude")
     real = claude.cli_version_line
 
-    async def version_line(cli_path, env, timeout):
-        if env["MOSHPIT_CHILD_CLI"] == "/FAKE/claude":
+    async def version_line(cli_path, env, timeout, args=("--version",)):
+        if env["MOSHPIT_CHILD_CLI"] != "/FAKE/claude":
+            return await real(cli_path, env, timeout, args)
+        if args == ("--version",):
             return ".".join(map(str, claude.MIN_CLI)).encode()
-        return await real(cli_path, env, timeout)
+        return b'{"loggedIn": true, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}'  # `auth status`
 
     monkeypatch.setattr(claude, "cli_version_line", version_line)
 

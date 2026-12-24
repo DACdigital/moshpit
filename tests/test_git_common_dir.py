@@ -68,13 +68,14 @@ def test_every_call_names_the_common_git_dir(made, tmp_path, monkeypatch):  # no
 
 def test_no_new_call_takes_the_env_without_the_common_dir():
     """A call on a project repo takes `gitsafe.host_env(repo)`. These take `git_env()` for a reason: the runner's own
-    two, push.py's two (its call pins both git dirs itself) and `git init`, where there is no git dir yet."""
+    two, push.py's two (its call pins both git dirs itself) and `git init`, where there is no git dir yet. The runner's
+    third is `run_new`: its git dir is one being made, which it names as the common dir too, never the project's."""
     found = {}
     for path in SRC.rglob("*.py"):
         n = len(re.findall(r"(?<!def )\bgit_env\(\)", path.read_text(encoding="utf-8")))
         if n:
             found[path.relative_to(SRC).as_posix()] = n
-    assert found == {"gitsafe.py": 2, "integrations/push.py": 2, "template.py": 1}
+    assert found == {"gitsafe.py": 3, "integrations/push.py": 2, "template.py": 1}
 
 
 def test_an_attributes_file_alone_starts_nothing(made):  # noqa: F811

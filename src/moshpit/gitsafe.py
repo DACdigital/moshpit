@@ -17,7 +17,7 @@ The hardened runner, `run_mirror`, `run_remote` and `run_agent`, is the one ever
   (`check_mirror`); `remote` also reaches the network through one pinned ssh (`ssh_command`);
 - `agent` is the only mode that touches a repo an agent can write, and it runs inside the project-command sandbox;
   `fetch_import`, the one fetch, keeps that rule: its upload side runs in the same sandbox;
-- git older than 2.40 is refused.
+- git older than 2.43 is refused.
 """
 
 import contextlib
@@ -36,7 +36,7 @@ from pathlib import Path
 
 from moshpit import branchname, neutral
 from moshpit import sandbox
-from moshpit.privacy import DIFF_LIKE, NO_LFS_DOWNLOAD, NO_PROGRAMS, git_env
+from moshpit.privacy import DIFF_LIKE, NO_LFS_DOWNLOAD, NO_PROGRAMS, git_env, scrub_paths
 from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 
 
@@ -65,16 +65,21 @@ def _common_dir(path: Path | str) -> Path | None:
 
 
 # What moshpit's git calls still take from the user's global config: whose folders git may work in, and what decides
-# whether a file of a checkout counts as changed or new. `git lfs install` writes its filter there.
-GLOBAL_KEPT = ("safe.directory", "core.excludesfile", "core.autocrlf", "core.eol", "core.safecrlf")
+# whether a file of a checkout counts as changed or new, or which attributes it has. `git lfs install` writes its
+# filter there.
+GLOBAL_KEPT = ("safe.directory", "core.excludesfile", "core.attributesfile", "core.autocrlf", "core.eol", "core.safecrlf")
+
+
+def _with_user_config(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` with the user's global config read again: for a call that only reads config."""
+    return {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"}
 
 
 def _keep_global(repo: Path | str, env: dict[str, str]) -> dict[str, str]:
     """Add to `env`, in git's order, the entries of the global config that `GLOBAL_KEPT` and the standard git-lfs filter
     name. They are read as git reads them for `repo`, so that an `includeIf` of the user still counts. They end up in
     command scope, which beats the repository's config: a key that the repository sets itself is left out."""
-    listed = _listed(Path(repo), {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"},
-                     "config", "--includes", "--show-scope", "-z", "--list")
+    listed = _listed(Path(repo), _with_user_config(env), "config", "--includes", "--show-scope", "-z", "--list")
     entries = []  # (scope, key, value); a key without a value means true
     for scope, entry in zip(listed[0::2], listed[1::2], strict=False):  # the output ends in a NUL
         key, separator, value = entry.partition("\n")
@@ -179,7 +184,7 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
         raise GateError(409, code, (
             f"moshpit does not support a project with this filter: the repository's own git config has {why}, "
             f"`{key}`{f', in the folder `{at}`' if at else ''}.{note} Only if the filter does not protect secrets: "
-            "take it out of the attributes file, then remove its entries from the git config."))
+            "take it out of the attributes file, then remove its entries from the project's git config."))
     git = f"git -C {shlex.quote(at)} config" if at else "git config"
     if pulled_in:
         where = f"--file <path of {shlex.quote(file.name)}>"
@@ -244,6 +249,201 @@ def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str) -> set[
         if key.startswith("hook.") and key.endswith(".event"):
             names.add(key[len("hook."):-len(".event")])
     return names
+
+
+def _filters(text: str) -> Iterator[str]:
+    """The filter names that the lines of an attributes file set, "" for `filter=`."""
+    for line in text.removeprefix("\ufeff").split("\n"):
+        line = line.strip(" \t\r")
+        if not line.startswith("#"):
+            # a quoted pattern may hold spaces, and git needs no blank after it
+            line = re.sub(r'\A"(?:\\.|[^"\\])*"', "pattern ", line)
+            yield from (word[7:] for word in re.split(r"[ \t\r]+", line)[1:] if word.startswith("filter="))
+
+
+SYSTEM_ATTRIBUTES = Path("/etc/gitattributes")
+
+
+def _own_attributes(repo: Path, env: Mapping[str, str]) -> Path | None:
+    """The attributes file outside the tree, as git in `repo` picks it: `core.attributesFile` of the whole config (the
+    project's too), else the XDG default."""
+    r = _read(repo, env, "config", "--path", "--get", "core.attributesFile")
+    if r.returncode == 1:  # not set
+        config_home = env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME", ""), ".config")
+        value = os.path.join(config_home, "git", "attributes")
+    else:
+        r.check_returncode()
+        value = os.fsdecode(r.stdout.removesuffix(b"\n"))
+    path = repo / value  # git reads a relative value from the top of the checkout
+    return None if not value or os.path.realpath(path) == os.devnull else path
+
+
+def _system_attributes(repo: Path, env: Mapping[str, str]) -> Path:
+    """The system's attributes file, as git names it (it depends on how git was built); an older git cannot."""
+    r = _read(repo, env, "var", "GIT_ATTR_SYSTEM")
+    return Path(os.fsdecode(r.stdout.removesuffix(b"\n"))) if r.returncode == 0 else SYSTEM_ATTRIBUTES
+
+
+def _without_user_config(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` as an agent's git reads config: the user's and the system's are off."""
+    return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def _lfs_in_own_config(repo: Path, env: Mapping[str, str]) -> bool:
+    """True when the repo's own config sets up git-lfs as `git lfs install --local` does, and no included file or
+    worktree config turns `required` off. Without `required`, a git that cannot start git-lfs stores the file as it
+    is."""
+    def value(*args: str) -> bytes:
+        r = _read(repo, env, "config", "--local", *args)
+        return r.stdout.strip() if r.returncode == 0 else b""
+
+    # the value git ends with for an agent
+    effective = _read(repo, _without_user_config(env), "config", "--type=bool", "--get", "filter.lfs.required")
+    return (value("--type=bool", "--get", "filter.lfs.required") == effective.stdout.strip() == b"true"
+            and bool(value("--get", "filter.lfs.process") or value("--get", "filter.lfs.clean")))
+
+
+def lfs_set_up(repo: Path | str) -> bool:
+    """True when the project's own config has git-lfs entries, which moshpit's push refuses."""
+    return _read(Path(repo), host_env(repo), "config", "--local", "--get-regexp", r"^filter\.lfs\.").returncode == 0
+
+
+def _tree_files(repo: Path, branch: str) -> Iterator[tuple[str, str]]:
+    """(how to name it, text) of every `.gitattributes` committed on `branch`; none when there is no such branch."""
+    env = host_env(repo)
+    git = ["git", "-C", str(repo), *no_programs(repo, env)]
+
+    def out(*args: str) -> bytes:
+        return subprocess.run([*git, *args], capture_output=True, env=env, check=True).stdout
+
+    ref = f"refs/heads/{branch}"
+    found = subprocess.run([*git, "show-ref", "--verify", "-q", ref], capture_output=True, env=env)
+    common = _common_dir(repo)
+    if found.returncode == 1 and not (common and os.path.lexists(common / ref)):
+        return  # no such branch; a ref that is there and cannot be read refuses
+    found.check_returncode()
+    for entry in out("ls-tree", "-r", "-z", "--full-tree", ref).split(b"\0"):
+        meta, _, path = entry.partition(b"\t")
+        # git reads no `.gitattributes` that is a link in the tree (mode 120000)
+        if path.rpartition(b"/")[2] == b".gitattributes" and meta.startswith(b"100"):
+            yield (f"`{os.fsdecode(path)}` on `{branch}`",
+                   os.fsdecode(out("cat-file", "blob", os.fsdecode(meta.split()[2]))))
+
+
+def _is_repository(top: Path, env: Mapping[str, str], folder: str) -> bool:
+    """True when `folder` holds a repository of its own, as git judges it; git does not enter one."""
+    dot = os.path.join(folder, ".git")
+    # without the task folder's own git dirs: with them git would judge `folder` by the project's objects and refs
+    plain = {k: v for k, v in env.items() if k not in ("GIT_DIR", "GIT_COMMON_DIR")}
+    return os.path.lexists(dot) and _read(top, plain, "rev-parse", "--resolve-git-dir", dot).returncode == 0
+
+
+def _folder_files(top: Path, env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
+    """(how to name it, text, its folder) of every `.gitattributes` of the task folder `top`: the files in it,
+    committed or not, and the staged one where the file is missing, which git then reads. As git, it follows no link
+    and does not enter a repository inside."""
+    seen = set()
+    for folder, dirs, files in os.walk(top):
+        if folder != str(top) and _is_repository(top, env, folder):
+            dirs.clear()
+            continue
+        dirs[:] = [d for d in dirs if d != ".git"]
+        path = Path(folder, ".gitattributes")
+        if ".gitattributes" in files and stat.S_ISREG(path.lstat().st_mode):
+            name = path.relative_to(top).as_posix()
+            seen.add(name)
+            yield (f"`{name}` in the task folder", read_text_safe(path, max_bytes=1_000_000, errors="replace"),
+                   os.path.dirname(name))
+    staged = _read(top, env, "ls-files", "-s", "-z")
+    staged.check_returncode()
+    for entry in staged.stdout.split(b"\0"):
+        meta, _, raw = entry.partition(b"\t")
+        name = os.fsdecode(raw)
+        # unlike a tree's, a staged link is read too: git takes its target as the text
+        if name.rpartition("/")[2] == ".gitattributes" and name not in seen:
+            blob = _read(top, env, "cat-file", "blob", os.fsdecode(meta.split()[1]))
+            blob.check_returncode()
+            yield f"`{name}` staged in the task folder", os.fsdecode(blob.stdout), os.path.dirname(name)
+
+
+def _never_added(top: Path, env: Mapping[str, str], folder: str) -> bool:
+    """True when the agent's git adds nothing from `folder` of the task folder unless forced: it is ignored and holds
+    nothing tracked (`check-ignore` calls a folder with a tracked file not ignored). The person's own exclude file
+    does not count: the agent does not see it."""
+    if not folder:
+        return False
+    plain = {k: v for k, v in _without_user_config(env).items() if k != "GIT_LITERAL_PATHSPECS"}  # check-ignore takes no literal mode
+    ignored = _read(top, plain, "-c", f"core.excludesFile={os.devnull}", "check-ignore", "-q", f"./{folder}")
+    if ignored.returncode == 1:  # not ignored
+        return False
+    ignored.check_returncode()
+    return True
+
+
+def _outside_file(path: Path) -> str:
+    return read_text_safe(path, default="", max_bytes=1_000_000, errors="replace", follow_symlinks=True)
+
+
+def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
+                  worktree: Path | str | None = None) -> None:
+    """Raise GateError 409 when an attributes file names a filter that an agent's git would skip without an error.
+    The sandbox of agent Bash hides the user's config, and moshpit refuses a filter of the repo's own config other than
+    git-lfs (`_check_entry`): so only git-lfs set up in the repo's own config is left. Read are `main_branch`, the
+    task's `branch` and the files of its `worktree`, and what the config of the folder the agent works in adds."""
+    from moshpit.gates.errors import GateError
+
+    def refuse(why: str) -> None:
+        raise GateError(409, "GIT_FILTER_REFUSED", f"moshpit does not start in a project {why}")
+
+    repo = Path(repo)
+    try:
+        folder, env = repo, host_env(repo)
+        if worktree and os.path.isdir(worktree):
+            folder, env = Path(worktree), pinned(repo, worktree)[1]
+        r = _read(folder, env, "config", "-z", "--show-scope", "--get-all", "attr.tree")
+        if r.returncode != 1:  # 1: not set
+            r.check_returncode()
+            if {b"local", b"worktree"} & set(r.stdout.split(b"\0")[0::2]):
+                refuse("whose own git config sets `attr.tree`: git would read attributes from that tree, which moshpit "
+                       "does not check. Remove `attr.tree` from the project's git config.")
+
+        def sources() -> Iterator[tuple[str, str, bool, str]]:
+            """(how to name it, text, whether it is a file of this project, its folder when in the task folder)."""
+            for one in (main_branch, branch):
+                if one:
+                    yield from ((name, text, True, "") for name, text in _tree_files(repo, one))
+            if folder != repo:
+                yield from ((name, text, True, sub) for name, text, sub in _folder_files(folder, env))
+            common = _common_dir(repo)
+            if common:  # git follows a link here, so this read does too
+                yield "`.git/info/attributes`", _outside_file(common / "info" / "attributes"), True, ""
+            own = _own_attributes(folder, env)
+            if own:
+                r = _read(folder, env, "config", "--show-scope", "--get", "core.attributesFile")
+                whose = ("the file `core.attributesFile` names" if r.stdout.startswith((b"local", b"worktree"))
+                         else "your own attributes file")
+                yield f"`{scrub_paths(str(own))}` ({whose})", _outside_file(own), False, ""
+            system = _system_attributes(folder, env)
+            yield f"`{system}`", _outside_file(system), False, ""
+
+        lfs_ready = _lfs_in_own_config(folder, env)
+        for file, text, of_project, inside in sources():
+            for name in dict.fromkeys(_filters(text)):  # once each: a check may run git
+                if name == "lfs":
+                    # git-lfs only: a dependency in an ignored folder often ships such a file
+                    if not lfs_ready and not _never_added(folder, env, inside):
+                        refuse(f"with a git filter it cannot run: `lfs`, named in {file}. The project's own git "
+                               "config does not set up git-lfs, so agents would store these files without it and say "
+                               "nothing. Run `git lfs install --local` in the project.")
+                # `filter=` runs a filter only when the config has a section with the empty name
+                elif name or _read(folder, _with_user_config(env), "config", "--get-regexp", r"^filter\.\.").returncode == 0:
+                    scope = "" if of_project else " in any of your projects"
+                    refuse(f"with a git filter it cannot run: `{name}`, named in {file}. Agents cannot run it, and "
+                           f"git would skip it without an error. Only if the filter does not protect secrets{scope}: "
+                           f"take `filter={name}` out of that file, then remove its entry from the project's own git "
+                           "config, if there is one. Leave your user git config as it is. Only git-lfs works.")
+    except (OSError, ValueError, subprocess.CalledProcessError):  # ValueError: a ReadError too
+        refuse("whose git attributes it cannot read. Check the project's attributes files and `git fsck`.")
 
 
 def check_add(repo: Path | str, env: Mapping[str, str], paths: Sequence[str]) -> None:
@@ -327,11 +527,31 @@ def branch_sha(repo: Path | str, branch: str) -> str:
 
 
 def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool = True,
-        check: bool = False) -> subprocess.CompletedProcess:
+        check: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
     """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured."""
     pre, env = pinned(repo, cwd)
     return subprocess.run(["git", "-C", str(cwd or repo), *pre, *args], capture_output=True, text=text, env=env,
-                          check=check)
+                          check=check, input=input)
+
+
+# What `git rev-parse --local-env-vars` lists and git_env keeps, and the namespace: inherited, they would point the
+# calls of `run_new` at another index, object store or set of refs.
+_LOCATION_ENV = frozenset({"GIT_CONFIG", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+                           "GIT_SHALLOW_FILE", "GIT_NAMESPACE"})
+
+
+def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
+            input: str | None = None) -> subprocess.CompletedProcess:
+    """`git <args>` on a git dir that moshpit is making and no agent can write yet: never call it on one later. The git
+    dir is named, so git cannot go up to the project's when it is not there yet."""
+    env = {k: v for k, v in git_env().items() if k not in _LOCATION_ENV}
+    env.update(GIT_DIR=str(git_dir), GIT_COMMON_DIR=str(git_dir))
+    if work_tree:
+        env["GIT_WORK_TREE"] = str(work_tree)
+    cwd = work_tree or git_dir.parent
+    return subprocess.run(["git", "-C", str(cwd), *no_programs(cwd, env), *args], capture_output=True, text=True,
+                          env=env, input=input)
 
 
 # Not `\b`: it also matches after each `-`, and a long value then takes minutes. NUL ends an entry of `config -z`.
@@ -355,7 +575,7 @@ def remote_token(repo: Path | str) -> bool:
 
 SSH = "/usr/bin/ssh"             # a test seam: only tests set it (a fake ssh)
 EXTRA_PROTOCOLS: tuple[str, ...] = ()  # a test seam: only tests set it, to ("file",) for file:// remotes
-MIN_GIT = (2, 40)                # GIT_ATTR_SOURCE and merge-tree --write-tree
+MIN_GIT = (2, 43)                # the oldest git the tests run on
 FIXED_PATH = "/usr/bin:/bin"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 KNOWN_PROTOCOLS = ("ssh", "file")
@@ -913,13 +1133,13 @@ def _limits(timeout: float, max_output: int) -> None:
 
 
 def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes | None, timeout: float,
-           max_output: int, pass_fds: Sequence[int] = ()) -> subprocess.CompletedProcess:
+           max_output: int, pass_fds: Sequence[int] = (), encoding: str = "utf-8") -> subprocess.CompletedProcess:
     """Start `argv` in its own process group; at the timeout or the cap the whole group is killed. Raises
     RunnerTimeout, OutputTooLarge or RunnerError: constant text, never the argv or the output."""
     data = input.encode() if isinstance(input, str) else input
     try:
         r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=data,
-                                   pass_fds=pass_fds)
+                                   pass_fds=pass_fds, encoding=encoding)
     except OSError:
         raise RunnerError("git could not be started") from None
     if r.limit == "timeout":
@@ -963,6 +1183,17 @@ def run_objects(repo: Path | str, *args: str, refs: Sequence[str] = (), timeout:
         write_new_under(own, (), "HEAD", b"ref: refs/heads/main\n")
         env = {**fixed_env("mirror", own, sc), "GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{quoted}"'}
         return _spawn(argv, env, sc, None, timeout, max_output)
+
+
+def run_bounded(repo: Path | str, *args: str, input: bytes | None = None, timeout: float,
+                max_output: int) -> bytes:
+    """`git <args>` on the project repo `repo`, pinned as `run`, with a time limit and an output cap: the bytes it wrote.
+    Raises RunnerTimeout, OutputTooLarge, and RunnerError when git ends with an error."""
+    pre, env = pinned(repo)
+    r = _spawn(["git", "-C", str(repo), *pre, *args], env, Path(repo), input, timeout, max_output, encoding="latin-1")
+    if r.returncode != 0:
+        raise RunnerError("git failed")
+    return r.stdout.encode("latin-1")  # latin-1 gives every byte back as it was
 
 
 def check_known_hosts(known_hosts: Path | str) -> None:
@@ -1013,11 +1244,13 @@ def run_remote(mirror: Path | str, *args: str, key: Path | str, known_hosts: Pat
                       max_output)
 
 
-def agent_mounts(operation: str, repo: Path) -> dict:
+def agent_mounts(operation: str, repo: Path, borrowed_from: Path | str | None = None) -> dict:
     """What the sandbox shows for an agent-mode `operation` (spec 4.1 table): `cwd_rw`, and the `ro` and `rw` trees.
-    The caller names the operation and nothing else: a read gets nothing writable."""
+    The caller names the operation and nothing else: a read gets nothing writable. `borrowed_from` is the project repo
+    whose objects a task folder reads through its alternates: they are shown to a read, read-only."""
     if operation in ("read_head", "upload"):
-        return {"cwd_rw": False, "ro": [repo], "rw": []}
+        lent = [] if borrowed_from is None else [Path(borrowed_from).resolve() / ".git" / "objects"]
+        return {"cwd_rw": False, "ro": [repo, *lent], "rw": []}
     if operation == "worktree":
         return {"cwd_rw": True, "ro": [repo], "rw": [repo / ".git"]}
     raise ArgRefused("unknown mode or operation")
@@ -1025,7 +1258,7 @@ def agent_mounts(operation: str, repo: Path) -> dict:
 
 def run_agent(repo: Path | str, *args: str, operation: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
               cwd: Path | str | None = None, data_dir: Path | str | None = None,
-              timeout: float = 120) -> subprocess.CompletedProcess:
+              timeout: float = 120, borrowed_from: Path | str | None = None) -> subprocess.CompletedProcess:
     """`git <args>` on the agent repo `repo` (or one of its worktrees, `cwd`), inside the project-command sandbox:
     no network, no secrets. `operation` (one of OPERATIONS) picks the subcommands that are allowed and the mounts
     (`agent_mounts`); a caller never names a mount. The git dir comes from the main repo's registry. Git runs under
@@ -1042,7 +1275,7 @@ def run_agent(repo: Path | str, *args: str, operation: str, refs: Sequence[str] 
     here = Path(repo if cwd is None else cwd).resolve()
     env = fixed_env("agent", gitdir, "/tmp", common_dir=common)
     cmd = ["/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()), *argv]
-    mounts = agent_mounts(operation, Path(repo).resolve())
+    mounts = agent_mounts(operation, Path(repo).resolve(), borrowed_from)
     try:
         r = sandbox.run_project_command(cmd, kind="git", cwd=here, timeout=timeout, data_dir=data_dir,
                                         network="none", repo=Path(repo).resolve(),  # the `.git` a worktree names
@@ -1088,19 +1321,28 @@ IMPORT_MAX_BYTES = 2 * 1024**3  # what one import may send (compressed): the mir
 
 
 def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, data_dir: Path | str,
-                 timeout: float = 300) -> subprocess.CompletedProcess:
+                 timeout: float = 300, into_project: bool = False) -> subprocess.CompletedProcess:
     """Fetch exactly the commit `sha` of the agent repo `repo` into the mirror's `dest` (`refs/moshpit/incoming/<id>`).
     The only fetch from an agent repo; no caller chooses its URL or upload command. The upload side runs
     `upload-pack` inside the project-command sandbox (operation `upload`: the repo read-only, no network, the data dir
     hidden), so whatever the repo's links, alternates or config name, only what an agent could read itself comes out.
     Every received object is checked. A failed fetch is a non-zero return code, not an exception.
+    With `into_project`, `mirror` is the project's main checkout, which receives the commit, and `repo` is a task folder
+    that borrows its objects: the upload side also gets those, read-only.
     Raises ArgRefused, GitTooOld, MirrorRefused, SandboxUnavailable, AgentRepoRefused, RunnerTimeout,
     OutputTooLarge and PackTooLarge (the upload is over IMPORT_MAX_BYTES)."""
     _limits(timeout, MAX_OUTPUT)
     if not _SHA_RE.fullmatch(sha) or not _INCOMING.fullmatch(dest):
         raise ArgRefused("an import takes a full commit sha and an incoming ref")
     require_git()
-    m = check_mirror(mirror)
+    if into_project:
+        try:
+            m = registered_gitdir(mirror)
+        except ValueError:
+            raise AgentRepoRefused from None
+        options = no_programs(mirror)  # the project's own config is read: none of its hooks may run
+    else:
+        m, options = check_mirror(mirror), []
     ok, why = sandbox.available()
     if not ok:
         raise SandboxUnavailable(why)
@@ -1118,7 +1360,7 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
     try:
         try:
             boxed = sandbox.build_bwrap(inner, cwd=root, kind="git", data_dir=Path(data_dir), fds=fds, repo=root,
-                                        **agent_mounts("upload", root))
+                                        **agent_mounts("upload", root, mirror if into_project else None))
         except (sandbox.BindRefused, ValueError):
             raise AgentRepoRefused from None
         with _scratch_dir(None) as sc, _scratch_dir(None) as plan:  # HOME stays empty; the command sits beside it
@@ -1126,11 +1368,13 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
             spec = {"command": boxed, "max_bytes": IMPORT_MAX_BYTES, "over": str(over)}
             write_new_under(plan, (), "upload.json", json.dumps(spec).encode())
             wrapper = shlex.join([sys.executable, "-I", str(_UPLOAD_WRAPPER), str(plan / "upload.json")])
-            argv = ["git", *fixed_options(("file",)), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
+            argv = ["git", *options, *fixed_options(("file",)), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
                     "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-write-fetch-head",
                     "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance", f"--upload-pack={wrapper}",
                     IMPORT_URL, f"{sha}:{dest}"]
-            done = _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
+            env = fixed_env("mirror", m, sc)
+            env.update(MOSHPIT_OFF="false", MOSHPIT_DIRTY="dirty")  # `no_programs` options read these
+            done = _spawn(argv, env, sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
             if over.exists():
                 raise PackTooLarge
             return done

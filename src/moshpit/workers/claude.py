@@ -42,7 +42,7 @@ from moshpit import gitsafe, neutral
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
-from moshpit.safe_read import write_new_under
+from moshpit.safe_read import read_text_safe, write_new_under
 from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
@@ -167,8 +167,10 @@ _CLI_VERSION = re.compile(rb"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[ \r\n]|
 CLI_VERSION_OUTPUT = 65536  # a CLI that writes more than this to `--version` is ended and refused
 
 
-async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float) -> bytes:
-    """What `--version` prints for the CLI a run would start: the same wrapper and env. b"" when there is no answer."""
+async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float,
+                           args: tuple[str, ...] = ("--version",)) -> bytes:
+    """What `--version` (or `args`) prints for the CLI a run would start: the same wrapper and env. b"" when there is
+    no answer."""
     try:
         here = neutral.folder()
     except neutral.Refused as e:  # as it is: "update the CLI" would be the wrong remedy
@@ -176,11 +178,19 @@ async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float
     try:
         # The runner ends the whole process group at a limit and does not wait for a child that left the group.
         ran = await asyncio.to_thread(
-            project_sandbox.run_host_group, [cli_path, "--version"], cwd=here, env=env,
+            project_sandbox.run_host_group, [cli_path, *args], cwd=here, env=env,
             timeout=timeout, max_output=CLI_VERSION_OUTPUT)
     except OSError:
         return b""
     return ran.stdout.encode() if ran.returncode == 0 else b""  # None: ended at a limit
+
+
+# In API key mode the wrapper gives the CLI the key on a file descriptor (cli_env.sh). A CLI that does not read it there
+# goes on with another login if it finds one, so before every such start it has to say that it uses the key. The run
+# itself loads no settings file, so neither does the question.
+_KEY_IN_USE = {"loggedIn": True, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}
+KEY_NOT_USED = ("No run starts in API key mode: the CLI did not say it uses this key. Update it (`uv sync`, `claude "
+                "update`), remove a login in its own config, or retry if it did not answer in time.")
 
 
 def _uid() -> int:
@@ -460,6 +470,21 @@ _SANDBOX_DOWN = re.compile(r"Sandbox is (?:required|enabled) "
 
 class SandboxUnavailable(RuntimeError):
     pass
+
+
+HEADERS_IGNORED = ("ANTHROPIC_CUSTOM_HEADERS is set in the Claude CLI's own config. Runs in API key mode ignore it.")
+
+
+def sets_custom_headers(seat: Seat | None) -> bool:
+    """True when the config file of the CLI of `seat` sets custom headers. A file that cannot be read sets none: this
+    is for a note only."""
+    env = clean_env(os.environ, seat)
+    folder = env.get("CLAUDE_CONFIG_DIR") or env.get("HOME", "")
+    try:  # the operator's own file, which may be a link
+        doc = json.loads(read_text_safe(Path(folder, ".claude.json"), follow_symlinks=True))
+        return bool(doc["env"]["ANTHROPIC_CUSTOM_HEADERS"])
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return False
 
 
 def sandbox_missing() -> list[str]:
@@ -978,12 +1003,16 @@ class ClaudeAdapter:
             if edits["deny"]:
                 permissions["deny"] = [*permissions.get("deny", []), *edits["deny"]]
             settings = json.dumps(merged)
-        if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
-            pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
-                      "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""}  # only the clean shell sets the marker
-            settings = json.dumps({**json.loads(settings or "{}"), "env": pinned})
-        if settings:
-            kw["settings"] = settings
+        # The CLI's own config can set env names over ours; `settings` wins over it.
+        # A key or a header there would be used instead of the key on the descriptor, so both names are blanked.
+        # With the CLI's env scrubbing on, its sandbox does not apply the file rules above, so it is off in every run.
+        pinned = {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"}
+        if "ANTHROPIC_API_KEY" in run_env:
+            pinned.update({"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": ""})
+        if _read_only(spec):
+            pinned.update({"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
+                           "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""})  # only the clean shell sets the marker
+        kw["settings"] = json.dumps({**json.loads(settings or "{}"), "env": pinned})
         if resume:
             kw["resume"] = resume
         else:
@@ -1008,6 +1037,7 @@ class ClaudeAdapter:
         sess = _Session(spec, session_id)
         options = self.build_options(sess, resume)
         await self._require_new_cli(options)
+        await self._require_key_in_use(options)
         sess.client = self._factory(options)
         await sess.client.connect()
         self._sessions[spec.run_id] = sess
@@ -1035,6 +1065,19 @@ class ClaudeAdapter:
         have = ".".join(map(str, found)) if found else "one whose version cannot be read"
         raise RuntimeError(f"moshpit needs claude CLI {'.'.join(map(str, MIN_CLI))} or later and would start {have}: "
                            "run `uv sync` in moshpit, or `claude update` for your own CLI")
+
+    async def _require_key_in_use(self, options: ClaudeAgentOptions) -> None:
+        if "ANTHROPIC_API_KEY" not in options.env:
+            return
+        # Asked with the settings of the run, so that the answer is about the same setup.
+        ask = ("--setting-sources=", "--settings", str(options.settings), "auth", "status")
+        out = await cli_version_line(str(options.cli_path), options.env, self.version_timeout_s, ask)
+        try:
+            said = json.loads(out)
+        except ValueError:
+            said = None
+        if not isinstance(said, dict) or any(said.get(name) != value for name, value in _KEY_IN_USE.items()):
+            raise RuntimeError(KEY_NOT_USED)
 
     def _active_on_session(self, session_id: str) -> bool:
         return any(s.handle.session_id == session_id and not s.closed for s in self._sessions.values())

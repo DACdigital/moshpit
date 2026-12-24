@@ -83,7 +83,8 @@ def users_config(tmp_path, monkeypatch):
     ("filter.lfs.clean", "git-lfs clean -- %f", "git-lfs clean -- %f", "local"),
     ("filter.lfs.smudge", "git-lfs smudge -- %f", "git-lfs smudge --skip -- %f", "local"),
     ("filter.lfs.process", "git-lfs filter-process", "git-lfs filter-process --skip", "local"),
-    ("filter.lfs.required", "true", "false", "local"), ("core.autocrlf", "input", "false", "worktree")])
+    ("filter.lfs.required", "true", "false", "local"), ("core.autocrlf", "input", "false", "worktree"),
+    ("core.attributesfile", "/mine", "/projects", "local")])
 def test_what_the_project_sets_beats_the_global_config(tmp_path, users_config, call, key, mine, projects, scope):
     repo = init_repo(tmp_path / "repo")
     section, _, name = key.rpartition(".")
