@@ -1,4 +1,4 @@
-"""The hard gate: no push, of a task branch or of main, unless the source is a moshpit-owned mirror agents cannot
+"""The hard gate: no push of main and no remote branch delete, unless the source is a moshpit-owned mirror agents cannot
 write. No mirror exists yet, so both refuse even with a valid push config; the merge goes on locally."""
 
 import pytest
@@ -10,10 +10,9 @@ from tests.conftest import run_git
 from tests.test_branch_delete import audit_actions, merged_flow
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
-from tests.test_push_task import go, task_commit
 
 REASON = "push needs the moshpit mirror"
-NOTE = "pushing is off until the moshpit mirror lands"
+NOTE = "pushing the main branch is off until merges run in the moshpit mirror"
 
 
 @pytest.fixture(autouse=True)
@@ -35,22 +34,6 @@ def test_there_is_no_mirror_yet(env):
     assert push.mirror_source(env.project) is None
 
 
-def test_the_task_push_refuses_with_a_valid_config(env):
-    env.configure(branches=["main", "task/*"])
-    task_commit(env)
-    assert go(env) == {"ok": False, "outcome": "refused", "reason": REASON}
-
-
-def test_the_task_push_writes_one_audit_row_and_reaches_no_remote(env):
-    env.configure(branches=["main", "task/*"])
-    task_commit(env)
-    out = go(env)
-    assert out["outcome"] == "refused" and out["reason"] == REASON
-    assert run_git(env.bare, "branch", "--list", "task/*") == ""
-    rows = [e for e in audit.list_events(env.conn, "p")[0] if e["action"] == "forge push"]
-    assert [r["detail"] for r in rows] == [{"task": "T-1", "step": "push", "outcome": "refused", "reason": REASON}]
-
-
 def test_the_main_push_refuses_with_a_valid_config_and_reaches_no_remote(env):
     env.configure()
     before = run_git(env.bare, "rev-parse", "main")
@@ -65,12 +48,6 @@ def test_the_main_push_refuses_with_a_valid_config_and_reaches_no_remote(env):
 def test_the_main_push_checks_the_gate_before_any_git_call(env, no_git):
     env.configure()
     out = env.run("0" * 40)
-    assert out["outcome"] == "refused" and out["reason"] == REASON
-
-
-def test_the_task_push_checks_the_gate_before_any_git_call(env, no_git):
-    env.configure(branches=["task/*"])
-    out = go(env)
     assert out["outcome"] == "refused" and out["reason"] == REASON
 
 
@@ -117,7 +94,6 @@ def test_the_remote_branch_delete_checks_the_gate_before_any_git_call(env, no_gi
 # test_every_public_push_function_is_gated_and_tested until it is added here with its own gate test.
 GATE_TESTS = {
     "push_after_merge": test_the_main_push_checks_the_gate_before_any_git_call,
-    "push_task_branch": test_the_task_push_checks_the_gate_before_any_git_call,
     "delete_remote_branch": test_the_remote_branch_delete_checks_the_gate_before_any_git_call,
 }
 
