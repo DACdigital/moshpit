@@ -452,7 +452,15 @@ def test_a_command_that_changed_after_the_question_is_not_removed_unseen(server,
     page.get_by_role("button", name="Remove setup").click()
     yes = page.get_by_role("button", name="Yes, remove setup")
     yes.wait_for()
-    accept(server[1], "setup", "make", "setup")
+    if not redrawn:  # the page also loads the list by itself: held back until the click has happened in the page
+        page.evaluate("""() => {
+            const real = window.fetch
+            let clicked = false
+            document.addEventListener('click', () => { clicked = true }, true)
+            window.fetch = (url, ...rest) => clicked || !String(url).endsWith('/commands')
+                ? real(url, ...rest) : Promise.reject(new Error('not yet'))
+        }""")
+    accept(server[1], "setup", "make", "setup", offered=False)  # the store only: the page is not told
     if redrawn:
         something_happened(server)
     else:
