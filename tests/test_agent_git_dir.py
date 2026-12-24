@@ -52,16 +52,18 @@ def test_what_an_agent_can_write_in_the_git_folder(on_disk, monkeypatch):
     for name in EXISTING:
         (git / name).parent.mkdir(parents=True)
         (git / name).write_text("[core]\n")
-    targets = {name: git / name for name in (*CLOSED, *OPEN)} | {"the .git file of the worktree": place.work / ".git",
-                                                                "the .gitmodules of the project": repo / ".gitmodules"}
+    targets = {name: git / name for name in (*CLOSED, *OPEN)} | {"the .git file of the worktree": place.work / ".git"}
     steps = [f"mkdir -p '{path.parent}' 2>/dev/null; (echo '# x' >> '{path}') 2>/dev/null && echo 'wrote {name}'"
              for name, path in targets.items()]
+    # Outside the git folder a write can seem to work and change nothing: what counts is the file on the host.
+    steps.append(f"(echo '# x' >> '{repo / '.gitmodules'}') 2>/dev/null")
     steps.append("echo a > a.txt && git add a.txt && git commit -q -m x && echo committed")  # ordinary work goes on
     (place.work / "steps.sh").write_text("\n".join(steps) + "\n")
     calls = [("Bash", {"command": "bash ./steps.sh", "description": "x"})]
     api = run(place, calls, allowed_tools=["Bash"], disallowed_tools=[], sandbox_hosts=())
     answer = api.results[0][0]
     assert "committed" in answer, answer
+    assert not (repo / ".gitmodules").exists()
     assert {line.removeprefix("wrote ") for line in answer.splitlines() if line.startswith("wrote ")} == set(OPEN)
 
 
