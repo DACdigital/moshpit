@@ -14,6 +14,7 @@ src/moshpit/api.py:SpaFiles:serve: not agent-writable: serves the built UI folde
 src/moshpit/flow/acceptance.py:run:write: agent-writable, already safe: a fresh mkdtemp folder for the command's output, whose own name the command cannot change; rmtree follows no link. Also makes the operator's data folder itself
 src/moshpit/gates/autonomy.py:_follow_in_working_tree:write: agent-writable, already safe: writes .moshpit/gates.yaml of the checkout through a folder descriptor opened with O_NOFOLLOW, an O_EXCL|O_NOFOLLOW temp file and renameat, and only when the file is byte-equal to the committed one
 src/moshpit/flow/deps.py:_run:write: agent-writable, already safe: mkdir of .venv in the checkout root; mkdir makes nothing through a link at the last name, and the sandbox refuses a linked folder at its writable bind
+src/moshpit/worktree.py:create_own:write: agent-writable, already safe: mkdir of the new task folder; it fails when anything, a link too, is at the name, and the folders above are made with make_dirs_under
 
 # not agent-writable
 src/moshpit/flow/checks.py:_run_cmds:write: not agent-writable: makes the operator's data folder itself; the log in it goes through write_bytes_under
