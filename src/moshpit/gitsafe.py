@@ -31,13 +31,39 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from moshpit import branchname
 from moshpit import sandbox
-from moshpit.privacy import NO_PROGRAMS, git_env
+from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env
 from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
+
+
+# ---------------------------------------------------------------- the options of a call on a repo
+
+
+def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[str]:
+    """NO_PROGRAMS, and the switch-off of every hook that the config of `repo` or of a submodule of it defines. Git 2.54
+    and later runs such a hook without a hook file. It goes off by its name: the switch of a whole event does not hold
+    when the config also uses the event's name as a hook's name. `env` is that of the call (`git_env` by default)."""
+    names = _hook_names(Path(repo), git_env() if env is None else env)
+    # --config-env, not -c: a name may hold `=`, where -c would cut the key.
+    return [*NO_PROGRAMS, *(f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" for name in sorted(names))]
+
+
+def _hook_names(repo: Path, env: Mapping[str, str]) -> set[str]:
+    def read(*args: str) -> list[str]:
+        r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=env)
+        return os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []  # no key, or no repo yet
+
+    keys = read("config", "-z", "--name-only", "--get-regexp", r"^hook\..*\.event$")
+    names = {key.removeprefix("hook.").removesuffix(".event") for key in keys if key}
+    for entry in read("ls-files", "-s", "-z"):  # git runs a second git in a checked-out submodule
+        sub = repo / entry.partition("\t")[2]
+        if entry.startswith("160000 ") and (sub / ".git").exists():
+            names |= _hook_names(sub, git_env())
+    return names
 
 
 # ---------------------------------------------------------------- the older pinned calls
@@ -56,7 +82,7 @@ def pinned(repo: Path | str, cwd: Path | str | None = None) -> tuple[list[str], 
     gitdir, common = _locate(repo, cwd)
     env = git_env()
     env.update(GIT_DIR=str(gitdir), GIT_COMMON_DIR=str(common))
-    return list(NO_PROGRAMS), env
+    return no_programs(cwd or repo, env), env
 
 
 def registered_gitdir(repo: Path | str, cwd: Path | str | None = None) -> Path:
@@ -132,7 +158,6 @@ FIXED_C = ("core.fsmonitor=", "core.hooksPath=/dev/null", "gc.auto=0", "maintena
            # no helper program runs on bytes an agent wrote (a signature in a commit): git finds none to start
            "gpg.program=/bin/false", "gpg.ssh.program=/bin/false", "gpg.x509.program=/bin/false")
 
-DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files", "format-patch", "whatchanged"})
 _SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*\Z")
 _VERSION = re.compile(r"git version (\d+)\.(\d+)")
 

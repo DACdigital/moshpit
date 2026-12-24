@@ -586,19 +586,18 @@ def spec_diff(repo: Path | str, rel: str, max_chars: int = 20000) -> str:
     """What changed in a spec, for the batch review. Uncommitted change: HEAD against the file.
     Committed: the last two versions of the file. A new file shows in full."""
     from moshpit.flow.gitio import git
-    from moshpit.flow.hygiene import PLAIN_DIFF
 
     if git(repo, "status", "--porcelain", "--", rel, check=False).stdout.strip():
-        out = git(repo, "diff", *PLAIN_DIFF, "--no-color", "HEAD", "--", rel, check=False).stdout
+        out = git(repo, "diff", "--no-color", "HEAD", "--", rel, check=False).stdout
         if not out:  # not tracked yet
             f = Path(repo) / rel
             out = "".join("+" + line for line in read_text_safe(f).splitlines(keepends=True)) if f.is_file() else ""
     else:
         shas = git(repo, "log", "-n", "2", "--format=%H", "--", rel, check=False).stdout.split()
         if len(shas) == 2:
-            out = git(repo, "diff", *PLAIN_DIFF, "--no-color", shas[1], shas[0], "--", rel, check=False).stdout
+            out = git(repo, "diff", "--no-color", shas[1], shas[0], "--", rel, check=False).stdout
         elif shas:
-            out = git(repo, "show", *PLAIN_DIFF, "--no-color", "--format=", shas[0], "--", rel, check=False).stdout
+            out = git(repo, "show", "--no-color", "--format=", shas[0], "--", rel, check=False).stdout
         else:
             out = ""
     return out[:max_chars] + ("\n... (cut)" if len(out) > max_chars else "")

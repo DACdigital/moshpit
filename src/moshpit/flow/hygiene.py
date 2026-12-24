@@ -13,7 +13,8 @@ import yaml
 
 from moshpit import userconfig
 from moshpit.flow.deps import is_dep_file
-from moshpit.privacy import NO_PROGRAMS, git_env
+from moshpit.gitsafe import no_programs
+from moshpit.privacy import PLAIN_DIFF, git_env
 from moshpit.safe_read import read_text_safe
 
 ATTRIBUTION = re.compile(
@@ -41,13 +42,12 @@ def seat_credential_hits(text: str) -> list[str]:
     return out
 
 
-PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")  # no program of the config turns a file into the diff text
 
 
 def _git(repo: str, *args: str) -> str:
     """Git output as text. `core.quotepath=off` keeps non-ASCII file names unquoted in diff headers; bytes that are
     not UTF-8 are replaced, not an error."""
-    out = subprocess.run(["git", "-C", repo, *NO_PROGRAMS, "-c", "core.quotepath=off", *args], capture_output=True, check=True,
+    out = subprocess.run(["git", "-C", repo, *no_programs(repo), "-c", "core.quotepath=off", *args], capture_output=True, check=True,
                          env=git_env()).stdout
     return out.decode("utf-8", errors="replace")
 
@@ -147,7 +147,7 @@ GATES_FILE = ".moshpit/gates.yaml"
 
 def _gates_at(repo: str, ref: str):
     """The parsed gates.yaml at `ref`: {} if the file is not there, None if it cannot be parsed."""
-    r = subprocess.run(["git", "-C", repo, *NO_PROGRAMS, "show", f"{ref}:{GATES_FILE}"], capture_output=True,
+    r = subprocess.run(["git", "-C", repo, *no_programs(repo), "show", f"{ref}:{GATES_FILE}"], capture_output=True,
                        env=git_env())
     if r.returncode != 0:
         return {}
