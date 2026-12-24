@@ -8,6 +8,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "packaging" / "apparmor" / "moshpit-bwrap"
 # The jobs that test on a runner's own system. The git matrix runs as root in a container and cannot load a profile.
+STILL_ON = 'test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1'
 JOBS = [("tests.yml", "pytest"), ("fail-to-pass.yml", "fail-to-pass"), ("tests.yml", "apparmor-profile")]
 
 
@@ -43,14 +44,19 @@ def test_ci_sets_the_sandbox_up_with_the_readme_commands_alone():
     for workflow, job in JOBS:
         lines = script(workflow, job)
         assert any(lines[i:i + len(wanted)] == wanted for i in range(len(lines))), (workflow, job)
-        others = [line for line in lines if line not in wanted + readme_commands(1) and re.search(r"sysctl -w|apparmor_parser", line)]
+        checks = [line for line in lines if line.split("  #")[0] == STILL_ON]
+        assert checks, (workflow, job)
+        others = [line for line in lines if line not in wanted + readme_commands(1) + checks
+                  and re.search(r"sysctl -w|apparmor_parser|apparmor_restrict_unprivileged_userns", line)]
         assert not others, (workflow, job, others)
 
 
-def test_the_readme_says_what_the_profile_allows_and_ci_runs_the_undo():
+def test_the_readme_says_what_is_given_up_before_the_commands_and_ci_runs_the_undo():
     readme = (ROOT / "README.md").read_text()
-    assert ("With this profile any program on the computer can get user namespaces through `bwrap`, which Ubuntu "
-            "blocks by default.") in readme
+    cost = ("These commands give up a protection: Ubuntu blocks user namespaces for most programs by default, and "
+            "afterwards any program on this computer can get them by starting `bwrap`.")
+    assert cost in readme and readme.index(cost) < readme.index(readme_commands()[0])
     undo = readme_commands(1)
+    assert undo[0].endswith("-R /etc/apparmor.d/moshpit-bwrap")  # both profiles are named bwrap: ours goes first
     lines = script("tests.yml", "apparmor-profile")
     assert any(lines[i:i + len(undo)] == undo for i in range(len(lines)))
