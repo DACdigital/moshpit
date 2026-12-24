@@ -163,8 +163,8 @@ def _get(client, path, spec_version, receive, send):
     """A GET at the ASGI boundary, where a test can hold or drop the connection in the middle of the body."""
     scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": spec_version}, "http_version": "1.1",
              "method": "GET", "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
-             "root_path": "", "headers": [(b"host", b"testserver")], "client": ("testclient", 1),
-             "server": ("testserver", 80), "state": {}}
+             "root_path": "", "headers": [(b"host", b"127.0.0.1")], "client": ("testclient", 1),
+             "server": ("127.0.0.1", 80), "state": {}}
     client.portal.call(client.app, scope, receive, send)
 
 

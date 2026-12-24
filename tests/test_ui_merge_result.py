@@ -12,6 +12,7 @@ import pytest
 from moshpit import db
 from tests.command_store import set_command
 from tests.conftest import run_git
+from tests.test_merge_guard import FILE, commit
 from tests.test_ui_sign_checks import DIST, browser  # noqa: F401  (fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
@@ -58,6 +59,38 @@ def served(tmp_path):
     yield f"http://127.0.0.1:{port}", repo
     server.should_exit = True
     t.join(timeout=5)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_the_card_names_the_setup_files_and_says_why_a_person_must_look(browser, served, tmp_path, size):  # noqa: F811
+    """The first approval did not show that the branch changes a role, so a new card does."""
+    url, repo = served
+    (repo / "cart.txt").rename(tmp_path / "kept.txt")
+    role = ".moshpit/roles/backend-dev.md"
+    head = commit(repo, "refs/heads/task/T-2", "task/T-2", {role: (FILE, (repo / role).read_text() + "One more line.\n")})
+    conn = db.connect(tmp_path / "db" / "m.db")
+    conn.execute("UPDATE approval SET payload = ? WHERE project_id = ? AND gate = 'merge'",
+                 (json.dumps({"branch": "task/T-2", "head": head}), DEMO_ID))
+    conn.execute("UPDATE test_result SET commit_sha = ? WHERE project_id = ? AND task_id = 'T-2'", (head, DEMO_ID))
+    conn.commit()
+    conn.close()
+    page = browser.new_page(viewport=SIZES[size])
+    try:
+        page.goto(f"{url}/#/p/{DEMO_ID}/approvals")
+        page.locator("article.pass", has_text="Merge task T-2").get_by_role("button", name="Approve").click()
+        card = page.locator("article.pass", has_text="needs a new approval")
+        card.wait_for()
+        text = card.inner_text()
+        assert role in text and "A person must read them before the merge" in text
+        assert "The last approval does not count" in text and "new commit" not in text
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        card.scroll_into_view_if_needed()
+        page.screenshot(path=tmp_path / f"setup-{size}.png")
+        assert "One more line." not in (repo / role).read_text()
+        card.get_by_role("button", name="Approve").click()
+        until(lambda: "One more line." in (repo / role).read_text(), "merged", observe=lambda: "the old role")
+    finally:
+        close_page(page)
 
 
 @pytest.mark.parametrize("size", SIZES)

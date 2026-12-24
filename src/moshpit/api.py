@@ -25,6 +25,7 @@ from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
 from moshpit.fs_routes import install as install_fs_routes
+from moshpit.host_guard import HostOriginGuard
 from moshpit.pathguard import FsError, check_dir
 from moshpit.safe_read import ReadError, unlink_under, write_new_under
 from moshpit.flow import sources as sources_mod
@@ -292,6 +293,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     finally:
         conn0.close()
     app = FastAPI(title="moshpit", version=moshpit.__version__)
+    app.add_middleware(HostOriginGuard)  # every route and mount, the ones added later too
     app.state.bus = EventBus()
     # the human actor's label in records and repo files: never the OS user name
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
