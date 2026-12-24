@@ -169,51 +169,56 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
     stdin, which is then closed (else stdin is /dev/null). The group is in its own session, so a terminal's Ctrl-C
     does not reach it: the group is killed here and then KeyboardInterrupt is raised."""
     with _interrupt_held() as interrupted:
-        stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL if input_devnull else None
-        proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env), stdin=stdin,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-                                pass_fds=tuple(pass_fds))
-        try:
-            if input_data is not None:
-                threading.Thread(target=_feed, args=(proc, input_data), daemon=True).start()
-            over = threading.Event()
-            readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
+        # A function of its own: its threads are freed when it returns, while the interrupt is still held. CPython only
+        # prints an exception raised while it frees a thread.
+        def held_run() -> RunResult:
+            stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL if input_devnull else None
+            proc = subprocess.Popen(list(argv), cwd=cwd, env=None if env is None else dict(env), stdin=stdin,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                                    pass_fds=tuple(pass_fds))
+            try:
+                if input_data is not None:
+                    threading.Thread(target=_feed, args=(proc, input_data), daemon=True).start()
+                over = threading.Event()
+                readers = [_Capture(proc.stdout, max_output, over), _Capture(proc.stderr, max_output, over)]
+                for r in readers:
+                    r.start()
+                limit = None
+                waiter = threading.Thread(target=proc.wait, daemon=True)
+                waiter.start()
+                end = timeout
+                step = 0.05
+                waited = 0.0
+                while waiter.is_alive():
+                    waiter.join(step)
+                    waited += step
+                    if interrupted:
+                        break
+                    if over.is_set():
+                        limit = "output"
+                        break
+                    if waited >= end:
+                        limit = "timeout"
+                        break
+                if term_grace:  # SIGTERM first, so a process that can exit cleanly does
+                    # Not to bwrap itself (it would die, and take the sandbox with it at once): to what runs below it.
+                    _term_descendants(proc.pid)
+                    try:
+                        proc.wait(timeout=term_grace)
+                    except subprocess.TimeoutExpired:
+                        pass
+            finally:
+                _kill_group(proc.pid)  # at a limit, or to stop helpers the leader left behind (they would hold the pipes)
+                proc.wait()
             for r in readers:
-                r.start()
-            limit = None
-            waiter = threading.Thread(target=proc.wait, daemon=True)
-            waiter.start()
-            end = timeout
-            step = 0.05
-            waited = 0.0
-            while waiter.is_alive():
-                waiter.join(step)
-                waited += step
-                if interrupted:
-                    break
-                if over.is_set():
-                    limit = "output"
-                    break
-                if waited >= end:
-                    limit = "timeout"
-                    break
-            if term_grace:  # SIGTERM first, so a process that can exit cleanly does
-                # Not to bwrap itself (it would die, and take the sandbox with it at once): to what runs below it.
-                _term_descendants(proc.pid)
-                try:
-                    proc.wait(timeout=term_grace)
-                except subprocess.TimeoutExpired:
-                    pass
-        finally:
-            _kill_group(proc.pid)  # at a limit, or to stop helpers the leader left behind (they would hold the pipes)
-            proc.wait()
-        for r in readers:
-            r.join(2)  # a child that escaped the group may hold the pipe open: do not wait for it
-        if limit is None and over.is_set():  # it exited between two polls: the cap was still crossed
-            limit = "output"
-        reason = {"timeout": f"timed out after {int(timeout)}s",
-                  "output": f"output over {max_output} bytes", None: ""}[limit]
-        return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
+                r.join(2)  # a child that escaped the group may hold the pipe open: do not wait for it
+            if limit is None and over.is_set():  # it exited between two polls: the cap was still crossed
+                limit = "output"
+            reason = {"timeout": f"timed out after {int(timeout)}s",
+                      "output": f"output over {max_output} bytes", None: ""}[limit]
+            return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
+
+        return held_run()
 
 
 # bubblewrap -----------------------------------------------------------------------------------------------------
