@@ -82,3 +82,12 @@ def test_the_decided_event_is_sent_also_when_an_effect_fails(flow_api, monkeypat
     with pytest.raises(RuntimeError):
         f.decide(aid, "answer", answer=ANSWERS)
     assert seen == [[]]
+
+
+def test_a_gate_is_decided_also_without_the_flow(flow_api, monkeypatch):
+    f = flow_api
+    aid = ask(f)
+    seen = decisions_at_the_event(f, monkeypatch)
+    monkeypatch.setattr(f.c.app.state, "flow", None)  # the gate routes can be installed with no flow
+    out = f.ok(f.decide(aid, "answer", answer=ANSWERS))
+    assert out["status"] == "answered" and "effects" not in out and seen == [[]]
