@@ -70,7 +70,7 @@ if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/appar
 ### Sign-in
 
 - **Claude:** agents run as Claude Code sessions on your Claude account (moshpit calls it the seat). Sign in with the `claude` command before you start moshpit. moshpit never asks for or stores your login.
-- **GitHub or GitLab:** not needed to try moshpit. A token is only for posting reviews on pull requests, and a deploy key only for pushing merged branches. Both are optional. The forge and push settings are in `integrations.yaml`, and the token is in a file under `~/.moshpit/forge/` (see Integrations). Without them nothing is posted or pushed.
+- **GitHub or GitLab:** not needed to try moshpit. A token is only for posting reviews on pull requests, and a deploy key only for pushing branches. Both are optional. The forge and push settings are in `integrations.yaml`, and the token is in a file under `~/.moshpit/forge/` (see Integrations). Without them nothing is posted or pushed.
 
 The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
@@ -156,7 +156,7 @@ An approval with an exception is a decision too. A merge that touches files outs
 
 **Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, the seat owner named in `.moshpit/project.yaml` is not accepted yet, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.
 
-**Plane and git push.** moshpit can sync the roadmap one way to Plane, and push merged branches to a git remote. Both are set in `integrations.yaml`, outside the project repo, so agents cannot change them.
+**Plane and git push.** moshpit can sync the roadmap one way to Plane, and push task branches to a git remote. Both are set in `integrations.yaml`, outside the project repo, so agents cannot change them.
 
 **Merged branches.** After a merge, moshpit deletes the task branch locally with `git branch -d`, which refuses an unmerged branch. When push is on and the push of main worked, it also deletes the branch on the remote, with the same remote check, key, a timeout and no prompts. A missing remote branch is fine, and a failed delete is audited and never undoes the merge. A project can keep its branches only with a recorded PO decision. In `.moshpit/project.yaml` set `branches: {delete_merged: false, decision: D-12}`. The setting counts only if `D-12` exists in `.moshpit/decisions.md` and is not replaced. Without that, the setting is ignored and a warning goes to the audit log.
 
@@ -206,7 +206,7 @@ An opt-out without such a decision is ignored and the audit log gets a "mobile o
 
 ## Integrations
 
-`<data dir>/integrations.yaml` (`~/.moshpit/` by default) is read each time it is used. A missing file, project or key turns the feature off. A file that exists but cannot be read (not UTF-8, not YAML, no access) is a config error that names `integrations.yaml`: a push is reported as failed, a Plane sync is audited as failed, and a local model setting is refused with that message. None of these crashes a background task. The one exception is `review_posting`, which is on unless a project switches it off.
+`<data dir>/integrations.yaml` (`~/.moshpit/` by default) is read each time it is used. A missing file, project or key turns the feature off. A file that exists but cannot be read (not UTF-8, not YAML, no access) is a config error that names `integrations.yaml`: a push is reported as failed, a Plane sync is audited as failed, and a local model setting is refused with that message. None of these crashes a background task. Two exceptions: `review_posting` is on unless a project switches it off, and in autonomous mode `push.task_branches` is on once `push.remote` and `push.key` are set. An unknown key in the `push` section stops the push of task branches and is a config error.
 
 ```yaml
 my-project:
@@ -214,7 +214,7 @@ my-project:
     remote: git@github.com:example-org/my-project.git
     key: ~/.ssh/my_project_deploy       # moshpit passes this path to ssh and never reads the key
     branches: [main, task/*]
-    task_branches: false                # default false: push the branch of a task from the moshpit mirror
+    task_branches: true                 # push the branch of a task from the moshpit mirror. Default: on in autonomous mode, else off
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
     server: plane
@@ -223,7 +223,7 @@ my-project:
     enabled: false                      # default true: post review rounds on the task's pull request
 ```
 
-- **Task branches:** off unless `push.task_branches` is `true`, and then `push.branches` must allow them too (`task/*`). moshpit pushes the branch each time a run of the task ends. A task branch also carries earlier approved work and moshpit's plan files that the server's main does not have yet. Before each push moshpit checks every commit that would leave for credentials, and one finding stops the push. It pushes from its own mirror of the project, never by force, and not while a person's stop, pause or hold is on. After Kill the amps nothing is pushed until the lead is started, also not for a task that a person started alone; what waited is pushed then. The work of a run that was stopped goes with the next push of the task. The project page shows each task whose last push did not happen, with the reason.
+- **Task branches:** in autonomous mode they are pushed by default, as soon as `push.remote`, `push.key` and the [push mirror](#push-mirror) are set up. Until then the project page lists what is missing. `push.task_branches: false` turns the push off. In supervised mode it is off unless `push.task_branches` is `true`. `push.branches` must allow them (`task/*`); in autonomous mode they are also allowed when `push.branches` has no value. moshpit pushes the branch each time a run of the task ends. A task branch also carries earlier approved work and moshpit's plan files that the server's main does not have yet. Before each push moshpit checks every commit that would leave for credentials, and one finding stops the push. It pushes from its own mirror of the project, never by force, and not while a person's stop, pause or hold is on. After Kill the amps nothing is pushed until the lead is started, also not for a task that a person started alone; what waited is pushed then. The work of a run that was stopped goes with the next push of the task. The project page shows each task whose last push did not happen, with the reason.
 - **Review posting:** on by default. Each review round goes on the task branch's open pull request as one review.
   - The verdict and summary are in the review body. Each finding on a line of the PR diff is an inline comment; the other findings are in the body. The review event is always a comment, because an account cannot approve its own pull request.
   - The review text is saved under `<data dir>/reviews/` when it arrives and posted from that file.
@@ -264,6 +264,7 @@ Each takes `--db <file>` when the database is not `~/.moshpit/moshpit.db`.
 
 - `trust-host` and `setup` with a forge use `push.remote` and `push.key` from `integrations.yaml`. `push.remote` must name the real host: a `Host` alias from `~/.ssh/config` does not work.
 - `setup` takes the forge's main when your clone's main is equal to it or behind it. Otherwise it lists the commits the forge does not have and waits for `confirm-main`. With no `push.remote` it always waits. It can be run again: while the mirror has no main, it replaces the waiting commit with your clone's main of now, so to refuse a commit, change your clone and run `setup` again. On a set-up mirror it only fetches the forge's main; the mirror's main does not move.
+- In autonomous mode, task branches are pushed once the mirror is set up. Such a branch also carries moshpit's plan files and earlier approved tasks that the server's main does not have yet.
 - If you rewrite main on the server, run `setup` again. Until then moshpit may not check the old commits again.
 - One import of your clone may send at most 2 GiB (compressed).
 
