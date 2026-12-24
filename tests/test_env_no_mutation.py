@@ -112,7 +112,7 @@ async def look_during(conn, project, tmp_path, before):
     t.start()
     await asyncio.to_thread(t.join)
     assert box["env"] == before
-    assert (box["extra"], box["sandbox"]) == ("/fake/extra/bin", False) and box["db"].endswith("fake.db")
+    assert box["extra"] == "/fake/extra/bin" and box["db"].endswith("fake.db")
     return here
 
 

@@ -18,7 +18,7 @@ You need:
 - git 2.43 or newer (the range CI tests).
 - Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
 - [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below). Runs use the CLI that `uv sync` installs, or the `claude` on your `PATH` if there is none. It must be 2.1.299 or newer: no run starts on an older one.
-- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
+- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. moshpit checks the sandbox tools at start: while one is missing, no run starts, and the log and a banner on every page say so. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
 
 macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
 
@@ -78,9 +78,9 @@ The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
 Each agent run gets its own temporary folder (`TMPDIR`) under `<data dir>-scratch` (by default `~/.moshpit-scratch`). moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep the data dir near the top of your home.
 
-The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; with the Bash sandbox on, another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
+The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
 
-With the Bash sandbox on, agent Bash reads only:
+Agent Bash reads only:
 
 - the system folders: `/usr`, `/opt`, `/etc`, `/bin`, `/sbin` and `/lib*`
 - the run's worktree and the repo's `.git`, or the main checkout for a run without a task
@@ -130,7 +130,6 @@ Main settings, all optional:
 | `MOSHPIT_CONFIG` | User config file outside any repo (default `~/.moshpit/config.yaml`). `hygiene: {no_ai_attribution: true}` makes the merge check and the reviewer block AI attribution in commit messages. Off by default. A project can set the same key in `.moshpit/project.yaml`, and the project value wins. Build output, home paths and OS user names are always blocked |
 | `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
 | `MOSHPIT_EXTRA_PATH` | Extra folders to search for tools the Bash sandbox needs (bwrap, socat), split by `:` |
-| `MOSHPIT_BASH_SANDBOX` | `0` runs agent Bash without the sandbox. moshpit checks the sandbox tools at start: if one is missing or the sandbox is off, the log and a banner on every page say so. While a tool is missing, no run starts |
 
 ## Main concepts
 

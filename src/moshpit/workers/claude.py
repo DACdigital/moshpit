@@ -83,8 +83,8 @@ GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
 WORKTREE_TOOLS = ("EnterWorktree", "ExitWorktree", "Workflow")
 ISOLATION_REFUSED = "A subagent works in your own project folder: start it without isolation."
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
-# Bash runs in the CLI sandbox (bubblewrap on Linux) unless MOSHPIT_BASH_SANDBOX=0. Package registries stay
-# reachable so builds can install dependencies.
+# Bash runs in the CLI sandbox (bubblewrap on Linux). Package registries stay reachable so builds can install
+# dependencies.
 SANDBOX_DOMAINS = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "github.com",
                    "objects.githubusercontent.com"]
 SUMMARY_LIMIT = 500
@@ -340,7 +340,7 @@ def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
     try:
         staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
         shell = staged["path"]
-        if sandbox_enabled() and any(p and Path(shell).is_relative_to(p) for p in deny_read):
+        if any(p and Path(shell).is_relative_to(p) for p in deny_read):
             raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts: move "
                                "the moshpit data dir, or take that path out of MOSHPIT_DENY_READ")
         _probe_clean_shell(shell)
@@ -491,18 +491,13 @@ def sandbox_missing() -> list[str]:
     return [t for t in ("bwrap", "socat") if not shutil.which(t, path=path)]
 
 
-def sandbox_enabled() -> bool:
-    """False only when the operator turned the Bash sandbox off with MOSHPIT_BASH_SANDBOX=0."""
-    return os.environ.get("MOSHPIT_BASH_SANDBOX", "1") != "0"
-
-
-FORGE_REFUSED = ("Forge mode is refused: the Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0, a dev-only switch), so "
-                 "agent commands could read the forge token. Unset it to use forge mode.")
-
-
-def forge_mode_refusal() -> str | None:
-    """Why forge mode must not run, or None. The forge code asks this before it turns a project's mode on."""
-    return None if sandbox_enabled() else FORGE_REFUSED
+# moshpit no longer has this setting. While it is set, with any value, no run starts: whoever set it expects something
+# that will not happen. The run's own text does not spell the name, which the scrubber of run errors takes for a key.
+REMOVED_SETTING = "MOSHPIT_BASH_SANDBOX"
+REMOVED_STATUS = (f"{REMOVED_SETTING} is no longer supported: unset it and restart moshpit. No agent run starts while "
+                  "it is set.")
+REMOVED_REFUSAL = ("The Bash sandbox switch is no longer supported: unset its variable, which the banner names, and "
+                   "restart moshpit. No run starts while it is set.")
 
 
 def _nested_refusal(why: str) -> str:
@@ -519,28 +514,26 @@ def sandbox_status() -> dict:
     try:
         gitsafe.require_git()
     except gitsafe.GitTooOld as e:
-        return {"ok": False, "enabled": sandbox_enabled(), "missing": [], "notes": notes,
+        return {"ok": False, "missing": [], "notes": notes,
                 "message": e.reason + ". No agent run starts until it can."}
-    if not sandbox_enabled():
-        return {"ok": False, "enabled": False, "missing": [], "notes": notes,
-                "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation. "
-                           "Forge mode is refused."}
+    if REMOVED_SETTING in os.environ:
+        return {"ok": False, "missing": [], "notes": notes, "message": REMOVED_STATUS}
     missing = sandbox_missing()
     if missing:
-        return {"ok": False, "enabled": True, "missing": missing, "notes": notes,
+        return {"ok": False, "missing": missing, "notes": notes,
                 "message": f"The Bash sandbox cannot run: {' and '.join(missing)} not found. No agent run starts "
-                           "until it can. Install them (apt install bubblewrap socat), point MOSHPIT_EXTRA_PATH at "
-                           "them, or set MOSHPIT_BASH_SANDBOX=0 to run Bash without isolation."}
+                           "until it can. Install them (apt install bubblewrap socat) or point "
+                           "MOSHPIT_EXTRA_PATH at them."}
     usable, why = project_sandbox.available()
     if not usable:
-        return {"ok": False, "enabled": True, "missing": [], "notes": notes,
+        return {"ok": False, "missing": [], "notes": notes,
                 "message": f"The sandbox cannot run: {why}. No agent run starts and no project command runs "
                            "until it can."}
     usable, why = project_sandbox.nested_available()
     if not usable:
-        return {"ok": False, "enabled": True, "missing": [], "notes": notes,
+        return {"ok": False, "missing": [], "notes": notes,
                 "message": f"{_nested_refusal(why)}. Project commands still run."}
-    return {"ok": True, "enabled": True, "missing": [], "notes": notes, "message": None}
+    return {"ok": True, "missing": [], "notes": notes, "message": None}
 
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
@@ -703,12 +696,12 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
         raise SandboxUnavailable(e.reason) from None
     rules = [rule for p in deny_read if p.startswith("/") for rule in read_deny_rules(p)]
     settings = json.dumps({"permissions": {"deny": rules}}) if rules else None
-    if not sandbox_enabled():
-        return None, settings
+    if REMOVED_SETTING in os.environ:
+        raise SandboxUnavailable(REMOVED_REFUSAL)
     missing = sandbox_missing()
     if missing:
         raise SandboxUnavailable(f"the Bash sandbox needs {' and '.join(missing)}: install it "
-                                 f"(apt install bubblewrap socat), or set MOSHPIT_BASH_SANDBOX=0 to run Bash without it")
+                                 f"(apt install bubblewrap socat)")
     usable, why = project_sandbox.available()
     if not usable:
         raise SandboxUnavailable(f"the sandbox cannot run: {why}")

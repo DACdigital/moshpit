@@ -67,7 +67,8 @@ def test_no_run_starts_while_the_variable_is_set(tmp_path, variable_set):
         asyncio.run(ClaudeAdapter(sdk).start(spec(tmp_path)))
     assert not sdk.clients
     shown = short_reason(f"{type(refused.value).__name__}: {refused.value}")  # as a run records it
-    assert "MOSHPIT_BASH_SANDBOX is no longer supported" in shown and "restart moshpit" in shown, shown
+    assert "sandbox switch is no longer supported" in shown and "restart moshpit" in shown, shown
+    assert "<secret>" not in shown
 
 
 def test_moshpit_says_at_start_that_the_variable_is_not_supported(tmp_path, variable_set, caplog):

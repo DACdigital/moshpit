@@ -49,7 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sandbox_enabled, sets_custom_headers
+from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sets_custom_headers
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -131,10 +131,9 @@ def bash_hint(allow: list[str]) -> str:
     cmds = [p[5:-1] for p in allow if p.startswith("Bash(") and p.endswith(")")]
     line = ("\n\nYour working directory is already set. Use Read to look at a file, and `grep` and `find` "
             "in Bash to search (no pwd, ls or cat).")
-    if sandbox_enabled():
-        line += (" Bash sees only this directory, the system folders and git, python, uv and node: the home folder is "
-                 "hidden. Read a file of the main branch with `git show`. If a tool is missing, say so: a person can "
-                 "add its path.")
+    line += (" Bash sees only this directory, the system folders and git, python, uv and node: the home folder is "
+             "hidden. Read a file of the main branch with `git show`. If a tool is missing, say so: a person can "
+             "add its path.")
     if "Bash" in allow:
         return line
     if cmds:
@@ -1606,7 +1605,7 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
-            read_paths = extra_read_paths(c, self.data_dir) if sandbox_enabled() else ()
+            read_paths = extra_read_paths(c, self.data_dir)
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
             task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
                                                     "worktree_path IS NOT NULL", (e.project_id,))]
