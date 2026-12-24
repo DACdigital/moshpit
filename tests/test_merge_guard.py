@@ -357,7 +357,7 @@ def test_the_merge_request_sends_a_path_of_moshpit_back_before_anyone_approves(m
 
 @pytest.mark.parametrize("review", ["starting", "running"])
 def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_flow, monkeypatch, review):
-    f, up = build_flow, threading.Event()
+    f, up, read = build_flow, threading.Event(), threading.Event()
     adapter = f.c.app.state.flow.get_mgr().adapter
     start = adapter.start
 
@@ -367,6 +367,12 @@ def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_f
         return await start(spec)
 
     live = lambda: f.sql("SELECT id FROM run WHERE agent_id = 'A-07' AND status = 'running'")  # noqa: E731
+
+    async def reviewer(client, text, tools):
+        await hold_open(read)
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
     monkeypatch.setattr(adapter, "start", start_when_up)
     if review == "running":
         up.set()
@@ -388,8 +394,7 @@ def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_f
     assert m["outcome"] == "failed" and m["code"] == "MERGE_HYGIENE", m
     f.until(lambda: f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid), "the builder waits for the review to end")
     up.set()
-    # a run is shown as running a moment before it can be stopped
-    f.until(lambda: f.post(f"/runs/{live()[0]['id']}/stop").status_code == 202, "the review is stopped")
+    read.set()
     f.until(lambda: told, "the builder is told")
     assert ".worktrees" in told[0] and "remove them from the branch" in told[0]
     assert wt.is_dir() and not (f.repo / ".worktrees").is_symlink()
