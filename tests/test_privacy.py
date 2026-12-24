@@ -200,7 +200,7 @@ def test_git_env_drops_identity_variables():
                            "GIT_CONFIG_VALUE_0": "alex@example.com", "GIT_CONFIG_PARAMETERS": "'user.name'='Alex Smith'"})
     assert env == {"PATH": "/usr/bin", "GIT_NO_REPLACE_OBJECTS": "1",
                    "GIT_LITERAL_PATHSPECS": "1", "GIT_NO_LAZY_FETCH": "1",
-                   "GIT_ALLOW_PROTOCOL": "", "MOSHPIT_OFF": "false", **privacy.NO_LFS_DOWNLOAD,
+                   "GIT_ALLOW_PROTOCOL": "", "MOSHPIT_OFF": "false", "MOSHPIT_DIRTY": "dirty", **privacy.NO_LFS_DOWNLOAD,
                    "GIT_SSH_COMMAND": "/bin/false"}  # no identity; replace objects off; paths literal; no network
 
 

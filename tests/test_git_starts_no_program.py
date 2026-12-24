@@ -35,9 +35,9 @@ def plain(repo, *args, env=None):
     subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env)
 
 
-def every_call(repo):
+def every_call(repo, head=None):
     """One call through each of moshpit's git helpers; a failed git command is fine, a started program is not."""
-    head = run_git(repo, "rev-parse", "HEAD")
+    head = head or run_git(repo, "rev-parse", "HEAD")
     for call in (
         lambda: gitio.git(repo, "status", "--porcelain", check=False),
         lambda: gitio.git_bytes(repo, "status", "--porcelain"),
@@ -54,7 +54,7 @@ def every_call(repo):
     ):
         try:
             call()
-        except (subprocess.CalledProcessError, push.PushRefused):
+        except (subprocess.CalledProcessError, push.PushRefused, GateError):
             pass
 
 
@@ -117,7 +117,8 @@ def test_no_hook_of_the_config_runs(made, tmp_path, monkeypatch, name, where):
         plain(target, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
         assert marker.exists()
         marker.unlink()
-    assert f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" in gitsafe.no_programs(repo)
+    if where != "submodule":  # git is kept out of a submodule, so its hooks need no switch
+        assert f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" in gitsafe.no_programs(repo)
     (repo / "README.md").write_text("changed\n")
     if where == "submodule":
         (target / "f").write_text("two\n")
@@ -132,7 +133,8 @@ def test_the_options_of_every_call():
     assert privacy.NO_PROGRAMS[1::2] == [
         "core.fsmonitor=", "core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false", "commit.gpgSign=false",
         "tag.gpgSign=false", "log.showSignature=false", "merge.verifySignatures=false", "gpg.program=/bin/false",
-        "gpg.ssh.program=/bin/false", "gpg.x509.program=/bin/false", "diff.submodule=short"]
+        "gpg.ssh.program=/bin/false", "gpg.x509.program=/bin/false", "diff.submodule=short",
+        "diff.ignoreSubmodules=dirty", "submodule.recurse=false"]
 
 
 def test_no_gpg_program_runs(made):
@@ -297,7 +299,7 @@ def include_a_hook(repo, tmp_path, prog, where):
     return target, key
 
 
-@pytest.mark.parametrize("where", ["config", "config.worktree", "included file", "submodule"])
+@pytest.mark.parametrize("where", ["config", "config.worktree", "included file"])
 def test_a_conditional_include_of_the_own_config_is_refused(made, tmp_path, where):
     repo, marker, prog = made
     gitio.git(repo, "status", "--porcelain")  # the same repo is served before the entry is added

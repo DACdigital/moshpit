@@ -2,6 +2,7 @@
 leaves the pointer. The git-lfs here is a stand-in that reads the variable as git-lfs does."""
 
 import os
+import subprocess
 
 import pytest
 
@@ -55,6 +56,15 @@ fi
 """
 
 
+def users_git_config(tmp_path, monkeypatch, *entries):
+    """The person's own git config. In the project's own config moshpit refuses a filter like this and a merge driver."""
+    home = tmp_path / "home"
+    home.mkdir()
+    for key, value in entries:
+        subprocess.run(["git", "config", "--file", str(home / ".gitconfig"), key, value], check=True)
+    monkeypatch.setenv("HOME", str(home))
+
+
 # Not `lfs`: a machine with git-lfs has `filter.lfs.process` set, which would call the stand-in in another way.
 FILTER = "standin"
 
@@ -70,9 +80,9 @@ def test_a_checkout_and_a_merge_leave_the_lfs_pointer(repo, tmp_path, monkeypatc
     monkeypatch.setenv("GIT_SSH_COMMAND", str(ssh))
     monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv(VAR, "0")
-    run_git(repo, "config", "lfs.url", "ssh://git@lfs.invalid/x.git")
-    for key, value in (("clean", "git-lfs clean %f"), ("smudge", "git-lfs smudge %f"), ("required", "true")):
-        run_git(repo, "config", f"filter.{FILTER}.{key}", value)
+    users_git_config(tmp_path, monkeypatch, ("lfs.url", "ssh://git@lfs.invalid/x.git"),
+                     (f"filter.{FILTER}.clean", "git-lfs clean %f"), (f"filter.{FILTER}.smudge", "git-lfs smudge %f"),
+                     (f"filter.{FILTER}.required", "true"))
     (repo / ".gitattributes").write_text(f"*.bin filter={FILTER} -text\n")
     run_git(repo, "add", "-A")
     run_git(repo, "commit", "-qm", "lfs")
@@ -101,11 +111,11 @@ def test_a_checkout_and_a_merge_leave_the_lfs_pointer(repo, tmp_path, monkeypatc
     assert run_git(repo, "show", "HEAD:b.bin") == pointer.strip()
 
 
-def test_a_host_merge_runs_no_lfs_merge_driver(repo, tmp_path):
+def test_a_host_merge_runs_no_lfs_merge_driver(repo, tmp_path, monkeypatch):
     log, driver = tmp_path / "driver.log", tmp_path / "driver"
     driver.write_text(f'#!/bin/sh\necho ran >> "{log}"\n')  # it says success and keeps our side
     driver.chmod(0o755)
-    run_git(repo, "config", "merge.lfs.driver", f"{driver} %O %A %B")
+    users_git_config(tmp_path, monkeypatch, ("merge.lfs.driver", f"{driver} %O %A %B"))
     (repo / ".gitattributes").write_text("*.bin merge=lfs -text\n")
     (repo / "b.bin").write_text("oid base\n")
     run_git(repo, "add", "-A")
