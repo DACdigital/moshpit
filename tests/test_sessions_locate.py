@@ -6,6 +6,7 @@ Everything is synthetic: a fake store under tmp_path, fake UUIDs, fixed timestam
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 from moshpit.sessions import locate
@@ -84,6 +85,12 @@ def test_repo_cwds_on_git_failure_is_just_the_repo(repo, tmp_path):
     assert repo_cwds(plain) == [str(plain)]
     run_git(repo, "worktree", "add", "-b", "wt-one", str(tmp_path / "wt"), "main")
     run_git(repo, "config", "includeif.onbranch:x.path", "other.cfg")  # moshpit refuses to run git in such a repo
+    assert repo_cwds(repo) == [str(repo)]
+
+
+def test_repo_cwds_takes_no_path_from_a_git_that_failed(repo, monkeypatch):
+    half = subprocess.CompletedProcess([], 128, stdout="worktree /half/listed\0", stderr="")
+    monkeypatch.setattr(locate.gitsafe, "run", lambda *args, **kwargs: half)
     assert repo_cwds(repo) == [str(repo)]
 
 
