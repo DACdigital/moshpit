@@ -400,8 +400,7 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "cat-file": _Sub(flags=("-p", "-t", "-s", "-e"), refs=_refs_names),
     "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat",
                        "-m", "--text", "--no-renames", "-U0"),  # the last four: the push scan reads every added byte
-                eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_log,
-                words=(_NOT_SHA,)),  # `^<base>`: what a sha has that the base lacks, for the person who confirms
+                eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_log),
     "rev-list": _Sub(shapes=((re.compile("--count"), _SHA_RE), (re.compile("--count"), _SHA_RE, _NOT_SHA))),
     "merge-base": _Sub(shapes=((re.compile("--is-ancestor"), _SHA_RE, _SHA_RE),
                                (_SHA_RE, _SHA_RE))),  # the plain form: do two commits share history

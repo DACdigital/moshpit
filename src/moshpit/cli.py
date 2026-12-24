@@ -208,7 +208,7 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
     except mirror_remote.RemoteUnavailable as e:
         if e.category == "host_key":
             return _no(f"the forge host key is not confirmed, nothing was set: {trust}")
-        if e.category in ("remote_failed", "missing_ref"):
+        if e.category in ("remote_failed", "no_server_main"):
             return _no("the forge's main branch could not be fetched, nothing was set. Check the network, the deploy "
                        f"key, that the forge has the branch, and that {_ALIAS_NOTE}; {trust} if the host key is not "
                        "confirmed or has changed")

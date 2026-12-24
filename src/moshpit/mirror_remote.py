@@ -275,7 +275,7 @@ def fetch_main(data_dir: Path | str, pid: str, main_branch: str, *, remote: str,
         sha = gitsafe.run_mirror(m, "rev-parse", "--verify", "--quiet", refs=[f"{FORGE}^{{commit}}"]).stdout.strip()
         gitsafe.run_mirror(m, "update-ref", "-d", FORGE)  # the objects stay; the sha is all the caller needs
         if not _SHA.match(sha):
-            raise RemoteUnavailable("missing_ref")
+            raise RemoteUnavailable("no_server_main")
         if gitsafe.run_mirror(m, "update-ref", _seen_ref(remote), sha).returncode != 0:
             raise RemoteUnavailable("git_failed")
         return sha
