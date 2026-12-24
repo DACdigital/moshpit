@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from moshpit.flow.gitio import REPO_LOCK
 from moshpit.workers.mcp import build_tools
 from tests.conftest import run_git
 from tests.test_ui_prompt_edit import ROLE_FILE, browser, page, site  # noqa: F401
@@ -136,6 +137,25 @@ def test_the_lead_can_propose_for_the_source_fetcher_but_the_fetcher_cannot(site
     call = tool(site, lead=True)
     said, error = call("Read one page at a time.", id="fetcher")
     assert not error and "human" in said, said
+
+
+def test_a_proposal_that_waits_for_the_repo_does_not_stop_the_other_runs(site):  # noqa: F811
+    site.next_prompt(WORKER)
+    run = site.sdk.clients[-1].options.mcp_servers["moshpit"]["tools"]
+    order = []
+
+    async def propose():
+        order.append((await run.propose_prompt("role", "backend-dev", "New text.", "why"))[:4])
+
+    async def another_run():
+        order.append("other")
+        REPO_LOCK.release()  # only now can the proposal go on
+
+    async def both():
+        await asyncio.wait_for(asyncio.gather(propose(), another_run()), 30)
+    with ThreadPoolExecutor(1) as pool:  # the lock belongs to the thread that takes it
+        pool.submit(lambda: (REPO_LOCK.acquire(), asyncio.run(both()))).result(timeout=60)
+    assert order == ["other", "AP-1"]
 
 
 @pytest.mark.parametrize("missing", ["kind", "id", "text", "reason"])
