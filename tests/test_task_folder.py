@@ -1,4 +1,7 @@
-"""A task folder with its own `.git`: how it is made, and what the project keeps for it. No flow uses it yet."""
+"""A task folder with its own `.git`: how it is made and removed, and what the project keeps for it. No flow uses it yet."""
+
+import os
+import shutil
 
 import pytest
 
@@ -104,10 +107,56 @@ def test_a_main_that_moved_forward_needs_no_extra_ref(repo):
     assert refs(repo, "refs/moshpit") == {"refs/moshpit/base/T-1": newer}
 
 
+@pytest.mark.parametrize("delete_branch", [False, True])
+def test_remove_deletes_the_folder_and_what_the_project_kept_for_it(repo, delete_branch):
+    m = WorktreeManager(repo)
+    path = m.create_own("T-1").path
+    m.create_own("T-10")
+    first = run_git(repo, "rev-parse", "main")
+    m.set_base("T-1", commit(repo, "a.txt"))
+    m.set_base("T-1", first)  # rewound: one kept ref
+    (path / "uncommitted").write_text("x\n")
+    m.remove_own("T-1", delete_branch=delete_branch)
+    assert not path.exists() and set(refs(repo, "refs/moshpit")) == {"refs/moshpit/base/T-10"}
+    assert ("refs/heads/task/T-1" in refs(repo)) is not delete_branch
+    assert m.path_for("T-10").exists()
+
+
+def test_remove_finishes_when_the_folder_is_already_gone(repo):
+    m = WorktreeManager(repo)
+    m.create_own("T-1")
+    shutil.rmtree(m.root)
+    m.remove_own("T-1")
+    assert refs(repo, "refs/moshpit") == {}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes anything")
+def test_remove_keeps_the_refs_while_the_folder_cannot_be_removed(repo):
+    m = WorktreeManager(repo)
+    path = m.create_own("T-1").path
+    (path / "locked").mkdir()
+    (path / "locked/file").write_text("x\n")
+    (path / "locked").chmod(0o500)
+    try:
+        with pytest.raises(WorktreeError, match="could not remove"):
+            m.remove_own("T-1", delete_branch=True)
+        assert set(refs(repo, "refs/moshpit")) == {"refs/moshpit/base/T-1"} and "refs/heads/task/T-1" in refs(repo)
+    finally:
+        (path / "locked").chmod(0o700)
+
+
+def test_remove_leaves_a_worktree_alone(repo):
+    m = WorktreeManager(repo)
+    path = m.create("T-1").path
+    with pytest.raises(WorktreeError, match="is a worktree"):
+        m.remove_own("T-1", delete_branch=True)
+    assert (path / "README.md").exists() and "refs/heads/task/T-1" in refs(repo)
+
+
 @pytest.mark.parametrize("task_id", ["", ".", "..", "a/b", "../x", "-x", "a b"])
 def test_a_task_id_that_is_not_one_plain_name_is_refused(repo, task_id):
     m = WorktreeManager(repo)
-    for call in (m.create_own, lambda t: m.set_base(t, "HEAD")):
+    for call in (m.create_own, m.remove_own, lambda t: m.set_base(t, "HEAD")):
         with pytest.raises(WorktreeError, match="task id"):
             call(task_id)
     assert set(refs(repo)) == {"refs/heads/main"} and (repo / "README.md").exists()
@@ -116,6 +165,8 @@ def test_a_task_id_that_is_not_one_plain_name_is_refused(repo, task_id):
 def test_create_refuses_a_bad_worktree_dir(repo):
     with pytest.raises(WorktreeError, match="worktree_dir"):
         WorktreeManager(repo, worktree_dir="../out").create_own("T-1")
+    with pytest.raises(WorktreeError, match="worktree_dir"):
+        WorktreeManager(repo, worktree_dir="../out").remove_own("T-1")
 
 
 def test_create_keeps_what_is_already_there(repo, tmp_path):
@@ -149,3 +200,13 @@ def test_a_create_that_fails_leaves_nothing(repo, tmp_path, monkeypatch):
     with pytest.raises(WorktreeError, match="git reset"):
         m.create_own("T-1")
     assert not m.path_for("T-1").exists() and set(refs(repo)) == {"refs/heads/main"}
+
+
+def test_remove_follows_no_link_put_in_place_of_the_worktree_dir(repo, tmp_path):
+    m = WorktreeManager(repo)
+    m.create_own("T-1")
+    m.root.rename(tmp_path / "moved")
+    m.root.symlink_to(tmp_path / "moved")
+    with pytest.raises(WorktreeError, match="could not remove"):
+        m.remove_own("T-1")
+    assert (tmp_path / "moved/T-1/.git").is_dir() and "refs/moshpit/base/T-1" in refs(repo)
