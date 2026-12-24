@@ -177,8 +177,9 @@ def test_a_project_that_offers_no_command_gets_moshpits_own_acceptance_and_a_war
     out = merge_commands()
     assert out["acceptance_spec"]["command"] == acceptance.DEFAULT_COMMAND
     assert out["mobile_spec"]["config"] is None and "not configured" in out["mobile_spec"]["warnings"][0]
-    out = merge_commands(mobile_check={"url": "http://127.0.0.1:{port}/"})  # no start command anywhere
-    assert out["mobile_spec"]["config"] is None and "not configured" in out["mobile_spec"]["warnings"][0]
+    for half in ({"url": "http://127.0.0.1:{port}/"}, {"start_command": "serve-app {port}"}):  # one without the other
+        out = merge_commands(mobile_check=half)
+        assert out["mobile_spec"]["config"] is None and "not configured" in out["mobile_spec"]["warnings"][0]
 
 
 def test_the_accepted_commands_stay_when_the_repository_drops_its_own(merge_commands, conn):
@@ -246,6 +247,11 @@ def test_a_project_with_mobile_settings_loads_and_offers_its_start_command(conn,
     sync_project(conn, repo)
     [p] = commands.pending(conn, "demo")
     assert (p["name"], p["text"], p["source_file"]) == ("mobile_start", "serve-app {port}", ".moshpit/project.yaml")
+    y.write_text(base)
+    sync_project(conn, repo)
+    assert commands.pending(conn, "demo") == []  # the repository no longer offers it: nothing to accept
+    y.write_text(base + yaml.safe_dump({"mobile_check": MOBILE}))
+    sync_project(conn, repo)
     accept(conn)
     y.write_text(base)
     sync_project(conn, repo)
