@@ -444,27 +444,63 @@ def test_the_pushed_record_is_per_task_and_moves_with_each_push(made, data, remo
     first = put_task_branch(made, remote)
     second = put_task_branch(made, remote, extra_commit=True)
     a, b = "refs/heads/task/a", "refs/heads/task/b"
-    assert mirror_remote.pushed_sha(data, PID, MAIN, ref=a) is None
+    assert mirror_remote.pushed_sha(data, PID, MAIN, remote=REMOTE_URL, ref=a) is None
     for sha in (first, second):
-        mirror_remote.set_pushed(data, PID, MAIN, ref=a, sha=sha)
-        assert mirror_remote.pushed_sha(data, PID, MAIN, ref=a) == sha
-    assert mirror_remote.pushed_sha(data, PID, MAIN, ref=b) is None
+        mirror_remote.set_pushed(data, PID, MAIN, remote=REMOTE_URL, ref=a, sha=sha)
+        assert mirror_remote.pushed_sha(data, PID, MAIN, remote=REMOTE_URL, ref=a) == sha
+    assert mirror_remote.pushed_sha(data, PID, MAIN, remote=REMOTE_URL, ref=b) is None
     assert git(made, "rev-parse", a) == second  # the branch itself is not touched
 
 
-def test_a_commit_the_mirror_does_not_have_cannot_be_recorded(made, data):
+@pytest.mark.parametrize("bad", ["unknown", "zeros", "tree", "branch", "short", "none"])
+def test_only_a_commit_the_mirror_has_can_be_recorded(bad, made, data, remote):
+    sha = put_task_branch(made, remote)
+    at = {"remote": REMOTE_URL, "ref": "refs/heads/task/a"}
+    mirror_remote.set_pushed(data, PID, MAIN, **at, sha=sha)
+    value = {"unknown": ANY, "zeros": "0" * 40, "tree": git(made, "rev-parse", f"{sha}^{{tree}}"),
+             "branch": "refs/heads/task/a", "short": sha[:12], "none": None}[bad]
     with pytest.raises(mirror.MirrorUnavailable) as e:
-        mirror_remote.set_pushed(data, PID, MAIN, ref="refs/heads/task/a", sha=ANY)
+        mirror_remote.set_pushed(data, PID, MAIN, **at, sha=value)
     assert e.value.category == "git_failed"
-    assert mirror_remote.pushed_sha(data, PID, MAIN, ref="refs/heads/task/a") is None
+    assert mirror_remote.pushed_sha(data, PID, MAIN, **at) == sha  # the record stays
+
+
+@pytest.mark.parametrize("bad", BAD_REMOTES)
+def test_a_record_needs_the_address_of_a_server(bad, made, data, remote):
+    sha = put_task_branch(made, remote)
+    for call in (lambda: mirror_remote.pushed_sha(data, PID, MAIN, remote=bad, ref="refs/heads/task/a"),
+                 lambda: mirror_remote.set_pushed(data, PID, MAIN, remote=bad, ref="refs/heads/task/a", sha=sha)):
+        with pytest.raises(mirror.MirrorUnavailable) as e:
+            call()
+        assert e.value.category == "bad_remote"
+
+
+@pytest.mark.parametrize("record", ["main last seen", "pushed branch"])
+def test_what_was_seen_on_one_server_does_not_count_for_another(record, made, data, key, remote, tmp_path, file_seam):
+    """The project moves to a server with another history, for example a public one without the old commits."""
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    other = tmp_path / "other.git"
+    git(tmp_path, "clone", "-q", "--bare", str(remote), str(other))
+    sha, a, b = put_task_branch(made, remote), f"file://{remote}", f"file://{other}"
+    first = remote_refs(remote)["refs/heads/main"]
+    if record == "pushed branch":
+        mirror_remote.set_pushed(data, PID, MAIN, remote=a, ref="refs/heads/task/a", sha=sha)
+        seen = [mirror_remote.pushed_sha(data, PID, MAIN, remote=r, ref="refs/heads/task/a") for r in (a, b)]
+        assert seen == [sha, None]
+        return
+    assert mirror_remote.server_main(data, PID, MAIN, remote=a, key=key).base == first
+    for server in (remote, other):
+        server_commit(server, "not in the mirror")
+    bases = [mirror_remote.server_main(data, PID, MAIN, remote=r, key=key).base for r in (a, b)]
+    assert bases == [first, None]
 
 
 @pytest.mark.parametrize("ref", BAD_REFS.values(), ids=BAD_REFS.keys())
 def test_the_pushed_record_takes_only_a_task_branch(ref, made, data, remote):
     sha = put_task_branch(made, remote)
     before = git(made, "for-each-ref")
-    for call in (lambda: mirror_remote.pushed_sha(data, PID, MAIN, ref=ref),
-                 lambda: mirror_remote.set_pushed(data, PID, MAIN, ref=ref, sha=sha)):
+    for call in (lambda: mirror_remote.pushed_sha(data, PID, MAIN, remote=REMOTE_URL, ref=ref),
+                 lambda: mirror_remote.set_pushed(data, PID, MAIN, remote=REMOTE_URL, ref=ref, sha=sha)):
         with pytest.raises(mirror.MirrorUnavailable) as e:
             call()
         assert e.value.category == "bad_ref"
@@ -520,7 +556,7 @@ def test_a_server_without_that_main_is_refused(made, data, key, remote, file_sea
 def test_a_main_that_cannot_be_noted_as_seen_is_refused(made, data, key, remote, file_seam):
     put_task_branch(made, remote)  # brings the server's main into the mirror
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
-    lock = made / f"{mirror_remote.SEEN}.lock"  # what a crashed git leaves behind
+    lock = made / f"{mirror_remote._seen_ref(f'file://{remote}')}.lock"  # what a crashed git leaves behind
     lock.parent.mkdir(parents=True)
     lock.touch()
     with pytest.raises(mirror.MirrorUnavailable) as e:
@@ -715,8 +751,8 @@ PUBLIC = {
     "push_ref": lambda d, key: mirror_remote.push_ref(d, PID, MAIN, remote=REMOTE_URL, key=key,
                                                      ref="refs/heads/task/a", sha=_held(d)),
     "server_main": lambda d, key: mirror_remote.server_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
-    "pushed_sha": lambda d, key: mirror_remote.pushed_sha(d, PID, MAIN, ref="refs/heads/task/a"),
-    "set_pushed": lambda d, key: mirror_remote.set_pushed(d, PID, MAIN, ref="refs/heads/task/a", sha=ANY),
+    "pushed_sha": lambda d, key: mirror_remote.pushed_sha(d, PID, MAIN, remote=REMOTE_URL, ref="refs/heads/task/a"),
+    "set_pushed": lambda d, key: mirror_remote.set_pushed(d, PID, MAIN, remote=REMOTE_URL, ref="refs/heads/task/a", sha=ANY),
     # the host key scan of `mirror trust-host`: tests/test_mirror_trust_host.py
     "remote_host": lambda d, key: mirror_remote.remote_host(REMOTE_URL),
     "scan_host_key": lambda d, key: mirror_remote.scan_host_key("fake.invalid", 22),
