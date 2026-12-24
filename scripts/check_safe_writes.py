@@ -1,8 +1,8 @@
 """The write rule and the serve rule of scripts/check-safe-reads.sh.
 
 Write rule: in src/, outside safe_read.py, a call that writes, removes, renames, makes or changes something on a
-path follows links in the path. Use write_bytes_under, write_new_under, copyfile_under or unlink_under from
-moshpit.safe_read. Serve rule: FileResponse, StaticFiles, send_file, a Response built from a file read, and a
+path follows links in the path. Use write_bytes_under, write_new_under, copyfile_under, unlink_under,
+make_dirs_under or rmtree_under from moshpit.safe_read. Serve rule: FileResponse, StaticFiles, send_file, a Response built from a file read, and a
 function that reads a file (`open`, `.read_bytes()`, `.read_text()`) and also builds a Response, send a file by
 path. Read the bytes with read_bytes_under and return them in a Response.
 
@@ -59,8 +59,8 @@ SKIP = pathlib.PurePosixPath("src/moshpit/safe_read.py")
 KINDS = ("write", "serve")
 REASONS = ("pending:", "not agent-writable:", "agent-writable, already safe:")
 
-WRITE_MSG = ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under or unlink_under from "
-             f"moshpit.safe_read, or add the site to {LIST} with a reason")
+WRITE_MSG = ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under, unlink_under, "
+             f"make_dirs_under or rmtree_under from moshpit.safe_read, or add the site to {LIST} with a reason")
 SERVE_MSG = ("unsafe serve in src/: read the bytes with read_bytes_under and return them in a Response, or add the "
              f"site to {LIST} with a reason")
 

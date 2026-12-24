@@ -513,9 +513,11 @@ def test_ask_times_out_then_returns_the_answer(env):
 def test_a_late_answer_goes_to_the_agent_as_a_message(env):
     """The agent asked, the ask timed out and it did not ask again: the answer comes as a message."""
     env.mgr.ask_wait_s = 0.05
-    results, sent = [], []
+    results, sent, kept = [], [], []
 
     async def deliver(pid, run_id, text, **kw):
+        # the run holds the delivery task, so it cannot be garbage collected before it ends
+        kept.append(asyncio.current_task() in env.mgr.live[(pid, run_id)].gate_tasks)
         sent.append((run_id, text))
         return True
 
@@ -525,7 +527,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
         yield init_msg()
         results.append(await tools_of(client).ask("which db?", [], None))
         env.gate.hold.set()
-        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -540,6 +542,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
     run(go())
     assert results[0].startswith("Still waiting")
     assert sent == [("A-05.1", 'Answer to your question "which db?": sqlite')]
+    assert kept == [True]
 
 
 def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keeps_the_reply(env):
@@ -559,7 +562,7 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
         yield init_msg()
         results.append(await tools_of(client).ask(long_q, [], None))
         env.gate.hold.set()
-        await env.until(lambda: sent, "the answer was sent as a message")  # the turn lives until it is sent
+        await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -655,7 +658,7 @@ def test_resuming_runs_go_before_new_ones(env):
         await env.until(lambda: not env.mgr.live)
         await env.mgr.start_run("demo", "A-06", t2)  # takes the slot
         await env.mgr.start_run("demo", "A-04", t3)  # queued, older than A-05's task? no: newer
-        await env.mgr.resume_run("demo", "A-05.1")  # resuming: first in the queue
+        await env.mgr.resume_run("demo", "A-05.1", manual=True)  # resuming: first in the queue
         assert [q["agent_id"] for q in env.mgr.queued()] == ["A-05", "A-04"]
         await env.mgr.stop_all()
 
@@ -843,6 +846,54 @@ def handoff_behavior():
     return behavior
 
 
+def test_a_handoff_note_is_not_written_through_a_linked_folder(env, tmp_path):
+    outside, seen = tmp_path / "outside", {}
+    outside.mkdir()
+
+    async def behavior(client, text):
+        yield init_msg()
+        try:
+            seen["reply"] = await tools_of(client).handoff("goal: x.")
+        except ValueError as e:
+            seen["error"] = str(e)
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+    folder = env.mgr.data_dir / "handoff"
+    folder.mkdir(parents=True)
+    (folder / tid).symlink_to(outside)
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: seen)
+
+    run(go())
+    assert "cannot be read" in seen["error"] and str(env.mgr.data_dir) not in seen["error"]
+    assert list(outside.iterdir()) == []
+
+
+def test_a_handoff_note_is_saved_in_a_data_folder_that_does_not_exist_yet(env, tmp_path):
+    seen = {}
+
+    async def behavior(client, text):
+        yield init_msg()
+        env.mgr.data_dir = tmp_path / "new" / "data"  # the start of the run made the first one
+        seen["reply"] = await tools_of(client).handoff("goal: x.")
+        yield result_msg()
+
+    env.sdk.behavior = behavior
+    tid = env.task()
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: seen)
+
+    run(go())
+    assert seen["reply"] == "saved"
+    assert (tmp_path / "new" / "data" / "handoff" / tid / "A-05.1.md").read_text() == "goal: x."
+
+
 def test_context_meter_and_handoff_to_fresh_session(env):
     env.sdk.behavior = handoff_behavior()
     env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
@@ -996,7 +1047,7 @@ def test_interrupt_message_stop_and_resume(env):
         await env.until(lambda: len(env.events("A-05.1", "turn_end")) == 2)
         await env.mgr.stop("demo", "A-05.1")
         await env.until(lambda: env.run("A-05.1")["status"] != "running")
-        r2 = await env.mgr.resume_run("demo", "A-05.1", "again")
+        r2 = await env.mgr.resume_run("demo", "A-05.1", "again", manual=True)
         await env.until(lambda: len(env.events("A-05.2", "turn_end")) == 1)
         with pytest.raises(RunError) as e:
             await env.mgr.stop("demo", "A-05.1")
@@ -1030,7 +1081,7 @@ def test_resume_cost_is_delta_to_session_total(env):
         await env.until(lambda: env.events("A-05.1", "turn_end"))
         await env.mgr.stop("demo", "A-05.1")
         await env.until(lambda: env.run("A-05.1")["status"] != "running")
-        await env.mgr.resume_run("demo", "A-05.1", "again")
+        await env.mgr.resume_run("demo", "A-05.1", "again", manual=True)
         await env.until(lambda: env.events("A-05.2", "turn_end"))
         await env.mgr.stop_all()
 
@@ -1392,7 +1443,7 @@ def test_resumed_run_does_not_count_the_earlier_run_calls_again(env):
         await env.until(lambda: env.events("A-05.1", "turn_end"))
         await env.mgr.stop("demo", "A-05.1")
         await env.until(lambda: env.run("A-05.1")["status"] != "running")
-        await env.mgr.resume_run("demo", "A-05.1", "again")
+        await env.mgr.resume_run("demo", "A-05.1", "again", manual=True)
         await env.until(lambda: env.events("A-05.2", "turn_end"))
         _write_transcript(env.mgr.transcripts_root, env.run("A-05.2")["session_id"], [
             _assistant("m1", u1), _assistant("m2", u2), _assistant("m3", u3), _assistant("m4", u4)])
@@ -1445,11 +1496,11 @@ def test_resumed_run_chain_subtracts_every_earlier_run(env):
         await env.until(lambda: env.events("A-05.1", "turn_end"))
         await env.mgr.stop("demo", "A-05.1")
         await env.until(lambda: env.run("A-05.1")["status"] != "running")
-        await env.mgr.resume_run("demo", "A-05.1", "again")
+        await env.mgr.resume_run("demo", "A-05.1", "again", manual=True)
         await env.until(lambda: env.events("A-05.2", "turn_end"))
         await env.mgr.stop("demo", "A-05.2")
         await env.until(lambda: env.run("A-05.2")["status"] != "running")
-        await env.mgr.resume_run("demo", "A-05.2", "again")
+        await env.mgr.resume_run("demo", "A-05.2", "again", manual=True)
         await env.until(lambda: env.events("A-05.3", "turn_end"))
         _write_transcript(env.mgr.transcripts_root, env.run("A-05.3")["session_id"], [
             _assistant("m1", u1), _assistant("m2", u2), _assistant("m3", u3),
@@ -1502,7 +1553,7 @@ def test_resumed_run_that_missed_nothing_gets_no_gap_row(env):
         await env.until(lambda: env.events("A-05.1", "turn_end"))
         await env.mgr.stop("demo", "A-05.1")
         await env.until(lambda: env.run("A-05.1")["status"] != "running")
-        await env.mgr.resume_run("demo", "A-05.1", "again")
+        await env.mgr.resume_run("demo", "A-05.1", "again", manual=True)
         await env.until(lambda: env.events("A-05.2", "turn_end"))
         _write_transcript(env.mgr.transcripts_root, env.run("A-05.2")["session_id"], [
             _assistant("m1", m1), _assistant("m2", m2), _assistant("m3", m3)])
