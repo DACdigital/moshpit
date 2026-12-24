@@ -1316,7 +1316,9 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
                     "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-write-fetch-head",
                     "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance", f"--upload-pack={wrapper}",
                     IMPORT_URL, f"{sha}:{dest}"]
-            done = _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
+            env = fixed_env("mirror", m, sc)
+            env.update(MOSHPIT_OFF="false", MOSHPIT_DIRTY="dirty")  # `no_programs` options read these
+            done = _spawn(argv, env, sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
             if over.exists():
                 raise PackTooLarge
             return done
