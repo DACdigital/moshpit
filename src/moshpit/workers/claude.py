@@ -936,13 +936,13 @@ class ClaudeAdapter:
                                          "one, is or holds the home folder, is in or around this project, or is in a "
                                          "folder agents may not read: name the real path of a smaller folder, or of "
                                          "the tool itself") from None
-            try:  # the project's objects, for a task folder with its own `.git`
+            try:  # the project's objects and LFS files, read-only, for a task folder with its own `.git`
                 borrowed = project_sandbox.borrowed_objects(spec.workdir, spec.repo)
+                lfs = project_sandbox.borrowed_lfs(borrowed) if borrowed else None
             except project_sandbox.BindRefused:
-                raise SandboxUnavailable("`.git/objects` in the project is reached through a link, so the run cannot "
-                                         "read it safely: make it a plain folder") from None
-            if borrowed:
-                readable.append(borrowed)
+                raise SandboxUnavailable("`.git/objects` or `.git/lfs/objects` in the project is reached through a "
+                                         "link, so the run cannot read it safely: make it a plain folder") from None
+            readable += [p for p in (borrowed, lfs) if p]
             if _read_only(spec):
                 readable.append(run_env["CLAUDE_CODE_SHELL"])
             path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)

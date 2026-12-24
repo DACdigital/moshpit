@@ -582,8 +582,11 @@ def test_a_main_checkout_run_is_refused_when_its_own_folder_is_a_link(tmp_path, 
         asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True)))
 
 
-def test_a_task_run_with_its_own_git_folder_borrows_only_the_projects_objects(tmp_path):
+@pytest.mark.parametrize("with_lfs", [False, True])
+def test_a_task_run_with_its_own_git_folder_borrows_only_the_projects_objects(tmp_path, with_lfs):
     repo = init_repo(tmp_path / "repo")
+    if with_lfs:
+        (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
     folder = WorktreeManager(repo).create_own("T-1").path
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
@@ -594,15 +597,18 @@ def test_a_task_run_with_its_own_git_folder_borrows_only_the_projects_objects(tm
     asyncio.run(go())
     files = sdk.clients[0].options.sandbox["filesystem"]
     assert str(repo / ".git" / "objects") in files["allowRead"] and str(repo / ".git") not in files["allowRead"]
+    assert (str(repo / ".git" / "lfs" / "objects") in files["allowRead"]) is with_lfs
     assert files["denyWrite"] == [str(repo / ".git"), *(str(folder / ".git" / name)
                                                         for name in ("config", "objects/info/alternates"))]  # no `hooks`: missing
 
 
-def test_a_task_run_is_refused_when_the_borrowed_objects_are_a_link(tmp_path):
+@pytest.mark.parametrize("linked", ["objects", "lfs/objects"])
+def test_a_task_run_is_refused_when_what_it_borrows_is_a_link(tmp_path, linked):
     repo = init_repo(tmp_path / "repo")
     folder = WorktreeManager(repo).create_own("T-1").path
-    (repo / ".git" / "objects").rename(tmp_path / "elsewhere")
-    (repo / ".git" / "objects").symlink_to(tmp_path / "elsewhere")
+    (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    (repo / ".git" / linked).rename(tmp_path / "elsewhere")
+    (repo / ".git" / linked).symlink_to(tmp_path / "elsewhere")
 
     with pytest.raises(SandboxUnavailable, match="reached through a link"):
         asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, workdir=str(folder), repo=str(repo))))

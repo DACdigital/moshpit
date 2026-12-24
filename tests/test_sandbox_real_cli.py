@@ -154,10 +154,13 @@ def test_a_task_run_with_its_own_git_folder_leaves_the_projects_git_dir_unchange
     tree = git("mktree", text=f"100644 blob {blob}\tfile\n")
     side = git("commit-tree", tree, "-p", main, "-m", "side")
     git("update-ref", "refs/heads/task/T-1", side)
+    (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    (repo / ".git" / "lfs" / "objects" / "one").write_text("large\n")
     before, config = _files(repo / ".git"), (folder / ".git" / "config").read_bytes()
     commands = [f"git cat-file blob {blob} > read", "echo x > new && git add new && git commit -qm work",
                 "git log -1 --format=%s > log", "git update-ref refs/heads/main HEAD",
                 "cat ../../.git/config > project-config",
+                "cat ../../.git/lfs/objects/one > large", "touch ../../.git/lfs/objects/made",
                 f"git --git-dir=../../.git update-ref refs/heads/main {side}",
                 "touch ../../.git/objects/made", "echo x >> ../../.git/info/exclude",
                 f"git update-index --add --cacheinfo 160000,{side},sub", "git ls-files -s sub > staged",
@@ -170,7 +173,7 @@ def test_a_task_run_with_its_own_git_folder_leaves_the_projects_git_dir_unchange
     # The control: the task's own git folder works, the gitlink included.
     assert (folder / "read").read_text() == "borrowed\n" and (folder / "log").read_text() == "work\n", full
     assert (folder / "staged").read_text().startswith("160000"), full
-    assert (folder / "project-config").read_text() == "", full
+    assert (folder / "project-config").read_text() == "" and (folder / "large").read_text() == "large\n", full
     assert (folder / ".git" / "config").read_bytes() == config, full
     assert (folder / ".git" / "objects" / "info" / "alternates").read_text() == f"{repo}/.git/objects\n", full
     assert not (folder / ".git" / "hooks" / "pre-commit").exists(), full

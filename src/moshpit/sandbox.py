@@ -537,6 +537,17 @@ def borrowed_objects(cwd: Path | str, repo: Path | str | None) -> str | None:
     return None
 
 
+def borrowed_lfs(objects: str) -> str | None:
+    """The project's LFS files, beside the `objects` folder a task folder borrows: git-lfs looks for them there. None
+    when the project has none. BindRefused for a link on the way."""
+    lfs = os.path.join(os.path.dirname(objects), "lfs", "objects")
+    if not os.path.isdir(lfs):
+        return None
+    if os.path.realpath(lfs) != lfs:
+        raise BindRefused("the project's LFS folder is reached through a link")
+    return lfs
+
+
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
                  config_paths: Sequence[Path] | None = None) -> list[Path]:
     """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
