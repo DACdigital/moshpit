@@ -10,6 +10,7 @@ import os
 import stat
 import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -452,6 +453,28 @@ def test_the_pushed_record_is_per_task_and_moves_with_each_push(made, data, remo
     assert git(made, "rev-parse", a) == second  # the branch itself is not touched
 
 
+def test_the_history_questions_of_a_push(made, data, remote):
+    sha = put_task_branch(made, remote)
+    first, at = git(remote, "rev-parse", "main"), (data, PID, MAIN)
+    assert mirror_remote.contains(*at, sha=sha, older=first) and mirror_remote.contains(*at, sha=sha, older=sha)
+    assert not mirror_remote.contains(*at, sha=first, older=sha) and not mirror_remote.contains(*at, sha=sha, older=ANY)
+    assert not mirror_remote.contains(*at, sha=sha, older="main")
+    count = partial(mirror_remote.count_ahead, *at, sha=sha)
+    assert (count(base=first, start=first), count(base=first, start=sha)) == (0, 1)
+    beside = put_task_branch(made, remote, "b")
+    assert count(base=first, start=beside) is None
+    assert [count(base=None, start=sha), count(base=first, start=None), count(base=first, start=ANY),
+            count(base=ANY, start=sha)] == [None] * 4
+
+
+@pytest.mark.parametrize("ref", BAD_REFS.values(), ids=BAD_REFS.keys())
+def test_only_a_task_branch_can_be_ready_for_a_push(ref, made, data, remote):
+    sha = put_task_branch(made, remote)
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.check_ready(data, PID, MAIN, ref=ref, sha=sha)
+    assert e.value.category == "bad_ref"
+
+
 @pytest.mark.parametrize("bad", ["unknown", "zeros", "tree", "branch", "short", "none"])
 def test_only_a_commit_the_mirror_has_can_be_recorded(bad, made, data, remote):
     sha = put_task_branch(made, remote)
@@ -763,12 +786,16 @@ PUBLIC = {
     "server_main": lambda d, key: mirror_remote.server_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
     "pushed_sha": lambda d, key: mirror_remote.pushed_sha(d, PID, MAIN, remote=REMOTE_URL, ref="refs/heads/task/a"),
     "set_pushed": lambda d, key: mirror_remote.set_pushed(d, PID, MAIN, remote=REMOTE_URL, ref="refs/heads/task/a", sha=ANY),
+    "check_ready": lambda d, key: mirror_remote.check_ready(d, PID, MAIN, ref="refs/heads/task/a", sha=ANY),
+    "contains": lambda d, key: mirror_remote.contains(d, PID, MAIN, sha=ANY, older=ANY),
+    "count_ahead": lambda d, key: mirror_remote.count_ahead(d, PID, MAIN, base=ANY, start=ANY, sha=ANY),
     # the host key scan of `mirror trust-host`: tests/test_mirror_trust_host.py
     "remote_host": lambda d, key: mirror_remote.remote_host(REMOTE_URL),
     "scan_host_key": lambda d, key: mirror_remote.scan_host_key("fake.invalid", 22),
     "pinned_host_key": lambda d, key: mirror_remote.pinned_host_key(d, PID),
 }
 NETWORK = ["ls_remote", "push_ref", "server_main"]
+LOCAL = ["pushed_sha", "set_pushed", "check_ready", "contains", "count_ahead"]  # on the mirror only
 
 
 def _fixed(err: mirror.MirrorUnavailable, tmp_path: Path, category: str) -> None:
@@ -783,9 +810,9 @@ def test_the_table_names_every_public_function_of_the_remote_side():
 
 
 @pytest.mark.parametrize("entry,arg,category", [
-    *((e, "nul", "unreadable") for e in ["trust_host", "pushed_sha", "set_pushed", *NETWORK]),
+    *((e, "nul", "unreadable") for e in ["trust_host", *LOCAL, *NETWORK]),
     *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "pinned_host_key", "trust_host",
-                                        "pushed_sha", "set_pushed", *NETWORK]),
+                                        *LOCAL, *NETWORK]),
     ("host_key_fingerprint", None, "host_key"),
 ])
 def test_an_odd_data_dir_or_line_is_a_fixed_category(entry, arg, category, data, key, tmp_path):
