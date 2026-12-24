@@ -40,6 +40,7 @@ PAYLOADS = {
     "a path": {"body": "x", "comments": [{"path": f"{KEY}/a.py", "body": "x"}]},
     "a new field": {"body": "x", "later": {"deep": [KEY]}},
     "a key with an invisible character": {"body": KEY[:9] + ZWJ + KEY[9:]},
+    "a letter and an invisible character before the key": {"body": "a" + ZWJ + KEY},
 }
 
 
@@ -110,10 +111,12 @@ def test_a_round_with_a_credential_is_kept_and_named_but_no_part_is_posted(proj,
 
 
 HOLDS = {
-    "kill": (lambda c: stops.stop(c, "p", stops.PROJECT), lambda c: stops.lift(c, "p")),
-    "task stopped": (lambda c: stops.stop_work(c, "p", "T-1"), lambda c: stops.lift_work(c, "p", "T-1")),
-    "paused": (lambda c: c.execute("INSERT INTO dispatch_state (project_id, paused_at) VALUES ('p', 't')"),
-               lambda c: c.execute("DELETE FROM dispatch_state")),
+    "kill": (lambda c, pid="p", tid="T-1": stops.stop(c, pid, stops.PROJECT), lambda c, pid="p", tid="T-1": stops.lift(c, pid)),
+    "task stopped": (lambda c, pid="p", tid="T-1": stops.stop_work(c, pid, tid),
+                     lambda c, pid="p", tid="T-1": stops.lift_work(c, pid, tid)),
+    "paused": (lambda c, pid="p", tid="T-1": c.execute("INSERT INTO dispatch_state (project_id, paused_at) VALUES (?, 't')",
+                                                       (pid,)),
+               lambda c, pid="p", tid="T-1": c.execute("DELETE FROM dispatch_state")),
 }
 
 
@@ -201,27 +204,30 @@ def app(f, data, key, runner):
 
 
 @pytest.mark.parametrize("during", [1, 2, 3, 4])
-def test_kill_between_the_review_and_its_post_only_delays_it(build_flow, data_dir, during):  # noqa: F811
-    """`during`: Kill is pressed during this call to the host. The 4th is the post itself."""
-    f, gh, n = build_flow, StatefulGh(), SimpleNamespace(calls=0, at_kill=None)
+@pytest.mark.parametrize(("hold", "lift"), HOLDS.values(), ids=HOLDS)
+def test_a_stop_between_the_review_and_its_post_only_delays_it(build_flow, data_dir, hold, lift, during):  # noqa: F811
+    """`during`: the stop comes during this call to the host. The 4th is the post itself."""
+    f, gh, n = build_flow, StatefulGh(), SimpleNamespace(calls=0, at_stop=None)
 
     def runner(argv, **k):
         n.calls += 1
         out = gh(argv, **k)
-        if n.at_kill is None and n.calls == during:
+        if n.at_stop is None and n.calls == during:
             with flow.conn() as c:
-                stops.stop(c, "demo", stops.PROJECT)
+                hold(c, "demo", argv[argv.index("--head") + 1].removeprefix("task/") if "--head" in argv else n.tid)
                 c.commit()
-            n.at_kill = n.calls
+            n.at_stop = n.calls
+        if "--head" in argv:
+            n.tid = argv[argv.index("--head") + 1].removeprefix("task/")
         return out
     flow = app(f, data_dir, "/no/such/key", runner)
-    build_one(f)
-    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = 'post_held'") or len(gh.reviews) == 1, "held or posted")
+    tid = build_one(f)[0]
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = 'post_held'"), "the step waits")
     f.until(lambda: not flow.background, "the steps are over")
-    assert n.calls == n.at_kill  # no call after the Kill
+    assert n.calls == n.at_stop == during  # no call after the stop
     assert len(gh.reviews) == (1 if during == 4 else 0)
     with flow.conn() as c:
-        stops.lift(c, "demo")
+        lift(c, "demo", tid)
         c.commit()
     for _ in range(2):  # a second replay posts nothing more
         f.c.portal.call(flow._replay_held)
@@ -232,7 +238,8 @@ def test_kill_between_the_review_and_its_post_only_delays_it(build_flow, data_di
 def test_a_reply_that_a_kill_held_goes_out_once_when_the_lead_starts(build_flow, data_dir):  # noqa: F811
     f, host = build_flow, FakeForge()
     flow = app(f, data_dir, "/no/such/key", None)
-    flow.forge_for = lambda project: host
+    asked_for = []
+    flow.forge_for = lambda project, task: asked_for.append(task) or host
     tid = build_one(f)[0]
     f.until(lambda: host.posted and not flow.background, "the approval is posted")
     with flow.conn() as c:
@@ -248,6 +255,7 @@ def test_a_reply_that_a_kill_held_goes_out_once_when_the_lead_starts(build_flow,
     for _ in range(2):
         f.c.portal.call(flow._replay_held)
         f.until(lambda: not flow.background, "the steps are over")
+    assert set(asked_for) == {tid}  # the check before each call knows the task
     assert [cid for _, cid, _ in host.replies] == [501] and f.sql("SELECT 1 FROM held_step") == []
 
 

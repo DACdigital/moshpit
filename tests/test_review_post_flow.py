@@ -37,7 +37,7 @@ def test_rounds_are_posted_replied_and_resolved(build_flow, monkeypatch, delay_f
     reply and the resolve must still happen, in the order the rounds were posted."""
     f = build_flow
     host = FakeForge()
-    f.c.app.state.flow.forge_for = lambda project: host
+    f.c.app.state.flow.forge_for = lambda project, task: host
     real, delayed = review_post.post_round, []
 
     def post_round(*a, **kw):

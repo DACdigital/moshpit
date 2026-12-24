@@ -193,6 +193,8 @@ STOPS = {
                f"a person paused the project. {LATER}"),
     "held": (lambda p: p.sql("INSERT INTO dispatch_hold VALUES ('p','T-1','po','why','t')"),
              f"a person holds this task. {LATER}"),
+    "task stopped": (lambda p: (stops.stop_work(p.conn, "p", "T-1"), p.conn.commit()),
+                     "a person stopped this task. moshpit opens the pull request when a person starts it again."),
     "task done": (lambda p: p.sql("UPDATE task SET status = 'done'"), None),
     "supervised": (OFF["supervised"], None),
 }
@@ -214,9 +216,17 @@ def test_after_a_stop_nothing_is_created(p, why, when):
     assert p.gh.prs == [] and len(p.gh.calls) == (0 if when == "before" else 1)
     if when == "before":  # no attempt, so no failure either
         assert p.row()["forge_error"] is None
-    assert held(p.conn) == ([["p", "T-1", "R-1", p.sha]] if why in ("kill", "server stops") else [])
+    assert held(p.conn) == ([["p", "T-1", "R-1", p.sha]] if why in ("kill", "server stops", "task stopped") else [])
     if says and when != "before":
         assert [n["text"] for n in p.notes()] == [f"No pull request yet: {says}"]
+
+
+def test_after_the_stop_of_the_task_the_stored_push_opens_the_pull_request(p):
+    STOPS["task stopped"][0](p)
+    assert p.open() is None and held(p.conn)
+    stops.lift_work(p.conn, "p", "T-1")
+    p.conn.commit()
+    assert p.push()["code"] == "NO_NEW_COMMITS" and p.open()["ok"] and len(p.gh.prs) == 1
 
 
 # ---------------------------------------------------------------- in the app
