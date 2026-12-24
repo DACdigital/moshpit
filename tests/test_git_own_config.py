@@ -61,11 +61,18 @@ def test_the_standard_git_lfs_commands_are_accepted(made, lfs):  # noqa: F811
     assert "clean" in lfs.read_text()
 
 
+def users_config(tmp_path, monkeypatch, text):
+    """The user's own git config, found through HOME: moshpit's calls drop every GIT_CONFIG_* variable."""
+    (tmp_path / "userhome").mkdir()
+    (tmp_path / "userhome" / ".gitconfig").write_text(text)
+    monkeypatch.setenv("HOME", str(tmp_path / "userhome"))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+
+
 def test_the_users_own_config_is_left_alone(made, tmp_path, monkeypatch):  # noqa: F811
-    repo, marker, prog = made
-    (tmp_path / "global.cfg").write_text(f'[filter "x"]\n\tclean = {prog}\n[merge "x"]\n\tdriver = {prog}\n')
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.cfg"))
-    gitsafe.no_programs(repo)
+    repo, _, prog = made
+    users_config(tmp_path, monkeypatch, f'[filter "x"]\n\tclean = {prog}\n[merge "x"]\n\tdriver = {prog}\n')
+    assert "global\tfilter.x.clean=" in gitio.git(repo, "config", "--list", "--show-scope").stdout
 
 
 @pytest.fixture
@@ -136,8 +143,7 @@ def test_an_fsmonitor_of_a_submodule_is_not_started(submodule, call):
 @pytest.mark.parametrize("call", [("status", "--porcelain"), ("diff", "HEAD"), ("diff", "--name-only")])
 def test_status_and_diff_do_not_walk_into_a_submodule(submodule, tmp_path, monkeypatch, call):
     repo, marker, prog = submodule
-    (tmp_path / "global.cfg").write_text(f'[filter "x"]\n\tclean = {prog}\n')  # the user's own: moshpit allows it
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.cfg"))
+    users_config(tmp_path, monkeypatch, f'[filter "x"]\n\tclean = {prog}\n')  # the user's own: moshpit allows it
     touch(repo)
     plain(repo, *call)
     assert marker.exists()
