@@ -59,6 +59,31 @@ def test_a_part_that_does_not_exist_runs_nothing_and_says_so(pytester, monkeypat
     assert "--ci-part" in result.stderr.str()
 
 
+# Says, at the end of each xdist worker, whether the report is already there: only the controller may write it.
+PROBE = '''
+import os
+
+import pytest
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session):
+    if hasattr(session.config, "workerinput"):
+        seen = os.path.exists(session.config.getoption("--ci-part-report"))
+        with open(os.environ["PROBE_FILE"], "a") as f:
+            f.write(f"{seen}\\n")
+'''
+
+
+def test_a_worker_writes_no_report(pytester, monkeypatch):
+    probe = pytester.path / "probe.txt"
+    monkeypatch.setenv("PROBE_FILE", str(probe))
+    pytester.makeconftest(PROBE)
+    result, _ = run_part(pytester, monkeypatch, "1/1", "-n", "2")
+    assert result.ret == 0, result.stdout.str()
+    assert probe.read_text().split() == ["False", "False"]
+
+
 def report(part, ran, collected=("a", "b", "c", "d"), of=2):
     return {"part": part, "of": of, "collected": list(collected), "ran": list(ran)}
 
