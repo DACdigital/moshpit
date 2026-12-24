@@ -50,7 +50,7 @@ class RunTools(Protocol):
     async def design_write(self, screen: str, html: str, title: str | None) -> str: ...
     async def plan_write(self, plan: dict) -> str: ...
     async def scenarios_write(self, item_id: str, scenarios: list[dict], note: str | None) -> str: ...
-    async def review_report(self, verdict: str, summary: str, findings: list[dict]) -> str: ...
+    async def review_report(self, verdict: str, summary: str, findings: list[dict], rework: object = None) -> str: ...
     async def source_save(self, source_id: str, title: str, content: str) -> str: ...
     async def source_failed(self, source_id: str, reason: str) -> str: ...
     async def html_text(self, path: str) -> str: ...
@@ -398,15 +398,17 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_review_report",
               "Report the review of the task branch. verdict is approve or changes. findings is a list of "
               "{severity (blocking, should-fix or nit), file, line, text}. A blocking or should-fix finding means verdict "
-              "changes; only nits, or nothing, means approve.",
+              "changes; only nits, or nothing, means approve. rework is true only with changes, when the approach is "
+              "wrong and most of the branch must be redone.",
               {"type": "object", "properties": {
-                  "verdict": {"type": "string"}, "summary": {"type": "string"},
+                  "verdict": {"type": "string"}, "summary": {"type": "string"}, "rework": {"type": "boolean"},
                   "findings": {"type": "array", "items": {"type": "object", "properties": {
                       "severity": {"type": "string", "enum": ["blocking", "should-fix", "nit", "advisory"]}, "file": {"type": "string"},
                       "line": {"type": "integer"}, "text": {"type": "string"}},
                       "required": ["severity", "text"]}}}, "required": ["verdict", "summary"]})
         async def review_report(args):
-            return await guarded(tools.review_report, args["verdict"], args["summary"], args.get("findings") or [])
+            return await guarded(tools.review_report, args["verdict"], args["summary"], args.get("findings") or [],
+                                 args.get("rework"))
 
         all_tools.append(review_report)
 

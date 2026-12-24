@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 from moshpit import audit, gitsafe, mirror, mirror_remote
 from moshpit.integrations import config
-from moshpit.privacy import git_env, scrub_paths
+from moshpit.privacy import GIT_LOCATION_VARS, git_env, scrub_paths
 
 TIMEOUT_S = 120
 
@@ -76,8 +76,7 @@ def branch_allowed(entries, branch: str) -> bool:
 GIT_DIR_MISMATCH = "git does not resolve the repo to its own git directory"
 
 # Variables that tell git where a repo, its objects or its work tree are. None may come from the caller's env.
-_GIT_LOCATION_VARS = ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-                      "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE")
+_GIT_LOCATION_VARS = (*GIT_LOCATION_VARS, "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CEILING_DIRECTORIES")
 # Variables that move git's config, protocol rules, programs, history or output. GIT_CONFIG is the exact name (the
 # GIT_CONFIG_* ones are set on purpose and kept); every name that starts with GIT_TRACE goes too.
 _GIT_OTHER_VARS = ("GIT_CONFIG", "GIT_ALLOW_PROTOCOL", "GIT_EXEC_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
@@ -93,9 +92,9 @@ def _pinned_git_dir(repo) -> str | None:
     not a project repo, so it has none. None if the repo is not in that shape.
 
     This is a check, not a boundary. Git's files ref backend reads `$GIT_DIR/commondir` even when GIT_COMMON_DIR is
-    set (seen with 2.43 and 2.56.1), so only this lstat check stops a commondir, and an agent can write one between the check and the git call
-    (a race). An agent can also point loose refs, `objects` or its fan-out dirs at another repo with no file this
-    function can see. The boundary is `mirror_source`."""
+    set (seen with 2.43 and 2.56.1), so only this lstat check stops a commondir, and an agent can write one between the
+    check and the git call (a race). An agent can also point loose refs, `objects` or its fan-out dirs at another repo
+    with no file this function can see. The boundary is `mirror_source`."""
     dot_git = os.path.join(repo, ".git")
     try:
         if (not stat.S_ISDIR(os.lstat(dot_git).st_mode) or os.path.lexists(os.path.join(dot_git, "commondir"))

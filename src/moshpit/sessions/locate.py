@@ -1,10 +1,11 @@
-"""Where the session files of a repo live: the encoded store folder of the repo and of each of its worktrees."""
+"""Where the session files of a repo live: the encoded store folder of the repo, its worktrees and task folders."""
 
 import json
 import os
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,32 +48,37 @@ def _resolved(path: Path) -> Path:
         return path
 
 
-def repo_cwds(repo: Path) -> list[str]:
-    """The repo path plus every worktree path git lists for it, repo first, no duplicates. Duplicates are
-    decided by resolved path, so a symlinked repo path is not listed again as its real worktree.
-    A git failure (not a repo, no git) gives just the repo path."""
+def repo_cwds(repo: Path, task_folders: Sequence[str] = ()) -> list[str]:
+    """The repo path, every worktree path git lists for it, then `task_folders` (a folder with its own `.git` is not a
+    worktree, so the caller takes them from the task table): repo first, no duplicates. Duplicates are decided by
+    resolved path, so a symlinked repo path is not listed again as its real worktree."""
     cwds = [str(repo)]
+    seen = {_resolved(repo)}
+    for p in (*_worktree_paths(repo), *task_folders):
+        real = _resolved(Path(p))
+        if real not in seen:
+            seen.add(real)
+            cwds.append(p)
+    return cwds
+
+
+def _worktree_paths(repo: Path) -> list[str]:
+    """The paths `git worktree list` gives; a git failure (not a repo, no git) gives none."""
     try:
         r = gitsafe.run(repo, "worktree", "list", "--porcelain", "-z")
     except (ValueError, OSError, RuntimeError, GateError):
         # RuntimeError: resolve() of a symlink-loop repo path raises inside gitsafe, naming the path; it is
         # not ours to catch there, so a loop counts as a git failure here and no path-carrying error escapes
-        return cwds
+        return []
     if r.returncode != 0:
-        return cwds
-    seen = {_resolved(repo)}
-    for field in r.stdout.split("\0"):  # `-z` NUL-terminates fields: paths keep spaces and newlines
-        if field.startswith("worktree "):
-            p = field[len("worktree "):]
-            real = _resolved(Path(p))
-            if real not in seen:
-                seen.add(real)
-                cwds.append(p)
-    return cwds
+        return []
+    # `-z` NUL-terminates fields: paths keep spaces and newlines
+    return [f[len("worktree "):] for f in r.stdout.split("\0") if f.startswith("worktree ")]
 
 
-def list_sessions(repo: Path, store: Path | None = None, now: float | None = None) -> list[SessionInfo]:
-    """The session files of `repo` and its worktrees under the store (default: the user's Claude projects
+def list_sessions(repo: Path, store: Path | None = None, now: float | None = None,
+                  task_folders: Sequence[str] = ()) -> list[SessionInfo]:
+    """The session files of `repo`, its worktrees and `task_folders` under the store (default: the user's Claude projects
     dir), newest `ended` first and files without an `ended` last, newest file mtime first among themselves.
     A missing store or folder is an empty list, not an error. `now` is the clock `live` is measured against
     (default: the real time)."""
@@ -81,7 +87,7 @@ def list_sessions(repo: Path, store: Path | None = None, now: float | None = Non
     out: list[tuple[SessionInfo, float]] = []  # (record, mtime): the mtime orders records with an unknown ended
     seen: set[str] = set()
     entries = [(cwd, "<repo>" if i == 0 else f"<worktree:{Path(cwd).name}>")
-               for i, cwd in enumerate(repo_cwds(repo))]
+               for i, cwd in enumerate(repo_cwds(repo, task_folders))]
     # a symlinked repo: repo_cwds dedupe drops its real path, so scan both folders, each once
     real = _resolved(repo)
     entries.append((str(real), "<repo>"))  # a plain repo repeats it here; the folder dedupe below lists it once

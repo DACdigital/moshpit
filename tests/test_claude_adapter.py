@@ -7,7 +7,9 @@ from pathlib import Path
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from moshpit.workers.base import Decision, RunSpec, Seat, SessionRef, UnknownRequest
-from moshpit.workers.claude import ClaudeAdapter, clean_env, rate_limit_data, tool_allowed
+from moshpit.workers.claude import ClaudeAdapter, SandboxUnavailable, clean_env, rate_limit_data, tool_allowed
+from moshpit.worktree import WorktreeManager
+from tests.conftest import init_repo
 from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg, tool_msg,
                          tool_result_msg)
 
@@ -548,7 +550,68 @@ def test_only_a_main_checkout_run_has_its_own_folders_closed(tmp_path, main, the
     link.symlink_to(tmp_path)
     asyncio.run(go())
     denied = sdk.clients[0].options.sandbox["filesystem"].get("denyWrite", [])
-    assert denied == [str(tmp_path.resolve() / name) for name in closed]
+    assert denied == [str(tmp_path.resolve() / name) for name in (*closed, *((".worktrees",) if main else ()))]
+
+
+def test_a_main_checkout_run_closes_the_top_folder_of_the_task_folders_and_makes_it(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, main_checkout=True, task_root="build")))
+
+    asyncio.run(go())
+    denied = sdk.clients[0].options.sandbox["filesystem"]["denyWrite"]
+    assert denied == [str(tmp_path.resolve() / name) for name in (".worktrees", "build")]
+    assert (tmp_path / ".worktrees").is_dir() and (tmp_path / "build").is_dir()
+
+
+def test_a_main_checkout_run_is_refused_when_the_task_folders_cannot_be_made(tmp_path):
+    (tmp_path / "build").write_text("x")
+
+    with pytest.raises(SandboxUnavailable, match="cannot be made"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True, task_root="build")))
+
+
+@pytest.mark.parametrize("name", [".git", ".moshpit", ".worktrees"])
+def test_a_main_checkout_run_is_refused_when_its_own_folder_is_a_link(tmp_path, name):
+    (tmp_path / "real").mkdir()
+    (tmp_path / name).symlink_to(tmp_path / "real")
+
+    with pytest.raises(SandboxUnavailable, match=f"`{name}` in the project folder is a link"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True)))
+
+
+@pytest.mark.parametrize("with_lfs", [False, True])
+def test_a_task_run_with_its_own_git_folder_borrows_only_the_projects_objects(tmp_path, with_lfs):
+    repo = init_repo(tmp_path / "repo")
+    if with_lfs:
+        (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    folder = WorktreeManager(repo).create_own("T-1").path
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, workdir=str(folder), repo=str(repo))))
+
+    asyncio.run(go())
+    files = sdk.clients[0].options.sandbox["filesystem"]
+    assert str(repo / ".git" / "objects") in files["allowRead"] and str(repo / ".git") not in files["allowRead"]
+    assert (str(repo / ".git" / "lfs" / "objects") in files["allowRead"]) is with_lfs
+    assert files["denyWrite"] == [str(repo / ".git"), *(str(folder / ".git" / name)
+                                                        for name in ("config", "objects/info/alternates"))]  # no `hooks`: missing
+
+
+@pytest.mark.parametrize("linked", ["objects", "lfs/objects"])
+def test_a_task_run_is_refused_when_what_it_borrows_is_a_link(tmp_path, linked):
+    repo = init_repo(tmp_path / "repo")
+    folder = WorktreeManager(repo).create_own("T-1").path
+    (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    (repo / ".git" / linked).rename(tmp_path / "elsewhere")
+    (repo / ".git" / linked).symlink_to(tmp_path / "elsewhere")
+
+    with pytest.raises(SandboxUnavailable, match="reached through a link"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, workdir=str(folder), repo=str(repo))))
 
 
 @pytest.mark.parametrize("cmd,hit", [
