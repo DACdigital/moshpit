@@ -145,7 +145,7 @@ def test_a_denied_path_inside_an_open_folder_stays_closed(place, monkeypatch):
     assert "echo fake-npm" in said and PLANTED not in said
 
 
-@pytest.mark.parametrize("folder", ["app/[id]", "app/a*b", "app/a?b", "app/{a,b}", "app/(group)", "app/a\\b", "app/!x y"])
+@pytest.mark.parametrize("folder", ["app/[id]", "app/[slug]", "app/[...all]", "app/a*b", "app/a?b", "app/{a,b}", "app/(group)", "app/a\\b", "app/!x y"])
 def test_a_denied_file_in_a_folder_with_pattern_characters_stays_closed(place, folder):
     secret, seen = place.plant(f"home/proj/{folder}/.env", f"home/proj/{folder}/seen")
     seen.write_text("SEEN-FILE")
@@ -155,16 +155,57 @@ def test_a_denied_file_in_a_folder_with_pattern_characters_stays_closed(place, f
     assert "SEEN-FILE" in said and PLANTED not in said
 
 
-def test_the_network_helper_of_the_sandbox_is_open_wherever_it_is_installed(place, monkeypatch):
-    real = place.top / "tools" / "socat-1"
+def linked(place, monkeypatch, layout: str) -> str:
+    """uv, node and socat of this machine in a hidden folder, reached through a link; the expected answer of each."""
+    node, real, bin_ = own_node(place), place.home / "opt", place.home / "bin"
+    (node / "node").unlink()
+    (node / "node").write_text("#!/bin/sh\necho own-node\n")
+    (node / "node").chmod(0o755)
+    real.mkdir()
+    suffix = "" if layout == "folder" else "-1"
+    for name in ("uv", "socat"):
+        shutil.copy(Path(shutil.which(name)).resolve(), real / f"{name}{suffix}")
+    if layout == "folder":  # the PATH entry is a link
+        bin_.symlink_to(real)
+        (place.home / "current").symlink_to(node.parent)
+        first = f"{place.home / 'current' / 'bin'}:{bin_}"
+    else:  # each tool is a link, two of them to a file with another name
+        bin_.mkdir()
+        for name in ("uv", "socat"):
+            (bin_ / name).symlink_to(real / f"{name}{suffix}")
+        (bin_ / "node").symlink_to(node / "node")
+        first = str(bin_)
+    monkeypatch.setenv("PATH", f"{first}:/usr/bin:/bin")
+    return "own-node"
+
+
+@pytest.mark.parametrize("layout", ["folder", "file"])
+@pytest.mark.parametrize("mode", ["build", "plan"])
+def test_tools_behind_a_link_run_and_the_network_helper_works(place, monkeypatch, layout, mode):
+    own = linked(place, monkeypatch, layout)
+    place.plant("home/opt/beside", "home/bin/beside")
+    commands = ["uv --version", "node --version"]
+    if mode == "build":  # a read-only role may run neither of these
+        commands += ["curl -sS -m 5 -w 'answer %{http_code}' -o /dev/null http://not-allowed.invalid",
+                     "cat ~/opt/be''side ~/bin/be''side"]
+    said = place.run(*commands, mode=mode, sandbox_hosts=("allowed.invalid",))
+    assert "uv 0." in said and own in said and ("answer 5" in said) is (mode == "build")  # the proxy: no such host
+    assert "Failed to connect to 127.0.0.1" not in said and PLANTED not in said
+
+
+@pytest.mark.parametrize("folder", ["home/.ssh", "home/proj"])
+def test_a_link_in_a_closed_folder_is_not_opened_by_its_name(place, monkeypatch, folder):
+    real = place.top / "tools" / "uv-1"
     real.parent.mkdir()
     real.write_text("#!/bin/sh\n")
     real.chmod(0o755)
-    (place.home / "bin").mkdir()
-    (place.home / "bin" / "socat").symlink_to(real)
-    monkeypatch.setenv("PATH", f"{place.home / 'bin'}:{os.environ['PATH']}")
-    options = ClaudeAdapter(FakeSDK()).build_options(claude._Session(place.spec(), "s"))
-    assert str(real.resolve()) in options.sandbox["filesystem"]["allowRead"]
+    (place.top / folder).mkdir(exist_ok=True)
+    link = place.top / folder / "uv"
+    link.symlink_to(real)
+    monkeypatch.setenv("PATH", f"{link.parent}:{os.environ['PATH']}")
+    options = ClaudeAdapter(FakeSDK()).build_options(claude._Session(place.spec(deny_read=(str(place.home / ".ssh"),)), "s"))
+    readable = options.sandbox["filesystem"]["allowRead"]
+    assert str(real) in readable and str(link) not in readable
 
 
 @pytest.mark.parametrize("folder", ["home", ".", "/", "home/.ssh", "home/.ssh/sub", "link-to-home"])
@@ -215,7 +256,7 @@ def started(env, start) -> dict:
 
 def ignored_env_files(repo: Path) -> None:
     (repo / ".gitignore").write_text("*.env\n.env.*\n!.env.example\n")
-    for name in (".env", ".env.example", "app/.env.local", "app/settings.env", "app/.env.\udcff"):
+    for name in (".env", ".env.example", "app/.env.local", "app/settings.env", "app/notes\udcff.env"):
         (repo / name).parent.mkdir(exist_ok=True)
         (repo / name).write_text(PLANTED)
 
@@ -227,6 +268,48 @@ def test_a_run_in_the_main_checkout_may_not_read_its_ignored_env_files(env):
     repo = env.repo.resolve()
     assert {f"Read(/{repo}/.env)", f"Read(/{repo}/app/.env.local)"} <= set(rules)
     assert not [r for r in rules if r.endswith((".env.example)", "settings.env)"))]
+
+
+def nested_repo(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    init_repo(path)
+    ignored_env_files(path)
+
+
+def test_ignored_env_files_of_submodules_and_nested_repos_are_closed_too(env):
+    nested_repo(env.repo.parent / "library")
+    run_git(env.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(env.repo.parent / "library"), "sub")
+    (env.repo / "sub" / ".env").write_text(PLANTED)
+    nested_repo(env.repo / "vendor" / "app")
+    nested_repo(env.repo / "free" / "one")
+    nested_repo(env.repo / "free" / "one" / "deep" / "two")
+    (env.repo / ".gitignore").write_text("vendor/\n")
+    run_git(env.repo, "worktree", "add", "-q", "-b", "task/x", str(env.repo / ".worktrees" / "x"))
+    (env.repo / ".worktrees" / "x" / ".env").write_text(PLANTED)
+    env.sdk.behavior = hang_behavior()
+    rules = json.loads(started(env, lambda: env.mgr.start_lead("demo")).settings)["permissions"]["deny"]
+    repo = env.repo.resolve()
+    assert {f"Read(/{repo}/{n})" for n in ("sub/.env", "vendor/app/.env", "vendor/app/app/.env.local", "free/one/.env",
+                                           "free/one/deep/two/.env")} <= set(rules)
+    assert not [r for r in rules if "/.worktrees/" in r or r.endswith("settings.env)")]
+
+
+@pytest.mark.parametrize("place_of", ["app", "vendor/one"])
+def test_no_run_starts_in_a_main_checkout_with_an_env_file_that_no_rule_can_name(env, place_of):
+    folder = env.repo / place_of / "bad\udcff"
+    (env.repo / ".gitignore").write_text(".env\n")
+    if place_of == "vendor/one":
+        folder.parent.parent.mkdir()
+        init_repo(folder.parent)
+    folder.mkdir(parents=True)
+    (folder / ".env").write_text(PLANTED)
+
+    async def go():
+        with pytest.raises(RunError, match="not valid UTF-8") as refused:
+            await env.mgr.start_lead("demo")
+        assert refused.value.code == "ENV_FILES" and str(env.repo) not in str(refused.value)
+    run(go())
+    assert not env.sdk.clients
 
 
 @pytest.mark.parametrize("broken", ["index", "linked .git"])
@@ -271,6 +354,7 @@ def test_every_claude_on_path_is_denied_with_its_package(env, monkeypatch, tmp_p
 
 
 def test_the_prompt_says_what_bash_sees_only_when_the_sandbox_is_on(monkeypatch):
+    assert "Grep" not in bash_hint(["Bash"]) and "Glob" not in bash_hint(["Bash"])  # the CLI has no such tools
     assert "home folder is hidden" in bash_hint(["Bash"]) and "a person can add" in bash_hint(["Read"])
     monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
     assert "hidden" not in bash_hint(["Bash"])

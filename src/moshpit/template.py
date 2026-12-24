@@ -148,14 +148,18 @@ def _is_repo_top(repo: Path) -> bool:
 
 def ensure_identity(repo: Path, project_id: str) -> bool:
     """Give the repo a neutral local git name and email where it has none. Claude Code shows the repo's git user to every
-    agent, so a person's name there reaches the crew and its output, and the global git config is hidden from agents.
+    agent, so a person's name there reaches the crew and its output, and the global git config is hidden from agents. A
+    value from a file that the repo's config includes is copied: that file is hidden too.
     True when something was set.
     Only a path that is itself the top of a repo gets an identity: a plain directory inside another repo would
     otherwise write into that repo's config."""
     if not _is_repo_top(repo):
         return False
-    missing = {k: v for k, v in (("user.name", f"{project_id}-po"), ("user.email", f"{project_id}-po@noreply.invalid"))
-               if not git(repo, "config", "--local", "--get", k, check=False).stdout.strip()}
+    def local(key: str, *more: str) -> str:
+        return git(repo, "config", "--local", *more, "--get", key, check=False).stdout.strip()
+
+    missing = {k: local(k, "--includes") or v for k, v in (
+        ("user.name", f"{project_id}-po"), ("user.email", f"{project_id}-po@noreply.invalid")) if not local(k)}
     for key, value in missing.items():
         git(repo, "config", "--local", key, value)
     return bool(missing)
