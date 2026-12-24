@@ -885,11 +885,10 @@ class FlowService:
         reason = discovery.override_reason(st)
         if reason:  # committed with the gate by raise_gate
             audit.record(c, pid, "raised override sign gate", "discovery", pid, {"reason": reason}, actor_id=self.actor)
-        res = approvals.raise_gate(c, self.bus, pid, "phase", discovery.GATE_TITLE,
-                                   payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
-                                            "skipped": skipped,
-                                            **({"override": True, "override_reason": reason} if reason else {})})
-        return self._gate_out(c, res)
+        return self._raise_gate(c, pid, "phase", discovery.GATE_TITLE,
+                                payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
+                                         "skipped": skipped,
+                                         **({"override": True, "override_reason": reason} if reason else {})})
 
     def send_back_discovery(self, c, pid: str, note: str) -> dict:
         """The PO sends Discovery back to fix: ready, challenge and verdict reset, the note goes to both roles,
@@ -1073,10 +1072,9 @@ class FlowService:
         if not version or not design.read_screens(p["repo_path"], version):
             raise GateError(409, "NO_DESIGN", "there is no design version with screens to approve")
         n_open = len(design.list_comments(c, pid, version, "open"))
-        res = approvals.raise_gate(c, self.bus, pid, "phase", f"Approve design v{version}",
-                                   payload={"phase_id": "design", "version": version, "open_comments": n_open,
-                                            "feasibility": design.get_feasibility(c, pid, version)})
-        return self._gate_out(c, res)
+        return self._raise_gate(c, pid, "phase", f"Approve design v{version}",
+                                payload={"phase_id": "design", "version": version, "open_comments": n_open,
+                                         "feasibility": design.get_feasibility(c, pid, version)})
 
     # Build -----------------------------------------------------------------------------------
 
@@ -1865,7 +1863,8 @@ class FlowService:
                   f"{main_map}\n\nStay in a small context: read only the diff, this task text and the files it touches. "
                   "Report with moshpit_review_report: verdict approve or changes, and findings "
                   "(blocking, should-fix or nit, with file and line). A blocking or should-fix finding means "
-                  "verdict changes.")
+                  "verdict changes. Add rework: true only with verdict changes, when the approach is wrong and most "
+                  "of the branch must be redone, so no other work should build on it yet.")
         try:
             run = await self.get_mgr().start_run(pid, reviewer, tid, prompt, actor_id="moshpit")
         except RunError as e:
@@ -1878,7 +1877,7 @@ class FlowService:
         return run
 
     async def review_report(self, pid: str, agent_id: str, run_id: str, tid: str | None, verdict: str, summary: str,
-                            findings: list[dict]) -> str:
+                            findings: list[dict], rework: object = None) -> str:
         if not tid:
             raise ValueError("a review belongs to a task")
         if verdict not in ("approve", "changes"):
@@ -1895,6 +1894,9 @@ class FlowService:
             raise ValueError("a review with blocking findings must have verdict changes")
         if any(f["severity"] == "should-fix" for f in clean):  # a should-fix means changes requested, whatever was stated
             verdict = "changes"
+        rework = rework is True  # a string or a number is not an answer
+        if rework and verdict == "approve":
+            raise ValueError("rework needs verdict changes")
         with self.conn() as c:  # each file outside the task's owns gets its own verdict
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
         owns = json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []
@@ -1909,8 +1911,9 @@ class FlowService:
                                  + ", ".join(missing))
         uid = db.new_uid()
         with self.conn() as c:
-            c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
-                      " VALUES (?,?,?,?,?,?,?,?)", (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now()))
+            c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at,"
+                      " rework) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now(), int(rework)))
             audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean)},
                          actor_type="agent", actor_id=agent_id)
             c.commit()
@@ -2055,14 +2058,13 @@ class FlowService:
                 payload["gates_changed"] = shown
                 payload["note"] = f"This change edits gate rules: {', '.join(shown)}"
             payload |= config  # and so is a change of what the agents are told or may run
-            res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
-                                       + (" (changes dependencies)" if found["dependency_files"] else "")
-                                       + (" (edits gate rules)" if gates_changed else "")
-                                       + (" (edits the project setup)" if config else "")
-                                       + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
-                                       task_id=tid,
-                                       role=t["role_id"], payload=payload)
-            return self._gate_out(c, res)
+            return self._raise_gate(c, pid, "merge", f"Merge {t['branch']}: {t['title']}"
+                                    + (" (changes dependencies)" if found["dependency_files"] else "")
+                                    + (" (edits gate rules)" if gates_changed else "")
+                                    + (" (edits the project setup)" if config else "")
+                                    + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
+                                    task_id=tid,
+                                    role=t["role_id"], payload=payload)
         finally:
             with self._merge_lock:
                 self.checking.pop((pid, tid), None)
@@ -2164,9 +2166,9 @@ class FlowService:
             with self.conn() as c:
                 p = self.project(c, pid)
                 payload = acceptance.write_scenarios(c, self.bus, p, item, scenarios, note, agent_id=agent_id)
-                res = approvals.raise_gate(c, self.bus, pid, "spec", f"Approve acceptance scenarios {item}",
-                                           agent_id=agent_id, payload=payload)
-                return {"gate": self._gate_out(c, res), "payload": payload}
+                return {"gate": self._raise_gate(c, pid, "spec", f"Approve acceptance scenarios {item}",
+                                                 agent_id=agent_id, payload=payload),
+                        "payload": payload}
         out = await anyio.to_thread.run_sync(work)  # approved at once, it starts more work
         self._po_restarts.pop((pid, item), None)
         self._po_notes.pop((pid, item), None)
@@ -2953,10 +2955,14 @@ class FlowService:
 
     # gate side effects of the flow -----------------------------------------------------------
 
-    def _gate_out(self, c, res) -> dict:
+    def _raise_gate(self, c, pid: str, gate: str, title: str, **kw) -> dict:
+        """`approvals.raise_gate`; a gate approved at once runs its effects before "decided" is published."""
+        fx: dict = {}
+        res = approvals.raise_gate(c, self.bus, pid, gate, title,
+                                   effects=lambda a: fx.update(self.after_decision(c, a)), **kw)
         out = {"outcome": res.outcome, "approval": res.approval}
         if res.outcome == "approved" and res.approval:
-            out["effects"] = self.after_decision(c, res.approval)
+            out["effects"] = fx
         return out
 
     def after_decision(self, c, a: dict) -> dict:
