@@ -42,8 +42,11 @@ def test_the_folder_has_its_own_git_dir_with_the_projects_main_and_tags(repo):
     assert str(wt.path) not in run_git(repo, "worktree", "list") and run_git(repo, "status", "--porcelain") == ""
 
 
-def test_work_in_the_folder_leaves_the_projects_git_dir_unchanged(repo):
+def test_work_in_the_folder_leaves_the_projects_git_dir_unchanged(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # one that moshpit inherited is not used
     wt = WorktreeManager(repo).create_own("T-1")
+    monkeypatch.delenv("GIT_DIR")
+    assert not (tmp_path / "elsewhere").exists()
     before = tree(repo / ".git")
     commit(wt.path, "b.txt")
     run_git(wt.path, "branch", "side")
