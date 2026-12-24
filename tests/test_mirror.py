@@ -494,9 +494,10 @@ def test_inside_the_locks_the_file_lock_is_held_and_the_repo_lock_is_free(made, 
     assert _flock_free(lock)
 
 
-def test_the_file_lock_is_released_when_the_body_raises(made, data):
+def test_the_flock_and_repo_lock_are_released_when_the_body_raises(made, data):
     with pytest.raises(RuntimeError, match="boom"), mirror.locks(data, PID):
         raise RuntimeError("boom")
+    assert _repo_lock_free()
     assert _flock_free(mirror.lock_path(data, PID))
 
 
@@ -602,6 +603,7 @@ def test_a_lock_file_that_is_a_symlink_is_refused(made, data, tmp_path):
     mirror.lock_path(data, PID).symlink_to(target)
     err = _refusal(lambda: mirror.locks(data, PID).__enter__())
     assert err.category == "symlink"
+    assert _repo_lock_free()  # a refused open leaves REPO_LOCK free too
 
 
 def test_opened_checks_under_the_locks_and_releases_them(made, data):
@@ -616,7 +618,7 @@ def test_opened_refuses_a_tampered_mirror_and_leaves_no_lock_behind(made, data):
     _tamper("commondir")(data, made)
     with pytest.raises(mirror.MirrorUnavailable), mirror.opened(data, PID, MAIN):
         pytest.fail("the body must not run")
-    assert _flock_free(mirror.lock_path(data, PID))
+    assert _repo_lock_free() and _flock_free(mirror.lock_path(data, PID))
 
 
 def test_create_runs_under_the_locks(data):
