@@ -175,6 +175,8 @@ def test_without_the_worktree_there_is_no_merge_gate_and_nothing_is_called_passe
     code, said = refused(f, tid)
     assert code == "NO_WORKTREE" and f"task {tid}" in said and "merge check" in said
     assert f.approvals("merge") == [] and len(ran) == before
+    checked = f.post(f"/tasks/{tid}/checks/run")  # asking for the checks alone: the same refusal, nothing recorded
+    assert checked.status_code == 409 and checked.json()["error"]["code"] == "NO_WORKTREE" and len(ran) == before
 
 
 def test_the_card_of_a_missing_worktree_gives_a_command_that_brings_the_task_back(f, ran):
