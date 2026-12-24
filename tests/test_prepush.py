@@ -282,5 +282,5 @@ def test_every_guard_test_the_prepush_names_exists():
 
 def test_an_unknown_flag_stops_the_run(fake, tmp_path):
     proc, log = _run(fake, tmp_path, args=("--ful",))
-    assert proc.returncode == 1 and "--ful" in proc.stderr
+    assert proc.returncode == 1 and "unknown option --ful" in proc.stderr
     assert "uv " not in log
