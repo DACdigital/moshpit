@@ -205,19 +205,19 @@ HIDDEN = {
 @pytest.mark.parametrize("name", HIDDEN)
 def test_a_proposal_with_characters_nobody_sees_is_refused(api, name):  # noqa: F811
     """The one who decides must see everything the agent will read."""
-    for kw, code in (({"text": f"{TEXT}\nPlay well.{HIDDEN[name]}"}, "BAD_PROMPT_TEXT"),
+    for kw, code in (({"text": f"{TEXT}\nPlay{HIDDEN[name]} well."}, "BAD_PROMPT_TEXT"),
                      ({"reason": f"tests{HIDDEN[name]} skipped"}, "BAD_REASON")):
         with pytest.raises(GateError) as e:
             propose(api, **kw)
         assert (e.value.status, e.value.code) == (422, code)
         assert f"U+{ord(HIDDEN[name][0]):04X}" in e.value.message
-        assert ("line 2" in e.value.message) == ("text" in kw)
+        assert ("line 2" if "text" in kw else "line 1") in e.value.message
     assert api.get(f"{P}/approvals").json()["items"] == []
 
 
 def test_a_proposal_may_hold_any_text_a_person_can_read(api):  # noqa: F811
     text = "Zażółć gęślą jaźń, e\u0301.\n\t日本語 한국어 עברית \u2764\ufe0f"
-    a = propose(api, text=text, reason="zażółć\n\tjaźń")
+    a = propose(api, text=text, reason="zażółć\r\n\tjaźń")
     assert decide(api, a).status_code == 200 and role_in_use(api) == text
 
 

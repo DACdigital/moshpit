@@ -594,7 +594,7 @@ def test_waive_keeps_a_scenarios_decision_made_meanwhile(acc):
             with flow.conn() as c:
                 c.execute("UPDATE approval SET status = 'approved' WHERE id = ?", (gate["id"],))
                 c.commit()
-    flow = f.app.state.flow
+    flow = f.c.app.state.flow
     with flow.conn() as c:
         c.set_trace_callback(on_statement)
         flow.waive_acceptance(c, "demo", "R-1", "tests come later")
