@@ -129,7 +129,7 @@ def test_a_link_whose_target_names_a_filter_is_refused(repo, folder, a_folder):
 @pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
 def test_the_take_over_limits_hold_for_the_filter_check(repo, folder, conn, tmp_path):
     was = run_git(repo, "rev-parse", "task/T-1")
-    (folder / ".gitattributes").write_text("#" * 20_000 + "\n")  # too large for the git-lfs check to read
+    (folder / ".gitattributes").write_text("#\n" * 10_000)  # over the cap, and too large for the git-lfs check to read
     run_git(folder, "add", ".gitattributes")
     run_git(folder, "-c", "user.name=a", "-c", "user.email=a@localhost", "commit", "-q", "-m", "attributes")
     project = {"id": "toy", "repo_path": str(repo), "main_branch": "main"}
