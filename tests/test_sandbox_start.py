@@ -46,7 +46,7 @@ def test_no_run_starts_and_the_reason_is_plain(tmp_path, monkeypatch):
         run(ClaudeAdapter(sdk).start(spec_in(tmp_path)))
 
     assert not sdk.clients
-    assert "No run starts without it" in str(e.value) and "the system refused" in str(e.value)
+    assert "No run starts" in str(e.value) and "the system refused" in str(e.value)
     assert "MOSHPIT_BASH_SANDBOX" not in str(e.value) and "apparmor" not in str(e.value).lower()
 
 

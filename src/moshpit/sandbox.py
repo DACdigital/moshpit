@@ -333,8 +333,8 @@ def available() -> tuple[bool, str]:
                            capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=20)
         _probe[exe] = None if r.returncode == 0 else (
-            "bubblewrap cannot start a sandbox here (are unprivileged user namespaces off?): "
-            f"{short_reason(r.stderr)}")
+            "Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. It cannot "
+            f"start one here: {short_reason(r.stderr)}")
         if _probe[exe] is None:  # every source but the system dirs is bound by fd: a bwrap without it runs nothing
             fd = os.open("/usr", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
             try:

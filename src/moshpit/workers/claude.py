@@ -375,6 +375,12 @@ def forge_mode_refusal() -> str | None:
     return None if sandbox_enabled() else FORGE_REFUSED
 
 
+def _nested_refusal(why: str) -> str:
+    """The action first: a run's error is cut at 200 characters."""
+    return ("Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. No run "
+            f"starts: agent commands need it and this system refuses it ({why})")
+
+
 def sandbox_status() -> dict:
     """Can agent Bash and project commands run in the sandbox on this machine? Checked at start and shown on home,
     so a missing tool is seen before the first run fails, not after. `notes` are non-blocking."""
@@ -400,6 +406,10 @@ def sandbox_status() -> dict:
         return {"ok": False, "enabled": True, "missing": [], "notes": notes,
                 "message": f"The sandbox cannot run: {why}. No agent run starts and no project command runs "
                            "until it can."}
+    usable, why = project_sandbox.nested_available()
+    if not usable:
+        return {"ok": False, "enabled": True, "missing": [], "notes": notes,
+                "message": f"{_nested_refusal(why)}. Project commands still run."}
     return {"ok": True, "enabled": True, "missing": [], "notes": notes, "message": None}
 
 
@@ -575,8 +585,7 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
         raise SandboxUnavailable(f"the sandbox cannot run: {why}")
     usable, why = project_sandbox.nested_available()
     if not usable:
-        raise SandboxUnavailable("the Bash sandbox cannot run here: this system does not let bubblewrap make a sandbox "
-                                 f"inside a sandbox, which agent commands need. No run starts without it ({why})")
+        raise SandboxUnavailable(_nested_refusal(why))
     domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not _loopback_host(d)]
     # No localhost for Bash: the moshpit API, the MCP port and any dev server on this machine stay out of reach.
     return ({"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
