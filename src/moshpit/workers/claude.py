@@ -64,8 +64,15 @@ from moshpit.workers.base import (
 log = logging.getLogger(__name__)
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")  # held to the workdir by the permission callback
+# The CLI itself allows these in the workdir, by a rule (`build_options`) in the run's own TMPDIR, and in a few folders
+# of its own config dir, which the deny rules close. It asks moshpit about other places, and the permission callback
+# refuses every such call.
+READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
+READ_REFUSED = "You may read only files in your project folder and your own temporary folder."
 GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
+# Off in every run: they change which folder is the workdir, of the run or of an agent it starts.
+WORKTREE_TOOLS = ("EnterWorktree", "ExitWorktree", "Workflow")
+ISOLATION_REFUSED = "A subagent works in your own project folder: start it without isolation."
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
 # Bash runs in the CLI sandbox (bubblewrap on Linux) unless MOSHPIT_BASH_SANDBOX=0. Package registries stay
 # reachable so builds can install dependencies.
@@ -331,17 +338,6 @@ def inside(workdir: str, path: str) -> bool:
     root = Path(workdir).resolve()
     p = (root / Path(path).expanduser()).resolve()
     return p == root or root in p.parents
-
-
-def read_target(tool: str, tool_input: dict) -> str:
-    """The path a read tool looks at ('' means the workdir). For Glob, the fixed part of the pattern."""
-    path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
-    if tool == "Glob" and not path:
-        pattern = str(tool_input.get("pattern") or "")
-        fixed = pattern.split("*")[0].split("?")[0].split("[")[0].split("{")[0]
-        if fixed.startswith(("/", "~", "..")):
-            path = fixed.rsplit("/", 1)[0] or "/"
-    return path
 
 
 # The CLI's own words for a command it could not put in its sandbox. A command's output starts with "Exit code".
@@ -723,6 +719,9 @@ class ClaudeAdapter:
 
         async def keepalive(hook_input, _tool_use_id, _ctx):  # the Python SDK needs a PreToolUse hook
             # Hooks run before the allow rules, so this also covers pre-allowed Bash patterns.
+            if (hook_input or {}).get("tool_name") == "Agent" and ((hook_input or {}).get("tool_input") or {}).get("isolation"):
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": ISOLATION_REFUSED}}
             if (hook_input or {}).get("tool_name") == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
                 if len(command) > MAX_COMMAND:
@@ -781,7 +780,7 @@ class ClaudeAdapter:
             allowed_tools=[*(t for t in spec.allowed_tools if t.split("(")[0] not in GATED_TOOLS
                              and not ((spec.main_checkout or spec.mode == "plan") and t.split("(")[0] == "Bash")),
                            *moshpit_tools],
-            disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
+            disallowed_tools=[*spec.disallowed_tools, *WORKTREE_TOOLS, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
             env=cli_env,
@@ -795,6 +794,10 @@ class ClaudeAdapter:
                 sandbox["filesystem"] = {"allowWrite": [spec.scratch], "denyRead": [str(Path(spec.scratch).parent)],
                                          "allowRead": [spec.scratch]}
             kw["sandbox"] = sandbox
+        if spec.scratch:  # the one place outside the workdir that the read tools may read
+            merged = json.loads(settings or "{}")
+            merged.setdefault("permissions", {})["allow"] = [f"Read(/{spec.scratch}/**)"]
+            settings = json.dumps(merged)
         if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
             pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
                       "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""}  # only the clean shell sets the marker
@@ -1009,9 +1012,7 @@ class ClaudeAdapter:
             if path and not inside(sess.spec.workdir, path):
                 return PermissionResultDeny(message="Outside your worktree.")
         if tool in READ_TOOLS:
-            path = read_target(tool, tool_input)
-            if path and not inside(sess.spec.workdir, path):
-                return PermissionResultDeny(message=OUTSIDE_DENY)
+            return PermissionResultDeny(message=READ_REFUSED)
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
             return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir, _read_only(sess.spec)))
