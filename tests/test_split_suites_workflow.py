@@ -158,7 +158,28 @@ def test_the_reports_outlive_a_late_rerun_of_one_part(part):
 
 def test_the_pytest_parts_install_the_browser_without_a_package_download():
     run = next(s["run"] for s in JOBS["pytest-part"]["steps"] if "playwright install" in s.get("run", ""))
-    assert run == "uv run playwright install chromium"  # the runner image has the system libraries
+    assert run.splitlines()[0] == "uv run playwright install chromium"  # the runner image has the system libraries
+
+
+@pytest.mark.parametrize(("broken", "ok"), [(None, True), ("uv run python", False), ("google-chrome", False)],
+                         ids=["both browsers start", "playwright's does not", "the image's chrome does not"])
+def test_the_pytest_parts_start_each_browser_once_so_that_none_is_silently_skipped(tmp_path, broken, ok):
+    step = next(s for s in JOBS["pytest-part"]["steps"] if "playwright install" in s.get("run", ""))
+    for name in ("uv", "google-chrome"):
+        (tmp_path / name).write_text(f'#!/bin/sh\necho "{name} $1 $2 PW=$PLAYWRIGHT_BROWSERS_PATH $*" >> log\n'
+                                     f'case "{name} $1 $2" in "{broken}"*) exit 1 ;; esac\n', encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": "/h", "GITHUB_ENV": str(tmp_path / "env")})
+
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    # the tests move HOME, so they find the installed browser only by this name
+    assert (tmp_path / "env").read_text(encoding="utf-8") == "PLAYWRIGHT_BROWSERS_PATH=/h/.cache/ms-playwright\n"
+    if ok:
+        log = (tmp_path / "log").read_text(encoding="utf-8")
+        assert any("chromium.launch()" in line and "PW=/h/.cache/ms-playwright" in line for line in log.splitlines())
+        assert "google-chrome --headless" in log
 
 
 @pytest.mark.parametrize(("failures", "ok"), [(0, True), (1, True), (2, False)],
@@ -177,4 +198,5 @@ def test_the_sandbox_packages_get_a_time_limit_and_one_more_try(tmp_path, failur
     calls = (tmp_path / "log").read_text(encoding="utf-8").splitlines()
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
     assert all(call.startswith("timeout ") for call in calls)
+    assert calls[0] == "timeout 180 apt-get update"  # a package list download has taken 82 s on a runner
     assert len([c for c in calls if "apt-get update" in c]) == min(failures, 1) + 1
