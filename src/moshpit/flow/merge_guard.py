@@ -27,13 +27,19 @@ DEFINITION = ".moshpit"
 # A merge that changes a file in the definition folder needs a person, whatever the approval mode: these files decide what
 # the agents are told and may run, and agents are told to open the folder. There are no exceptions: moshpit commits its
 # own records on main, not on a task branch.
-# The other names are files and folders whose content tools on the person's computer (an editor, a shell, a git hook
-# manager) can run by themselves. moshpit's own agents load none of them (tests/test_cli_project_files.py).
+# The other names are files and folders that tools on the person's computer (an editor, a shell, a git hook or version
+# manager) can run by themselves, and the settings of agent tools. moshpit's own agents load none of them
+# (tests/test_cli_project_files.py).
 CONFIG_NAMES = (  # in any folder
-    "mcp.json", ".mcp.json", ".claude", ".vscode", ".idea", ".husky", ".devcontainer", ".devcontainer.json", ".envrc",
-    ".pre-commit-config.yaml", ".lefthook", ".lefthook-local",
+    ".vscode", ".idea", ".husky", ".devcontainer", ".devcontainer.json", ".envrc", ".pre-commit-config.yaml",
+    ".lefthook", ".lefthook-local", ".mise",
     *(f"{dot}lefthook{local}.{end}" for dot in ("", ".") for local in ("", "-local")
-      for end in ("yml", "yaml", "toml", "json", "jsonc")))
+      for end in ("yml", "yaml", "toml", "json", "jsonc")),
+    "mcp.json", ".mcp.json", ".claude", ".cursor", ".codex", ".gemini", ".opencode")  # settings of agent tools
+# What an exact name cannot say, in any folder: mise config files and folders, and VS Code workspace files.
+CONFIG_PATTERN = re.compile(r"(^|/)(\.?mise(\.[^/]*)?\.toml|mise/config(\.[^/]*)?\.toml|\.config/mise"
+                            r"|[^/]*\.code-workspace)(/|$)")
+LINK_PARENTS = ("mise", ".config")  # a link with one of these names can stand for the first part of a pattern
 DIFF_LINES, DIFF_CHARS = 400, 20_000  # what the card shows of such a change; it names the files that do not fit
 
 
@@ -140,10 +146,16 @@ class ConfigChange:
 
 
 def _is_config(path: bytes) -> bool:
-    """True for the definition folder, for a name in CONFIG_NAMES, and for anything inside them: a folder can take the
-    place of a file."""
-    parts = _plain(path.decode(errors="replace")).split("/")
-    return parts[0] == DEFINITION or any(p in CONFIG_NAMES for p in parts)
+    """True for the definition folder, for a name in CONFIG_NAMES or CONFIG_PATTERN, and for anything inside them: a
+    folder can take the place of a file."""
+    name = _plain(path.decode(errors="replace"))
+    parts = name.split("/")
+    return parts[0] == DEFINITION or any(p in CONFIG_NAMES for p in parts) or bool(CONFIG_PATTERN.search(name))
+
+
+def _leads_to_config(link: bytes) -> bool:
+    """True when the config can be behind this link."""
+    return _is_config(link) or _plain(link.decode(errors="replace")).split("/")[-1] in LINK_PARENTS
 
 
 def _names(changes: list[Change]) -> list[str]:
@@ -236,7 +248,7 @@ def config_changes(repo: Path | str, main_sha: str, seen: Preview) -> ConfigChan
     others: list[Change] = []
     for c in seen.changes:
         (config if _is_config(c.path) else others).append(c)
-    if not any(_is_config(p) for p in links):
+    if not any(_leads_to_config(p) for p in links):
         others = []
     raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config + others)
     return ConfigChange(_names(config + others), hashlib.sha256(raw).hexdigest(), *_diff(repo, main_sha, seen.tree, config + others))
