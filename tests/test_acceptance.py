@@ -312,7 +312,7 @@ def test_prune_keeps_the_newest_and_the_failures(tmp_path):
     for name, outcome in [("a", "pass"), ("b", "fail"), ("c", "pass"), ("d", "pass")]:
         (tmp_path / "S1" / name).mkdir(parents=True)
         (tmp_path / "S1" / name / "result.json").write_text(json.dumps({"outcome": outcome}))
-    acceptance.prune(tmp_path / "S1")
+    acceptance.prune(tmp_path, ("S1",))
     assert sorted(p.name for p in (tmp_path / "S1").iterdir()) == ["b", "d"]
 
 
@@ -515,7 +515,7 @@ def test_prune_keeps_five_failures_and_runs_in_progress(tmp_path):
     (d / "zlast").mkdir()
     (d / "zlast" / "result.json").write_text(json.dumps({"outcome": "pass"}))
     (d / "zrunning").mkdir()                                   # no result yet, just made: a run in progress
-    acceptance.prune(d)
+    acceptance.prune(tmp_path, ("S1",))
     assert sorted(p.name for p in d.iterdir()) == ["f3", "f4", "f5", "f6", "f7", "zlast", "zrunning"]
 
 
@@ -664,6 +664,7 @@ def test_a_scenario_start_refused_as_busy_is_queued_and_made_at_run_end_with_the
         await tools.scenarios_write("R-1", f.scenarios, None)
         if len(runs) == 1:
             await hold_open(release)  # the only po-agent stays busy while the PO rejects
+            raise RuntimeError("the writer died")  # its end drains the queue; a person's stop would hold its work
 
     f.script.on["po-agent"] = po
     gate = to_scenario_gate(f)
@@ -672,9 +673,6 @@ def test_a_scenario_start_refused_as_busy_is_queued_and_made_at_run_end_with_the
             "the restart is queued, not lost, and not counted")
     assert len(runs) == 1 and "S2 should use a negative sum" in queued(f)[0]["payload"]
     release.set()
-    for rid in po_run_ids(f):  # a fake run may wait for more messages when its turn is over; its end drains the queue
-        r = f.post(f"/runs/{rid}/stop")
-        assert r.status_code == 202 or r.json()["error"]["code"] == "RUN_NOT_ACTIVE", r.text  # it may have ended itself
     f.until(lambda: len(runs) == 2, "the scenario writer started when the run ended")
     assert "S2 should use a negative sum" in runs[1]
     f.until(lambda: queued(f) == [], "queue empty")

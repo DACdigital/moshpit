@@ -621,9 +621,10 @@ def test_next_start_then_answer_then_sign_then_wait(flow):
     assert n["progress"] == {"done": 0, "total": 12, "label": "0 of 12 brief and architecture sections"}
 
     # two open analyst questions -> answer, with the count
+    tasks = []  # hold the task references: an unreferenced task can be collected before it finishes (RUF006)
     async def asker(client, text, tools):
-        asyncio.create_task(tools.ask("Who decides?", [], None))
-        asyncio.create_task(tools.ask("Which phase first?", ["A", "B"], "A"))
+        tasks.append(asyncio.create_task(tools.ask("Who decides?", [], None)))
+        tasks.append(asyncio.create_task(tools.ask("Which phase first?", ["A", "B"], "A")))
 
     f.script.on["analyst"] = asker
     f.script.on["architect"] = lambda *a: asyncio.sleep(0)

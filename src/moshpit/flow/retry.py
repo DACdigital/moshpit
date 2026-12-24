@@ -7,6 +7,8 @@ That list is one allow-list here, read by the service function and by the home c
 import json
 import sqlite3
 
+from moshpit import stops
+
 VIA = "review step"  # what review_step_failed writes on the transition
 LEAD_CAP = 2  # lead retries per task since a person last acted on it
 
@@ -23,8 +25,11 @@ def stuck_via(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
 
 def review_step_stuck(c: sqlite3.Connection, pid: str, tid: str) -> bool:
     """The task is stuck and the review step is why."""
-    row = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
-    return bool(row) and row["status"] == "stuck" and stuck_via(c, pid, tid) == VIA
+    row = c.execute("SELECT status, status_before_stuck FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
+    if not row or row["status"] != "stuck":
+        return False
+    via = stuck_via(c, pid, tid)  # or a person's stop took it out of review
+    return via == VIA or (via == stops.VIA and row["status_before_stuck"] == "review")
 
 
 def lead_retries(c: sqlite3.Connection, pid: str, tid: str) -> int:
