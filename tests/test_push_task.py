@@ -432,7 +432,7 @@ def test_a_server_whose_main_cannot_be_read_refuses_the_push(w):
 @pytest.mark.parametrize(("call", "outcome", "code"), [
     (SERVER_MAIN, "refused", "SERVER_MAIN_UNREADABLE"), (LS_REMOTE, "failed", "REMOTE_FAILED"),
     (PUSH, "failed", "REMOTE_FAILED")], ids=["server-main", "ls-remote", "push"])
-def test_a_call_that_fails_is_reported_without_the_servers_text(w, monkeypatch, call, outcome, code):
+def test_a_call_that_fails_is_reported_without_the_servers_text(w, monkeypatch, caplog, call, outcome, code):
     w.task()
     (w.dir / "calls").touch()
     real = w.dir / "ssh"
@@ -444,7 +444,8 @@ def test_a_call_that_fails_is_reported_without_the_servers_text(w, monkeypatch, 
     monkeypatch.setattr(gitsafe, "SSH", str(bad))
     out = w.push()
     assert (out["outcome"], out["code"]) == (outcome, code) and "exit 128, id " in out["text"]
-    assert KEY not in str([out, w.rows()]) and "forge.invalid" not in str([out, w.rows()])
+    said = str([out, w.rows(), caplog.text])
+    assert KEY not in said and "forge.invalid" not in said and str(w.dir) not in said
     assert BRANCH not in w.refs() and mirror_remote.pushed_sha(w.data, "p", "main", remote=URL, ref=BRANCH) is None
 
 
@@ -597,14 +598,15 @@ def test_a_push_that_worked_stays_ok_when_moshpit_cannot_note_it(w, monkeypatch)
     assert out["outcome"] == "ok" and "could not note this push" in out["text"] and w.refs()[BRANCH] == sha
 
 
-def test_a_push_that_worked_stays_ok_when_the_audit_row_cannot_be_written(w, monkeypatch):
+def test_a_push_that_worked_stays_ok_when_the_audit_row_cannot_be_written(w, monkeypatch, caplog):
     sha = w.task()
 
     def boom(*a, **k):
         raise RuntimeError(f"disk full {KEY}")
     monkeypatch.setattr(audit, "record", boom)
     out = w.push()
-    assert out["outcome"] == "ok" and "audit row could not be written" in out["text"] and KEY not in out["text"]
+    assert out["outcome"] == "ok" and "audit row could not be written (RuntimeError)" in out["text"]
+    assert KEY not in str(out) + caplog.text and "RuntimeError" in caplog.text
     assert w.refs()[BRANCH] == sha and not w.conn.in_transaction
 
 

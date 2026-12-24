@@ -210,5 +210,5 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, r
         except Exception as e:  # the push outcome stands; only the row is missing
             conn.rollback()
             log.warning("the audit row of a task push is missing: %s", type(e).__name__)
-            text = f"{text} The audit row could not be written.".strip()
+            text = f"{text} The audit row could not be written ({type(e).__name__}).".strip()
     return {"ok": outcome in ("ok", "skipped", "off"), "outcome": outcome, "code": code, "text": text, "first": first}

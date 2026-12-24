@@ -216,7 +216,7 @@ def test_a_planted_section_is_not_in_the_reason_the_audit_or_the_bus(sx):
 @pytest.mark.parametrize("gate", ["open", "closed"])
 @pytest.mark.parametrize("over,outcome", [({}, "pushed"), ({"branches": ["task/*"]}, "refused"), ({"remote": []}, "refused")],
                          ids=["pushed", "not allowed", "no remote"])
-def test_a_main_push_whose_audit_row_cannot_be_written_keeps_its_outcome(env, monkeypatch, gate, over, outcome):  # noqa: F811
+def test_a_main_push_whose_audit_row_cannot_be_written_keeps_its_outcome(env, monkeypatch, caplog, gate, over, outcome):  # noqa: F811
     """The merge is done, so the push must not fail the request, and the error's own text stays out of the report."""
     env.configure(**over)
     if gate == "closed":
@@ -231,5 +231,5 @@ def test_a_main_push_whose_audit_row_cannot_be_written_keeps_its_outcome(env, mo
     out = env.run(sha)
     assert out["outcome"] == outcome and out["audit_error"] == "OSError"
     assert (run_git(env.bare, "rev-parse", "main") == sha) is (outcome == "pushed")
-    assert SECRET not in everything(env, out) and not env.conn.in_transaction
+    assert SECRET not in everything(env, out) + caplog.text and not env.conn.in_transaction
     assert [e["outcome"] for e in env.bus.events if e["kind"] == "push"] == [outcome]
