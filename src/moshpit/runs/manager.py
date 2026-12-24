@@ -3184,12 +3184,6 @@ class _Tools:
             team_findings.drop(c, self.lv.project_id, finding_id, reason, self.lv.agent_id)
         return f"ok. {finding_id} is dropped."
 
-    async def finding_merge(self, keep: str, others: list[str]) -> str:
-        self._lead_only()
-        with self.m._db() as c:
-            team_findings.merge(c, self.lv.project_id, keep, others, self.lv.agent_id)
-        return f"ok. {keep} is kept."
-
     def _save_findings(self, c, findings) -> str:
         lv = self.lv
         try:

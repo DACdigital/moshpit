@@ -206,24 +206,3 @@ def drop(conn: sqlite3.Connection, project_id: str, finding_id: str, reason: str
                  actor_type="agent", actor_id=by)
     conn.commit()
 
-
-def merge(conn: sqlite3.Connection, project_id: str, keep: str, others: list[str], by: str) -> None:
-    """Close `others` as repeats of `keep`; no text is edited. All or nothing. Ends with a commit."""
-    if not isinstance(others, list) or not others or not all(isinstance(o, str) for o in others) or keep in others:
-        raise ValueError("others must list finding ids, without the one to keep")
-    db.begin_write(conn)
-    try:
-        kept = conn.execute("SELECT base_commit FROM team_finding WHERE project_id = ? AND id = ? AND state = 'active'",
-                            (project_id, keep)).fetchone()
-        if not kept or kept["base_commit"] is None:  # a not yet merged one may never reach a reader
-            raise ValueError(f"{keep} is not an active team finding of a merged task")
-        for other in dict.fromkeys(others):
-            if not conn.execute("UPDATE team_finding SET state = 'merged', state_by = ?, merged_into = ? WHERE"
-                                " project_id = ? AND id = ? AND state = 'active'", (by, keep, project_id, other)).rowcount:
-                raise ValueError(f"no active team finding {other}")
-        audit.record(conn, project_id, "merged team findings", "team_finding", keep, {"others": others},
-                     actor_type="agent", actor_id=by)
-    except Exception:
-        conn.rollback()
-        raise
-    conn.commit()

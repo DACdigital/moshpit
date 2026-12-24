@@ -1,4 +1,4 @@
-"""The lead's view of team findings: a framed list, drop, merge into one, and a count in the digest."""
+"""The lead's view of team findings: a framed list, drop, and a count in the digest."""
 
 import json
 
@@ -9,7 +9,7 @@ from moshpit.flow import team_findings
 from moshpit.workers.mcp import build_tools, tool_names
 from tests.test_team_findings_read import add, commit, store  # noqa: F401  (store is a fixture)
 
-TOOLS = {"moshpit_findings_list", "moshpit_finding_drop", "moshpit_finding_merge"}
+TOOLS = {"moshpit_findings_list", "moshpit_finding_drop"}
 
 
 def listing(store):
@@ -71,30 +71,6 @@ def test_a_refused_drop_changes_nothing(store, project, fid, reason):  # noqa: F
     assert rows(store) == before
 
 
-def test_merge_keeps_one_text_and_closes_the_others(store):  # noqa: F811
-    add(store, "T-1", "a.py", fact="first")
-    add(store, "T-2", "a.py", fact="second")
-    add(store, "T-3", "a.py", merge=False)
-    team_findings.merge(store[0], "demo", "F-2", ["F-1", "F-3"], "A-01")
-    assert rows(store) == {"F-1": ("merged", "A-01", "F-2"), "F-2": ("active", None, None),
-                           "F-3": ("merged", "A-01", "F-2")}
-    assert '"second"' in listing(store) and '"first"' not in listing(store)
-
-
-@pytest.mark.parametrize("keep, others", [
-    ("F-1", []), ("F-1", ["F-1"]), ("F-1", ["F-2", "F-9"]), ("F-9", ["F-1"]), ("F-1", "F-2"),
-    ("F-3", ["F-1"]),  # the kept one must be merged on main, or nobody would ever read it
-])
-def test_a_refused_merge_changes_nothing(store, keep, others):  # noqa: F811
-    add(store, "T-1", "a.py")
-    add(store, "T-2", "a.py")
-    add(store, "T-3", "a.py", merge=False)
-    before = rows(store)
-    with pytest.raises(ValueError):
-        team_findings.merge(store[0], "demo", keep, others, "A-01")
-    assert rows(store) == before
-
-
 def test_the_digest_has_a_count_and_no_text(store, tmp_path):  # noqa: F811
     add(store, "T-1", "a.py", fact="secret-word")
     assert "Team findings" not in build_digest(store[0], "demo", data_dir=tmp_path)
@@ -125,7 +101,7 @@ def test_a_run_that_is_not_the_lead_cannot_curate(flow):
     refused = []
 
     async def backend(client, text, tools):
-        for call in (tools.findings_list(), tools.finding_drop("F-1", "x"), tools.finding_merge("F-1", ["F-2"])):
+        for call in (tools.findings_list(), tools.finding_drop("F-1", "x")):
             with pytest.raises(PermissionError):
                 await call
             refused.append(True)
@@ -135,7 +111,7 @@ def test_a_run_that_is_not_the_lead_cannot_curate(flow):
     tid = flow.plan_and_approve_specs()[0]
     flow.until(lambda: flow.task(tid)["status"] == "ready", "ready")
     flow.ok(flow.post("/build/dispatch"))
-    flow.until(lambda: len(refused) == 3, "refused")
+    flow.until(lambda: len(refused) == 2, "refused")
 
 
 def test_the_lead_lists_drops_and_sees_the_count(flow):
