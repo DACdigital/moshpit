@@ -1,5 +1,7 @@
-"""A merge that can change what the agents are told or may run, or that brings a file which starts programs on the
-person's computer, needs a person: everything under .moshpit/, and the names of merge_guard in any folder. Real repositories; the commits are the ones a merge would take.
+"""A merge that can change what the agents are told or may run, that brings a file which tools on the person's computer
+can run, or that changes the settings of agent tools, needs a person: everything under .moshpit/, and the names of
+merge_guard in any folder.
+Real repositories; the commits are the ones a merge would take.
 The rule is in moshpit.flow.merge_guard, the check at the merge in moshpit.flow.merge."""
 
 from pathlib import Path
@@ -40,6 +42,19 @@ WRITTEN = [f".moshpit/{p}" for p in (
     "discovery/roadmap-draft.yaml", "discovery/sources/S-001.md", "discovery/verdict.md", "roadmap.yaml",
     "scenarios/R-1.md", "specs/R-1.md")]
 
+# one path or more for each name and pattern of merge_guard; the card names every one of them
+TOOL_FILES = [
+    ".vscode/tasks.json", "web/.idea/workspace.xml", ".husky/pre-commit", ".devcontainer/devcontainer.json",
+    "a/b/.devcontainer.json", ".envrc", "sub/.EnvRC", ".pre-commit-config.yaml",
+    "lefthook.yml", "sub/.lefthook.yaml", ".config/lefthook.toml", "lefthook-local.json", ".lefthook-local.jsonc",
+    ".lefthook/pre-commit/a.sh", ".lefthook-local/pre-push/b.sh",
+    "mise.toml", "sub/.Mise.toml", "mise.local.toml", ".mise.dev.toml", ".mise/tasks/a.sh", "mise/config.toml",
+    "sub/mise/config.local.toml", ".config/mise.toml", ".config/mise/conf.d/a.toml", "web/.config/mise/tasks/a",
+    "app.code-workspace", "sub/App.Code-Workspace",
+    ".claude/settings.json", "sub/.claude/agents/a.md", ".cursor/hooks.json", ".codex/config.toml",
+    ".gemini/settings.json", "sub/.opencode/plugins/a.js",
+]
+
 NEEDS_A_PERSON = {
     "the project file": ({PROJECT: (FILE, "id: other\n")}, [PROJECT]),
     "a role": ({ROLE: (FILE, "new\n")}, [ROLE]),
@@ -72,11 +87,7 @@ NEEDS_A_PERSON = {
     "a link in place of the roles, with its target": (
         {ROLE: None, ".moshpit/roles": (LINK, "../own"), "own/lead.md": (FILE, "x\n")},
         [".moshpit/roles", ROLE, "own/lead.md"]),
-    **{p: ({p: (FILE, "x\n")}, [p]) for p in (
-        ".claude/settings.json", "sub/.claude/agents/a.md", ".vscode/tasks.json", "web/.idea/workspace.xml",
-        ".husky/pre-commit", ".devcontainer/devcontainer.json", "a/b/.devcontainer.json", ".envrc", "sub/.EnvRC",
-        ".pre-commit-config.yaml", "lefthook.yml", "sub/.lefthook.yaml", ".config/lefthook.toml",
-        "lefthook-local.json", ".lefthook-local.jsonc", ".lefthook/pre-commit/a.sh", ".lefthook-local/pre-push/b.sh")},
+    "every listed name": ({p: (FILE, "x\n") for p in TOOL_FILES}, TOOL_FILES),
     "a changed tool file": ({"tools/.envrc": (FILE, "export A=2\n")}, ["tools/.envrc"]),
     "a link as a tool folder, with its target": (
         {"web/.vscode": (LINK, "../own"), "own/tasks.json": (FILE, "{}\n")}, ["web/.vscode", "own/tasks.json"]),
@@ -99,7 +110,8 @@ NEEDS_NOBODY = {
     "tool files that start nothing by themselves": {"package.json": (FILE, "{}\n"), "Makefile": (FILE, "all:\n")},
     "names close to a tool file": {n: (FILE, "x\n") for n in (
         "vscode/tasks.json", ".envrc.example", "my.devcontainer.json", "docs/lefthook.md", "my-lefthook.yml",
-        "lefthook.yml.bak", ".husky.md")},
+        "lefthook.yml.bak", ".husky.md", "docs/mise.md", "mise/readme.md", "mise/config.toml.bak", "premise.toml",
+        "mise-notes.toml", "config/mise/a.toml", ".config/miser/a.toml", "app.code-workspace.md", "cursor/hooks.json")},
 }
 
 
@@ -140,7 +152,8 @@ def test_a_file_that_git_moves_into_the_roles_with_the_folder_main_renamed(repo)
 @pytest.mark.parametrize("link, target", [
     (".moshpit/roles", "../own"), (".moshpit/Rules", "../own"), ("tools/mcp.json", "../own/lead.md"), (".moshpit", "own"),
     (".Moshpit", "own"), (".moshpit/discovery", "../own"), (".moshpit/design/accepted", "../../own/lead.md"),
-    ("sub/.husky", "../own"), (".envrc", "own/lead.md")])
+    ("sub/.husky", "../own"), (".envrc", "own/lead.md"),
+    ("mise", "own"), ("sub/.Config", "../own")])
 def test_with_a_link_in_main_every_change_counts(repo, link, target):
     gone = {p: None for p in MAIN if p.lower().startswith(link.lower() + "/")}
     found = changed(repo, {"own/lead.md": (FILE, "x\n")}, main={**gone, link: (LINK, target)})
