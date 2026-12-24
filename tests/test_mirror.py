@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import gitsafe, mirror
+from moshpit import gitsafe, mirror, mirror_remote
 from moshpit.flow.gitio import REPO_LOCK
+from tests.test_mirror_remote import KEY_LINE
 from tests.waiting import until
 
 PID = "toy"
@@ -621,6 +622,38 @@ def test_opened_refuses_a_tampered_mirror_and_leaves_no_lock_behind(made, data):
     with pytest.raises(mirror.MirrorUnavailable), mirror.opened(data, PID, MAIN):
         pytest.fail("the body must not run")
     assert _repo_lock_free() and _flock_free(mirror.lock_path(data, PID))
+
+
+SHARED_DIRS = [("mirrors", lambda data: mirror.create(data, PID, MAIN, repo_path=None), "symlink"),
+               ("known_hosts", lambda data: mirror_remote.trust_host(
+                   data, PID, KEY_LINE, confirmed_fingerprint=mirror_remote.host_key_fingerprint(KEY_LINE)), "host_key")]
+
+
+@pytest.mark.parametrize("name,make,refused", SHARED_DIRS, ids=[d[0] for d in SHARED_DIRS])
+@pytest.mark.parametrize("kind", ["good", "symlink"])
+def test_a_shared_dir_that_another_project_makes_at_the_same_moment_is_used_and_still_checked(
+        data, tmp_path, monkeypatch, name, make, refused, kind):
+    """All projects share these dirs. The other project's `mkdir` comes between this one's look and its own."""
+    shared, real, looked = data / name, os.path.lexists, []
+
+    def lexists(path):
+        if Path(path) != shared or looked:
+            return real(path)
+        looked.append(path)
+        if kind == "good":
+            shared.mkdir(mode=0o700)
+        else:
+            (tmp_path / "elsewhere").mkdir(mode=0o700)
+            shared.symlink_to(tmp_path / "elsewhere")
+        return False
+    monkeypatch.setattr(os.path, "lexists", lexists)
+    if kind == "good":
+        make(data)
+        assert list(shared.iterdir())
+    else:
+        assert _refusal(lambda: make(data)).category == refused
+        assert not list((tmp_path / "elsewhere").iterdir())
+    assert looked
 
 
 def test_create_runs_under_the_locks(data):
