@@ -1,5 +1,6 @@
 """A merge that can change what the agents are told or may run needs a person: everything under .moshpit/ but a few named
-records, and mcp.json in any folder. Real repositories; the commits are the ones a merge would take."""
+records, and mcp.json in any folder. Real repositories; the commits are the ones a merge would take.
+The rule is in moshpit.flow.merge_guard, the check at the merge in moshpit.flow.merge."""
 
 from pathlib import Path
 
