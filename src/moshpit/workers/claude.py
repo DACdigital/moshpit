@@ -21,7 +21,7 @@ import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Mapping
+from typing import Any, AsyncIterator, Callable, Mapping, cast
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -142,30 +142,46 @@ def resolve_cli() -> str:
     return _cli_path
 
 
+def forget_cli() -> None:
+    """The next `resolve_cli` looks again. `_cli_path` has its links resolved, so an update that adds a file and moves
+    a link to it is not seen through it."""
+    global _cli_path
+    _cli_path = None
+
+
 # The first CLI that keeps text in a prompt as text (`verbatim_prompts` in build_options). An older one ignores the
 # option without an error, so no run starts on it.
 MIN_CLI = (2, 1, 248)
 _CLI_VERSION = re.compile(rb"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[ \r\n]|$)")
+CLI_CLEANUP_S = 2.0  # to read off and end a version check that did not finish by itself
 
 
 async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float) -> bytes:
     """The first line of `--version` from the CLI a run would start: the same wrapper and env. b"" when there is none."""
-    proc = None
+    proc, finished = None, False
     try:
         proc = await asyncio.create_subprocess_exec(
             cli_path, "--version", env=env, cwd=os.path.dirname(cli_path), stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
-        assert proc.stdout is not None
         async with asyncio.timeout(timeout):
-            line = await proc.stdout.readline()  # ValueError for a line over the stream's limit
-            return b"" if await proc.wait() else line
+            # readline: ValueError for a line over the stream's limit.
+            line = await cast(asyncio.StreamReader, proc.stdout).readline()
+            status = await proc.wait()  # it returns only once stdout is closed too
+            finished = True
+            return b"" if status else line
     except (OSError, ValueError, TimeoutError):
         return b""
     finally:
-        if proc and proc.returncode is None:
+        if proc and not finished:
+            # The whole group, also when the CLI itself has exited: a child of it may still hold stdout.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
+            # `wait` needs stdout read to its end, and a child outside the group can hold it open for any time.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(CLI_CLEANUP_S):
+                    while await cast(asyncio.StreamReader, proc.stdout).read(65536):
+                        pass
+                    await proc.wait()
 
 
 def _uid() -> int:
@@ -868,12 +884,23 @@ class ClaudeAdapter:
         return sess.handle
 
     async def _require_new_cli(self, options: ClaudeAgentOptions) -> None:
-        """Read at every start: the CLI can be replaced while moshpit runs."""
-        line = await cli_version_line(str(options.cli_path), options.env, self.version_timeout_s)
-        found = _CLI_VERSION.match(line)
-        if found and tuple(map(int, found.groups())) >= MIN_CLI:
+        """Read at every start: the CLI can be replaced while moshpit runs. Before refusing, the CLI is looked for again,
+        and `options` then names the one that was checked."""
+        async def version() -> tuple[int, ...] | None:
+            line = await cli_version_line(str(options.cli_path), options.env, self.version_timeout_s)
+            match = _CLI_VERSION.match(line)
+            return tuple(map(int, match.groups())) if match else None
+
+        found = await version()
+        if not found or found < MIN_CLI:
+            forget_cli()
+            cli = resolve_cli()
+            if cli != options.env["MOSHPIT_CHILD_CLI"]:  # the same file has just been asked
+                options.env["MOSHPIT_CHILD_CLI"] = cli
+                found = await version()
+        if found and found >= MIN_CLI:
             return
-        have = ".".join(str(int(n)) for n in found.groups()) if found else "one whose version cannot be read"
+        have = ".".join(map(str, found)) if found else "one whose version cannot be read"
         raise RuntimeError(f"moshpit needs claude CLI {'.'.join(map(str, MIN_CLI))} or later and would start {have}: "
                            "run `uv sync` in moshpit, or `claude update` for your own CLI")
 

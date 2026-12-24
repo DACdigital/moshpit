@@ -2,6 +2,7 @@
 prints a version, started through moshpit's own wrapper."""
 
 import asyncio
+import gc
 import os
 import signal
 from pathlib import Path
@@ -69,11 +70,13 @@ def test_a_new_enough_cli_starts(tmp_path, cli, version):
 @pytest.mark.parametrize("resume", [False, True])
 @pytest.mark.parametrize("version", ["2.1.247", "2.0.999", "1.9.999", "0.0.1"])
 def test_an_old_cli_is_refused_and_the_message_says_what_to_do(tmp_path, cli, version, resume):
-    cli(printing(f"{version} (Claude Code)"))
+    asked = tmp_path / "asked"
+    cli(f"echo >> '{asked}'; {printing(f'{version} (Claude Code)')}")
     sdk = FakeSDK()
     with pytest.raises(RuntimeError) as refused:
         start(tmp_path, ClaudeAdapter(sdk), resume)
     assert not sdk.clients
+    assert asked.read_text() == "\n", "the same file, found again, is not asked twice"
     said = short_reason(f"{type(refused.value).__name__}: {refused.value}")  # as a run records it
     assert str(refused.value) in said, "cut or scrubbed"
     assert "2.1.248 or later" in said and version in said and "`uv sync`" in said and "`claude update`" in said
@@ -111,6 +114,16 @@ def ended(pid: int) -> bool:
 GOOD = printing("2.1.337")
 
 
+def open_pipes() -> int:
+    count = 0
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            count += os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:")
+        except FileNotFoundError:  # the one that listed the folder
+            pass
+    return count
+
+
 # Each script may start one child and writes its pid to "$PID". `ends`: the child is in the group of the CLI.
 @pytest.mark.parametrize("script, ends", [
     # A good version comes, but too late. The child is away from stdout: only ending the whole group ends it.
@@ -125,15 +138,19 @@ def test_a_cli_that_does_not_finish_is_refused_in_time_and_ended(tmp_path, cli, 
     cli(f"PID='{child}'; {script}")
     adapter = ClaudeAdapter(FakeSDK())
     adapter.version_timeout_s = 5  # room for a loaded machine to start the script before the limit
+    gc.disable()  # an output pipe left open must not be tidied away before it is counted
     try:
+        before = open_pipes()
         with pytest.raises(RuntimeError, match="cannot be read"):
             start(tmp_path, adapter)
+        assert not ends or open_pipes() <= before, "the output of the CLI is still open"
         pid = int(child.read_text())  # no file: the script never got as far as this, and nothing was tested
         if ends:
             until(lambda: ended(pid), "the CLI and its child are ended", 5)
         else:
             assert not ended(pid), "the start waited for a child it cannot end"
     finally:
+        gc.enable()
         if not ends and child.exists() and not ended(int(child.read_text())):
             os.kill(int(child.read_text()), signal.SIGKILL)  # this test's own child
 
