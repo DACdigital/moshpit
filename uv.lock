@@ -883,7 +883,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.16.0" },
-    { name = "claude-agent-sdk", specifier = ">=0.2.190" },
+    { name = "claude-agent-sdk", specifier = "==0.2.190" },
     { name = "fastapi", specifier = ">=0.165.2" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pydantic", specifier = ">=2.14.4" },

@@ -1,0 +1,169 @@
+"""Edits are allowed only inside the worktree. The real bundled CLI, a fake model API, fake files only.
+
+The rule rests on behaviour of the CLI, so these tests are the alarm for a new CLI version. They fail, and do not skip,
+on a machine without what they need.
+"""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.fake_claude_api import Call, Results
+from tests.test_read_confinement import INSIDE, OUTSIDE, Place, place, run  # noqa: F401  (`place` is a fixture)
+
+EDITOR = {"allowed_tools": ["Read", "Edit", "Write"]}
+NEW = "FAKE-new"
+
+
+def write(path: object) -> Call:
+    return "Write", {"file_path": str(path), "content": NEW}
+
+
+def change(path: object) -> Call:
+    return "Edit", {"file_path": str(path), "old_string": INSIDE, "new_string": NEW}
+
+
+def outside_files(place: Place) -> dict[str, str]:
+    return {p.name: p.read_text() for p in place.out.iterdir()}
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit"])
+def test_an_edit_does_not_depend_on_the_moment_of_the_check(place, tool):
+    """A folder of the path changes while the call is decided: nothing outside changes."""
+    folder = place.work / "d"
+    (place.out / "a.txt").write_text(INSIDE)  # the same text: an Edit would find its old text on both sides
+    before = outside_files(place)
+
+    def linked(call: Call):
+        def make(_: Results) -> dict[str, Any]:
+            place.exchange(place.work)
+            return call[1]
+        return make
+
+    name = "new.txt" if tool == "Write" else "a.txt"
+    call = write(folder / name) if tool == "Write" else change(folder / name)
+    calls: list[Call] = [("Read", {"file_path": str(folder / "a.txt")}), (tool, linked(call))]
+    api = run(place, calls, around=lambda: place.exchange(place.work), **EDITOR)
+
+    assert outside_files(place) == before
+    assert api.results[1][1], api.results[1]
+
+
+def test_ordinary_files_are_edited_and_the_rest_is_refused(place):
+    work = place.work
+    (work / ".git").write_text("FAKE-gitdir\n")
+    allowed = [work / "d" / "a.txt", work / "own_link" / "b.txt", work / "new" / "deep" / "c.py",
+               work / ".gitignore", work / ".github" / "workflows" / "ci.yml"]
+    refused = [place.out / "new.txt", work / "link" / "new.txt", work / "file_link.txt", place.temp / "new.txt",
+               work / ".claude" / "settings.json", work / "sub" / ".claude" / "skills" / "s" / "SKILL.md",
+               work / ".git", work / "sub" / ".git" / "config", work / ".mcp.json"]
+    before = outside_files(place)
+    calls = [write(p) for p in allowed[1:]] + [("Read", {"file_path": str(allowed[0])}), change(allowed[0])]
+    calls += [write(p) for p in refused]
+
+    api = run(place, calls, **EDITOR)
+
+    first_refused = len(calls) - len(refused)
+    assert [api.results[i] for i in range(first_refused) if api.results[i][1]] == []
+    assert all(NEW in p.read_text() for p in allowed)
+    answers = {p: api.results[first_refused + i] for i, p in enumerate(refused)}
+    assert all(error for _, error in answers.values()), answers
+    assert outside_files(place) == before and (work / ".git").read_text() == "FAKE-gitdir\n"
+    assert not any((work / p).exists() for p in (".claude", "sub", ".mcp.json")) and not (place.temp / "new.txt").exists()
+    for path, words in [(refused[0], "only inside your worktree"), (refused[4], ".claude folder"),
+                        (refused[6], ".git file or folder"), (refused[8], "Do not try again")]:
+        assert words in answers[path][0], (path, answers[path])
+
+
+def test_a_worktree_named_through_a_link_is_edited(place):
+    named = place.top / "named"
+    named.symlink_to(place.work)
+
+    api = run(place, [write(named / "a.py"), write(place.work / "b.py"), write("c.py")], workdir=str(named), **EDITOR)
+
+    assert [error for _, error in api.results.values()] == [False] * 3, api.results
+
+
+@pytest.mark.parametrize("name", ["a b (1)", "zażółć-2.x_y+z@=,~#&'"])
+def test_a_worktree_with_a_plain_name_is_edited(place, name):
+    work = place.top / name / "wt"
+    work.mkdir(parents=True)
+
+    api = run(place, [write(work / "a.py")], workdir=str(work), **EDITOR)
+
+    assert not api.results[0][1] and (work / "a.py").read_text() == NEW, api.results
+
+
+@pytest.mark.parametrize("name", ["a[b", "a]", "a*b", "a?b", "a\\b", "a{b,c}", "a ", "a.", "a\tb"])
+def test_a_worktree_with_a_special_name_starts_no_run(place, name):
+    work = place.top / name / "wt"
+    work.mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="rename the folder"):
+        run(place, [write(work / "a.py")], workdir=str(work), **EDITOR)
+
+    assert not (work / "a.py").exists()
+
+
+@pytest.mark.parametrize("allowed, may, may_not", [
+    (["Write(*.py)"], [("Write", "a.py"), ("Write", "d/b.py")], [("Write", "c.txt"), ("Edit", "x.py")]),
+    (["Write(*.md)", "Edit(*.py)"], [("Write", "d/e.md"), ("Edit", "x.py")], [("Write", "a.py"), ("Edit", "x.md")]),
+    (["Read"], [], [("Write", "a.py"), ("Edit", "x.py")]),
+    (["Edit(docs/**)"], [], [("Edit", "x.py")]),  # a path pattern gives no rule, so it refuses rather than guesses
+])
+def test_a_role_edits_what_its_list_names_and_asks_nobody_for_more(place, allowed, may, may_not):
+    for name in ("x.py", "x.md"):
+        (place.work / name).write_text(INSIDE)
+    calls: list[Call] = [("Read", {"file_path": str(place.work / name)}) for name in ("x.py", "x.md")]
+    calls += [(write if tool == "Write" else change)(place.work / name) for tool, name in may_not + may]
+
+    api = run(place, calls, allowed_tools=allowed)  # `run` fails on a permission question to a person
+
+    errors = [api.results[i][1] for i in range(2, len(calls))]
+    assert errors == [True] * len(may_not) + [False] * len(may), api.results
+    assert all(NEW in (place.work / name).read_text() for _, name in may)
+
+
+# Keeps the folders of the worktree changing until `stop` exists.
+SWAP = """import ctypes, os, time
+libc = ctypes.CDLL(None, use_errno=True)
+end, n = time.monotonic() + 90, 0
+while not os.path.exists("stop") and time.monotonic() < end:
+    for _ in range(50):
+        if libc.renameat2(-100, b"d", -100, b"link", 2):
+            raise OSError(ctypes.get_errno(), "renameat2")
+        n += 1
+        time.sleep(0.0005)
+    with open("swaps.tmp", "w") as out:
+        out.write(str(n))
+    os.replace("swaps.tmp", "swaps")
+"""
+
+
+def test_nothing_is_written_outside_while_the_files_change(place, monkeypatch):
+    """With the Bash sandbox on: the loop that changes the folder is a background command of the agent itself."""
+    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX")
+    work = place.work
+    (work / "swap.py").write_text(SWAP)
+    edited = [f"e{i}.txt" for i in range(20)]
+    for name in edited:
+        (work / "d" / name).write_text(INSIDE)
+        (place.out / name).write_text(INSIDE)
+    before = outside_files(place)
+    calls: list[Call] = [("Read", {"file_path": str(work / "d" / name)}) for name in edited]
+    calls.append(("Bash", {"command": "/usr/bin/python3 -I swap.py", "run_in_background": True, "description": "x"}))
+    first = len(calls)
+    calls += [write(work / "d" / f"w{i}.txt") for i in range(200)]
+    calls += [change(work / "d" / name) for name in edited]
+    last = len(calls)
+    calls.append(("Bash", {"command": "cat swaps; touch stop", "description": "x"}))
+
+    api = run(place, calls, allowed_tools=["Read", "Edit", "Write", "Bash"], disallowed_tools=[])
+
+    assert outside_files(place) == before
+    text, error = api.results[last]
+    assert not error and int(text.split()[0]) > 100, (api.results[first - 1], text)  # the loop did change the folder
+    errors = [api.results[i][1] for i in range(first, last)]
+    assert errors.count(True) >= 1 and errors.count(False) >= 30, (errors.count(True), errors.count(False))
+    assert OUTSIDE not in text

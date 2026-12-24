@@ -64,6 +64,17 @@ from moshpit.workers.base import (
 log = logging.getLogger(__name__)
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+# Edits are allowed only inside the worktree, and the CLI decides it, by a rule (`edit_rules`) on the path it then
+# writes. A check in moshpit would look at the path at another moment than the write, so the permission callback never
+# allows an edit: every edit call that reaches it is refused.
+ROLE_EDIT_REFUSED = "Your role may not edit this file. Do not try again."
+EDIT_OUTSIDE_REFUSED = "You may edit files only inside your worktree. Do not try again."
+CLAUDE_PATH_DENY = "You may not edit anything in a .claude folder. Do not try again."
+EDIT_REFUSED = ("This edit is not allowed: agents do not edit tool settings, shell start files or hook folders. "
+                "Do not try again.")
+# What a worktree path may hold besides letters and digits. The rule is a pattern, so another character can make it
+# match nothing, or more than the worktree.
+RULE_PATH_CHARS = frozenset(" ._-+@=,()~#&'/")
 # The CLI itself allows these in the workdir, by a rule (`build_options`) in the run's own TMPDIR, and in a few folders
 # of its own config dir, which the deny rules close. It asks moshpit about other places, and the permission callback
 # refuses every such call.
@@ -370,13 +381,45 @@ def inside(workdir: str, path: str) -> bool:
 GIT_PATH_DENY = "Never write a .git file or folder: git reads it before every command. Use git commands in Bash."
 
 
-def in_git_metadata(workdir: str, path: str) -> bool:
-    """True when `path` (inside `workdir`) has a `.git` part, as it is written or where its links lead. A worktree's
-    `.git` is a one-line file that names the git dir, so writing it gives a later git call another config."""
+def has_part(workdir: str, path: str, name: str) -> bool:
+    """True when `path` (inside `workdir`) has a part `name`, as it is written or where its links lead."""
     root = Path(workdir).resolve()
     named = root / Path(path).expanduser()
-    return any(part.lower() == ".git" for p in (named, named.resolve()) if p != root
+    return any(part.lower() == name for p in (named, named.resolve()) if p != root
                for part in (p.relative_to(root).parts if p.is_relative_to(root) else p.parts))
+
+
+def edit_refusal(workdir: str, path: str) -> str:
+    """Why an edit call was refused, in words for the agent. Only the text: the call is refused whatever this says."""
+    if path and not inside(workdir, path):
+        return EDIT_OUTSIDE_REFUSED
+    if path and has_part(workdir, path, ".git"):
+        return GIT_PATH_DENY
+    if path and has_part(workdir, path, ".claude"):
+        return CLAUDE_PATH_DENY
+    return EDIT_REFUSED
+
+
+def edit_rules(workdir: str, allowed_tools: list[str]) -> list[str]:
+    """The CLI allow rules that let a role edit its worktree, none when its list names no edit tool. An entry such as
+    `Edit(*.py)` gives the same file name pattern below the worktree; one with a folder in it gives no rule. An `Edit`
+    rule holds for every edit tool, so the hook also holds each call to the role's own list."""
+    scopes = []
+    for entry in allowed_tools:
+        name, _, arg = entry.partition("(")
+        if not arg and any(fnmatch.fnmatch(tool, name) for tool in EDIT_TOOLS):
+            scopes.append("**")
+        elif name in EDIT_TOOLS and arg.endswith(")") and "/" not in arg:
+            scopes.append(f"**/{arg[:-1]}")
+    if not scopes:
+        return []
+    roots = dict.fromkeys((os.path.realpath(workdir), os.path.abspath(workdir)))  # as it is, and as it may be named
+    for root in roots:
+        if not all(c.isalnum() or c in RULE_PATH_CHARS for c in root) or any(
+                part.endswith((" ", ".")) for part in root.split("/")):
+            raise ValueError("rename the folder: edits cannot be limited to a worktree whose path has special "
+                             "characters, such as [ ] * ? { } or a name that ends in a space or a dot")
+    return [f"Edit(/{root}/{scope})" for root in roots for scope in dict.fromkeys(scopes)]
 
 
 # The CLI's own words for a command it could not put in its sandbox. A command's output starts with "Exit code".
@@ -761,7 +804,14 @@ class ClaudeAdapter:
             if (hook_input or {}).get("tool_name") == "Agent" and ((hook_input or {}).get("tool_input") or {}).get("isolation"):
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": ISOLATION_REFUSED}}
-            if (hook_input or {}).get("tool_name") == "Bash":
+            tool = (hook_input or {}).get("tool_name")
+            if tool in EDIT_TOOLS and not _read_only(spec):  # a read-only run is refused below, with its own words
+                tool_input = (hook_input or {}).get("tool_input") or {}
+                path = tool_input.get("file_path") or tool_input.get("notebook_path")
+                if not tool_allowed(spec.allowed_tools, tool, {"file_path": path}):
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": ROLE_EDIT_REFUSED}}
+            if tool == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
                 if len(command) > MAX_COMMAND:
                     # Every parse below is capped; this refuses first, in O(1), so no command of an agent can
@@ -812,8 +862,7 @@ class ClaudeAdapter:
             # (brief, architecture, plan), and it saves plan files to ~/.claude/plans, a folder shared by every
             # project. A read-only role ("plan") instead gets no file edit tools and no plan mode tools.
             permission_mode="default",
-            # Edit tools stay out: the SDK would approve them before can_use_tool checks the path.
-            # The callback applies the role's allow list for them instead.
+            # Edit tools stay out: allowed by name they could write anywhere. `edit_rules` allows them by path.
             # Bash patterns stay out for main_checkout and read-only roles: the CLI would approve them without
             # calling the callback, so the command would run without the root prefix.
             allowed_tools=[*(t for t in spec.allowed_tools if t.split("(")[0] not in GATED_TOOLS
@@ -861,9 +910,12 @@ class ClaudeAdapter:
                                      "denyRead": ["/", *beside, *spec.closed_roots]}
             kw["sandbox"] = sandbox
         kw["cli_path"], kw["env"] = cli_launch(run_env)
+        allow = [] if _read_only(spec) else edit_rules(spec.workdir, spec.allowed_tools)
         if spec.scratch:  # the one place outside the workdir that the read tools may read
+            allow.append(f"Read(/{spec.scratch}/**)")
+        if allow:
             merged = json.loads(settings or "{}")
-            merged.setdefault("permissions", {})["allow"] = [f"Read(/{spec.scratch}/**)"]
+            merged.setdefault("permissions", {})["allow"] = allow
             settings = json.dumps(merged)
         if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
             pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
@@ -1099,10 +1151,7 @@ class ClaudeAdapter:
             return PermissionResultDeny(message=MAIN_CHECKOUT_DENY)
         if tool in EDIT_TOOLS:
             path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-            if path and not inside(sess.spec.workdir, path):
-                return PermissionResultDeny(message="Outside your worktree.")
-            if path and in_git_metadata(sess.spec.workdir, path):
-                return PermissionResultDeny(message=GIT_PATH_DENY)
+            return PermissionResultDeny(message=edit_refusal(sess.spec.workdir, path))
         if tool in READ_TOOLS:
             return PermissionResultDeny(message=READ_REFUSED)
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
