@@ -3,6 +3,7 @@
 project.yaml:
   mobile_check: {start_command: "npm run dev -- --port {port}", url: "http://127.0.0.1:{port}/", paths: ["/", "/about"],
                  viewports: [phone]}          # viewports is optional, default [phone]
+                 # start_command is an offer: it runs only after the operator accepted it (moshpit.commands)
   mobile: {required: false, decision: D-4}    # opt-out, honoured only for a live decision that mentions "mobile"
 
 A task is a frontend task when its role is frontend-dev or designer, or one of its `owns` is under ui/ or web/.
@@ -31,7 +32,7 @@ from urllib.parse import urljoin, urlparse
 
 import yaml
 
-from moshpit import audit, sandbox
+from moshpit import audit, commands, sandbox
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
 from moshpit.privacy import agent_text, short_reason
@@ -280,20 +281,26 @@ def opted_out(conn, project: dict, data: dict, actor_id: str = "moshpit") -> boo
     return False
 
 
+NOT_CONFIGURED = {"config": None, "viewports": [], "warnings": ["mobile check not configured: set mobile_check "
+                                                                "(start_command, url, paths) in project.yaml"]}
+
+
 def plan(conn, project: dict, task: dict) -> dict | None:
-    """What the merge check does for this task: None (no mobile check), or {config, viewports, warnings}.
-    `config` is None when the project did not configure the check (then only the warning is given)."""
+    """What the merge check does for this task: None (no mobile check), or {config, viewports, warnings, offers_command}.
+    `config` is None when the project did not configure the check (then only the warning is given). The text of the
+    start command stays out: checks.merge_commands adds the accepted one as `start`."""
     if not is_frontend(task):
         return None
     data = _config(project)
     if opted_out(conn, project, data):
         return None
     cfg = data.get("mobile_check")
-    if not isinstance(cfg, dict) or not str(cfg.get("start_command") or "").strip() or not cfg.get("url"):
-        return {"config": None, "viewports": [], "warnings": ["mobile check not configured: set mobile_check "
-                                                                 "(start_command, url, paths) in project.yaml"]}
+    if not isinstance(cfg, dict) or not cfg.get("url"):
+        return NOT_CONFIGURED
+    offers = bool(str(cfg.get("start_command") or "").strip())
+    cfg = {k: v for k, v in cfg.items() if k != "start_command"}
     vps = [v for v in (cfg.get("viewports") or ["phone"]) if v in VIEWPORTS] or ["phone"]
-    return {"config": cfg, "viewports": vps, "warnings": []}
+    return {"config": cfg, "viewports": vps, "warnings": [], "offers_command": offers}
 
 
 def _free_port() -> int:
@@ -369,7 +376,7 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
         base, urls = _urls(cfg, port)
     except ValueError as e:
         return {"status": "fail", "message": str(e), "findings": [], "start_failed": True}
-    job = {"start_command": str(cfg["start_command"]).replace("{port}", str(port)), "base": base, "urls": urls,
+    job = {"start": commands.substitute(spec["start"], {"port": str(port)}), "base": base, "urls": urls,
            "viewports": spec["viewports"], "chrome": chrome, "timeout": timeout}
     # The app and the checker run in ONE runner call (one sandbox, one private network namespace), so they share a
     # private loopback; the driver below starts the app, checks the pages and stops the app.
@@ -403,7 +410,11 @@ def drive(job: dict) -> dict:
             # The runner gave this process the project env. LC_CTYPE is never on that list: in the C locale python
             # sets it in its own env at start-up (PEP 538), so the app gets this env without it.
             env = {k: v for k, v in os.environ.items() if k != "LC_CTYPE"}
-            proc = sandbox.spawn_group(job["start_command"], cwd=os.getcwd(), stdout=out, env=env)
+            try:
+                proc = sandbox.spawn_group(job["start"], cwd=os.getcwd(), stdout=out, env=env)
+            except OSError as e:  # no shell runs it, so nothing else says "not found"
+                return {"status": "fail", "start_failed": True, "findings": [],
+                        "message": f"the program {job['start'][0]} could not start: {e.strerror}"}
         try:
             if not _wait_for(job["base"], proc, START_WAIT_S):
                 why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"

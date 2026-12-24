@@ -325,9 +325,9 @@ def test_scenario_names_match_whole_ids():
 def test_settings_default_on_and_off_by_project(tmp_path):
     (tmp_path / ".moshpit").mkdir()
     proj = {"repo_path": str(tmp_path)}
-    assert acceptance.settings(proj)["on"] is True and "{item}" in acceptance.settings(proj)["command"]
+    assert acceptance.settings(proj)["on"] is True and acceptance.settings(proj)["offers_command"] is False
     (tmp_path / ".moshpit" / "project.yaml").write_text("acceptance: false\nacceptance_command: x {item}\n")
-    assert acceptance.settings(proj) == {"on": False, "command": "x {item}", "viewports": ["phone", "desktop"]}
+    assert acceptance.settings(proj) == {"on": False, "offers_command": True, "viewports": ["phone", "desktop"]}
 
 
 # review ---------------------------------------------------------------------------------
@@ -485,7 +485,7 @@ def test_a_timeout_kills_the_whole_process_group_and_does_not_wait_for_pipes():
     from tests.waiting import until
     out: dict = {}
     # the sleeps outlast the wait below by far: a run that waited for them would not be done in time
-    t = threading.Thread(target=lambda: out.update(r=acceptance._run_group("sleep 300 & sleep 300", ".", {}, 1)),
+    t = threading.Thread(target=lambda: out.update(r=acceptance._run_group(["sh", "-c", "sleep 300 & sleep 300"], ".", {}, 1)),
                          daemon=True)
     t.start()
     until(lambda: "r" in out, "the timed-out group returned without waiting for its pipes")
@@ -493,17 +493,17 @@ def test_a_timeout_kills_the_whole_process_group_and_does_not_wait_for_pipes():
     assert code is None and "timed out" in text
 
 
-def test_placeholders_are_quoted_and_symlinked_evidence_is_not_copied(tmp_path):
+def test_symlinked_evidence_is_not_copied(tmp_path):
     wt, data = tmp_path / "wt", tmp_path / "data"
     wt.mkdir()
     secret = tmp_path / "secret.txt"
     secret.write_text("s")
-    cmd = ("python3 -c \"import sys, os; print(sys.argv[1]); d = sys.argv[2] + '/test-s1'; os.makedirs(d); "
-           "os.symlink(sys.argv[3], d + '/shot.png'); open(d + '/ok.png', 'w').write('x')\" {item} {evidence} " + str(secret))
-    spec = {"item": "a b;c", "command": cmd, "pid": "demo", "scenarios": [{"id": "S1"}]}
+    cmd = ["python3", "-c", "import sys, os; print(sys.argv[1]); d = sys.argv[2] + '/test-s1'; os.makedirs(d); "
+           "os.symlink(sys.argv[3], d + '/shot.png'); open(d + '/ok.png', 'w').write('x')", "{item}", "{evidence}", str(secret)]
+    spec = {"item": "R-1", "command": cmd, "pid": "demo", "scenarios": [{"id": "S1"}]}
     out = acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
-    assert out["ok"] and "a b;c" in out["log_tail"]
-    kept = sorted(p.name for p in (data / "evidence" / "demo" / "a b;c" / "S1").glob("*/*") if p.name != "result.json")
+    assert out["ok"] and "R-1" in out["log_tail"]
+    kept = sorted(p.name for p in (data / "evidence" / "demo" / "R-1" / "S1").glob("*/*") if p.name != "result.json")
     assert kept == ["ok.png"]
 
 
@@ -642,7 +642,7 @@ def test_acceptance_env_has_the_default_and_the_configured_viewports(tmp_path):
     (tmp_path / ".moshpit" / "project.yaml").write_text("acceptance_viewports: [phone, tablet, bogus]\n")
     assert acceptance.settings({"repo_path": str(tmp_path)})["viewports"] == ["phone", "tablet"]
     spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": "S1"}], "viewports": ["phone", "tablet"],
-            "command": "python3 -c \"import os;open('env.txt','w').write(os.environ['MOSHPIT_VIEWPORTS']+'|'+os.environ['MOSHPIT_VIEWPORT_SIZES'])\""}
+            "command": ["python3", "-c", "import os;open('env.txt','w').write(os.environ['MOSHPIT_VIEWPORTS']+'|'+os.environ['MOSHPIT_VIEWPORT_SIZES'])"]}
     acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
     assert (tmp_path / "env.txt").read_text() == "phone,tablet|phone=390x844,tablet=820x1180"
     assert acceptance.viewport_of("a/b-chromium-phone/x.png") == "phone" and acceptance.viewport_of("desktopless.png") is None

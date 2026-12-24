@@ -256,10 +256,11 @@ def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | Non
              "acceptance": (d.project.acceptance_command, PROJECT_FILE),
              "sandbox_hosts": (None if hosts is None else json.dumps(hosts), PROJECT_FILE),
              "seat_owner": (json.dumps(owner) if owner else None, PROJECT_FILE),
+             "mobile_start": (d.project.mobile_check and d.project.mobile_check.start_command, PROJECT_FILE),
              **{f"eval:{r.id}": (r.eval_command, _role_file(r.id)) for r in d.roles.values()}}
     wanted = {name: (text, source) for name, (text, source) in found.items() if text and text.strip()}
     for p in commands.pending(conn, pid):
-        if p["name"] != "mobile_start" and p["name"] not in wanted:  # sync does not read mobile_start
+        if p["name"] not in wanted:
             commands.withdraw(conn, pid, p["name"])
     conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
     for name, (text, source) in wanted.items():

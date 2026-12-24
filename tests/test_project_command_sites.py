@@ -4,6 +4,7 @@ moshpit's stored project config, never from the worktree's project.yaml."""
 import asyncio
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -47,8 +48,19 @@ def _worktree(repo, tmp_path):
     return wt
 
 
-def test_runner_runs_a_shell_string_in_cwd(tmp_path):
-    r = sandbox.run_project_command("pwd; echo err >&2; exit 3", kind="test", cwd=tmp_path, timeout=20)
+@pytest.mark.parametrize("start", [
+    lambda cmd, cwd: sandbox.run_project_command(cmd, kind="test", cwd=cwd, timeout=20),
+    lambda cmd, cwd: sandbox.spawn_group(cmd, cwd=cwd, stdout=subprocess.DEVNULL).wait()], ids=["run", "spawn"])
+def test_a_command_line_as_text_is_refused_and_does_not_run(tmp_path, start):
+    for text in ("echo x > ran.txt", b"echo x > ran.txt"):
+        with pytest.raises(TypeError, match="a list of arguments"):
+            start(text, tmp_path)
+    start(["sh", "-c", "echo x > as-list.txt"], tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["as-list.txt"]
+
+
+def test_runner_runs_an_argv_list_in_cwd(tmp_path):
+    r = sandbox.run_project_command(["sh", "-c", "pwd; echo err >&2; exit 3"], kind="test", cwd=tmp_path, timeout=20)
     assert r.returncode == 3 and r.stdout.strip() == str(tmp_path.resolve()) and r.stderr.strip() == "err"
     assert not r.timed_out and "err" in r.output
 
@@ -97,9 +109,9 @@ def test_setup_routes_through_the_runner(repo, rec, monkeypatch):
 def test_acceptance_routes_through_the_runner(tmp_path, rec):
     wt = tmp_path / "wt"
     wt.mkdir()
-    spec = {"item": "I-1", "pid": "p", "command": "stored-acc {item}", "scenarios": [{"id": "s1"}], "viewports": ["phone"]}
+    spec = {"item": "I-1", "pid": "p", "command": ["stored-acc", "{item}"], "scenarios": [{"id": "s1"}], "viewports": ["phone"]}
     acceptance.run({"repo_path": str(tmp_path)}, spec, wt, tmp_path / "data", task_id="T-1", commit="c", timeout=20)
-    assert rec.kinds() == ["acceptance"] and "stored-acc" in rec.calls[0][0]
+    assert rec.kinds() == ["acceptance"] and rec.calls[0][0] == ["stored-acc", "I-1"]
     assert rec.repos() == [tmp_path]
 
 
@@ -119,7 +131,7 @@ def test_render_routes_through_the_runner(tmp_path, rec, monkeypatch):
 
 def test_mobile_check_routes_through_the_runner(tmp_path, rec, monkeypatch):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/usr/bin/chrome-fake")
-    spec = {"config": {"start_command": "stored-start {port}", "url": "http://127.0.0.1:{port}/"},
+    spec = {"start": ["stored-start", "{port}"], "config": {"url": "http://127.0.0.1:{port}/"},
             "viewports": ["phone"], "warnings": []}
     mobilecheck.run_project(spec, tmp_path, repo=tmp_path / "proj", timeout=20)
     assert rec.kinds() == ["mobile"] and "stored-start" in str(rec.calls[0])
@@ -149,4 +161,3 @@ def test_an_agent_edit_of_the_worktree_project_yaml_does_not_change_what_runs(tm
     assert res["ok"] and res["reason"] == "tests_pass", res
     assert "STORED-COMMAND-RAN" in res["log_tail"] and "EDITED-COMMAND-RAN" not in res["log_tail"]
     assert not (wt / "pwned").exists()
-    assert acceptance.settings({"repo_path": str(repo)})["command"] == acceptance.DEFAULT_COMMAND

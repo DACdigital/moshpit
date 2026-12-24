@@ -117,6 +117,20 @@ class BranchSettings(Strict):
     decision: str | None = None
 
 
+class MobileCheck(Strict):
+    """The automatic mobile check of frontend tasks (flow/mobilecheck.py)."""
+    start_command: str | None = None
+    url: str | None = None
+    paths: list[str] | None = None
+    viewports: list[str] | None = None
+
+
+class MobileSettings(Strict):
+    """The opt-out of the mobile check: it counts only with a decision that says so."""
+    required: bool = True
+    decision: str | None = None
+
+
 class ProjectDef(Strict):
     id: str = Field(pattern=SLUG)
     name: str
@@ -127,6 +141,9 @@ class ProjectDef(Strict):
     # outcome review. On by default; TODO: switching it off should need a PO decision (not enforced yet).
     acceptance: bool = True
     acceptance_command: str | None = None
+    acceptance_viewports: list[str] | None = None
+    mobile_check: MobileCheck | None = None
+    mobile: MobileSettings | None = None
     # Hosts that sandboxed agent Bash may reach. None: moshpit default (package registries and GitHub).
     # [] means no network; approved dependencies are then installed by moshpit (D-29).
     # This and seat_owner are only offers: a person accepts them on the project home (see commands.py).
