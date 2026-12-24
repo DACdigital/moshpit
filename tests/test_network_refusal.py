@@ -117,6 +117,12 @@ def test_a_long_host_is_cut_in_the_middle_so_its_owner_shows():
     assert len(title) <= 200 and title.startswith(f"Allow {NET}(a.a.") and title.endswith("owner.example)")
 
 
+def test_another_long_title_is_cut_at_the_end():
+    command = "echo " + "a" * 300
+    action = {"tool": "Bash", "input": {"command": command}}
+    assert _title("risky", action, action_string(action)) == f"Allow Bash({command})"[:200]
+
+
 def test_no_recorded_decision_covers_a_network_request():
     with pytest.raises(cover.CoverError, match="one run"):
         cover.parse(f"risky {NET}(example.org)")

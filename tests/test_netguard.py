@@ -76,6 +76,11 @@ def test_every_host_is_refused_when_the_addresses_cannot_be_read(monkeypatch):
     assert why and "cannot read the addresses" in why
 
 
+def test_an_address_the_kernel_binds_is_refused_also_when_no_interface_lists_it():
+    group = "224.0.0.1"  # a multicast group: it can be bound, and no interface has it as its address
+    assert group not in netguard.own_addresses() and refusal(group) == netguard.OWN_HOST_DENY
+
+
 def test_the_addresses_of_this_computer_include_loopback_and_a_network_address():
     found = netguard.own_addresses()
     assert "127.0.0.1" in found and LAN4 in found and len(found) == len(set(found))
