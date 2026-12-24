@@ -517,6 +517,17 @@ def test_a_server_without_that_main_is_refused(made, data, key, remote, file_sea
     assert e.value.category == "no_server_main"
 
 
+def test_a_main_that_cannot_be_noted_as_seen_is_refused(made, data, key, remote, file_seam):
+    put_task_branch(made, remote)  # brings the server's main into the mirror
+    mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
+    lock = made / f"{mirror_remote.SEEN}.lock"  # what a crashed git leaves behind
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.server_main(data, PID, MAIN, remote=f"file://{remote}", key=key)
+    assert e.value.category == "git_failed"
+
+
 def test_push_runs_only_on_a_checked_mirror(made, data, key, remote, file_seam):
     put_task_branch(made, remote)
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
