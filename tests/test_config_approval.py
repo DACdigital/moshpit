@@ -37,6 +37,9 @@ IN_PROMPTS = [f".moshpit/{p}" for p in (
     "discovery/challenge.md", "discovery/estimate.yaml", "discovery/material/a.txt", "discovery/sources/S-001.md",
     "roadmap.yaml", "scenarios/R-1.md", "specs/R-1.md")]
 
+# written here and not taken from the source: a new exception needs a decision
+RECORDS = [f".moshpit/{p}" for p in ("design/accepted", "discovery/roadmap-draft.yaml", "discovery/verdict.md")]
+
 NEEDS_A_PERSON = {
     "the project file": ({PROJECT: (FILE, "id: other\n")}, [PROJECT]),
     "a role": ({ROLE: (FILE, "new\n")}, [ROLE]),
@@ -84,7 +87,7 @@ def test_a_change_of_the_project_setup_needs_a_person(repo, branch, files):
 
 NEEDS_NOBODY = {
     "code": {"a.py": (FILE, "x = 2\n")},
-    "the records nobody works from": {p: (FILE, "x\n") for p in merge_guard.RECORDS},
+    "the records nobody works from": {p: (FILE, "x\n") for p in RECORDS},
     "a deleted record": {".moshpit/design/accepted": None},
     "names that only look like it": {"roles/x.md": (FILE, "x\n"), "docs/project.yaml": (FILE, "x\n"),
                                      "my-mcp.json": (FILE, "{}\n"), "sub/.moshpit/roles/x.md": (FILE, "x\n")},
@@ -102,7 +105,7 @@ def test_any_other_change_needs_nobody_more(repo, branch):
 def test_every_file_of_the_template_needs_a_person(repo):
     top = Path(moshpit.__file__).parent / "template" / "default"
     files = [f".moshpit/{p.relative_to(top).as_posix()}" for p in top.rglob("*") if p.is_file()]
-    assert len(files) > 30 and not merge_guard.RECORDS & set(files)
+    assert len(files) > 30 and not set(RECORDS) & set(files)
     assert sorted(changed(repo, {p: (FILE, "other\n") for p in files}).files) == sorted(files)
 
 
