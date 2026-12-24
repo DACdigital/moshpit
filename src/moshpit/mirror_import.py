@@ -9,7 +9,7 @@ A task branch is a claim too, but it goes straight to `refs/heads/task/<id>`: on
 holds, and only with history in common with the mirror's main.
 
 The clone is read twice, both times inside the project-command sandbox: the sha (`gitsafe.run_agent`), then the
-objects (`gitsafe.fetch_import`). Both mirror locks are held for the whole import. A refusal is an `ImportRefused`
+objects (`gitsafe.fetch_import`). The mirror's lock is held for the whole import. A refusal is an `ImportRefused`
 with a fixed category and a fixed text, never a path or git's output. The caller writes the audit row.
 """
 
