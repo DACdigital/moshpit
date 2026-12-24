@@ -42,6 +42,8 @@ PAYLOADS = {
     "a key with an invisible character": {"body": KEY[:9] + ZWJ + KEY[9:]},
     "a letter and an invisible character before the key": {"body": "a" + ZWJ + KEY},
     "invisible characters before and inside the key": {"body": "a" + ZWJ + KEY[:9] + ZWJ + KEY[9:]},
+    "a key with an invisible character before what looks like a second one": {
+        "body": "gl" + "pat-" + "Fake0" * 2 + ZWJ + "sk-" + "Fake0" * 2},
     "invisible characters before the key and inside its start": {"body": "b" + ZWJ + "a" + ZWJ + KEY[:2] + ZWJ + KEY[2:]},
 }
 
