@@ -16,6 +16,7 @@ TAKES_ENV = {("gitsafe.py", "_read"), ("gates/autonomy.py", "_run")}
 GIT_OWN_WAY = {
     ("gitsafe.py", "run"),  # `pinned` gives the settings and the env
     ("gitsafe.py", "_git_version_text"),  # `git --version` reads no repository
+    ("gitsafe.py", "run_new"),  # a git dir being made: its env is `git_env` less the location variables, then its own
     ("integrations/push.py", "_git"),  # pins both git dirs and names its own settings on each call
 }
 TOOL_OWN_WAY = {("integrations/gitlab.py", "_glab")}  # the argv goes to `run_tool` without its first word

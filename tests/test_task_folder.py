@@ -193,15 +193,10 @@ def test_create_keeps_what_is_already_there(repo, tmp_path):
     assert (m.root / "T-3").is_symlink() and "refs/heads/task/T-3" not in refs(repo)
 
 
-def test_a_create_that_fails_leaves_nothing(repo, tmp_path, monkeypatch):
-    (repo / ".gitattributes").write_text("*.bin filter=boom\n")
+def test_a_create_that_fails_leaves_nothing(repo):
     commit(repo, "data.bin")
-    run_git(repo, "add", ".gitattributes")
-    run_git(repo, "commit", "-qm", "attributes")
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / ".gitconfig").write_text('[filter "boom"]\n\tsmudge = false\n\trequired = true\n')
-    monkeypatch.setenv("HOME", str(home))  # the person's own filters run at the checkout, as with a worktree
+    blob = run_git(repo, "rev-parse", "main:data.bin")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()  # the checkout cannot read it
     m = WorktreeManager(repo)
     with pytest.raises(WorktreeError, match="git reset"):
         m.create_own("T-1")
