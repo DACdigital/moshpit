@@ -455,7 +455,7 @@ def test_a_credential_in_old_history_is_found_when_no_server_commit_is_known(w):
 @pytest.mark.parametrize("setup_again", [True, False])
 def test_after_main_was_rewritten_on_the_server_the_old_commits_are_checked_once_setup_ran_again(w, setup_again):
     """A key was on the server's main and a person took it out by rewriting main. A task that started before that still
-    has the key in its history. Without a new setup moshpit takes the old main for known there: the README says so."""
+    has the key in its history. Without a new setup moshpit can take the old main for known there: the README says so."""
     bad = w.commit({"a.txt": f"{KEY}\n"})
     old = w.commit({"a.txt": "clean\n"})
     w.serve("main")
