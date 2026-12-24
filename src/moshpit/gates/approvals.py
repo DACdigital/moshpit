@@ -51,7 +51,8 @@ STEP_FAILED = "decision step failed"  # the audit action of a step after a decis
 MERGE_STEP = "merge"  # the step of an approved merge that was refused or failed
 # The refusals a person can clear without a new commit, so that the same approval can still merge.
 MERGE_RETRY_CODES = ("MERGE_BLOCKED", "REPO_DIRTY", "WRONG_BRANCH", "MERGE_CHECK_ERROR", "MERGE_SCAN_FAILED",
-                     "CHECKS_REQUIRED", "GIT_FAILED")
+                     "CHECKS_REQUIRED", "GIT_FAILED",
+                     "GIT_CONDITIONAL_INCLUDE")
 
 
 @dataclass
@@ -96,9 +97,11 @@ def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | 
             continue
         why = steps[aid][MERGE_STEP]
         commit = None if r["status"] == "done" else branch_commit(r["repo_path"], r["branch"])
-        if r["status"] == "done" or commit != why.get("commit"):
+        # While git is not run in the repo, no commit can be read: that says nothing about the branch having moved.
+        unread = why.get("code") == "GIT_CONDITIONAL_INCLUDE" and None in (commit, why.get("commit"))
+        if r["status"] == "done" or (commit != why.get("commit") and not unread):
             del steps[aid][MERGE_STEP]
-        elif commit and why.get("code") in MERGE_RETRY_CODES and r["status"] == "review" and r["current"]:
+        elif (commit or unread) and why.get("code") in MERGE_RETRY_CODES and r["status"] == "review" and r["current"]:
             retry.add(aid)
     return {aid: StepFailures("; ".join(d["message"] for d in by_step.values()), aid in retry) for aid, by_step in steps.items() if by_step}
 
