@@ -3,7 +3,9 @@ fail, and do not skip, on a machine without the sandbox tools."""
 
 import asyncio
 import dataclasses
+import hashlib
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -182,3 +184,35 @@ def test_a_task_run_with_its_own_git_folder_leaves_the_projects_git_dir_unchange
     assert (folder / ".git" / "objects" / "info" / "alternates").read_text() == f"{repo}/.git/objects\n", full
     assert not (folder / ".git" / "hooks" / "pre-commit").exists(), full
     assert _files(repo / ".git") == before, full
+
+
+def test_a_task_run_with_its_own_git_folder_merges_a_branch_with_a_large_file(disk):
+    """Real git-lfs: it finds the file in the project's LFS folder. CI must have it; elsewhere the test may skip."""
+    lfs = shutil.which("git-lfs")
+    if not lfs and not os.environ.get("CI"):
+        pytest.skip("git-lfs is not installed")
+    assert lfs, "git-lfs is not installed"
+    repo = init_repo(disk / "project")
+    folder = WorktreeManager(repo).create_own("T-1").path
+    shutil.copy(lfs, folder / "git-lfs")  # the run sees the system folders and its own
+
+    def git(*args, text=None):
+        return subprocess.run(["git", "-C", str(repo), *args], input=text, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    content = "large\n"
+    oid = hashlib.sha256(content.encode()).hexdigest()
+    kept = repo / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4]
+    kept.mkdir(parents=True)
+    (kept / oid).write_text(content)
+    pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(content)}\n"
+    entries = {".gitattributes": "*.bin filter=lfs\n", "big.bin": pointer}
+    tree = git("mktree", text="".join(f"100644 blob {git('hash-object', '-w', '--stdin', text=text)}\t{name}\n"
+                                      for name, text in entries.items()))
+    side = git("commit-tree", tree, "-p", "main", "-m", "side")
+    merge = ('PATH="$PWD:$PATH" git -c filter.lfs.smudge="git-lfs smudge -- %f" -c filter.lfs.required=true '
+             f"merge -q {side}")
+
+    _, ran, full = drive(disk, [merge, IN_SANDBOX], client=_every_command_allowed, work=folder, repo=repo)
+
+    assert ran == ["1"] and (folder / "big.bin").read_text() == content, full
