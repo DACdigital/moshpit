@@ -180,6 +180,7 @@ def test_the_pytest_parts_start_each_browser_once_so_that_none_is_silently_skipp
         log = (tmp_path / "log").read_text(encoding="utf-8")
         assert any("chromium.launch()" in line and "PW=/h/.cache/ms-playwright" in line for line in log.splitlines())
         assert "google-chrome --headless" in log
+        assert "timeout 60 google-chrome " in step["run"]  # a Chrome that hangs must not hold the part
 
 
 @pytest.mark.parametrize(("failures", "ok"), [(0, True), (1, True), (2, False)],
