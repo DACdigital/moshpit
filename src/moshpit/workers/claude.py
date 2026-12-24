@@ -831,6 +831,12 @@ class ClaudeAdapter:
                 raise SandboxUnavailable("a folder of the run is or holds the home folder, or is a folder agents may not "
                                          "read, so its commands cannot be isolated: move the project or the moshpit "
                                          "data folder") from None
+            try:
+                readable += project_sandbox.operator_read_paths(spec.read_paths, spec.deny_read, spec.repo)
+            except project_sandbox.BindRefused:
+                raise SandboxUnavailable("an entry of sandbox.read_paths in the user config is or holds the home folder "
+                                         "or this project, or is in a folder agents may not read: name a smaller "
+                                         "folder, or the tool itself") from None
             if _read_only(spec):
                 readable.append(run_env["CLAUDE_CODE_SHELL"])
             path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)

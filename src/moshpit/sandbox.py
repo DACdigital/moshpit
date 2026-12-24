@@ -780,6 +780,20 @@ def run_read_paths(workdir: str, own: Sequence[str], deny: Sequence[str], repo: 
     return out
 
 
+def operator_read_paths(paths: Sequence[str], deny: Sequence[str], repo: str | None = None) -> list[str]:
+    """The operator's extra read paths for the Bash of an agent run, links followed. BindRefused when one is HOME, the
+    root, above HOME or in a `deny` path, or is in or around the main checkout `repo`: that would open other tasks."""
+    home, closed = Path(os.path.realpath(Path.home())), names_and_targets([Path(d) for d in deny])
+    checkout = Path(os.path.realpath(repo)) if repo else None
+    out = [Path(os.path.realpath(p)) for p in paths]
+    for p in out:
+        if why := _unsafe_source(p, home, closed, inside_secret=True):
+            raise BindRefused(f"an extra read path {why}")
+        if checkout and (p.is_relative_to(checkout) or checkout.is_relative_to(p)):
+            raise BindRefused("an extra read path is in or around the main checkout")
+    return [str(p) for p in out]
+
+
 def python_runtime() -> list[Path]:
     """Read-only trees a python child of moshpit needs inside the sandbox: its venv, the base python, and the dir
     that holds the moshpit package (the source tree of an editable install). moshpit's own, so resolved here: the

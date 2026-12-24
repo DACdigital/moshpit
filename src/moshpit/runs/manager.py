@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops
+from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -224,6 +224,19 @@ def _claude_binaries() -> list[Path]:
             npm = next((p for p in real.parents if p.name == "@anthropic-ai"), None)
             out += [Path(found), npm or (real.parent.parent if real.parent.name == "versions" else real)]
     return out
+
+
+def extra_read_paths(c: sqlite3.Connection) -> tuple[str, ...]:
+    """`sandbox.read_paths` of the user config. Refused when the file is in the repo of a project: agents write there."""
+    try:
+        paths = userconfig.sandbox_read_paths()
+    except userconfig.ConfigError as ex:
+        raise RunError(409, "READ_PATHS", str(ex)) from None
+    file = userconfig.path().resolve()
+    if paths and any(file.is_relative_to(Path(r["repo_path"]).resolve()) for r in c.execute("SELECT repo_path FROM project")):
+        raise RunError(409, "READ_PATHS", "sandbox.read_paths works only in a user config outside every project: move "
+                       "the config file")
+    return tuple(paths)
 
 
 def ignored_env_files(repo: Path) -> tuple[str, ...]:
@@ -1550,6 +1563,7 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
+            read_paths = extra_read_paths(c) if sandbox_enabled() else ()
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
@@ -1592,7 +1606,7 @@ class RunManager:
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
-            main_checkout=task is None, read_programs=programs, repo=str(repo))
+            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths)
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,

@@ -2,6 +2,8 @@
 
     hygiene:
       no_ai_attribution: true
+    sandbox:
+      read_paths: [/home/me/.pyenv]
 
 A missing or broken file means defaults (every optional rule off).
 """
@@ -37,6 +39,38 @@ class ConfigError(Exception):
     """A config value that is present but wrong. The message names the key."""
 
 
+def _strict_section(name: str, key: str, bad: str) -> dict:
+    """The mapping `name` of the config, {} when it or the file is not there. A file or section that is there but
+    cannot be used raises ConfigError, which starts with `bad`."""
+    try:
+        data = yaml.safe_load(read_text_safe(path(), follow_symlinks=True))
+    except FileMissing:
+        return {}
+    except (OSError, ValueError, yaml.YAMLError) as e:  # ValueError: not UTF-8, too large, not a regular file
+        raise ConfigError(f"{bad}: the config file cannot be read or parsed ({type(e).__name__})") from None
+    if data is not None and not isinstance(data, dict):
+        raise ConfigError(f"{bad}: the config file is not a mapping")
+    section = data.get(name) if isinstance(data, dict) else None
+    if section is not None and not isinstance(section, dict):
+        raise ConfigError(f"{bad}: `{name}` must be a mapping (it has `{key}`), not a {type(section).__name__}")
+    return section or {}
+
+
+def sandbox_read_paths() -> list[str]:
+    """Folders and files outside the project that agent Bash may also read (`sandbox.read_paths`), for tools that
+    moshpit does not know. No key means none; a wrong value raises ConfigError. What an entry may open is checked at the
+    run start (sandbox.run_read_paths)."""
+    bad = f"sandbox.read_paths in {path().name} is invalid"
+    section = _strict_section("sandbox", "read_paths", bad)
+    paths = section.get("read_paths", [])
+    if not isinstance(paths, list):
+        raise ConfigError(f"{bad}: it must be a list of absolute paths")
+    for i, p in enumerate(paths, 1):
+        if not isinstance(p, str) or not os.path.isabs(p) or not os.path.exists(p):
+            raise ConfigError(f"{bad}: entry {i} must be the absolute path of an existing folder or file")
+    return paths
+
+
 def fs_roots() -> list[str]:
     """Folders a project may live under (`fs.roots`).
 
@@ -45,18 +79,8 @@ def fs_roots() -> list[str]:
     config must never widen access, so there is no fallback to home.
     """
     bad = f"fs.roots in {path().name} is invalid"
-    try:
-        data = yaml.safe_load(read_text_safe(path(), follow_symlinks=True))
-    except FileMissing:
-        return [str(Path.home())]
-    except (OSError, ValueError, yaml.YAMLError) as e:  # ValueError: not UTF-8, too large, not a regular file
-        raise ConfigError(f"{bad}: the config file cannot be read or parsed ({type(e).__name__})") from None
-    if data is not None and not isinstance(data, dict):
-        raise ConfigError(f"{bad}: the config file is not a mapping")
-    fs = data.get("fs") if isinstance(data, dict) else None
-    if fs is not None and not isinstance(fs, dict):
-        raise ConfigError(f"{bad}: `fs` must be a mapping (it has `roots`), not a {type(fs).__name__}")
-    if not fs or "roots" not in fs:  # no `fs`, `fs:` and `fs: {}` all mean the home folder
+    fs = _strict_section("fs", "roots", bad)
+    if "roots" not in fs:  # no file, no `fs`, `fs:` and `fs: {}` all mean the home folder
         return [str(Path.home())]
     roots = fs["roots"]
     if not isinstance(roots, list) or not roots:

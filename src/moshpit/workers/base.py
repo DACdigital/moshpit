@@ -69,6 +69,7 @@ class RunSpec:
     # other folders of moshpit the run cannot read; its own `scratch` and `uv_cache` stay open inside them.
     uv_cache: str | None = None
     closed_roots: tuple[str, ...] = ()
+    read_paths: tuple[str, ...] = ()  # what the operator opens to Bash besides: `sandbox.read_paths` of the user config
     repo: str | None = None  # the project's main checkout: no tool inside it is opened to Bash
 
 

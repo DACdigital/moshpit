@@ -75,6 +75,15 @@ With the Bash sandbox on, agent Bash reads only:
 - the run's temporary folder and uv cache
 - `uv` and `uvx`, uv's Python builds, the Playwright browsers and the active Node.js (`bin` and `lib` of a folder named after its version, as nvm makes them)
 
+- the folders and files you add in the user config (`MOSHPIT_CONFIG`), for tools moshpit does not know:
+
+  ```yaml
+  sandbox:
+    read_paths: [/home/me/.pyenv, /home/me/.local/bin/just]
+  ```
+
+  Give absolute paths of real folders, not of links. Agents of every project can then read all of it, so name the smallest folder that works. The tool must also be on the `PATH` of moshpit. A change counts from the next run start. No run starts when an entry is missing, is or holds the home folder or the project, or is in a folder agents may not read, or when the config file is inside a project.
+
 The home folder and the rest of the disk are hidden, and so are the git-ignored `.env` and `.env.*` files of the main checkout that exist when the run starts. `/tmp` is empty for each command. Your global git config does not apply: when a run starts, moshpit gives the repo a neutral git name and email if it has none, and your own commits in that repo then use them too. Agents can still read all of `.git`, with every branch and `.git/config`, so do not keep a token in a remote URL.
 
 Main settings, all optional:

@@ -64,6 +64,7 @@ src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(
 src/moshpit/privacy.py :: return agent_text((isinstance(e, OSError) and e.strerror) or str(e)) :: response; this is the scrubber itself
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))}) :: event; scrubbed by short_reason
 src/moshpit/runs/manager.py :: return _short_reason(e.message if isinstance(e, RunError) else f"{type(e).__name__}: {e}") :: stored field; scrubbed by short_reason
+src/moshpit/runs/manager.py :: raise RunError(409, "READ_PATHS", str(ex)) from None :: response; a ConfigError is moshpit's own text
 src/moshpit/runs/routes.py :: problem = e.problems[0] if isinstance(e, LoadError) else str(e) :: response
 src/moshpit/workers/claude.py :: self._emit(sess, "error", kind="crashed", message=short_reason(f"{type(e).__name__}: {e}")) :: event; scrubbed by short_reason
 src/moshpit/worktree.py :: raise WorktreeError(f"could not make the worktree folder: {e}") from None :: response; a ReadError names the failing part only, never a path
