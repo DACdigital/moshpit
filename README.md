@@ -43,7 +43,7 @@ git-lfs works when the project's own config sets it up: run `git lfs install --l
 
 A project with its own merge driver is refused too: remove the entry with `git config --local --unset-all merge.<name>.driver`, and git uses its normal merge.
 
-moshpit's git calls do not read your user git config, except `safe.directory`, `core.excludesFile`, the line ending settings (`core.autocrlf`, `core.eol`, `core.safecrlf`) and the standard git-lfs filter. What a project sets itself wins over them.
+moshpit's git calls do not read your user git config, except `safe.directory`, `core.excludesFile`, `core.attributesFile`, the line ending settings (`core.autocrlf`, `core.eol`, `core.safecrlf`) and the standard git-lfs filter. What a project sets itself wins over them.
 
 ### Linux sandbox
 

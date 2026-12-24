@@ -65,16 +65,21 @@ def _common_dir(path: Path | str) -> Path | None:
 
 
 # What moshpit's git calls still take from the user's global config: whose folders git may work in, and what decides
-# whether a file of a checkout counts as changed or new. `git lfs install` writes its filter there.
-GLOBAL_KEPT = ("safe.directory", "core.excludesfile", "core.autocrlf", "core.eol", "core.safecrlf")
+# whether a file of a checkout counts as changed or new, or which attributes it has. `git lfs install` writes its
+# filter there.
+GLOBAL_KEPT = ("safe.directory", "core.excludesfile", "core.attributesfile", "core.autocrlf", "core.eol", "core.safecrlf")
+
+
+def _with_user_config(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` with the user's global config read again: for a call that only reads config."""
+    return {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"}
 
 
 def _keep_global(repo: Path | str, env: dict[str, str]) -> dict[str, str]:
     """Add to `env`, in git's order, the entries of the global config that `GLOBAL_KEPT` and the standard git-lfs filter
     name. They are read as git reads them for `repo`, so that an `includeIf` of the user still counts. They end up in
     command scope, which beats the repository's config: a key that the repository sets itself is left out."""
-    listed = _listed(Path(repo), {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"},
-                     "config", "--includes", "--show-scope", "-z", "--list")
+    listed = _listed(Path(repo), _with_user_config(env), "config", "--includes", "--show-scope", "-z", "--list")
     entries = []  # (scope, key, value); a key without a value means true
     for scope, entry in zip(listed[0::2], listed[1::2], strict=False):  # the output ends in a NUL
         key, separator, value = entry.partition("\n")
@@ -431,7 +436,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
                                "config does not set up git-lfs, so agents would store these files without it and say "
                                "nothing. Run `git lfs install --local` in the project.")
                 # `filter=` runs a filter only when the config has a section with the empty name
-                elif name or _read(folder, env, "config", "--get-regexp", r"^filter\.\.").returncode == 0:
+                elif name or _read(folder, _with_user_config(env), "config", "--get-regexp", r"^filter\.\.").returncode == 0:
                     scope = "" if of_project else " in any of your projects"
                     refuse(f"with a git filter it cannot run: `{name}`, named in {file}. Agents cannot run it, and "
                            f"git would skip it without an error. Only if the filter does not protect secrets{scope}: "
