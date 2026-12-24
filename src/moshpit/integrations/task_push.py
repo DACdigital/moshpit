@@ -142,7 +142,8 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
         try:
             server = mirror_remote.server_main(*at, **net)
         except mirror_remote.RemoteFailed as e:
-            raise _Stop("refused", "SERVER_MAIN_UNREADABLE", _failed("the server's main branch could not be read", e)) from None
+            text = _failed("the server's main branch could not be read", e)
+            raise _Stop("refused", "SERVER_MAIN_UNREADABLE", text) from None
         _scan(m, server.base, sha)
         ahead = mirror_remote.count_ahead(*at, base=server.base, start=start, sha=sha)
         there = mirror_remote.ls_remote(*at, **net).get(ref)
@@ -169,16 +170,18 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
 
 
 def _told_before(conn: sqlite3.Connection, pid: str, task_id: str, code: str) -> bool:
-    return conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?"
-                        " AND json_extract(detail, '$.code') = ? LIMIT 1", (pid, ACTION, task_id, code)).fetchone() is not None
+    row = conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?"
+                       " AND json_extract(detail, '$.code') = ? LIMIT 1", (pid, ACTION, task_id, code)).fetchone()
+    return row is not None
 
 
 def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str) -> dict:
     """Push the commit `sha`, which run `run_id` made and moshpit imported, as the branch of the task. Never raises.
 
     Returns {ok, outcome, code, text, first}. `outcome` is ok, skipped, refused, failed or off. `text` is for the person.
-    `first` is False when this task was already refused with the same `code`, so a caller shows it once. Every outcome but
-    off writes one audit row. The caller holds no repo lock and no DB transaction: with one open, nothing is pushed."""
+    `first` is False when an earlier push of this task ended with the same `code`: a caller shows such a text
+    once. Every outcome but off writes one audit row. The caller holds no repo lock and no DB transaction: with a
+    transaction open, nothing is pushed."""
     if conn.in_transaction:  # the audit write needs the lock; a rollback would drop the caller's work
         return {"ok": False, "outcome": "failed", "code": "IN_TRANSACTION", "first": True,
                 "text": "a database transaction is open; nothing was pushed"}
