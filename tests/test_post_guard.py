@@ -41,6 +41,8 @@ PAYLOADS = {
     "a new field": {"body": "x", "later": {"deep": [KEY]}},
     "a key with an invisible character": {"body": KEY[:9] + ZWJ + KEY[9:]},
     "a letter and an invisible character before the key": {"body": "a" + ZWJ + KEY},
+    "invisible characters before and inside the key": {"body": "a" + ZWJ + KEY[:9] + ZWJ + KEY[9:]},
+    "invisible characters before the key and inside its start": {"body": "b" + ZWJ + "a" + ZWJ + KEY[:2] + ZWJ + KEY[2:]},
 }
 
 
@@ -53,10 +55,12 @@ def test_no_call_starts_with_a_credential_in_its_text(tmp_path, tool, payload):
     assert KEY[:12] not in str(e.value) and "GitHub token" in str(e.value)
 
 
-def test_a_commit_id_is_no_credential(tmp_path):
+@pytest.mark.parametrize("text", ["Fixed in " + "a1" * 20, f"a{ZWJ}b ri{ZWJ}sk-learn", "xx" + KEY[:9] + ZWJ + KEY[9:]],
+                         ids=["a commit id", "a word", "a key shape inside a word"])
+def test_a_text_without_a_credential_is_sent(tmp_path, text):
     ran = []
     forge.run_tool(lambda *a, **k: ran.append(1), "gh", ["api", "x", "--input", "-"],
-                   stdin=json.dumps({"body": "Fixed in " + "a1" * 20}), token="FAKE", data_dir=tmp_path)
+                   stdin=json.dumps({"body": text}), token="FAKE", data_dir=tmp_path)
     assert ran == [1]
 
 

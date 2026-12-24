@@ -10,7 +10,7 @@ import yaml
 
 from moshpit import stops
 from moshpit.flow import forge_flow
-from moshpit.integrations import forge_config
+from moshpit.integrations import forge_config, task_push
 from tests.conftest import run_git
 from tests.forge_helpers import write_token
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
@@ -229,6 +229,13 @@ def test_after_the_stop_of_the_task_the_stored_push_opens_the_pull_request(p):
     assert p.push()["code"] == "NO_NEW_COMMITS" and p.open()["ok"] and len(p.gh.prs) == 1
 
 
+def test_only_the_commit_on_the_server_waits_for_a_stopped_task(p):
+    waits = lambda sha: task_push.waits_for_task(p.conn, "p", "T-1", sha)  # noqa: E731
+    assert not waits(p.sha)
+    STOPS["task stopped"][0](p)
+    assert waits(p.sha) and not waits("a" * 40)  # another commit still has to be pushed
+
+
 # ---------------------------------------------------------------- in the app
 
 
@@ -260,6 +267,40 @@ def test_a_run_that_ends_opens_the_pull_request_and_a_kill_only_delays_it(forge,
     f.until(lambda: gh.prs, "the pull request")
     f.until(lambda: f.sql("SELECT pr_number FROM task WHERE id = ?", tid)[0]["pr_number"], "it is noted")
     assert [pr["head"] for pr in gh.prs] == [f"task/{tid}"] and f.get("/next").json()["not_pushed"] == []
+
+
+@needs_sandbox
+def test_a_stop_of_the_task_delays_its_pull_request_and_replays_write_nothing(forge):  # noqa: F811
+    f, gh = forge.f, FakeGh()
+    flow, stopped = f.c.app.state.flow, []
+
+    def runner(argv, **k):
+        if not stopped and argv[1:3] != ["pr", "list"]:
+            stopped.append(f.sql("SELECT id FROM task")[0]["id"])
+            with flow.conn() as c:
+                stops.stop_work(c, "demo", stopped[0])
+                c.commit()
+        return gh(argv, **k)
+    flow.pr_runner = runner
+    configure(forge.data, "demo", forge.key)
+    f.ok(f.c.put("/v1/projects/demo/autonomy", json={"autonomy": "autonomous"}))
+    tid = build_one(f)[0]
+    f.until(lambda: forge.held(), "the step waits")
+
+    def replay():
+        f.c.portal.call(flow._replay_held)
+        f.until(lambda: not flow.background, "the steps are over")
+    f.until(lambda: not flow.background, "the steps are over")
+    rows, step = len(forge.rows()), forge.held()
+    replay()
+    replay()
+    assert stopped == [tid] and gh.prs == [] and len(forge.rows()) == rows and forge.held() == step
+    with flow.conn() as c:
+        stops.lift_work(c, "demo", tid)
+        c.commit()
+    replay()
+    replay()
+    assert [pr["head"] for pr in gh.prs] == [f"task/{tid}"] and forge.held() == []
 
 
 @needs_sandbox
