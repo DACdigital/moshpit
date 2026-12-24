@@ -2,6 +2,7 @@
 On a phone and on a desktop, on the real server with a fake agent SDK."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -12,6 +13,12 @@ from tests.waiting import until
 
 PROMPT = "/v1/projects/demo/prompts/role/backend-dev"
 WORKER = "A-05"
+
+
+def answer(tool, args):
+    """In its own thread: playwright keeps an event loop in this one."""
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(lambda: asyncio.run(tool.handler(args))).result(timeout=30)
 
 
 def set_gate(site, mode):  # noqa: F811
@@ -34,7 +41,7 @@ def tool(site, lead=False):  # noqa: F811
     found = {t.name: t for t in build_tools(run, lead, "lead" if lead else "backend-dev")}["moshpit_propose_prompt"]
 
     def call(text, reason="two bugs came back", kind="role", id="backend-dev"):
-        out = asyncio.run(found.handler({"kind": kind, "id": id, "text": text, "reason": reason}))
+        out = answer(found, {"kind": kind, "id": id, "text": text, "reason": reason})
         return out["content"][0]["text"], bool(out.get("is_error"))
     return call
 
@@ -59,7 +66,7 @@ def test_a_person_sees_the_whole_change_and_approves_it(site, page):  # noqa: F8
     old = now(site)["text"]
     rules = [f"Rule {n}: " + "test the edge cases of every change " * 4 for n in range(40)]
     said, error = tool(site)("\n".join(["<b>Test first.</b>", *rules]))
-    assert not error and "AP-1" in said and "human" in said
+    assert not error and "AP-1" in said and "human" in said, said
     c = card(page, site)
     expect(c).to_contain_text("Prompt change")
     expect(c).to_contain_text("Proposed by Garage Gus (A-05)")
@@ -128,7 +135,7 @@ def test_the_agent_hears_who_decides_and_why_a_proposal_is_refused(site):  # noq
 def test_the_lead_can_propose_for_the_source_fetcher_but_the_fetcher_cannot(site):  # noqa: F811
     call = tool(site, lead=True)
     said, error = call("Read one page at a time.", id="fetcher")
-    assert not error and "human" in said
+    assert not error and "human" in said, said
 
 
 @pytest.mark.parametrize("missing", ["kind", "id", "text", "reason"])
@@ -138,4 +145,4 @@ def test_a_call_without_a_field_is_an_error_the_agent_can_read(site, missing):  
     t = {x.name: x for x in build_tools(run, False, "backend-dev")}["moshpit_propose_prompt"]
     args = {"kind": "role", "id": "backend-dev", "text": "New.", "reason": "why"}
     del args[missing]
-    assert asyncio.run(t.handler(args))["is_error"]
+    assert answer(t, args)["is_error"]

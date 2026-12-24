@@ -58,6 +58,7 @@ def site(tmp_path, repo, monkeypatch):
     app, sdk = create_app(tmp_path / "db" / "m.db", ui_dist=DIST), FakeSDK()
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), FakeGate(), tmp_path / "data",
                                 auth_check=False, idle_nudge=False)
+    app.state.runs.flow = app.state.flow
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
