@@ -190,6 +190,7 @@ jobs:
 
   git-matrix-part:
     # The required checks are the `git matrix (...)` jobs below. A red part of either git turns both red.
+    # On a pull request each git is one job, to keep the number of jobs down; on a push it is three parts.
     # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of
     # Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest job above runs the suite on the
     # runner's own git; this job pins the range. A skipped test would hide a git difference, so the `git matrix` job
@@ -207,11 +208,13 @@ jobs:
       run:
         shell: bash  # the container's default shell is sh, which has no pipefail
     timeout-minutes: 45
+    env:
+      PARTS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
     strategy:
       fail-fast: false
       matrix:
         git: ["2.43", "latest"]
-        part: [1, 2, 3]
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3]') }}
     steps:
       - name: Install git (apt 2.43, or the latest from the git-core PPA)
         env:
@@ -319,6 +322,8 @@ jobs:
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    env:
+      PARTS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
     strategy:
       fail-fast: false
       matrix:

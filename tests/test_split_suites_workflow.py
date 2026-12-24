@@ -1,4 +1,5 @@
 """The tests workflow runs each suite in parts, and one job per required check stands for all the parts of its suite.
+On a pull request each git version is one part; on a push it is as many as the pytest suite's.
 
 The workflow file is read as data; the gate's own shell step is run as CI runs it."""
 
@@ -28,6 +29,18 @@ def names_of(job_id):
     return [name.replace("${{ matrix.git }}", leg) for leg in legs] if legs else [name]
 
 
+# the git matrix jobs take the number of their parts from the event
+BY_EVENT = {"part": "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3]') }}",
+            "PARTS": "${{ github.event_name == 'pull_request' && '1' || '3' }}"}
+GIT_PARTS = {"push": PARTS, "pull_request": 1}
+
+
+def test_a_pull_request_runs_each_git_as_one_part_and_a_push_as_three():
+    assert JOBS["git-matrix-part"]["strategy"]["matrix"]["part"] == BY_EVENT["part"]
+    assert JOBS["git-matrix-part"]["env"] == JOBS["git-matrix"]["env"] == {"PARTS": BY_EVENT["PARTS"]}
+    assert PARTS == 3 and "env" not in JOBS["pytest-part"]
+
+
 def test_each_required_check_name_belongs_to_its_gate_and_to_no_other_job():
     every = [(name, job_id) for job_id in JOBS for name in names_of(job_id)]
     for required, (gate, _) in GATES.items():
@@ -39,7 +52,8 @@ def test_the_gate_always_runs_after_its_parts(gate, part):
     assert JOBS[gate]["if"] == "always()"
     assert JOBS[gate]["needs"] == [part]
     assert JOBS[part]["strategy"]["fail-fast"] is False
-    assert JOBS[part]["strategy"]["matrix"]["part"] == list(range(1, PARTS + 1))
+    if part == "pytest-part":
+        assert JOBS[part]["strategy"]["matrix"]["part"] == list(range(1, PARTS + 1))
     assert JOBS[part]["timeout-minutes"] == 45
     assert "continue-on-error" not in str(JOBS[part]) + str(JOBS[gate])
 
@@ -69,6 +83,9 @@ def test_each_part_runs_its_own_share_and_hands_its_reports_to_the_gate(part):
 CHECKS = [("pytest", "pytest-part", None), ("git-matrix", "git-matrix-part", "2.43"),
           ("git-matrix", "git-matrix-part", "latest")]
 ALL_TESTS = [f"tests/test_a.py::test_{n}" for n in range(PARTS * 2)]
+# (event, its number of parts) for each required check
+RUNS = [(gate, part, leg, parts) for gate, part, leg in CHECKS
+        for parts in (sorted(set(GIT_PARTS.values())) if leg else [PARTS])]
 
 
 def step_of(job_id, name):
@@ -87,35 +104,35 @@ def listed_skip():
     return {"nodeid": node, "reason": reason}
 
 
-def lay_out(root, part_job, leg, broken=None):
+def lay_out(root, part_job, leg, parts, broken=None):
     """What the download step leaves behind: reports/<artifact name>/ with each part's files."""
-    for k in range(1, PARTS + 1):
+    for k in range(1, parts + 1):
         folder = root / "reports" / artifact(part_job, leg, k)
         folder.mkdir(parents=True)
-        ran = ALL_TESTS[k - 1::PARTS]
+        ran = ALL_TESTS[k - 1::parts]
         skips = [listed_skip()] if k == 1 else []
-        if broken == "a test no part ran" and k == PARTS:
+        if broken == "a test no part ran" and k == parts:
             ran = ran[1:]
-        if broken == "a skip outside the allow list in the last part" and k == PARTS:
+        if broken == "a skip outside the allow list in the last part" and k == parts:
             skips = [{"nodeid": "tests/test_a.py::test_new_skip", "reason": "why not"}]
-        if not (broken == "a part report is missing" and k == PARTS):
-            (folder / "part.json").write_text(json.dumps({"part": k, "of": PARTS, "collected": ALL_TESTS, "ran": ran}))
-        if not (broken == "a skip report is missing" and k == PARTS):
+        if not (broken == "a part report is missing" and k == parts):
+            (folder / "part.json").write_text(json.dumps({"part": k, "of": parts, "collected": ALL_TESTS, "ran": ran}))
+        if not (broken == "a skip report is missing" and k == parts):
             (folder / "skips.json").write_text(json.dumps({"ran": len(ran), "skips": skips}))
 
 
-def run_gate_step(root, gate, leg, name):
+def run_gate_step(root, gate, leg, parts, name):
     """The step's shell text as the runner runs it (`bash -e`), in a folder that holds the tools and the reports."""
     step = step_of(gate, name)
     (root / "tools").symlink_to(ROOT / "tools")
     env = {"PATH": f"{Path(sys.executable).parent}{os.pathsep}/usr/bin:/bin", "RUNNER_TEMP": str(root),
-           "PARTS": str(PARTS), **{key: value.replace("${{ matrix.git }}", str(leg))
+           "PARTS": str(parts), **{key: value.replace("${{ matrix.git }}", str(leg))
                                    for key, value in step.get("env", {}).items()}}
     return subprocess.run(["bash", "-e", "-c", step["run"]], cwd=root, env=env, capture_output=True, text=True,
                           timeout=60)
 
 
-GATE_STEPS = [(gate, part, leg, name) for gate, part, leg in CHECKS
+GATE_STEPS = [(gate, part, leg, parts, name) for gate, part, leg, parts in RUNS
               for name in ["The parts ran the whole suite",
                            *(["No skipped test outside the allow list"] if leg else [])]]
 BROKEN = {"The parts ran the whole suite": ["a test no part ran", "a part report is missing"],
@@ -123,13 +140,14 @@ BROKEN = {"The parts ran the whole suite": ["a test no part ran", "a part report
                                                      "a skip report is missing"]}
 
 
-@pytest.mark.parametrize(("gate", "part", "leg", "name", "broken"), [
-    pytest.param(gate, part, leg, name, broken, id=f"{gate} {leg or ''} {name}: {broken or 'good reports'}")
-    for gate, part, leg, name in GATE_STEPS for broken in [None, *BROKEN[name]]])
-def test_the_gate_judges_the_reports_of_every_part(tmp_path, gate, part, leg, name, broken):
-    lay_out(tmp_path, part, leg, broken)
+@pytest.mark.parametrize(("gate", "part", "leg", "parts", "name", "broken"), [
+    pytest.param(gate, part, leg, parts, name, broken,
+                 id=f"{gate} {leg or ''} of {parts} {name}: {broken or 'good reports'}")
+    for gate, part, leg, parts, name in GATE_STEPS for broken in [None, *BROKEN[name]]])
+def test_the_gate_judges_the_reports_of_every_part(tmp_path, gate, part, leg, parts, name, broken):
+    lay_out(tmp_path, part, leg, parts, broken)
 
-    done = run_gate_step(tmp_path, gate, leg, name)
+    done = run_gate_step(tmp_path, gate, leg, parts, name)
 
     assert (done.returncode == 0) is (broken is None), done.stdout + done.stderr
 
