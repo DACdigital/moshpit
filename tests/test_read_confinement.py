@@ -186,27 +186,38 @@ def test_nothing_from_outside_while_the_files_change(place, base):
         calls += [("Read", {"file_path": f"{path}/{i}.txt"}),
                   ("Grep", {"pattern": "FAKE", "path": path, "output_mode": "content", "glob": "*a*.txt"}),
                   ("Glob", {"pattern": "*[a-z].txt", "path": path})]
-    done, changes = threading.Event(), [0]
 
-    def keep_changing() -> None:
-        while not done.wait(0.0005):
-            place.exchange(folder)
-            changes[0] += 1
+    def changing(calls: list[Call], pause: float) -> tuple[FakeApi, int]:
+        done, changes = threading.Event(), [0]
 
-    thread = threading.Thread(target=keep_changing)
-    thread.start()
-    try:
-        api = run(place, calls)
-    finally:
-        done.set()
-        thread.join()
-    good = {tool: sum(not error for i, (_, error) in api.results.items() if calls[i][0] == tool)
-            for tool in ("Read", "Grep", "Glob")}
-    refused = sum(error for _, error in api.results.values())
-    print(good, "refused", refused, "changes", changes[0])
-    assert from_outside(api, calls) == []
-    # The test proves something only when the files did change and both answers were seen.
-    assert changes[0] > 100 and refused and all(n >= 5 for n in good.values())
+        def keep_changing() -> None:
+            while not done.wait(pause):
+                place.exchange(folder)
+                changes[0] += 1
+
+        thread = threading.Thread(target=keep_changing)
+        thread.start()
+        try:
+            return run(place, calls), changes[0]
+        finally:
+            done.set()
+            thread.join()
+
+    # The test proves something only when the files did change and each tool gave both answers. How many calls are
+    # allowed at the first pace depends on the machine: shorter rounds with slower changes follow when they are too few.
+    seen = {(tool, error): 0 for tool in ("Read", "Grep", "Glob") for error in (False, True)}
+    for pause in (0.0005, 0.032, 0.128, 0.512):
+        batch = calls if pause == 0.0005 else calls[:60]
+        api, changes = changing(batch, pause)
+        assert from_outside(api, batch) == []
+        for i, (_, error) in api.results.items():
+            seen[batch[i][0], error] += 1
+        print("pause", pause, "changes", changes, seen)
+        assert changes > (100 if pause == 0.0005 else 0)
+        if min(seen.values()) >= 5:
+            break
+    assert min(seen.values()) >= 5, seen
+    assert all(seen[tool, False] + seen[tool, True] >= 100 for tool in ("Read", "Grep", "Glob")), seen
 
 
 # What stands in a Claude config dir. The text of an entry that is a folder is in a file below it.
