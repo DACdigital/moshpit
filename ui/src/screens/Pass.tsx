@@ -167,7 +167,7 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   return (
     <div className="promptchange">
       <p className="detail">Proposed by {by ? name(by) : a.agent_id}. Why: {p.reason}</p>
-      <p className="detail">{to.length ? `Goes to ${to.map(name).join(', ')}, from the next run.` : `No agent has the role ${p.id} now.`}</p>
+      <p className="detail">{to.length ? `Goes to ${to.map(name).join(', ')}.` : `No agent has the role ${p.id} now.`} An approval counts from the next run. A run that is live now keeps the old text.</p>
       <Diff text={p.diff} />
     </div>
   )
