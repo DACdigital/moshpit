@@ -388,7 +388,7 @@ NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", 
                "-c", "log.showSignature=false", "-c", "merge.verifySignatures=false", "-c", "gpg.program=/bin/false",
                "-c", "gpg.ssh.program=/bin/false", "-c", "gpg.x509.program=/bin/false",
                "-c", "diff.submodule=short",  # git would diff inside a submodule with a second git, without PLAIN_DIFF
-               # No second git in a submodule, which would read its config, and no merge or checkout changes its files. A
+               # Keeps git out of submodules: no second git in one, and no merge or checkout changes its files. A
                # per-name `ignore` beats the first one: `gitsafe.no_programs` gives each of those the same value.
                "-c", "diff.ignoreSubmodules=dirty", "-c", "submodule.recurse=false"]
 # The git subcommands that print a diff, and the flags that keep a program of the config out of it.

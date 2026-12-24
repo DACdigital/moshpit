@@ -166,12 +166,17 @@ def test_a_submodule_is_not_entered_wherever_it_is_named(submodule, tmp_path, mo
     repo, marker, prog = submodule
     if where != "config":
         run_git(repo, "config", "--remove-section", "submodule.sm")
-    if where == "index":
+    if where in ("config", "user's config"):  # `.gitmodules` gives the name, only the config the setting
+        gitmodules(repo, (b"sm", b""))
+        run_git(repo, "commit", "-q", "-am", "plain")
+    if where == "index":  # a name that neither HEAD nor a file has
+        gitmodules(repo, (b"staged", NONE))
+        run_git(repo, "add", ".gitmodules")
         (repo / ".gitmodules").unlink()
     if where == "HEAD":
         run_git(repo, "rm", "-q", "--cached", ".gitmodules")
         (repo / ".gitmodules").unlink()
-    if where in ("user's config", "no .gitmodules line"):
+    if where == "no .gitmodules line":
         run_git(repo, "rm", "-q", "-f", ".gitmodules")
         run_git(repo, "commit", "-q", "-m", "gone")
     if where == "user's config":
@@ -212,7 +217,7 @@ def test_a_name_that_only_the_merged_branch_has_is_not_entered(submodule, merge)
 
 
 @pytest.mark.parametrize("call", [("status", "--porcelain"), ("diff", "HEAD"), ("diff", "--name-only")])
-def test_status_and_diff_stay_out_even_for_a_name_that_was_not_read(submodule, monkeypatch, call):
+def test_status_and_diff_stay_out_by_their_own_switch(submodule, monkeypatch, call):
     repo, marker, prog = submodule
     run_git(repo / "sm", "config", "filter.x.clean", str(prog))
     monkeypatch.setattr(gitsafe, "_ignore_names", lambda *args: set())
@@ -233,10 +238,11 @@ def test_a_submodule_of_a_task_worktree_is_not_entered(submodule):
     assert not marker.exists()
 
 
-def test_too_many_submodule_names_are_refused(made, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("names", [[b"n%d" % i for i in range(3)], [b"n" * 100_001]], ids=["many", "long"])
+def test_too_many_submodule_names_are_refused(made, monkeypatch, names):  # noqa: F811
     repo = made[0]
     monkeypatch.setattr(gitsafe, "MAX_SUBMODULE_NAMES", 2)
-    gitmodules(repo, *((b"n%d" % i, NONE) for i in range(3)))
+    gitmodules(repo, *((name, NONE) for name in names))
     with pytest.raises(GateError) as error:
         gitsafe.no_programs(repo)
     assert error.value.code == "GIT_CONFIG_REFUSED" and "submodule names" in error.value.message
@@ -329,8 +335,8 @@ def test_merges_and_an_abort_keep_the_edits_of_a_submodule(submodule, tmp_path, 
 
 
 def test_no_host_call_swaps_the_files_of_the_work_tree():
-    """`checkout` and its like swap `.gitmodules` in, then report local changes under a name that was not read yet, so
-    git would look into the submodule. moshpit has no such call on the host; a new one needs its own answer here."""
+    """moshpit has no host call that swaps the files of a work tree, `.gitmodules` among them. A new one needs its own
+    check of what it does with submodules."""
     swap = re.compile(r"""["'](checkout|switch|stash|restore|cherry-pick|rebase|pull|revert|am|apply)["']""")
     src = Path(gitsafe.__file__).parent
     found = [path.name for path in src.rglob("*.py")
