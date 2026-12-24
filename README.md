@@ -37,7 +37,17 @@ Open http://127.0.0.1:8765 in a browser.
 
 `bwrap` must be allowed to create user namespaces, also inside a sandbox it made: agent commands run in a sandbox inside a sandbox. Ubuntu 24.04 and later restrict this by default (AppArmor), so installing the packages is not enough there, and no agent run starts until an administrator allows it.
 
-Allow it for `bwrap` only. Do not turn the restriction off for the whole system. Restart moshpit afterwards. The commands for Ubuntu will be added here when they are tested.
+Allow it for `bwrap` only. Do not turn the restriction off for the whole system. On Ubuntu 24.04 and later, run this once from the moshpit folder, then restart moshpit:
+
+```sh
+sudo install -m 644 packaging/apparmor/moshpit-bwrap /etc/apparmor.d/moshpit-bwrap
+if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ && sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
+```
+
+The commands load the profile in [packaging/apparmor/moshpit-bwrap](packaging/apparmor/moshpit-bwrap). Where Ubuntu ships a stricter `bwrap` profile (`bwrap-userns-restrict`), they turn that one off. CI runs these commands.
+
+What you allow: every program on the machine that can start `/usr/bin/bwrap` can make user namespaces through it. moshpit never asks for admin rights and changes no system setting.
 
 ### Sign-in
 
