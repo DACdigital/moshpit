@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import threading
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, cast
 
@@ -26,7 +27,7 @@ from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
-from moshpit.integrations import config as integrations_config, forge, review_post
+from moshpit.integrations import config as integrations_config, forge, review_post, task_push
 from moshpit.runs.manager import RunError
 from moshpit.workers import connectors
 from moshpit.safe_read import ReadError, read_text_safe
@@ -47,6 +48,7 @@ MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # 
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
 # start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
 KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
+PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
@@ -58,6 +60,27 @@ def _stuck_cause_text(message: str) -> str:
     other absolute path replaced. A repo path is already `<repo>/...` (see `clean_error`), which is kept."""
     message = re.sub(r"\b[a-zA-Z][\w+.-]*://\S+", "<url>", scrub_paths(message))
     return re.sub(r"(?<![\w>.~-])/[\w.-]+(?:/[\w.-]+)+", "<path>", message)
+
+
+async def _in_daemon_thread[T](work: Callable[[], T]) -> T:
+    """Like `asyncio.to_thread`, but a stop of the server does not wait for the thread: it can wait for minutes for a
+    mirror that another process holds. It also takes no worker thread from the rest of the server."""
+    loop, done = asyncio.get_running_loop(), asyncio.Event()
+    out: list[T] = []
+    failed: list[Exception] = []
+
+    def run() -> None:
+        try:
+            out.append(work())
+        except Exception as e:  # noqa: BLE001 - raised again below
+            failed.append(e)
+        with contextlib.suppress(RuntimeError):  # the loop is closed: the server is gone
+            loop.call_soon_threadsafe(done.set)
+    threading.Thread(target=run, name="moshpit-push", daemon=True).start()
+    await done.wait()
+    if failed:
+        raise failed[0]
+    return out[0]
 
 
 def _context_text(f: Path, fallback: str) -> str:
@@ -146,6 +169,9 @@ class FlowService:
         self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
+        self._stopping = threading.Event()  # the server stops
+        # One push at a time per project: the commits of a task leave in order.
+        self._push_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
@@ -1209,6 +1235,47 @@ class FlowService:
     def on_review_run_ended(self, pid: str, tid: str, run_id: str, reason: str) -> None:
         """A reviewer run ended (any reason). With no review reported by that run, the review step failed."""
         self._spawn(self._review_run_ended(pid, tid, run_id, reason))
+
+    # push of the task branch -----------------------------------------------------------------
+
+    def on_task_run_ended(self, pid: str, tid: str, run_id: str) -> None:
+        """A run that works on the task branch ended (any reason): push the branch, when the project's settings say so."""
+        self._spawn(self._push_task(pid, tid, run_id))
+
+    def push_held(self, pid: str, tid: str, run_id: str, sha: str) -> None:
+        """The held step of a push that Kill the amps held. In the background: the other held steps must not wait for
+        the network. Still stopped: the push stores the step again."""
+        self._spawn(self._push_task(pid, tid, run_id, sha))
+
+    async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
+        def commit() -> str | None:
+            with self.conn() as c:
+                return task_push.run_commit(c, self.project(c, pid), tid, run_id=run_id, is_last=lambda: (
+                    self.get_mgr().task_run.get((pid, tid), run_id) == run_id))
+
+        def work() -> dict:
+            assert sha
+            with self.conn() as c:
+                return task_push.push_task_branch(c, self.project(c, pid), tid, run_id=run_id, sha=sha,
+                                                  stopping=self._stopping)
+        try:
+            sha = sha or await _in_daemon_thread(commit)  # before any wait: the branch can get a newer run's commits
+            if sha is None:
+                return
+            async with self._push_locks[pid]:
+                out = await _in_daemon_thread(work)
+        except Exception as e:  # noqa: BLE001 - nobody awaits this step; the type only, the text may name a path
+            log.warning("the push of a task branch did not run: %s", type(e).__name__)
+            return
+        if out["outcome"] != "off":
+            publish(self.bus, pid, "push", task_id=tid, outcome=out["outcome"], code=out["code"])
+
+    async def stop_pushes(self) -> None:
+        """The server stops: the git call of a push is killed, and the push is stored for the next start."""
+        self._stopping.set()
+        pushes = [t for t in self.background if getattr(t.get_coro(), "__name__", "") == "_push_task"]
+        if pushes:
+            await asyncio.wait(pushes, timeout=PUSH_STOP_S)
 
     async def _review_run_ended(self, pid: str, tid: str, run_id: str, reason: str) -> None:
         try:

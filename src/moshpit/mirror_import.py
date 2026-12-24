@@ -129,15 +129,27 @@ def _check_descends(m: Path, old: str, main: str, sha: str) -> None:
 
 
 @mirror.refusals(ImportRefused)
+def task_head(data_dir: Path | str, task_id: str, *, repo_path: Path | str) -> str:
+    """The commit of the clone's `task/<task_id>` now. Takes no lock and does not touch the mirror."""
+    if not isinstance(task_id, str) or not _TASK_ID.match(task_id):
+        raise ImportRefused("bad_task_id")
+    with _clone_refusals():
+        return _claimed_head(repo_path, f"task/{task_id}", data_dir, "no_task_branch")
+
+
+@mirror.refusals(ImportRefused)
 def import_task(data_dir: Path | str, pid: str, task_id: str, main_branch: str, *, repo_path: Path | str,
-                timeout: float = TIMEOUT_S) -> str:
-    """Bring the commit of the clone's `task/<task_id>` into the mirror's `refs/heads/task/<task_id>`, and return its
+                sha: str | None = None, timeout: float = TIMEOUT_S) -> str:
+    """Bring the commit of the clone's `task/<task_id>`, or the older one `sha` of it, into the mirror's `refs/heads/task/<task_id>`, and return its
     sha. Never forced: a commit that does not contain the mirror's current one is refused, as is one with no history in
-    common with the mirror's main, and any task while the mirror has no main. A refusal leaves the ref as it was."""
+    common with the mirror's main, and any task while the mirror has no main. A refusal leaves the ref as it was. So does a `sha` that the
+    mirror's current commit contains: it is there already, and the clone is not read."""
     if not isinstance(task_id, str) or not _TASK_ID.match(task_id):
         raise ImportRefused("bad_task_id")
     if not mirror._time_limit_ok(timeout):
         raise ImportRefused("bad_timeout")
+    if sha is not None and not _SHA.match(sha):
+        raise ImportRefused("import_failed")
     branch = f"task/{task_id}"
     ref = f"refs/heads/{branch}"
     with mirror.opened(data_dir, pid, main_branch) as m:
@@ -145,8 +157,10 @@ def import_task(data_dir: Path | str, pid: str, task_id: str, main_branch: str, 
         if not main:
             raise ImportRefused("no_main")
         old = _value(m, ref)
+        if sha and old and gitsafe.run_mirror(m, "merge-base", "--is-ancestor", sha, old).returncode == 0:
+            return sha
         with _clone_refusals():
-            sha = _claimed_head(repo_path, branch, data_dir, "no_task_branch")
+            sha = sha or _claimed_head(repo_path, branch, data_dir, "no_task_branch")
             with _fetched(m, repo_path, sha, task_id, data_dir, timeout):
                 _check_descends(m, old, main, sha)
                 if gitsafe.run_mirror(m, "update-ref", ref, sha, old or _NONE).returncode != 0:

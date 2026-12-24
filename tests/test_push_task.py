@@ -212,7 +212,7 @@ def test_only_a_task_under_work_is_pushed(w, status, outcome):
 
 
 STOPS = {
-    "run": ("UPDATE run SET exit_reason = 'stopped'", "UPDATE run SET exit_reason = NULL", "stopped this run"),
+    "run": ("UPDATE run SET exit_reason = 'stopped'", "UPDATE run SET exit_reason = NULL", "Not pushed: the last run was stopped"),
     "kill": ("INSERT INTO start_stop VALUES ('p','project','t')", "DELETE FROM start_stop",
              "Not pushed: the project is stopped. Start the lead to push again."),
     "pause": ("INSERT INTO dispatch_state VALUES ('p','po','why','t')", "DELETE FROM dispatch_state", "paused"),
