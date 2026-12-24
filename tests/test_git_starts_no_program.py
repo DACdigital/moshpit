@@ -1,0 +1,175 @@
+"""moshpit's own git calls start no other program, whatever the repo's config says. FAKE programs only: each one writes
+a marker file. Every test first shows with a plain git call that the config does start the program."""
+
+import os
+import stat
+import subprocess
+
+import pytest
+
+from moshpit import gitsafe, privacy, template
+from moshpit.flow import codemap, gitio, hygiene, plan
+from moshpit.gates import approvals, autonomy
+from moshpit.integrations import push, review_post
+from tests.conftest import init_repo, run_git
+
+HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-index-change",
+         "reference-transaction", "pre-merge-commit", "post-merge")
+
+
+@pytest.fixture
+def made(tmp_path):
+    """(repo, marker, program): a repo with two commits, and a fake program that writes the marker when it runs."""
+    repo = init_repo(tmp_path / "proj")
+    (repo / "README.md").write_text("hello\nmore\n")
+    run_git(repo, "commit", "-q", "-am", "second")
+    marker = tmp_path / "ran"
+    prog = tmp_path / "prog.sh"
+    prog.write_text(f"#!/bin/sh\necho \"$0\" >> '{marker}'\nexit 1\n")
+    prog.chmod(prog.stat().st_mode | stat.S_IXUSR)
+    return repo, marker, prog
+
+
+def plain(repo, *args, env=None):
+    subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env)
+
+
+def every_call(repo):
+    """One call through each of moshpit's git helpers; a failed git command is fine, a started program is not."""
+    head = run_git(repo, "rev-parse", "HEAD")
+    for call in (
+        lambda: gitio.git(repo, "status", "--porcelain", check=False),
+        lambda: gitio.git(repo, "show", f"{head}:README.md", check=False),
+        lambda: template.git(repo, "status", "--porcelain", check=False),
+        lambda: hygiene.scan(str(repo), f"{head}~1", head),
+        lambda: codemap.code_map(str(repo), head),
+        lambda: approvals._head(str(repo)),
+        lambda: autonomy._run(repo, "status", "--porcelain"),
+        lambda: review_post.sha_on_remote(repo, head),
+        lambda: plan.spec_diff(repo, "README.md"),
+        lambda: gitsafe.run(repo, "status", "--porcelain"),
+        lambda: push._git(repo, "rev-parse", "--verify", "HEAD"),
+    ):
+        try:
+            call()
+        except (subprocess.CalledProcessError, push.PushRefused):
+            pass
+
+
+def test_fsmonitor_is_not_started(made):
+    repo, marker, prog = made
+    run_git(repo, "config", "core.fsmonitor", str(prog))
+    plain(repo, "status")
+    assert marker.exists()
+    marker.unlink()
+    every_call(repo)
+    assert not marker.exists()
+
+
+def test_no_hook_runs(made, tmp_path):
+    repo, marker, prog = made
+    for name in HOOKS:
+        hook = repo / ".git" / "hooks" / name
+        hook.write_text(prog.read_text())
+        hook.chmod(0o755)
+    plain(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+    assert marker.exists()
+    marker.unlink()
+    (repo / "README.md").write_text("changed\n")
+    every_call(repo)
+    assert gitio.commit_paths(repo, ["README.md"], "change")
+    template.git(repo, *template.identity_args(repo), "commit", "-q", "--allow-empty", "-m", "empty")
+    assert not marker.exists()
+
+
+def test_no_gpg_program_runs(made):
+    repo, marker, prog = made
+    tree = run_git(repo, "rev-parse", "HEAD^{tree}")
+    signed = (f"tree {tree}\nparent {run_git(repo, 'rev-parse', 'HEAD')}\nauthor t <t@t> 0 +0000\n"
+              "committer t <t@t> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n FAKE\n -----END PGP SIGNATURE-----\n"
+              "\nsigned\n")
+    sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"], input=signed,
+                         capture_output=True, text=True, check=True).stdout.strip()
+    run_git(repo, "update-ref", "refs/heads/main", sha)
+    for key, value in (("gpg.program", str(prog)), ("commit.gpgSign", "true"), ("tag.gpgSign", "true"),
+                       ("log.showSignature", "true"), ("merge.verifySignatures", "true")):
+        run_git(repo, "config", key, value)
+    plain(repo, "log", "-1")
+    assert marker.exists()
+    marker.unlink()
+    every_call(repo)
+    (repo / "README.md").write_text("changed\n")
+    assert gitio.commit_paths(repo, ["README.md"], "change")
+    gitio.git(repo, "log", "-3", check=False)
+    run_git(repo, "branch", "side", sha)
+    assert gitio.git(repo, "merge", "side", check=False).returncode == 0
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("key", ["diff.external", "diff.fake.textconv"])
+def test_no_diff_program_runs(made, key):
+    repo, marker, prog = made
+    (repo / ".git" / "info" / "attributes").write_text("*.md diff=fake\n")
+    run_git(repo, "config", key, str(prog))
+    plain(repo, "diff", "HEAD~1", "HEAD")
+    assert marker.exists()
+    marker.unlink()
+    every_call(repo)  # spec_diff: the committed file
+    (repo / "README.md").write_text("changed\n")
+    every_call(repo)  # spec_diff: the uncommitted file
+    assert not marker.exists()
+
+
+def missing_blob_setup(repo, prog, store):
+    """Make `repo` a partial clone of an ssh remote with a fake ssh program, and delete the blob of HEAD:README.md
+    from the object store `store`."""
+    blob = run_git(repo, "rev-parse", "HEAD:README.md")
+    for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                       ("remote.origin.url", "ssh://example.invalid/r.git"), ("remote.origin.promisor", "true"),
+                       ("core.sshCommand", str(prog)), ("protocol.ssh.allow", "always")):
+        run_git(repo, "config", key, value)
+    (store / blob[:2] / blob[2:]).unlink()
+    return blob
+
+
+def assert_nothing_fetched(repo, marker, blob):
+    plain(repo, "cat-file", "blob", blob)
+    assert marker.exists()
+    marker.unlink()
+    every_call(repo)
+    gitio.git(repo, "cat-file", "blob", blob, check=False)
+    push._git(repo, "cat-file", "blob", blob) if not (repo / ".git/objects/info/alternates").exists() else None
+    assert not marker.exists()
+
+
+def test_a_missing_object_is_not_fetched(made):
+    repo, marker, prog = made
+    blob = missing_blob_setup(repo, prog, repo / ".git" / "objects")
+    assert_nothing_fetched(repo, marker, blob)
+
+
+def test_a_missing_object_of_an_alternate_is_not_fetched(made, tmp_path):
+    repo, marker, prog = made
+    borrower = tmp_path / "borrower"
+    run_git(tmp_path, "clone", "-q", "--shared", str(repo), str(borrower))
+    blob = missing_blob_setup(borrower, prog, repo / ".git" / "objects")
+    assert_nothing_fetched(borrower, marker, blob)
+
+
+@pytest.mark.parametrize("name", ["GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"])
+def test_each_of_the_two_settings_stops_the_fetch_alone(made, name):
+    """Older git does not know GIT_NO_LAZY_FETCH, so each setting has to work without the other."""
+    repo, marker, prog = made
+    blob = missing_blob_setup(repo, prog, repo / ".git" / "objects")
+    other = {"GIT_NO_LAZY_FETCH": "GIT_ALLOW_PROTOCOL", "GIT_ALLOW_PROTOCOL": "GIT_NO_LAZY_FETCH"}[name]
+    env = {k: v for k, v in privacy.git_env().items() if k != other}
+    assert name in env
+    plain(repo, "cat-file", "blob", blob, env=env)
+    assert not marker.exists()
+
+
+def test_the_settings_beat_the_callers_environment():
+    env = privacy.git_env({**os.environ, "GIT_NO_LAZY_FETCH": "0", "GIT_ALLOW_PROTOCOL": "ssh"})
+    assert env["GIT_NO_LAZY_FETCH"] == "1" and env["GIT_ALLOW_PROTOCOL"] == ""
+    fixed = gitsafe.fixed_env("mirror", "/g", "/s")
+    assert fixed["GIT_NO_LAZY_FETCH"] == "1"
