@@ -74,7 +74,7 @@ GOOD = [report(1, ["a", "c"]), report(2, ["b", "d"])]
         pytest.param([GOOD[0], GOOD[0]], 1, "parts reported", id="a part twice"),
         pytest.param([GOOD[0], report(2, ["b"])], 1, "not run: d", id="a test no part ran"),
         pytest.param([GOOD[0], report(2, ["b", "d", "a"])], 1, "run twice: a", id="a test two parts ran"),
-        pytest.param([GOOD[0], report(2, ["b", "d", "z"])], 1, "not collected: z", id="a test outside the suite"),
+        pytest.param([GOOD[0], report(2, ["b", "d", "z"])], 1, "run but not collected: z", id="a test outside the suite"),
         pytest.param([GOOD[0], report(2, ["b", "d"], collected=("a", "b", "c", "d", "e"))], 1, "differ", id="parts collected different suites"),
         pytest.param([report(1, ["a", "c"], of=3), GOOD[1]], 1, "of 3", id="a part cut for another count"),
         pytest.param([report(1, [], collected=()), report(2, [], collected=())], 1, "no tests", id="nothing collected"),
