@@ -411,7 +411,7 @@ def test_every_category_has_a_message_and_a_row_in_the_tables():
     covered = {r[1] for r in STATUS_ROWS} | {r[1] for r in CREATE_ROWS} | {"missing", "bad_project_id",
                                                                            "bad_main_branch", "task_main_branch",
                                                                            "long_main_branch", "nested"} | {
-        "host_key", "bad_remote", "bad_ref", "missing_ref", "moved", "no_server_main", "remote_failed", "bad_path", "bad_key", "bad_timeout",
+        "host_key", "bad_remote", "bad_ref", "missing_ref", "moved", "main_pending", "no_server_main", "remote_failed", "bad_path", "bad_key", "bad_timeout",
         "git_failed", "git_too_old"} | {  # the network side and the runner: tests/test_mirror_remote.py
         "no_sandbox", "agent_repo", "no_branch", "main_set", "import_failed",
         "bad_task_id", "no_main", "no_task_branch", "not_fast_forward", "no_common_history"} | {  # tests/test_mirror_import.py

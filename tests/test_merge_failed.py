@@ -89,15 +89,13 @@ def test_a_branch_delete_that_cannot_write_its_audit_row_reports_a_cleaned_error
     assert LEAK not in err and "<path>" in err, err
 
 
-def test_a_remote_delete_that_cannot_write_its_audit_row_reports_a_cleaned_error(build_flow, data_dir):
+def test_a_remote_delete_that_cannot_write_its_audit_row_is_still_reported_as_deleted(build_flow, data_dir):
     f = build_flow
     db_fails(f, "CREATE TRIGGER zz_remote_audit BEFORE INSERT ON audit_event WHEN NEW.action = 'remote branch deleted'"
                 f" BEGIN SELECT RAISE(ABORT, 'audit is full: cannot write {LEAK}/audit'); END;")
     tid, branch, bare, m = merged_flow(f, data_dir, push_on=True)
     assert m["outcome"] == "merged" and f.task(tid)["status"] == "done"
-    assert m["branches"]["local"] == "deleted" and m["branches"]["remote"] == "failed"
-    err = m["branches"]["error"]
-    assert LEAK not in err and "<path>" in err, err
+    assert m["branches"] == {"local": "deleted", "remote": "deleted"} and LEAK not in json.dumps(m)
     assert branch not in run_git(bare, "branch", "--list", "task/*").split()  # the delete itself worked; its audit row did not
 
 

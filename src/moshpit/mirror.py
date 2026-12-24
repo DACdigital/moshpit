@@ -89,6 +89,7 @@ MESSAGES = {
     "sha_mismatch": "that sha is not the one that waits for confirmation",
     "bad_task_id": "the task id is not allowed in a branch name",
     "no_main": "the mirror has no main branch yet",
+    "main_pending": "a new main branch waits for a person's confirmation",
     "no_task_branch": "no commit could be read on the task branch of the project repo",
     "not_fast_forward": "the task branch was rewritten: it does not contain the commit the mirror holds",
     "no_common_history": "the task branch shares no history with the main branch",
