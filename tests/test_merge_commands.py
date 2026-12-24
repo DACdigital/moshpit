@@ -3,6 +3,7 @@
 import ast
 import copy
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,9 @@ def test_a_command_changed_in_the_repository_does_not_run_in_a_task_or_in_the_me
     operator_accepts(f, ACCEPTED)
     repo_says(f, {name: f"changed-{name.split(':')[0]} {{item}}" if name == "acceptance" else f"changed-{name.split(':')[0]}"
                   for name in ACCEPTED})
+    f.ok(f.post("/sync"))  # every changed command now waits for the operator
+    with f.c.app.state.flow.conn() as c:
+        assert {p["name"] for p in commands.pending(c, "demo")} >= set(ACCEPTED)
     tid = ready_to_merge(f)
     assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["gate"] == "merge"
     assert [c for c in ran if "changed-" in c[1]] == []
@@ -153,6 +157,31 @@ def test_after_an_approving_review_the_home_card_says_what_to_accept_and_a_retry
         accept(c)
     f.ok(f.post(f"/tasks/{tid}/retry-review"))
     f.wait_task(tid, "review")
+
+
+@pytest.mark.parametrize("gone", ["folder", "path"])
+def test_without_the_worktree_there_is_no_merge_gate_and_nothing_is_called_passed(f, ran, gone):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    before = len(ran)
+    with f.c.app.state.flow.conn() as c:
+        wt = Path(c.execute("SELECT worktree_path FROM task WHERE id = ?", (tid,)).fetchone()[0])
+        if gone == "path":
+            c.execute("UPDATE task SET worktree_path = NULL WHERE id = ?", (tid,))
+            c.commit()
+    if gone == "folder":
+        shutil.rmtree(wt)
+    code, said = refused(f, tid)
+    assert code == "NO_WORKTREE" and f"task {tid}" in said and "merge check" in said
+    assert f.approvals("merge") == [] and len(ran) == before
+
+
+def test_an_open_merge_gate_stays_the_answer_when_the_worktree_goes(f, ran):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
+    shutil.rmtree(f.repo / ".worktrees" / tid)
+    assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"] == gate
 
 
 # what the merge check gets ------------------------------------------------------------------------------------------
@@ -219,6 +248,8 @@ def test_an_acceptance_value_that_is_not_a_plain_word_runs_nothing_and_leaves_no
     with pytest.raises(GateError) as e:
         acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=5)
     assert e.value.code == "UNSAFE_VALUE" and "The acceptance command cannot run" in e.value.message
+    assert "Set TMPDIR to a folder with only letters, digits, _ . / and -" in e.value.message
+    assert str(odd) not in e.value.message
     assert ran == [] and list(odd.iterdir()) == []
 
 
@@ -265,13 +296,18 @@ KEYS = {"setup_command", "test_command", "eval_command", "acceptance_command", "
 
 
 def command_reads(tree) -> set[str]:
-    """The functions that take a command of the repository files: as a key ("start_command") or as an attribute of the
-    loaded definition (`d.project.test_command`)."""
+    """Where a command of the repository files is named: as a key ("start_command") or as an attribute of the loaded
+    definition (`d.project.test_command`). The name of the function, or "<module>" for a line outside every function."""
     found = set()
-    for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
-        for n in ast.walk(fn):
-            if (isinstance(n, ast.Constant) and n.value in KEYS) or (isinstance(n, ast.Attribute) and n.attr in KEYS):
-                found.add(fn.name)
+
+    def look(n, where):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            where = n.name
+        if (isinstance(n, ast.Constant) and n.value in KEYS) or (isinstance(n, ast.Attribute) and n.attr in KEYS):
+            found.add(where)
+        for child in ast.iter_child_nodes(n):
+            look(child, where)
+    look(tree, "<module>")
     return found
 
 
@@ -279,6 +315,7 @@ def command_reads(tree) -> set[str]:
                                        ("d.project.test_command", True), ('"Set test_command in project.yaml"', False)])
 def test_the_source_guard_sees_keys_and_attributes(line, seen):
     assert command_reads(ast.parse(f"def fn():\n    return {line}\n")) == ({"fn"} if seen else set())
+    assert command_reads(ast.parse(f"KEY = {line}\ndef fn():\n    return data[KEY]\n")) == ({"<module>"} if seen else set())
 
 
 def test_no_runner_reads_a_command_from_the_repository_files():
@@ -287,9 +324,21 @@ def test_no_runner_reads_a_command_from_the_repository_files():
              for name in command_reads(ast.parse(p.read_text(encoding="utf-8")))}
     assert found == {
         ("sync.py", "_as_committed"), ("sync.py", "_propose_commands"),  # the offer to the operator
-        ("db.py", "_add_columns"), ("db.py", "_old_commands"),  # migrations
+        ("db.py", "<module>"), ("db.py", "_add_columns"), ("db.py", "_old_commands"),  # migrations
         ("flow/acceptance.py", "settings"), ("flow/mobilecheck.py", "plan"),  # only whether there is one, see below
     }
+
+
+@pytest.mark.parametrize("value,offers", [("run", True), (["a", "b"], True), (5, True), ("", False), ("  ", False),
+                                          (None, False), ([], False)])
+def test_every_value_that_is_not_empty_counts_as_an_offered_command(conn, repo, value, offers):
+    write_template(repo, "Demo")
+    (repo / ".moshpit" / "project.yaml").open("a").write(yaml.safe_dump(
+        {"acceptance_command": value, "mobile_check": {**MOBILE, "start_command": value}}))
+    project = {"id": "demo", "repo_path": str(repo)}
+    assert acceptance.settings(project)["offers_command"] is offers
+    plan = mobilecheck.plan(conn, project, {"role_id": "frontend-dev"})
+    assert bool(plan.get("offers_command")) is offers
 
 
 def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):

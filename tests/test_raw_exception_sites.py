@@ -16,7 +16,7 @@ MARKER = "/home/FAKE-user/FAKE-secret-marker"
 def _sandbox_plain(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
     monkeypatch.setattr(sandbox, "build_bwrap", lambda *a, **k: (_ for _ in ()).throw(sandbox.BindRefused(MARKER)))
-    r = sandbox.run_project_command("true", kind="test", cwd=tmp_path, timeout=5)
+    r = sandbox.run_project_command(["true"], kind="test", cwd=tmp_path, timeout=5)
     return json.dumps([r.limit, r.reason, r.stdout])
 
 

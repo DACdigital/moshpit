@@ -4,6 +4,7 @@ moshpit's stored project config, never from the worktree's project.yaml."""
 import asyncio
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -47,8 +48,19 @@ def _worktree(repo, tmp_path):
     return wt
 
 
-def test_runner_runs_a_shell_string_in_cwd(tmp_path):
-    r = sandbox.run_project_command("pwd; echo err >&2; exit 3", kind="test", cwd=tmp_path, timeout=20)
+@pytest.mark.parametrize("start", [
+    lambda cmd, cwd: sandbox.run_project_command(cmd, kind="test", cwd=cwd, timeout=20),
+    lambda cmd, cwd: sandbox.spawn_group(cmd, cwd=cwd, stdout=subprocess.DEVNULL).wait()], ids=["run", "spawn"])
+def test_a_command_line_as_text_is_refused_and_does_not_run(tmp_path, start):
+    for text in ("echo x > ran.txt", b"echo x > ran.txt"):
+        with pytest.raises(TypeError, match="a list of arguments"):
+            start(text, tmp_path)
+    start(["sh", "-c", "echo x > as-list.txt"], tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["as-list.txt"]
+
+
+def test_runner_runs_an_argv_list_in_cwd(tmp_path):
+    r = sandbox.run_project_command(["sh", "-c", "pwd; echo err >&2; exit 3"], kind="test", cwd=tmp_path, timeout=20)
     assert r.returncode == 3 and r.stdout.strip() == str(tmp_path.resolve()) and r.stderr.strip() == "err"
     assert not r.timed_out and "err" in r.output
 
