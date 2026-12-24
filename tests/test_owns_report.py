@@ -1,6 +1,5 @@
 """The owns report: scope exceptions per task, read from a moshpit database."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -67,12 +66,26 @@ def test_exceptions_per_task_and_what_wider_owns_costs(database: Path) -> None:
     assert (r["changes_rounds"], r["changes_rounds_outside"]) == (3, 1)
 
 
-def test_the_command_prints_the_numbers_and_leaves_the_database_alone(database: Path, capsys) -> None:
-    before = hashlib.sha256(database.read_bytes()).hexdigest()
+def test_the_command_prints_the_numbers(database: Path, capsys) -> None:
     assert owns_report.main(["--db", str(database)]) == 0
-    out = capsys.readouterr().out
-    assert "scope exceptions: 1 of 3 tasks with a merge gate (0.33 per task)" in out
-    assert hashlib.sha256(database.read_bytes()).hexdigest() == before
+    assert "scope exceptions: 1 of 3 tasks with a merge gate (0.33 per task)" in capsys.readouterr().out
+
+
+def test_rows_still_in_the_log_are_read_and_the_database_is_not_written(database: Path, tmp_path: Path) -> None:
+    """A database of a stopped server can have rows that are only in its -wal file. A writable connection would move
+    them into the database file when it closes."""
+    writer = db.connect(database)
+    writer.execute("PRAGMA wal_autocheckpoint = 0")
+    _merge_gate(writer, "A-9", "T-4", ["late.py"])
+    writer.commit()
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    for name in ("m.db", "m.db-wal"):
+        (copy / name).write_bytes((tmp_path / name).read_bytes())
+    writer.close()
+    before = (copy / "m.db").read_bytes()
+    assert owns_report.report(copy / "m.db")["p"]["excepted"] == 2
+    assert (copy / "m.db").read_bytes() == before
 
 
 def test_a_missing_database_is_refused_and_not_created(tmp_path: Path, capsys) -> None:
