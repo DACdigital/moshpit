@@ -366,10 +366,14 @@ def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_f
         told.append(text)
 
     f.script.on["backend-dev"] = again
+    live = lambda: f.sql("SELECT id FROM run WHERE agent_id = 'A-07' AND status = 'running'")  # noqa: E731
+    f.until(live, "the review is running")
     a = _raw_merge_gate(f, tid)  # no head: approving it opens a gate for the branch as it is now
     f.ok(f.decide(a["id"]))
     m = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
     assert m["outcome"] == "failed" and m["code"] == "MERGE_HYGIENE", m
+    f.until(lambda: f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid), "the builder waits for the review to end")
+    f.post(f"/runs/{live()[0]['id']}/stop")
     f.until(lambda: told, "the builder is told")
     assert ".worktrees" in told[0] and "remove them from the branch" in told[0]
     assert wt.is_dir() and not (f.repo / ".worktrees").is_symlink()
