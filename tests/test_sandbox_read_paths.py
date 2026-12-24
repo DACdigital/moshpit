@@ -143,7 +143,7 @@ def test_a_config_that_cannot_be_read_as_one_stops_the_start(env, text):
 
 
 @pytest.mark.parametrize("place_of", ["file in a repo", "link to a repo", "link in a repo", "linked folder in a repo",
-                                      "link through a repo", "run folder", "task cache"])
+                                      "link through a repo", "link with dots", "run folder", "task cache"])
 def test_a_config_that_an_agent_could_change_opens_nothing(env, tmp_path, monkeypatch, place_of):
     other, safe, data = tmp_path / "other-repo", tmp_path / "safe", Path(env.mgr.data_dir)
     env.conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES"
@@ -156,9 +156,10 @@ def test_a_config_that_an_agent_could_change_opens_nothing(env, tmp_path, monkey
     (other / "link.yaml").symlink_to(safe / "config.yaml")
     (other / "folder").symlink_to(safe)
     (tmp_path / "through.yaml").symlink_to("other-repo/folder/config.yaml")
+    (tmp_path / "dots.yaml").symlink_to("safe/../other-repo/link.yaml")
     file = {"file in a repo": other / "config.yaml", "link to a repo": tmp_path / "to-repo.yaml",
             "link in a repo": other / "link.yaml", "linked folder in a repo": other / "folder" / "config.yaml",
-            "link through a repo": tmp_path / "through.yaml",
+            "link through a repo": tmp_path / "through.yaml", "link with dots": tmp_path / "dots.yaml",
             "run folder": data.parent / f"{data.name}-scratch" / "run-x" / "config.yaml",
             "task cache": data.parent / f"{data.name}-uv-cache" / "task-x" / "config.yaml"}[place_of]
     if not file.exists():
