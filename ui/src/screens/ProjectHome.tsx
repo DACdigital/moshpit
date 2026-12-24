@@ -88,7 +88,7 @@ export default function ProjectHome() {
   const nav = useNavigate()
   const { overview } = useStore()
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
-  const appr = useAsync(() => api.approvals(pid!, 'open', false), [pid], tick)
+  const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
 
   // /next may not exist yet: use the overview card as a fallback.
@@ -99,7 +99,7 @@ export default function ProjectHome() {
   if (detailError) return <ErrorBox error={detailError} what="Could not load the project." />
   if (!detail) return <Loading />
   const asks = (appr.data?.items ?? []).filter(isOpenQuestion)  // answered in Open questions, one list
-  const passes = (appr.data?.items ?? []).filter((a) => a.mode === 'human' && !isOpenQuestion(a))
+  const passes = (appr.data?.items ?? []).filter((a) => a.merge_retry || (a.status === 'open' && a.mode === 'human' && !isOpenQuestion(a)))
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
