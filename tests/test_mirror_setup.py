@@ -327,6 +327,16 @@ def test_a_commit_too_large_to_list_can_be_replaced(project, monkeypatch, capsys
     assert project.ref(HOLDING) == new
 
 
+def test_setup_keeps_a_held_commit_that_main_does_not_contain(project):
+    assert project.setup() == 0
+    rows = project.audit()
+    tree = run_git(project.clone, "rev-parse", "HEAD^{tree}")
+    other = run_git(project.clone, "commit-tree", tree, "-m", "not in main")
+    run_git(project.clone, "push", "-q", str(project.mirror), f"{other}:{HOLDING}")
+    assert project.setup() == 0
+    assert project.ref(HOLDING) == other and project.audit() == rows
+
+
 # ---------------------------------------------------------------- the record of the forge's main
 
 
