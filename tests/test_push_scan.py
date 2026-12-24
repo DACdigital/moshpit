@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import mirror, push_scan
+from moshpit import mirror, privacy, push_scan
 from tests.conftest import run_git
 
 FAKE_TOKEN = "sk-ant-" + "oat01-" + "FAKE"
@@ -124,6 +124,16 @@ ESCAPES = ["\\n", "\\r", "\\t", "\\0", "\\x0a", "\\u000a", "\\303\\266", "%20", 
 @pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
 def test_a_key_right_after_an_escape_is_found(kind, prefix, rest):
     assert {e: push_scan._hits(f'"a": "x{e}{prefix}{rest}"') for e in ESCAPES} == dict.fromkeys(ESCAPES, [kind])
+
+
+@pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
+def test_a_role_text_with_a_key_the_scan_finds_cannot_be_saved(kind, prefix, rest):
+    """Else moshpit commits the text, and no branch with that commit can be pushed or merged."""
+    letters = "".join(c if not c.isdigit() else "b" for c in rest) if kind != "AWS access key" else rest
+    texts = [f"one\n{lead}{prefix}{end}" for end in (rest, letters) for lead in ("", "x ", "x", *(f"x{e}" for e in ESCAPES))
+             if push_scan._hits(f"{lead}{prefix}{end}")]
+    assert len(texts) >= 2 * (len(ESCAPES) + 2)
+    assert {t: privacy.secret_line(t) for t in texts} == dict.fromkeys(texts, 2)
 
 
 def test_a_key_in_a_json_string_and_after_an_odd_letter_in_a_file_name_is_found(repo):
