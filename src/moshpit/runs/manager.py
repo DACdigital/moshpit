@@ -2099,6 +2099,12 @@ class RunManager:
                                                   live.exit_reason or "completed")
                 except Exception:  # noqa: BLE001
                     log.exception("moshpit: the end-of-run hook for reviewer run %s failed", live.run_id)
+            on_task = getattr(self.flow, "on_task_run_ended", None)
+            if on_task and live.task_id and live.role_id != "reviewer" and not live.lead and not live.shadow:
+                try:
+                    on_task(live.project_id, live.task_id, live.run_id)
+                except Exception:  # noqa: BLE001
+                    log.exception("moshpit: the push hook for run %s failed", live.run_id)
             on_end = getattr(self.flow, "on_run_end", None)  # a start refused as busy may go now
             if on_end:
                 try:

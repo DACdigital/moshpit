@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import threading
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, cast
 
@@ -26,7 +27,7 @@ from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
-from moshpit.integrations import config as integrations_config, forge, review_post
+from moshpit.integrations import config as integrations_config, forge, review_post, task_push
 from moshpit.runs.manager import RunError
 from moshpit.workers import connectors
 from moshpit.safe_read import ReadError, read_text_safe
@@ -145,6 +146,8 @@ class FlowService:
         self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
+        # One push at a time per project, so that waiting pushes do not use up the worker threads.
+        self._push_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
@@ -1208,6 +1211,30 @@ class FlowService:
     def on_review_run_ended(self, pid: str, tid: str, run_id: str, reason: str) -> None:
         """A reviewer run ended (any reason). With no review reported by that run, the review step failed."""
         self._spawn(self._review_run_ended(pid, tid, run_id, reason))
+
+    # push of the task branch -----------------------------------------------------------------
+
+    def on_task_run_ended(self, pid: str, tid: str, run_id: str) -> None:
+        """A run that works on the task branch ended (any reason): push the branch, when the project's settings say so."""
+        self._spawn(self._push_task(pid, tid, run_id))
+
+    def push_held(self, pid: str, tid: str, run_id: str, sha: str) -> None:
+        """The held step of a push that Kill the amps held. In the background: the other held steps must not wait for
+        the network. Still stopped: the push stores the step again."""
+        self._spawn(self._push_task(pid, tid, run_id, sha))
+
+    async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
+        def work() -> dict:
+            with self.conn() as c:
+                return task_push.push_task_branch(c, self.project(c, pid), tid, run_id=run_id, sha=sha)
+        try:
+            async with self._push_locks[pid]:
+                out = await asyncio.to_thread(work)
+        except Exception as e:  # noqa: BLE001 - nobody awaits this step; the type only, the text may name a path
+            log.warning("the push of a task branch did not run: %s", type(e).__name__)
+            return
+        if out["outcome"] != "off":
+            publish(self.bus, pid, "push", task_id=tid, outcome=out["outcome"], code=out["code"])
 
     async def _review_run_ended(self, pid: str, tid: str, run_id: str, reason: str) -> None:
         try:

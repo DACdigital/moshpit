@@ -72,6 +72,7 @@ export interface StalledTask { id: string; title: string; status: string; minute
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
   stalled?: StalledTask[]
+  not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
 }
 export interface OverviewProject {
   /** The line to show while the person's stop holds. */

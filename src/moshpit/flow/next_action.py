@@ -239,4 +239,4 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
 
     action, waiting_on = pick()
     return {"phase": phase, "phases": phases, "progress": progress, "action": action, "waiting_on": waiting_on,
-            "stalled": stuck_or_stalled}
+            "stalled": stuck_or_stalled, "not_pushed": task_push.not_pushed(conn, pid)}
