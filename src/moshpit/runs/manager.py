@@ -1436,6 +1436,8 @@ class RunManager:
         return sorted(self.queue, key=key)
 
     async def _drain(self) -> None:
+        if asyncio.current_task().cancelling():  # the loop is closing: what starts now is never cancelled or awaited
+            return
         while True:
             nxt = next((e for e in self._ordered() if self._can_start(e)), None)
             if nxt is None:
