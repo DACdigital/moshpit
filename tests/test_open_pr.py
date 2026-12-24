@@ -93,10 +93,11 @@ def test_the_page_says_what_the_pull_requests_need(p, section, says):
 
 
 def test_a_failure_is_shown_and_the_next_push_tries_again(p):
-    p.gh.fail["create"] = ("gh: Bad gateway (HTTP 502)", 1)
+    p.gh.fail["create"] = ("gh: FAKE words of the server (HTTP 502)", 1)
     assert p.open()["ok"] is False
     [note] = p.notes()
-    assert note["id"] == "T-1" and "No pull request" in note["text"] and "502" in note["text"]
+    assert note["id"] == "T-1" and note["text"] == (
+        "No pull request yet: GitHub did not do it (HTTP 502). The next push of this task tries again.")
     assert p.push()["code"] == "NO_NEW_COMMITS"  # the push itself is not lost
     kill(p)
     assert p.push()["code"] == "STOPPED"  # a push that did not happen is told alone
