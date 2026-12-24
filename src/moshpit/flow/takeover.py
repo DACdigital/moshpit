@@ -31,9 +31,10 @@ MESSAGES = {
 }
 _NONE = "0" * 40  # the old value of a ref that must not exist yet
 _ONE = threading.Lock()  # one take-over at a time: two would share an incoming ref. Taken before REPO_LOCK.
-_POINTER = re.compile(rb"version https://git-lfs\.github\.com/spec/v1\n(?:ext-[^\n]*\n)*"
-                      rb"oid sha256:([0-9a-f]{64})\nsize [0-9]+\n")
-
+LFS_MAX_OUTPUT = 64_000_000  # bytes of one git call of the LFS check: over it, the take-over is refused
+# What git-lfs reads as a pointer, once the text is trimmed and its empty lines are dropped
+_POINTER = re.compile(rb"version (?:https://(?:git-lfs|hawser)\.github\.com/spec/v1|http://git-media\.io/v/2)\n"
+                      rb"(?:ext-[^\n]*\n)*oid sha256:([0-9a-f]{64})\nsize [0-9]+")
 
 class TakeoverRefused(Exception):
     """A take-over that did not happen. `category` is a key of MESSAGES; the text holds no path and no git output."""
@@ -54,20 +55,21 @@ def _ancestry(repo: Path | str, *args: str) -> bool:
     return code == 0
 
 
-def _check_lfs(repo: Path | str, main: str, sha: str) -> None:
-    """Refuse when a commit that `sha` adds to `main` holds an LFS pointer whose file the project does not have."""
-    log = gitsafe.run(repo, "log", "--format=", "--raw", "--no-abbrev", "--no-renames", "--text", "--no-textconv",
-                      "--no-ext-diff", "--diff-merges=dense-combined", "-G^oid sha256:", f"{main}..{sha}", text=False)
-    if log.returncode != 0:
-        raise TakeoverRefused("import_failed")
-    for line in log.stdout.splitlines():
-        colons = len(line) - len(line.lstrip(b":"))
-        if not colons:
-            continue
-        blob = line[colons:].split()[2 * colons + 1].decode()  # the result's id: after the modes and the parents' ids
-        if blob == _NONE or int(gitsafe.run(repo, "cat-file", "-s", blob, check=True).stdout) > 1024:
-            continue
-        found = _POINTER.fullmatch(gitsafe.run(repo, "cat-file", "blob", blob, text=False, check=True).stdout)
+def _check_lfs(repo: Path | str, main: str, sha: str, timeout: float, max_output: int) -> None:
+    """Refuse when a file that `sha` adds to `main` is an LFS pointer whose file the project does not have. Three git
+    calls, however many files there are."""
+    def read(*args: str, input: bytes | None = None) -> bytes:
+        return gitsafe.run_bounded(repo, *args, input=input, timeout=timeout, max_output=max_output)
+
+    ids = read("rev-list", "--objects", "--no-object-names", sha, "--not", main)
+    sizes = (line.split() for line in read("cat-file", "--batch-check", input=ids).splitlines())
+    small = [oid for oid, _, size in sizes if int(size) < 1024]  # git-lfs reads no larger file as a pointer
+    rest = read("cat-file", "--batch", input=b"".join(oid + b"\n" for oid in small))
+    for _ in small:  # "<id> <type> <size>", the bytes, a line break
+        header, rest = rest.split(b"\n", 1)
+        size = int(header.split()[2])
+        data, rest = rest[:size], rest[size + 1:]
+        found = _POINTER.fullmatch(b"\n".join(line for line in data.strip().splitlines() if line))
         if found:
             oid = found[1].decode()
             if not (Path(repo) / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4] / oid).is_file():
@@ -98,26 +100,42 @@ def _locked(conn: sqlite3.Connection) -> Iterator[None]:
             conn.rollback()
 
 
-def _move(conn: sqlite3.Connection, bus: Any, pid: str, task_id: str, repo: Path | str, sha: str, old: str) -> None:
-    """Inside `_locked`: no merge runs between the withdrawn gate and the moved branch."""
-    rewritten = bool(old) and not _ancestry(repo, "--is-ancestor", old, sha)
-    if rewritten:
-        closed = approvals.withdraw_merge_gates(conn, pid, task_id, note="the task branch was rewritten")
-        conn.commit()
-        for a in closed:
-            approvals.publish(bus, "decided", a)
-        if git(repo, "update-ref", f"refs/moshpit/replaced/{task_id}/{old}", old, check=False).returncode != 0:
-            raise TakeoverRefused("import_failed")
-    # --no-deref: a ref that names another ref is replaced, and the other one stays
+def _withdraw(conn: sqlite3.Connection, pid: str, task_id: str) -> list[dict]:
+    return approvals.withdraw_merge_gates(conn, pid, task_id, note="the task branch was rewritten")
+
+
+def _move(conn: sqlite3.Connection, bus: Any, pid: str, task_id: str, repo: Path | str, sha: str) -> None:
+    """Move the project's branch to `sha`. A rewrite takes two steps, each under `_locked`: the merge gates are
+    withdrawn and committed first, so a crash never leaves a moved branch with its approval."""
     ref = f"refs/heads/task/{task_id}"
-    if git(repo, "update-ref", "--no-deref", ref, sha, old or _NONE, check=False).returncode != 0:
-        raise TakeoverRefused("import_failed")
-    audit.record(conn, pid, "took over task branch", "task", task_id, {"commit": sha, "rewritten": rewritten},
-                 actor_type="moshpit", actor_id="moshpit")
+
+    def point(old: str, rewritten: bool) -> None:
+        # --no-deref: a ref that names another ref is replaced, and the other one stays
+        if git(repo, "update-ref", "--no-deref", ref, sha, old or _NONE, check=False).returncode != 0:
+            raise TakeoverRefused("import_failed")
+        audit.record(conn, pid, "took over task branch", "task", task_id, {"commit": sha, "rewritten": rewritten},
+                     actor_type="moshpit", actor_id="moshpit")
+
+    with _locked(conn):
+        old = _value(repo, ref)
+        if not old or _ancestry(repo, "--is-ancestor", old, sha):
+            point(old, False)
+            return
+        closed = _withdraw(conn, pid, task_id)
+    for a in closed:
+        approvals.publish(bus, "decided", a)
+    with _locked(conn):
+        closed = _withdraw(conn, pid, task_id)  # one raised since the first step
+        kept = f"refs/moshpit/replaced/{task_id}/{old}"
+        if git(repo, "update-ref", "--no-deref", kept, old, check=False).returncode != 0:
+            raise TakeoverRefused("import_failed")
+        point(old, True)  # refused, and all of this step undone, when the branch is no longer at `old`
+    for a in closed:
+        approvals.publish(bus, "decided", a)
 
 
 def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, folder: Path | str, *,
-              data_dir: Path | str, timeout: float = mirror_import.TIMEOUT_S) -> str:
+              data_dir: Path | str, timeout: float = mirror_import.TIMEOUT_S, max_output: int = LFS_MAX_OUTPUT) -> str:
     """Bring the commit of `task/<task_id>` of the task folder into the project repo, move the project's branch to it
     and return it. Commits what it writes to `conn`, which must have no open transaction; do not hold REPO_LOCK. A
     refusal leaves the branch as it was and raises TakeoverRefused."""
@@ -146,9 +164,8 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
                 main = gitsafe.branch_sha(repo, project["main_branch"])
                 if not _ancestry(repo, main, sha):
                     raise TakeoverRefused("no_common_history")
-                _check_lfs(repo, main, sha)
-                with _locked(conn):
-                    _move(conn, bus, pid, task_id, repo, sha, _value(repo, ref))
+                _check_lfs(repo, main, sha, timeout, max_output)
+                _move(conn, bus, pid, task_id, repo, sha)
             finally:
                 drop()
         except TakeoverRefused:
@@ -166,4 +183,4 @@ def drop_replaced(repo: Path | str, task_id: str) -> None:
     """Delete the kept old tips of a task, for its merge or cancel."""
     with REPO_LOCK:
         for name in git(repo, "for-each-ref", "--format=%(refname)", f"refs/moshpit/replaced/{task_id}/").stdout.split():
-            git(repo, "update-ref", "-d", name)
+            git(repo, "update-ref", "--no-deref", "-d", name)

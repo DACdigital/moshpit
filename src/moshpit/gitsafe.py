@@ -744,13 +744,13 @@ def _limits(timeout: float, max_output: int) -> None:
 
 
 def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes | None, timeout: float,
-           max_output: int, pass_fds: Sequence[int] = ()) -> subprocess.CompletedProcess:
+           max_output: int, pass_fds: Sequence[int] = (), encoding: str = "utf-8") -> subprocess.CompletedProcess:
     """Start `argv` in its own process group; at the timeout or the cap the whole group is killed. Raises
     RunnerTimeout, OutputTooLarge or RunnerError: constant text, never the argv or the output."""
     data = input.encode() if isinstance(input, str) else input
     try:
         r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=data,
-                                   pass_fds=pass_fds)
+                                   pass_fds=pass_fds, encoding=encoding)
     except OSError:
         raise RunnerError("git could not be started") from None
     if r.limit == "timeout":
@@ -794,6 +794,17 @@ def run_objects(repo: Path | str, *args: str, refs: Sequence[str] = (), timeout:
         write_new_under(own, (), "HEAD", b"ref: refs/heads/main\n")
         env = {**fixed_env("mirror", own, sc), "GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{quoted}"'}
         return _spawn(argv, env, sc, None, timeout, max_output)
+
+
+def run_bounded(repo: Path | str, *args: str, input: bytes | None = None, timeout: float,
+                max_output: int) -> bytes:
+    """`git <args>` on the project repo `repo`, pinned as `run`, with a time limit and an output cap: the bytes it wrote.
+    Raises RunnerTimeout, OutputTooLarge, and RunnerError when git ends with an error."""
+    pre, env = pinned(repo)
+    r = _spawn(["git", "-C", str(repo), *pre, *args], env, Path(repo), input, timeout, max_output, encoding="latin-1")
+    if r.returncode != 0:
+        raise RunnerError("git failed")
+    return r.stdout.encode("latin-1")  # latin-1 gives every byte back as it was
 
 
 def check_known_hosts(known_hosts: Path | str) -> None:
