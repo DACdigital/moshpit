@@ -50,7 +50,7 @@ STEP_FAILED = "decision step failed"  # the audit action of a step after a decis
 MERGE_STEP = "merge"  # the step of an approved merge that was refused or failed
 # The refusals a person can clear without a new commit, so that the same approval can still merge.
 MERGE_RETRY_CODES = ("MERGE_BLOCKED", "REPO_DIRTY", "WRONG_BRANCH", "MERGE_CHECK_ERROR", "MERGE_SCAN_FAILED",
-                     "GIT_FAILED")
+                     "CHECKS_REQUIRED", "GIT_FAILED")
 
 
 @dataclass
