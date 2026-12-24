@@ -59,6 +59,9 @@ def test_every_git_gh_and_glab_call_goes_the_shared_way():
 @pytest.mark.parametrize("line", ['subprocess.run(["git", "-C", repo, "status"], env=host_env(repo))',
                                   'subprocess.run(["git", *no_programs(repo), "status"])',
                                   'subprocess.run(["git", *no_programs(repo), "status"], env=os.environ.copy())',
+                                  'env = dict(os.environ); subprocess.run(["git", *no_programs(repo), "status"], env=env)',
+                                  'subprocess.run(["git", *no_programs(repo)], env={**host_env(repo), **os.environ})',
+                                  'subprocess.run(["git", *no_programs(repo)], env=host_env(repo) | os.environ)',
                                   'argv = ["git", "fetch"]', 'subprocess.run(["gh", "pr", "list"])',
                                   'argv = ["glab", "api", "x"]'])
 def test_the_guard_sees_a_bare_call(line):
