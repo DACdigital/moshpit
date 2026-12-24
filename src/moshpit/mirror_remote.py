@@ -41,8 +41,10 @@ _SSH_HOST = re.compile(r"ssh://(?:[^@/]+@)?(?P<host>[^:/@]+)(?::(?P<port>[0-9]+)
 _SCP_HOST = re.compile(r"[^@/:]+@(?P<host>[^:/]+):(?P<port>)")
 _TASK_REF = re.compile(r"refs/heads/task/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
-SEEN = "refs/moshpit/seen/main"  # the last main seen on the server that the mirror has
-PUSHED = "refs/moshpit/pushed/"  # + `task/<id>`: the commit last seen on the remote
+# What moshpit saw on a server, as refs of the mirror. Each name has a hash of the server's address: what one server has
+# says nothing about another. The same server under another address counts as a new one.
+SEEN = "refs/moshpit/seen/"  # + `<hash>/main`: the last main seen there that the mirror has
+PUSHED = "refs/moshpit/pushed/"  # + `<hash>/task/<id>`: the commit last seen there
 
 
 class RemoteUnavailable(mirror.MirrorUnavailable):
@@ -273,7 +275,7 @@ def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, k
 
 class ServerMain(NamedTuple):
     sha: str  # the server's main now
-    base: str | None  # the same, when the mirror has that commit; else the last one seen that it has; else None
+    base: str | None  # the same, when the mirror has that commit; else the last one seen on this server; else None
 
 
 @mirror.refusals(RemoteUnavailable)
@@ -292,29 +294,39 @@ def server_main(data_dir: Path | str, pid: str, main_branch: str, *, remote: str
         raise RemoteUnavailable("no_server_main")
     with mirror.opened(data_dir, pid, main_branch) as m:
         if _value(m, sha) is None:
-            return ServerMain(sha, _value(m, SEEN))
-        if gitsafe.run_mirror(m, "update-ref", SEEN, sha).returncode != 0:
+            return ServerMain(sha, _value(m, _seen_ref(remote)))
+        if gitsafe.run_mirror(m, "update-ref", _seen_ref(remote), sha).returncode != 0:
             raise RemoteUnavailable("git_failed")
     return ServerMain(sha, sha)
 
 
-def _pushed_ref(ref: str) -> str:
-    return PUSHED + _ref_ok(ref).removeprefix("refs/heads/")
+def _server_id(remote: str) -> str:
+    return hashlib.sha256(_remote_ok(remote).encode()).hexdigest()[:16]
+
+
+def _seen_ref(remote: str) -> str:
+    return f"{SEEN}{_server_id(remote)}/main"
+
+
+def _pushed_ref(remote: str, ref: str) -> str:
+    return f"{PUSHED}{_server_id(remote)}/{_ref_ok(ref).removeprefix('refs/heads/')}"
 
 
 @mirror.refusals(RemoteUnavailable)
-def pushed_sha(data_dir: Path | str, pid: str, main_branch: str, *, ref: str) -> str | None:
-    """The commit moshpit last saw on the remote as `ref`, or None. When it is set and the remote has no such branch,
+def pushed_sha(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, ref: str) -> str | None:
+    """The commit moshpit last saw on `remote` as `ref`, or None. When it is set and `remote` has no such branch,
     someone deleted the branch there."""
-    name = _pushed_ref(ref)
+    name = _pushed_ref(remote, ref)
     with mirror.opened(data_dir, pid, main_branch) as m:
         return _value(m, name)
 
 
 @mirror.refusals(RemoteUnavailable)
-def set_pushed(data_dir: Path | str, pid: str, main_branch: str, *, ref: str, sha: str) -> None:
-    """Record that the remote has `sha` as `ref`. `sha` must be a commit the mirror has."""
-    name = _pushed_ref(ref)
+def set_pushed(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, ref: str, sha: str) -> None:
+    """Record that `remote` has `sha` as `ref`. `sha` must be a commit the mirror has."""
+    name = _pushed_ref(remote, ref)
     with mirror.opened(data_dir, pid, main_branch) as m:
+        if _value(m, sha) != sha:  # git takes 40 zeros as "delete the record"
+            raise RemoteUnavailable("git_failed")
         if gitsafe.run_mirror(m, "update-ref", name, sha).returncode != 0:
             raise RemoteUnavailable("git_failed")

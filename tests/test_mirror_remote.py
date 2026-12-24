@@ -490,7 +490,7 @@ def test_what_was_seen_on_one_server_does_not_count_for_another(record, made, da
         return
     assert mirror_remote.server_main(data, PID, MAIN, remote=a, key=key).base == first
     for server in (remote, other):
-        server_commit(server, "not in the mirror")
+        server_commit(server, f"later-{server.stem}")
     bases = [mirror_remote.server_main(data, PID, MAIN, remote=r, key=key).base for r in (a, b)]
     assert bases == [first, None]
 
@@ -551,6 +551,16 @@ def test_a_server_without_that_main_is_refused(made, data, key, remote, file_sea
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.server_main(data, PID, MAIN, remote=f"file://{remote}", key=key)
     assert e.value.category == "no_server_main"
+
+
+def test_a_pushed_record_that_cannot_be_written_is_a_git_failure(made, data, remote):
+    sha, ref = put_task_branch(made, remote), "refs/heads/task/a"
+    lock = made / f"{mirror_remote._pushed_ref(REMOTE_URL, ref)}.lock"  # what a crashed git leaves behind
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        mirror_remote.set_pushed(data, PID, MAIN, remote=REMOTE_URL, ref=ref, sha=sha)
+    assert e.value.category == "git_failed"
 
 
 def test_a_main_that_cannot_be_noted_as_seen_is_refused(made, data, key, remote, file_seam):
