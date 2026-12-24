@@ -138,7 +138,7 @@ def test_a_character_reference_is_broken(text):
     assert out.replace(ZWJ, "") == text and forge.neutralise(out) == out
 
 
-@pytest.mark.parametrize("text", ["?a=1&b=2", "R&D; x", "a && b;", "&# 1", "Tom & Jerry;"])
+@pytest.mark.parametrize("text", ["?a=1&b=2", "R&D x", "a && b;", "&# 1", "Tom & Jerry;"])
 def test_an_ampersand_that_is_no_reference_is_kept(text):
     assert forge.neutralise(text) == text
 

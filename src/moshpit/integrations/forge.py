@@ -266,7 +266,7 @@ def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, t
 
     Text is posted only as JSON on stdin, where `_quiet` neutralises it; text in the arguments is refused."""
     token = require_token(token)
-    if any(_TEXT_ARGUMENT.search(a) for a in argv):
+    if not _no_text_in(argv):
         raise ForgeError("text is posted as JSON input only")
     if stdin is not None:
         try:
@@ -278,8 +278,24 @@ def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, t
         return runner([tool, *argv], stdin=stdin, cwd=home, env=tool_env(tool, token, home, str(root)))
 
 
-_TEXT_ARGUMENT = re.compile(r"^(?:--(?:body|body-file|title|description|message)(?:=|$)|-[bt]$)"
-                            r"|(?:^|[?&])(?:body|title|description|message|commit_message)(?:\[\])?=")
+# The only flags and `-f`/`-F` field names in use. Anything else is refused, in whatever form it is written.
+_FLAGS = {"-", "-f", "-F", "-H", "-R", "--method", "--input", "--paginate", "--slurp", "--hostname", "--head", "--state",
+          "--json", "--limit"}
+_FIELDS = {"owner", "name", "pr", "after", "query", "id"}
+_QUERY_TEXT = re.compile(r"[?&](?:body|title|description|message|commit_message)(?:\[\])?=")
+
+
+def _no_text_in(argv: list[str]) -> bool:
+    for before, a in zip(["", *argv], argv):
+        if (a.startswith("-") and a not in _FLAGS) or _QUERY_TEXT.search(a):
+            return False
+        if before in ("-f", "-F") and a.split("=", 1)[0] not in _FIELDS:
+            return False
+        if before == "--input" and a != "-":
+            return False
+    return True
+
+
 # Keys of a payload that hold a name or a place, not text. Every other string is text, so a new field is covered.
 _NOT_TEXT = {"head", "base", "path", "old_path", "new_path", "side", "event", "position_type", "base_sha",
              "start_sha", "head_sha"}
@@ -495,20 +511,26 @@ _ZWJ = "\u200d"
 # "fixes #1", "Closes: org/repo#2", "resolved https://github.com/o/r/issues/3": each closes an issue when the PR merges.
 # GitLab also takes "closing", "fixing", "resolving", "implements" and the word "issue" before the reference.
 # ASCII classes only: a Unicode-aware `\b` or `\w` treats an accented letter as part of the word, and GitHub does not.
+# The repeats of a repository path are bounded (GitLab: 255 characters a part, 20 levels): without a bound the time
+# grows with the square of the length on long text with slashes.
 # The keyword may be wrapped in markdown (`**Fixes**`), and anything up to 8 characters that are not a letter, a digit,
 # `#`, `[` or `<` may stand between it and the reference: `#1`, `GH-1`, `[#1](url)`, `<url>` or a URL.
 CLOSING_KEYWORD = re.compile(r"(?<![A-Za-z0-9])(clos(?:e|es|ed|ing)|fix(?:es|ed|ing)?|resolv(?:e|es|ed|ing)"
                              r"|implement(?:s|ed|ing)?)(?![A-Za-z0-9])"
                              r"([^A-Za-z0-9#\[<]{0,8})"
                              r"(?=(?:issues?[ \t]+)?"
-                             r"(?:(?:[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)?#\d|GH-\d|\[|<|https?://))", re.I | re.ASCII)
+                             r"(?:(?:[A-Za-z0-9_.-]{1,255}(?:/[A-Za-z0-9_.-]{1,255}){0,20})?#\d|GH-\d|\[|<|https?://))", re.I | re.ASCII)
 _MENTION = re.compile(r"(?<![A-Za-z0-9])@(?=[A-Za-z0-9_])", re.ASCII)
+# The host reads `&#64;` or `&commat;` as `@`: the joiner goes inside the reference, so the host shows it as written.
+_CHAR_REF = re.compile(r"&(#(?=[0-9]|[xX][0-9A-Fa-f])|(?=[A-Za-z][A-Za-z0-9]*;))")
 _SLASH = re.compile(r"((?:^|[\r\n])[^\S\r\n]*)/(?=[A-Za-z])")  # GitLab runs "/merge" on its own line as a command
 
 
 def neutralise(text: str) -> str:
     """Agent text must not close an issue, ping a person or run a command: a zero-width joiner breaks the keyword, the
-    `@` and a line that starts with a slash. A second pass changes nothing."""
+    `@`, a character reference and a line that starts with a slash. A second pass changes nothing. Code blocks are not
+    told apart, so a copied line of code may carry the invisible joiner."""
+    text = _CHAR_REF.sub(rf"&\1{_ZWJ}", text)
     text = CLOSING_KEYWORD.sub(lambda m: f"{m.group(1)[0]}{_ZWJ}{m.group(1)[1:]}{m.group(2)}", text)
     return _SLASH.sub(rf"\1{_ZWJ}/", _MENTION.sub(f"@{_ZWJ}", text))
 
