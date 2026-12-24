@@ -205,7 +205,8 @@ def bring_up_to_date(conn: sqlite3.Connection, bus: Any, project: dict, task_id:
     try:
         take_over(conn, bus, project, task_id, _folders(project).path_for(task_id), data_dir=data_dir)
     except TakeoverRefused as e:
-        raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {e}") from None
+        # the fixed text of the category, never the exception's own
+        raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {MESSAGES[e.category]}") from None
 
 
 def drop_replaced(repo: Path | str, task_id: str) -> None:

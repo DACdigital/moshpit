@@ -1,6 +1,8 @@
 """Checks, review start, merge request and merge read the task's branch from the project repo. For a task whose folder
 has its own git dir they take the branch over first; the sending side runs in the real sandbox."""
 
+import shutil
+
 import pytest
 
 from moshpit import sandbox
@@ -151,3 +153,15 @@ def test_a_task_in_a_worktree_is_not_taken_over(manual, monkeypatch):  # noqa: F
 
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
     f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+
+
+def test_a_folder_is_own_only_when_it_is_no_worktree_and_has_a_base_ref(repo):
+    folders = WorktreeManager(repo)
+    folders.create("W-1")
+    assert not folders.is_own("W-1") and not folders.is_own("T-9")
+    run_git(repo, "update-ref", "refs/moshpit/base/W-1", "main")
+    assert not folders.is_own("W-1")  # the project's list of worktrees decides first
+    folders.create_own("T-1")
+    assert folders.is_own("T-1")
+    shutil.rmtree(folders.path_for("T-1"))
+    assert folders.is_own("T-1")  # a folder that is gone is not a worktree: its take-over refuses
