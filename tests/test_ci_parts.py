@@ -54,7 +54,7 @@ def test_the_parts_run_every_test_exactly_once(pytester, monkeypatch, workers):
 
 @pytest.mark.parametrize("part", ["0/3", "4/3", "1", "a/b", "1/0"])
 def test_a_part_that_does_not_exist_runs_nothing_and_says_so(pytester, monkeypatch, part):
-    result, _ = run_part(pytester, monkeypatch, part.replace("/", "/"))
+    result, _ = run_part(pytester, monkeypatch, part)
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "--ci-part" in result.stderr.str()
 
