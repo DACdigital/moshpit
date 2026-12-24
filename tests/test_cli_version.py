@@ -48,9 +48,9 @@ def printing(text: str) -> str:
     return f"printf '%s\\n' '{text}'"
 
 
-def start(tmp_path, adapter: ClaudeAdapter, resume: bool = False) -> None:
+def start(tmp_path, adapter: ClaudeAdapter, resume: bool = False, env: dict[str, str] | None = None) -> None:
     spec = RunSpec(run_id="r", agent_id="a", workdir=str(tmp_path), prompt="", system_append="", model="haiku",
-                   mode="build")
+                   mode="build", env=env or {})
 
     async def go():
         handle = await (adapter.resume(SessionRef("s-1", spec.workdir), spec) if resume else adapter.start(spec))
