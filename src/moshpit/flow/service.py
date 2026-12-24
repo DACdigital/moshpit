@@ -1250,7 +1250,9 @@ class FlowService:
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
         def commit() -> str | None:
             with self.conn() as c:
-                return task_push.run_commit(c, self.project(c, pid), tid, run_id=run_id, is_last=lambda: (
+                p = self.project(c, pid)
+                self._take_over(c, p, tid)  # also when the push is off: later steps read the branch too
+                return task_push.run_commit(c, p, tid, run_id=run_id, is_last=lambda: (
                     self.get_mgr().task_run.get((pid, tid), run_id) == run_id))
 
         def work() -> dict:
@@ -1298,6 +1300,10 @@ class FlowService:
                                  (pid, tid)).fetchone():
                     return
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
+                try:
+                    self._take_over(c, p, tid)
+                except GateError:  # in the audit log; the comments keep waiting for a reply
+                    return
                 sha = (git(p["repo_path"], "rev-parse", "--short", f"refs/heads/{t['branch']}", check=False).stdout or "").strip()
                 if sha:
                     review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
