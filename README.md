@@ -241,7 +241,7 @@ my-project:
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
-- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the merge gate of the task opens.
   - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
   - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
   - The title and the description of the task are sent. A credential in them stops the step.
