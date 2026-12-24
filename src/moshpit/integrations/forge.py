@@ -511,15 +511,15 @@ _ZWJ = "\u200d"
 # "fixes #1", "Closes: org/repo#2", "resolved https://github.com/o/r/issues/3": each closes an issue when the PR merges.
 # GitLab also takes "closing", "fixing", "resolving", "implements" and the word "issue" before the reference.
 # ASCII classes only: a Unicode-aware `\b` or `\w` treats an accented letter as part of the word, and GitHub does not.
-# The repeats of a repository path are bounded (GitLab: 255 characters a part, 20 levels): without a bound the time
-# grows with the square of the length on long text with slashes.
+# A repository path before `#1` has no slash, one or several, and at most 500 characters: without a bound the time grows
+# with the square of the length.
 # The keyword may be wrapped in markdown (`**Fixes**`), and anything up to 8 characters that are not a letter, a digit,
 # `#`, `[` or `<` may stand between it and the reference: `#1`, `GH-1`, `[#1](url)`, `<url>` or a URL.
 CLOSING_KEYWORD = re.compile(r"(?<![A-Za-z0-9])(clos(?:e|es|ed|ing)|fix(?:es|ed|ing)?|resolv(?:e|es|ed|ing)"
                              r"|implement(?:s|ed|ing)?)(?![A-Za-z0-9])"
                              r"([^A-Za-z0-9#\[<]{0,8})"
                              r"(?=(?:issues?[ \t]+)?"
-                             r"(?:(?:[A-Za-z0-9_.-]{1,255}(?:/[A-Za-z0-9_.-]{1,255}){0,20})?#\d|GH-\d|\[|<|https?://))", re.I | re.ASCII)
+                             r"(?:[A-Za-z0-9_./-]{0,500}#\d|GH-\d|\[|<|https?://))", re.I | re.ASCII)
 _MENTION = re.compile(r"(?<![A-Za-z0-9])@(?=[A-Za-z0-9_])", re.ASCII)
 # The host reads `&#64;` or `&commat;` as `@`: the joiner goes inside the reference, so the host shows it as written.
 _CHAR_REF = re.compile(r"&(#(?=[0-9]|[xX][0-9A-Fa-f])|(?=[A-Za-z][A-Za-z0-9]*;))")

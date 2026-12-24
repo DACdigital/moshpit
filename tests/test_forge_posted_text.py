@@ -118,16 +118,16 @@ def test_other_slashes_are_kept(text):
 
 @pytest.mark.parametrize("text", ["closing #1", "Fixing: #2", "Resolving group/sub/project#3", "Implements #4",
                                   "Closes issue #5", "Fixes issues #6", "Fixes project#7", "Closes my-project#12",
-                                  f"Fixes {'a' * 255}#1", f"Fixes {'a/' * 20}a#1"])
+                                  f"Fixes {'a/' * 250}#1"])
 def test_the_gitlab_closing_forms_are_broken(text):
     out = forge.neutralise(text)
     assert ZWJ in out and out.replace(ZWJ, "") == text
 
 
-@pytest.mark.parametrize("text", [f"Fixes {'a' * 256}#1", f"Fixes {'a/' * 21}a#1"],
-                         ids=["a longer name", "a deeper path"])
+@pytest.mark.parametrize("text", [f"Fixes {'a' * 501}#1", f"Fixes {'a/' * 251}#1"],
+                         ids=["a longer name", "a longer path"])
 def test_the_search_for_a_reference_is_bounded(text):
-    assert forge.neutralise(text) == text  # no host takes such a path, and the match must not scan without end
+    assert forge.neutralise(text) == text  # the match must not scan without end
 
 
 @pytest.mark.parametrize("text", ["a &#64;octocat", "a &#x40;octocat", "a &#X40;octocat", "a &#64octocat",
