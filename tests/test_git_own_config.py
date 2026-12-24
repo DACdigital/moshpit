@@ -1,0 +1,144 @@
+"""What a project's own git config, or a submodule's, may name: no filter or merge driver but git-lfs, and no include
+of a file of the project. FAKE programs only: each one writes a marker file."""
+
+import os
+
+import pytest
+
+from moshpit import gitsafe
+from moshpit.flow import gitio, plan
+from moshpit.gates.errors import GateError
+from tests.conftest import init_repo, run_git
+from tests.test_git_starts_no_program import every_call, made, plain  # noqa: F401
+
+LFS = {"filter.lfs.clean": "git-lfs clean -- %f", "filter.lfs.smudge": "git-lfs smudge -- %f",
+       "filter.lfs.process": "git-lfs filter-process", "filter.other.smudge": "git-lfs smudge --skip -- %f",
+       "filter.other.process": "git-lfs filter-process --skip"}
+
+
+def refused(repo, key):
+    with pytest.raises(GateError) as error:
+        gitio.git(repo, "rev-parse", "HEAD")
+    assert error.value.code == "GIT_CONFIG_REFUSED" and f"`{key}`" in error.value.message
+    assert f"--unset-all {key}" in error.value.message
+
+
+@pytest.mark.parametrize("key,value", [
+    ("filter.x.clean", None), ("filter.x.smudge", None), ("filter.x.process", None), ("merge.x.driver", None),
+    ("filter.lfs.clean", "git-lfs clean -- %f; true"), ("include.path", "../inc.cfg"), ("include.path", "{repo}/inc.cfg"),
+    ("include.path", "worktrees/T-1/inc.cfg"), ("include.path", "{repo}/away/inc.cfg")])
+def test_an_entry_of_the_own_config_is_refused(made, tmp_path, key, value):  # noqa: F811
+    repo, marker, prog = made
+    head = run_git(repo, "rev-parse", "HEAD")
+    (repo / "away").symlink_to(tmp_path)  # a link among the project's files: it can be pointed elsewhere later
+    run_git(repo, "config", key, (value or str(prog)).replace("{repo}", str(repo)))
+    refused(repo, key)
+    every_call(repo, head)
+    assert not marker.exists()
+
+
+@pytest.fixture
+def lfs(tmp_path, monkeypatch):
+    """A fake program named git-lfs on PATH, which writes a marker and passes its input on."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git-lfs").write_text(f"#!/bin/sh\necho \"$1\" >> '{tmp_path / 'lfs-ran'}'\ncat\n")
+    (bin_dir / "git-lfs").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return tmp_path / "lfs-ran"
+
+
+def test_the_standard_git_lfs_commands_are_accepted(made, lfs):  # noqa: F811
+    repo = made[0]
+    for key, value in LFS.items():
+        run_git(repo, "config", key, value)
+    gitsafe.no_programs(repo)
+    run_git(repo, "config", "--unset", "filter.lfs.process")  # the fake speaks no long-running protocol
+    (repo / ".git" / "info" / "attributes").write_text("*.bin filter=lfs\n")
+    (repo / "a.bin").write_text("data\n")
+    assert gitio.commit_paths(repo, ["a.bin"], "add")
+    assert "clean" in lfs.read_text()
+
+
+def test_the_users_own_config_is_left_alone(made, tmp_path, monkeypatch):  # noqa: F811
+    repo, marker, prog = made
+    (tmp_path / "global.cfg").write_text(f'[filter "x"]\n\tclean = {prog}\n[merge "x"]\n\tdriver = {prog}\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.cfg"))
+    gitsafe.no_programs(repo)
+
+
+@pytest.fixture
+def submodule(made, tmp_path):  # noqa: F811
+    """(repo, marker, program): `made` with a checked-out submodule `sm`, whose attributes send every file through the
+    filter `x`, a branch `other` with one more file, and settings that ask git to look into the submodule."""
+    repo, marker, prog = made
+    prog.write_text(f"#!/bin/sh\necho \"$0\" >> '{marker}'\ncat\n")
+    source = init_repo(tmp_path / "source")
+    run_git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "sm")
+    run_git(repo, "config", "-f", ".gitmodules", "submodule.sm.ignore", "none")
+    run_git(repo, "config", "submodule.sm.ignore", "none")
+    run_git(repo, "add", ".gitmodules")
+    run_git(repo, "commit", "-q", "-m", "sm")
+    run_git(repo, "checkout", "-q", "-b", "other")
+    (repo / "new").write_text("n\n")
+    run_git(repo, "add", "new")
+    run_git(repo, "commit", "-q", "-m", "new")
+    run_git(repo, "checkout", "-q", "main")
+    (repo / ".git" / "modules" / "sm" / "info" / "attributes").write_text("* filter=x\n")
+    return repo, marker, prog
+
+
+CALLS = {
+    "status": ("status", "--porcelain"),
+    "diff": ("diff", "HEAD"),
+    "add": ("add", "-A"),
+    "commit": ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "x"),
+    "merge": ("-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-ff", "-m", "x", "other"),
+    "checkout": ("checkout", "other"),
+    "worktree add": ("worktree", "add", "-q", "--detach", "../wt", "main"),
+}
+
+
+def touch(repo):
+    """A file of the submodule whose time is new: git reads it again, through the filter."""
+    (repo / "sm" / "README.md").write_text(f"changed {os.urandom(4).hex()}\n")
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_a_submodule_with_a_filter_is_refused_on_each_call(submodule, call):
+    repo, marker, prog = submodule
+    run_git(repo / "sm", "config", "filter.x.clean", str(prog))
+    touch(repo)
+    with pytest.raises(GateError) as error:
+        gitio.git(repo, *CALLS[call], check=False)
+    assert "git -C sm config" in error.value.message
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("call", CALLS)
+def test_an_fsmonitor_of_a_submodule_is_not_started(submodule, call):
+    repo, marker, prog = submodule
+    run_git(repo / "sm", "config", "core.fsmonitor", str(prog))
+    plain(repo / "sm", "status")
+    assert marker.exists()
+    marker.unlink()
+    touch(repo)
+    gitio.git(repo, *CALLS[call], check=False)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("call", [("status", "--porcelain"), ("diff", "HEAD"), ("diff", "--name-only")])
+def test_status_and_diff_do_not_walk_into_a_submodule(submodule, tmp_path, monkeypatch, call):
+    repo, marker, prog = submodule
+    (tmp_path / "global.cfg").write_text(f'[filter "x"]\n\tclean = {prog}\n')  # the user's own: moshpit allows it
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.cfg"))
+    touch(repo)
+    plain(repo, *call)
+    assert marker.exists()
+    marker.unlink()
+    touch(repo)
+    gitio.git(repo, *call)
+    gitio.git_bytes(repo, *call)
+    assert not marker.exists()
+    if call == ("diff", "HEAD"):
+        assert plan.spec_diff(repo, "sm") is not None and not marker.exists()
