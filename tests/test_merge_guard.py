@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import subprocess
+import threading
 
 import pytest
 
@@ -14,6 +15,7 @@ from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import build_flow, build_one, flow, manual  # noqa: F401  (fixtures and helper)
 from tests.test_gates_changed import _raw_merge_gate
+from tests.waiting import hold_open
 
 FILE, LINK, SUBMODULE = "100644", "120000", "160000"
 IGNORED = ".env\n/cache/\n/.worktrees/\n/build/\n/blocked\n/link\n*.log\n"
@@ -353,8 +355,21 @@ def test_the_merge_request_sends_a_path_of_moshpit_back_before_anyone_approves(m
     assert f.approvals("merge") == []
 
 
-def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_flow):
-    f = build_flow
+@pytest.mark.parametrize("review", ["starting", "running"])
+def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_flow, monkeypatch, review):
+    f, up = build_flow, threading.Event()
+    adapter = f.c.app.state.flow.get_mgr().adapter
+    start = adapter.start
+
+    async def start_when_up(spec):
+        if live():
+            await hold_open(up)
+        return await start(spec)
+
+    live = lambda: f.sql("SELECT id FROM run WHERE agent_id = 'A-07' AND status = 'running'")  # noqa: E731
+    monkeypatch.setattr(adapter, "start", start_when_up)
+    if review == "running":
+        up.set()
     tid = build_one(f)[0]
     wt = f.repo / ".worktrees" / tid
     (wt / ".worktrees").symlink_to("elsewhere")
@@ -366,14 +381,15 @@ def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_f
         told.append(text)
 
     f.script.on["backend-dev"] = again
-    live = lambda: f.sql("SELECT id FROM run WHERE agent_id = 'A-07' AND status = 'running'")  # noqa: E731
-    f.until(live, "the review is running")
+    f.until(live, "the review has a run")
     a = _raw_merge_gate(f, tid)  # no head: approving it opens a gate for the branch as it is now
     f.ok(f.decide(a["id"]))
     m = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
     assert m["outcome"] == "failed" and m["code"] == "MERGE_HYGIENE", m
     f.until(lambda: f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid), "the builder waits for the review to end")
-    f.post(f"/runs/{live()[0]['id']}/stop")
+    up.set()
+    # a run is shown as running a moment before it can be stopped
+    f.until(lambda: f.post(f"/runs/{live()[0]['id']}/stop").status_code == 202, "the review is stopped")
     f.until(lambda: told, "the builder is told")
     assert ".worktrees" in told[0] and "remove them from the branch" in told[0]
     assert wt.is_dir() and not (f.repo / ".worktrees").is_symlink()
