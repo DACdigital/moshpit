@@ -104,7 +104,7 @@ A merge needs a person, whatever the approval mode, when it adds, changes or del
 
 - `.vscode`, `.idea`, `*.code-workspace`, `.husky`, `.devcontainer`, `.devcontainer.json`, `.envrc`, `.pre-commit-config.yaml`
 - `.lefthook`, `.lefthook-local` and the lefthook config files (`lefthook.yml`, `.lefthook-local.toml` and so on)
-- mise config: `.mise`, `.config/mise`, `mise.toml`, `.mise.toml`, `mise.*.toml`, `.mise.*.toml`, `mise/config.toml`, `mise/config.*.toml`
+- mise config: `.mise`, `.config/mise`, `mise.toml`, `.mise.toml`, `mise.*.toml`, `.mise.*.toml`, `mise/config.toml`, `mise/config.*.toml`, `mise/conf.d`
 - settings of agent tools: `mcp.json`, `.mcp.json`, `.claude`, `.cursor`, `.codex`, `.gemini`, `.opencode`
 
 When one of them is a link, or has a link in it, every change of the merge counts; a link named `mise` or `.config` counts in the same way. The card names the files. `package.json` and `Makefile` are not on this list.

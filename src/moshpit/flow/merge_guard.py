@@ -37,7 +37,7 @@ CONFIG_NAMES = (  # in any folder
       for end in ("yml", "yaml", "toml", "json", "jsonc")),
     "mcp.json", ".mcp.json", ".claude", ".cursor", ".codex", ".gemini", ".opencode")  # settings of agent tools
 # What an exact name cannot say, in any folder: mise config files and folders, and VS Code workspace files.
-CONFIG_PATTERN = re.compile(r"(^|/)(\.?mise(\.[^/]*)?\.toml|mise/config(\.[^/]*)?\.toml|\.config/mise"
+CONFIG_PATTERN = re.compile(r"(^|/)(\.?mise(\.[^/]*)?\.toml|mise/(config(\.[^/]*)?\.toml|conf\.d)|\.config/mise"
                             r"|[^/]*\.code-workspace)(/|$)")
 LINK_PARENTS = ("mise", ".config")  # a link with one of these names can stand for the first part of a pattern
 DIFF_LINES, DIFF_CHARS = 400, 20_000  # what the card shows of such a change; it names the files that do not fit
