@@ -489,6 +489,26 @@ def test_comments_request_changes_and_version_two(design_flow):
     assert d["versions"][0]["comments_total"] == 2 and d["versions"][1]["comments_total"] == 0
 
 
+def test_the_designer_is_told_what_to_save_for_a_product_without_screens(design_flow):
+    f = design_flow
+    transcript = ("<html><body><pre style='white-space:pre-wrap'>$ tally expenses.csv\n"
+                  "food 12.50\n$ tally\nerror: no file given: &lt;file&gt;</pre></body></html>")
+
+    async def designer(client, text, tools):
+        if text.startswith("Design for project"):
+            await tools.design_write("tally", transcript, "tally")
+
+    f.script.on["designer"] = designer
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
+    prompt = next(t for role, t in f.script.calls if role == "designer")
+    for part in ("no user interface", "terminal transcript", "output", "error", "<pre>"):
+        assert part in prompt, part
+    res = f.ok(f.post("/design/approve"), 201)  # a transcript page goes through the gate like a screen
+    f.ok(f.decide(res["approval"]["id"]))
+    assert f.phase()["build"] == "active"
+
+
 def test_approve_design_opens_build_and_marks_accepted(design_flow):
     f = design_flow
     r = f.post("/design/approve")
