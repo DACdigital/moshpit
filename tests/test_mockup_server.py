@@ -500,20 +500,13 @@ HOSTS = ["127.0.0.1", "localhost", "[::1]", "127.0.0.2"]
 @pytest.mark.parametrize("vector", VECTORS)
 def test_a_mockup_cannot_show_another_local_server_whatever_the_vector(tmp_path, victims, host, vector):
     """Loopback is open for the render's own server only: a navigation, a frame, an image or a fetch to any other
-    port, name or address renders nothing of the other server. The magenta page is that server's answer."""
+    port, name or address renders nothing of the other server. The magenta page is that server's answer. The other
+    server also gets no request at all (no read, no side effect)."""
     url = target_url(victims, host)
     if url is None:
         pytest.skip("no IPv6 loopback")
     png = png_of(tmp_path, vector_page(vector, url))
     assert CANARY not in pixels(png)
-
-
-@NEEDS_CHROME
-def test_the_victim_is_never_asked(tmp_path, victims):
-    """Not only the picture: the other server gets no request at all (no read, no side effect)."""
-    for host in ("127.0.0.1", "127.0.0.2"):
-        for vector in ("location.href", "form"):
-            png_of(tmp_path, vector_page(vector, target_url(victims, host)))
     assert sum(v.hits for v in victims.values()) == 0
 
 
@@ -813,15 +806,19 @@ def victims_kept(victims: Path) -> bool:
 
 WRITERS = ["render_png", "write_mockup", "write_accepted", "rerender"]
 RACES = ["link", "swap"]
+RACED_CALLS = 50
 
 
 @pytest.mark.parametrize("race", RACES)
 @pytest.mark.parametrize("writer", WRITERS)
-def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced, conn_of, writer, race):
+def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced, conn_of, monkeypatch, writer, race):
     """Each writer runs while a racer keeps a link at its names, or keeps swapping the folder for a link. The
     victims outside the repo must keep their bytes. A write may fail (the folder was a link at that moment): the
     victims are the assertion."""
     repo, victims, project = raced
+    # The writes raced here are moshpit's own, on the host. The sandboxed Chrome writes only its private folder, so
+    # its picture is handed over without starting it: the racer then gets many attempts where a start cost a second.
+    monkeypatch.setattr(render, "_run_in_sandbox", lambda *args: b"PNGDATA")
     design_root = repo / ".moshpit" / "design"
     folder = design_root / "v1" if writer != "write_accepted" else design_root
     names = {"render_png": ["a.png", "a.phone.png"], "write_mockup": ["a.html", "a.png", "a.phone.png", "screens.yaml"],
@@ -833,7 +830,7 @@ def test_no_writer_under_the_design_folder_follows_a_link_that_is_raced_in(raced
         "write_accepted": lambda: design.write_accepted(conn_of, project),
     }
     with Racer(folder, names, victims, race) as racer:
-        for _ in range(8):
+        for _ in range(RACED_CALLS):
             with contextlib.suppress(Exception):
                 calls[writer]()
             # the racer must have run alongside: wait for it to have gone round at least once per call
