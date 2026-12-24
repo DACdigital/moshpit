@@ -65,6 +65,10 @@ class RunSpec:
     read_programs: frozenset[str] = DEFAULT_PROGRAMS
     # The run's own TMPDIR (runs/scratch.py). Its parent holds the other runs' folders, which the run cannot read.
     scratch: str | None = None
+    # UV_CACHE_DIR of the run (runs/uvcache.py): its task's cache, or one inside `scratch`. `closed_roots` holds the
+    # other folders of moshpit the run cannot read; its own `scratch` and `uv_cache` stay open inside them.
+    uv_cache: str | None = None
+    closed_roots: tuple[str, ...] = ()
 
 
 @dataclass

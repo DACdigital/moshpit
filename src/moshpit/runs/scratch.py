@@ -1,6 +1,6 @@
 """One scratch folder per run: its TMPDIR. It lives beside the data dir, not in it, because a run may not read the
-data dir. The process of a run holds a lock on its folder while the run lives. moshpit deletes only the `run-*`
-folders of its own private root, and never follows a link."""
+data dir. The process of a run holds a lock on its folder while the run lives. moshpit deletes only its own prefixed
+folders in its own private roots, and never follows a link."""
 
 import contextlib
 import fcntl
@@ -9,18 +9,23 @@ import os
 import shutil
 import stat
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 PREFIX = "run-"
 
 
-def root(data_dir: Path | str) -> Path:
+def beside(data_dir: Path | str, suffix: str) -> Path:
     d = Path(data_dir).resolve()
-    return d.parent / f"{d.name}-scratch"
+    return d.parent / f"{d.name}-{suffix}"
 
 
-def _own_dir(p: Path) -> os.stat_result | None:
+def root(data_dir: Path | str) -> Path:
+    return beside(data_dir, "scratch")
+
+
+def own_dir(p: Path) -> os.stat_result | None:
     """The stat of `p` when it is a real folder (not a link) of this user, else None."""
     try:
         st = p.lstat()
@@ -29,48 +34,83 @@ def _own_dir(p: Path) -> os.stat_result | None:
     return st if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() else None
 
 
-def _private(p: Path) -> bool:
-    st = _own_dir(p)
+def is_private(p: Path) -> bool:
+    st = own_dir(p)
     return st is not None and stat.S_IMODE(st.st_mode) == 0o700
 
 
-def _lock(p: Path) -> int:
-    """An fd that holds the lock of the folder `p`; it raises BlockingIOError when another one holds it."""
+@contextlib.contextmanager
+def making(suffix: str) -> Iterator[None]:
+    """Say what to do, with no path, when a run folder cannot be made."""
+    try:
+        yield
+    except OSError:
+        raise RuntimeError(f"the run {suffix} folder (<data dir>-{suffix}) cannot be made: make the parent folder of "
+                           "the data dir writable for this user, and check that the disk is not full") from None
+
+
+def private_root(data_dir: Path | str, suffix: str) -> Path:
+    """Make the root `<data dir>-suffix` if it is missing; refuse one that is not a private folder of this user."""
+    r = beside(data_dir, suffix)
+    with making(suffix):
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(r, 0o700)
+        if is_private(r):
+            return r
+    raise RuntimeError(f"the run {suffix} folder (<data dir>-{suffix}) must be a folder of this user with mode 0700, "
+                       "not a link")
+
+
+def _lock(p: Path, how: int) -> int:
+    """An fd that holds the lock `how` of the folder `p`; it raises BlockingIOError when another one is in the way."""
     fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, how | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         raise
     return fd
 
 
+def take(p: Path, how: int = fcntl.LOCK_EX) -> int | None:
+    """The fd of the lock `how` on the folder `p`, or None when it is held or `p` is no folder."""
+    try:
+        try:
+            return _lock(p, how)
+        except PermissionError:  # closed by its run: this one folder is opened again, then asked for the lock
+            with _reopened(p):
+                return _lock(p, how)
+    except OSError:
+        return None
+
+
 def create(data_dir: Path | str) -> tuple[Path, int]:
     """A new run folder and the fd of its lock, which the caller closes after it removed the folder."""
-    r = root(data_dir)
+    r = private_root(data_dir, "scratch")
+    with making("scratch"):
+        # Locked under a name no sweep looks at, then given its run name: a run- folder is never seen unlocked.
+        new = Path(tempfile.mkdtemp(prefix="new-", dir=r))
+        fd = _lock(new, fcntl.LOCK_EX)
+        p = r / (PREFIX + new.name.removeprefix("new-"))
+        os.rename(new, p)
+    return p, fd
+
+
+@contextlib.contextmanager
+def _reopened(path: Path | str, parent: int | None = None) -> Iterator[int]:
+    """Give one folder mode 0700, with no link followed; an O_PATH fd of it."""
+    fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(r, 0o700)
-        if _private(r):
-            # Locked under a name no sweep looks at, then given its run name: a run- folder is never seen unlocked.
-            new = Path(tempfile.mkdtemp(prefix="new-", dir=r))
-            fd = _lock(new)
-            p = r / (PREFIX + new.name.removeprefix("new-"))
-            os.rename(new, p)
-            return p, fd
-    except OSError:
-        raise RuntimeError("the run scratch folder (<data dir>-scratch) cannot be made: make the parent folder of the "
-                           "data dir writable for this user, and check that the disk is not full") from None
-    raise RuntimeError("the run scratch folder (<data dir>-scratch) must be a folder of this user with mode 0700, "
-                       "not a link")
+        os.chmod(f"/proc/self/fd/{fd}", 0o700)
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def unlock(path: Path | str, parent: int | None = None) -> None:
     """Make a tree removable: an agent's tool may leave folders closed. Each folder is opened with no link followed,
-    so a swapped-in link changes nothing outside."""
-    fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-    try:
-        os.chmod(f"/proc/self/fd/{fd}", 0o700)
+    so a swapped-in link changes nothing outside. Only for `remove_in`: a very deep tree raises RecursionError."""
+    with _reopened(path, parent) as fd:
         listing = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
         try:
             with os.scandir(listing) as entries:
@@ -79,15 +119,13 @@ def unlock(path: Path | str, parent: int | None = None) -> None:
                         unlock(e.name, listing)
         finally:
             os.close(listing)
-    finally:
-        os.close(fd)
 
 
-def remove(data_dir: Path | str, path: Path | str) -> None:
-    """Delete one run's folder. Never raises: a folder that stays is logged and tried again at the next start."""
-    r, p = root(data_dir), Path(path)
-    if p.parent != r or not p.name.startswith(PREFIX) or not _private(r):
-        log.warning("not a run scratch folder, left alone: %s", p.name)
+def remove_in(r: Path, path: Path | str, prefix: str) -> None:
+    """Delete the folder `path` of the root `r`. Never raises: one that stays is logged and tried again later."""
+    p = Path(path)
+    if p.parent != r or not p.name.startswith(prefix) or not is_private(r):
+        log.warning("not a folder moshpit made, left alone: %s", p.name)
         return
     try:
         try:
@@ -96,32 +134,31 @@ def remove(data_dir: Path | str, path: Path | str) -> None:
             unlock(p)
             shutil.rmtree(p)
     except (OSError, RecursionError) as ex:
-        log.warning("a run scratch folder could not be removed: %s: %s", p.name, type(ex).__name__)
+        log.warning("a run folder could not be removed: %s: %s", p.name, type(ex).__name__)
+
+
+def names_in(r: Path, prefix: str) -> list[str]:
+    """The `prefix` names in the root `r`; none when it is missing or not private."""
+    if not is_private(r):
+        return []
+    try:
+        return [n for n in os.listdir(r) if n.startswith(prefix)]
+    except OSError as ex:
+        log.warning("a run folder root cannot be listed: %s", type(ex).__name__)
+        return []
+
+
+def remove(data_dir: Path | str, path: Path | str) -> None:
+    remove_in(root(data_dir), path, PREFIX)
 
 
 def sweep(data_dir: Path | str) -> None:
-    """Remove the folders that no live process holds: what a crash left."""
+    """Remove the run folders that no live process holds: what a crash left."""
     r = root(data_dir)
-    if not _private(r):
-        return
-    try:
-        names = os.listdir(r)
-    except OSError as ex:
-        log.warning("the run scratch folder cannot be listed: %s", type(ex).__name__)
-        return
-    for name in names:
-        if not name.startswith(PREFIX):  # not locked, not opened: a new- folder is one a run is still making
-            continue
-        p = r / name
-        try:
+    for name in names_in(r, PREFIX):  # other names are not opened: a new- folder is one a run is still making
+        fd = take(r / name)
+        if fd is not None:
             try:
-                fd = _lock(p)
-            except PermissionError:  # closed by its run: opened again, then asked for the lock
-                unlock(p)
-                fd = _lock(p)
-        except OSError:  # held by a live run, or not a folder
-            continue
-        try:
-            remove(data_dir, p)
-        finally:
-            os.close(fd)
+                remove(data_dir, r / name)
+            finally:
+                os.close(fd)

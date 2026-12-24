@@ -63,6 +63,14 @@ def served(tmp_path):
     t.join(timeout=5)
 
 
+def _text_or_empty(path):
+    """"" while the file is missing: a merge removes it before it writes the new one."""
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        return ""
+
+
 def _only_setup_change(repo, tmp_path, text):
     """The branch of T-2 also has this text for a role, and the approved gate did not show it."""
     (repo / "cart.txt").rename(tmp_path / "kept.txt")
@@ -148,7 +156,7 @@ def test_the_card_names_the_setup_files_and_says_why_a_person_must_look(browser,
         page.screenshot(path=tmp_path / f"setup-{size}.png")
         assert "One more line." not in (repo / ROLE).read_text()
         card.get_by_role("button", name="Approve").click()
-        until(lambda: "One more line." in (repo / ROLE).read_text(), "merged", observe=lambda: "the old role")
+        until(lambda: "One more line." in _text_or_empty(repo / ROLE), "merged", observe=lambda: "the old role")
     finally:
         close_page(page)
 

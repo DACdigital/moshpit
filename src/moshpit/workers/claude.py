@@ -786,6 +786,8 @@ class ClaudeAdapter:
             run_env["CLAUDE_CODE_SHELL"] = clean_shell(spec.deny_read)
         if spec.scratch:  # the CLI gives sandboxed Bash a TMPDIR under CLAUDE_CODE_TMPDIR
             run_env["TMPDIR"] = run_env["CLAUDE_CODE_TMPDIR"] = spec.scratch
+        if spec.uv_cache:
+            run_env["UV_CACHE_DIR"] = spec.uv_cache
         cli_path, cli_env = cli_launch(run_env)
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
@@ -821,9 +823,10 @@ class ClaudeAdapter:
             if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
                 raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
                                          "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
-            if spec.scratch:  # write and read its own folder; the other runs' folders beside it stay closed
-                sandbox["filesystem"] = {"allowWrite": [spec.scratch], "denyRead": [str(Path(spec.scratch).parent)],
-                                         "allowRead": [spec.scratch]}
+            if spec.scratch:  # write and read its own folders; the others beside them stay closed
+                own = [p for p in (spec.scratch, spec.uv_cache) if p]
+                sandbox["filesystem"] = {"allowWrite": own, "allowRead": own,
+                                         "denyRead": [str(Path(spec.scratch).parent), *spec.closed_roots]}
             kw["sandbox"] = sandbox
         if spec.scratch:  # the one place outside the workdir that the read tools may read
             merged = json.loads(settings or "{}")
