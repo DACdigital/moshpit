@@ -1,6 +1,6 @@
 """The test files a branch should run before a push: tools/select_tests.py --base origin/main
 
-Run: python3 tools/select_tests.py [--base origin/main] [--head HEAD] [--repo DIR]
+Run: python3 tools/select_tests.py [--base origin/main] [--head HEAD] [--repo DIR] [--own]
 
 Prints one test file path per line, sorted, then one `unmapped: PATH` line per changed file no test was found for, then
 one `dirty: PATH` line per uncommitted file. The changed files are `git diff --name-status -M BASE...HEAD` (a rename
@@ -15,6 +15,7 @@ tests run on the working tree. A test file is selected when:
 Every changed file is mapped to at least one test or listed as `unmapped`. Docs (`docs/`, top-level `*.md`) and a
 deleted test file need no test. Unmapped: ui/, conftest.py, pyproject, the lock, workflows, and any module no test
 names. Only direct importers are selected: a test that reaches a changed module through other modules is left to CI.
+With --own only the tests of the changed files themselves are chosen: not the ones that merely import them.
 Exit 0 always, unless git fails (exit 2).
 """
 
@@ -103,7 +104,7 @@ def _needs_no_test(path: str, test_set: set[str]) -> bool:
     return p.parts[0] == "tests" and p.suffix == ".py" and p.name.startswith("test_") and path not in test_set
 
 
-def build(repo: Path, changed: list[str], dirty: list[str]) -> Plan:
+def build(repo: Path, changed: list[str], dirty: list[str], own: bool = False) -> Plan:
     tests = sorted(p.relative_to(repo).as_posix() for p in (repo / "tests").rglob("test_*.py"))
     test_set = set(tests)
     texts: dict[str, str] = {}
@@ -126,7 +127,7 @@ def build(repo: Path, changed: list[str], dirty: list[str]) -> Plan:
                 name = Path(t).name
                 if stem and (name == f"test_{stem}.py" or name.startswith(f"test_{stem}_")):
                     found.add(t)
-                elif module and imports(text(t), module):
+                elif module and not own and imports(text(t), module):
                     found.add(t)
             return found
         if (p.suffix != ".py" and top in ("src", "tests")) or (top == "scripts" and p.suffix == ".sh"):
@@ -149,9 +150,9 @@ def select(repo: Path, changed: list[str]) -> list[str]:
     return build(repo, changed, []).selected
 
 
-def plan(repo: Path, base: str, head: str = "HEAD") -> Plan:
+def plan(repo: Path, base: str, head: str = "HEAD", own: bool = False) -> Plan:
     dirty = dirty_files(repo)
-    return build(repo, sorted(set(changed_files(repo, base, head)) | set(dirty)), dirty)
+    return build(repo, sorted(set(changed_files(repo, base, head)) | set(dirty)), dirty, own)
 
 
 def main() -> int:
@@ -159,10 +160,11 @@ def main() -> int:
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--repo", default=".")
+    ap.add_argument("--own", action="store_true", help="leave out the tests that only import a changed module")
     args = ap.parse_args()
     repo = Path(args.repo).resolve()
     try:
-        result = plan(repo, args.base, args.head)
+        result = plan(repo, args.base, args.head, args.own)
     except RuntimeError as err:
         print(f"select_tests: {err}", file=sys.stderr)
         return 2

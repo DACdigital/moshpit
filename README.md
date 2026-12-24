@@ -332,7 +332,7 @@ uv run pre-commit install
 
 GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`. A second job there, `git-matrix`, runs the whole suite on two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The job also fails on any skipped test outside its short allow list.
 
-Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the test files related to your diff and fail-to-pass, and stops at the first failure. It does not run the full suite; CI does. It installs nothing beyond `uv sync --locked`.
+Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs all three (the full suite, and the `fail-to-pass` and `guard-mutation` jobs). It installs nothing beyond `uv sync --locked`.
 
 What prepush does not cover, and how it tells you:
 
@@ -340,10 +340,10 @@ What prepush does not cover, and how it tells you:
 - CI runs more: `audit.yml` (`uv audit`, `npm audit`, gitleaks, zizmor), the UI build and the Playwright tests. Prepush runs none of them.
 - Related tests are picked from the diff, uncommitted and untracked files included (the run says so). A test is picked when it imports a changed module or names a changed file. A test that reaches a changed module only through other modules is not picked; CI finds it. A change to a hub module (the db or api layer) picks most of the suite, so the run is slow.
 - A changed file no test is found for is printed as `prepush: unmapped: PATH` (ui/, `conftest.py`, `pyproject.toml`, a module no test names).
-- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`. Push on a line with brackets only when you know CI covers what is listed.
+- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`, and without `--full` it always starts with `short:`. Push on a line with brackets only when you know CI covers what is listed.
 
 ```
-scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; PR_BODY_FILE=path for fail-to-pass)
+scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; --full for the long version)
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
 scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI

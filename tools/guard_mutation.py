@@ -1,7 +1,7 @@
 """List the guards a branch adds under src/ that no related test notices: tools/guard_mutation.py --base origin/main
 
 Run from the repo root: uv run python -m tools.guard_mutation [--base origin/main] [--repo .] [--pr N | --pr-body-file FILE]
-     [--max-mutants 10] [--max-seconds 600]
+     [--max-mutants 10] [--max-seconds 600] [--count]
 
 For each guard line the branch adds under src/ (committed, uncommitted or untracked), the guard is removed in a scratch
 copy and the related tests run. A guard no test fails without is listed and makes the check fail. Added lines are found
@@ -344,21 +344,11 @@ def module_of(path: str) -> str:
     return Path(path).relative_to("src").parts[0].removesuffix(".py")
 
 
-def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float,
-          now: Callable[[], float] = time.monotonic) -> int:  # noqa: TID251  the time cap is real elapsed time
-    deadline = now() + max_seconds
-    remaining = lambda: deadline - now()  # noqa: E731
-    out: list[str] = []
+def collect(repo: Path, base: str, say: Callable[..., None]) -> tuple[list[Guard], dict[str, bytes], int]:
+    """(the guards the branch adds, the content of their files, how many files could not be searched)."""
     guards: list[Guard] = []
     sources: dict[str, bytes] = {}
     incomplete = 0
-
-    def say(word: str, where: str, text: str = "", why: str = "") -> None:
-        line = f"guard-mutation: {word} {where}" + (f" `{text}`" if text else "") + (f": {why}" if why else "")
-        out.append(line.encode("utf-8", errors="replace").decode("utf-8"))  # a name that is not UTF-8 still prints
-        print(out[-1])
-
-    print(f"guard-mutation: base {base}")
     for path, lines in added_lines(repo, base).items():
         file = repo / path
         if os.path.realpath(file) != str(file) or not file.is_file():  # itself or a folder above it is a symlink
@@ -385,6 +375,21 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
             continue
         sources[path] = data
         guards.extend(found)
+    return guards, sources, incomplete
+
+
+def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float,
+          now: Callable[[], float] = time.monotonic) -> int:  # noqa: TID251  the time cap is real elapsed time
+    deadline = now() + max_seconds
+    remaining = lambda: deadline - now()  # noqa: E731
+    out: list[str] = []
+    def say(word: str, where: str, text: str = "", why: str = "") -> None:
+        line = f"guard-mutation: {word} {where}" + (f" `{text}`" if text else "") + (f": {why}" if why else "")
+        out.append(line.encode("utf-8", errors="replace").decode("utf-8"))  # a name that is not UTF-8 still prints
+        print(out[-1])
+
+    print(f"guard-mutation: base {base}")
+    guards, sources, incomplete = collect(repo, base, say)
 
     if not guards and not incomplete:
         print("guard-mutation: PASS: no guard added under src/")
@@ -505,8 +510,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pr-body-file", help="read the pull request body from this file")
     ap.add_argument("--max-mutants", type=int)
     ap.add_argument("--max-seconds", type=float)
+    ap.add_argument("--count", action="store_true",
+                    help="only print how many guards (and unreadable files) there are, and run nothing")
     args = ap.parse_args(argv)
     try:
+        if args.count:
+            guards, _, unsearched = collect(Path(args.repo).resolve(), args.base, lambda *_, **__: None)
+            print(len(guards) + unsearched)
+            return 0
         max_mutants = args.max_mutants if args.max_mutants is not None else _int_env("PREPUSH_MUTANT_MAX", DEFAULT_MAX_MUTANTS)
         max_seconds = args.max_seconds if args.max_seconds is not None else _int_env("PREPUSH_MUTANT_SECONDS", DEFAULT_MAX_SECONDS)
         with stoppable():
