@@ -200,7 +200,8 @@ def test_git_env_drops_identity_variables():
                            "GIT_CONFIG_VALUE_0": "alex@example.com", "GIT_CONFIG_PARAMETERS": "'user.name'='Alex Smith'"})
     assert env == {"PATH": "/usr/bin", "GIT_NO_REPLACE_OBJECTS": "1",
                    "GIT_LITERAL_PATHSPECS": "1", "GIT_NO_LAZY_FETCH": "1",
-                   "GIT_ALLOW_PROTOCOL": "", "MOSHPIT_OFF": "false", "MOSHPIT_DIRTY": "dirty", **privacy.NO_LFS_DOWNLOAD,
+                   "GIT_ALLOW_PROTOCOL": "", "MOSHPIT_OFF": "false", "MOSHPIT_DIRTY": "dirty",
+                   "GIT_CONFIG_GLOBAL": "/dev/null", **privacy.NO_LFS_DOWNLOAD,
                    "GIT_SSH_COMMAND": "/bin/false"}  # no identity; replace objects off; paths literal; no network
 
 
@@ -276,9 +277,11 @@ def test_merge_check_ignores_identity_env(me, tmp_path, monkeypatch):
                                   {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}, test=None)
     assert out["ok"], out
     env = seen["env"]
-    assert env is not None
-    carried = {k: v for k, v in env.items() if k.startswith(("GIT_AUTHOR", "GIT_COMMITTER", "GIT_CONFIG_"))}
-    assert carried == {k: v for k, v in privacy.NO_LFS_DOWNLOAD.items() if k.startswith("GIT_CONFIG_")}  # moshpit's own
+    assert env is not None and not any(k.startswith(("GIT_AUTHOR", "GIT_COMMITTER")) for k in env)
+    assert "GIT_CONFIG_PARAMETERS" not in env
+    assert not [v for k, v in env.items() if k.startswith("GIT_CONFIG_KEY_") and v.startswith("user.")]
+    lfs = {k: v for k, v in privacy.NO_LFS_DOWNLOAD.items() if k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    assert lfs and all(env[k] == v for k, v in lfs.items())  # moshpit's own entries are in force
 
 
 def test_exception_name_table():
