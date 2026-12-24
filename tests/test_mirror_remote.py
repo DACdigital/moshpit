@@ -797,6 +797,8 @@ PUBLIC = {
     "pinned_host_key": lambda d, key: mirror_remote.pinned_host_key(d, PID),
     # the forge's side of `mirror setup`: tests/test_mirror_setup.py
     "check_access": lambda d, key: mirror_remote.check_access(d, PID, key),
+    "check_host_key": lambda d, key: mirror_remote.check_host_key(d, PID),
+    "check_main": lambda d, key: mirror_remote.check_main(d, PID, "main"),
     "fetch_main": lambda d, key: mirror_remote.fetch_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
 }
 NETWORK = ["ls_remote", "push_ref", "server_main", "fetch_main"]
@@ -817,7 +819,7 @@ def test_the_table_names_every_public_function_of_the_remote_side():
 @pytest.mark.parametrize("entry,arg,category", [
     *((e, "nul", "unreadable") for e in ["trust_host", *LOCAL, *NETWORK]),
     *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "pinned_host_key", "trust_host",
-                                        "check_access", *LOCAL, *NETWORK]),
+                                        "check_access", "check_host_key", "check_main", *LOCAL, *NETWORK]),
     ("host_key_fingerprint", None, "host_key"),
 ])
 def test_an_odd_data_dir_or_line_is_a_fixed_category(entry, arg, category, data, key, tmp_path):
