@@ -4,7 +4,6 @@ The rule rests on behaviour of the CLI, so these tests are the alarm for a new C
 on a machine without what they need.
 """
 
-from pathlib import Path
 from typing import Any
 
 import pytest
