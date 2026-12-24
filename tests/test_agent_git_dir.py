@@ -16,14 +16,12 @@ CLOSED = ("config", "config.worktree", "hooks/pre-commit", "objects/info/alterna
           "worktrees/T-1/config.worktree", "worktrees/T-1/commondir", "worktrees/T-1/gitdir",
           "worktrees/T-2/HEAD", "worktrees/T-2/index", "worktrees/T-2/config.worktree", "worktrees/T-2/commondir",
           "worktrees/T-2/modules/sm/config")
-# Open to agents. Each names the test of moshpit's own git calls that goes with it; None: no such test yet.
+# Open to agents. Each names the test of moshpit's own git calls that goes with it.
 OPEN = {
     "commondir": "test_git_common_dir.py::test_a_commondir_file_starts_nothing",
     "info/attributes": "test_git_common_dir.py::test_an_attributes_file_alone_starts_nothing",
-    "modules/sm/config": None,
-    "worktrees/T-1/modules/sm/config": None,
 }
-EXISTING = ("modules/sm/config", "worktrees/T-1/modules/sm/config", "worktrees/T-2/modules/sm/config")
+EXISTING = ("worktrees/T-2/modules/sm/config",)
 
 
 @pytest.fixture
@@ -63,6 +61,6 @@ def test_what_an_agent_can_write_in_the_git_folder(on_disk, monkeypatch):
 
 
 def test_every_named_host_side_test_exists():
-    for name in filter(None, OPEN.values()):
+    for name in OPEN.values():
         file, test = name.split("::")
         assert f"def {test}(" in (Path(__file__).parent / file).read_text(encoding="utf-8"), name
