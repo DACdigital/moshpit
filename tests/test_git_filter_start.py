@@ -540,3 +540,12 @@ def test_an_ignored_folder_is_asked_about_once_for_each_file(env, monkeypatch):
 
     assert sum("check-ignore" in args for args in asked) == 1
     assert not any("--resolve-git-dir" in args for args in asked)  # no folder here holds a `.git`
+
+
+def test_the_users_own_git_lfs_setup_is_not_the_projects(env, user_config):
+    for key, value in gitsafe.LFS_ENTRIES:
+        run_git(env.repo, "config", "--global", f"filter.lfs.{key}", value)
+
+    assert not gitsafe.lfs_set_up(env.repo)
+    assert not gitsafe.uses_lfs(env.repo, "main")
+    assert project_detail(env.conn, "demo", None)["lfs_note"] is None

@@ -285,8 +285,12 @@ def _system_attributes(repo: Path, env: Mapping[str, str]) -> Path:
 
 
 def _without_user_config(env: Mapping[str, str]) -> dict[str, str]:
-    """`env` as an agent's git reads config: the user's and the system's are off."""
-    return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    """`env` as an agent's git reads config: the user's and the system's are off, also the user's entries that
+    `_keep_global` added after moshpit's own."""
+    off = {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    if "GIT_CONFIG_COUNT" in off:  # the push's env has no entries and stays without
+        off["GIT_CONFIG_COUNT"] = NO_LFS_DOWNLOAD["GIT_CONFIG_COUNT"]
+    return off
 
 
 def _lfs_in_own_config(repo: Path, env: Mapping[str, str]) -> bool:

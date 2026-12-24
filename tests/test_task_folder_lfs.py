@@ -74,7 +74,7 @@ def install(repo, smudge="git-lfs smudge -- %f", process="git-lfs filter-process
 
 
 @pytest.fixture
-def lfs_repo(repo, tmp_path, monkeypatch):
+def lfs_repo(repo, tmp_path, monkeypatch, user_config):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "git-lfs").write_text(STAND_IN)
@@ -115,8 +115,12 @@ def test_every_setup_that_a_run_starts_with_is_filled(lfs_repo, kept):
     assert "process = git-lfs filter-process" in (wt.path / ".git/config").read_text()
 
 
-def test_without_git_lfs_in_the_project_nothing_is_written(lfs_repo):
+@pytest.mark.parametrize("by_the_user", [False, True])
+def test_without_git_lfs_in_the_project_nothing_is_written(lfs_repo, by_the_user):
     text = add_lfs_file(lfs_repo, "a.bin", b"real content\n")
+    if by_the_user:  # `git lfs install` as most users have it: it is not the project's setup
+        install(lfs_repo)
+        run_git(lfs_repo, "config", "--remove-section", "filter.lfs")
     wt = WorktreeManager(lfs_repo).create_own("T-1")
     assert (wt.path / "a.bin").read_text() == text and wt.lfs_missing == ()
     assert "lfs" not in (wt.path / ".git/config").read_text()
