@@ -15,13 +15,12 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import stat
 import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Mapping, cast
+from typing import Any, AsyncIterator, Callable, Mapping
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -153,35 +152,19 @@ def forget_cli() -> None:
 # option without an error, so no run starts on it.
 MIN_CLI = (2, 1, 248)
 _CLI_VERSION = re.compile(rb"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[ \r\n]|$)")
-CLI_CLEANUP_S = 2.0  # to read off and end a version check that did not finish by itself
+CLI_VERSION_OUTPUT = 65536  # a CLI that writes more than this to `--version` is ended and refused
 
 
 async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float) -> bytes:
-    """The first line of `--version` from the CLI a run would start: the same wrapper and env. b"" when there is none."""
-    proc, finished = None, False
+    """What `--version` prints for the CLI a run would start: the same wrapper and env. b"" when there is no answer."""
     try:
-        proc = await asyncio.create_subprocess_exec(
-            cli_path, "--version", env=env, cwd=os.path.dirname(cli_path), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
-        async with asyncio.timeout(timeout):
-            # readline: ValueError for a line over the stream's limit.
-            line = await cast(asyncio.StreamReader, proc.stdout).readline()
-            status = await proc.wait()  # it returns only once stdout is closed too
-            finished = True
-            return b"" if status else line
-    except (OSError, ValueError, TimeoutError):
+        # The runner ends the whole process group at a limit and does not wait for a child that left the group.
+        ran = await asyncio.to_thread(
+            project_sandbox.run_host_group, [cli_path, "--version"], cwd=os.path.dirname(cli_path), env=env,
+            timeout=timeout, max_output=CLI_VERSION_OUTPUT)
+    except OSError:
         return b""
-    finally:
-        if proc and not finished:
-            # The whole group, also when the CLI itself has exited: a child of it may still hold stdout.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            # `wait` needs stdout read to its end, and a child outside the group can hold it open for any time.
-            with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(CLI_CLEANUP_S):
-                    while await cast(asyncio.StreamReader, proc.stdout).read(65536):
-                        pass
-                    await proc.wait()
+    return ran.stdout.encode() if ran.returncode == 0 else b""  # None: ended at a limit
 
 
 def _uid() -> int:

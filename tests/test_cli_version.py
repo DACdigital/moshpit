@@ -92,14 +92,20 @@ def test_an_old_cli_is_refused_and_the_message_says_what_to_do(tmp_path, cli, ve
     f"printf '%0100000d' 0; {printing('2.1.337')}",  # a first line without an end
     printing("2.1.337 (Claude Code)") + "; exit 1",
     "exec /FAKE/not/there",
+    f"{printing('2.1.337')}; head -c 300000 /dev/zero",  # a good version, then far more than a version
 ], ids=["silent", "no number", "prefix", "two parts", "suffix", "huge number", "not text", "endless line", "failed",
-        "cannot run"])
+        "cannot run", "writes too much"])
 def test_a_cli_whose_version_cannot_be_read_is_refused(tmp_path, cli, script):
     cli(script)
     sdk = FakeSDK()
     with pytest.raises(RuntimeError, match=r"2\.1\.248 or later.*cannot be read"):
         start(tmp_path, ClaudeAdapter(sdk))
     assert not sdk.clients
+
+
+def test_a_cli_that_cannot_be_started_gives_no_version(tmp_path):
+    missing = str(tmp_path / "none")  # as when the wrapper is gone: the start itself fails
+    assert asyncio.run(claude.cli_version_line(missing, {"MOSHPIT_CHILD_CLI": missing}, 5)) == b""
 
 
 def ended(pid: int) -> bool:
