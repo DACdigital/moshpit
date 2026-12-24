@@ -36,7 +36,7 @@ from pathlib import Path
 
 from moshpit import branchname
 from moshpit import sandbox
-from moshpit.privacy import DIFF_LIKE, GIT_LFS, NO_PROGRAMS, git_env
+from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env
 from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 
 
@@ -64,6 +64,28 @@ def _common_dir(path: Path | str) -> Path | None:
     return None
 
 
+# What moshpit's git calls still take from the user's global config: whose folders git may work in, and what decides
+# whether a file of a checkout counts as changed or new. `git lfs install` writes its filter there.
+GLOBAL_KEPT = ("safe.directory", "core.excludesfile", "core.autocrlf", "core.eol", "core.safecrlf")
+
+
+def _keep_global(repo: Path | str, env: dict[str, str]) -> dict[str, str]:
+    """Add to `env`, in git's order, the entries of the global config that `GLOBAL_KEPT` and the standard git-lfs filter
+    name. They are read as git reads them for `repo`, so that an `includeIf` of the user still counts."""
+    listed = _listed(Path(repo), {k: v for k, v in env.items() if k != "GIT_CONFIG_GLOBAL"},
+                     "config", "--includes", "--show-scope", "-z", "--list")
+    count = 0
+    for scope, entry in zip(listed[0::2], listed[1::2], strict=False):  # the output ends in a NUL
+        key, _, value = entry.partition("\n")
+        lfs = key.removeprefix("filter.lfs.") if key.startswith("filter.lfs.") else ""
+        if scope == "global" and (key in GLOBAL_KEPT or value in GIT_LFS.get(lfs, ()) or (
+                lfs == "required" and value in ("true", "false"))):
+            env[f"GIT_CONFIG_KEY_{count}"], env[f"GIT_CONFIG_VALUE_{count}"] = key, value
+            count += 1
+    env["GIT_CONFIG_COUNT"] = str(count)
+    return env
+
+
 def host_env(repo: Path | str) -> dict[str, str]:
     """The env of a git call on a project repo or one of its worktrees: `git_env`, and the repo's own common git dir, so
     that no file inside the git dir picks it."""
@@ -71,7 +93,7 @@ def host_env(repo: Path | str) -> dict[str, str]:
     common = _common_dir(repo)
     if common:
         env["GIT_COMMON_DIR"] = str(common)
-    return env
+    return _keep_global(repo, env)
 
 
 def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[str]:
@@ -132,8 +154,10 @@ def _ignore_names(repo: Path, env: Mapping[str, str]) -> set[str]:
     return names
 
 
-# Beside git-lfs's own values (`GIT_LFS`), any filter, and any merge driver, is a program moshpit would start on the
-# host.
+# The values of a filter that git-lfs itself writes. Any other filter, and any merge driver, is a program moshpit would
+# start on the host.
+GIT_LFS = {"clean": ("git-lfs clean -- %f",), "smudge": ("git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"),
+           "process": ("git-lfs filter-process", "git-lfs filter-process --skip")}
 
 
 def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, value: str | None = None,
@@ -243,6 +267,7 @@ def pinned(repo: Path | str, cwd: Path | str | None = None) -> tuple[list[str], 
     gitdir, common = _locate(repo, cwd)
     env = git_env()
     env.update(GIT_DIR=str(gitdir), GIT_COMMON_DIR=str(common))
+    env = _keep_global(repo, env)
     return no_programs(cwd or repo, env), env
 
 

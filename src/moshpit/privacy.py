@@ -7,7 +7,6 @@ import getpass
 import logging
 import os
 import re
-import subprocess
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
@@ -402,29 +401,6 @@ PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")
 GIT_LOCATION_VARS = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                      "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
 
-# The values of a filter that git-lfs itself writes.
-GIT_LFS = {"clean": ("git-lfs clean -- %f",), "smudge": ("git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"),
-           "process": ("git-lfs filter-process", "git-lfs filter-process --skip")}
-# What moshpit's git calls still take from the user's global config: whose folders git may work in, and what decides
-# whether a file of a checkout counts as changed or new. `git lfs install` writes its filter there.
-GLOBAL_KEPT = ("safe.directory", "core.excludesfile", "core.autocrlf", "core.eol", "core.safecrlf")
-
-
-def _kept_global_config(env: dict) -> list[tuple[str, str]]:
-    """The entries of the global config that `GLOBAL_KEPT` and the standard git-lfs filter name, in git's order."""
-    r = subprocess.run(["git", *NO_PROGRAMS, "config", "--includes", "--show-scope", "-z", "--list"],
-                       capture_output=True, env=env, cwd="/")  # no repository there
-    listed = os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []
-    kept = []
-    for scope, entry in zip(listed[0::2], listed[1::2], strict=False):  # the output ends in a NUL
-        key, _, value = entry.partition("\n")
-        lfs = key.removeprefix("filter.lfs.") if key.startswith("filter.lfs.") else ""
-        if scope == "global" and (key in GLOBAL_KEPT or value in GIT_LFS.get(lfs, ()) or (
-                lfs == "required" and value in ("true", "false"))):
-            kept.append((key, value))
-    return kept
-
-
 def git_env(base: dict | None = None) -> dict:
     """The environment for moshpit's git calls, without identity variables: they would beat `-c user.*`.
     Forge tokens are dropped too: a git hook or filter is code of the project."""
@@ -443,12 +419,9 @@ def git_env(base: dict | None = None) -> dict:
     env["GIT_ALLOW_PROTOCOL"] = ""
     env["MOSHPIT_OFF"] = "false"  # the values `gitsafe.no_programs` gives a switch with `--config-env`
     env["MOSHPIT_DIRTY"] = "dirty"
-    # The global config is not read: it names programs and settings that moshpit's calls do not need.
-    kept = _kept_global_config(env)
+    # The global config is not read: it names programs and settings that moshpit's calls do not need. What a call on a
+    # project does need of it, `gitsafe.host_env` passes on.
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-    env["GIT_CONFIG_COUNT"] = str(len(kept))
-    for i, (key, value) in enumerate(kept):
-        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value
     return env
 
 
