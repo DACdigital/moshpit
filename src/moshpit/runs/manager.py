@@ -124,8 +124,8 @@ def bash_hint(allow: list[str]) -> str:
     """One line on Bash use, from the role's allow list. Agents that probe with pwd or ls waste turns
     on refused gate requests (usage test, 2026-12-07)."""
     cmds = [p[5:-1] for p in allow if p.startswith("Bash(") and p.endswith(")")]
-    line = ("\n\nYour working directory is already set. Use Read, Glob and Grep to look at files, "
-            "not Bash (no pwd, ls, cat or find).")
+    line = ("\n\nYour working directory is already set. Use Read to look at a file, and `grep` and `find` "
+            "in Bash to search (no pwd, ls or cat).")
     if sandbox_enabled():
         line += (" Bash sees only this directory, the system folders and git, python, uv and node: the home folder is "
                  "hidden. Read a file of the main branch with `git show`. If a tool is missing, say so: a person can "
@@ -240,16 +240,32 @@ def extra_read_paths(c: sqlite3.Connection) -> tuple[str, ...]:
 
 
 def ignored_env_files(repo: Path) -> tuple[str, ...]:
-    """The git-ignored `.env` and `.env.*` files of a main checkout, for the deny list of a run that works there."""
-    try:
-        r = gitsafe.run(repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", text=False)
-    except (OSError, ValueError):
-        r = None
-    if r is None or r.returncode != 0:
-        raise RunError(409, "ENV_FILES", "git cannot list the ignored files of the main checkout, so no run starts "
-                       "there: check the repo with `git status`")
-    names = [n for n in os.fsdecode(r.stdout).split("\0") if (n.rpartition("/")[2] + ".").startswith(".env.")]
-    return tuple(str(p) for p in sandbox.names_and_targets([repo.resolve() / n for n in names]))
+    """The git-ignored `.env` and `.env.*` files of a main checkout, for the deny list of a run that works there. In a
+    submodule or another repo inside it, which git does not look into, every such file. Task worktrees are left out."""
+    def listed(*args: str) -> list[str]:
+        try:
+            r = gitsafe.run(repo, *args, "-z", text=False)
+        except (OSError, ValueError):
+            r = None
+        if r is None or r.returncode != 0:
+            raise RunError(409, "ENV_FILES", "git cannot list the ignored files of the main checkout, so no run starts "
+                           "there: check the repo with `git status`")
+        return os.fsdecode(r.stdout).split("\0")
+
+    top = repo.resolve()
+    ignored = listed("ls-files", "--others", "--ignored", "--exclude-standard")
+    repos = [n for n in (*ignored, *listed("ls-files", "--others", "--exclude-standard")) if n.endswith("/")]
+    repos += [n.partition("\t")[2] for n in listed("ls-files", "--stage") if n.startswith("160000 ")]
+    worktrees = {n.removeprefix("worktree ") for n in listed("worktree", "list", "--porcelain")}
+    files = [top / n for n in ignored]
+    for inner in (top / n for n in repos):
+        if str(inner) not in worktrees:
+            files += [Path(folder, name) for folder, _, names in os.walk(inner) for name in names]
+    out = [str(p) for p in sandbox.names_and_targets([f for f in files if f"{f.name}.".startswith(".env.")])]
+    if any(os.fsencode(p).decode(errors="replace") != p for p in out):
+        raise RunError(409, "ENV_FILES", "the main checkout has an ignored .env file with a path that is not valid UTF-8, "
+                       "so it cannot be closed and no run starts there: rename it or its folder")
+    return tuple(out)
 
 
 def _deploy_keys(c, data_dir) -> list[Path]:
