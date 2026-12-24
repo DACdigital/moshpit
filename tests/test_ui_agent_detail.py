@@ -79,7 +79,7 @@ def test_a_card_opens_the_configuration_and_prompt(base, browser, viewport):
         dialog = page.get_by_role("dialog")
         for text in ("Backend developer", "Claude seat", "Tools allowed", "Sessions per task", "Last session"):
             expect(dialog).to_contain_text(text)
-        dialog.get_by_text("Agent additions").click()
+        dialog.locator("summary", has_text="Extra instructions").click()
         shown = dialog.locator("details[open] pre")
         expect(shown).to_contain_text("<img src=x onerror=alert(1)> <secret>")  # plain text, the key hidden
         expect(dialog.locator("img[src=x]")).to_have_count(0)
@@ -88,5 +88,21 @@ def test_a_card_opens_the_configuration_and_prompt(base, browser, viewport):
         assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
         page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)
+    finally:
+        page.close()
+
+
+def test_an_agent_without_extra_instructions_says_what_it_has(base, browser):
+    from playwright.sync_api import expect
+
+    page = browser.new_page(viewport=PHONE)
+    try:
+        page.goto(f"{base}/#/p/{DEMO_ID}/crew")
+        page.locator(".crewgrid .card", has_text="A-02").click(position={"x": 30, "y": 30})
+        dialog = page.get_by_role("dialog")
+        dialog.locator("summary", has_text="Extra instructions").click()
+        expect(dialog.locator("details[open] pre")).to_have_text(
+            "(empty: this agent has only its role text and the rules)")
+        expect(dialog.get_by_role("button", name="Extra instructions", exact=True)).to_be_visible()
     finally:
         page.close()

@@ -168,7 +168,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again).
     v31 adds stop_work, stop_lift, held_step and builder_note (new tables only).
     v32 adds repo_command (a new table) and fills it (see migrate_repo_commands).
-    v33 turns sandbox_hosts and seat_owner into proposals (data only, see migrate_settings)."""
+    v33 adds proposals for sandbox_hosts and seat_owner (data only, see migrate_settings)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
