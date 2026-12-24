@@ -128,7 +128,8 @@ def _leaked(shown: dict[str, str]) -> list[str]:
 @pytest.mark.parametrize("source", SOURCES)
 def test_a_bound_config_dir_does_not_show_its_private_entries(world, source, mode):
     cfg = world.cfg[source]
-    assert _leaked(_cat_each(world, cfg, **{mode: [cfg]})) == []
+    leaked = _leaked(_cat_each(world, cfg, **{mode: [cfg]}))
+    assert not leaked, ", ".join(leaked)  # as the message: a long list is cut in the comparison
 
 
 def _inner(cfg: Path, name: str) -> Path:
@@ -139,7 +140,8 @@ def _inner(cfg: Path, name: str) -> Path:
 @pytest.mark.parametrize("source", SOURCES)
 def test_a_private_entry_bound_read_only_is_not_shown(world, source):
     cfg = world.cfg[source]
-    assert _leaked(_cat_each(world, cfg, ro=[_inner(cfg, name) for name in DIRS + FILES])) == []
+    leaked = _leaked(_cat_each(world, cfg, ro=[_inner(cfg, name) for name in DIRS + FILES]))
+    assert not leaked, ", ".join(leaked)
 
 
 @needs_bwrap
@@ -147,9 +149,11 @@ def test_a_private_entry_bound_read_only_is_not_shown(world, source):
 def test_a_private_entry_is_not_bound_for_writing(world, source):
     # one call per entry: a refused bind refuses the whole command, so together they would hide each other
     cfg = world.cfg[source]
-    shown = {name: world.run(f"cat '{_file(cfg, name)}' 2>&1; true", rw=[_inner(cfg, name)]).output
-             for name in DIRS + FILES}
-    assert _leaked(shown) == []
+    runs = {name: world.run(f"cat '{_file(cfg, name)}' 2>&1; true", rw=[_inner(cfg, name)]) for name in DIRS + FILES}
+    leaked = _leaked({name: run.output for name, run in runs.items()})
+    assert not leaked, ", ".join(leaked)
+    # refused for the bind, not failed for another reason: then nothing was read and nothing was shown either
+    assert {name: run.reason for name, run in runs.items()} == dict.fromkeys(DIRS + FILES, sandbox.BIND_REFUSED)
 
 
 LINKS = [("default", "projects"), ("seat", "projects"), ("env", "projects"), ("seat", "history.jsonl"),
