@@ -502,7 +502,8 @@ def test_the_designer_is_told_what_to_save_for_a_product_without_screens(design_
     f.ok(f.post("/design/start"), 201)
     f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     prompt = next(t for role, t in f.script.calls if role == "designer")
-    for part in ("no user interface", "terminal transcript", "output", "error", "<pre>"):
+    for part in ("no user interface", "terminal transcript", "the command, its output and its error cases", "<pre>",
+                 "pre-wrap", "overflow-wrap: anywhere", "&lt;", "one phone screen"):
         assert part in prompt, part
     res = f.ok(f.post("/design/approve"), 201)  # a transcript page goes through the gate like a screen
     f.ok(f.decide(res["approval"]["id"]))
