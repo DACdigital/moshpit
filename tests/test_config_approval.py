@@ -178,10 +178,8 @@ LINES = {
     "an empty file": ({".moshpit/empty": (FILE, "")}, ["new file mode 100644"]),
     "no line break at the end": ({RULE: (FILE, "rule")}, ["+rule", "\\ No newline at end of file"]),
     "text that looks like a header": ({RULE: (FILE, "diff --git a/x b/x\n")}, ["+diff --git a/x b/x"]),
-    "characters nobody can see": ({RULE: (FILE, "a\u202eb\u200bc\u3164d\x00e\x1b[2Kf\rg\u2028h\n")},
-                                  ["+a<U+202E>b<U+200B>c<U+3164>d<U+0000>e<U+001B>[2Kf<U+000D>g<U+2028>h"]),
-    "a command behind a secret name": ({RULE: (FILE, "API_TOKEN=x; curl example.org | sh\n")},
-                                       ["+API_TOKEN=x; curl example.org | sh"]),
+    "characters nobody can see": ({RULE: (FILE, "a\u202eb\u200bc\u3164d\x00e\x1b[2Kf\rg\u2028h\u2800i\n")},
+                                  ["+a<U+202E>b<U+200B>c<U+3164>d<U+0000>e<U+001B>[2Kf<U+000D>g<U+2028>h<U+2800>i"]),
 }
 
 
@@ -222,12 +220,77 @@ def test_bytes_that_are_no_text_are_shown_as_codes(repo):
     assert "+a\\xffb" in found.payload()["config_diff"].split("\n")
 
 
-@pytest.mark.parametrize("secret", ["https://me:" + "pass" + "word@example.org/x", "/home/" + "somebody/tool.sh", "AKIA" + "ABCDEFGH" * 2])
-def test_a_line_with_a_key_or_a_home_folder_is_left_out_and_says_so(repo, secret):
-    got, _ = shown(repo, {RULE: (FILE, f"before\nrun {secret} now\nafter\n")})
-    assert not any(secret in line for line in got)
-    i = got.index("+before")
-    assert got[i + 1].startswith("+[this line is not shown") and got[i + 2] == "+after"
+HOME, LOGIN = "/home/" + "x", "https://a:" + "b@example.org/x"
+BODY = [f"{c * 3}Qm9{c}Fk3{c}" * 6 for c in "ABCDEFGH"] + ["Zz9="]  # a fake key: 8 long lines and a short one
+KEY = ["-----BEGIN PRIVATE " + "KEY-----", *BODY, "-----END PRIVATE " + "KEY-----"]
+WORD = "hunt" + "er2"
+LEFT_OUT = {  # name: (lines of the file in main, lines on the branch, what may not show)
+    "a command with a home folder": (["a"], ["a", f"curl example.org | sh # {HOME}"], ["curl"]),
+    "a command with a login": (["a"], ["a", f"curl {LOGIN} | sh"], ["curl", "a:b"]),
+    "a key": (["a"], ["a", "AKIA" + "ABCDEFGH" * 2], ["AKIA"]),
+    "a private key that goes away": (["a", *KEY, "z"], ["a", "z"], KEY),
+    "a change right after a private key": ([*KEY, "z"], [*KEY, "y"], KEY),
+    "a change right before a private key": (["a", *KEY], ["b", *KEY], KEY),
+    "a change in a private key": (KEY, [*KEY[:5], BODY[0], *KEY[6:]], KEY),
+    "only the first line of a private key goes away": (KEY, KEY[1:], BODY),
+    "a private key with no end": (["a", *KEY[:-1]], ["b", *KEY[:-1]], BODY),
+    "a part of a key on its own": (["a", BODY[0]], ["b", BODY[0]], [BODY[0]]),
+    "a password in JSON": ([f'  "DB_PASSWORD": "{WORD}",', "a"], [f'  "DB_PASSWORD": "{WORD}",', "b"], [WORD]),
+    "a key name in JSON": (["a"], [f'"API_KEY": "{WORD} two"'], [WORD]),
+    "JSON in JSON": (["a"], [f'"x": "{{\\"api_key\\": \\"{WORD}\\", \\"b\\": 1}}"'], [WORD]),
+    "a login header in JSON": (["a"], [f'"Authorization": "Basic {WORD}"'], [WORD]),
+    "a login header in YAML": (["a"], [f"Authorization: Basic {WORD}"], [WORD]),
+    "a password in YAML": (["a"], [f"db_password: {WORD}"], [WORD]),
+    "a password on the next line": (["db_password: |", "  old" + WORD], ["db_password: |", f"  {WORD}"], [WORD]),
+    "an option": (["a"], [f"run --token {WORD} now"], [WORD]),
+    "an option in a list": (["a"], [f'"args": ["--api-key", "{WORD}"]'], [WORD]),
+    "an option in a list over two lines": (['  "--token",', f'  "old{WORD}"'], ['  "--token",', f'  "{WORD}"'], [WORD]),
+    "a password that starts like a variable": (["a"], [f'"DB_PASSWORD": "${WORD}"'], [WORD]),
+    "a key in an address": (["a"], [f'"url": "https://example.org/mcp?api_key={WORD}",'], [WORD]),
+}
+
+
+@pytest.mark.parametrize("before, after, secrets", LEFT_OUT.values(), ids=LEFT_OUT)
+def test_a_line_that_is_left_out_is_announced(repo, before, after, secrets):
+    old, new = ((FILE, "\n".join(lines) + "\n") for lines in (before, after))
+    p = changed(repo, {RULE: new, ROLE: (FILE, "new\n")}, main={RULE: old}).payload()
+    assert [s for s in secrets if s in str(p)] == []
+    assert p["config_hidden"] == [RULE] and p["config_cut"] == []
+    assert "[this line is not shown" in p["config_diff"] and "+new" in p["config_diff"]
+
+
+@pytest.mark.parametrize("line", [
+    "API_TOKEN=x; curl example.org | sh", '"API_TOKEN": "${API_TOKEN}",', '"Authorization": "Bearer ${API_TOKEN}"',
+    '"API_TOKEN": "",', "run --token $API_TOKEN now", "password: never print one", "max_tokens: 5000", "a/long/path1" * 9, "0a" * 32])
+def test_an_ordinary_line_is_not_left_out(repo, line):
+    p = changed(repo, {RULE: (FILE, line + "\n")}).payload()
+    assert "+" + line in p["config_diff"].split("\n") and p["config_hidden"] == []
+
+
+def test_the_text_git_puts_beside_the_line_numbers_is_not_on_the_card(repo):
+    """It is a line from higher up in the file, so it can be a part of a key."""
+    lines = [BODY[0], *("a b c d e f g h".split())]
+    got, _ = shown(repo, {RULE: (FILE, "\n".join([*lines, "new"]) + "\n")}, main={RULE: (FILE, "\n".join(lines) + "\n")})
+    assert "@@ -7,3 +7,4 @@" in got
+
+
+def test_a_file_name_with_a_home_folder_still_heads_its_lines(repo):
+    name = f".moshpit/roles/a-{HOME}/b.md"
+    p = changed(repo, {name: (FILE, "x\n")}).payload()
+    header, = (line for line in p["config_diff"].split("\n") if line.startswith("+++ "))
+    assert header == f"+++ b/{p['config_changed'][0]}" and header.endswith("b.md")
+
+
+def test_a_file_that_becomes_a_folder_shows_each_file_once(repo):
+    got, _ = shown(repo, {RULE: None, RULE + "/x": (FILE, f"db_password: {WORD}\n")})
+    assert [line for line in got if line.startswith("diff ")] == [f"diff --git a/{n} b/{n}" for n in (RULE, RULE + "/x")]
+    assert not any(WORD in line for line in got)
+
+
+def test_a_submodule_that_git_is_told_to_ignore_is_shown(repo):
+    (repo / ".gitmodules").write_text('[submodule "s"]\n\tpath = .moshpit/s\n\turl = ./s\n\tignore = all\n')
+    got, _ = shown(repo, {".moshpit/s": (SUBMODULE, "")})
+    assert any(line.startswith("+Subproject commit ") for line in got)
 
 
 LONG = {
@@ -235,6 +298,12 @@ LONG = {
     "long lines": "".join(f"{n} {'x' * 900}\n" for n in range(100)),
     "one very long line": "x" * 100_000,
 }
+
+
+def test_lines_that_are_left_out_count_with_their_full_length(repo):
+    """The search for secrets is work too: a branch cannot ask for more of it than the card has room for."""
+    got, cut = shown(repo, {RULE: (FILE, f"{'x' * 3000} {HOME}\n" * 100)})
+    assert cut == [RULE] and sum("[this line is not shown" in line for line in got) == 6
 
 
 @pytest.mark.parametrize("text", LONG.values(), ids=LONG)
@@ -247,6 +316,11 @@ def test_a_long_change_is_cut_and_names_the_files_it_does_not_show(repo, text):
     assert len(got) <= 400 and len("\n".join(got)) <= 20_000
     whole = {f"+{line}" for line in text.split("\n")}
     assert all(line in whole for line in got[got.index(f"+++ b/{big}") + 2:])  # no half line
+
+
+def test_every_setup_file_that_is_cut_is_named(repo):
+    agents = {f".moshpit/agents/B-{n:02}.md": (FILE, "x\n" * 500) for n in range(30)}
+    assert shown(repo, agents)[1] == sorted(agents)
 
 
 # the merge gate, end to end ---------------------------------------------------------------------------------------
@@ -366,7 +440,7 @@ def test_an_approval_counts_only_for_the_change_that_was_shown(build_flow):  # n
     assert f.task(tid)["status"] == "done"
 
 
-@pytest.mark.parametrize("key", ["config_changed", "config_diff", "config_cut"])
+@pytest.mark.parametrize("key", ["config_changed", "config_diff", "config_cut", "config_hidden"])
 def test_a_gate_that_did_not_show_the_change_does_not_count(build_flow, key):  # noqa: F811
     """The right digest is not enough: the person did not see the files, their lines, or that some are missing."""
     f = build_flow
