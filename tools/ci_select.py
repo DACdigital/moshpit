@@ -7,7 +7,8 @@ saying which it is), and that line to $GITHUB_STEP_SUMMARY. The files are those 
 to, the tests that import a changed test file (at every level), always the guard tests (the list in
 scripts/prepush.sh, and EXTRA_GUARDS), and every UI test when ui/ changed: test_ui_* and the tests that import one.
 Every test runs when a changed path is on RUNS_ALL, is a file of tests/ that is not a test, or is a file of src/ no
-test is found for, when a helper of tests/ imports a changed test, when more than half of the test files would run, and whenever the choice cannot be made.
+test is found for, when a helper of tests/ imports a changed test, when more than half of the test files would run, and
+whenever the choice cannot be made.
 """
 
 import argparse
@@ -19,8 +20,8 @@ from pathlib import Path
 
 from tools import select_tests
 
-RUNS_ALL = (".github/workflows/*", ".python-version", "pyproject.toml", "uv.lock", "*conftest.py", "scripts/test.sh", "tools/ci_select.py",
-            "tools/select_tests.py")  # `*` matches across folders
+RUNS_ALL = (".github/workflows/*", ".python-version", "pyproject.toml", "uv.lock", "*conftest.py", "scripts/test.sh",
+            "tools/ci_select.py", "tools/select_tests.py")  # `*` matches across folders
 EXTRA_GUARDS = ("tests/test_guard_mutation.py",)  # a guard test too slow for the local prepush list
 SAFE_NAME = re.compile(r"tests/[\w./-]+")  # the job passes the names through a shell
 
