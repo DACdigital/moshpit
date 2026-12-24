@@ -22,7 +22,7 @@ from moshpit import gitsafe, mirror, sandbox
 from moshpit.safe_read import unlink_under
 
 HOLDING = "refs/moshpit/holding/main"
-SEEN = "refs/moshpit/seen/main"  # written by `mirror_setup`
+COMPARED = "refs/moshpit/compared/main"  # written by `mirror_setup`
 INCOMING = "refs/moshpit/incoming"  # + `/main` or `/<task id>`
 TIMEOUT_S = 300  # the fetch; the runner kills git and the sandbox when it is over
 
@@ -63,7 +63,8 @@ def _clone_refusals() -> Iterator[None]:
 
 # What a killed git leaves in the mirror: partial packs and objects, a pack's keep file, a lock on a ref moshpit writes.
 _LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}/*.lock",
-              "refs/heads/task/*.lock", f"{HOLDING}.lock", "refs/moshpit/forge/main.lock", f"{SEEN}.lock",
+              "refs/heads/task/*.lock", f"{HOLDING}.lock", "refs/moshpit/forge/main.lock", f"{COMPARED}.lock",
+              "refs/moshpit/seen/*/main.lock", "refs/moshpit/pushed/*/task/*.lock",
               "HEAD.lock")
 
 

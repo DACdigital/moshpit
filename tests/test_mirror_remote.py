@@ -553,22 +553,24 @@ def test_a_server_without_that_main_is_refused(made, data, key, remote, file_sea
     assert e.value.category == "no_server_main"
 
 
+def _block(ref: Path, sha: str) -> None:
+    """A folder where the ref's file goes, so the ref cannot be written."""
+    ref.mkdir(parents=True)
+    (ref / "x").write_text(sha + "\n")
+
+
 def test_a_pushed_record_that_cannot_be_written_is_a_git_failure(made, data, remote):
     sha, ref = put_task_branch(made, remote), "refs/heads/task/a"
-    lock = made / f"{mirror_remote._pushed_ref(REMOTE_URL, ref)}.lock"  # what a crashed git leaves behind
-    lock.parent.mkdir(parents=True)
-    lock.touch()
+    _block(made / mirror_remote._pushed_ref(REMOTE_URL, ref), sha)
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.set_pushed(data, PID, MAIN, remote=REMOTE_URL, ref=ref, sha=sha)
     assert e.value.category == "git_failed"
 
 
 def test_a_main_that_cannot_be_noted_as_seen_is_refused(made, data, key, remote, file_seam):
-    put_task_branch(made, remote)  # brings the server's main into the mirror
+    sha = put_task_branch(made, remote)  # brings the server's main into the mirror
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
-    lock = made / f"{mirror_remote._seen_ref(f'file://{remote}')}.lock"  # what a crashed git leaves behind
-    lock.parent.mkdir(parents=True)
-    lock.touch()
+    _block(made / mirror_remote._seen_ref(f"file://{remote}"), sha)
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.server_main(data, PID, MAIN, remote=f"file://{remote}", key=key)
     assert e.value.category == "git_failed"

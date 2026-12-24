@@ -5,7 +5,8 @@ or trusted by that: the forge's main has it, and then the mirror takes the forge
 ref until a person confirms that exact sha. The forge is asked first: when it cannot be reached nothing is held, so
 there is nothing to confirm around the check. Running setup again is safe: while there is no main it drops the held
 commit and takes the clone's main of now, so a person can refuse a commit by changing the clone. A mirror that has a
-main only gets the forge's main fetched, into the seen ref: its own main does not move.
+main only gets the forge's main fetched: its own main does not move. A fetch is safe beside a push of the project: it
+only adds objects and writes refs under the mirror locks, which a push does not hold while it talks to the server.
 
 Each change of the mirror has an audit row, committed before the next git call: no DB lock is held while git runs. The
 holding ref is dropped only after the row of the new main is written, so a later run can write a row that failed. A
@@ -22,7 +23,7 @@ from pathlib import Path
 from moshpit import audit, gitsafe, mirror, mirror_import, mirror_remote
 
 HOLDING = mirror_import.HOLDING
-SEEN = mirror_import.SEEN  # the forge's main as the last setup read it
+COMPARED = mirror_import.COMPARED  # the forge's main as the last setup without a main read it
 
 _NONE = "0" * 40  # the old value of a ref that must not exist yet
 
@@ -65,7 +66,7 @@ def _settle(conn: sqlite3.Connection, m: Path, pid: str, main: str) -> None:
     held = _value(m, HOLDING)
     if not held or not _ancestor(m, held, main):
         return
-    seen = _value(m, SEEN)
+    seen = _value(m, COMPARED)
     if seen == main:  # setup took the forge's main
         if not _recorded(conn, pid, "mirror fetch", "main", main):
             _record(conn, pid, "mirror fetch", {"main": main, "old": None}, "main_not_recorded")
@@ -91,15 +92,12 @@ def _ahead(m: Path, sha: str, base: str | None) -> tuple[tuple[tuple[str, str], 
 
 
 def _refresh(data_dir: Path | str, pid: str, main_branch: str, remote: str, key: Path | str | None) -> str:
-    """Fetch the forge's main into the seen ref of a set-up mirror. "" or the category of why it could not."""
+    """Fetch the forge's main into a set-up mirror. "" or the category of why it could not."""
     try:
         mirror_remote.check_access(data_dir, pid, key or "")
-        forge = mirror_remote.fetch_main(data_dir, pid, main_branch, remote=remote, key=key or "")
+        mirror_remote.fetch_main(data_dir, pid, main_branch, remote=remote, key=key or "")
     except mirror_remote.RemoteUnavailable as e:
         return e.category
-    with mirror.opened(data_dir, pid, main_branch) as m:
-        if gitsafe.run_mirror(m, "update-ref", SEEN, forge).returncode != 0:
-            raise mirror.MirrorUnavailable("git_failed")
     return ""
 
 
@@ -131,7 +129,7 @@ def setup(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_branch:
         mirror_import.drop_leftovers(m, main_branch)  # a crash can leave the lock of a ref written here
         held = _value(m, HOLDING)
         if not _value(m, f"refs/heads/{main_branch}"):
-            words = (SEEN, forge) if forge else ("-d", SEEN)
+            words = (COMPARED, forge) if forge else ("-d", COMPARED)
             if gitsafe.run_mirror(m, "update-ref", *words).returncode != 0:
                 raise mirror.MirrorUnavailable("git_failed")
             if held and gitsafe.run_mirror(m, "update-ref", "-d", HOLDING).returncode != 0:
@@ -171,7 +169,7 @@ def confirm_main(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_
             held = _value(m, HOLDING)
             if held != sha:
                 raise mirror.MirrorUnavailable("sha_mismatch" if held else "not_waiting")
-            forge_sha = _value(m, SEEN) or None
+            forge_sha = _value(m, COMPARED) or None
             _set_main(m, main_branch, sha)
             _record(conn, pid, "mirror confirm", {"sha": sha, "forge_sha": forge_sha}, "main_not_recorded")
             gitsafe.run_mirror(m, "update-ref", "-d", HOLDING)
