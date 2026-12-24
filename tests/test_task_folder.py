@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from moshpit import gitsafe
+from moshpit import gitsafe, sandbox
 from moshpit.worktree import WorktreeError, WorktreeManager
 from tests.conftest import run_git
 
@@ -442,3 +442,31 @@ def test_the_kept_ref_of_a_tag_never_moves_main(repo):
     run_git(repo, "symbolic-ref", f"refs/moshpit/kept/T-1/{off}", "refs/heads/main")
     WorktreeManager(repo).create_own("T-1")
     assert refs(repo)["refs/heads/main"] == main and refs(repo)[f"refs/moshpit/kept/T-1/{off}"] == off
+
+
+def test_a_project_command_in_the_folder_reads_the_borrowed_history_and_writes_no_git(repo):
+    """Setup and the mobile check run like this: real bubblewrap."""
+    folder = WorktreeManager(repo).create_own("T-1").path
+    script = ('git log -1 --format=%s && echo x > made && ! test -e "$1/config" && test -d "$1/objects" '
+              '&& ! touch "$1/objects/x" 2>/dev/null && ! touch .git/x 2>/dev/null')
+
+    r = sandbox.run_project_command(["sh", "-c", script, "sh", str(repo / ".git")], kind="setup", cwd=folder,
+                                    repo=repo, timeout=60, network="none")
+
+    assert (r.returncode, r.stdout) == (0, "init\n"), r.stderr
+    assert (folder / "made").exists()
+
+
+@pytest.mark.parametrize("linked", [".git/objects", ".git"])
+def test_borrowed_objects_are_never_reached_through_a_link(repo, tmp_path, linked):
+    folder = WorktreeManager(repo).create_own("T-1").path
+    os.rename(repo / linked, tmp_path / "elsewhere")
+    (repo / linked).symlink_to(tmp_path / "elsewhere")
+
+    with pytest.raises(sandbox.BindRefused, match="through a link"):
+        sandbox.borrowed_objects(folder, repo)
+
+
+def test_only_a_task_folder_of_the_project_borrows_its_objects(repo, tmp_path):
+    worktree = WorktreeManager(repo).create("T-1").path
+    assert [sandbox.borrowed_objects(d, repo) for d in (worktree, repo, tmp_path)] == [None, None, None]

@@ -936,6 +936,15 @@ class ClaudeAdapter:
                                          "one, is or holds the home folder, is in or around this project, or is in a "
                                          "folder agents may not read: name the real path of a smaller folder, or of "
                                          "the tool itself") from None
+            borrowed = None  # the project's objects, for a task folder with its own `.git`
+            if not spec.main_checkout:
+                try:
+                    borrowed = project_sandbox.borrowed_objects(spec.workdir, spec.repo)
+                except project_sandbox.BindRefused:
+                    raise SandboxUnavailable("`.git/objects` in the project is reached through a link, so the run "
+                                             "cannot read it safely: make it a plain folder") from None
+                if borrowed:
+                    readable.append(borrowed)
             if _read_only(spec):
                 readable.append(run_env["CLAUDE_CODE_SHELL"])
             path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)
@@ -950,8 +959,16 @@ class ClaudeAdapter:
             # only reads them: moshpit writes both on the host. Only what is there: the CLI puts a stand-in file on a
             # missing path.
             if spec.main_checkout:
-                folders = [os.path.realpath(os.path.join(spec.workdir, name)) for name in (".git", ".moshpit")]
-                sandbox["filesystem"]["denyWrite"] = [p for p in folders if os.path.exists(p)]
+                names = [os.path.join(spec.workdir, name) for name in (".git", ".moshpit")]
+                if os.path.islink(names[1]):  # the rule would hold its target, and the run could replace the link
+                    raise SandboxUnavailable("`.moshpit` in the project folder is a link, so a run there could replace "
+                                             "it: make it a plain folder")
+                sandbox["filesystem"]["denyWrite"] = [p for p in map(os.path.realpath, names) if os.path.exists(p)]
+            elif borrowed:  # the task's own git folder stays writable, but not what makes git run or read elsewhere
+                own_git = os.path.join(os.path.realpath(spec.workdir), ".git")
+                closed = [os.path.join(own_git, name) for name in ("config", "hooks", "objects/info/alternates")]
+                sandbox["filesystem"]["denyWrite"] = [os.path.dirname(borrowed),
+                                                      *(p for p in closed if os.path.exists(p))]
             kw["sandbox"] = sandbox
         kw["cli_path"], kw["env"] = cli_launch(run_env)
         edits = {"allow": [], "deny": []} if _read_only(spec) else edit_rules(spec.workdir, spec.allowed_tools)

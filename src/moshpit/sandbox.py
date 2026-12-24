@@ -518,6 +518,25 @@ def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, 
     return str(want), str(Path(repo).resolve() / ".git")
 
 
+def borrowed_objects(cwd: Path | str, repo: Path | str | None) -> str | None:
+    """The project's `objects` folder, when `cwd` is a task folder with its own `.git`: a folder inside the project that
+    the project does not list as a worktree. Read from the project, never from the folder. BindRefused for a link on
+    the way to `objects`."""
+    if repo is None:
+        return None
+    root, here = Path(repo).resolve(), Path(cwd).resolve()
+    objects = root / ".git" / "objects"
+    if here == root or not here.is_relative_to(root) or not objects.is_dir():
+        return None
+    try:
+        gitsafe.registered_gitdir(root, here)
+    except ValueError:
+        if os.path.realpath(objects) != str(objects):
+            raise BindRefused("the project's objects folder is reached through a link") from None
+        return str(objects)
+    return None
+
+
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
                  config_paths: Sequence[Path] | None = None) -> list[Path]:
     """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
@@ -701,6 +720,9 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
         git = _git_dirs(cwd_s, dot_git_fd, repo)
     # The main checkout: its files are not bound, so a PATH dir inside it (outside this worktree) is not either.
     checkouts = [Path(git[1]).parent] if git and Path(git[1]).name == ".git" else []
+    borrowed = borrowed_objects(cwd, repo)  # an own `.git` borrows these; the rest of the project stays hidden
+    if borrowed:
+        checkouts = [Path(borrowed).parents[1]]
     visible_path = []
     for d in os.environ.get("PATH", DEFAULT_PATH).split(":"):
         if not d.startswith("/"):
@@ -735,6 +757,8 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     if git:  # from the `.git` file, which an agent wrote: HOME, the root, a secret or the data dir itself, and a tree
         # inside a HOME secret, are refused. A repo the operator keeps under the data dir is bound, as its worktree is.
         bind_fd(git[1], source="git common dir", writable=False, refuse=True)
+    if borrowed:
+        bind_fd(borrowed, source="git common dir", writable=False, refuse=True)
     bind_fd(cwd_s, source="cwd", writable=cwd_rw, refuse=True)
     for rw_tree in rw:
         bind_fd(agent_path(rw_tree), source="rw", writable=True, refuse=True, inside_secret=True)

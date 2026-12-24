@@ -7,7 +7,9 @@ from pathlib import Path
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from moshpit.workers.base import Decision, RunSpec, Seat, SessionRef, UnknownRequest
-from moshpit.workers.claude import ClaudeAdapter, clean_env, rate_limit_data, tool_allowed
+from moshpit.workers.claude import ClaudeAdapter, SandboxUnavailable, clean_env, rate_limit_data, tool_allowed
+from moshpit.worktree import WorktreeManager
+from tests.conftest import init_repo
 from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg, tool_msg,
                          tool_result_msg)
 
@@ -549,6 +551,31 @@ def test_only_a_main_checkout_run_has_its_own_folders_closed(tmp_path, main, the
     asyncio.run(go())
     denied = sdk.clients[0].options.sandbox["filesystem"].get("denyWrite", [])
     assert denied == [str(tmp_path.resolve() / name) for name in closed]
+
+
+def test_a_main_checkout_run_is_refused_when_moshpit_is_a_link(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / ".moshpit").symlink_to(tmp_path / "real")
+
+    with pytest.raises(SandboxUnavailable, match="`.moshpit` in the project folder is a link"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True)))
+
+
+def test_a_task_run_with_its_own_git_folder_borrows_only_the_projects_objects(tmp_path):
+    repo = init_repo(tmp_path / "repo")
+    folder = WorktreeManager(repo).create_own("T-1").path
+    (folder / ".git" / "hooks").mkdir()
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, workdir=str(folder), repo=str(repo))))
+
+    asyncio.run(go())
+    files = sdk.clients[0].options.sandbox["filesystem"]
+    assert str(repo / ".git" / "objects") in files["allowRead"] and str(repo / ".git") not in files["allowRead"]
+    assert files["denyWrite"] == [str(repo / ".git"), *(str(folder / ".git" / name)
+                                                        for name in ("config", "hooks", "objects/info/alternates"))]
 
 
 @pytest.mark.parametrize("cmd,hit", [
