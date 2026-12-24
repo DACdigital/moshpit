@@ -34,7 +34,8 @@ def disk():
         yield Path(folder)
 
 
-def drive(folder, commands, path_front=None, client=None, main_checkout=False, work=None, repo=None):
+def drive(folder, commands, path_front=None, client=None, main_checkout=False, api_key="fake-key", keys=None,
+          mode="build", work=None, repo=None):
     """One run of the real CLI in `folder/work` (or `work`): the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
     work, config = work or folder / "work", folder / "config"
@@ -43,15 +44,18 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, w
     stage_wrapper(folder / "data")
 
     async def go(url, short):
-        env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "fake-key", "TMPDIR": short,
+        env = {"ANTHROPIC_BASE_URL": url, "TMPDIR": short,
                "CLAUDE_CODE_TMPDIR": short, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        # None: a run without a product key, as on a local endpoint.
+        env |= {"ANTHROPIC_API_KEY": api_key} if api_key else {"ANTHROPIC_AUTH_TOKEN": "fake-token"}
         if path_front:
             env["PATH"] = os.pathsep.join(p for p in (str(path_front), extra_path(), os.environ["PATH"]) if p)
         # The suite refuses the default SDK client because a session costs money and needs a seat; this one has neither.
         adapter = ClaudeAdapter(client or (lambda options: ClaudeSDKClient(options)))
         handle = await adapter.start(RunSpec(
-            run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode="build", prompt="go",
-            allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env, main_checkout=main_checkout, repo=str(repo) if repo else None))
+            run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode=mode, prompt="go",
+            allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env, main_checkout=main_checkout,
+            repo=str(repo) if repo else None))
         seen = []
         async with asyncio.timeout(90):
             async for event in adapter.events(handle):
@@ -63,7 +67,7 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, w
         return seen
 
     results: list = []
-    with fake_model.serve(commands, results) as url, tempfile.TemporaryDirectory(dir="/tmp") as short:
+    with fake_model.serve(commands, results, keys=keys) as url, tempfile.TemporaryDirectory(dir="/tmp") as short:
         events = asyncio.run(go(url, short))
     ran = work / "ran"
     return events, ran.read_text().split() if ran.exists() else [], results
