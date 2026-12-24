@@ -16,6 +16,8 @@ _SHELLS = {"sh", "bash", "zsh", "dash"}
 _PUNCTUATION = ";&|()<>\n"
 # The operators inside one run of punctuation: redirections first, so `>&` and `>|` do not split a command.
 _OPERATORS = re.compile(r"<<<|<<-?|&>>|&>|>>|>&|<&|>\||<>|[<>]|&&|\|\||\|&|;;|[;&|()\n]")
+# A redirection that writes no file: to /dev/null, or one descriptor onto another. The target must end there.
+_QUIET = re.compile(r"(?:(?:&>>?|>>?)[ \t]*/dev/null|>&(?:[0-9]+|-))(?=[ \t\n;&|()<>]|$)")
 # Text that starts a command inside another one, or quoting that the splitter reads differently from the shell.
 _NESTED = ("`", "$(", "<(", ">(", "$'", '$"')
 MAX_COMMAND = 8192  # characters; the read-only guard's limit too
@@ -237,6 +239,35 @@ def is_compound(command: str) -> bool:
     """True unless `command` is certainly one simple command."""
     parts = _parts(command)
     return parts is None or len(parts) > 1
+
+
+def drop_quiet_redirects(command: str) -> str:
+    """`command` without its comments and without the redirections outside quotes that write no file."""
+    text = strip_comments(command)
+    out: list[str] = []
+    quote, i = "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in "&>" and (i == 0 or text[i - 1] not in "<>&|") and (m := _QUIET.match(text, i)):
+            fd = len(out)
+            while fd and out[fd - 1].isdigit():
+                fd -= 1
+            if fd == 0 or out[fd - 1] in (" ", "\t", "\n", ";", "&", "|", "(", ")"):
+                del out[fd:]  # the number of the redirected descriptor, a word of its own
+            out.append(" ")
+            i = m.end()
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def every_part_matches(command: str, matches: Callable[[list[str]], bool]) -> bool:

@@ -30,6 +30,19 @@ NOT_COVERED = [
     "pytest -q && sh -c 'cat y'",
     "git add x && LD_PRELOAD=y pytest",
     "git add x > y && pytest",
+    "git add x 2>y && pytest",
+    "git add x >/dev/null.txt && pytest",
+    "git add x >/dev/nullx && pytest",
+    "git add x >/dev/null/y && pytest",
+    "git add x >/dev/null'y' && pytest",
+    "git add x >/dev/null\\ y && pytest",
+    "git add x >/dev/null#y && pytest",
+    "git add x >&y && pytest",
+    "git add x >&1y && pytest",
+    "git add x <>/dev/null && pytest",
+    "git add x >/dev/null >y && pytest",
+    "git add x 2>&1 | tail -5",
+    "git commit -m 'a >/dev/null' && pytest",  # a `>` in quotes is not read as a redirection
     "git add x && git difftool",
     "git add x; cat y '",
     "git add $'\\'' ; cat y ; git add $'\\''",
@@ -43,6 +56,12 @@ COVERED = [
     'git commit -m "a && b"',
     'git commit -m "a -> b"',
     "pytest -q 2>&1",
+    "git add x 2>&1 && git commit -m y",
+    "pytest -q >/dev/null && git add x",
+    "pytest -q > /dev/null 2>&1; git add x",
+    "pytest -q &>/dev/null; git add x",
+    "pytest -q 2>>/dev/null\ngit add x",
+    "pytest -q >&2 && git add x",
 ]
 
 
@@ -131,3 +150,13 @@ def test_other_gate_rules_still_match_any_part(stricter):
 @pytest.mark.parametrize("command", ["cat a;\ngit push", "cat a &&\ngit push", "cat a;(git push)", "(cat a)\ngit push"])
 def test_deny_rules_see_a_part_after_joined_separators(command):
     assert _mode(_policy(("deny", "Bash(git push*)")), command) == "deny"
+
+
+@pytest.mark.parametrize("command,expected", [("git add x 2>&1 && git commit -m y >/dev/null", "auto"),
+                                              ("git add x >/dev/nullx && git commit -m y", "human")])
+def test_auto_gate_rules_pass_a_redirection_that_writes_no_file(command, expected):
+    assert _mode(AUTO, command) == expected
+
+
+def test_the_descriptor_number_is_not_an_argument_of_the_part():
+    assert tool_allowed(["Bash(pytest)"], "Bash", {"command": "pytest 2>&1; pytest 2>/dev/null"})

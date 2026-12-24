@@ -43,7 +43,8 @@ from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
-from moshpit.shellwords import MAX_COMMAND, CommandTooLong, every_part_matches, is_compound, simple_commands
+from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, drop_quiet_redirects, every_part_matches, is_compound,
+                                simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
 from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
@@ -374,7 +375,7 @@ def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
     command = str(tool_input.get("command") or "")
     if tool == "Bash" and "Bash" not in patterns and "Bash(*)" not in patterns and is_compound(command):
         globs = [p[5:-1] for p in patterns if p.startswith("Bash(") and p.endswith(")")]
-        return every_part_matches(command, lambda w: any(rule_pattern_match(g, " ".join(w)) for g in globs))
+        return every_part_matches(drop_quiet_redirects(command), lambda w: any(rule_pattern_match(g, " ".join(w)) for g in globs))
     for p in patterns:
         if "(" in p and p.endswith(")"):
             name, _, arg = p[:-1].partition("(")
@@ -550,7 +551,7 @@ def sandbox_status() -> dict:
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
 COMPOUND_DENY = ("Your role's allow list does not cover every part of this command. Run the commands one by one, "
-                 "without pipes, redirections or $(...).")
+                 "without pipes, $(...) or redirections to a file.")
 CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
 
 

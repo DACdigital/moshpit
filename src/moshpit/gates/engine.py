@@ -4,7 +4,7 @@ import shlex
 import sqlite3
 from dataclasses import asdict, dataclass, field
 
-from moshpit.shellwords import command_strings, every_part_matches, is_compound
+from moshpit.shellwords import command_strings, drop_quiet_redirects, every_part_matches, is_compound
 
 # Stricter first: deny > human > lead > reviewer > auto.
 STRICTNESS = {"deny": 4, "human": 3, "lead": 2, "reviewer": 1, "auto": 0}
@@ -128,7 +128,7 @@ def _allows(rule: Rule, allow: list[str], action: str | None) -> bool:
     text = action[len("Bash("):-1]
     globs = [_inner_glob(p) for p in allow if _tool(p) == "Bash" and "(" in p]
     return not is_compound(text) or every_part_matches(
-        text, lambda w: any(_glob_fullmatch(g, " ".join(w)) for g in globs))
+        drop_quiet_redirects(text), lambda w: any(_glob_fullmatch(g, " ".join(w)) for g in globs))
 
 
 def _specificity(pattern: str) -> tuple[int, int]:
