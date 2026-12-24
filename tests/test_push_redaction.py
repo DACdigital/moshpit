@@ -233,3 +233,22 @@ def test_a_main_push_whose_audit_row_cannot_be_written_keeps_its_outcome(env, mo
     assert (run_git(env.bare, "rev-parse", "main") == sha) is (outcome == "pushed")
     assert SECRET not in everything(env, out) + caplog.text and not env.conn.in_transaction
     assert [e["outcome"] for e in env.bus.events if e["kind"] == "push"] == [outcome]
+
+
+@pytest.mark.parametrize("gate,branch,outcome", [("open", "task/T-1", "deleted"), ("open", "main", "refused"),
+                                                 ("closed", "task/T-1", "refused")])
+def test_a_remote_delete_whose_audit_row_cannot_be_written_keeps_its_outcome(env, monkeypatch, caplog, gate, branch, outcome):  # noqa: F811
+    env.configure()
+    run_git(env.repo, "branch", "task/T-1")
+    run_git(env.repo, "push", "-q", "origin", "task/T-1")
+    if gate == "closed":
+        monkeypatch.setattr(push, "mirror_source", lambda project: None)
+
+    def boom(*a, **k):
+        env.conn.execute("UPDATE project SET name = 'half written'")
+        raise OSError(f"disk full {SECRET}")
+    monkeypatch.setattr(push.audit, "record", boom)
+    out = push.delete_remote_branch(env.conn, env.project, branch, actor_type="human", actor_id="m")
+    assert out["outcome"] == outcome and out["audit_error"] == "OSError"
+    assert ("task/T-1" not in run_git(env.bare, "branch", "--list", "task/T-1")) is (outcome == "deleted")
+    assert SECRET not in everything(env, out) + caplog.text and not env.conn.in_transaction

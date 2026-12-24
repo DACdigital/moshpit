@@ -2,6 +2,7 @@
 database are real, and the project's own repo does not exist: the push may not need it. Keys and tokens are FAKE."""
 
 import threading
+from contextlib import contextmanager
 from functools import partial
 
 import pytest
@@ -280,6 +281,31 @@ def test_a_stop_while_the_push_asks_the_server_lets_nothing_leave(w, call, chang
     assert w.refs() == {"refs/heads/main": w.first} and not [c for c in w.calls() if "receive-pack" in c]
 
 
+@pytest.mark.parametrize(("change", "code"), LATE.values(), ids=LATE)
+def test_a_stop_while_the_push_waits_for_the_mirror_lets_nothing_leave(w, monkeypatch, change, code):
+    """An import can hold the mirror's locks for minutes. The change comes as the last local step gives them back."""
+    w.task()
+    pushing, changed = [], []
+    real_push, real_opened = mirror_remote.push_ref, mirror.opened
+
+    def push_ref(*a, **k):
+        pushing.append(1)
+        return real_push(*a, **k)
+
+    @contextmanager
+    def opened(*a):
+        with real_opened(*a) as m:
+            yield m
+        if pushing and not changed:
+            changed.append(1)
+            w.sql(change) if change else w.configure(task_branches=False)
+    monkeypatch.setattr(mirror_remote, "push_ref", push_ref)
+    monkeypatch.setattr(mirror, "opened", opened)
+    out = w.push()
+    assert changed and (out["outcome"], out["code"]) == ("skipped", code)
+    assert w.refs() == {"refs/heads/main": w.first} and not [c for c in w.calls() if "receive-pack" in c]
+
+
 # ---------------------------------------------------------------- what the push would send
 
 
@@ -487,6 +513,16 @@ def test_a_branch_deleted_on_the_server_stays_deleted_and_the_person_is_told_onc
     assert [(o["outcome"], o["code"], o["first"]) for o in outs] == [
         ("refused", "BRANCH_DELETED", True), ("refused", "BRANCH_DELETED", False)]
     assert "was deleted on the server" in outs[0]["text"] and BRANCH not in w.refs()
+
+
+def test_a_second_credential_in_another_commit_is_news(w):
+    w.start()
+    w.imported(w.commit({"a.txt": f"{KEY}\n"}))
+    outs = [w.push(), w.push()]
+    run_git(w.work, "reset", "-q", "--hard", "main")
+    w.imported(w.commit({"b.txt": f"{KEY}\n"}))
+    outs.append(w.push())
+    assert [(o["code"], o["first"]) for o in outs] == [("CREDENTIAL", True), ("CREDENTIAL", False), ("CREDENTIAL", True)]
 
 
 def test_a_branch_pushed_to_another_server_does_not_count_as_deleted_here(w):
