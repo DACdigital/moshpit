@@ -451,6 +451,7 @@ def test_no_code_but_the_sandboxed_import_and_the_forge_fetch_fetches():
     """`fetch_import` reads the agent repo; `mirror_remote.fetch_main` reads the forge, over `run_remote`."""
     found = [hit for path in sorted(SRC.rglob("*.py")) for hit in fetches(path.read_text(), path.name)]
     assert found == []
+    assert fetches((SRC / "mirror_remote.py").read_text(), "elsewhere.py")  # the forge's is seen, allowed by name
     assert os.path.isfile(SRC / "upload_pack_wrapper.py")
 
 
