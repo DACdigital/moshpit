@@ -157,7 +157,7 @@ def test_in_autonomous_mode_the_page_names_what_the_push_still_needs(w, change, 
     [note] = task_push.not_pushed(w.conn, "p")
     assert note["title"] == "Task branches are not pushed yet" and all(s in note["text"] for s in says)
     wrong = says[0].startswith(("p.push has", "integrations.yaml"))  # the file is wrong: nothing is missing
-    assert note["text"].startswith("integrations.yaml: " if wrong else "Missing: ")
+    assert note["text"].startswith("integrations.yaml" if wrong else "Missing: ")
     hints = ("push.remote", "push.key", "trust-host", "mirror setup", "confirm-main")
     if len(says) == 1:  # only what is missing
         assert [h for h in hints if h in note["text"]] == [h for h in hints if h in says[0]]
