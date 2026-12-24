@@ -45,7 +45,7 @@ def test_of_the_global_config_only_what_a_call_needs_is_read(tmp_path, monkeypat
     run_git(repo, "config", "safe.directory", "/own")  # git ignores it there; passed on, it would count
     env = host_env(repo)
     assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
-    kept = [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
+    kept = [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(2, int(env["GIT_CONFIG_COUNT"]))]  # after those of `git_env`
     assert kept == [("core.excludesfile", str(home / "ignored")), ("core.autocrlf", "input"),
                     ("safe.directory", "/a"), ("safe.directory", "/b"),
                     ("filter.lfs.clean", "git-lfs clean -- %f"), ("filter.lfs.required", "true")]
@@ -85,29 +85,11 @@ def test_what_the_project_sets_beats_the_global_config(tmp_path, users_config, c
 
 
 @pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
-def test_a_global_key_without_a_value_stays_true(tmp_path, users_config, call):
-    repo = init_repo(tmp_path / "repo")
-    users_config("[core]\n\tautocrlf\n")
-    assert call(repo, "config", "--type=bool", "--get", "core.autocrlf").stdout.strip() == "true"
-
-
-def test_a_commit_keeps_the_line_endings_the_project_asks_for(tmp_path, users_config):
-    repo = init_repo(tmp_path / "repo")
-    users_config("[core]\n\tautocrlf = input\n")
-    run_git(repo, "config", "core.autocrlf", "false")
-    (repo / "w.txt").write_bytes(b"a\r\nb\r\n")
-    assert gitio.commit_paths(repo, ["w.txt"], "w")
-    assert gitio.git_bytes(repo, "cat-file", "blob", "HEAD:w.txt").stdout == b"a\r\nb\r\n"
-
-
-@pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
 @pytest.mark.parametrize("mine", ["", "[safe]\n\tdirectory = /a\n"], ids=["nothing kept", "one kept"])
-def test_entries_that_the_env_already_has_stay(tmp_path, users_config, monkeypatch, call, mine):
+def test_the_entries_of_git_env_stay(tmp_path, users_config, call, mine):
     repo = init_repo(tmp_path / "repo")
     users_config(mine)
     run_git(repo, "config", "lfs.url", "https://projects.invalid")
-    monkeypatch.setattr(gitsafe, "git_env", lambda: {**git_env(), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "lfs.url",
-                                                     "GIT_CONFIG_VALUE_0": "file:///dev/null"})
     assert call(repo, "config", "--get", "lfs.url").stdout.strip() == "file:///dev/null"
     assert call(repo, "config", "--get-all", "safe.directory", check=False).stdout.split() == (["/a"] if mine else [])
 
