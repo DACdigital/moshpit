@@ -26,17 +26,20 @@ Everything else always raises, so a broken file is never taken for an empty one.
 
 import contextlib
 import errno
+import functools
 import io
 import os
 import secrets
+import shutil
 import stat
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
 _UNSET: Any = object()
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024  # the cap when a caller gives none: far above any file moshpit reads
+_COPY_CHUNK = 1024 * 1024  # what a write from a reader holds in memory at once
 
 
 class ReadError(ValueError):
@@ -184,10 +187,10 @@ def _walk(root: Path | str, parts: Sequence[str], *, create: bool = False) -> in
     return fd
 
 
-def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> bytes:
-    """The bytes of the regular file `root/parts.../name`, with no symlink below `root` and the file read through
-    the descriptor that was checked. For a file an agent can place (see the module text on what O_NOFOLLOW does
-    not cover). Raises a ReadError that names the file only."""
+def open_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> tuple[BinaryIO, int]:
+    """An open reader on the regular file `root/parts.../name` and its size, with no symlink below `root`: the
+    descriptor that was checked is the one that is read. For a file an agent can place (see the module text on what
+    O_NOFOLLOW does not cover). The caller closes it. Raises a ReadError that names the file only."""
     cap = DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
     _single(name)
     dfd = _walk(root, parts)
@@ -202,8 +205,16 @@ def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_b
             raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
     finally:
         os.close(dfd)
+    f = _reader_on(fd, name, cap)
+    return f, os.fstat(f.fileno()).st_size
+
+
+def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> bytes:
+    """The bytes of the regular file `root/parts.../name`, opened with `open_under`. Raises a ReadError that names the
+    file only."""
+    f, _ = open_under(root, parts, name, max_bytes=max_bytes)
     try:
-        with _reader_on(fd, name, cap) as f:
+        with f:
             return f.read()
     except ReadError:
         raise
@@ -225,18 +236,23 @@ def plain_files_under(root: Path | str, parts: Sequence[str]) -> list[str]:
         os.close(dfd)
 
 
-def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes) -> None:
-    """Write `data` as `root/parts.../name`, making missing folders. No link below `root` is followed: the bytes go
-    to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the folder descriptor of the walk, and `renameat`
-    puts it over `name`. Whatever stood at `name` (a link, a FIFO, a file with other hard links) is replaced as a
-    name and never written through; a folder at `name` is an error. A failed write leaves no temp file.
+def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: bytes | BinaryIO) -> None:
+    """Write `data` (bytes, or an open binary reader that is copied a chunk at a time, so a big file is never held
+    in memory; an error of its read is raised as it is) as `root/parts.../name`, making missing folders.
+    No link below `root` is followed: the bytes go to a new file (O_CREAT|O_EXCL|O_NOFOLLOW, random name) in the
+    folder descriptor of the walk, and `renameat` puts it over `name`. Whatever stood at `name` (a link, a FIFO, a
+    file with other hard links) is replaced as a name and never written through; a folder at `name` is an error.
+    A failed write leaves no temp file.
     A link or a non-folder in the folder chain raises ReadError; a failure of the write itself (a folder at `name`,
     permission, disk full) is the OSError, as with `write_text`. `name` and every part must be a single path
     component, else ReadError before anything is made."""
     _single(name)  # the parts are checked by _walk before it makes a folder
-    view = memoryview(data)  # data that is no buffer (a str) is a TypeError here, before any folder or file is made
+    if hasattr(data, "read"):
+        chunks: Iterator[Any] = iter(functools.partial(data.read, _COPY_CHUNK), b"")
+    else:  # data that is no buffer (a str) is a TypeError here, before any folder or file is made
+        chunks = iter((memoryview(data),))
     dfd = _walk(root, parts, create=True)
-    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+    tmp = f".{secrets.token_hex(8)}.tmp"  # without `name`: any name the file system takes can be written
     try:
         # O_EXCL and O_NOFOLLOW are defence in depth: the name is random and made in a folder we hold open, so
         # nothing can already stand there; they only matter if that ever stops being true.
@@ -244,8 +260,10 @@ def write_bytes_under(root: Path | str, parts: Sequence[str], name: str, data: b
                      0o644, dir_fd=dfd)
         try:
             try:
-                while view:
-                    view = view[os.write(fd, view):]
+                for chunk in chunks:
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(fd, view):]
             finally:
                 os.close(fd)
             os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
@@ -313,6 +331,24 @@ def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
             pass
         except OSError as e:
             raise ReadError(f"{name} cannot be removed: {_reason(e)}") from None
+    finally:
+        os.close(dfd)
+
+
+def make_dirs_under(root: Path | str, parts: Sequence[str]) -> None:
+    """Make the folder `root/parts...` and what is missing on the way to it. A folder that is there is fine; a link or
+    a file anywhere below `root` raises ReadError (the name of the failing part only), and nothing is made behind it."""
+    os.close(_walk(root, parts, create=True))
+
+
+def rmtree_under(root: Path | str, parts: Sequence[str], name: str) -> None:
+    """Remove the folder `root/parts.../name` and all in it, as far as that works: what cannot be removed stays, and
+    a missing folder is fine. No link is followed: one in the folder chain raises ReadError, one at `name` stays, and
+    one inside the folder is removed as a name."""
+    _single(name)
+    dfd = _walk(root, parts)
+    try:
+        shutil.rmtree(name, ignore_errors=True, dir_fd=dfd)
     finally:
         os.close(dfd)
 

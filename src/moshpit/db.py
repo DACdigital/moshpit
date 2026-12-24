@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -161,7 +161,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v27 adds approval.lead_at: when a row became the lead's, so the wait for its answer starts there.
     v28 adds start_stop (a new table only).
     v29 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals).
-    v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again)."""
+    v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again).
+    v31 adds stop_work, stop_lift, held_step and builder_note (new tables only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -253,6 +254,29 @@ def migrate_command_proposals(conn: sqlite3.Connection) -> None:
                              actor_id="migration")
         except commands.CommandError as e:
             log.warning("not migrated: %s of project %s (%s)", name, pid, e.code)
+
+
+def skipped_commands(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
+    """Old setup, test and eval values that cannot be a command, so they never became a proposal: name, text, and why.
+    A name that has a proposal or a stored command since is left out."""
+    from moshpit import commands
+    old = conn.execute("SELECT setup_command, test_command FROM project WHERE id = ?", (project_id,)).fetchone()
+    found = [("setup", old["setup_command"]), ("test", old["test_command"])]
+    found += [(f"eval:{r['id']}", r["eval_command"]) for r in
+              conn.execute("SELECT id, eval_command FROM role WHERE project_id = ? ORDER BY id", (project_id,))]
+    handled = {r["name"] for r in conn.execute(
+        "SELECT name FROM command_proposal WHERE project_id = ? UNION SELECT name FROM project_command"
+        " WHERE project_id = ?", (project_id, project_id))}
+    out = []
+    for name, text in found:
+        if name in handled or text is None or not text.strip():
+            continue
+        try:
+            commands.check_name(name)
+            commands.offer(text)
+        except commands.CommandError as e:
+            out.append({"name": name, "text": text, "code": e.code, "reason": e.message})
+    return out
 
 
 def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:

@@ -30,6 +30,14 @@ def ask(conn, role, n, numbered=True):
                                  payload={"question": f"old {i}?"}).approval for i in range(n)]
 
 
+def ask_list(conn, role):
+    """The AskUserQuestion shape: one stuck approval carrying a `questions` list (as workers/claude.py raises it)."""
+    return approvals.raise_gate(conn, EventBus(), "demo", "stuck", "Question: ask", role=role,
+                                agent_id=agent_of(conn, role),
+                                payload={"questions": [{"text": f"{role} question?", "multi": False,
+                                                        "options": ["yes", "no"]}]}).approval
+
+
 CASES = [  # (phase, role that asks, numbered, count)
     ("discovery", "analyst", True, 3), ("discovery", "architect", True, 1), ("discovery", "analyst", False, 2),
     ("design", "designer", True, 2), ("build", "backend-dev", True, 4), ("build", "backend-dev", False, 1),
@@ -58,3 +66,19 @@ def test_an_agent_gate_that_blocks_still_comes_before_the_questions(conn, pid):
     approvals.raise_gate(conn, EventBus(), pid, "risky", "Allow Bash(rm x)", agent_id=agent_of(conn, "backend-dev"),
                          payload={"command": "rm x"})
     assert next_action.compute(conn, pid)["action"]["kind"] == "unblock"
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_a_questions_list_approval_points_to_open_questions(conn, pid, n):
+    for _ in range(n):
+        ask_list(conn, "backend-dev")
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "answer" and act["screen"] == "questions" and act["count"] == n
+    assert act["primary"] == "Answer" and str(n) in act["title"]
+
+
+def test_a_questions_list_counts_with_single_questions_and_is_not_a_blocker(conn, pid):
+    ask(conn, "analyst", 2)
+    ask_list(conn, "backend-dev")
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "answer" and act["screen"] == "questions" and act["count"] == 3

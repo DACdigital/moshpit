@@ -11,6 +11,8 @@ Text and uploads are built in and are snapshots right away. The content is untru
 import hashlib
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,7 @@ import yaml
 
 from moshpit import db
 from moshpit.flow.discovery import PARTS, ddir, rel
-from moshpit.flow.gitio import REPO_LOCK, commit_paths
+from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.privacy import expand_home, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.workers import connectors
@@ -177,6 +179,23 @@ def _write(repo: Path | str, meta: dict, body: str) -> None:
         raise GateError(422, "SOURCE_NOT_SAVED", "sources is a link or cannot be written") from None
 
 
+@contextmanager
+def _saving(repo: Path | str, sid: str) -> Iterator[None]:
+    """Write the source file and commit it as one step under the repo lock (the caller holds it). The snapshot is
+    taken before the write; when the step fails, the file comes back as it was (a new one is removed) and the first
+    error is kept. When git cannot say what HEAD holds, the new file stays, uncommitted, as restore_file reports."""
+    path = rel("sources", f"{sid}.md")
+    try:
+        old = snapshot(repo, path)
+    except ReadError:  # a link in place of the file or of a folder above it: never write through it
+        raise GateError(422, "SOURCE_NOT_SAVED", "sources is a link or cannot be written") from None
+    try:
+        yield
+    except Exception:
+        restore_file(repo, path, old)  # the old bytes back, nothing staged; never raises
+        raise
+
+
 def read(repo: Path | str, sid: str) -> tuple[dict, str]:
     if not ID_RE.match(sid or ""):
         raise GateError(422, "BAD_SOURCE_ID", "a source id looks like S-001")
@@ -248,8 +267,9 @@ def add(project: dict, kind: str, ref: str, note: str = "", *, added_by: str, co
                 "fetched_at": None, "fetched_by": None, "sha256": None, "error": None}
         if not fetch:
             meta.update(fetched_at=meta["added_at"], fetched_by=added_by, sha256=_sha(body))
-        _write(repo, meta, body)
-        commit_paths(repo, [rel("sources")], f"Add discovery source {sid} ({kind})")
+        with _saving(repo, sid):
+            _write(repo, meta, body)
+            commit_paths(repo, [rel("sources")], f"Add discovery source {sid} ({kind})")
     return {**meta, "chars": len(body), "path": rel("sources", f"{sid}.md")}
 
 
@@ -265,8 +285,9 @@ def save_snapshot(project: dict, sid: str, title: str, content: str, *, fetched_
             raise GateError(422, "SOURCE_EMPTY", "the snapshot is empty; call moshpit_source_failed if you cannot read it")
         meta.update(status="fetched", title=title or meta.get("title"), fetched_at=db.now(),
                     fetched_by=fetched_by, sha256=_sha(body), error=None)
-        _write(repo, meta, body)
-        commit_paths(repo, [rel("sources")], f"Snapshot discovery source {sid}")
+        with _saving(repo, sid):
+            _write(repo, meta, body)
+            commit_paths(repo, [rel("sources")], f"Snapshot discovery source {sid}")
     return {**meta, "chars": len(body)}
 
 
@@ -278,8 +299,9 @@ def mark_failed(project: dict, sid: str, reason: str, *, fetched_by: str) -> dic
         if meta.get("status") == "fetched":
             raise GateError(409, "SOURCE_ALREADY_FETCHED", f"{sid} already has a snapshot")
         meta.update(status="failed", error=error, fetched_by=fetched_by, fetched_at=db.now())
-        _write(repo, meta, body)
-        commit_paths(repo, [rel("sources")], f"Mark discovery source {sid} as failed")
+        with _saving(repo, sid):
+            _write(repo, meta, body)
+            commit_paths(repo, [rel("sources")], f"Mark discovery source {sid} as failed")
     return meta
 
 
@@ -291,8 +313,9 @@ def retry(project: dict, sid: str) -> dict:
         if meta.get("kind") in BUILTIN or meta.get("status") != "failed":
             raise GateError(409, "SOURCE_NOT_FAILED", f"{sid} is not a failed linked source")
         meta.update(status="pending", error=None)
-        _write(repo, meta, body)
-        commit_paths(repo, [rel("sources")], f"Retry discovery source {sid}")
+        with _saving(repo, sid):
+            _write(repo, meta, body)
+            commit_paths(repo, [rel("sources")], f"Retry discovery source {sid}")
     return meta
 
 

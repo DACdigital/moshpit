@@ -56,6 +56,7 @@ const q = (o: Record<string, string | number | undefined | null>) => {
   return s ? `?${s}` : ''
 }
 const P = (pid: string) => `/v1/projects/${encodeURIComponent(pid)}`
+const promptPath = (pid: string, kind: string, id: string) => `${P(pid)}/prompts/${kind}/${encodeURIComponent(id)}`
 
 // ---- types ---------------------------------------------------------------------------------
 
@@ -93,7 +94,23 @@ export interface Role {
 }
 export interface Agent {
   id: string; role_id: string; stage_name: string; def_status: string; avatar: { seed?: number } & AvatarParts
-  status: string; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null; prompt_additions?: string
+  status: string; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
+}
+export interface AgentDetail {
+  id: string; stage_name: string; status: string; role: { id: string; name: string; purpose: string }
+  model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[] }
+  mcp_servers: string[]; limits: Record<string, number>
+  worktree: { task_id: string; branch: string; path: string | null } | null
+  session: { run_id: string; id: string | null; status: string; started_at: string; ended_at: string | null } | null
+  prompt: { role: string; additions: string; rules: { id: string; body: string }[]; system: string }
+}
+export type PromptKind = 'role' | 'agent'
+/** A text a person can edit. `text` and `base` are null when it cannot be edited here; `problem` says why. A `problem`
+ *  beside a text: the agents still run an older one. */
+export interface PromptView {
+  kind: PromptKind; id: string; name: string; text: string | null; base: string | null; problem: string | null
+  agents: { id: string; stage_name: string }[]; template: string | null
+  history: { commit: string; at: string; who: string | null; reason: string | null; text: string | null }[]
 }
 export interface CreateAgentBody { role: string; stage_name: string; model?: string; seed?: number; prompt_additions?: string }
 export interface GateRule { level: string; gate: string; [k: string]: unknown }
@@ -234,6 +251,10 @@ export const api = {
   /** Opens the OS folder dialog on the moshpit computer (not in this browser) and returns the chosen path. */
   chooseFolder: () => post<{ cancelled: boolean; path: string | null }>('/v1/fs/choose-folder'),
   createAgent: (pid: string, b: CreateAgentBody) => post<Agent>(`${P(pid)}/agents`, b),
+  agent: (pid: string, aid: string) => get<AgentDetail>(`${P(pid)}/agents/${encodeURIComponent(aid)}`),
+  prompt: (pid: string, kind: PromptKind, id: string) => get<PromptView>(promptPath(pid, kind, id)),
+  previewPrompt: (pid: string, kind: PromptKind, id: string, text: string) => post<{ diff: string }>(`${promptPath(pid, kind, id)}/preview`, { text }),
+  savePrompt: (pid: string, kind: PromptKind, id: string, b: { text: string; base: string; reason: string }) => put<PromptView>(promptPath(pid, kind, id), b),
   projectTypes: () => get<ProjectType[]>('/v1/project-types'),
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
   markItemDone: (pid: string, item: string, note: string) =>
@@ -258,6 +279,10 @@ export const api = {
         if (a.stopped) window.dispatchEvent(new CustomEvent(STOPPED_EVENT, { detail: a.stopped }))
         return a
       }),
+  commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
+  /** `sha256` is of the proposal text shown to the operator: any other is refused. */
+  adoptCommand: (pid: string, name: string, sha256: string) =>
+    post<{ name: string; argv: string[] }>(`${P(pid)}/commands/adopt`, { name, sha256 }),
   startLead: (pid: string) => post<{ run_id: string; started: boolean; state: string; reason: string | null }>(`${P(pid)}/lead`),
   /** Kill the amps: stop every run and drop every queued start, in every project. */
   stopAll: () => post<{ stopped: unknown[]; dropped_from_queue: unknown[] }>('/v1/stop-all'),
@@ -320,6 +345,13 @@ export const api = {
   dispatcherPass: (pid: string) => post<{ started: unknown[] }>(`${P(pid)}/build/dispatcher/pass`),
   dispatcherPause: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/pause`, { reason }),
   dispatcherResume: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/resume`, { reason }),
+}
+
+/** Command proposals from the repository, old values that cannot be one, and why nothing can be adopted now. */
+export type Commands = {
+  proposals: { name: string; text: string; sha256: string; argv: string[]; shell: boolean; source_file: string | null; source_commit: string | null; reason: string }[]
+  skipped: { name: string; text: string; code: string; reason: string }[]
+  blocked: string | null
 }
 
 /** The self-dispatcher's view of the ready tasks. */

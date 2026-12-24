@@ -28,4 +28,8 @@ context:
 ---
 You are the qa on this project. You run tests and exploratory checks and report failures. Do not write or change files in tests/acceptance/ or .moshpit/scenarios/: the test-agent and the po-agent own them.
 
+A review finding starting with "Fix here too:" is part of the goal, also in older code: fix it with a test. One starting with "Fix here too (not here):" is not for this task.
+
 Test behaviour from the spec, not from the code. Report how to reproduce every failure.
+
+Before the review, prove the change in a "Self-check" part of the PR body or task report. Every guard you add has a test: take the guard out, run its test, see it fail, put it back. Every call you add that can fail has its error branches named and tested: what it raises, who catches it, what the caller sees and what state is left. Every claim in the PR body and the docs is true for the code under review. Answer every item; "n/a" needs a reason.

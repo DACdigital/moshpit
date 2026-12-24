@@ -140,6 +140,17 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 .m.stuck { border: 2px solid var(--danger); background: rgba(255,90,69,.10); }
 .m.se { outline: 2px solid var(--seam-soft); }
 .m .ln { font-size: 13px; color: var(--text-2); margin-top: 4px; }
+.m .open { font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+.m .open::after { content: ''; position: absolute; inset: 0; }  /* the whole card is the target */
+.agentview dl { display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 12px 0 16px; font-size: 14px; }
+.agentview dt { color: var(--card-text-2); }
+.agentview dd { margin: 0; overflow-wrap: anywhere; }
+.agentview summary { cursor: pointer; padding: 8px 0; font-weight: 700; }
+.agentview .note, .agentview .row { margin: 10px 0; }
+.agentview .versions { margin: 0; padding-left: 20px; }
+.agentview .versions li { margin: 10px 0; overflow-wrap: anywhere; }
+.agentview .unsaved { position: sticky; top: 0; z-index: 1; background: var(--card); }
+.agentview pre { margin: 0 0 8px; padding: 10px; background: var(--card-2); border-radius: 6px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* backstage passes (approvals) */
 .pass { position: relative; display: grid; grid-template-columns: 38px 1fr; background: var(--card); color: var(--card-text); border-radius: 7px; border: 2px solid var(--ink-hard); box-shadow: 0 3px 0 rgba(0,0,0,.45); overflow: hidden; }
@@ -290,6 +301,19 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .runlog .t { text-align: right; font-size: 11px; line-height: 1.35; color: var(--text-2); white-space: nowrap; }
 .runlog .t .clock, .runlog .t .d { display: block; }
 .runlog .t .d.over { color: var(--amber); }
+/* a step still running over five minutes gets a visible warning, not only an amber number */
+.runlog .t .wl { display: block; color: var(--amber); font-weight: 700; }
+/* one collapsed row per tool call: the call and its result together, opened by click or Enter */
+.runlog .ev.toolrow { cursor: pointer; }
+.runlog .ev.toolrow:hover { background: rgba(128,128,150,.08); }
+.runlog .ev.toolrow:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.runlog .tool-body { min-width: 0; }
+.runlog .tool-body > * + * { margin-top: 3px; }
+.runlog .tool-sum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.runlog .tool-sum .nm { color: var(--gold); font-weight: 700; }
+.runlog .tool-sum .bad, .runlog .tool-res.bad { color: var(--danger); }
+.runlog .tool-in { color: var(--text-2); }
+.runlog .tool-in, .runlog .tool-res { cursor: text; }
 /* the pinned "doing now" strip: what the agent works on and for how long, above the scrolling log */
 .nowline { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; padding: 8px 12px; border: 1.5px solid var(--seam-soft); border-radius: 6px; background: var(--well); }
 .nowline .lbl { flex: none; }
@@ -334,13 +358,24 @@ a.chip { text-decoration: none; }
 .md li { margin: .15em 0; }
 .md code { font-family: var(--mono, monospace); font-size: .92em; padding: 0 .25em; border-radius: 3px; background: rgba(255,255,255,.07); }
 
+/* commands to review: repository text shown character by character, spaces kept, never reordered by direction */
+.cmds h3 { margin: 0 0 6px; text-transform: none; }
+.cmd-meta { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.cmds code { white-space: pre-wrap; overflow-wrap: anywhere; direction: ltr; unicode-bidi: bidi-override; }
+.cmds mark { background: var(--gold); color: var(--ink); border-radius: 3px; padding: 0 2px; }
+.cmd-line { display: block; background: var(--well); border-radius: 4px; padding: 8px 10px; margin-bottom: 6px; }
+.cmd-argv { margin: 4px 0 6px; padding-left: 1.8em; }
+.cmd-argv code { background: var(--well); border-radius: 3px; padding: 0 4px; }
+.cmd-adopt { margin-top: 8px; }
+
 /* remember a decision, batch spec review */
 .remember { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 0.9em; }
 .remember label { display: flex; gap: 6px; align-items: center; min-height: 44px; }
 .remember input[type="text"], .remember input:not([type]) { flex: 1 1 220px; min-width: 0; min-height: 36px; }
-.spec-review pre.diff { margin: 8px 0; padding: 8px; max-height: 420px; overflow: auto; white-space: pre; background: var(--card-2); border-radius: 4px; font-size: 0.85em; }
-.spec-review pre.diff .add { color: var(--acid); }
-.spec-review pre.diff .del { color: var(--danger); }
+pre.diff { margin: 8px 0; padding: 8px; max-height: 420px; overflow: auto; white-space: pre; background: var(--card-2); border-radius: 4px; font-size: 0.85em; }
+.agentview pre.diff { white-space: pre-wrap; }  /* prose: a long line must be readable on a phone */
+pre.diff .add { color: var(--acid); }
+pre.diff .del { color: var(--danger); }
 
 /* ---------- phone and tablet ----------
    Under 900px the sidebar is a drawer (menu button or "More"), a bottom bar holds the four
@@ -391,6 +426,8 @@ a.chip { text-decoration: none; }
   .nav a, .proj-i { min-height: 44px; }
   .check { min-height: 44px; }
   .check input { width: 24px; height: 24px; }
+  /* a tool row is a tap target: the same minimum height as the other controls on a phone */
+  .runlog .ev.toolrow { min-height: 44px; align-items: center; }
   .tabs button { padding: 10px 12px; }
   .lnk { min-height: 32px; }
   textarea { font-size: 16px; }

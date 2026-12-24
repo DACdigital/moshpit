@@ -210,7 +210,7 @@ REFS_TAKERS = {
 SUB_ROWS = (
     [("mirror", n) for n in ("rev-parse", "cat-file", "log", "show", "diff", "diff-tree", "hash-object", "write-tree",
                              "mktree", "commit-tree", "update-ref", "merge-tree", "gc", "for-each-ref", "symbolic-ref",
-                             "fsck")]
+                             "fsck", "merge-base")]
     + [("remote", "ls-remote"), ("remote", "push"), ("agent:read_head", "rev-parse"), ("agent:worktree", "worktree"),
        ("agent:worktree", "branch"), ("agent:upload", "upload-pack")]
 )
@@ -299,6 +299,9 @@ NEAR_MISSES = {
     "ref names": [("mirror", None, ["rev-parse", "--verify"], [r], []) for r in (
         "main\n", "main ", "main^{commit}x", "main^{tree}\n", "a//b", "-main", "main^{blob}", "a/../b", ".main", "main.",
         "a..b", "a b", "")],
+    "log range": [("mirror", None, ["log"], r, []) for r in (
+        [f"{SHA}..{SHA}\n"], [f"{SHA}..{SHA}0"], [f"{SHA}...{SHA}"], [f"{SHA}.."], [f"..{SHA}"], [f"^{SHA}"], ["main..task"],
+        [f"{SHA}..--all"], [f"{SHA}..{SHA}", "main"], [f"{SHA}..{SHA}", f"{SHA}..{SHA}"])],
     "push spec": [("remote", None, ["push"], [URL, s], []) for s in (
         f"{SHA}:refs/heads/task/a b", f"{SHA}:refs/heads/task/a\n", f"{SHA}x:refs/heads/task/a",
         f"{SHA}:refs/heads/task/a/b", f"+{SHA}:refs/heads/task/a", f"{SHA}:refs/heads/task/a:x", f"{SHA}:refs/heads/main",
