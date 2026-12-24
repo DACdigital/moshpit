@@ -161,16 +161,16 @@ def branch_sha(repo: Path | str, branch: str) -> str:
 
 
 def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool = True,
-        check: bool = False) -> subprocess.CompletedProcess:
+        check: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
     """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured."""
     pre, env = pinned(repo, cwd)
     return subprocess.run(["git", "-C", str(cwd or repo), *pre, *args], capture_output=True, text=text, env=env,
-                          check=check)
+                          check=check, input=input)
 
 
 # What `git rev-parse --local-env-vars` lists and git_env keeps, and the namespace: inherited, they would point the
 # calls of `run_new` at another index, object store or set of refs.
-_LOCATION_ENV = frozenset({"GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+_LOCATION_ENV = frozenset({"GIT_CONFIG", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
                            "GIT_SHALLOW_FILE", "GIT_NAMESPACE"})
 

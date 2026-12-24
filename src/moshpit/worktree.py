@@ -32,9 +32,9 @@ class Worktree:
     head: str
 
 
-def _git(repo: Path, *args: str, cwd: Path | None = None) -> str:
+def _git(repo: Path, *args: str, cwd: Path | None = None, input: str | None = None) -> str:
     """git in the repo, or in its worktree `cwd`: pinned to the repo's own git dirs, with fsmonitor and hooks off."""
-    r = gitsafe.run(repo, *args, cwd=cwd)
+    r = gitsafe.run(repo, *args, cwd=cwd, input=input)
     if r.returncode != 0:
         raise WorktreeError(f"git {' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout.strip()
@@ -189,10 +189,12 @@ class WorktreeManager:
         shown = _git(self.repo, "for-each-ref", "--format=create %(refname) %(objectname)", *given)
         # What main does not hold needs a ref of its own in the project: a commit off main, and a tag object.
         off_main = set(_git(self.repo, "for-each-ref", f"--no-merged={start}", "--format=%(objectname)", *given).split())
+        held = set()  # a set: git refuses a ref that one call names twice
         for entry in _git(self.repo, "for-each-ref", "--format=%(objecttype) %(objectname)", *given).splitlines():
             kind, sha = entry.split()
             if kind != "commit" or sha in off_main:
-                _git(self.repo, "update-ref", "--no-deref", f"refs/moshpit/kept/{task_id}/{sha}", sha)
+                held.add(f"update refs/moshpit/kept/{task_id}/{sha} {sha}\n")
+        _git(self.repo, "update-ref", "--no-deref", "--stdin", input="".join(sorted(held)))
         mine = [f"create refs/heads/{name} {start}" for name in (self.main_branch, branch)]
         own("update-ref", "--stdin", input="".join(f"{line}\n" for line in [*mine, *shown.splitlines()]))
         own("reset", "--hard", "--quiet", work_tree=path)
@@ -224,8 +226,8 @@ class WorktreeManager:
     def _drop_refs(self, task_id: str) -> None:
         """Delete the refs the project keeps for a task folder: the refs themselves, never what one points to."""
         names = [f"refs/moshpit/base/{task_id}", f"refs/moshpit/kept/{task_id}"]
-        for ref in _git(self.repo, "for-each-ref", "--format=%(refname)", *names).splitlines():
-            _git(self.repo, "update-ref", "--no-deref", "-d", ref)
+        found = _git(self.repo, "for-each-ref", "--format=delete %(refname)", *names)
+        _git(self.repo, "update-ref", "--no-deref", "--stdin", input=f"{found}\n" if found else "")
 
     def run_setup(self, path: Path) -> None:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""
