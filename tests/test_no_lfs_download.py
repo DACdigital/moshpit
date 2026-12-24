@@ -42,6 +42,7 @@ def test_every_env_of_a_host_git_call_downloads_no_lfs_file(repo, tmp_path, monk
 # It notes what it would fetch: a connection to the configured address, which some versions open before they read the
 # variable, and a download, which the variable stops.
 STAND_IN = """#!/bin/sh
+[ "$1" = smudge ] && $GIT_SSH_COMMAND lfs.invalid
 if [ "$1" = smudge ] && [ "$(git config lfs.url)" != file:///dev/null ]; then
     echo "connect $(git config lfs.url)" >> "{log}"
 fi
@@ -63,6 +64,10 @@ def test_a_checkout_and_a_merge_leave_the_lfs_pointer(repo, tmp_path, monkeypatc
     program.parent.mkdir()
     program.write_text(STAND_IN.format(log=log))
     program.chmod(0o755)
+    ssh = tmp_path / "ssh"  # the user's: what an address that the repo's config puts over ours would start
+    ssh.write_text(f'#!/bin/sh\necho "ssh $@" >> "{log}"\n')
+    ssh.chmod(0o755)
+    monkeypatch.setenv("GIT_SSH_COMMAND", str(ssh))
     monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv(VAR, "0")
     run_git(repo, "config", "lfs.url", "ssh://git@lfs.invalid/x.git")
@@ -119,3 +124,22 @@ def test_a_host_merge_runs_no_lfs_merge_driver(repo, tmp_path):
     assert merge.returncode != 0 and not log.exists()
     assert gitio.git(repo, "diff", "--name-only", "--diff-filter=U").stdout.split() == ["b.bin"]
     assert "oid ours" in (repo / "b.bin").read_text() and "oid theirs" in (repo / "b.bin").read_text()
+
+
+def test_a_binary_file_changed_on_both_sides_is_a_conflict(repo):
+    (repo / ".gitattributes").write_text("*.bin merge=lfs -text\n")
+    (repo / "b.bin").write_bytes(b"\0base")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-qm", "base")
+    run_git(repo, "switch", "-qc", "task/T-1")
+    (repo / "b.bin").write_bytes(b"\0theirs")
+    run_git(repo, "commit", "-qam", "theirs")
+    sha = run_git(repo, "rev-parse", "HEAD")
+    run_git(repo, "switch", "-q", "main")
+    (repo / "b.bin").write_bytes(b"\0ours")
+    run_git(repo, "commit", "-qam", "ours")
+
+    assert merge_guard.preview(repo, run_git(repo, "rev-parse", "HEAD"), sha).conflict
+    merge = gitio.git(repo, "-c", "user.name=m", "-c", "user.email=m@localhost", "merge", "--no-ff", "-m", "m", sha,
+                      check=False)
+    assert merge.returncode == 1 and (repo / "b.bin").read_bytes() == b"\0ours"
