@@ -38,6 +38,7 @@ class RunTools(Protocol):
     async def decide(self, approval_id: str, decision: str, reason: str) -> str: ...
     async def escalate(self, approval_id: str, recommendation: str) -> str: ...
     async def propose_role(self, role: dict) -> str: ...
+    async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str: ...
     async def brief_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
     async def architecture_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
     async def estimate_write(self, estimate: dict) -> str: ...
@@ -76,14 +77,16 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "task_restart"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
+NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
              "roadmap_draft_write", "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
-             "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "ask_batch"]
+             "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch"]
 
 
 def tool_names(lead: bool, role_id: str | None = None) -> list[str]:
     names = ["status", "ask"] + ([] if role_id in NO_PO else ["ask_po"]) + ["handoff", "done", "html_text"] + (LEAD_TOOLS if lead else [])
-    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", []) + ([] if role_id in NO_PO else ["ask_batch"])]
+    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", [])
+            + ([] if role_id in NO_PROMPT else ["propose_prompt"]) + ([] if role_id in NO_PO else ["ask_batch"])]
 
 
 def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None):
@@ -447,6 +450,22 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         async def task_cancel(args):
             return await guarded(tools.task_cancel, args["task_id"], args["reason"])
         all_tools.append(task_cancel)
+
+    if role_id not in NO_PROMPT:
+        @tool("moshpit_propose_prompt",
+              "Propose a better prompt, when it would have prevented a mistake that came back. kind is role (the text "
+              "every agent of a role gets; id is the role) or agent (the extra instructions of one agent; id is the "
+              "agent). You propose for your own role and yourself, the lead for any; for another agent, tell the lead. "
+              "text is the whole new text, not only the change: the part below the front matter of "
+              ".moshpit/roles/<id>.md or .moshpit/agents/<id>.md. reason says why, in one or two sentences. Nothing "
+              "changes before the approval; returns at once.",
+              {"type": "object", "properties": {
+                  "kind": {"type": "string", "enum": ["role", "agent"]}, "id": {"type": "string"},
+                  "text": {"type": "string"}, "reason": {"type": "string"}},
+               "required": ["kind", "id", "text", "reason"]})
+        async def propose_prompt(args):
+            return await guarded(lambda: tools.propose_prompt(args["kind"], args["id"], args["text"], args["reason"]))
+        all_tools.append(propose_prompt)
 
     if role_id not in NO_PO:
         @tool("moshpit_ask_batch",

@@ -2911,6 +2911,15 @@ class _Tools:
                     "Do not propose it again; propose something the decisions do not cover.")
         return f"Recorded as {a['id']} for the PO. You change nothing yourself."
 
+    async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str:
+        lv = self.lv
+        a = await asyncio.to_thread(self._flow().propose_prompt, lv.project_id, lv.agent_id, lv.run_id, kind, id, text,
+                                    reason, lead=lv.lead)  # git, and it may wait for the repo lock
+        if a["status"] == "approved":
+            return f"{a['id']}: applied. A run that starts from now on gets the new text."
+        return (f"{a['id']} waits for the {a['mode']}. Nothing has changed yet. Go on with your work; the decision comes "
+                "as a message.")
+
     async def add_dependency(self, package: str, version: str, reason: str, dev: bool) -> str:
         lv = self.lv
         if not lv.task_id:
