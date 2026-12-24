@@ -58,7 +58,7 @@ def start(tmp_path, adapter: ClaudeAdapter, resume: bool = False) -> None:
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("version", ["2.1.248", "2.1.337", "2.2.0", "3.0.0", "10.0.0"])
+@pytest.mark.parametrize("version", ["2.1.284", "2.1.337", "2.2.0", "3.0.0", "10.0.0"])
 def test_a_new_enough_cli_starts(tmp_path, cli, version):
     cli(printing(f"{version} (Claude Code)"))
     sdk = FakeSDK()
@@ -67,7 +67,7 @@ def test_a_new_enough_cli_starts(tmp_path, cli, version):
 
 
 @pytest.mark.parametrize("resume", [False, True])
-@pytest.mark.parametrize("version", ["2.1.247", "2.0.999", "1.9.999", "0.0.1"])
+@pytest.mark.parametrize("version", ["2.1.283", "2.0.999", "1.9.999", "0.0.1"])
 def test_an_old_cli_is_refused_and_the_message_says_what_to_do(tmp_path, cli, version, resume):
     asked = tmp_path / "asked"
     cli(f"echo >> '{asked}'; {printing(f'{version} (Claude Code)')}")
@@ -78,7 +78,7 @@ def test_an_old_cli_is_refused_and_the_message_says_what_to_do(tmp_path, cli, ve
     assert asked.read_text() == "\n", "the same file, found again, is not asked twice"
     said = short_reason(f"{type(refused.value).__name__}: {refused.value}")  # as a run records it
     assert str(refused.value) in said, "cut or scrubbed"
-    assert "2.1.248 or later" in said and version in said and "`uv sync`" in said and "`claude update`" in said
+    assert "2.1.284 or later" in said and version in said and "`uv sync`" in said and "`claude update`" in said
 
 
 @pytest.mark.parametrize("script", [
@@ -98,7 +98,7 @@ def test_an_old_cli_is_refused_and_the_message_says_what_to_do(tmp_path, cli, ve
 def test_a_cli_whose_version_cannot_be_read_is_refused(tmp_path, cli, script):
     cli(script)
     sdk = FakeSDK()
-    with pytest.raises(RuntimeError, match=r"2\.1\.248 or later.*cannot be read"):
+    with pytest.raises(RuntimeError, match=r"2\.1\.284 or later.*cannot be read"):
         start(tmp_path, ClaudeAdapter(sdk))
     assert not sdk.clients
 
@@ -224,4 +224,4 @@ def test_a_run_on_an_old_cli_fails_and_says_why(env, cli):
     run(go())
     assert env.run("A-05.1")["status"] == "failed" and not env.sdk.clients
     said = " ".join(e["message"] for e in env.events("A-05.1", "error"))
-    assert "2.1.248 or later" in said and "2.1.100" in said and "`claude update`" in said
+    assert "2.1.284 or later" in said and "2.1.100" in said and "`claude update`" in said

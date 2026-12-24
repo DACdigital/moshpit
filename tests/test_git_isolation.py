@@ -69,6 +69,17 @@ def test_ensure_identity_still_writes_when_the_path_is_the_top_of_its_repo(tmp_p
     assert git("-C", str(repo), "config", "--local", "--get", "user.name").stdout.strip() == "p-po"
 
 
+def test_ensure_identity_adds_only_what_is_missing(tmp_path):
+    from moshpit import template
+    repo = tmp_path / "top"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    git("-C", str(repo), "config", "user.name", "someone")
+    assert template.ensure_identity(repo, "p") is True
+    assert git("-C", str(repo), "config", "--local", "--get-regexp", "^user").stdout.splitlines() == [
+        "user.name someone", "user.email p-po@noreply.invalid"]
+    assert template.ensure_identity(repo, "p") is False
+
+
 def test_ensure_identity_through_a_symlink_to_the_top_of_a_repo(tmp_path):
     from moshpit import template
     repo = tmp_path / "real"
