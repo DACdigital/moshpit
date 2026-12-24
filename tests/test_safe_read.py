@@ -19,7 +19,7 @@ import pytest
 
 from tests.waiting import until
 
-from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, copyfile_under, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, unlink_under, write_bytes_under, write_new_under  # noqa: E501
+from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, copyfile_under, make_dirs_under, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, rmtree_under, unlink_under, write_bytes_under, write_new_under  # noqa: E501
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -673,8 +673,8 @@ def test_write_rule_flags_each_forbidden_call(tmp_path, call):
     r = _check(_wtree(tmp_path, {"sub/a.py": f"import os, shutil\n\n\ndef save(p, a, b):\n    {call}\n"}))
     assert r.returncode == 1
     assert "src/moshpit/sub/a.py:5: save:" in r.stdout
-    assert ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under or unlink_under from "
-            "moshpit.safe_read, or add the site to scripts/safe-writes-allowlist.txt with a reason") in r.stdout
+    assert ("unsafe write in src/: use write_bytes_under, write_new_under, copyfile_under, unlink_under, "
+            "make_dirs_under or rmtree_under from moshpit.safe_read, or add the site to scripts/safe-writes-allowlist.txt with a reason") in r.stdout
 
 
 @pytest.mark.parametrize("call", [
@@ -1131,12 +1131,11 @@ def test_a_prompt_context_file_that_cannot_be_read_falls_back(tmp_path):
 
 
 def test_the_worktree_exclude_file_that_cannot_be_read_raises_a_clean_error(repo):
-    from moshpit.worktree import WorktreeManager
+    from moshpit.worktree import WorktreeError, WorktreeManager
     (repo / ".git" / "info").mkdir(exist_ok=True)
     (repo / ".git" / "info" / "exclude").write_bytes(BAD)
-    mgr = WorktreeManager(repo, ".wt")
-    with pytest.raises(ReadError) as e:
-        mgr._exclude_root()
+    with pytest.raises(WorktreeError) as e:
+        WorktreeManager(repo, ".wt").create("T-1")
     _clean([str(e.value)], repo)
 
 
@@ -1249,12 +1248,40 @@ def test_unlink_under_removes_the_name_and_not_what_a_link_points_at(tmp_path):
     assert outside_state(out) == before
 
 
+def test_make_dirs_under_makes_what_is_missing_and_refuses_a_link_or_a_file(tmp_path):
+    root, out = under_tree(tmp_path)
+    make_dirs_under(root, ("d", "n", "m"))
+    make_dirs_under(root, ("d", "n", "m"))  # there already: fine
+    assert (root / "d" / "n" / "m").is_dir()
+    before = sorted(out.rglob("*"))
+    for parts in (("d", "linkdir", "n"), ("linkd",), ("d", "link.txt"), ("d", "e", "f.txt", "n")):
+        with pytest.raises(ReadError) as err:
+            make_dirs_under(root, parts)
+        assert str(tmp_path) not in str(err.value)
+    assert sorted(out.rglob("*")) == before
+
+
+def test_rmtree_under_removes_a_folder_and_nothing_behind_a_link(tmp_path):
+    root, out = under_tree(tmp_path)
+    before = outside_state(out)
+    (root / "d" / "e" / "in").symlink_to(out)  # a link inside the folder is removed as a name
+    rmtree_under(root, ("d",), "e")
+    rmtree_under(root, ("d",), "e")  # missing: fine
+    assert not (root / "d" / "e").exists()
+    rmtree_under(root, ("d",), "linkdir")  # a link at the name stays, and so does what it points at
+    assert (root / "d" / "linkdir").is_symlink()
+    (out / "sub").mkdir()
+    with pytest.raises(ReadError) as err:
+        rmtree_under(root, ("d", "linkdir"), "sub")
+    assert str(tmp_path) not in str(err.value) and (out / "sub").is_dir() and outside_state(out) == before
+
+
 BAD_COMPONENTS = ["..", ".", "", "a/b", "/abs", "../x", "x/..", "a\0b"]
 
 
 @pytest.mark.parametrize("bad", BAD_COMPONENTS)
 @pytest.mark.parametrize("helper", ["read name", "read part", "write name", "write part", "unlink name",
-                                    "unlink part", "list part"])
+                                    "unlink part", "list part", "dirs part", "rmtree name", "rmtree part"])
 def test_every_under_helper_refuses_what_is_not_a_single_path_component(tmp_path, helper, bad):
     """`..`, `.`, an empty name, a slash and a NUL in a folder part or in the file name are refused with a
     ReadError, and nothing is read, written or removed outside the root."""
@@ -1273,6 +1300,9 @@ def test_every_under_helper_refuses_what_is_not_a_single_path_component(tmp_path
         "unlink name": lambda: unlink_under(root, ["d"], bad),
         "unlink part": lambda: unlink_under(root, ["d", bad], "f"),
         "list part": lambda: plain_files_under(root, ["d", bad]),
+        "dirs part": lambda: make_dirs_under(root, ["new", bad]),
+        "rmtree name": lambda: rmtree_under(root, ["d"], bad),
+        "rmtree part": lambda: rmtree_under(root, ["d", bad], "f"),
     }
     with pytest.raises(ReadError) as err:
         calls[helper]()

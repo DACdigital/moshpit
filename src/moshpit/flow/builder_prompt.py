@@ -71,6 +71,14 @@ def _findings(c: sqlite3.Connection, pid: str, tid: str) -> tuple[bool, str]:
     return True, "\n".join([head, *kept, *tail])
 
 
+def kept_note(c: sqlite3.Connection, pid: str, tid: str, carried: str) -> str | None:
+    """Why the task was sent back to its builder, unless the text of this start already says it."""
+    row = c.execute("SELECT note FROM builder_note WHERE project_id = ? AND task_id = ?", (pid, tid)).fetchone()
+    if not row or scrub_paths(row["note"]) in scrub_paths(carried):
+        return None
+    return scrub_paths(row["note"])
+
+
 def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, decisions: str = "",
                    handoff: str | None = None) -> str:
     """`note` is the reason of this start (a send-back, a restart, a manual text); `handoff` the note of an earlier
@@ -85,6 +93,8 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
     reviewed, findings = _findings(c, pid, tid)
     if note:
         parts.append(scrub_paths(note))
+    if kept := kept_note(c, pid, tid, note or ""):
+        parts.append(kept)
     if findings:
         parts.append(findings)
     if decisions:

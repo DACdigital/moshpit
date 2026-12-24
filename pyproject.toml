@@ -71,7 +71,7 @@ target-version = "py312"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "TID251"]
+select = ["E", "F", "I", "B", "UP", "TID251", "RUF006"]
 # Baseline: these rules have existing hits. Remove one from this list and fix
 # its hits to turn it on.
 ignore = [

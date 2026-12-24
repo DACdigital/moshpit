@@ -5,7 +5,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from moshpit import audit, commands
+from moshpit import audit, commands, db
 from moshpit.db import dumps, new_uid, now
 from moshpit.flow.gitio import REPO_LOCK, git
 from moshpit.loader import Definition, LoadError, load_definition
@@ -65,7 +65,7 @@ def committed_gates(repo: Path, main_branch: str) -> str | None:
     text. The lead and the phase roles work in this checkout, so the working tree is never the fallback for those.
     `main_branch` is the one stored in the database. `show-ref --verify` resolves exactly refs/heads/<name> (no tag,
     no option), and the file is read by commit id. Read only;
-    REPO_LOCK keeps it clear of a commit or merge in progress. No database lock is held here."""
+    REPO_LOCK keeps it clear of a commit or merge in progress. A sync holds the database write lock (the lock order)."""
     try:
         with REPO_LOCK:
             sha = None
@@ -116,9 +116,23 @@ def sync_project(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str 
     """Create or refresh the project rows from files. Raises LoadError and changes nothing on bad files.
 
     Runtime state (phase status, agent runtime columns, project counters) is kept.
+    The database write lock is held from before the files are read, so a prompt edit (which commits a file and then its
+    row under the same lock) is never undone by files that were read before it.
     """
+    own = not conn.in_transaction
+    if own:
+        db.begin_write(conn)
+    try:
+        return _sync(conn, repo_path, actor_id, definition)
+    except BaseException:
+        if own:
+            conn.rollback()
+        raise
+
+
+def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, definition: Definition | None) -> str:
     repo = Path(repo_path).resolve()
-    committed: list[str | None] = []  # the git read happens here, before this connection writes anything
+    committed: list[str | None] = []  # what main holds; one entry once it was read
     known = conn.execute("SELECT main_branch FROM project WHERE repo_path = ?", (str(repo),)).fetchone()
     pinned = known["main_branch"] if known else None  # the stored value; project.yaml in the checkout cannot move it
 
