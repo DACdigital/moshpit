@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from moshpit import gitsafe, sandbox
+from moshpit import gitsafe, sandbox, worktree
 from moshpit.worktree import WorktreeError, WorktreeManager
 from tests.conftest import run_git
 
@@ -50,10 +50,12 @@ def test_the_folder_has_its_own_git_dir_with_the_projects_main_and_tags(repo):
 def test_work_in_the_folder_leaves_the_projects_git_dir_unchanged(repo, tmp_path, monkeypatch):
     index = (repo / ".git/index").read_bytes()
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # what moshpit inherited is not used
+    monkeypatch.setenv("GIT_COMMON_DIR", str(tmp_path / "elsewhere"))
     monkeypatch.setenv("GIT_INDEX_FILE", str(repo / ".git/index"))
     monkeypatch.setenv("GIT_CONFIG", str(tmp_path / "config"))  # `git config` would write there
     wt = WorktreeManager(repo).create_own("T-1")
     monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_COMMON_DIR")
     monkeypatch.delenv("GIT_INDEX_FILE")
     monkeypatch.delenv("GIT_CONFIG")
     assert run_git(wt.path, "config", "--local", "user.name") == "moshpit" and not (tmp_path / "config").exists()
@@ -139,19 +141,17 @@ def test_remove_finishes_when_the_folder_is_already_gone(repo):
     assert refs(repo, "refs/moshpit") == {}
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root removes anything")
-def test_remove_keeps_the_refs_while_the_folder_cannot_be_removed(repo):
+def nothing_is_removed(monkeypatch):
+    monkeypatch.setattr(worktree, "rmtree_under", lambda *args: None)  # as when a file cannot be removed, also for root
+
+
+def test_remove_keeps_the_refs_while_the_folder_cannot_be_removed(repo, monkeypatch):
     m = WorktreeManager(repo)
-    path = m.create_own("T-1").path
-    (path / "locked").mkdir()
-    (path / "locked/file").write_text("x\n")
-    (path / "locked").chmod(0o500)
-    try:
-        with pytest.raises(WorktreeError, match="could not remove"):
-            m.remove_own("T-1", delete_branch=True)
-        assert set(refs(repo, "refs/moshpit")) == {"refs/moshpit/base/T-1"} and "refs/heads/task/T-1" in refs(repo)
-    finally:
-        (path / "locked").chmod(0o700)
+    m.create_own("T-1")
+    nothing_is_removed(monkeypatch)
+    with pytest.raises(WorktreeError, match="could not remove"):
+        m.remove_own("T-1", delete_branch=True)
+    assert set(refs(repo, "refs/moshpit")) == {"refs/moshpit/base/T-1"} and "refs/heads/task/T-1" in refs(repo)
 
 
 def test_remove_leaves_a_worktree_alone(repo):
@@ -296,7 +296,6 @@ def test_the_persons_template_hooks_are_not_copied(repo, tmp_path, monkeypatch):
     assert not (WorktreeManager(repo).create_own("T-1").path / ".git/hooks").exists()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root removes anything")
 @pytest.mark.parametrize("damage", ["locked file", "linked worktree dir", "linked folder", "moved branch"])
 def test_a_create_that_cannot_be_undone_keeps_what_the_leftover_needs(repo, tmp_path, monkeypatch, damage):
     m = WorktreeManager(repo)
@@ -307,8 +306,7 @@ def test_a_create_that_cannot_be_undone_keeps_what_the_leftover_needs(repo, tmp_
     def spoil():
         path = m.path_for("T-1")
         if damage == "locked file":
-            (path / "locked/sub").mkdir(parents=True)
-            (path / "locked").chmod(0o500)
+            nothing_is_removed(monkeypatch)
         elif damage == "linked worktree dir":
             m.root.rename(other / "root")
             m.root.symlink_to(other / "root")
@@ -321,12 +319,8 @@ def test_a_create_that_cannot_be_undone_keeps_what_the_leftover_needs(repo, tmp_
         fail()
 
     around(monkeypatch, "run_new", "reset", spoil)
-    try:
-        with pytest.raises(WorktreeError):
-            m.create_own("T-1")
-    finally:
-        if (m.path_for("T-1") / "locked").exists():
-            (m.path_for("T-1") / "locked").chmod(0o700)
+    with pytest.raises(WorktreeError, match="not all that was made could be removed"):
+        m.create_own("T-1")
     assert "refs/heads/task/T-1" in refs(repo) and not (other / ".git").exists()
     if damage == "moved branch":
         assert refs(repo)["refs/heads/task/T-1"] == theirs and not m.path_for("T-1").exists()
@@ -369,7 +363,8 @@ def test_remove_follows_no_link_put_in_place_of_the_worktree_dir(repo, tmp_path)
     m = WorktreeManager(repo)
     m.create_own("T-1")
     m.root.rename(tmp_path / "moved")
-    m.root.symlink_to(tmp_path / "moved")
+    (tmp_path / "empty").mkdir()
+    m.root.symlink_to(tmp_path / "empty")  # nothing is seen at the folder's path, and the folder is still there
     with pytest.raises(WorktreeError, match="could not remove"):
         m.remove_own("T-1")
     assert (tmp_path / "moved/T-1/.git").is_dir() and "refs/moshpit/base/T-1" in refs(repo)
@@ -471,7 +466,7 @@ def test_borrowed_objects_are_never_reached_through_a_link(repo, tmp_path, linke
 
 
 def test_only_a_task_folder_of_the_project_borrows_its_objects(repo, tmp_path):
-    worktree = WorktreeManager(repo).create("T-1").path
-    assert [sandbox.borrowed_objects(d, repo) for d in (worktree, repo, tmp_path)] == [None, None, None]
+    linked = WorktreeManager(repo).create("T-1").path
+    assert [sandbox.borrowed_objects(d, repo) for d in (linked, repo, tmp_path)] == [None, None, None]
     (tmp_path / "plain" / "sub").mkdir(parents=True)  # a project that is no git repo has nothing to lend
     assert sandbox.borrowed_objects(tmp_path / "plain" / "sub", tmp_path / "plain") is None

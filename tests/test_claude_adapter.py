@@ -567,8 +567,10 @@ def test_a_main_checkout_run_closes_the_top_folder_of_the_task_folders_and_makes
 
 
 def test_a_main_checkout_run_is_refused_when_the_task_folders_cannot_be_made(tmp_path):
+    (tmp_path / "build").write_text("x")
+
     with pytest.raises(SandboxUnavailable, match="cannot be made"):
-        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True, task_root="no/such")))
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True, task_root="build")))
 
 
 @pytest.mark.parametrize("name", [".git", ".moshpit", ".worktrees"])

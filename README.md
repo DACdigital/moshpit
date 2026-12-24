@@ -227,6 +227,7 @@ my-project:
   - The `review_posting` section must be a mapping. The only key is `enabled`, and it must be `true` or `false`; unknown keys are rejected. An empty section counts as missing (on).
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
+- **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
