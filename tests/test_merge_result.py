@@ -197,3 +197,24 @@ def test_the_waiting_filter_gives_the_open_gates_and_the_merges_to_retry(gate):
     f.ok(f.post(f"/tasks/{tid}/merge"))
     assert waiting() == []
     assert aid in [a["id"] for a in f.ok(f.get("/approvals"))["items"]]
+
+
+def test_a_merge_that_brings_a_refused_entry_says_that_main_has_the_commit(build_flow):  # noqa: F811
+    f = build_flow
+    tid = build_one(f)[0]
+    run_git(f.repo, "config", "include.path", "../team.cfg")  # a file of the tree, here not yet there
+    tree = f.repo / ".worktrees" / tid
+    (tree / "team.cfg").write_text('[includeIf "onbranch:task/**"]\n\tpath = other.cfg\n')
+    run_git(tree, "add", "team.cfg")
+    run_git(tree, "commit", "-q", "-m", "team config")
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
+    aid = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
+    before = run_git(f.repo, "rev-parse", "main")
+    f.ok(f.decide(aid))
+    warning, _ = shown(f, aid)
+    assert run_git(f.repo, "log", "--format=%P", "-1", "main").split()[0] == before  # main has the merge commit
+    assert "main already has the merge commit" in warning
+    assert f.task(tid)["status"] == "review"
+    run_git(f.repo, "config", "--unset-all", "include.path")
+    f.ok(f.post(f"/tasks/{tid}/merge"))
+    assert f.task(tid)["status"] == "done"

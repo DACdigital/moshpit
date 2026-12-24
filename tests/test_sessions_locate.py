@@ -78,10 +78,13 @@ def test_repo_cwds_on_a_symlinked_repo_does_not_list_the_real_path(repo, tmp_pat
     assert repo_cwds(link) == [str(link), str(wt)]
 
 
-def test_repo_cwds_on_git_failure_is_just_the_repo(tmp_path):
+def test_repo_cwds_on_git_failure_is_just_the_repo(repo, tmp_path):
     plain = tmp_path / "not-a-repo"
     plain.mkdir()
     assert repo_cwds(plain) == [str(plain)]
+    run_git(repo, "worktree", "add", "-b", "wt-one", str(tmp_path / "wt"), "main")
+    run_git(repo, "config", "includeif.onbranch:x.path", "other.cfg")  # moshpit refuses to run git in such a repo
+    assert repo_cwds(repo) == [str(repo)]
 
 
 def test_repo_cwds_keeps_a_worktree_path_that_is_a_symlink_loop(repo, tmp_path):
