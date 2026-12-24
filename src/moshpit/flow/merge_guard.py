@@ -14,9 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit.flow.gitio import git_bytes
-from moshpit.flow.hygiene import display_keys
+from moshpit.flow.hygiene import clean_key, display_keys
 from moshpit.gates.errors import GateError
-from moshpit.privacy import gives_secret_away, key_block_lines, short_reason, unseen
+from moshpit.privacy import gives_secret_away, secret_block_lines, short_reason, unseen
 from moshpit.worktree import DEFAULT_WORKTREE_DIR
 
 SUBMODULE = b"160000"
@@ -154,25 +154,27 @@ class _Side:
     def __init__(self, repo: Path | str, mode: bytes, blob: bytes):
         there = mode not in (ABSENT, SUBMODULE)
         text = _read(repo, "cat-file", "blob", blob.decode())[1].decode(errors="backslashreplace") if there else ""
-        self.lines, self.keys = text.split("\n"), key_block_lines(text)
+        self.lines, self.blocks = text.split("\n"), secret_block_lines(text)
 
     def secret(self, n: int) -> bool:
         """Whether line `n`, counted from 1, gives a secret away."""
-        return n in self.keys or gives_secret_away(self.lines[n - 1], self.lines[n - 2] if n > 1 else "")
+        return n in self.blocks or gives_secret_away(self.lines[n - 1], self.lines[n - 2] if n > 1 else "")
 
 
 LEFT_OUT = "[this line is not shown: it can hold a key, a password, a login or a home folder]"
 
 
 def _file_diff(repo: Path | str, main_sha: str, tree: str, c: Change) -> Iterator[tuple[str, int]]:
-    """(line, 0) for each line of the diff of one file, or (a mark, the length of the line that is left out). An agent wrote it, so nothing is hidden without a word:
-    a character nobody can see is shown as its code, and a line that gives a secret away is marked."""
+    """(line, 0) for each line of the diff of one file, or (a mark, the length of the line that is left out).
+
+    An agent wrote the file, so nothing is hidden without a word: a character nobody can see is shown as its code, and a
+    line that gives a secret away is marked."""
     old, new = (_Side(repo, mode, blob) for mode, blob in zip((c.old, c.new), c.content.split(), strict=True))
     # An attribute of the project can call a file binary, and its .gitmodules can tell git to skip a submodule: both
     # would hide the lines.
     raw = _read(repo, "diff-tree", "-r", "-p", "-U3", "--text", "--no-renames", "--ignore-submodules=none",
                 main_sha, tree, "--", os.fsdecode(c.path))[1]
-    name, = display_keys([c.path.decode(errors="replace")])
+    name = clean_key(c.path.decode(errors="replace"))  # whole: two long names can have the same start
     # A change of the type is two parts, one that deletes and one that adds. Any part after those is a file in a folder
     # of the same name, which has its own turn.
     parts = 2 if ABSENT not in (c.old, c.new) and c.old[:3] != c.new[:3] else 1
