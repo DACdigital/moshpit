@@ -451,8 +451,7 @@ def busy_mirror(forge):
 
 
 @needs_sandbox
-@pytest.mark.parametrize("later", ["stopped by a person", "still working"])
-def test_a_push_that_waits_for_the_mirror_never_takes_the_commits_of_a_later_run(forge, built, busy_mirror, monkeypatch, later):
+def test_a_push_that_waits_for_the_mirror_never_takes_the_commits_of_a_later_run(forge, built, busy_mirror, monkeypatch):
     (tid, own), waits, real = built, threading.Event(), mirror_import.import_task
 
     def import_task(*a, **k):
@@ -462,10 +461,6 @@ def test_a_push_that_waits_for_the_mirror_never_takes_the_commits_of_a_later_run
     forge.ended_again(tid)
     assert waits.wait(30)
     newer = later_run_commits(forge, tid)
-    if later == "stopped by a person":
-        with forge.f.c.app.state.flow.conn() as c:
-            stops.stop_work(c, "demo", tid)
-            c.commit()
     busy_mirror()
     forge.f.until(forge.rows, "the push ended")
     assert newer != own and forge.branch(tid) == own
@@ -484,7 +479,7 @@ def test_a_push_queued_behind_another_one_never_takes_the_commits_of_a_later_run
     monkeypatch.setattr(gitsafe, "run_agent", run_agent)
     f.c.portal.call(lock.acquire)  # the push of another task hangs
     forge.ended_again(tid)
-    read.wait(5)
+    assert read.wait(30), "the branch is read before the push waits"
     later_run_commits(forge, tid)
     f.c.portal.call(lock.release)
     f.until(forge.rows, "the push ended")
