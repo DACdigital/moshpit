@@ -165,3 +165,16 @@ def test_a_folder_is_own_only_when_it_is_no_worktree_and_has_a_base_ref(repo):
     assert folders.is_own("T-1")
     shutil.rmtree(folders.path_for("T-1"))
     assert folders.is_own("T-1")  # a folder that is gone is not a worktree: its take-over refuses
+
+
+def test_a_review_that_is_refused_for_the_task_state_takes_nothing_over(t):
+    was = t.in_project()
+    t.commit("more.py", "x = 1\n")
+    with t.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'building' WHERE id = ?", (t.id,))
+        c.commit()
+
+    with pytest.raises(GateError) as e:
+        t.f.c.portal.call(t.flow.start_review, "demo", t.id)
+
+    assert e.value.code == "NOT_IN_REVIEW" and t.in_project() == was
