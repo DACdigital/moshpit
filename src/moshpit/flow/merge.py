@@ -1,5 +1,6 @@
 """Merge a reviewed task branch into main, then a guarded push if configured. Conflicts park the task as stuck."""
 
+import os
 import sqlite3
 from pathlib import Path
 from typing import NoReturn
@@ -182,6 +183,12 @@ def _stuck(conn, bus, pid: str, tid: str, files: list[str], output: str) -> NoRe
     raise MergeConflict(tid, files)
 
 
+def _refuse_commondir(repo: str) -> None:
+    if os.path.lexists(os.path.join(repo, ".git", "commondir")):  # git reads branches through it, whatever the env says
+        raise GateError(409, "GIT_COMMONDIR", "the project repo has a .git/commondir file, which a main checkout never "
+                        "has. Nothing was merged. Remove .git/commondir, then ask for the merge again")
+
+
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
     """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
@@ -193,6 +200,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         raise GateError(409, "GATE_REQUIRED", f"task {tid} needs an approved merge gate")
     approval = approvals.get(conn, pid, latest["id"])
     main = project["main_branch"]
+    _refuse_commondir(repo)
     cur = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()  # a full ref name: no tag can match it
     if cur != f"refs/heads/{main}":
         raise GateError(409, "WRONG_BRANCH", f"the project repo is on '{cur.removeprefix('refs/heads/') or 'no branch'}', "
@@ -210,19 +218,26 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     if seen.conflict:  # never started, so there is nothing to undo
         _stuck(conn, bus, pid, tid, seen.files, seen.reason)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
+    _refuse_commondir(repo)  # again: the preview takes a while
     r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
             sha, check=False)
     if r.returncode != 0:
+        _refuse_commondir(repo)  # git may have failed because of the file: say so, and leave the task in review
         files = [f for f in git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split("\n") if f]
         git(repo, "merge", "--abort", check=False)
         lines = [ln for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
         marker = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
         _stuck(conn, bus, pid, tid, files, marker)
     try:
+        landed = git(repo, "merge-base", "--is-ancestor", sha, f"refs/heads/{main}", check=False).returncode == 0
         merge_commit = head(repo)  # the merge itself may have brought in an entry for which git is not run
     except GateError as e:
         raise GateError(e.status, e.code, f"{main} already has the merge commit, but the task is not done: ask for "
                         f"the merge again after this. {e.message}") from e
+    if not landed or os.path.lexists(os.path.join(repo, ".git", "commondir")):
+        raise GateError(409, "GIT_COMMONDIR", f"{main} may not have the merge, so the task is not done: a .git/commondir "
+                        "file appeared in the project repo, or the branch moved. Remove .git/commondir if it is there, "
+                        "look at `git status`, then ask for the merge again")
     assert merge_commit is not None  # the merge just succeeded
     out = tasks.apply_transition(conn, pid, tid, "done", actor_type=actor_type, actor_id=actor_id,
                                  note=f"merged as {merge_commit[:8]}", via="gate")

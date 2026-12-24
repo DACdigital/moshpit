@@ -49,7 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import sandbox_enabled
+from moshpit.workers.claude import edit_scopes, sandbox_enabled
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -98,6 +98,9 @@ RULES_FOOTER = (
     "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
     "no reminders, no sign-offs."
 )
+# For a role that may edit: the CLI words some refused edits itself and no hook can add to them.
+EDIT_NOTE = ("\n\nIf an edit is refused for a file under .claude, or for a tool setting, shell start or git file, do "
+             "not work around it: name the file in your report and say that a person has to make the change.")
 
 
 def build_system_prompt(role_prompt: str, additions: str, rules: list[str]) -> str:
@@ -116,8 +119,10 @@ def rule_bodies(c, pid: str, rule_sets: list[str]) -> list[tuple[str, str]]:
 
 def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, str]]) -> str:
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
+    allow = list(setup["tools"].get("allow", []))
+    edits = setup["mode"] != "plan" and edit_scopes(allow)
     return build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
-        + bash_hint(list(setup["tools"].get("allow", [])))
+        + bash_hint(allow) + (EDIT_NOTE if edits else "")
 
 
 def bash_hint(allow: list[str]) -> str:
@@ -642,6 +647,7 @@ class RunManager:
                 raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
             setup = resolve_setup(role, agent)
             self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
+            self._refuse_filters(project, task)
             lead = project["lead_role"] == role["id"]
             why = self._blocked(project_id, task_id, agent_id, lead, manual or stops.asked())
             if why:  # before the task moves or a worktree is made
@@ -1603,6 +1609,7 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
+        await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
             denied += await asyncio.to_thread(ignored_env_files, repo)
@@ -1731,6 +1738,15 @@ class RunManager:
                            f"MCP server(s) {shown}{more} are not available: repo-defined MCP servers are disabled;"
                            " operator config comes in a later release")
         return {}
+
+    @staticmethod
+    def _refuse_filters(project, task) -> None:
+        try:
+            gitsafe.check_filters(project["repo_path"], project["main_branch"],
+                                  WorktreeManager.branch_for(task["id"]) if task else None,
+                                  task["worktree_path"] if task else None)
+        except GateError as e:
+            raise RunError(e.status, e.code, e.message) from None
 
     # driver ----------------------------------------------------------------------------------
 

@@ -387,10 +387,26 @@ NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", 
                "-c", "maintenance.auto=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
                "-c", "log.showSignature=false", "-c", "merge.verifySignatures=false", "-c", "gpg.program=/bin/false",
                "-c", "gpg.ssh.program=/bin/false", "-c", "gpg.x509.program=/bin/false",
-               "-c", "diff.submodule=short"]  # git would diff inside a submodule with a second git, without PLAIN_DIFF
+               "-c", "diff.submodule=short",  # git would diff inside a submodule with a second git, without PLAIN_DIFF
+               # Keeps git out of submodules: no second git in one, and no merge or checkout changes its files. A
+               # per-name `ignore` beats the first one: `gitsafe.no_programs` gives each of those the same value.
+               "-c", "diff.ignoreSubmodules=dirty", "-c", "submodule.recurse=false"]
 # The git subcommands that print a diff, and the flags that keep a program of the config out of it.
 DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files", "format-patch", "whatchanged"})
 PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")
+
+
+# In every env that moshpit builds for a git call on the host: git-lfs then downloads no file and leaves the pointer.
+# Set after anything inherited, so a `0` from outside does not count. The two settings beat every config file:
+# - `lfs.url` is an address that reaches nothing, as some git-lfs versions connect before they read the variable;
+# - `merge.lfs.driver` is git's own line merge, as the git-lfs driver downloads: two changes of one file are a conflict.
+#   `|| exit 1`, as git takes the code of a binary file (255) for a failure, not a conflict.
+NO_LFS_DOWNLOAD = {
+    "GIT_LFS_SKIP_SMUDGE": "1",
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "lfs.url", "GIT_CONFIG_VALUE_0": "file:///dev/null",
+    "GIT_CONFIG_KEY_1": "merge.lfs.driver", "GIT_CONFIG_VALUE_1": "git merge-file --marker-size=%L %A %O %B || exit 1",
+}
 
 
 def git_env(base: dict | None = None) -> dict:
@@ -409,7 +425,11 @@ def git_env(base: dict | None = None) -> dict:
     # that needs the network sets its own GIT_ALLOW_PROTOCOL.
     env["GIT_NO_LAZY_FETCH"] = "1"
     env["GIT_ALLOW_PROTOCOL"] = ""
-    env["MOSHPIT_OFF"] = "false"  # the value `gitsafe.no_programs` gives a switch with `--config-env`
+    env["MOSHPIT_OFF"] = "false"  # the values `gitsafe.no_programs` gives a switch with `--config-env`
+    env["MOSHPIT_DIRTY"] = "dirty"
+    env.update(NO_LFS_DOWNLOAD)
+    # No ssh: a call that needs it (the push) sets its own command after this.
+    env.update({"GIT_SSH_COMMAND": "/bin/false"})
     return env
 
 

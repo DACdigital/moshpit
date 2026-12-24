@@ -200,7 +200,28 @@ def test_permission_request_waits_for_answer(tmp_path):
     assert isinstance(r_deny, PermissionResultDeny) and r_deny.message == "no pushing"
 
 
-def test_edit_outside_worktree_denied_and_remember(tmp_path):
+@pytest.mark.parametrize("allowed", [[], ["Read", "Write", "Edit(*.py)"]])
+def test_the_callback_allows_no_edit_and_asks_nobody(tmp_path, allowed):
+    """The CLI allows edits inside the worktree by its own rule. A call that reaches moshpit is refused, also one a
+    person could have approved before: a question would put no event before the answer."""
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, allowed_tools=allowed))
+        await collect(a, h)
+        c = sdk.clients[0]
+        out = [await asyncio.wait_for(c.call_tool_gate(tool, {"file_path": path}), 10)
+               for tool in ("Write", "Edit") for path in ("/etc/passwd", str(tmp_path / "x.py"))]
+        await a.stop(h)
+        return c.options, out
+
+    o, out = asyncio.run(go())
+    assert not any(t.split("(")[0] in ("Read", "Write", "Edit") for t in o.allowed_tools)
+    assert all(isinstance(r, PermissionResultDeny) for r in out)
+
+
+def test_a_person_can_allow_a_tool_for_the_rest_of_the_run(tmp_path):
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
 
@@ -208,40 +229,31 @@ def test_edit_outside_worktree_denied_and_remember(tmp_path):
         h = await a.start(spec(tmp_path, allowed_tools=[]))
         await collect(a, h)
         c = sdk.clients[0]
-        outside = await c.call_tool_gate("Write", {"file_path": "/etc/passwd"})
-        t = asyncio.create_task(c.call_tool_gate("Write", {"file_path": str(tmp_path / "x.py")}))
+        t = asyncio.create_task(c.call_tool_gate("Bash", {"command": "make"}))
         ev = await a.events(h).__anext__()
         await a.answer(h, ev.data["request_id"], Decision(True, remember=True))
         first = await t
-        second = await c.call_tool_gate("Write", {"file_path": str(tmp_path / "y.py")})  # remembered
+        second = await c.call_tool_gate("Bash", {"command": "make all"})  # remembered
         await a.stop(h)
-        return outside, first, second
+        return first, second
 
-    outside, first, second = asyncio.run(go())
-    assert isinstance(outside, PermissionResultDeny)
+    first, second = asyncio.run(go())
     assert isinstance(first, PermissionResultAllow) and isinstance(second, PermissionResultAllow)
 
 
-def test_allowed_edit_tools_still_get_the_path_check(tmp_path):
-    """The SDK auto-approves tools in allowed_tools before can_use_tool runs. Edit tools must not be
-    passed there, so the worktree path check always runs; the allow list is applied in the callback."""
+@pytest.mark.parametrize("role", [{"mode": "plan"}, {"main_checkout": True}, {"allowed_tools": ["Read", "Bash"]},
+                                  {"allowed_tools": ["Edit(docs/**)"]}])
+def test_a_run_that_may_not_edit_gets_no_edit_rule(tmp_path, role):
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
 
     async def go():
-        h = await a.start(spec(tmp_path, allowed_tools=["Read", "Write", "Edit(*.py)"]))
-        await collect(a, h)
-        c = sdk.clients[0]
-        outside = await c.call_tool_gate("Write", {"file_path": "/etc/passwd"})
-        inside_ = await c.call_tool_gate("Write", {"file_path": str(tmp_path / "x.py")})
+        h = await a.start(spec(tmp_path, **{"allowed_tools": ["Read", "Edit", "Write"], **role}))
         await a.stop(h)
-        return c.options, outside, inside_
 
-    o, outside, inside_ = asyncio.run(go())
-    assert "Read" not in o.allowed_tools
-    assert not any(t.split("(")[0] in ("Write", "Edit") for t in o.allowed_tools)
-    assert isinstance(outside, PermissionResultDeny)
-    assert isinstance(inside_, PermissionResultAllow)
+    asyncio.run(go())
+    allow = json.loads(sdk.clients[0].options.settings or "{}").get("permissions", {}).get("allow", [])
+    assert not [rule for rule in allow if rule.startswith("Edit(")]
 
 
 def test_ask_user_question_and_exit_plan_mode(tmp_path):
@@ -518,6 +530,25 @@ def test_main_checkout_runs_only_read(tmp_path):
     assert isinstance(out["git status"], PermissionResultAllow) and isinstance(out["cat brief.md"], PermissionResultAllow)
     for k in ("python3 - <<'E'\nopen('x','w')\nE", "pytest -q", "Write"):
         assert isinstance(out[k], PermissionResultDeny) and "main checkout" in out[k].message
+
+
+@pytest.mark.parametrize("main,there,closed", [
+    (True, (".git", ".moshpit"), (".git", ".moshpit")), (True, (), ()), (False, (".git", ".moshpit"), ())])
+def test_only_a_main_checkout_run_has_its_own_folders_closed(tmp_path, main, there, closed):
+    """A missing folder gets no rule: the CLI would put a stand-in file there."""
+    for name in there:
+        (tmp_path / name).mkdir()
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, workdir=str(link), main_checkout=main)))
+
+    link = tmp_path / "link"  # a project reached through a link: the rule names the real folder
+    link.symlink_to(tmp_path)
+    asyncio.run(go())
+    denied = sdk.clients[0].options.sandbox["filesystem"].get("denyWrite", [])
+    assert denied == [str(tmp_path.resolve() / name) for name in closed]
 
 
 @pytest.mark.parametrize("cmd,hit", [
@@ -958,10 +989,8 @@ def test_no_edit_tool_writes_git_metadata_even_when_the_role_may_edit(tmp_path, 
         await collect(a, h)
         c = sdk.clients[0]
         refused = await c.call_tool_gate("Write", {"file_path": path.format(wt=wt)})
-        fine = [await c.call_tool_gate("Edit", {"file_path": p}) for p in (".gitignore", ".gitattributes", ".github/ci.yml", "a.git")]
         await a.stop(h)
-        return refused, fine
+        return refused
 
-    refused, fine = asyncio.run(go())
+    refused = asyncio.run(go())
     assert isinstance(refused, PermissionResultDeny) and ".git" in refused.message
-    assert all(isinstance(r, PermissionResultAllow) for r in fine)

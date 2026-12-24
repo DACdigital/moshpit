@@ -40,7 +40,8 @@ def test_no_separate_workflow_reads_the_result_of_another(wf):
 
 def test_the_job_runs_on_a_push_to_main_only(job):
     cond = " ".join(str(job["if"]).split())
-    assert cond == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert cond.startswith("!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && ")
+    assert "||" not in cond
 
 
 def test_the_workflow_triggers_still_include_pull_requests_but_the_job_is_not_one_of_them(wf, job):
@@ -49,15 +50,19 @@ def test_the_workflow_triggers_still_include_pull_requests_but_the_job_is_not_on
 
 
 def test_the_job_waits_for_every_job_that_runs_on_a_push(wf, job):
-    on_push = {n for n, j in wf["jobs"].items() if n != "release-tag" and "pull_request" not in str(j.get("if", ""))}
+    on_push = {n for n, j in wf["jobs"].items()
+               if n != "release-tag" and "github.event_name == 'pull_request' &&" not in " ".join(str(j.get("if", "")).split())
+               and str(j.get("if", "")) != "github.event_name == 'pull_request'"}
     needs = job["needs"]
     needs = {needs} if isinstance(needs, str) else set(needs)
     assert on_push and needs == on_push
 
 
 def test_the_job_does_not_run_when_a_needed_job_failed(job):
-    # an `always()` or `!cancelled()` in the condition would let it run after a red test job
-    assert "always()" not in str(job["if"]) and "cancelled()" not in str(job["if"])
+    # `!cancelled()` replaces the default success(), so the condition has to ask for each need's success itself
+    cond = " ".join(str(job["if"]).split())
+    assert "always()" not in cond and "||" not in cond
+    assert set(cond.split(" && ")[3:]) == {f"needs.{name}.result == 'success'" for name in job["needs"]}
 
 
 def test_the_workflow_can_only_read_and_the_tag_job_alone_can_write(wf, job):

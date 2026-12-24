@@ -157,6 +157,9 @@ def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | No
     return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
 
 
+LFS_NOTE = "This project uses git-lfs, and moshpit does not push such a project: push it yourself."
+
+
 def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
     """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
     p = _row(_project(conn, pid), ("budget_cap",))
@@ -172,6 +175,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["review_note"] = review_post.review_note(conn, pid, data_dir)  # read only: last audit row, and no note without a forge section
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
+    p["lfs_note"] = LFS_NOTE if gitsafe.lfs_set_up(p["repo_path"]) else None
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text

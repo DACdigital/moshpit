@@ -7,6 +7,7 @@ the bus (after commit), so the UI and waiting workers can react.
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 from dataclasses import dataclass
@@ -19,8 +20,7 @@ from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
 from moshpit.gates.routing import classify, is_crew_question, known_kind, settle_prompt, settle_question
-from moshpit.gitsafe import no_programs
-from moshpit.privacy import git_env
+from moshpit.gitsafe import host_env, no_programs
 from moshpit.safe_read import write_bytes_under
 
 log = logging.getLogger(__name__)
@@ -50,9 +50,11 @@ STEP_FAILED = "decision step failed"  # the audit action of a step after a decis
 
 MERGE_STEP = "merge"  # the step of an approved merge that was refused or failed
 # The refusals a person can clear without a new commit, so that the same approval can still merge.
+# While one of these holds, moshpit runs no git in the project, so no commit can be read.
+UNREAD_CODES = ("GIT_CONDITIONAL_INCLUDE", "GIT_CONFIG_REFUSED", "GIT_COMMONDIR")
 MERGE_RETRY_CODES = ("MERGE_BLOCKED", "REPO_DIRTY", "WRONG_BRANCH", "MERGE_CHECK_ERROR", "MERGE_SCAN_FAILED",
                      "CHECKS_REQUIRED", "GIT_FAILED",
-                     "GIT_CONDITIONAL_INCLUDE")
+                     *UNREAD_CODES)
 
 
 @dataclass
@@ -62,7 +64,10 @@ class StepFailures:
 
 
 def branch_commit(repo: str, branch: str | None) -> str | None:
-    """The commit a task branch is at, None when git cannot say (the branch is gone)."""
+    """The commit a task branch is at, None when git cannot say: the branch is gone, or a `.git/commondir` file makes
+    git read the branches of another folder."""
+    if os.path.lexists(os.path.join(repo, ".git", "commondir")):
+        return None
     try:
         return gitsafe.branch_sha(repo, branch or "")
     except (GateError, OSError, ValueError, subprocess.SubprocessError):
@@ -98,7 +103,7 @@ def step_failures(conn: sqlite3.Connection, project_id: str, approval_id: str | 
         why = steps[aid][MERGE_STEP]
         commit = None if r["status"] == "done" else branch_commit(r["repo_path"], r["branch"])
         # While git is not run in the repo, no commit can be read: that says nothing about the branch having moved.
-        unread = why.get("code") == "GIT_CONDITIONAL_INCLUDE" and None in (commit, why.get("commit"))
+        unread = why.get("code") in UNREAD_CODES and None in (commit, why.get("commit"))
         if r["status"] == "done" or (commit != why.get("commit") and not unread):
             del steps[aid][MERGE_STEP]
         elif (commit or unread) and why.get("code") in MERGE_RETRY_CODES and r["status"] == "review" and r["current"]:
@@ -421,7 +426,7 @@ def _approve_spec(conn, pid: str, item: str) -> None:
 
 def _head(repo: str) -> str | None:
     r = subprocess.run(["git", "-C", repo, *no_programs(repo), "rev-parse", "--verify", "HEAD"], capture_output=True, text=True,
-                       env=git_env())
+                       env=host_env(repo))
     return r.stdout.strip() if r.returncode == 0 else None
 
 
