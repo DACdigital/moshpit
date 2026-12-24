@@ -37,7 +37,7 @@ jobs:
     # the merge queue and on a push to main.
     name: pytest part ${{ matrix.part }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 60  # a pull request that runs every test does it in this one job (38 minutes seen)
     env:
       PARTS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
     outputs:
@@ -141,7 +141,7 @@ jobs:
         env:
           FILES: ${{ steps.pick.outputs.files }}  # empty: every test
           TEST_SH_WORKERS: "4"  # the runner has 4 vCPUs; locally scripts/test.sh runs one process
-          TEST_SH_TIMEOUT: "2400"  # above test.sh's own 30 minutes, below the job's 45
+          TEST_SH_TIMEOUT: "3300"  # above test.sh's own 30 minutes, below the job's 60
           PART: ${{ matrix.part }}
           # So that -p tests.ci_part below finds the plugin: `uv run pytest` does not put the checkout on sys.path.
           PYTHONPATH: ${{ github.workspace }}
@@ -168,7 +168,7 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && 'pytest (not into main)' || 'pytest' }}
     env:
       PARTS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
-    # The required check: every part succeeded, and together they ran each test of the suite once.
+    # The required check: every part succeeded, and together they ran each collected test once.
     needs: [pytest-part]
     if: always()
     runs-on: ubuntu-26.04
@@ -187,7 +187,7 @@ jobs:
         with:
           pattern: pytest-part-*
           path: reports
-      - name: The parts ran the whole suite
+      - name: The parts ran every collected test
         run: |
           files=()
           for k in $(seq "$PARTS"); do files+=("reports/pytest-part-$k/part.json"); done
@@ -202,8 +202,7 @@ jobs:
     # job that runs on a push, so a red job means no tag. It never runs for a pull request or a fork: the write token
     # exists only here, and the job runs no pull request code. It pushes no branch.
     needs: [pytest-part, pytest, git-matrix-part, git-matrix]
-    # Each need by name: git-matrix also needs jobs that are skipped on a push, and the default success() would then
-    # skip this job. So it says itself that every job it needs succeeded.
+    # Each need by name, so that a skipped or failed one means no tag.
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.pytest-part.result == 'success' && needs.pytest.result == 'success'
@@ -393,7 +392,7 @@ jobs:
         with:
           pattern: ${{ env.PREFIX }}*
           path: reports
-      - name: The parts ran the whole suite
+      - name: The parts ran every collected test
         if: github.event_name != 'pull_request'
         run: |
           files=()

@@ -131,7 +131,7 @@ def test_the_gate_always_runs_after_its_parts(gate, part):
     assert JOBS[gate]["if"] == "always()" or JOBS[gate]["if"].startswith("always() && ")
     assert part in JOBS[gate]["needs"]
     assert JOBS[part]["strategy"]["fail-fast"] is False
-    assert JOBS[part]["timeout-minutes"] == 45
+    assert JOBS[part]["timeout-minutes"] == {"pytest-part": 60, "git-matrix-part": 45}[part]
     assert "continue-on-error" not in str(JOBS[part]) + str(JOBS[gate])
 
 # (gate, event, git leg or None, the job whose result and reports the check stands for). The git matrix checks of a pull
