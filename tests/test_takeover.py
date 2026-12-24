@@ -38,9 +38,9 @@ class World:
         run_git(self.folder, "commit", "-q", "-m", name, *args)
         return run_git(self.folder, "rev-parse", "HEAD")
 
-    def take(self, task_id: str = "t1", **kw) -> str:
+    def take(self, task_id: str = "t1", bus=None, **kw) -> str:
         project = {"id": "toy", "repo_path": str(self.repo), "main_branch": "main"}
-        return takeover.take_over(self.conn, None, project, task_id, self.folder, data_dir=self.data, **kw)
+        return takeover.take_over(self.conn, bus, project, task_id, self.folder, data_dir=self.data, **kw)
 
     def ref(self, name: str) -> str:
         r = gitsafe.run(self.repo, "show-ref", "--verify", "--hash", name)  # this name and no other, as a tag would be
@@ -156,6 +156,96 @@ def test_a_commit_with_no_history_of_main_is_refused(w):
     w.refused("no_common_history")
 
 
+class Bus:
+    """Runs `act` once when the take-over publishes: between its two steps, with no lock held."""
+
+    def __init__(self, act):
+        self.act = act
+
+    def publish(self, event: dict) -> None:
+        act, self.act = self.act, None
+        if act:
+            act()
+
+
+def rewritten(w: World) -> str:
+    """An approved gate on a taken commit, then the branch rewritten in the folder. Returns the old tip."""
+    old = w.commit("a.txt")
+    w.take()
+    gate(w, "approved", "ap1")
+    w.commit("a.txt", "y\n", "--amend", "--no-edit")
+    return old
+
+
+def test_a_gate_raised_between_the_two_steps_is_withdrawn_too(w):
+    rewritten(w)
+    w.take(bus=Bus(lambda: gate(w, "open", "ap2")))
+    assert [approvals.get(w.conn, "toy", g)["status"] for g in ("ap1", "ap2")] == ["withdrawn", "withdrawn"]
+
+
+def test_a_branch_that_moved_between_the_two_steps_is_not_written_over(w):
+    rewritten(w)
+    with pytest.raises(takeover.TakeoverRefused):
+        w.take(bus=Bus(lambda: run_git(w.repo, "update-ref", "refs/heads/task/t1", w.first)))
+    assert w.ref("refs/heads/task/t1") == w.first
+
+
+def test_a_symbolic_kept_ref_does_not_move_or_delete_what_it_names(w):
+    old = rewritten(w)
+    for name in (old, "planted"):
+        run_git(w.repo, "symbolic-ref", f"refs/moshpit/replaced/t1/{name}", "refs/heads/main")
+    w.take()
+    assert w.ref("refs/heads/main") == w.first and w.ref(f"refs/moshpit/replaced/t1/{old}") == old
+    takeover.drop_replaced(w.repo, "t1")
+    assert w.ref("refs/heads/main") == w.first
+
+
+_PTR = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'ef' * 32}\nsize 3\n"
+
+
+@pytest.mark.parametrize("versions", [
+    ["a line above\n" + _PTR, _PTR],  # the last commit changes no `oid` line
+    [_PTR.rstrip("\n")],
+    [_PTR + "\n"],
+    [_PTR.replace("\n", "\r\n")],
+    [_PTR.replace("git-lfs.github", "hawser.github")],
+], ids=["line_removed_later", "no_last_newline", "blank_line", "crlf", "old_version_line"])
+def test_every_form_that_lfs_reads_as_a_pointer_needs_its_file(w, versions):
+    for text in versions:
+        w.commit("big.bin", text)
+    w.refused("lfs_missing")
+
+
+def test_a_file_too_large_for_a_pointer_needs_no_lfs_file(w):
+    head = w.commit("big.bin", _PTR + "\n" * 1000)
+    assert w.take() == head
+
+
+def test_the_lfs_check_has_limits_and_a_failing_git_is_not_a_pass(w):
+    w.commit("a.txt")
+    w.refused("import_failed", max_output=10)
+    with pytest.raises(gitsafe.RunnerError):
+        gitsafe.run_bounded(w.repo, "cat-file", "-p", "0" * 40, timeout=30, max_output=1000)
+
+
+def test_more_files_do_not_mean_more_git_calls(tmp_path, w, monkeypatch):
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+    def calls(files: int) -> int:
+        for i in range(files):
+            (w.folder / f"{files}-{i}").write_text(f"oid sha256:{files}-{i}\n")  # looks like a part of a pointer
+        run_git(w.folder, "add", "-A")
+        run_git(w.folder, "commit", "-q", "-m", "files")
+        before = trace.read_text().count('"event":"start"')
+        w.take()
+        return trace.read_text().count('"event":"start"') - before
+
+    w.commit("a.txt")
+    w.take()
+    assert calls(1) == calls(30) > 0
+
+
 @pytest.mark.parametrize("name", ["refs/heads/task/t1", "refs/moshpit/incoming/t1"])
 def test_a_symbolic_ref_in_the_project_does_not_move_or_delete_what_it_names(w, name):
     head = w.commit("a.txt")
@@ -197,8 +287,12 @@ def test_an_incoming_folder_that_is_a_link_is_refused(tmp_path, w):
     w.refused("import_failed")
 
 
-def test_a_take_over_waits_for_one_before_it_and_takes_the_locks_as_a_merge_does(tmp_path, w):
-    head = w.commit("a.txt")
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_a_take_over_waits_for_one_before_it_and_takes_the_locks_as_a_merge_does(tmp_path, w, rewrite):
+    head, was = w.commit("a.txt"), ""
+    if rewrite:
+        was = w.take()
+        head = w.commit("a.txt", "y\n", "--amend", "--no-edit")
 
     def start(task_id: str) -> tuple[threading.Thread, threading.Event]:
         done = threading.Event()
@@ -223,13 +317,14 @@ def test_a_take_over_waits_for_one_before_it_and_takes_the_locks_as_a_merge_does
     assert REPO_LOCK.acquire(timeout=5)
     try:
         w.conn.commit()
-        assert not first_done.wait(2) and w.ref("refs/heads/task/t1") == ""
+        assert not first_done.wait(2) and w.ref("refs/heads/task/t1") == was
     finally:
         REPO_LOCK.release()
     first.join(60)
     second.join(60)
     assert w.ref("refs/heads/task/t1") == head
-    assert w.conn.execute("SELECT count(*) FROM audit_event WHERE action = 'took over task branch'").fetchone()[0] == 1
+    rows = w.conn.execute("SELECT count(*) FROM audit_event WHERE action = 'took over task branch'").fetchone()[0]
+    assert rows == 1 + rewrite
 
 
 @pytest.mark.parametrize("how", ["alternates", "objects_link", "branch_link", "commondir", "folder_link"])
