@@ -130,8 +130,7 @@ def test_the_lead_lists_drops_and_sees_the_count(flow):
             seen.append((tools.lead_findings, await tools.findings_list(), await tools.finding_drop("F-1", "wrong")))
 
     flow.script.on["lead"] = lead
-    agent = flow.sql("SELECT id FROM agent WHERE role_id = 'lead' AND def_status = 'active'")[0]["id"]
-    flow.ok(flow.post("/runs", {"agent_id": agent}), 201)
+    flow.ok(flow.post("/lead"), 201)
     flow.until(lambda: seen, "the lead read the list")
     on, listed, dropped = seen[0]
     assert on and '"fact 2"' in listed and "[not merged]" in listed and "F-1 is dropped" in dropped
