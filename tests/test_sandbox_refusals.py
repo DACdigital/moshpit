@@ -42,12 +42,13 @@ def test_without_bwrap_no_agent_starts(monkeypatch):
 
 
 def test_user_namespaces_off_means_no_agent_and_no_project_command_and_the_status_says_so(monkeypatch):
-    why = "bubblewrap cannot start a sandbox here (are unprivileged user namespaces off?): bwrap: No permissions"
+    why = ("Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. It cannot start one "
+           "here: bwrap: No permissions")
     monkeypatch.setattr(sandbox, "available", lambda: (False, why))
-    with pytest.raises(claude.SandboxUnavailable, match="user namespaces"):
+    with pytest.raises(claude.SandboxUnavailable, match="Allow bubblewrap"):
         claude.sandbox_settings(())
     s = claude.sandbox_status()
-    assert s["ok"] is False and "user namespaces" in s["message"] and "No agent run starts" in s["message"]
+    assert s["ok"] is False and "Allow bubblewrap" in s["message"] and "No agent run starts" in s["message"]
 
 
 def test_the_ui_gets_the_reason_from_the_health_and_overview_routes(tmp_path, monkeypatch):
