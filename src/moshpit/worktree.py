@@ -223,7 +223,9 @@ class WorktreeManager:
 
     def remove_own(self, task_id: str, delete_branch: bool = False) -> None:
         """Remove a task folder with its own `.git` and all in it, also work that was never committed or taken into
-        the project: the caller decides that. The refs kept for it go only once the folder is gone."""
+        the project: the caller decides that. A folder is removed only when the project keeps a base ref for it. The
+        refs kept for it go only once the folder is gone. The branch is deleted as `git branch -D` does it, which
+        refuses one that is checked out."""
         _check_task_id(task_id)
         if self.dir_error:
             raise WorktreeError(self.dir_error)
@@ -234,12 +236,15 @@ class WorktreeManager:
             pass
         else:
             raise WorktreeError("this task folder is a worktree: remove it as one")
+        base = f"refs/moshpit/base/{task_id}"
+        if os.path.lexists(path) and gitsafe.run(self.repo, "show-ref", "--verify", "--quiet", base).returncode != 0:
+            raise WorktreeError("this folder is not a task folder moshpit made: it is left as it is")
         self._remove_folder(task_id)
         self._drop_refs(task_id)
-        if delete_branch:
-            ref = f"refs/heads/{self.branch_for(task_id)}"
-            for name in _git(self.repo, "for-each-ref", "--format=%(refname)", ref).splitlines():
-                _git(self.repo, "update-ref", "--no-deref", "-d", name)
+        branch = self.branch_for(task_id)
+        exact = f"refs/heads/{branch}"  # show-ref, not for-each-ref: a branch below this name is not this branch
+        if delete_branch and gitsafe.run(self.repo, "show-ref", "--verify", "--quiet", exact).returncode == 0:
+            _git(self.repo, "branch", "-D", branch)
 
     def _drop_refs(self, task_id: str) -> None:
         """Delete the refs the project keeps for a task folder: the refs themselves, never what one points to."""
