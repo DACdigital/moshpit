@@ -357,6 +357,12 @@ def test_a_config_entry_moshpit_does_not_run_with_stops_the_check_itself(env):
         gitsafe.check_filters(env.repo, "main")
 
 
+def test_a_config_git_cannot_read_is_not_taken_as_no_git_lfs(env):
+    (env.repo / ".git/config").write_text("[broken\n")
+    with pytest.raises(ValueError, match="git config cannot be read"):
+        gitsafe.lfs_set_up(env.repo)
+
+
 def test_the_system_attributes_file_is_the_one_git_names(env, tmp_path, monkeypatch):
     monkeypatch.setattr(gitsafe, "SYSTEM_ATTRIBUTES", tmp_path / "not-this")
     said = run_git(env.repo, "var", "GIT_ATTR_SYSTEM").strip()

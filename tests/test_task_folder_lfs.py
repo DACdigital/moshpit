@@ -128,11 +128,15 @@ def test_a_missing_file_with_a_line_break_in_its_name_is_named_whole(lfs_repo):
     assert WorktreeManager(lfs_repo).create_own("T-1").lfs_missing == ("y\nfoo -",)
 
 
-def test_a_git_lfs_that_fails_leaves_no_task_folder(lfs_repo, tmp_path):
+@pytest.mark.parametrize("fails", ["git lfs checkout", "git config"])
+def test_a_step_of_the_fill_that_fails_leaves_no_task_folder(lfs_repo, tmp_path, monkeypatch, fails):
     add_lfs_file(lfs_repo, "a.bin", b"real content\n")
     install(lfs_repo)
-    (tmp_path / "bin" / "git-lfs").write_text("#!/bin/sh\necho broken >&2\nexit 1\n")
-    with pytest.raises(WorktreeError, match="git lfs checkout failed"):
+    if fails == "git config":
+        monkeypatch.setattr(gitsafe, "LFS_ENTRIES", (("not a key", "x"),))
+    else:
+        (tmp_path / "bin" / "git-lfs").write_text("#!/bin/sh\necho broken >&2\nexit 1\n")
+    with pytest.raises(WorktreeError, match=f"{fails} failed"):
         WorktreeManager(lfs_repo).create_own("T-1")
     assert not (lfs_repo / ".worktrees/T-1").exists()
     assert run_git(lfs_repo, "for-each-ref", "refs/moshpit", "refs/heads/task") == ""

@@ -284,8 +284,6 @@ def lfs_set_up(repo: Path | str, env: Mapping[str, str] | None = None) -> bool:
     """True when the project's own config (with the files it includes and its worktree config) has a git-lfs filter
     entry. The user's config does not count. Raises ValueError when the config cannot be read."""
     repo = Path(repo)
-    if not os.path.lexists(repo / ".git"):  # no project repo here: the task push reads only the mirror
-        return False
     r = _read(repo, _without_user_config(env or _lfs_env(repo)), "config", "--get-regexp", r"^filter\.lfs\.")
     if r.returncode not in (0, 1):
         raise ValueError("the project's git config cannot be read")
@@ -298,7 +296,7 @@ def uses_lfs(repo: Path | str, main_branch: str, commit: str | None = None,
     file that the check at a run start reads names `lfs` (on `main_branch` and in `commit`, the one to be sent). Raises when
     it cannot tell. `env` is that of the git reads, for a caller with its own."""
     repo = Path(repo)
-    if not os.path.lexists(repo / ".git"):
+    if not os.path.lexists(repo / ".git"):  # no project repo here: the task push reads only the mirror
         return False
     if lfs_set_up(repo, env):
         return True
