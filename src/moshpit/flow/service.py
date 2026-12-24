@@ -310,7 +310,7 @@ class FlowService:
         self._spawn(run())
 
     def _later(self, coro_fn, *args) -> None:
-        """Run a coroutine in the background from sync code: an HTTP worker thread or the event loop.
+        """Run a coroutine in the background from sync code: the event loop or any thread of the server.
         With a write transaction open on this thread it waits for the commit: the coroutine often needs
         the DB, and the loop would block on our lock while we block on the loop. A rollback drops it."""
         if not db.after_commit(lambda: self._later_now(coro_fn, *args)):
@@ -344,7 +344,7 @@ class FlowService:
             self._loop.call_soon_threadsafe(start)
         except RuntimeError:  # the loop is closed
             coro.close()
-            log.warning("the background step %s was not started: the server has stopped", step[0] if step else "")
+            log.warning("the background step %s was not started: the server has stopped", coro.__name__)
 
     def discovery_prompt(self, c, project: dict, role: str, text: str | None = None) -> str:
         """First prompt of an analyst or architect run: project type, question bank, both documents, material."""
