@@ -2,6 +2,7 @@
 in front of the server are fake; the app, the mirror and the server repo are real. Keys and tokens are FAKE."""
 
 import json
+import subprocess
 import threading
 
 import pytest
@@ -9,6 +10,8 @@ import yaml
 
 from moshpit import stops
 from moshpit.flow import forge_flow
+from moshpit.integrations import forge_config
+from tests.conftest import run_git
 from tests.forge_helpers import write_token
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_forge_pr import FakeGh
@@ -28,10 +31,9 @@ def configure(data, pid, key, forge=FORGE, **push):  # noqa: F811
     (data / "integrations.yaml").write_text(yaml.safe_dump({pid: section}))
 
 
-@pytest.fixture
-def p(w):  # noqa: F811
-    """A project in autonomous mode whose task T-1 was just pushed."""
-    w.gh, w.sha = FakeGh(), w.task()
+def pushed(w, sha):  # noqa: F811
+    """A project in autonomous mode that just pushed `sha` for its task T-1."""
+    w.gh, w.sha = FakeGh(), sha
     configure(w.data, "p", w.key)
     w.sql("UPDATE project SET autonomy = 'autonomous'")
     assert w.push()["code"] == "OK"
@@ -40,6 +42,37 @@ def p(w):  # noqa: F811
     w.row = lambda: dict(w.conn.execute("SELECT * FROM task WHERE id = 'T-1'").fetchone())
     w.notes = lambda: forge_flow.waiting(w.conn, w.project)
     return w
+
+
+@pytest.fixture
+def p(w):  # noqa: F811
+    return pushed(w, w.task())
+
+
+def no_commit(w):  # noqa: F811
+    w.start()
+    return w.imported(run_git(w.work, "rev-parse", "HEAD"))
+
+
+def no_commit_and_main_is_ahead(w):  # noqa: F811
+    w.commit({"plan.md": "x\n"})
+    return no_commit(w)
+
+
+def already_in_the_servers_main(w):  # noqa: F811
+    sha = w.task()
+    run_git(w.work, "push", "-q", str(w.server), f"{sha}:refs/heads/main")
+    return sha
+
+
+@pytest.mark.parametrize("work", [no_commit, no_commit_and_main_is_ahead, already_in_the_servers_main])
+def test_a_branch_with_nothing_of_its_own_waits_for_its_first_commit(w, work):  # noqa: F811
+    p = pushed(w, work(w))
+    assert p.open() is None and p.open() is None and p.gh.calls == []
+    assert p.notes() == [] and p.row()["forge_error"] is None
+    p.sha = w.imported(w.commit({"new.txt": "x\n"}))
+    assert w.push()["code"] == "OK" and [n["id"] for n in p.notes()] == ["T-1"]
+    assert p.open()["ok"] and len(p.gh.prs) == 1
 
 
 def test_one_pull_request_is_opened_and_a_later_push_opens_no_other(p):
@@ -55,6 +88,7 @@ def test_one_pull_request_is_opened_and_a_later_push_opens_no_other(p):
 def test_a_pull_request_that_moshpit_did_not_note_is_found_again(p):
     p.open()
     p.sql("UPDATE task SET pr_number = NULL, pr_url = NULL, forge_state = NULL")  # moshpit crashed after the create
+    assert [n["text"] for n in p.notes()] == ["No pull request yet. The next push of this task tries again."]
     assert p.open()["created"] is False and len(p.gh.prs) == 1 and p.row()["pr_number"] == 7
 
 
@@ -90,6 +124,35 @@ def test_the_page_says_what_the_pull_requests_need(p, section, says):
     [note] = p.notes()
     assert note["id"] == "" and note["title"] == "Pull requests are not opened yet" and says in note["text"]
     assert str(p.data) not in note["text"]
+    configure(p.data, "p", "/no/such/key", forge=section)
+    assert [n["title"] for n in p.notes()] == ["Task branches are not pushed yet"]  # first things first
+
+
+def fails(error):
+    def runner(argv, **k):
+        raise error
+    return runner
+
+
+def answers(text):
+    return lambda argv, **k: subprocess.CompletedProcess(argv, 0, text, "")
+
+
+@pytest.mark.parametrize(("runner", "says"), [
+    (fails(subprocess.TimeoutExpired(["gh", "FAKE words"], 60)), "GitHub did not answer in time"),
+    (fails(FileNotFoundError(2, "FAKE words", "gh")), "moshpit could not start `gh`; is it installed?"),
+    (answers('[{"number": "FAKE words"}]'), "moshpit could not open it; the audit log says why"),
+    (answers("FAKE words"), "GitHub did not do it"),
+    (fails(OSError("FAKE words")), "moshpit could not open it; the audit log says why")])
+def test_the_page_never_repeats_an_error(p, runner, says):
+    assert p.open(runner=runner)["ok"] is False
+    assert [n["text"] for n in p.notes()] == [f"No pull request yet: {says}. The next push of this task tries again."]
+
+
+def test_a_token_file_that_goes_bad_is_named(p, monkeypatch):
+    monkeypatch.setattr(forge_config.ForgeConfig, "token", lambda self: forge_config.read_token_file(p.data, "gone"))
+    assert p.open()["ok"] is False and p.gh.calls == []
+    assert "token file refused: the token file is missing. The next" in p.notes()[0]["text"]
 
 
 def test_a_failure_is_shown_and_the_next_push_tries_again(p):
@@ -121,17 +184,23 @@ def kill(p):
     p.conn.commit()
 
 
+LATER = "The commits go with the next push of this task."
 STOPS = {
-    "kill": (kill, True), "server stops": (lambda p: p.stopping.set(), True),
-    "held": (lambda p: p.sql("INSERT INTO dispatch_hold VALUES ('p','T-1','po','why','t')"), False),
-    "task done": (lambda p: p.sql("UPDATE task SET status = 'done'"), False),
-    "supervised": (OFF["supervised"], False),
+    "kill": (kill, "the project is stopped. Start the lead to push again."),
+    "server stops": (lambda p: p.stopping.set(), "moshpit was stopped during the push. It tries again when it starts."),
+    "paused": (lambda p: p.sql("INSERT INTO dispatch_state (project_id, paused_at) VALUES ('p', 't')"),
+               f"a person paused the project. {LATER}"),
+    "held": (lambda p: p.sql("INSERT INTO dispatch_hold VALUES ('p','T-1','po','why','t')"),
+             f"a person holds this task. {LATER}"),
+    "task done": (lambda p: p.sql("UPDATE task SET status = 'done'"), None),
+    "supervised": (OFF["supervised"], None),
 }
 
 
 @pytest.mark.parametrize("when", ["before", "after the search"])
-@pytest.mark.parametrize(("stop", "again"), STOPS.values(), ids=STOPS)
-def test_after_a_stop_nothing_is_created(p, stop, again, when):
+@pytest.mark.parametrize("why", STOPS)
+def test_after_a_stop_nothing_is_created(p, why, when):
+    stop, says = STOPS[why]
     p.stopping = threading.Event()
 
     def runner(argv, **k):
@@ -144,20 +213,24 @@ def test_after_a_stop_nothing_is_created(p, stop, again, when):
     assert p.gh.prs == [] and len(p.gh.calls) == (0 if when == "before" else 1)
     if when == "before":  # no attempt, so no failure either
         assert p.row()["forge_error"] is None
-    assert held(p.conn) == ([["p", "T-1", "R-1", p.sha]] if again else [])
+    assert held(p.conn) == ([["p", "T-1", "R-1", p.sha]] if why in ("kill", "server stops") else [])
+    if says and when != "before":
+        assert [n["text"] for n in p.notes()] == [f"No pull request yet: {says}"]
 
 
 # ---------------------------------------------------------------- in the app
 
 
 @needs_sandbox
-def test_a_run_that_ends_opens_the_pull_request_and_a_kill_only_delays_it(forge):  # noqa: F811
+def test_a_run_that_ends_opens_the_pull_request_and_a_kill_only_delays_it(forge, monkeypatch):  # noqa: F811
     f, gh = forge.f, FakeGh()
-    flow, killed = f.c.app.state.flow, []
+    flow, killed, events = f.c.app.state.flow, [], []
+    publish = flow.bus.publish
+    monkeypatch.setattr(flow.bus, "publish", lambda e: (events.append(e["kind"]), publish(e)))
 
     def runner(argv, **k):
         if not killed:
-            killed.append(1)
+            killed.append("push" in events)
             with flow.conn() as c:
                 stops.stop(c, "demo", stops.PROJECT)
                 c.commit()
@@ -168,6 +241,7 @@ def test_a_run_that_ends_opens_the_pull_request_and_a_kill_only_delays_it(forge)
     tid = build_one(f)[0]
     f.until(lambda: forge.held(), "the step waits")
     assert gh.prs == [] and forge.branch(tid) == forge.head(tid)
+    assert killed == [True]  # the page knows of the push before the first call to GitHub
     with flow.conn() as c:
         stops.lift(c, "demo")
         c.commit()

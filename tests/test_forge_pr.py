@@ -102,6 +102,12 @@ def test_the_body_is_scrubbed_of_home_paths_and_attribution(env):
     assert "/home/zed" not in body and "Claude" not in body and "real" in body
 
 
+def test_a_path_in_the_title_is_hidden_as_in_the_body(env):
+    env.task["title"] = env.task["description"] = "Fix /srv/client/x.py"
+    open_pr(env)
+    assert (env.gh.prs[0]["sent"]["title"], env.gh.prs[0]["sent"]["body"]) == ("T-1: Fix <path>", "Fix <path>")
+
+
 def test_the_pull_request_is_a_draft_by_default_and_can_be_ready(env):
     open_pr(env)
     assert env.gh.prs[0]["sent"]["draft"] is True
