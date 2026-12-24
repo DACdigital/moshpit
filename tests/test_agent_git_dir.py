@@ -21,6 +21,8 @@ OPEN = {
     "commondir": "test_git_common_dir.py::test_a_commondir_file_starts_nothing",
     "info/attributes": "test_git_common_dir.py::test_an_attributes_file_alone_starts_nothing",
     "modules/sm/config": "test_git_own_config.py::test_a_submodule_with_a_filter_is_refused_on_each_call",
+    "modules/sm/commondir": "test_git_own_config.py::test_a_submodule_is_read_as_git_itself_reads_it",
+    "worktrees/T-1/modules/sm/commondir": "test_git_own_config.py::test_a_submodule_is_read_as_git_itself_reads_it",
     "worktrees/T-1/modules/sm/config": "test_git_own_config.py::test_a_submodule_of_a_task_worktree_is_checked_too",
 }
 EXISTING = ("modules/sm/config", "worktrees/T-1/modules/sm/config", "worktrees/T-2/modules/sm/config")

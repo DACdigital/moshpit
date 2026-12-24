@@ -152,10 +152,13 @@ def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str = "") ->
             _check_entry(repo, root, at, scope, origin, key, value)
         if key.startswith("hook.") and key.endswith(".event"):
             names.add(key[len("hook."):-len(".event")])
-    for entry in read("ls-files", "-s", "-z"):  # git runs a second git in a checked-out submodule
+    # git runs a second git in a checked-out submodule, without the pins of the call. It is read the same way here, so
+    # that what is checked is what that second git reads.
+    child = {k: v for k, v in env.items() if k not in ("GIT_DIR", "GIT_COMMON_DIR")}
+    for entry in read("ls-files", "-s", "-z"):
         path = entry.partition("\t")[2]
         if entry.startswith("160000 ") and (repo / path / ".git").exists():
-            names |= _hook_names(repo / path, host_env(repo / path), root, f"{at}/{path}" if at else path)
+            names |= _hook_names(repo / path, child, root, f"{at}/{path}" if at else path)
     return names
 
 
