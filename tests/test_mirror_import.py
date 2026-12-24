@@ -337,10 +337,12 @@ def test_the_upload_operation_runs_upload_pack_on_the_clone_and_nothing_else():
     assert gitsafe.agent_mounts("upload", Path("/p")) == {"cwd_rw": False, "ro": [Path("/p")], "rw": []}
 
 
-def test_only_the_incoming_ref_can_be_deleted():
+def test_only_moshpits_own_passing_refs_can_be_deleted():
     sha = "a" * 40
-    gitsafe.guard_call("mirror", ["update-ref", "-d", "refs/moshpit/incoming/main"])
-    for name in ("refs/heads/main", "refs/moshpit/holding/main", "refs/moshpit/incoming/a/b"):
+    for name in ("refs/moshpit/incoming/main", "refs/moshpit/holding/main", "refs/moshpit/forge/main",
+                 "refs/moshpit/compared/main"):
+        gitsafe.guard_call("mirror", ["update-ref", "-d", name])
+    for name in ("refs/heads/main", "refs/moshpit/holding/other", "refs/moshpit/incoming/a/b"):
         with pytest.raises(gitsafe.ArgRefused):
             gitsafe.guard_call("mirror", ["update-ref", "-d", name])
     with pytest.raises(gitsafe.ArgRefused):
@@ -383,6 +385,7 @@ def test_the_fetch_itself_refuses_a_repo_that_the_sandbox_will_not_bind(made, cl
 
 FETCH_WORDS = {"fetch", "pull", "clone"}
 FETCH_PAIRS = {("remote", "update"), ("submodule", "update")}
+FETCHERS = {("gitsafe.py", "fetch_import"), ("mirror_remote.py", "fetch_main")}
 
 
 def _words(elements: list[ast.expr]) -> list[object]:
@@ -398,12 +401,12 @@ def _words(elements: list[ast.expr]) -> list[object]:
 
 def fetches(source: str, name: str) -> list[str]:
     """Every place in `source` (a file called `name`) that can make git fetch: the word as a positional argument of any
-    call, an argv that starts with it or names git, the two-word forms, and --upload-pack. Nothing inside
-    `gitsafe.fetch_import` counts. Known limit: an argv computed at run time (a variable, a join) is not seen."""
+    call or the first word of a tuple passed to one, an argv that starts with it or names git, the two-word forms, and --upload-pack. Nothing inside
+    `gitsafe.fetch_import` or `mirror_remote.fetch_main` counts. Known limit: an argv computed at run time (a variable, a join) is not seen."""
     tree = ast.parse(source)
     allowed = range(0)
     for n in ast.walk(tree):
-        if name == "gitsafe.py" and isinstance(n, ast.FunctionDef) and n.name == "fetch_import":
+        if isinstance(n, ast.FunctionDef) and (name, n.name) in FETCHERS:
             allowed = range(n.lineno, (n.end_lineno or n.lineno) + 1)
     found: list[tuple[int, str]] = []
     for n in ast.walk(tree):
@@ -412,6 +415,8 @@ def fetches(source: str, name: str) -> list[str]:
         if isinstance(n, ast.Call):
             words = _words(n.args)
             found += [(n.lineno, w) for w in words if isinstance(w, str) and w in FETCH_WORDS]
+            firsts = [_words(a.elts[:1]) for a in n.args if isinstance(a, ast.Tuple)]
+            found += [(n.lineno, w) for f in firsts for w in f if isinstance(w, str) and w in FETCH_WORDS]
         elif isinstance(n, (ast.List, ast.Tuple)):
             words = _words(n.elts)
             starts = isinstance(n, ast.List) and words[:1] and words[0] in FETCH_WORDS
@@ -426,7 +431,7 @@ def fetches(source: str, name: str) -> list[str]:
 
 @pytest.mark.parametrize("source", [
     'gitsafe.run(r, "fetch", "origin")', 'gitio.git(r, "fetch", "origin")', 'git(r, "pull")', 'anything(r, "clone", url)',
-    'gitsafe.run(r, *("fetch", "origin"))', 'gitsafe.run(r, "remote", "update")', 'git(r, "submodule", "update")',
+    'gitsafe.run(r, *("fetch", "origin"))', '_run(m, ("fetch", "--no-tags"), words)', 'gitsafe.run(r, "remote", "update")', 'git(r, "submodule", "update")',
     'argv = ["fetch", url]', 'argv = ["git", "-C", r, "fetch"]', 'argv = ["git", "remote", "update"]',
     'argv = ["x", "--upload-pack=y"]',
 ])
@@ -442,10 +447,19 @@ def test_the_fetch_detector_leaves_other_code_alone(source):
     assert not fetches(source, "new.py")
 
 
-def test_no_code_but_the_sandboxed_import_fetches():
+def test_no_code_but_the_sandboxed_import_and_the_forge_fetch_fetches():
+    """`fetch_import` reads the agent repo; `mirror_remote.fetch_main` reads the forge, over `run_remote`."""
     found = [hit for path in sorted(SRC.rglob("*.py")) for hit in fetches(path.read_text(), path.name)]
     assert found == []
+    assert fetches((SRC / "mirror_remote.py").read_text(), "elsewhere.py")  # the forge's is seen, allowed by name
     assert os.path.isfile(SRC / "upload_pack_wrapper.py")
+
+
+@needs_sandbox
+def test_an_import_over_the_size_cap_is_its_own_refusal(data, made, clone, monkeypatch):
+    monkeypatch.setattr(gitsafe, "IMPORT_MAX_BYTES", 10)
+    refused(data, clone, "too_large")
+    nothing_imported(data, made)
 
 
 # ---------------------------------------------------------------- a task branch
@@ -620,3 +634,12 @@ def test_a_lock_left_on_the_task_ref_does_not_block_the_import(data, made, clone
     lock.write_text("")
     assert imp_task(data, clone) == head
     assert not lock.exists() and ref(made, TASK_REF) == head
+
+
+@needs_sandbox
+def test_a_lock_left_on_the_holding_ref_does_not_block_the_import_of_main(data, made, clone):
+    lock = made / "refs" / "moshpit" / "holding" / "main.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text("")
+    assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
+    assert not lock.exists() and ref(made, HOLDING) == run_git(clone, "rev-parse", "HEAD")

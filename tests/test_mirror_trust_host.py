@@ -372,6 +372,8 @@ def _in_terminal(forge: Forge, *answers: str, keyscan: Path | None = None) -> tu
     """The real command in a pseudo-terminal, answering each prompt as a person would. `keyscan` stands in for
     ssh-keyscan."""
     seam = f"from moshpit import gitsafe; gitsafe.KEYSCAN = {str(keyscan)!r}; " if keyscan else ""
+    # a test run started as a background job ignores SIGINT, and a child inherits that
+    seam = "import signal; signal.signal(signal.SIGINT, signal.default_int_handler); " + seam
     master, slave = pty.openpty()
     proc = subprocess.Popen([sys.executable, "-c", f"import sys; {seam}from moshpit.cli import main; sys.exit(main())",
                              "mirror", "trust-host", PID, "--db", str(forge.db)],

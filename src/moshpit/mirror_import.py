@@ -2,8 +2,8 @@
 and a task branch.
 
 The clone's main is only a claim: it lands in `refs/moshpit/holding/main`, never in the mirror's main. A later step
-compares it with the forge's main, or a human confirms it. While the holding ref is set nothing rewrites it, so the
-sha a human is shown stays the one they confirm.
+compares it with the forge's main, or a human confirms it. The import never rewrites a set holding ref. Only `setup`
+drops it, while the mirror has no main, and a confirm takes only the sha held at that moment.
 
 A task branch is a claim too, but it goes straight to `refs/heads/task/<id>`: only forward from what the mirror
 holds, and only with history in common with the mirror's main.
@@ -22,6 +22,7 @@ from moshpit import gitsafe, mirror, sandbox
 from moshpit.safe_read import unlink_under
 
 HOLDING = "refs/moshpit/holding/main"
+COMPARED = "refs/moshpit/compared/main"  # written by `mirror_setup`
 INCOMING = "refs/moshpit/incoming"  # + `/main` or `/<task id>`
 TIMEOUT_S = 300  # the fetch; the runner kills git and the sandbox when it is over
 
@@ -56,16 +57,20 @@ def _clone_refusals() -> Iterator[None]:
         raise ImportRefused("agent_repo" if sandbox.available()[0] else "no_sandbox") from None
     except gitsafe.AgentRepoRefused:
         raise ImportRefused("agent_repo") from None
+    except gitsafe.PackTooLarge:
+        raise ImportRefused("too_large") from None
 
 
-# What a fetch that was killed leaves in the mirror: partial packs and objects, a pack's keep file, a ref's lock.
+# What a killed git leaves in the mirror: partial packs and objects, a pack's keep file, a lock on a ref moshpit writes.
 _LEFTOVERS = ("objects/pack/tmp_*", "objects/??/tmp_obj_*", "objects/pack/*.keep", f"{INCOMING}/*.lock",
-              "refs/heads/task/*.lock")
+              "refs/heads/task/*.lock", f"{HOLDING}.lock", "refs/moshpit/forge/main.lock", f"{COMPARED}.lock",
+              "refs/moshpit/seen/*/main.lock", "refs/moshpit/pushed/*/task/*.lock",
+              "HEAD.lock")
 
 
-def _drop_leftovers(m: Path) -> None:
-    """Only under the mirror locks: no other git writes in the mirror then."""
-    for pattern in _LEFTOVERS:
+def drop_leftovers(m: Path, main_branch: str | None = None) -> None:
+    """Only under the mirror locks: no other git writes in the mirror then. With `main_branch`, main's lock too."""
+    for pattern in (*_LEFTOVERS, *([f"refs/heads/{main_branch}.lock"] if main_branch else [])):
         for p in m.glob(pattern):
             unlink_under(m, p.relative_to(m).parts[:-1], p.name)
 
@@ -77,7 +82,7 @@ def _fetched(m: Path, repo: Path | str, sha: str, name: str, data_dir: Path | st
     incoming = f"{INCOMING}/{name}"
 
     def drop() -> None:
-        _drop_leftovers(m)  # a crash can leave the ref's lock, which also stops the delete below
+        drop_leftovers(m)  # a crash can leave the ref's lock, which also stops the delete below
         gitsafe.run_mirror(m, "update-ref", "-d", incoming)
 
     drop()  # a ref left by a crash would refuse the fetch as a non-fast-forward
