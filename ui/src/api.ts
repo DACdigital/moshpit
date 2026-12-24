@@ -136,7 +136,8 @@ export interface Approval {
   payload: Record<string, any>; configured_mode: string; mode: string; status: string; decided_by?: string | null
   decider_kind?: string | null; decision_note?: string | null; escalated: number; answer?: unknown; created_at: string; decided_at?: string | null
   effects?: Record<string, unknown>  // only in the reply to a decision
-  decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file); no path
+  decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file) or its merge did not happen; no path
+  merge_retry?: boolean  // the approved merge did not happen and can be tried again
 }
 export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null
@@ -259,6 +260,7 @@ export const api = {
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
+  mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
@@ -267,6 +269,8 @@ export const api = {
 
   approvals: (pid: string, status?: string, inbox?: boolean) =>
     get<{ items: Approval[]; crew_answered?: number }>(`${P(pid)}/approvals${q({ status, inbox: inbox === undefined ? undefined : String(inbox) })}`),
+  waitingApprovals: (pid: string) =>
+    get<{ items: Approval[] }>(`${P(pid)}/approvals${q({ waiting: 'true', inbox: 'false' })}`),
   inbox: (pid: string) => get<Inbox>(`${P(pid)}/inbox`),
   decisions: (pid: string) => get<{ items: Decision[] }>(`${P(pid)}/decisions`),
   overrideDecision: (pid: string, did: string, answer: string, note?: string) =>
@@ -283,6 +287,7 @@ export const api = {
   /** `sha256` is of the proposal text shown to the operator: any other is refused. */
   adoptCommand: (pid: string, name: string, sha256: string) =>
     post<{ name: string; argv: string[] }>(`${P(pid)}/commands/adopt`, { name, sha256 }),
+  removeCommand: (pid: string, name: string) => post<{ name: string }>(`${P(pid)}/commands/remove`, { name }),
   startLead: (pid: string) => post<{ run_id: string; started: boolean; state: string; reason: string | null }>(`${P(pid)}/lead`),
   /** Kill the amps: stop every run and drop every queued start, in every project. */
   stopAll: () => post<{ stopped: unknown[]; dropped_from_queue: unknown[] }>('/v1/stop-all'),
@@ -347,9 +352,11 @@ export const api = {
   dispatcherResume: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/resume`, { reason }),
 }
 
-/** Command proposals from the repository, old values that cannot be one, and why nothing can be adopted now. */
+/** Command proposals from the repository, the accepted commands (`dropped`: the repository no longer has it),
+ *  repository texts that cannot be one, and why nothing can be changed now. */
 export type Commands = {
   proposals: { name: string; text: string; sha256: string; argv: string[]; shell: boolean; source_file: string | null; source_commit: string | null; reason: string }[]
+  accepted: { name: string; argv: string[]; set_by: string; set_at: string; dropped: boolean }[]
   skipped: { name: string; text: string; code: string; reason: string }[]
   blocked: string | null
 }

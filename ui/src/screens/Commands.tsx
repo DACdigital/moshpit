@@ -20,7 +20,66 @@ function Exact({ text }: { text: string }) {
 
 type Proposal = Commands['proposals'][number]
 
-/** Commands from the repository that wait for the operator, and texts that cannot be one. */
+const Argv = ({ argv }: { argv: string[] }) =>
+  <ol className="cmd-argv">{argv.map((a, i) => <li key={i}><code><Exact text={a} /></code></li>)}</ol>
+
+const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b)
+
+const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
+const ACCEPTED = 'Accepted commands'
+
+/** A button to the commands, on a card whose text sends the operator there. */
+export function ToCommands({ detail }: { detail?: string }) {
+  if (!detail?.includes(TO_REVIEW)) return null
+  const go = () => {
+    const at = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)
+    const card = at(TO_REVIEW) ?? at(ACCEPTED)  // an accepted command that cannot run has nothing to review yet
+    card?.scrollIntoView({ block: 'start' })
+    card?.focus({ preventScroll: true })
+  }
+  return <button className="btn btn-go btn-big" onClick={go}>Show the command<Icon name="chevron" /></button>
+}
+
+/** The commands in force. Removing one takes a second click, about the words that were on screen at the first. */
+function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => void }) {
+  const act = useAction()
+  const [asked, setAsked] = useState<Commands['accepted'][number] | null>(null)
+  if (!d.accepted.length && !act.error) return null
+  const remove = async ({ name, argv }: Commands['accepted'][number]) => {
+    const done = await act.run(async () => {
+      const now = (await api.commands(pid)).accepted.find((c) => c.name === name)
+      return now && !same(now.argv, argv) ? 'changed' : api.removeCommand(pid, name)
+    })
+    if (done !== 'changed') setAsked(null)
+    reload()
+  }
+  return (
+    <>
+      <h2 className="sec">{ACCEPTED} <small>{d.accepted.length} in use</small></h2>
+      <section className="card stack cmds" aria-label={ACCEPTED} tabIndex={-1}>
+        {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
+        {act.error && <ErrorBox error={act.error} what="Not removed." />}
+        {d.accepted.map((c) => (
+          <div key={c.name} role="group" aria-label={`Accepted command ${c.name}`}>
+            <h3>{c.name}</h3>
+            <Argv argv={c.argv} />
+            {c.dropped && <div className="note">The repository no longer has it. It stays required until you remove it.</div>}
+            {asked?.name === c.name && !same(asked.argv, c.argv) &&
+              <div className="errbox" role="alert"><Icon name="alert" /><div>This command changed since you asked to remove it. It was not removed.</div></div>}
+            {asked?.name === c.name && same(asked.argv, c.argv)
+              ? <div className="row wrap cmd-act">
+                  <button className="btn btn-go" disabled={act.busy || !!d.blocked} onClick={() => remove(asked)}>Yes, remove {c.name}</button>
+                  <button className="btn btn-line" disabled={act.busy} onClick={() => setAsked(null)}>Keep {c.name}</button>
+                </div>
+              : <button className="btn btn-line cmd-act" disabled={act.busy || !!d.blocked} onClick={() => setAsked(c)}>Remove {c.name}</button>}
+          </div>
+        ))}
+      </section>
+    </>
+  )
+}
+
+/** Commands from the repository that wait for the operator, texts that cannot be one, and the accepted commands. */
 export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
   const act = useAction()
@@ -37,19 +96,22 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
     setHeld(rest)
   }
   if (q.error && !d) return <ErrorBox error={q.error} what="Could not load the commands to review." />
-  if (!d || (!d.proposals.length && !d.skipped.length && !saved)) return null
+  if (!d) return null
   const adopt = async (p: Proposal) => {
     setSaved(null)
     if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256)) !== undefined) setSaved(p)
     q.reload()
   }
+  const inForce = saved && d.accepted.some((c) => c.name === saved.name)  // not once it is removed, here or elsewhere
+  const review = d.proposals.length > 0 || d.skipped.length > 0 || inForce
   return (
     <>
-      <h2 className="sec">Commands to review <small>{d.proposals.length} proposed</small></h2>
-      <section className="card stack cmds" aria-label="Commands to review">
+      {review && <>
+      <h2 className="sec">{TO_REVIEW} <small>{d.proposals.length} proposed</small></h2>
+      <section className="card stack cmds" aria-label={TO_REVIEW} tabIndex={-1}>
         {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
-        {saved && <div className="note" role="status">Saved {saved.name}.</div>}
+        {inForce && <div className="note" role="status">Saved {saved.name}.</div>}
         {d.proposals.map((latest) => {
           const p = held[latest.name] ?? latest
           const changed = p.sha256 !== latest.sha256
@@ -63,12 +125,12 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
             )}
             <code className="cmd-line"><Exact text={p.text} /></code>
             <div className="cmd-meta">{p.shell ? 'Needs a shell. Runs as these words:' : 'Runs as these words, without a shell:'}</div>
-            <ol className="cmd-argv">{p.argv.map((a, i) => <li key={i}><code><Exact text={a} /></code></li>)}</ol>
+            <Argv argv={p.argv} />
             <div className="cmd-meta">
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
               <Exact text={p.reason} />
             </div>
-            <button className="btn btn-go cmd-adopt" disabled={act.busy || !!d.blocked || changed} onClick={() => adopt(p)}>
+            <button className="btn btn-go cmd-act" disabled={act.busy || !!d.blocked || changed} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {p.name}
             </button>
           </div>
@@ -82,6 +144,8 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
           </div>
         ))}
       </section>
+      </>}
+      <Accepted pid={pid} d={d} reload={q.reload} />
     </>
   )
 }
