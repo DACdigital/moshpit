@@ -87,6 +87,17 @@ def test_a_fake_key_built_from_parts_is_merged(ready):  # noqa: F811
     assert START in f.git("show", "main:b.py")
 
 
+@pytest.mark.parametrize("name", ["CLAUDE_CODE_" + "OAUTH_TOKEN", "~/.claude/.credentials" + ".json"], ids=["variable", "file"])
+def test_the_name_of_a_seat_credential_blocks_only_while_it_is_in_the_final_diff(ready, name):  # noqa: F811
+    """A name is no key: the builder takes it out again, and the branch can be merged."""
+    f, _, tid = ready
+    _plant(f, tid, [({"b.txt": f"{name}\n"}, "work")])
+    r = f.post(f"/tasks/{tid}/merge-request")
+    assert r.status_code == 409 and r.json()["error"]["code"] != "MERGE_CREDENTIAL"
+    _plant(f, tid, [({"b.txt": "clean\n"}, "clean up")])
+    f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+
+
 def test_commits_that_cannot_be_read_stop_the_merge(ready, monkeypatch):  # noqa: F811
     f, flow, tid = ready
 
