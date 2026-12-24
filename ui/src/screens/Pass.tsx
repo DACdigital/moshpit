@@ -183,10 +183,13 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 /** The changed lines of the project setup, as plain text: an agent wrote them. */
 function SetupChange({ p }: { p: any }) {
   const cut: string[] = Array.isArray(p.config_cut) ? p.config_cut : []
+  const hidden: string[] = Array.isArray(p.config_hidden) ? p.config_hidden : []
+  const where = `on the branch ${p.branch} (commit ${String(p.head).slice(0, 12)}) before you approve.`
   return (
     <div className="promptchange">
       <Diff text={String(p.config_diff)} />
-      {cut.length > 0 && <div className="note warn-note">Not all changed lines are shown: the change is too long for this card. Not shown in full: {cut.join(', ')}. Read the rest on the branch {String(p.branch)} (commit {String(p.head).slice(0, 12)}) before you approve.</div>}
+      {cut.length > 0 && <div className="note warn-note">Not all changed lines are shown: the change is too long for this card. Not shown in full: {cut.join(', ')}. Read the rest {where}</div>}
+      {hidden.length > 0 && <div className="note warn-note">Some lines are not shown because they can hold a key, a password, a login or a home folder. A line that is not shown can be a command. Files: {hidden.join(', ')}. Read these lines {where}</div>}
     </div>
   )
 }
