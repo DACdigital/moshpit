@@ -655,11 +655,11 @@ def approve_in_time(c, a):
     (by_human("approve"), by_lead("reject")),
     (by_human("approve"), lambda c, a: approvals.escalate(c, EventBus(), "demo", a, decider_id=LEAD, note="late")),
     (take, lambda c, a: approvals.escalate(c, EventBus(), "demo", a, decider_id=LEAD, note="late")),
-    (by_lead("approve"), take),
+    (by_lead("approve"), take), (take, take),
     (undo, undo),
     (approve_in_time, lambda c, a: approvals.expire_due(c, EventBus(), "demo")),
 ], ids=["take over, lead approves", "take over, lead rejects", "decided, lead rejects", "decided, lead escalates",
-        "take over, lead escalates", "lead decided, take over", "reversed twice", "decided, expires"])
+        "take over, lead escalates", "lead decided, take over", "taken over twice", "reversed twice", "decided, expires"])
 def test_a_write_that_comes_too_late_changes_nothing(conn, bus, pid, first, late):
     set_rules(conn, pid, ("spec", "lead", None, None))
     aid = raise_(conn, bus, pid, agent_id=DEV).approval["id"]

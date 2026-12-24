@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import db
+from tools import tmpfolder
 
 # Git isolation for the whole session: fake global identity, no system config, scratch cwd, and a guard on the
 # real repo's .git/config. See tests/git_isolation.py.
@@ -46,6 +47,35 @@ def run_git(repo, *args):
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
+
+
+FAILED = pytest.StashKey[bool]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.failed:
+        item.stash[FAILED] = True
+    return report
+
+
+@pytest.fixture(autouse=True)
+def _no_folders_beside_tmp_path(request, tmp_path):
+    """pytest deletes the tmp_path of a passed test, but not the folders tests make beside it (`<tmp_path>-repo`)."""
+    yield
+    if not request.node.stash.get(FAILED, False):
+        for path in tmp_path.parent.glob(f"{tmp_path.name}-*"):
+            tmpfolder.remove_tree(path)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_real_temp_roots(tmp_path_factory):
+    """A test that runs test.sh or a tool never creates or deletes folders in the real /dev/shm or /tmp."""
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("TEST_TMP_SHM_ROOT", "TEST_TMP_DISK_ROOT"):
+            patch.setenv(name, str(tmp_path_factory.mktemp(name.lower())))
+        yield
 
 
 @pytest.fixture(autouse=True)

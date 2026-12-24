@@ -8,11 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import sandbox
+from moshpit import commands, sandbox
 from moshpit.flow import acceptance, checks, deps, mobilecheck, render
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from moshpit.worktree import WorktreeManager
+from tests.command_store import accept, set_command
 from tests.conftest import run_git
 
 
@@ -52,7 +53,7 @@ def test_runner_runs_a_shell_string_in_cwd(tmp_path):
     assert not r.timed_out and "err" in r.output
 
 
-def test_run_checks_routes_the_stored_test_command(tmp_path, repo, conn, rec):
+def test_run_checks_routes_the_accepted_test_command(tmp_path, repo, conn, rec):
     from moshpit import db
     wt = _worktree(repo, tmp_path)
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p',?,'p',?,?)",
@@ -60,8 +61,8 @@ def test_run_checks_routes_the_stored_test_command(tmp_path, repo, conn, rec):
     conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, worktree_path, created_by,"
                  " created_at) VALUES ('p','T-1',?,'ph','t','building','task/x',?,'t',?)",
                  (db.new_uid(), str(wt), db.now()))
-    conn.commit()
-    project = {"id": "p", "repo_path": str(repo), "test_command": "stored-test-cmd"}
+    set_command(conn, "test", "stored-test-cmd -q", pid="p")
+    project = {"id": "p", "repo_path": str(repo)}
     task = dict(conn.execute("SELECT * FROM task WHERE id='T-1'").fetchone())
 
     class Bus:
@@ -71,7 +72,7 @@ def test_run_checks_routes_the_stored_test_command(tmp_path, repo, conn, rec):
         checks.run_checks(conn, Bus(), project, task, tmp_path / "data")
     except Exception:
         pass
-    assert rec.calls and rec.calls[0][0] == "stored-test-cmd" and rec.kinds()[0] == "test"
+    assert rec.calls and rec.calls[0][0] == ["stored-test-cmd", "-q"] and rec.kinds()[0] == "test"
     cwd = rec.calls[0][1]["cwd"]  # a scratch checkout of the tested commit, next to the task worktree
     assert cwd.parent == wt.parent and cwd.name.startswith("_test-T-1-")
     assert rec.repos()[0] == repo
@@ -80,16 +81,16 @@ def test_run_checks_routes_the_stored_test_command(tmp_path, repo, conn, rec):
 def test_merge_check_routes_through_the_runner(tmp_path, repo, rec):
     task = {"id": "T-9", "branch": "main", "worktree_path": str(tmp_path / "wts" / "T-9")}
     (tmp_path / "wts").mkdir()
-    out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main", "test_command": "stored-merge-cmd"},
-                                  task, timeout=20)
-    assert out["ok"] and rec.kinds() == ["merge_check"] and rec.calls[0][0] == "stored-merge-cmd"
+    out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"}, task, test=["stored-merge-cmd"],
+                                  timeout=20)
+    assert out["ok"] and rec.kinds() == ["merge_check"] and rec.calls[0][0] == ["stored-merge-cmd"]
     assert rec.repos() == [repo]
 
 
 def test_setup_routes_through_the_runner(repo, rec, monkeypatch):
     monkeypatch.setattr(sandbox, "network_refusal", lambda: None)  # the plumbing, as if the network were on
-    WorktreeManager(repo, setup_command="stored-setup-cmd").create("T-5")
-    assert rec.kinds() == ["setup"] and rec.calls[0][0] == "stored-setup-cmd"
+    WorktreeManager(repo, setup=["stored-setup-cmd"]).create("T-5")
+    assert rec.kinds() == ["setup"] and rec.calls[0][0] == ["stored-setup-cmd"]
     assert rec.repos() == [repo]
 
 
@@ -127,7 +128,7 @@ def test_mobile_check_routes_through_the_runner(tmp_path, rec, monkeypatch):
 
 def test_an_agent_edit_of_the_worktree_project_yaml_does_not_change_what_runs(tmp_path, repo, conn):
     """Real sync, real runner (bwrap): the project is synced from main, the agent edits and COMMITS its own
-    project.yaml on its branch, and the merge check still runs the command main stored."""
+    project.yaml on its branch, and the merge check still runs the command the operator accepted."""
     if not shutil.which("bwrap"):
         pytest.skip("bubblewrap is not installed")
     write_template(repo, "Demo", "demo")
@@ -137,14 +138,14 @@ def test_an_agent_edit_of_the_worktree_project_yaml_does_not_change_what_runs(tm
     run_git(repo, "commit", "-q", "-m", "cfg")
     sync_project(conn, repo)
     project = dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
-    assert project["test_command"] == "echo STORED-COMMAND-RAN"
+    accept(conn)
     wt = tmp_path / "wt"
     run_git(repo, "worktree", "add", "-q", "-b", "task/T-7", str(wt), "main")
     edited = re.sub(r"(?m)^test_command:.*$", "test_command: echo EDITED-COMMAND-RAN; touch pwned", cfg.read_text())
     (wt / ".moshpit" / "project.yaml").write_text(edited)
     run_git(wt, "commit", "-q", "-am", "agent edit")
     task = {"id": "T-7", "branch": "task/T-7", "worktree_path": str(wt)}
-    res = checks.merged_with_main(project, task, timeout=60)
+    res = checks.merged_with_main(project, task, test=commands.runnable(conn, "demo", "test"), timeout=60)
     assert res["ok"] and res["reason"] == "tests_pass", res
     assert "STORED-COMMAND-RAN" in res["log_tail"] and "EDITED-COMMAND-RAN" not in res["log_tail"]
     assert not (wt / "pwned").exists()

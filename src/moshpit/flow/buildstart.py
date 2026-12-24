@@ -6,9 +6,11 @@ import shlex
 import sqlite3
 from pathlib import Path
 
+from moshpit import commands
 from moshpit.flow.plan import DEFAULT_ROLE, NOT_BUILDERS
 
 FIX = "Set test_command in project.yaml"
+ACCEPT = "accept it on the project home page, then retry the review"  # a retry before that is refused
 REBASE = "rebase the task branch on main"
 # What the shell or python itself prints when the command cannot start; exit 127 is checked apart. Anchored to the
 # start of a line and to the program's name, so a test that prints "cannot open display" does not match.
@@ -29,21 +31,28 @@ def writer_role(c: sqlite3.Connection, pid: str) -> str | None:
 
 
 def fix_text(c: sqlite3.Connection, pid: str) -> str:
+    why = commands.waiting(c, pid, "test")
+    if why:
+        return why.rstrip(".")
     role = writer_role(c, pid)
     if role:
-        return f"{FIX} (role: {role}), then retry the review"
-    return f"{FIX}. The crew has no role that can write files, so set it yourself, then retry the review"
+        return f"{FIX} (role: {role}), {ACCEPT}"
+    return f"{FIX}. The crew has no role that can write files, so set it yourself, {ACCEPT}"
 
 
 def setup_text(c: sqlite3.Connection, pid: str) -> str | None:
-    """Words for the card and the notice while the project is in Build with no test_command, else None."""
-    p = c.execute("SELECT current_phase, test_command FROM project WHERE id = ?", (pid,)).fetchone()
-    if not p or p["current_phase"] != "build" or (p["test_command"] or "").strip():
+    """Words for the card and the notice while the project is in Build with no accepted test command, else None."""
+    p = c.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()
+    if not p or p["current_phase"] != "build" or commands.get(c, pid, "test") is not None:
         return None
     return fix_text(c, pid) + "."
 
 
-def _first_word(command: str) -> str:
+def _first_word(argv: list[str]) -> str:
+    """The program: the first word of the line when the command is a shell line."""
+    if argv[:2] != ["sh", "-c"] or len(argv) < 3:
+        return argv[0] if argv else ""
+    command = argv[2]
     try:
         words = shlex.split(command)
     except ValueError:
@@ -52,27 +61,27 @@ def _first_word(command: str) -> str:
 
 
 def _command_itself_missing(log: str, word: str, worktree: Path | str | None) -> bool:
-    """Exit 127 with the shell saying the first word of the test command was not found, and the branch does not
-    have it. A command the branch has (a venv python that links outside the sandbox) or a tool the command runs
-    inside is not a missing file in the branch."""
+    """The shell, or the sandbox when no shell runs the command, says the first word of the test command was not
+    found, and the branch does not have it. A command the branch has (a venv python that links outside the sandbox)
+    or a tool the command runs inside is not a missing file in the branch."""
     if not word or word.startswith("/"):  # an absolute path is the machine's, never the branch's
         return False
-    said = re.search(rf"^{PROGRAM}(?::\s*\d+)?: {re.escape(word)}: (?:not found|No such file or directory)\s*$",
-                     log, re.M)
+    said = re.search(rf"^(?:{PROGRAM}(?::\s*\d+)?:|bwrap: execvp) {re.escape(word)}: "
+                     r"(?:not found|No such file or directory)\s*$", log, re.M)
     return bool(said) and not (worktree is not None and os.path.lexists(Path(worktree) / word))
 
 
 def _command_level(r: dict, word: str, worktree: Path | str | None) -> bool:
-    """The run failed because the command itself could not start: the shell could not find it (exit 127, named in
-    the output), or the shell or python could not open the script it was told to run. A test that runs and misses
-    its own fixture is not this."""
+    """The run failed because the command itself could not start: it was not found (exit 127 from a shell, 1
+    from the sandbox, named in the output), or the shell or python could not open the script it was told to run. A
+    test that runs and misses its own fixture is not this."""
     log = r.get("log_tail", "")
-    if r.get("exit_code") == 127 and _command_itself_missing(log, word, worktree):
+    if r.get("exit_code") in (1, 127) and _command_itself_missing(log, word, worktree):
         return True
     return bool(COMMAND_MISSING.search(log))
 
 
-def missing_in_branch(results: list[dict], command: str, worktree: Path | str | None = None) -> bool:
+def missing_in_branch(results: list[dict], command: list[str], worktree: Path | str | None = None) -> bool:
     """Every failed run is command-level: main's test command in a branch cut before the command existed.
     One failure of another kind (a test failing for its own reason, or an eval) means no hint."""
     word = _first_word(command)

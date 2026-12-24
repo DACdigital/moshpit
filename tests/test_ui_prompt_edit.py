@@ -58,6 +58,7 @@ def site(tmp_path, repo, monkeypatch):
     app, sdk = create_app(tmp_path / "db" / "m.db", ui_dist=DIST), FakeSDK()
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), FakeGate(), tmp_path / "data",
                                 auth_check=False, idle_nudge=False)
+    app.state.runs.flow = app.state.flow
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -66,6 +67,7 @@ def site(tmp_path, repo, monkeypatch):
     t.start()
     until(lambda: server.started, "the test server started")
     site = Site(f"http://127.0.0.1:{port}", repo, sdk)
+    site.app = app
     assert site.http.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
     # a second agent of the role: each run in a test has its own agent, and both get the role text
     r = site.http.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Second Sue"})

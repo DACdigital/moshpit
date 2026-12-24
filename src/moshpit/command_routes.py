@@ -1,19 +1,26 @@
-"""The operator's routes to review and adopt command proposals. No agent tool or MCP tool offers them."""
+"""The operator's routes to review and adopt command proposals and to remove accepted commands. No agent tool or MCP
+tool offers them."""
 
 import contextlib
 import sqlite3
+from collections.abc import Callable
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import commands, db
+from moshpit.flow.discovery import publish
 from moshpit.fs_routes import refuse_unless_operator_ui, sandbox_off_message
 
 router = APIRouter(prefix="/v1/projects/{pid}/commands")
 
-# status of a refused adoption; any other code is a bad request body
-_STATUS = {"NO_PROPOSAL": 404, "PROPOSAL_CHANGED": 409, "PROPOSAL_ADOPTED": 409}
+# status of a refused change; any other code is a bad request body
+_STATUS = {"NO_PROPOSAL": 404, "NOT_ACCEPTED": 404, "PROPOSAL_CHANGED": 409, "PROPOSAL_ADOPTED": 409}
+
+
+class Remove(BaseModel):
+    name: str
 
 
 class Adopt(BaseModel):
@@ -34,18 +41,20 @@ def _missing(conn: sqlite3.Connection, pid: str) -> JSONResponse | None:
 
 @router.get("", response_model=None)
 def list_commands(pid: str, request: Request) -> dict | JSONResponse:
-    """`proposals` wait for the operator; `skipped` are old values that cannot be a command; `blocked` says why
-    nothing can be adopted now, or is null."""
+    """`proposals` wait for the operator; `accepted` are in force (`dropped`: the repository no longer has it);
+    `skipped` are repository texts that cannot be a command; `blocked` says why nothing can be changed now, or is null."""
     refused = refuse_unless_operator_ui(request, writes_commands=False)
     if refused:
         return refused
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
         return _missing(conn, pid) or {"proposals": commands.pending(conn, pid),
-                                       "skipped": db.skipped_commands(conn, pid), "blocked": sandbox_off_message()}
+                                       "accepted": commands.accepted(conn, pid),
+                                       "skipped": commands.skipped(conn, pid), "blocked": sandbox_off_message()}
 
 
-@router.post("/adopt", response_model=None)
-def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
+def _change(pid: str, name: str, request: Request,
+            change: Callable[[sqlite3.Connection], dict]) -> dict | JSONResponse:
+    """Guard, change, commit, and tell the open screens and the dispatcher."""
     refused = refuse_unless_operator_ui(request, writes_commands=True)
     if refused:
         return refused
@@ -54,8 +63,24 @@ def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
         if missing:
             return missing
         try:
-            argv = commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor)
+            out = change(conn)
         except commands.CommandError as e:
             return _error(_STATUS.get(e.code, 422), e.code, e.message, e.hint)
         conn.commit()
-    return {"name": body.name, "argv": argv}
+    publish(request.app.state.bus, pid, "commands", name=name)
+    return out
+
+
+@router.post("/adopt", response_model=None)
+def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
+    return _change(pid, body.name, request, lambda conn: {
+        "name": body.name, "argv": commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor)})
+
+
+@router.post("/remove", response_model=None)
+def remove(pid: str, body: Remove, request: Request) -> dict | JSONResponse:
+    """Take an accepted command back. One that the repository still has waits for the operator again."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.remove(conn, pid, body.name, by=request.app.state.actor)
+        return {"name": body.name}
+    return _change(pid, body.name, request, change)

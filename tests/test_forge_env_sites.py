@@ -120,10 +120,10 @@ def test_the_merge_check_test_command_gets_a_clean_env(repo, tmp_path, monkeypat
     _branch(repo)
     wt = tmp_path / "wt" / "T-1"
     wt.mkdir(parents=True)
-    project = {"repo_path": str(repo), "main_branch": "main", "test_command": "echo MARK-merge-tests"}
+    project = {"repo_path": str(repo), "main_branch": "main"}
     task = {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}
     spy = SandboxSpy(monkeypatch)
-    out = checks.merged_with_main(project, task, timeout=30)
+    out = checks.merged_with_main(project, task, test=["echo", "MARK-merge-tests"], timeout=30)
     assert out["ok"], out
     spy.assert_clean("MARK-merge-tests")
 
