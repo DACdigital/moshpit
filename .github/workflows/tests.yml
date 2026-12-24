@@ -204,7 +204,8 @@ jobs:
 
   git-matrix-part:
     # The required checks are the `git matrix (...)` jobs below. A red part turns the checks that stand for it red.
-    # To keep the number of jobs down, on a pull request this is git 2.43 alone, as one job; the latest git is the
+    # To keep the number of jobs down, on a pull request this is git 2.43 alone, as two parts (one job took
+    # 21 minutes); the latest git is the
     # pytest job's run, or git-matrix-latest-part when that run was not on it. On a push: both gits, three parts each.
     # The supported git range (README): the whole suite on the oldest git we support — the apt git 2.43 of
     # Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest job above runs the suite on the
@@ -224,12 +225,12 @@ jobs:
         shell: bash  # the container's default shell is sh, which has no pipefail
     timeout-minutes: 45
     env:
-      PARTS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
+      PARTS: ${{ github.event_name == 'pull_request' && '2' || '3' }}
     strategy:
       fail-fast: false
       matrix:
         git: ${{ fromJSON(github.event_name == 'pull_request' && '["2.43"]' || '["2.43", "latest"]') }}
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3]') }}
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3]') }}
     steps: &matrix-steps
       - name: Install git (apt 2.43, or the latest from the git-core PPA)
         env:
@@ -341,12 +342,12 @@ jobs:
     defaults: *matrix-defaults
     timeout-minutes: 45
     env:
-      PARTS: "1"
+      PARTS: "2"
     strategy:
       fail-fast: false
       matrix:
         git: ["latest"]
-        part: [1]
+        part: [1, 2]
     steps: *matrix-steps
 
   git-matrix:
@@ -360,7 +361,7 @@ jobs:
     timeout-minutes: 5
     env:
       RELIED: ${{ github.event_name == 'pull_request' && matrix.git == 'latest' && needs.schema-versions.outputs.latest_suite == 'false' }}
-      PARTS: ${{ github.event_name == 'pull_request' && matrix.git == 'latest' && needs.schema-versions.outputs.latest_suite == 'false' && '3' || github.event_name == 'pull_request' && '1' || '3' }}
+      PARTS: ${{ github.event_name == 'pull_request' && matrix.git == 'latest' && needs.schema-versions.outputs.latest_suite == 'false' && '3' || github.event_name == 'pull_request' && '2' || '3' }}
       PREFIX: ${{ github.event_name == 'pull_request' && matrix.git == 'latest' && needs.schema-versions.outputs.latest_suite == 'false' && 'pytest-part-' || format('git-{0}-part-', matrix.git) }}
     strategy:
       fail-fast: false

@@ -1,5 +1,5 @@
 """The tests workflow runs each suite in parts, and one job per required check stands for all the parts of its suite.
-On a pull request git 2.43 is one job, and the latest git is the pytest job's run unless that was on another git.
+On a pull request git 2.43 is two parts, and the latest git is the pytest job's run unless that was on another git.
 
 The workflow file is read as data; the gate's own shell step is run as CI runs it."""
 
@@ -64,9 +64,11 @@ def gate_env(gate, event, leg, latest_suite):
 
 @pytest.mark.parametrize(("event", "latest_suite", "jobs"), [
     ("push", "", [("git-matrix-part", git, k) for git in ("2.43", "latest") for k in (1, 2, 3)]),
-    ("pull_request", "false", [("git-matrix-part", "2.43", 1)]),
-    ("pull_request", "true", [("git-matrix-part", "2.43", 1), ("git-matrix-latest-part", "latest", 1)]),
-    ("pull_request", "", [("git-matrix-part", "2.43", 1), ("git-matrix-latest-part", "latest", 1)]),
+    ("pull_request", "false", [("git-matrix-part", "2.43", k) for k in (1, 2)]),
+    ("pull_request", "true", [("git-matrix-part", "2.43", k) for k in (1, 2)]
+                             + [("git-matrix-latest-part", "latest", k) for k in (1, 2)]),
+    ("pull_request", "", [("git-matrix-part", "2.43", k) for k in (1, 2)]
+                         + [("git-matrix-latest-part", "latest", k) for k in (1, 2)]),
 ], ids=["push", "pr, latest git is the pytest job's", "pr, another latest git", "pr, not known"])
 def test_the_suite_jobs_that_run(event, latest_suite, jobs):
     assert suite_jobs(event, latest_suite) == jobs
@@ -82,9 +84,9 @@ def test_the_latest_git_job_is_the_matrix_job_on_one_leg():
     whole, latest = JOBS["git-matrix-part"], JOBS["git-matrix-latest-part"]
     for key in ("name", "runs-on", "container", "defaults", "timeout-minutes", "steps"):
         assert latest[key] == whole[key], key
-    assert latest["needs"] == ["schema-versions"] and latest["env"] == {"PARTS": "1"}
+    assert latest["needs"] == ["schema-versions"] and latest["env"] == {"PARTS": "2"}
     assert expr(whole["env"]["PARTS"], context("push", None, "")) == "3"
-    assert expr(whole["env"]["PARTS"], context("pull_request", None, "false")) == "1"
+    assert expr(whole["env"]["PARTS"], context("pull_request", None, "false")) == "2"
 
 
 def test_the_runner_git_is_compared_where_the_pytest_job_runs():
