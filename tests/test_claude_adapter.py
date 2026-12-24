@@ -421,7 +421,7 @@ def test_the_run_may_read_its_own_temporary_folder_and_no_rule_is_added_without_
             await a.stop(await a.start(spec(tmp_path, **kw)))
         asyncio.run(go())
         settings = sdk.clients[0].options.settings
-        return json.loads(settings)["permissions"] if settings else None
+        return json.loads(settings).get("permissions")
 
     assert permissions(scratch="/s/run-1", deny_read=("/x",)) == {
         "allow": ["Read(//s/run-1/**)"], "deny": ["Read(//x)", "Read(//x/**)"]}

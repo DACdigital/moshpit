@@ -160,6 +160,35 @@ def test_a_task_sent_back_in_a_project_with_a_refused_config_waits_in_the_queue(
     assert [r["kind"] for r in manual.sql("SELECT kind FROM start_queue")] == ["builder_restart"]
 
 
+@pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
+@pytest.mark.parametrize("where", ["a link target", "a folder name"])
+@pytest.mark.parametrize("layout", ["own folder", "worktree"])
+def test_a_name_that_is_not_utf_8_is_refused_and_the_restart_waits(manual, layout, where):  # noqa: F811
+    if layout == "own folder":
+        t = Task(manual)
+        flow, tid, folder = t.flow, t.id, t.folder
+    else:
+        manual.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
+        flow, tid = manual.c.app.state.flow, manual.plan_and_approve_specs()[0]
+        manual.until(lambda: manual.task(tid)["status"] == "ready", "ready")
+        manual.ok(manual.post(f"/tasks/{tid}/assign"), 201)
+        manual.wait_task(tid, "review")
+        folder = manual.repo / ".worktrees" / tid
+    odd = os.fsdecode(b"\xff")
+    if where == "a link target":
+        (folder / ".gitattributes").symlink_to(f"* filter=fake{odd}")
+    else:
+        (folder / f"a{odd}").mkdir()
+        (folder / f"a{odd}" / ".gitattributes").write_text(FAKE)
+    if layout == "worktree":  # git reads the staged link
+        run_git(folder, "add", "-A")
+
+    assert manual.c.portal.call(flow._send_back, "demo", tid, "fix it") == "builder_queued"
+
+    [row] = manual.sql("SELECT kind, last_error FROM start_queue")
+    assert row["kind"] == "builder_restart" and "`fake" in row["last_error"]
+
+
 @pytest.mark.parametrize("odd", ["too large", "a pipe", "a folder that cannot be listed", "a linked git dir info",
                                  "a link in place of the folder"])
 def test_what_cannot_be_read_is_refused(repo, folder, tmp_path, odd):

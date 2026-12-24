@@ -2173,7 +2173,7 @@ class FlowService:
                 res = approvals.raise_gate(c, self.bus, pid, "spec", f"Approve acceptance scenarios {item}",
                                            agent_id=agent_id, payload=payload)
                 return {"gate": self._gate_out(c, res), "payload": payload}
-        out = await asyncio.to_thread(work)
+        out = await anyio.to_thread.run_sync(work)  # approved at once, it starts more work
         self._po_restarts.pop((pid, item), None)
         self._po_notes.pop((pid, item), None)
         pl = out["payload"]

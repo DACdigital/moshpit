@@ -400,3 +400,17 @@ def test_programs_that_the_folder_or_a_project_hook_names_do_not_run(tmp_path, w
         f.write(f"[core]\n\tfsmonitor = {prog}\n\talternateRefsCommand = {prog}\n[uploadpack]\n\tpackObjectsHook = {prog}\n")
     assert w.take() == head
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("setting", ["config hook", "ignore in .gitmodules", "ignore in the config"])
+def test_a_project_setting_that_git_switches_off_does_not_stop_a_take_over(tmp_path, w, setting):
+    marker, head = tmp_path / "ran", w.commit("a.txt")
+    ignore = '[submodule "lib"]\n\tignore = all\n'
+    path, text = {"config hook": (".git/config", f"[hook \"x\"]\n\tcommand = touch '{marker}'\n"
+                                                 "\tevent = reference-transaction\n"),
+                  "ignore in .gitmodules": (".gitmodules", ignore),
+                  "ignore in the config": (".git/config", ignore)}[setting]
+    with (w.repo / path).open("a") as f:
+        f.write(text)
+    assert w.take() == head and w.ref("refs/heads/task/t1") == head
+    assert not marker.exists()

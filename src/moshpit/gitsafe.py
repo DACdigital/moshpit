@@ -396,6 +396,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
     from moshpit.gates.errors import GateError
 
     def refuse(why: str) -> None:
+        why = why.encode(errors="replace").decode()  # a name or a text of the repo need not be UTF-8: the db needs it
         raise GateError(409, "GIT_FILTER_REFUSED", f"moshpit does not start in a project {why}")
 
     repo = Path(repo)
@@ -1383,7 +1384,9 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
                     "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-write-fetch-head",
                     "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance", f"--upload-pack={wrapper}",
                     IMPORT_URL, f"{sha}:{dest}"]
-            done = _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
+            env = fixed_env("mirror", m, sc)
+            env.update(MOSHPIT_OFF="false", MOSHPIT_DIRTY="dirty")  # `no_programs` options read these
+            done = _spawn(argv, env, sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
             if over.exists():
                 raise PackTooLarge
             return done

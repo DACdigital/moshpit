@@ -9,7 +9,8 @@ import shutil
 import pytest
 
 from moshpit import sandbox
-from moshpit.flow import takeover
+from moshpit.flow import acceptance, takeover
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
 from tests.conftest import run_git
@@ -251,7 +252,8 @@ def test_a_review_that_is_refused_for_the_task_state_takes_nothing_over(t):
     assert e.value.code == "NOT_IN_REVIEW" and t.in_project() == was
 
 
-def test_work_started_by_the_automatic_merge_request_reaches_the_loop(manual, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("step", ["the automatic merge request", "a write of scenarios"])
+def test_work_started_by_a_step_in_a_thread_reaches_the_loop(manual, monkeypatch, step):  # noqa: F811
     f = manual
     f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
     tid = f.plan_and_approve_specs()[0]
@@ -261,8 +263,24 @@ def test_work_started_by_the_automatic_merge_request_reaches_the_loop(manual, mo
     async def note():
         later.append(True)
 
-    # as a merge that a gate rule approves at once does, inside the request
-    monkeypatch.setattr(flow, "request_merge", lambda *a, **kw: flow._later(note))
-    f.c.portal.call(flow._auto_merge_request, "demo", tid)
+    # as the effects of a gate that a rule approves at once do, inside the step
+    def approved_at_once(*args, **kwargs):
+        flow._later(note)
+        return {}
+
+    if step == "the automatic merge request":
+        monkeypatch.setattr(flow, "request_merge", approved_at_once)
+        f.c.portal.call(flow._auto_merge_request, "demo", tid)
+    else:
+        monkeypatch.setattr(acceptance, "write_scenarios", lambda *a, **kw: {"no_criteria": True})
+        monkeypatch.setattr(approvals, "raise_gate", lambda *a, **kw: None)
+        monkeypatch.setattr(flow, "_gate_out", approved_at_once)
+        f.c.portal.call(flow.scenarios_write, "demo", "agent", "US-1", [], None)
 
     f.until(lambda: later, "the work started from the thread ran")
+
+
+def test_an_mcp_decision_for_a_project_that_is_not_there_says_so(manual):  # noqa: F811
+    failed, said = Mcp(manual).call("decide", project_id="nope", approval_id="A-1", outcome="approve", reason="r")
+
+    assert failed and "project 'nope' not found" in str(said)

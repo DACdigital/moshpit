@@ -1,5 +1,7 @@
-"""A merge that can change what the agents are told or may run needs a person: everything under .moshpit/, and
-mcp.json in any folder. Real repositories; the commits are the ones a merge would take.
+"""A merge that can change what the agents are told or may run, that brings a file which tools on the person's computer
+can run, or that changes the settings of agent tools, needs a person: everything under .moshpit/, and the names of
+merge_guard in any folder.
+Real repositories; the commits are the ones a merge would take.
 The rule is in moshpit.flow.merge_guard, the check at the merge in moshpit.flow.merge."""
 
 from pathlib import Path
@@ -40,6 +42,19 @@ WRITTEN = [f".moshpit/{p}" for p in (
     "discovery/roadmap-draft.yaml", "discovery/sources/S-001.md", "discovery/verdict.md", "roadmap.yaml",
     "scenarios/R-1.md", "specs/R-1.md")]
 
+# one path or more for each name and pattern of merge_guard; the card names every one of them
+TOOL_FILES = [
+    ".vscode/tasks.json", "web/.idea/workspace.xml", ".husky/pre-commit", ".devcontainer/devcontainer.json",
+    "a/b/.devcontainer.json", ".envrc", "sub/.EnvRC", ".pre-commit-config.yaml",
+    "lefthook.yml", "sub/.lefthook.yaml", ".config/lefthook.toml", "lefthook-local.json", ".lefthook-local.jsonc",
+    ".lefthook/pre-commit/a.sh", ".lefthook-local/pre-push/b.sh",
+    "mise.toml", "sub/.Mise.toml", "mise.local.toml", ".mise.dev.toml", ".mise/tasks/a.sh", "mise/config.toml",
+    "sub/mise/config.local.toml", "mise/conf.d/a.toml", ".config/mise.toml", ".config/mise/conf.d/a.toml", "web/.config/mise/tasks/a",
+    "app.code-workspace", "sub/App.Code-Workspace",
+    ".claude/settings.json", "sub/.claude/agents/a.md", ".cursor/hooks.json", ".codex/config.toml",
+    ".gemini/settings.json", "sub/.opencode/plugins/a.js",
+]
+
 NEEDS_A_PERSON = {
     "the project file": ({PROJECT: (FILE, "id: other\n")}, [PROJECT]),
     "a role": ({ROLE: (FILE, "new\n")}, [ROLE]),
@@ -72,12 +87,16 @@ NEEDS_A_PERSON = {
     "a link in place of the roles, with its target": (
         {ROLE: None, ".moshpit/roles": (LINK, "../own"), "own/lead.md": (FILE, "x\n")},
         [".moshpit/roles", ROLE, "own/lead.md"]),
+    "every listed name": ({p: (FILE, "x\n") for p in TOOL_FILES}, TOOL_FILES),
+    "a changed tool file": ({"tools/.envrc": (FILE, "export A=2\n")}, ["tools/.envrc"]),
+    "a link as a tool folder, with its target": (
+        {"web/.vscode": (LINK, "../own"), "own/tasks.json": (FILE, "{}\n")}, ["web/.vscode", "own/tasks.json"]),
 }
 
 
 @pytest.mark.parametrize("branch, files", NEEDS_A_PERSON.values(), ids=NEEDS_A_PERSON)
 def test_a_change_of_the_project_setup_needs_a_person(repo, branch, files):
-    found = changed(repo, branch)
+    found = changed(repo, branch, main={"tools/.envrc": (FILE, "export A=1\n")})
     assert sorted(found.files) == sorted(files)
     assert human_only("merge", found.payload())
 
@@ -87,8 +106,12 @@ NEEDS_NOBODY = {
     "names that only look like it": {"roles/x.md": (FILE, "x\n"), "docs/project.yaml": (FILE, "x\n"),
                                      "my-mcp.json": (FILE, "{}\n"), "sub/.moshpit/roles/x.md": (FILE, "x\n")},
     "a link elsewhere": {"docs": (LINK, "a.py")},
-    "what the agents never load": {"CLAUDE.md": (FILE, "x\n"), ".claude/settings.json": (FILE, "{}\n"),
-                                   ".claude/agents/a.md": (FILE, "x\n"), ".claude/skills/s/SKILL.md": (FILE, "x\n")},
+    "what the agents never load": {"CLAUDE.md": (FILE, "x\n"), "AGENTS.md": (FILE, "x\n")},
+    "tool files that start nothing by themselves": {"package.json": (FILE, "{}\n"), "Makefile": (FILE, "all:\n")},
+    "names close to a tool file": {n: (FILE, "x\n") for n in (
+        "vscode/tasks.json", ".envrc.example", "my.devcontainer.json", "docs/lefthook.md", "my-lefthook.yml",
+        "lefthook.yml.bak", ".husky.md", "docs/mise.md", "mise/readme.md", "mise/config.toml.bak", "premise.toml",
+        "mise-notes.toml", "config/mise/a.toml", ".config/miser/a.toml", "app.code-workspace.md", "cursor/hooks.json")},
 }
 
 
@@ -128,7 +151,9 @@ def test_a_file_that_git_moves_into_the_roles_with_the_folder_main_renamed(repo)
 
 @pytest.mark.parametrize("link, target", [
     (".moshpit/roles", "../own"), (".moshpit/Rules", "../own"), ("tools/mcp.json", "../own/lead.md"), (".moshpit", "own"),
-    (".Moshpit", "own"), (".moshpit/discovery", "../own"), (".moshpit/design/accepted", "../../own/lead.md")])
+    (".Moshpit", "own"), (".moshpit/discovery", "../own"), (".moshpit/design/accepted", "../../own/lead.md"),
+    ("sub/.husky", "../own"), (".envrc", "own/lead.md"),
+    ("mise", "own"), ("sub/.Config", "../own")])
 def test_with_a_link_in_main_every_change_counts(repo, link, target):
     gone = {p: None for p in MAIN if p.lower().startswith(link.lower() + "/")}
     found = changed(repo, {"own/lead.md": (FILE, "x\n")}, main={**gone, link: (LINK, target)})
@@ -358,6 +383,8 @@ def _changes(files):
     async def fn(client, text, tools):
         if text.startswith("Task"):
             cwd = Path(client.options.cwd)
+            for n in files:
+                (cwd / n).parent.mkdir(parents=True, exist_ok=True)
             commit_in(cwd, {"add.py": GOOD_ADD, **{n: edit(_text(cwd / n)) for n, edit in files.items()}})
             await tools.done("implemented", [])
     return fn
@@ -386,15 +413,15 @@ def _more(text):
     return text + "\nOne more line.\n"
 
 
-@pytest.mark.parametrize("mode", ["auto", "lead"])
-def test_a_person_decides_whatever_the_mode(build_flow, mode):  # noqa: F811
+@pytest.mark.parametrize("mode, path", [("auto", ROLE), ("lead", ROLE), ("auto", ".envrc"), ("lead", "sub/.husky/pre-push")])
+def test_a_person_decides_whatever_the_mode(build_flow, mode, path):  # noqa: F811
     f = build_flow
-    tid = _reviewed(f, {ROLE: _more})
+    tid = _reviewed(f, {path: _more})
     _mode(f, mode)
     main = f.git("rev-parse", "main")
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     assert (a["status"], a["mode"]) == ("open", "human")
-    assert a["payload"]["config_changed"] == [ROLE]
+    assert a["payload"]["config_changed"] == [path]
     assert "+One more line." in a["payload"]["config_diff"].split("\n")
     for who in ("lead", "mcp"):
         with pytest.raises(GateError) as e:
@@ -403,7 +430,7 @@ def test_a_person_decides_whatever_the_mode(build_flow, mode):  # noqa: F811
     assert f.git("rev-parse", "main") == main
     f.ok(f.decide(a["id"]))
     assert f.task(tid)["status"] == "done"
-    assert "One more line." in f.git("show", f"main:{ROLE}")
+    assert "One more line." in f.git("show", f"main:{path}")
 
 
 def test_other_work_is_still_approved_by_the_mode(build_flow):  # noqa: F811

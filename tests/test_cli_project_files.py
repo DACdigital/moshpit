@@ -1,6 +1,6 @@
-"""What the real CLI loads by itself from the project folder: nothing, the way moshpit starts it. So a task branch that
-changes one of these files needs no human approval for the merge. Goes red when a start begins to load one: then the file
-belongs in merge_guard.CONFIG_FILES or CONFIG_FOLDERS. Real CLI, a fake model."""
+"""What the real CLI loads by itself from the project folder: nothing, the way moshpit starts it. Goes red when a
+start begins to load one: then a merge that changes the file must need a person (merge_guard.CONFIG_NAMES). Real CLI, a
+fake model."""
 
 import asyncio
 import dataclasses
