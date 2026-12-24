@@ -51,7 +51,10 @@ def preview(repo: Path | str, main_sha: str, sha: str) -> Preview:
     if code == 0:
         return Preview(changes, False, [], "")
     end = rest.index(b"")  # the files in conflict, an empty field, then the messages
-    return Preview(changes, True, [f.decode(errors="replace") for f in rest[:end]], _conflict_line(rest[end + 1:]))
+    files = [f.decode(errors="replace") for f in rest[:end]]
+    # A file git would move aside is listed as `name~<commit>`, which is not on disk: show the name.
+    files = list(dict.fromkeys(f.split(f"~{main_sha}")[0].split(f"~{sha}")[0] for f in files))
+    return Preview(changes, True, files, _conflict_line(rest[end + 1:]))
 
 
 def _conflict_line(fields: list[bytes]) -> str:

@@ -225,21 +225,23 @@ def test_a_submodule_that_git_is_told_to_ignore_is_still_seen(conn, repo):
 
 BODY = "".join(f"KEY{i}=v\n" for i in range(12))  # long enough for git to see a rename
 CONFLICTS = {
-    # name: (main, what the branch writes, what main gets later, files of the person, the file the refusal names)
+    # name: (main, what the branch writes, what main gets later, files of the person, the files the refusal names)
     "ignored file, both renamed the tracked one": (
         {".env": (FILE, BODY)}, {".env": None, "sample": (FILE, BODY)}, {".env": None, "example": (FILE, BODY)},
-        {".env": "mine"}, ".env"),
+        {".env": "mine"}, [".env", "example", "sample"]),
     "untracked file, both renamed the tracked one": (
         {"settings": (FILE, BODY)}, {"settings": None, "sample": (FILE, BODY)},
-        {"settings": None, "example": (FILE, BODY)}, {"settings": "mine"}, "settings"),
+        {"settings": None, "example": (FILE, BODY)}, {"settings": "mine"}, ["example", "sample", "settings"]),
     "ignored file the branch adds": (
-        {}, {"base.txt": (FILE, "b\n"), ".env": (FILE, "b")}, {"base.txt": (FILE, "m\n")}, {".env": "mine"}, "base.txt"),
+        {}, {"base.txt": (FILE, "b\n"), ".env": (FILE, "b")}, {"base.txt": (FILE, "m\n")}, {".env": "mine"}, ["base.txt"]),
     "file with the name git gives to one it moves aside": (
-        {}, {"z/q": (FILE, "b")}, {"z": (FILE, "m")}, {"z~HEAD": "mine"}, "z~"),
+        {}, {"z/q": (FILE, "b")}, {"z": (FILE, "m")}, {"z~HEAD": "mine"}, ["z"]),
     "folder became a file in main": (
         {"b/x": (FILE, "1\n"), "b/y": (FILE, "1\n")}, {"b/y": (FILE, "2\n")},
-        {"b/x": None, "b/y": None, "b": (FILE, "m")}, {}, "b/y"),
-    "deleted in main": ({}, {"base.txt": (FILE, "b\n")}, {"base.txt": None}, {"base.txt": "mine"}, "base.txt"),
+        {"b/x": None, "b/y": None, "b": (FILE, "m")}, {}, ["b", "b/y"]),
+    "deleted in main": ({}, {"base.txt": (FILE, "b\n")}, {"base.txt": None}, {"base.txt": "mine"}, ["base.txt"]),
+    "moved aside in both the branch and main": (
+        {}, {"p/q": (FILE, "b"), "z": (FILE, "b")}, {"p": (FILE, "m"), "z/q": (FILE, "m")}, {}, ["p", "z"]),
 }
 
 
@@ -251,7 +253,7 @@ def test_a_merge_that_conflicts_changes_nothing_in_the_project_folder(conn, repo
     files, status = on_disk(repo), run_git(repo, "status", "--porcelain=v2", "--branch")
     with pytest.raises(merge.MergeConflict) as e:
         c.merge()
-    assert any(f.startswith(named) for f in e.value.files)
+    assert sorted(e.value.files) == named  # names the person can find, not the ones git makes up
     assert on_disk(repo) == files
     assert run_git(repo, "status", "--porcelain=v2", "--branch") == status
     assert not (repo / ".git" / "MERGE_HEAD").exists()
