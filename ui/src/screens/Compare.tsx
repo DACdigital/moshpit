@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, type CompareRow } from '../api'
 import { useAsync } from '../hooks'
@@ -35,10 +35,15 @@ function bestOf(rows: CompareRow[], c: Col): number | null {
 export default function Compare() {
   const { pid, detail, tick } = useProject()
   const [role, setRole] = useState<string | undefined>(undefined)
-  const q = useAsync(() => api.compare(pid!, role), [pid, role], tick)
+  // the role the server picks on its own, per project: it stays in the picker after a switch
+  const defaults = useRef<Record<string, string>>({})
+  const q = useAsync(() => api.compare(pid!, role).then((r) => {
+    if (role === undefined) defaults.current[pid!] = r.role
+    return r
+  }), [pid, role], tick)
   if (!pid) return <Navigate to="/" replace />
   const d = q.data
-  const picks = d ? Array.from(new Set([...d.roles, d.role])).sort() : []
+  const picks = d ? Array.from(new Set([...d.roles, d.role, defaults.current[pid] ?? d.role])).sort() : []
   const roleObj = (id: string) => detail?.roles.find((r) => r.id === id)
   return (
     <>
