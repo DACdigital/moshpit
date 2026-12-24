@@ -406,3 +406,22 @@ def test_a_card_about_something_else_has_no_button_to_the_commands(server, open_
     review.wait_for()
     page.get_by_role("region", name="Your move").wait_for()
     assert page.get_by_role("button", name="Show the command").count() == 0
+
+
+def test_the_card_of_an_accepted_command_that_cannot_run_leads_to_it(server, open_home):
+    change(server[1])
+    accept(server[1], "setup", "make", "{port}")
+    conn = db.connect(server[1])
+    said = commands.refusal(conn, DEMO_ID, "setup")
+    conn.close()
+    page, review = open_home()
+    page.route("**/next", lambda route: route.fulfill(json={
+        "phase": "build", "phases": [], "progress": {"done": 0, "total": 0}, "waiting_on": "you",
+        "action": {"kind": "accept_command", "title": "1 ready task cannot start: the setup command cannot run",
+                   "detail": said, "screen": None, "primary": None}}))
+    page.reload()
+    page.get_by_role("group", name="Accepted command setup").wait_for()
+    assert review.count() == 0  # nothing to review: the jump goes to the command itself
+    page.get_by_role("button", name="Show the command").click()
+    until(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == "Accepted commands",
+          "the focus on the accepted commands", pump=pump(page))

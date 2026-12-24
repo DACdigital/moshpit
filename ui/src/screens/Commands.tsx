@@ -24,12 +24,14 @@ const Argv = ({ argv }: { argv: string[] }) =>
   <ol className="cmd-argv">{argv.map((a, i) => <li key={i}><code><Exact text={a} /></code></li>)}</ol>
 
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
+const ACCEPTED = 'Accepted commands'
 
 /** A button to the commands, on a card whose text sends the operator there. */
 export function ToCommands({ detail }: { detail?: string }) {
   if (!detail?.includes(TO_REVIEW)) return null
   const go = () => {
-    const card = document.querySelector<HTMLElement>(`[aria-label="${TO_REVIEW}"]`)
+    const at = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)
+    const card = at(TO_REVIEW) ?? at(ACCEPTED)  // an accepted command that cannot run has nothing to review yet
     card?.scrollIntoView({ block: 'start' })
     card?.focus({ preventScroll: true })
   }
@@ -48,8 +50,8 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
   }
   return (
     <>
-      <h2 className="sec">Accepted commands <small>{d.accepted.length} in use</small></h2>
-      <section className="card stack cmds" aria-label="Accepted commands">
+      <h2 className="sec">{ACCEPTED} <small>{d.accepted.length} in use</small></h2>
+      <section className="card stack cmds" aria-label={ACCEPTED} tabIndex={-1}>
         {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not removed." />}
         {d.accepted.map((c) => (
