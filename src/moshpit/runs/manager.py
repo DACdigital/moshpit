@@ -3145,7 +3145,8 @@ class _Tools:
             return team_findings.save(c, repo, task, run_id=lv.run_id, agent_id=lv.agent_id, findings=findings)
         except Exception as e:  # findings never block the report
             c.rollback()
-            self.m._event(lv, None, "system", {"event": "findings_not_saved", "reason": agent_error(e)})
+            with contextlib.suppress(Exception):  # the log writes the database too, which may be why the save failed
+                self.m._event(lv, None, "system", {"event": "findings_not_saved", "reason": agent_error(e)})
             return "Team findings were not saved."
 
     async def done(self, summary: str, commits: list[str], findings: object = None) -> str:

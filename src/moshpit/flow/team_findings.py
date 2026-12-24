@@ -32,14 +32,14 @@ def enabled(data_dir: Path | str, project_id: str, role_id: str | None) -> bool:
         return False
     try:
         return (config.section(data_dir, project_id, "team_findings") or {}).get("enabled") is True
-    except config.ConfigError:
+    except Exception:  # a bad file can raise more than ConfigError; a start or a report must not fail on it
         return False
 
 
 def _clean(text: str) -> str:
     """One line without control or format characters. They go first: one inside a key would hide it."""
     kept = "".join(ch for ch in " ".join(text.split()) if not unicodedata.category(ch).startswith("C"))
-    return " ".join(safe_text(kept).split())
+    return " ".join(safe_text(kept, secrets=True).split())
 
 
 def _check(repo: str, sha: str, item: object) -> str | tuple[str, str, list[str]]:
@@ -49,7 +49,7 @@ def _check(repo: str, sha: str, item: object) -> str | tuple[str, str, list[str]
     text = {}
     for key, limit in MAX_TEXT.items():
         raw = item.get(key)
-        if not isinstance(raw, str) or len(raw) > limit or not (clean := _clean(raw)):
+        if not isinstance(raw, str) or len(raw) > limit or not 0 < len(clean := _clean(raw)) <= limit:
             return f"{key} must be 1 to {limit} characters"
         text[key] = clean
     files = item.get("files")
@@ -57,6 +57,7 @@ def _check(repo: str, sha: str, item: object) -> str | tuple[str, str, list[str]
         return f"files must list 1 to {MAX_FILES} paths"
     try:
         files = normalise_owns(files)
+        "".join(files).encode()  # a lone surrogate cannot reach git
     except ValueError:
         return "files must be paths inside the repo"
     for path in files:
