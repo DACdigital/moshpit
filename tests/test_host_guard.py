@@ -150,6 +150,7 @@ def _raw_status(app, headers):
     ("127.0.0.1:8765", "http://127.0.0.1:8765"), ("localhost:8765", "http://localhost:8765"),
     ("192.168.1.20:8797", "http://192.168.1.20:8797"), ("[::1]:8765", "http://[::1]:8765"),
     ("127.0.0.1", "http://127.0.0.1:80"), ("LOCALHOST:8765", "http://localhost:8765"),
+    ("[0:0:0:0:0:0:0:1]:8765", "http://[::1]:8765"),  # two spellings of one address
 ])
 def test_the_requests_own_origin_is_answered(client, host, origin):
     assert client.get("/v1/health", headers={"host": host, "origin": origin}).status_code == 200
@@ -178,6 +179,7 @@ def test_a_link_from_another_page_opens_the_ui(client, site):
     ("GET", {}),  # a script, image or fetch of another page
     ("GET", {"sec-fetch-mode": "no-cors", "sec-fetch-dest": "image"}),
     ("GET", {"sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe"}),  # a frame is no top-level link
+    ("GET", {"sec-fetch-mode": "no-cors", "sec-fetch-dest": "document"}),  # a document, but no navigation
     ("POST", LINK),  # a form
 ])
 def test_anything_else_from_another_page_is_refused(client, site, method, extra):
@@ -190,6 +192,17 @@ def test_a_request_with_no_origin_is_answered(client, headers):
     assert client.get("/v1/projects", headers=headers).status_code == 200
 
 
-def test_the_ui_own_websocket_is_accepted(client):
-    with client.websocket_connect("ws://127.0.0.1:8765/v1/test-ws", headers={"origin": OWN}) as ws:
+@pytest.mark.parametrize(("socket", "origin"), [("ws", OWN), ("wss", "https://127.0.0.1:8765")])
+def test_the_ui_own_websocket_is_accepted(client, socket, origin):
+    with client.websocket_connect(f"{socket}://127.0.0.1:8765/v1/test-ws", headers={"origin": origin}) as ws:
         assert ws.receive_text() == "hello"
+
+
+@pytest.mark.parametrize(("path", "headers", "status"), [
+    ("/", {}, 200), ("/v1/projects", {}, 200), ("/v1/no-such-route", {}, 404),
+    ("/v1/health", {"host": "evil.example"}, 403), ("/v1/health", {"origin": "null"}, 403),
+])
+def test_every_answer_may_be_framed_by_its_own_origin_only(client, path, headers, status):
+    r = client.get(path, headers=headers)
+    assert r.status_code == status, r.text
+    assert r.headers.get_list("x-frame-options") == ["SAMEORIGIN"]
