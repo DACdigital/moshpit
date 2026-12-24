@@ -12,7 +12,7 @@ from moshpit.integrations import push
 from tests.conftest import run_git
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
 from tests.test_push_repo_identity import set_refstorage
-from tests.test_push_task import URL, go, rows, sx, task_commit  # noqa: F401  (fixtures and helpers)
+from tests.test_push_repo_checks import URL, sx  # noqa: F401  (fixture)
 
 SECRET = "FAKE-SECRET"
 KEY = {"key": "~/.ssh/FAKE"}
@@ -42,16 +42,6 @@ def test_a_bad_value_on_the_main_push_is_refused_and_never_printed(env, key):
     assert run_git(env.bare, "rev-parse", "main") != sha
     assert SECRET not in everything(env, out, gone) and SECRET.lower() not in everything(env, out, gone).lower()
     assert env.bus.events and env.bus.events[-1]["kind"] == "push"
-
-
-@pytest.mark.parametrize("key", ["core.ignorecase", "core.sharedrepository"])
-def test_a_bad_value_on_the_task_push_is_refused_and_never_printed(sx, key):
-    task_commit(sx)
-    run_git(sx.repo, "config", key, SECRET)
-    out = go(sx)
-    assert out["outcome"] == "refused" and "not allowed" in out["reason"], out
-    assert run_git(sx.bare, "branch", "--list", "task/*") == ""
-    assert rows(sx) and SECRET.lower() not in everything(sx, out).lower()
 
 
 @pytest.mark.parametrize("key", TYPED)
@@ -151,24 +141,6 @@ def test_a_main_push_that_fails_with_secret_output_reports_a_category_an_exit_co
     assert env.actions() == ["push failed"] and env.bus.events[-1]["outcome"] == "failed"
 
 
-def test_a_task_push_that_fails_with_secret_output_reports_a_category_an_exit_code_and_a_hash(env):
-    env.configure(branches=["task/*"])
-    hook_rejecting(env.bare)
-    task_commit(env)
-    out = go(env)
-    assert out["outcome"] == "failed" and re.fullmatch(r"push failed \(exit \d+, id [0-9a-f]{8}\)", out["reason"]), out
-    assert SECRET.lower() not in everything(env, out).lower()
-    assert rows(env)[0]["detail"]["outcome"] == "failed"
-
-
-def test_an_ls_remote_that_fails_with_secret_output_reports_only_a_category(sx):
-    task_commit(sx)
-    failing_ssh(sx)
-    out = go(sx)
-    assert out["outcome"] == "failed" and re.fullmatch(r"ls-remote failed \(exit \d+, id [0-9a-f]{8}\)", out["reason"]), out
-    assert SECRET.lower() not in everything(sx, out).lower()
-
-
 def test_a_main_push_over_a_failing_ssh_reports_only_a_category(sx):
     sx.configure(remote=URL, branches=["main"])
     failing_ssh(sx)
@@ -185,16 +157,11 @@ def test_a_branch_delete_that_fails_with_secret_output_reports_only_a_category(s
 
 
 def test_an_exception_text_with_the_remote_is_not_reported(env, monkeypatch):
-    env.configure(branches=["main", "task/*"])
-    task_commit(env)
+    env.configure()
 
     def boom(*a, **k):
         raise push.subprocess.TimeoutExpired(["git", "push", f"https://x:{SECRET}@h/r.git"], 1)
     monkeypatch.setattr(push, "_git", boom)
-    out = go(env)
-    assert out["outcome"] == "failed" and "TimeoutExpired" in out["reason"]
-    assert SECRET not in everything(env, out)
-    env.bus.events.clear()
     main = env.run(env.commit())
     assert main["outcome"] == "failed" and "TimeoutExpired" in main["error"] and SECRET not in everything(env, main)
 
@@ -207,18 +174,6 @@ def test_a_delete_exception_text_with_the_remote_is_not_reported(sx, monkeypatch
     assert gone["outcome"] == "failed" and "TimeoutExpired" in gone["error"], gone
     assert SECRET not in everything(sx, gone)
     assert [r for r in audit.list_events(sx.conn, "p")[0] if r["action"] == "remote branch delete failed"]
-
-
-def test_an_audit_write_failure_with_secret_text_reports_only_its_type(env, monkeypatch):
-    env.configure(branches=["main", "task/*"])
-    task_commit(env)
-
-    def boom(*a, **k):
-        raise RuntimeError(f"https://x:{SECRET}@h/r.git")
-    monkeypatch.setattr(push.audit, "record", boom)
-    out = go(env)
-    assert "RuntimeError" in out["reason"], out
-    assert SECRET not in everything(env, out)
 
 
 def test_the_raw_output_goes_only_to_the_debug_log(env, caplog):
@@ -247,14 +202,53 @@ def test_any_other_section_is_named_other(key):
 
 
 def test_a_planted_section_is_not_in_the_reason_the_audit_or_the_bus(sx):
-    task_commit(sx)
     sha = sx.commit("main work")
     run_git(sx.repo, "config", "fakesecretxyz.token", "v")
-    out = go(sx)
-    assert out["outcome"] == "refused" and "other.* key" in out["reason"], out
     sx.configure(remote=URL, branches=["main", "task/*"])
     main = sx.run(sha)
     gone = push.delete_remote_branch(sx.conn, sx.project, "task/T-1", actor_type="human", actor_id="m")
-    assert main["outcome"] == "refused" and gone["outcome"] == "refused"
-    assert "fakesecret" not in everything(sx, out, main, gone).lower()
+    assert main["outcome"] == "refused" and "other.* key" in main["reason"], main
+    assert gone["outcome"] == "refused"
+    assert "fakesecret" not in everything(sx, main, gone).lower()
     assert sx.bus.events
+
+
+@pytest.mark.parametrize("gate", ["open", "closed"])
+@pytest.mark.parametrize("over,outcome", [({}, "pushed"), ({"branches": ["task/*"]}, "refused"), ({"remote": []}, "refused")],
+                         ids=["pushed", "not allowed", "no remote"])
+def test_a_main_push_whose_audit_row_cannot_be_written_keeps_its_outcome(env, monkeypatch, caplog, gate, over, outcome):  # noqa: F811
+    """The merge is done, so the push must not fail the request, and the error's own text stays out of the report."""
+    env.configure(**over)
+    if gate == "closed":
+        monkeypatch.setattr(push, "mirror_source", lambda project: None)
+        outcome = "refused"
+
+    def boom(*a, **k):
+        env.conn.execute("UPDATE project SET name = 'half written'")
+        raise OSError(f"disk full {SECRET}")
+    monkeypatch.setattr(push.audit, "record", boom)
+    sha = env.commit()
+    out = env.run(sha)
+    assert out["outcome"] == outcome and out["audit_error"] == "OSError"
+    assert (run_git(env.bare, "rev-parse", "main") == sha) is (outcome == "pushed")
+    assert SECRET not in everything(env, out) + caplog.text and not env.conn.in_transaction
+    assert [e["outcome"] for e in env.bus.events if e["kind"] == "push"] == [outcome]
+
+
+@pytest.mark.parametrize("gate,branch,outcome", [("open", "task/T-1", "deleted"), ("open", "main", "refused"),
+                                                 ("closed", "task/T-1", "refused")])
+def test_a_remote_delete_whose_audit_row_cannot_be_written_keeps_its_outcome(env, monkeypatch, caplog, gate, branch, outcome):  # noqa: F811
+    env.configure()
+    run_git(env.repo, "branch", "task/T-1")
+    run_git(env.repo, "push", "-q", "origin", "task/T-1")
+    if gate == "closed":
+        monkeypatch.setattr(push, "mirror_source", lambda project: None)
+
+    def boom(*a, **k):
+        env.conn.execute("UPDATE project SET name = 'half written'")
+        raise OSError(f"disk full {SECRET}")
+    monkeypatch.setattr(push.audit, "record", boom)
+    out = push.delete_remote_branch(env.conn, env.project, branch, actor_type="human", actor_id="m")
+    assert out["outcome"] == outcome and out["audit_error"] == "OSError"
+    assert ("task/T-1" not in run_git(env.bare, "branch", "--list", "task/T-1")) is (outcome == "deleted")
+    assert SECRET not in everything(env, out) + caplog.text and not env.conn.in_transaction

@@ -18,7 +18,7 @@ You need:
 - git 2.43 or newer (the range CI tests).
 - Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
 - [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below).
-- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts.
+- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
 
 macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
 
@@ -32,6 +32,12 @@ uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's 
 Open http://127.0.0.1:8765 in a browser.
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
+
+### Linux sandbox
+
+`bwrap` must be allowed to create user namespaces, also inside a sandbox it made: agent commands run in a sandbox inside a sandbox. Ubuntu 24.04 and later restrict this by default (AppArmor), so installing the packages is not enough there, and no agent run starts until an administrator allows it.
+
+Allow it for `bwrap` only. Do not turn the restriction off for the whole system. Restart moshpit afterwards. The commands for Ubuntu will be added here when they are tested.
 
 ### Sign-in
 
@@ -142,7 +148,8 @@ my-project:
   push:
     remote: git@github.com:example-org/my-project.git
     key: ~/.ssh/my_project_deploy       # moshpit passes this path to ssh and never reads the key
-    branches: [main]
+    branches: [main, task/*]
+    task_branches: false                # default false: push the branch of a task from the moshpit mirror
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
     server: plane
@@ -151,6 +158,7 @@ my-project:
     enabled: false                      # default true: post review rounds on the task's pull request
 ```
 
+- **Task branches:** off unless `push.task_branches` is `true`, and then `push.branches` must allow them too (`task/*`). Not used yet: no step pushes a task branch so far. A task branch also carries earlier approved work and moshpit's plan files that the server's main does not have yet. Before each push moshpit checks every commit that would leave for credentials, and one finding stops the push. It pushes from its own mirror of the project, never by force, and not while a person's stop, pause or hold is on. After Kill the amps nothing is pushed until the lead is started, also not for a task that a person started alone.
 - **Review posting:** on by default. Each review round goes on the task branch's open pull request as one review.
   - The verdict and summary are in the review body. Each finding on a line of the PR diff is an inline comment; the other findings are in the body. The review event is always a comment, because an account cannot approve its own pull request.
   - The review text is saved under `<data dir>/reviews/` when it arrives and posted from that file.

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -141,6 +141,8 @@ def init_db(path: Path | str) -> None:
             migrate_project_types(conn)
             if current < 30:
                 migrate_command_proposals(conn)
+            if current < 32:
+                migrate_repo_commands(conn)
             _widen_checks(conn, schema)
             conn.executescript(schema)  # indexes and triggers of rebuilt tables
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
@@ -162,7 +164,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v28 adds start_stop (a new table only).
     v29 adds the command store tables (new tables only) and turns old commands into proposals (see migrate_command_proposals).
     v30 adds proposals for commands synced before sync proposed them (data only: that migration runs again).
-    v31 adds stop_work, stop_lift, held_step and builder_note (new tables only)."""
+    v31 adds stop_work, stop_lift, held_step and builder_note (new tables only).
+    v32 adds repo_command (a new table) and fills it (see migrate_repo_commands)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -224,13 +227,14 @@ def migrate_project_types(conn: sqlite3.Connection) -> None:
 MIGRATED_REASON = "migrated: not approved"
 
 
-def migrate_command_proposals(conn: sqlite3.Connection) -> None:
-    """v29 and v30: project.setup_command, project.test_command and role.eval_command become proposals, never store
-    rows. An agent merge may have written them, and the database does not say who did, so the operator adopts each one.
-    The old columns stay. A text that was ever proposed for its command (pending, adopted or superseded) is skipped, so
-    a second run adds nothing; so is a text that splits to the stored argv (propose).
-    A value that cannot be a command (empty, too long, a NUL, a bad role id) is logged and skipped."""
-    from moshpit import commands
+# Still in the tables, but nothing writes them since v32 and only the migrations read them.
+OLD_COMMAND_COLUMNS = ("setup_command", "test_command", "eval_command")
+
+
+def _old_commands(conn: sqlite3.Connection) -> list[tuple[str, str, str, str, str | None]]:
+    """The values in the command columns that sync wrote before schema 32: project.setup_command, project.test_command
+    and role.eval_command, as (project, name, text, file, synced commit). Only the migrations read them; blank ones
+    are left out."""
     have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks some
     cols = ", ".join(c if c in have else f"NULL AS {c}" for c in ("setup_command", "test_command", "synced_commit"))
     found: list[tuple[str, str, str, str, str | None]] = []
@@ -243,9 +247,17 @@ def migrate_command_proposals(conn: sqlite3.Connection) -> None:
         if r["project_id"] in synced:
             found.append((r["project_id"], f"eval:{r['id']}", r["eval_command"], f".moshpit/roles/{r['id']}.md",
                           synced[r["project_id"]]))
-    for pid, name, text, source, commit in found:
-        if text is None or not text.strip():
-            continue
+    return [f for f in found if f[2] is not None and f[2].strip()]
+
+
+def migrate_command_proposals(conn: sqlite3.Connection) -> None:
+    """v29 and v30: the old command columns become proposals, never store rows. An agent merge may have written them,
+    and the database does not say who did, so the operator adopts each one.
+    The old columns stay. A text that was ever proposed for its command (pending, adopted or superseded) is skipped, so
+    a second run adds nothing; so is a text that splits to the stored argv (propose).
+    A value that cannot be a command (empty, too long, a NUL, a bad role id) is logged and skipped."""
+    from moshpit import commands
+    for pid, name, text, source, commit in _old_commands(conn):
         try:
             if conn.execute("SELECT 1 FROM command_proposal WHERE project_id = ? AND name = ? AND sha256 = ?",
                             (pid, name, commands.text_sha256(text))).fetchone():
@@ -256,27 +268,21 @@ def migrate_command_proposals(conn: sqlite3.Connection) -> None:
             log.warning("not migrated: %s of project %s (%s)", name, pid, e.code)
 
 
-def skipped_commands(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
-    """Old setup, test and eval values that cannot be a command, so they never became a proposal: name, text, and why.
-    A name that has a proposal or a stored command since is left out."""
+def migrate_repo_commands(conn: sqlite3.Connection) -> None:
+    """v32: fill repo_command as the last sync would have. Setup, test and eval come from the old columns. Acceptance
+    has no column: its newest proposal that is not superseded stands in until the next sync."""
     from moshpit import commands
-    old = conn.execute("SELECT setup_command, test_command FROM project WHERE id = ?", (project_id,)).fetchone()
-    found = [("setup", old["setup_command"]), ("test", old["test_command"])]
-    found += [(f"eval:{r['id']}", r["eval_command"]) for r in
-              conn.execute("SELECT id, eval_command FROM role WHERE project_id = ? ORDER BY id", (project_id,))]
-    handled = {r["name"] for r in conn.execute(
-        "SELECT name FROM command_proposal WHERE project_id = ? UNION SELECT name FROM project_command"
-        " WHERE project_id = ?", (project_id, project_id))}
-    out = []
-    for name, text in found:
-        if name in handled or text is None or not text.strip():
-            continue
+    found = _old_commands(conn) + [tuple(r) for r in conn.execute(
+        "SELECT project_id, name, text, source_file, source_commit FROM command_proposal WHERE id IN (SELECT MAX(id)"
+        " FROM command_proposal WHERE name = 'acceptance' AND state != 'superseded' GROUP BY project_id)")]
+    for pid, name, text, source, commit in found:
+        error = None
         try:
             commands.check_name(name)
             commands.offer(text)
         except commands.CommandError as e:
-            out.append({"name": name, "text": text, "code": e.code, "reason": e.message})
-    return out
+            error = e
+        commands.note_repo(conn, pid, name, text, source, commit, error)
 
 
 def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:

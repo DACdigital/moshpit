@@ -15,7 +15,6 @@ from tests.ui_routes import close_page, pump
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
-PENDING_LINE = "Adopting saves it; setup and tests still use the old value for now"
 CHANGED = "This proposal changed since you opened it"
 BLOCKED = "Agents run without the sandbox, so commands cannot be accepted. Start moshpit with the sandbox on."
 
@@ -49,8 +48,7 @@ def change(path, *statements, propose=()):
     conn = db.connect(path)
     conn.execute("DELETE FROM command_proposal")
     conn.execute("DELETE FROM project_command")
-    conn.execute("UPDATE project SET setup_command = NULL, test_command = NULL")
-    conn.execute("UPDATE role SET eval_command = NULL")
+    conn.execute("DELETE FROM repo_command")
     for sql, args in statements:
         conn.execute(sql, args)
     for name, text in propose:
@@ -97,7 +95,7 @@ def test_a_proposal_shows_its_line_and_what_would_be_stored(server, open_home):
     test = card.get_by_role("group", name="Proposed command test")
     assert test.locator(".cmd-argv li").all_inner_texts() == ["sh", "-c", "make a && make b"]
     assert "shell" in test.inner_text()
-    assert PENDING_LINE in card.inner_text()
+    assert "old value" not in card.inner_text()  # what is accepted is what runs
 
 
 def test_hidden_and_direction_characters_are_shown_and_nothing_is_reordered(server, open_home):
@@ -233,14 +231,20 @@ def test_adopt_is_off_while_a_save_is_on_its_way(server, open_home):
     card.get_by_text("Saved setup.").wait_for()
 
 
-def test_old_values_that_cannot_be_a_command_are_named_as_skipped(server, open_home):
-    change(server[1], ("UPDATE project SET test_command = ?", ("pytest {nope}\u200b",)))
+def test_repository_texts_that_cannot_be_a_command_are_named_as_skipped(server, open_home):
+    text = "pytest {nope}\u200b"
+    change(server[1])
+    conn = db.connect(server[1])
+    with pytest.raises(commands.CommandError) as e:
+        commands.offer(text)
+    commands.note_repo(conn, DEMO_ID, "test", text, ".moshpit/project.yaml", None, e.value)
+    conn.commit()
+    conn.close()
     _, card = open_home()
     skipped = card.get_by_role("group", name="Skipped command test")
     assert "pytest {nope}[U+200B]" in skipped.inner_text()
     assert "unknown placeholder {nope}" in skipped.inner_text()
     assert card.get_by_role("button").count() == 0
-    assert PENDING_LINE not in card.inner_text()  # nothing to adopt
 
 
 def test_with_the_sandbox_off_the_card_says_why_and_cannot_adopt(server, open_home, monkeypatch):
@@ -280,3 +284,193 @@ def test_long_commands_fit_the_screen_and_the_button_can_be_tapped(server, open_
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     if width < 480:
         assert button.bounding_box()["height"] >= 44
+
+
+def accept(path, name, *argv, offered=True):
+    """An accepted command; `offered`: the repository still has it."""
+    conn = db.connect(path)
+    commands.set(conn, DEMO_ID, name, list(argv), by="local")
+    if offered:
+        commands.note_repo(conn, DEMO_ID, name, " ".join(argv), ".moshpit/project.yaml", None)
+    conn.commit()
+    conn.close()
+
+
+def test_an_accepted_command_is_listed_and_one_the_repository_dropped_says_so(server, open_home):
+    change(server[1])
+    accept(server[1], "setup", "uv", "sync\u200b")
+    accept(server[1], "test", "pytest", offered=False)
+    page, review = open_home()
+    card = page.get_by_role("region", name="Accepted commands")
+    setup = card.get_by_role("group", name="Accepted command setup")
+    setup.wait_for()
+    assert setup.locator(".cmd-argv li").all_inner_texts() == ["uv", "sync[U+200B]"]
+    assert "no longer has it" not in setup.inner_text()
+    dropped = card.get_by_role("group", name="Accepted command test")
+    assert "The repository no longer has it. It stays required until you remove it." in dropped.inner_text()
+    assert review.count() == 0  # nothing waits
+
+
+def test_removing_asks_first_and_then_the_command_waits_again(server, open_home):
+    change(server[1])
+    accept(server[1], "setup", "uv", "sync")
+    page, review = open_home()
+    card = page.get_by_role("region", name="Accepted commands")
+    card.get_by_role("button", name="Remove setup").click()
+    card.get_by_role("button", name="Keep setup").click()
+    assert stored(server[1], "setup") == ["uv", "sync"]
+    card.get_by_role("button", name="Remove setup").click()
+    card.get_by_role("button", name="Yes, remove setup").click()
+    review.get_by_role("group", name="Proposed command setup").wait_for()
+    assert stored(server[1], "setup") is None
+    assert card.count() == 0
+
+
+def test_a_removal_that_is_refused_is_said(server, open_home):
+    change(server[1])
+    accept(server[1], "test", "pytest", offered=False)
+    page, _ = open_home()
+    card = page.get_by_role("region", name="Accepted commands")
+    page.route("**/commands/remove", lambda route: (change(server[1]), route.continue_()))  # removed in another window
+    card.get_by_role("button", name="Remove test").click()
+    card.get_by_role("button", name="Yes, remove test").click()
+    page.get_by_role("alert").filter(has_text="Not removed. no accepted command has this name").wait_for()
+
+
+def test_with_the_sandbox_off_nothing_can_be_removed_and_the_card_says_why(server, open_home, monkeypatch):
+    change(server[1])
+    accept(server[1], "setup", "uv", "sync")
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+    page, _ = open_home()
+    card = page.get_by_role("region", name="Accepted commands")
+    card.get_by_text(BLOCKED).wait_for()
+    assert card.get_by_role("button", name="Remove setup").is_disabled()
+
+
+def test_a_change_made_in_another_window_shows_at_once(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, review = open_home()
+    other, _ = open_home()
+    review.get_by_role("group", name="Proposed command setup").wait_for()
+    other.get_by_role("button", name="Adopt setup").click()
+    page.get_by_role("group", name="Accepted command setup").wait_for()
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_the_waiting_card_leads_to_the_command(server, open_home, width):
+    change(server[1], propose=[("setup", "uv run " + "x" * 300)])
+    page, review = open_home(width)
+    page.route("**/next", lambda route: route.fulfill(json={
+        "phase": "build", "phases": [], "progress": {"done": 0, "total": 0}, "waiting_on": "you",
+        "action": {"kind": "accept_command", "title": "1 ready task is waiting for you to accept the setup command",
+                   "detail": f"Accept it under {commands.WHERE}.", "screen": None, "primary": None}}))
+    page.reload()
+    go = page.get_by_role("button", name="Show the command")
+    go.click()
+    until(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == "Commands to review",
+          "the focus on the commands", pump=pump(page))
+    box = review.bounding_box()
+    assert 0 < box["y"] < 400  # its heading is in view too
+    if width < 480:
+        assert go.bounding_box()["height"] >= 44
+
+
+def test_accepted_commands_fit_a_phone_and_can_be_tapped(server, open_home):
+    change(server[1])
+    accept(server[1], "setup", "run", "x" * 300)
+    page, _ = open_home(360)
+    button = page.get_by_role("button", name="Remove setup")
+    button.wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert button.bounding_box()["height"] >= 44
+
+
+def test_remove_is_off_while_a_removal_is_on_its_way(server, open_home):
+    change(server[1])
+    accept(server[1], "test", "pytest", offered=False)
+    page, _ = open_home()
+    held = []
+    page.route("**/commands/remove", held.append)
+    page.get_by_role("button", name="Remove test").click()
+    yes = page.get_by_role("button", name="Yes, remove test")
+    yes.click()
+    until(lambda: held, "the request", pump=pump(page))
+    assert yes.is_disabled()
+    held[0].continue_()
+    page.get_by_role("group", name="Accepted command test").wait_for(state="detached")
+
+
+def test_a_card_about_something_else_has_no_button_to_the_commands(server, open_home):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, review = open_home()
+    review.wait_for()
+    page.get_by_role("region", name="Your move").wait_for()
+    assert page.get_by_role("button", name="Show the command").count() == 0
+
+
+def test_the_card_of_an_accepted_command_that_cannot_run_leads_to_it(server, open_home):
+    change(server[1])
+    accept(server[1], "setup", "make", "{port}")
+    conn = db.connect(server[1])
+    said = commands.refusal(conn, DEMO_ID, "setup")
+    conn.close()
+    page, review = open_home()
+    page.route("**/next", lambda route: route.fulfill(json={
+        "phase": "build", "phases": [], "progress": {"done": 0, "total": 0}, "waiting_on": "you",
+        "action": {"kind": "accept_command", "title": "1 ready task cannot start: the setup command cannot run",
+                   "detail": said, "screen": None, "primary": None}}))
+    page.reload()
+    page.get_by_role("group", name="Accepted command setup").wait_for()
+    assert review.count() == 0  # nothing to review: the jump goes to the command itself
+    page.get_by_role("button", name="Show the command").click()
+    until(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == "Accepted commands",
+          "the focus on the accepted commands", pump=pump(page))
+
+
+@pytest.mark.parametrize("where", ["here", "in another window"])
+def test_saved_is_not_said_once_the_command_is_removed(server, open_home, where):
+    change(server[1], propose=[("setup", "uv sync")])
+    conn = db.connect(server[1])
+    commands.note_repo(conn, DEMO_ID, "setup", "uv sync", ".moshpit/project.yaml", None)
+    conn.commit()
+    conn.close()
+    page, review = open_home()
+    page.get_by_role("button", name="Adopt setup").click()
+    review.get_by_text("Saved setup.").wait_for()
+    window = page if where == "here" else open_home()[0]
+    window.get_by_role("button", name="Remove setup").click()
+    window.get_by_role("button", name="Yes, remove setup").click()
+    review.get_by_role("group", name="Proposed command setup").wait_for()
+    assert review.get_by_text("Saved setup.").count() == 0
+
+
+@pytest.mark.parametrize("redrawn", [True, False])
+def test_a_command_that_changed_after_the_question_is_not_removed_unseen(server, open_home, redrawn):
+    change(server[1])
+    accept(server[1], "setup", "uv", "sync")
+    page, _ = open_home()
+    page.get_by_role("button", name="Remove setup").click()
+    yes = page.get_by_role("button", name="Yes, remove setup")
+    yes.wait_for()
+    if not redrawn:  # the page also loads the list by itself: held back until the click has happened in the page
+        page.evaluate("""() => {
+            const real = window.fetch
+            let clicked = false
+            document.addEventListener('click', () => { clicked = true }, true)
+            window.fetch = (url, ...rest) => clicked || !String(url).endsWith('/commands')
+                ? real(url, ...rest) : Promise.reject(new Error('not yet'))
+        }""")
+    accept(server[1], "setup", "make", "setup", offered=False)  # the store only: the page is not told
+    if redrawn:
+        something_happened(server)
+    else:
+        yes.click()  # the page still shows the old words
+    card = page.get_by_role("group", name="Accepted command setup")
+    card.get_by_role("alert").filter(has_text="This command changed since you asked").wait_for()
+    assert card.locator(".cmd-argv li").all_inner_texts() == ["make", "setup"]
+    assert stored(server[1], "setup") == ["make", "setup"] and yes.count() == 0
+    page.get_by_role("button", name="Remove setup").click()  # asked again, about the new words
+    assert card.get_by_role("alert").count() == 0
+    yes.click()
+    card.wait_for(state="detached")
+    assert stored(server[1], "setup") is None

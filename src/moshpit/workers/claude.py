@@ -64,8 +64,15 @@ from moshpit.workers.base import (
 log = logging.getLogger(__name__)
 
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")  # held to the workdir by the permission callback
+# The CLI itself allows these in the workdir, by a rule (`build_options`) in the run's own TMPDIR, and in a few folders
+# of its own config dir, which the deny rules close. It asks moshpit about other places, and the permission callback
+# refuses every such call.
+READ_TOOLS = ("Read", "Grep", "Glob", "LS", "NotebookRead")
+READ_REFUSED = "You may read only files in your project folder and your own temporary folder."
 GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
+# Off in every run: they change which folder is the workdir, of the run or of an agent it starts.
+WORKTREE_TOOLS = ("EnterWorktree", "ExitWorktree", "Workflow")
+ISOLATION_REFUSED = "A subagent works in your own project folder: start it without isolation."
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
 # Bash runs in the CLI sandbox (bubblewrap on Linux) unless MOSHPIT_BASH_SANDBOX=0. Package registries stay
 # reachable so builds can install dependencies.
@@ -333,15 +340,9 @@ def inside(workdir: str, path: str) -> bool:
     return p == root or root in p.parents
 
 
-def read_target(tool: str, tool_input: dict) -> str:
-    """The path a read tool looks at ('' means the workdir). For Glob, the fixed part of the pattern."""
-    path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
-    if tool == "Glob" and not path:
-        pattern = str(tool_input.get("pattern") or "")
-        fixed = pattern.split("*")[0].split("?")[0].split("[")[0].split("{")[0]
-        if fixed.startswith(("/", "~", "..")):
-            path = fixed.rsplit("/", 1)[0] or "/"
-    return path
+# The CLI's own words for a command it could not put in its sandbox. A command's output starts with "Exit code".
+_SANDBOX_DOWN = re.compile(r"Sandbox is (?:required|enabled) "
+                           r"(?:but failed to initialize|\(sandbox\.failIfUnavailable\) and stopped being available)")
 
 
 class SandboxUnavailable(RuntimeError):
@@ -370,6 +371,12 @@ def forge_mode_refusal() -> str | None:
     return None if sandbox_enabled() else FORGE_REFUSED
 
 
+def _nested_refusal(why: str) -> str:
+    """The action first: a run's error is cut at 200 characters."""
+    return ("Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. No run "
+            f"starts: agent commands need it and this system refuses it ({why})")
+
+
 def sandbox_status() -> dict:
     """Can agent Bash and project commands run in the sandbox on this machine? Checked at start and shown on home,
     so a missing tool is seen before the first run fails, not after. `notes` are non-blocking."""
@@ -395,6 +402,10 @@ def sandbox_status() -> dict:
         return {"ok": False, "enabled": True, "missing": [], "notes": notes,
                 "message": f"The sandbox cannot run: {why}. No agent run starts and no project command runs "
                            "until it can."}
+    usable, why = project_sandbox.nested_available()
+    if not usable:
+        return {"ok": False, "enabled": True, "missing": [], "notes": notes,
+                "message": f"{_nested_refusal(why)}. Project commands still run."}
     return {"ok": True, "enabled": True, "missing": [], "notes": notes, "message": None}
 
 
@@ -568,9 +579,13 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
     usable, why = project_sandbox.available()
     if not usable:
         raise SandboxUnavailable(f"the sandbox cannot run: {why}")
+    usable, why = project_sandbox.nested_available()
+    if not usable:
+        raise SandboxUnavailable(_nested_refusal(why))
     domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not _loopback_host(d)]
     # No localhost for Bash: the moshpit API, the MCP port and any dev server on this machine stay out of reach.
-    return ({"enabled": True, "autoAllowBashIfSandboxed": False, "allowUnsandboxedCommands": False,
+    return ({"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
+             "allowUnsandboxedCommands": False,
              "network": {"allowedDomains": domains, "allowUnixSockets": [], "allowLocalBinding": False}}, settings)
 
 
@@ -704,6 +719,9 @@ class ClaudeAdapter:
 
         async def keepalive(hook_input, _tool_use_id, _ctx):  # the Python SDK needs a PreToolUse hook
             # Hooks run before the allow rules, so this also covers pre-allowed Bash patterns.
+            if (hook_input or {}).get("tool_name") == "Agent" and ((hook_input or {}).get("tool_input") or {}).get("isolation"):
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": ISOLATION_REFUSED}}
             if (hook_input or {}).get("tool_name") == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
                 if len(command) > MAX_COMMAND:
@@ -764,10 +782,14 @@ class ClaudeAdapter:
             allowed_tools=[*(t for t in spec.allowed_tools if t.split("(")[0] not in GATED_TOOLS
                              and not ((spec.main_checkout or spec.mode == "plan") and t.split("(")[0] == "Bash")),
                            *moshpit_tools],
-            disallowed_tools=[*spec.disallowed_tools, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
+            disallowed_tools=[*spec.disallowed_tools, *WORKTREE_TOOLS, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
             env=cli_env,
+            # Text in a prompt stays text: much of it is written by agents or comes from other people, and the CLI
+            # must not read it as an instruction to itself. For every role and every sender, because messages are
+            # joined into one text. Commands typed in a message are plain text too.
+            verbatim_prompts=True,
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if sandbox:
@@ -779,6 +801,10 @@ class ClaudeAdapter:
                 sandbox["filesystem"] = {"allowWrite": own, "allowRead": own,
                                          "denyRead": [str(Path(spec.scratch).parent), *spec.closed_roots]}
             kw["sandbox"] = sandbox
+        if spec.scratch:  # the one place outside the workdir that the read tools may read
+            merged = json.loads(settings or "{}")
+            merged.setdefault("permissions", {})["allow"] = [f"Read(/{spec.scratch}/**)"]
+            settings = json.dumps(merged)
         if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
             pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
                       "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""}  # only the clean shell sets the marker
@@ -945,6 +971,9 @@ class ClaudeAdapter:
                 if isinstance(b, ToolResultBlock):
                     self._emit(sess, "tool_result", id=b.tool_use_id, ok=not b.is_error,
                                summary=_summary(b.content))
+                    if b.is_error and _SANDBOX_DOWN.match(_summary(b.content)):  # ends the run, see _run_turn
+                        raise SandboxUnavailable("the Bash sandbox did not start, so the run was stopped: check that "
+                                                 "bubblewrap and socat work on this machine")
         elif isinstance(msg, RateLimitEvent):
             self._emit(sess, "rate_limit", **rate_limit_data(msg.rate_limit_info))
         elif isinstance(msg, ResultMessage):
@@ -990,9 +1019,7 @@ class ClaudeAdapter:
             if path and not inside(sess.spec.workdir, path):
                 return PermissionResultDeny(message="Outside your worktree.")
         if tool in READ_TOOLS:
-            path = read_target(tool, tool_input)
-            if path and not inside(sess.spec.workdir, path):
-                return PermissionResultDeny(message=OUTSIDE_DENY)
+            return PermissionResultDeny(message=READ_REFUSED)
         if tool == "Bash" and read_only_bash(str(tool_input.get("command") or ""), sess.spec.workdir):
             # Plain reads. The prefix makes the root-relative check true: the command runs in the worktree root.
             return PermissionResultAllow(updated_input=in_root(tool_input, sess.spec.workdir, _read_only(sess.spec)))

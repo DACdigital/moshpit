@@ -29,7 +29,7 @@ function Versions({ v, disabled, onUse }: { v: PromptView; disabled: boolean; on
       <ol className="versions">
         {v.history.map((h, i) => (
           <li key={h.commit}>
-            <div><Time ts={h.at} />, {h.who ?? 'changed outside this editor'}{h.reason && <>: {h.reason}</>}{i === 0 && ' (current)'}</div>
+            <div><Time ts={h.at} />, {h.who ?? 'changed outside this editor'}{h.proposed_by && `, proposed by ${h.proposed_by}`}{h.reason && <>: {h.reason}</>}{i === 0 && ' (current)'}</div>
             {h.text === null
               ? <div>This text cannot be shown here.</div>
               : <details><summary>Text</summary><pre>{h.text || '(empty)'}</pre></details>}

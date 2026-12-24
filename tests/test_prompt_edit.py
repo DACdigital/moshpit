@@ -40,6 +40,7 @@ def api(tmp_path, repo, monkeypatch):
     sdk = FakeSDK()
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), FakeGate(),
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
+    app.state.runs.flow = app.state.flow
     with TestClient(app, base_url=LOCAL, headers=OWN) as c:
         c.sdk, c.repo, c.threads = sdk, repo, []
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201

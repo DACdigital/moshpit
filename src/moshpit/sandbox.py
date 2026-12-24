@@ -206,12 +206,12 @@ GH_FILES = ("hosts.yml", "config.yml")  # in $GH_CONFIG_DIR
 # settings and env values) and its copies in backups, and the prompt
 # history, pastes, file copies and debug logs: all hold secrets and client data. The one list, for the sandbox and the
 # read-only gate. daemon, ide and ssh hold control keys and connection tokens; jobs and the entries after it hold
-# conversation content, uploads or pushed settings. The notes, settings and skills of a config
+# conversation content, uploads, pushed settings, or the messages and notes of agents. The notes, settings and skills of a config
 # dir are not on it.
 HIDDEN_IN_CONFIG_DIR = ("projects", "todos", "sessions", ".credentials.json", "history.jsonl", "paste-cache",
                         "file-history", "debug", ".claude.json", "backups", "daemon", "ide", "ssh", "jobs",
                         "child-logs", "uploads", "image-cache", "feedback-bundles", "usage-data", "plans", "tasks",
-                        "remote-settings.json")
+                        "remote-settings.json", "teams", "agent-memory")
 SYSTEM_RO = ("/usr", "/opt")  # and /etc, entry by entry
 SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -333,8 +333,8 @@ def available() -> tuple[bool, str]:
                            capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=20)
         _probe[exe] = None if r.returncode == 0 else (
-            "bubblewrap cannot start a sandbox here (are unprivileged user namespaces off?): "
-            f"{short_reason(r.stderr)}")
+            "Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. It cannot "
+            f"start one here: {short_reason(r.stderr)}")
         if _probe[exe] is None:  # every source but the system dirs is bound by fd: a bwrap without it runs nothing
             fd = os.open("/usr", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
             try:
@@ -345,6 +345,24 @@ def available() -> tuple[bool, str]:
                 os.close(fd)
             _probe[exe] = None if r.returncode == 0 else NO_BIND_FD
     why = _probe[exe]
+    return (True, "") if why is None else (False, why)
+
+
+def nested_available() -> tuple[bool, str]:
+    """(True, "") when a sandbox can be made inside a bubblewrap sandbox here, else (False, why). Agent commands need
+    it: the CLI runs each one that way. One harmless command, with the CLI's namespace flags; the result is kept."""
+    bwrap, unshare = shutil.which("bwrap"), shutil.which("unshare")
+    if sys.platform != "linux" or not bwrap or not unshare:
+        return True, ""  # nothing to check with; a missing bwrap has its own refusal
+    key = f"nested {bwrap}"
+    if key not in _probe:
+        kept = ["--cap-add", "CAP_SETFCAP"] if os.geteuid() == 0 else []  # as the CLI does, to map root again
+        r = subprocess.run([bwrap, "--new-session", "--die-with-parent", "--unshare-user", "--unshare-net",
+                            "--unshare-pid", "--cap-drop", "ALL", *kept, "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
+                            "/proc", "--", unshare, "--user", "--map-root-user", "--mount", "--pid", "--fork", "true"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+        _probe[key] = None if r.returncode == 0 else short_reason(r.stderr)
+    why = _probe[key]
     return (True, "") if why is None else (False, why)
 
 

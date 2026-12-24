@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from moshpit import commands
 from moshpit.events import EventBus
 from moshpit.flow import next_action
 from moshpit.gates import approvals, questions, tasks
@@ -17,6 +18,7 @@ from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests.command_store import clear, set_command
 from tests.flow_env import BAD_ADD, GOOD_ADD, PLAN, builder, commit_in
 
 OLD = "2020-01-01T00:00:00+00:00"
@@ -31,8 +33,7 @@ def build_flow(build_api):
 
 def _clear_test_command(f):
     with f.c.app.state.flow.conn() as c:
-        c.execute("UPDATE project SET test_command = NULL WHERE id = 'demo'")
-        c.commit()
+        clear(c, "test")
 
 
 def test_a_review_step_that_fails_marks_the_task_and_tells_the_card_and_the_lead(build_flow):
@@ -72,7 +73,8 @@ def test_any_error_in_the_review_step_marks_the_task_stuck(build_flow, monkeypat
 def pid(conn, repo):
     write_template(repo, "Demo", "demo")
     sync_project(conn, repo)
-    conn.execute("UPDATE project SET current_phase = 'build', test_command = 'true' WHERE id = 'demo'")
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    set_command(conn, "test", "true")
     conn.commit()
     return "demo"
 
@@ -129,6 +131,11 @@ def _draft_spec(conn):
     conn.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES ('demo', 'R-1', 'body', 'draft')")
 
 
+def _waiting_setup(conn):
+    _task(conn, "ready")
+    commands.propose(conn, "demo", "setup", "make setup", None, None, "from the repository")
+
+
 # kind -> how to reach it. "pin" kinds already had a button to another screen before the rule: the case pins it.
 CARD_CASES = {
     "start": (lambda c: _phase(c, "discovery"), "pin"),
@@ -142,7 +149,8 @@ CARD_CASES = {
     "dispatch": (lambda c: _task(c, "ready"), "new"),
     "idle": (lambda c: _task(c, "done"), "new"),
     "stuck": (lambda c: _task(c, "stuck"), "new"),
-    "setup": (lambda c: c.execute("UPDATE project SET test_command = NULL WHERE id = 'demo'"), "new"),
+    "accept_command": (_waiting_setup, "new"),
+    "setup": (lambda c: clear(c, "test"), "new"),
 }
 # Kinds that need a running crew, a finished document or a design with screens: reaching them here would fake the
 # whole flow. They go through the same act() as the rest, which is the one place the rule is kept.

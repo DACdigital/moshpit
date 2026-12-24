@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, db, models, sandbox, seats, stops
+from moshpit import audit, commands, db, models, sandbox, seats, stops
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -1095,8 +1095,11 @@ class RunManager:
             raise RunError(409, "AGENT_BUSY", f"agent '{agent_id}' already has an active or queued run")
 
     def _make_worktree(self, c, project: dict, task: dict, actor_id: str) -> dict:
-        mgr = WorktreeManager(project["repo_path"], project["worktree_dir"], project["main_branch"],
-                              project["setup_command"])
+        try:
+            setup = commands.runnable(c, project["id"], "setup")
+        except commands.CommandError as e:
+            raise RunError(409, e.code, e.message)
+        mgr = WorktreeManager(project["repo_path"], project["worktree_dir"], project["main_branch"], setup)
         try:
             wt = mgr.create(task["id"])
         except WorktreeError as e:
@@ -2948,6 +2951,15 @@ class _Tools:
             return (f"Not recorded: already decided in {d['id']} ({d['kind']}): {d['answer']}. "
                     "Do not propose it again; propose something the decisions do not cover.")
         return f"Recorded as {a['id']} for the PO. You change nothing yourself."
+
+    async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str:
+        lv = self.lv
+        a = await asyncio.to_thread(self._flow().propose_prompt, lv.project_id, lv.agent_id, lv.run_id, kind, id, text,
+                                    reason, lead=lv.lead)  # git, and it may wait for the repo lock
+        if a["status"] == "approved":
+            return f"{a['id']}: applied. A run that starts from now on gets the new text."
+        return (f"{a['id']} waits for the {a['mode']}. Nothing has changed yet. Go on with your work; the decision comes "
+                "as a message.")
 
     async def add_dependency(self, package: str, version: str, reason: str, dev: bool) -> str:
         lv = self.lv

@@ -209,6 +209,7 @@ table.t td { padding: 8px 10px; border-bottom: 1px solid rgba(128,128,150,.2); v
 table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.t tr.epic td { background: var(--panel-hi); font-weight: 700; }
 table.t tfoot td { font-weight: 700; border-top: 2px solid var(--seam-soft); }
+table.cmp td .rl { white-space: nowrap; }
 table.cmp td.best { color: var(--acid); font-weight: 700; }
 table.cmp td.best .i { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 .prio { display: inline-block; padding: 2px 6px; border-radius: 3px; font: 700 11px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; border: 1.5px solid currentColor; }
@@ -366,14 +367,16 @@ a.chip { text-decoration: none; }
 .cmd-line { display: block; background: var(--well); border-radius: 4px; padding: 8px 10px; margin-bottom: 6px; }
 .cmd-argv { margin: 4px 0 6px; padding-left: 1.8em; }
 .cmd-argv code { background: var(--well); border-radius: 3px; padding: 0 4px; }
-.cmd-adopt { margin-top: 8px; }
+.cmd-act { margin-top: 8px; }
+.cmds { scroll-margin-top: 72px; }  /* the jump to it keeps its heading in view */
 
 /* remember a decision, batch spec review */
 .remember { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 0.9em; }
 .remember label { display: flex; gap: 6px; align-items: center; min-height: 44px; }
 .remember input[type="text"], .remember input:not([type]) { flex: 1 1 220px; min-width: 0; min-height: 36px; }
 pre.diff { margin: 8px 0; padding: 8px; max-height: 420px; overflow: auto; white-space: pre; background: var(--card-2); border-radius: 4px; font-size: 0.85em; }
-.agentview pre.diff { white-space: pre-wrap; }  /* prose: a long line must be readable on a phone */
+.agentview pre.diff, .promptchange pre.diff { white-space: pre-wrap; overflow-wrap: anywhere; }  /* prose: a long line must be readable on a phone */
+.pass:not(.done) .promptchange pre.diff { max-height: none; }  /* the person approves all of it: no line may hide in a scroll box */
 pre.diff .add { color: var(--acid); }
 pre.diff .del { color: var(--danger); }
 

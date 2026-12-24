@@ -15,7 +15,8 @@ ready ([rule](../../../docs/worker-brief-template.md)).
 - Run only the tests for the code you changed. The full suite runs in CI and is the final gate.
 - Run tests only with `scripts/test.sh [pytest args]`. It sets a memory cap and a
   per-test timeout. Do not call `pytest` directly.
-- Give your own temp folder: `--basetemp=<your tmp dir>/pt`.
+- Do not pass `--basetemp`: `scripts/test.sh` makes the temp folder (in memory when there is
+  room) and deletes it.
 - Never read from a device or a pipe (for example `/dev/zero`) in a test without a byte
   limit and a timeout.
 

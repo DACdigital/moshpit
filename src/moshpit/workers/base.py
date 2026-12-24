@@ -53,7 +53,7 @@ class RunSpec:
     # denies every other connector tool and every other MCP server. None: full MCP isolation.
     connectors: tuple | None = None
     # Paths the run must not read: moshpit itself, its data, other projects (runs/manager.deny_read).
-    # The file tools are held to the workdir anyway; this also covers Bash through the CLI sandbox.
+    # The read tools are held to the workdir and `scratch` anyway; this also covers Bash through the CLI sandbox.
     deny_read: tuple[str, ...] = ()
     # Hosts sandboxed Bash may reach; None: the moshpit default (D-29).
     sandbox_hosts: tuple[str, ...] | None = None
