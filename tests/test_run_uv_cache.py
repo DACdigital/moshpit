@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import zipfile
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from moshpit import db
 from moshpit.api import create_app
-from moshpit.runs import uvcache
+from moshpit.runs import scratch, uvcache
 from moshpit.runs.manager import RunManager
 from tests.fakes import FakeSDK
 from tests.run_env import Env, FakeGate, OkAdapter
@@ -268,3 +269,123 @@ def test_a_cache_folder_swapped_for_a_link_starts_no_run(env, tmp_path):
 def test_a_manager_with_no_event_bus_has_no_tasks_to_watch(env):
     quiet = RunManager(env.db_path, None, env.mgr.adapter, env.gate, env.mgr.data_dir)
     run(asyncio.wait_for(quiet.watch_tasks(), 5))
+
+
+@pytest.fixture
+def deep_and_closed():
+    """Fill a folder with one very long chain of folders and close the folder itself."""
+    made: list[Path] = []
+
+    def fill(top: Path) -> None:
+        made.append(top)
+        fd = os.open(top, os.O_RDONLY)
+        for _ in range(1500):  # by fd: the whole path is longer than a path may be
+            os.mkdir("d", dir_fd=fd)
+            below = os.open("d", os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        os.close(fd)
+        top.chmod(0)
+
+    yield fill
+    for top in made:
+        if top.exists():
+            top.chmod(0o700)
+            subprocess.run(["rm", "-rf", str(top)], check=True, timeout=60)
+
+
+@pytest.mark.parametrize("root", ["scratch", "uv-cache"])
+def test_the_app_starts_with_a_very_deep_closed_folder_in_a_root(tmp_path, monkeypatch, deep_and_closed, root):
+    monkeypatch.setenv("HOME", str(tmp_path))  # the app keeps its data in ~/.moshpit
+    data = tmp_path / ".moshpit"
+    p, lock = scratch.create(data) if root == "scratch" else uvcache.open_task(data, "demo", "T-1")
+    os.close(lock)
+    deep_and_closed(p)
+    with TestClient(create_app(tmp_path / "app.db")) as c:
+        assert c.get("/v1/health").status_code == 200
+
+
+def test_a_very_deep_closed_cache_stops_no_cleanup_of_the_others(env, deep_and_closed):
+    names = {t: uvcache.name("demo", env.task(t, status="done")) for t in ("one", "two", "three")}
+    cache_root(env).mkdir(parents=True, mode=0o700)
+    for n in names.values():
+        (cache_root(env) / n).mkdir()
+    deep_and_closed(cache_root(env) / names["two"])
+    run(env.mgr.prune_caches())
+    assert set(caches(env)) <= {names["two"]}
+
+
+def test_a_run_starts_on_a_very_deep_closed_cache(env, deep_and_closed):
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+    cache, lock = uvcache.open_task(env.mgr.data_dir, "demo", tid)
+    os.close(lock)
+    deep_and_closed(cache)
+
+    async def go():
+        r = await env.mgr.start_run("demo", "A-05", tid)
+        await ended(env, r["id"])
+        return r["id"]
+
+    rid = run(go())
+    assert env.sdk.clients and env.run(rid)["status"] != "failed", env.events(rid, "error")
+
+
+def test_opening_a_cache_again_marks_it_as_used(env):
+    mb = 1 << 20
+    again, idle = cache_of(env, "T-1", mb, 100), cache_of(env, "T-2", mb, 200)
+    _, lock = uvcache.open_task(env.mgr.data_dir, "demo", "T-1")
+    os.close(lock)
+    uvcache.prune(env.mgr.data_dir, keep={again, idle}, total_cap=mb + mb // 2)
+    assert caches(env) == [again]
+
+
+def test_the_end_of_a_run_prunes_what_a_missed_event_left(env):
+    env.sdk.behavior = finish_behavior()
+    tid, over = env.task(), env.task("Add sub()", status="done")
+    left = cache_of(env, over, 10, 100)
+
+    async def go():
+        r = await env.mgr.start_run("demo", "A-05", tid)
+        await ended(env, r["id"])
+        await env.until(lambda: left not in caches(env), what="the cache of the finished task to go")
+
+    run(go())
+    assert caches(env) == [uvcache.name("demo", tid)]
+
+
+def test_a_run_that_starts_during_a_prune_waits_for_it(env, monkeypatch):
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+    cache = cache_root(env) / cache_of(env, tid, 10, 100)
+    holding, go_on, real = threading.Event(), threading.Event(), uvcache.prune
+
+    def held_prune(*args, **kw):  # patched: nothing outside can stop a prune in the middle of a removal
+        fd = scratch.take(cache)
+        holding.set()
+        go_on.wait(30)
+        if fd is not None:
+            os.close(fd)
+        real(*args, **kw)
+
+    monkeypatch.setattr(uvcache, "prune", held_prune)
+
+    async def go():
+        pruning = asyncio.create_task(env.mgr.prune_caches())
+        await env.until(holding.is_set)
+        starting = asyncio.create_task(env.mgr.start_run("demo", "A-05", tid))
+        scratches = scratch.root(env.mgr.data_dir)
+        await env.until(lambda: scratches.exists() and any(scratches.iterdir()), what="the run to reach its folders")
+        await env.settle()
+        assert not env.sdk.clients
+        go_on.set()
+        await pruning
+        r = await starting
+        await ended(env, r["id"])
+        return r["id"]
+
+    try:
+        rid = run(go())
+    finally:
+        go_on.set()
+    assert env.sdk.clients and env.run(rid)["status"] != "failed", env.events(rid, "error")
