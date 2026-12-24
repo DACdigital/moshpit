@@ -265,6 +265,23 @@ def test_a_start_failing_after_the_run_row_exists_still_ends_the_run(env, monkey
     run(go())
 
 
+def test_a_failed_reviewer_start_on_a_task_without_a_role_is_stuck(env, monkeypatch):
+    """Such a task is not in review, so the reviewer takes it like any other agent."""
+    tid = env.task()
+
+    async def refuse(spec):
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(env.mgr.adapter, "start", refuse)
+
+    async def go():
+        await env.mgr.start_run("demo", "A-07", tid)
+        await env.until(lambda: not env.mgr.live and not env.mgr._launching, what="the start failed")
+
+    run(go())
+    assert task_row(env, tid)["status"] == "stuck" and task_row(env, tid)["agent_id"] == "A-07"
+
+
 def test_an_immediate_start_failing_after_the_run_row_exists_sticks_the_task(env, monkeypatch):
     tid = env.task()
 

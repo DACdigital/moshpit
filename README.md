@@ -146,7 +146,8 @@ my-project:
   push:
     remote: git@github.com:example-org/my-project.git
     key: ~/.ssh/my_project_deploy       # moshpit passes this path to ssh and never reads the key
-    branches: [main]
+    branches: [main, task/*]
+    task_branches: false                # default false: push the branch of a task from the moshpit mirror
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
     server: plane
@@ -155,6 +156,7 @@ my-project:
     enabled: false                      # default true: post review rounds on the task's pull request
 ```
 
+- **Task branches:** off unless `push.task_branches` is `true`, and then `push.branches` must allow them too (`task/*`). Not used yet: no step pushes a task branch so far. A task branch also carries earlier approved work and moshpit's plan files that the server's main does not have yet. Before each push moshpit checks every commit that would leave for credentials, and one finding stops the push. It pushes from its own mirror of the project, never by force, and not while a person's stop, pause or hold is on. After Kill the amps nothing is pushed until the lead is started, also not for a task that a person started alone.
 - **Review posting:** on by default. Each review round goes on the task branch's open pull request as one review.
   - The verdict and summary are in the review body. Each finding on a line of the PR diff is an inline comment; the other findings are in the body. The review event is always a comment, because an account cannot approve its own pull request.
   - The review text is saved under `<data dir>/reviews/` when it arrives and posted from that file.
