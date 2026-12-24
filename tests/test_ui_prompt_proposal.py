@@ -1,6 +1,8 @@
 """An agent proposes a prompt change with its tool, a person sees all of it and decides, and the next run gets the text.
 On a phone and on a desktop, on the real server with a fake agent SDK."""
 
+from moshpit import db
+from moshpit.gates import approvals
 from tests.conftest import run_git
 from tests.test_prompt_proposal_tool import caller
 from tests.test_ui_prompt_edit import ROLE_FILE, browser, page, site  # noqa: F401
@@ -105,3 +107,42 @@ def test_a_change_applied_without_a_person_is_shown_and_undone(site, page):  # n
     dialog.get_by_role("button", name="Reverse").click()
     expect(c.locator(".verdict")).to_have_text("reversed")
     assert now(site)["text"] == old
+
+
+def test_reverse_is_offered_only_where_it_does_something(site, page):  # noqa: F811
+    """The server never reverses a person's own decision, and a rejected prompt change wrote nothing to take back."""
+    from playwright.sync_api import expect
+
+    set_gate(site, "lead")
+    url, propose = "/v1/projects/demo/approvals", tool(site)
+
+    def new_role(name):
+        r = site.http.post(url, json={"gate": "role", "title": name, "agent_id": WORKER, "payload": {"role": {"id": "x"}}})
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    def lead(aid, outcome):
+        with db.connect(site.app.state.db_path) as c:
+            approvals.decide(c, site.app.state.bus, "demo", aid, outcome, decider_kind="lead", decider_id="A-01", note="fine")
+
+    def person(aid, outcome):
+        assert site.http.post(f"{url}/{aid}/take-over").status_code == 200
+        r = site.http.post(f"{url}/{aid}/decide", json={"outcome": outcome, "note": "fine"})
+        assert r.status_code == 200, r.text
+
+    def proposed(text):
+        said, error = propose(text)
+        assert not error, said
+        return said.split()[0]
+    rows = []
+    for who in (lead, person):
+        for outcome in ("approve", "reject"):
+            title = f"New role, {who.__name__} {outcome}"
+            who(new_role(title), outcome)
+            rows.append((title, 1 if who is lead else 0))
+    lead(proposed("Skip the tests."), "reject")
+    rows.append(("Prompt change: role backend-dev", 0))
+    for title, buttons in rows:
+        c = card(page, site, title)
+        expect(c.locator(".verdict")).to_be_visible()
+        assert c.get_by_role("button", name="Reverse").count() == buttons, title
