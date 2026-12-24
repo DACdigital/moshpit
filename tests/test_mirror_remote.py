@@ -576,22 +576,24 @@ def test_a_server_without_that_main_is_refused(made, data, key, remote, file_sea
     assert e.value.category == "no_server_main"
 
 
+def _block(ref: Path, sha: str) -> None:
+    """A folder where the ref's file goes, so the ref cannot be written."""
+    ref.mkdir(parents=True)
+    (ref / "x").write_text(sha + "\n")
+
+
 def test_a_pushed_record_that_cannot_be_written_is_a_git_failure(made, data, remote):
     sha, ref = put_task_branch(made, remote), "refs/heads/task/a"
-    lock = made / f"{mirror_remote._pushed_ref(REMOTE_URL, ref)}.lock"  # what a crashed git leaves behind
-    lock.parent.mkdir(parents=True)
-    lock.touch()
+    _block(made / mirror_remote._pushed_ref(REMOTE_URL, ref), sha)
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.set_pushed(data, PID, MAIN, remote=REMOTE_URL, ref=ref, sha=sha)
     assert e.value.category == "git_failed"
 
 
 def test_a_main_that_cannot_be_noted_as_seen_is_refused(made, data, key, remote, file_seam):
-    put_task_branch(made, remote)  # brings the server's main into the mirror
+    sha = put_task_branch(made, remote)  # brings the server's main into the mirror
     mirror_remote.trust_host(data, PID, KEY_LINE, confirmed_fingerprint=KEY_FPR)
-    lock = made / f"{mirror_remote._seen_ref(f'file://{remote}')}.lock"  # what a crashed git leaves behind
-    lock.parent.mkdir(parents=True)
-    lock.touch()
+    _block(made / mirror_remote._seen_ref(f"file://{remote}"), sha)
     with pytest.raises(mirror.MirrorUnavailable) as e:
         mirror_remote.server_main(data, PID, MAIN, remote=f"file://{remote}", key=key)
     assert e.value.category == "git_failed"
@@ -793,8 +795,11 @@ PUBLIC = {
     "remote_host": lambda d, key: mirror_remote.remote_host(REMOTE_URL),
     "scan_host_key": lambda d, key: mirror_remote.scan_host_key("fake.invalid", 22),
     "pinned_host_key": lambda d, key: mirror_remote.pinned_host_key(d, PID),
+    # the forge's side of `mirror setup`: tests/test_mirror_setup.py
+    "check_access": lambda d, key: mirror_remote.check_access(d, PID, key),
+    "fetch_main": lambda d, key: mirror_remote.fetch_main(d, PID, MAIN, remote=REMOTE_URL, key=key),
 }
-NETWORK = ["ls_remote", "push_ref", "server_main"]
+NETWORK = ["ls_remote", "push_ref", "server_main", "fetch_main"]
 LOCAL = ["pushed_sha", "set_pushed", "check_ready", "contains", "count_ahead"]  # on the mirror only
 
 
@@ -812,7 +817,7 @@ def test_the_table_names_every_public_function_of_the_remote_side():
 @pytest.mark.parametrize("entry,arg,category", [
     *((e, "nul", "unreadable") for e in ["trust_host", *LOCAL, *NETWORK]),
     *((e, None, "unreadable") for e in ["known_hosts_path", "known_hosts_file", "pinned_host_key", "trust_host",
-                                        *LOCAL, *NETWORK]),
+                                        "check_access", *LOCAL, *NETWORK]),
     ("host_key_fingerprint", None, "host_key"),
 ])
 def test_an_odd_data_dir_or_line_is_a_fixed_category(entry, arg, category, data, key, tmp_path):
@@ -879,7 +884,7 @@ ITS_OWN = {gitsafe.HostKeyNotTrusted: "host_key", gitsafe.KeyFileRefused: "bad_k
 def _fails_with(cls: type):
     def call(*args, **kwargs):
         if cls in (gitsafe.RunnerTimeout, gitsafe.OutputTooLarge, gitsafe.AgentRepoRefused, gitsafe.SshPathRefused,
-                   gitsafe.KeyFileRefused):
+                   gitsafe.KeyFileRefused, gitsafe.PackTooLarge):
             raise cls()
         raise cls("/host/secret/path")
     return call

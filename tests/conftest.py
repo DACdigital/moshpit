@@ -159,10 +159,18 @@ def _forge_scope(tmp_path):
 @pytest.fixture(autouse=True)
 def _no_real_cli(monkeypatch):
     """Tests never look for the real claude CLI: the adapter gets a fixed absolute path (a test that runs a fake CLI
-    sets its own)."""
+    sets its own). That path is no program, so its version is answered here; every other one is really asked."""
     from moshpit.workers import claude
 
     monkeypatch.setattr(claude, "resolve_cli", lambda: "/FAKE/claude")
+    real = claude.cli_version_line
+
+    async def version_line(cli_path, env, timeout):
+        if env["MOSHPIT_CHILD_CLI"] == "/FAKE/claude":
+            return ".".join(map(str, claude.MIN_CLI)).encode()
+        return await real(cli_path, env, timeout)
+
+    monkeypatch.setattr(claude, "cli_version_line", version_line)
 
 
 @pytest.fixture(autouse=True)

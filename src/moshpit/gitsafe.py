@@ -215,6 +215,14 @@ class AgentRepoRefused(RunnerError):
         super().__init__(self.TEXT)
 
 
+class PackTooLarge(RunnerError):
+    """An import sent more than IMPORT_MAX_BYTES: the upload was stopped."""
+    TEXT = "the project repo's history is larger than the import limit"
+
+    def __init__(self) -> None:
+        super().__init__(self.TEXT)
+
+
 class ScratchRefused(RunnerError):
     """A scratch dir the caller named is not an empty private directory of this user."""
 
@@ -280,6 +288,9 @@ _RANGE = re.compile(rf"{_SHA}\.\.{_SHA}")
 _REFNAME = re.compile(_WORD + r"(?:\^\{(?:commit|tree)\})?")
 _LOCAL_REF = re.compile(r"refs/(?:heads|moshpit)/" + _WORD)
 _INCOMING = re.compile(rf"refs/moshpit/incoming/{_SEG}")
+_SCRATCH = re.compile(rf"refs/moshpit/(?:incoming/{_SEG}|holding/main|forge/main|compared/main)")  # the only refs ever deleted
+_NOT_SHA = re.compile(rf"\^{_SHA}")
+_FORGE_SPEC = re.compile(rf"refs/heads/{_SEG}(?:/{_SEG})*:refs/moshpit/forge/main")  # one branch, no `+`
 _HEAD = re.compile(r"HEAD")
 _PRUNE = re.compile(r"(?:now|[0-9]{1,3}\.(?:days?|hours?|minutes?)\.ago)")
 _USER = r"[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*"
@@ -332,6 +343,11 @@ def _refs_push(refs: Sequence[str], protocols: Sequence[str]) -> None:
         raise ArgRefused("push takes an allowed remote URL and `<sha>:refs/heads/task/<id>` refspecs")
 
 
+def _refs_fetch(refs: Sequence[str], protocols: Sequence[str]) -> None:
+    if len(refs) != 2 or not _url_ok(refs[0], protocols) or not _FORGE_SPEC.fullmatch(refs[1]):
+        raise ArgRefused("fetch takes an allowed remote URL and the forge main refspec")
+
+
 class _Sub:
     """What one subcommand accepts after its name. The refs slot is closed unless the row names a grammar for it."""
 
@@ -372,6 +388,9 @@ class _Sub:
             raise ArgRefused(f"this call needs {', '.join(sorted(self.need - seen))}")
 
 
+_FETCH_FLAGS = ("--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc",
+                "--no-auto-maintenance")
+_FSCK = ("-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "-c", "submodule.recurse=false")
 _DIFF_FLAGS = ("--stat", "--name-only", "--name-status", "--no-color", "-p")
 _SUBS_MIRROR: dict[str, _Sub] = {
     "rev-parse": _Sub(flags=("--verify", "--quiet", "--is-bare-repository", "--abbrev-ref"), words=(_HEAD,),
@@ -380,6 +399,7 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "log": _Sub(flags=("--oneline", "-p", "--no-color", "--name-only", "--name-status", "--stat",
                        "-m", "--text", "--no-renames", "-U0"),  # the last four: the push scan reads every added byte
                 eq={"--format": _LOG_FORMAT, "--max-count": _NUM}, sep={"-n": _NUM}, paths=True, refs=_refs_log),
+    "rev-list": _Sub(shapes=((re.compile("--count"), _SHA_RE), (re.compile("--count"), _SHA_RE, _NOT_SHA))),
     "merge-base": _Sub(shapes=((re.compile("--is-ancestor"), _SHA_RE, _SHA_RE),
                                (_SHA_RE, _SHA_RE))),  # the plain form: do two commits share history
     "show": _Sub(flags=("--stat", "-p", "--no-color", "--name-only", "--oneline"), eq={"--format": _LOG_FORMAT},
@@ -392,19 +412,20 @@ _SUBS_MIRROR: dict[str, _Sub] = {
     "commit-tree": _Sub(sep={"-m": _MESSAGE, "-p": _SHA_RE}, refs=_refs_names),
     "update-ref": _Sub(shapes=(  # these words only: no refs slot
         (_LOCAL_REF, _SHA_RE), (_LOCAL_REF, _SHA_RE, _SHA_RE),
-        (re.compile("-d"), _INCOMING),  # the import's scratch ref is the only one deleted
+        (re.compile("-d"), _SCRATCH),  # moshpit's own passing refs: never a branch
     )),
     "merge-tree": _Sub(flags=("--write-tree", "-z"), refs=_refs_names),
     "gc": _Sub(flags=("--quiet",), eq={"--prune": _PRUNE}),
     "for-each-ref": _Sub(eq={"--format": _REF_FORMAT}, refs=_refs_names),
     "symbolic-ref": _Sub(words=(_HEAD,)),
     "fsck": _Sub(flags=("--strict",)),
-    # No fetch, no clone, no pull: host git never reads an agent repo (an upload-pack on it follows its alternates).
+    # No fetch (the forge's is in remote mode), no clone, no pull: host git never reads an agent repo (an upload-pack on it follows its alternates).
     # Agent commits come in only through `fetch_import`, whose upload side runs in the sandbox.
 }
 _SUBS_REMOTE: dict[str, _Sub] = {
     "ls-remote": _Sub(flags=("--refs",), refs=_refs_ls_remote),
     "push": _Sub(refs=_refs_push),
+    "fetch": _Sub(flags=_FETCH_FLAGS, need=_FETCH_FLAGS, refs=_refs_fetch),  # the forge's main into the mirror
 }
 # Agent mode: the operation (the spec 4.1 table) picks the subcommands, and below, the mounts.
 _SUBS_AGENT: dict[str, dict[str, _Sub]] = {
@@ -467,7 +488,7 @@ def _build(prog: str, mode: str, args: Sequence[str], refs: Sequence[str], paths
     sub, rest = args[0], list(args[1:])
     if sub in DIFF_LIKE:
         rest = ["--no-textconv", "--no-ext-diff", *rest]
-    argv = [prog, *fixed_options(protocols), sub, *rest, *refs]
+    argv = [prog, *fixed_options(protocols), *(_FSCK if sub == "fetch" else ()), sub, *rest, *refs]
     if paths:
         argv += ["--", *paths]
     return argv
@@ -826,17 +847,18 @@ def scan_host_keys(host: str, port: int, *, timeout: float = 30) -> str:
 
 IMPORT_URL = "file:///moshpit-agent-repo"  # names no repo: what is read is decided by the upload command alone
 _UPLOAD_WRAPPER = Path(__file__).resolve().with_name("upload_pack_wrapper.py")
+IMPORT_MAX_BYTES = 2 * 1024**3  # what one import may send (compressed): the mirror is on moshpit's own disk
 
 
 def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, data_dir: Path | str,
                  timeout: float = 300) -> subprocess.CompletedProcess:
     """Fetch exactly the commit `sha` of the agent repo `repo` into the mirror's `dest` (`refs/moshpit/incoming/<id>`).
-    The only fetch moshpit's host git makes, and no caller chooses its URL or upload command. The upload side runs
+    The only fetch from an agent repo; no caller chooses its URL or upload command. The upload side runs
     `upload-pack` inside the project-command sandbox (operation `upload`: the repo read-only, no network, the data dir
     hidden), so whatever the repo's links, alternates or config name, only what an agent could read itself comes out.
     Every received object is checked. A failed fetch is a non-zero return code, not an exception.
-    Raises ArgRefused, GitTooOld, MirrorRefused, SandboxUnavailable, AgentRepoRefused, RunnerTimeout and
-    OutputTooLarge."""
+    Raises ArgRefused, GitTooOld, MirrorRefused, SandboxUnavailable, AgentRepoRefused, RunnerTimeout,
+    OutputTooLarge and PackTooLarge (the upload is over IMPORT_MAX_BYTES)."""
     _limits(timeout, MAX_OUTPUT)
     if not _SHA_RE.fullmatch(sha) or not _INCOMING.fullmatch(dest):
         raise ArgRefused("an import takes a full commit sha and an incoming ref")
@@ -863,13 +885,18 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
         except (sandbox.BindRefused, ValueError):
             raise AgentRepoRefused from None
         with _scratch_dir(None) as sc, _scratch_dir(None) as plan:  # HOME stays empty; the command sits beside it
-            write_new_under(plan, (), "upload.json", json.dumps(boxed).encode())
+            over = plan / "over"  # the wrapper makes it when it stops an upload
+            spec = {"command": boxed, "max_bytes": IMPORT_MAX_BYTES, "over": str(over)}
+            write_new_under(plan, (), "upload.json", json.dumps(spec).encode())
             wrapper = shlex.join([sys.executable, "-I", str(_UPLOAD_WRAPPER), str(plan / "upload.json")])
             argv = ["git", *fixed_options(("file",)), "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
                     "-c", "submodule.recurse=false", "fetch", "--no-tags", "--no-write-fetch-head",
                     "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance", f"--upload-pack={wrapper}",
                     IMPORT_URL, f"{sha}:{dest}"]
-            return _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
+            done = _spawn(argv, fixed_env("mirror", m, sc), sc, None, timeout, MAX_OUTPUT, pass_fds=fds)
+            if over.exists():
+                raise PackTooLarge
+            return done
     finally:
         for fd in fds:
             os.close(fd)
