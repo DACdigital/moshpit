@@ -11,9 +11,9 @@ Files (all under `<data dir>/mirrors/`, a 0700 dir):
                 during a sync, and `flock` works on a read-only fd);
 - `<id>.push.lock`  the push lock: one push (later also a remote branch delete) of the project at a time.
 
-Lock order, always: the push lock, then `REPO_LOCK`, then the flock. The last two are taken by `locks`, and released in
-the reverse order, also when the body raises. Never take them one by one. The push lock is held across the network, so
-nobody may wait for it while holding a repo lock or a DB transaction.
+Lock order, always: the push lock, then the flock (`locks`). A setup, an import or a fetch can hold either for minutes.
+So nobody may wait for one while holding `REPO_LOCK`, which every project shares, or a DB transaction: that would stop
+the merges and plan writes of all projects. `locks` and `push_lock` do not take `REPO_LOCK`.
 
 A refusal is a `MirrorUnavailable` with a fixed `category` and a fixed text. The text never holds a path; callers use
 the category and never parse text. Every public function runs under `refusals`, so no other error leaves it (an
@@ -36,7 +36,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import branchname, gitsafe
-from moshpit.flow.gitio import REPO_LOCK
 
 # The one config a mirror has. `check` compares the file with its hash, so a changed config (a filter, a hook path, an
 # include, a remote) refuses the mirror.
@@ -246,7 +245,7 @@ def _held() -> set[tuple[int, int]]:
 
 def _flock(path: Path) -> tuple[int, tuple[int, int]]:
     """The open and locked lock file, and which file it is. A second lock of one file in one thread would wait for
-    itself for ever, with REPO_LOCK held: it is refused."""
+    itself for ever: it is refused."""
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except FileNotFoundError:
@@ -286,10 +285,11 @@ def _file_lock(path: Path) -> Iterator[None]:
 
 @contextmanager
 def locks(data_dir: Path | str, pid: str) -> Iterator[None]:
-    """REPO_LOCK, then the file lock of the project's mirror; released in the reverse order, also on an exception.
-    The mirrors dir must exist (`create` makes it). One thread cannot open the same mirror twice."""
+    """The file lock of the project's mirror, against other threads and other processes; released also on an exception.
+    The caller holds no `REPO_LOCK` and no DB transaction. The mirrors dir must exist (`create` makes it). One thread
+    cannot open the same mirror twice."""
     path = lock_path(data_dir, pid)
-    with REPO_LOCK, _file_lock(path):
+    with _file_lock(path):
         yield
 
 
@@ -335,8 +335,9 @@ def _ensure_mirrors_dir(data: Path) -> Path:
     mirrors = data / "mirrors"
     try:
         if not os.path.lexists(mirrors):
-            os.mkdir(mirrors, 0o700)
-            os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
+            with suppress(FileExistsError):  # another project made it just now: checked below like any other
+                os.mkdir(mirrors, 0o700)
+                os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
         st = os.lstat(mirrors)
     except OSError:
         raise MirrorUnavailable("unreadable") from None  # an OSError text names a path
