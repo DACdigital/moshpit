@@ -143,7 +143,7 @@ def set_status(f, tid, status):
 
 @pytest.mark.parametrize("code, retry", [
     ("MERGE_BLOCKED", True), ("REPO_DIRTY", True), ("WRONG_BRANCH", True), ("MERGE_CHECK_ERROR", True),
-    ("GIT_FAILED", True), ("GIT_CONDITIONAL_INCLUDE", True), ("MERGE_SCAN_FAILED", True), ("CHECKS_REQUIRED", True), ("MERGE_CREDENTIAL", False),
+    ("GIT_FAILED", True), ("GIT_CONDITIONAL_INCLUDE", True), ("GIT_COMMONDIR", True), ("MERGE_SCAN_FAILED", True), ("CHECKS_REQUIRED", True), ("MERGE_CREDENTIAL", False),
     ("MERGE_CONFLICT", False), ("MERGE_FAILED", False), ("MERGE_HYGIENE", False), ("HUMAN_ONLY", False), ("SOMETHING_NEW", False)])
 def test_a_retry_is_offered_only_for_a_reason_the_person_can_clear_on_the_same_commit(gate, monkeypatch, code, retry):
     f, tid, aid = gate
@@ -235,3 +235,17 @@ def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merge
     f.ok(f.post(f"/tasks/{tid}/merge"))
     assert f.task(tid)["status"] == "done"
     assert "not merged" not in (shown(f, aid)[0] or "")
+
+
+def test_a_merge_of_a_repo_with_a_commondir_file_says_so_and_can_be_retried(gate, tmp_path):
+    f, tid, aid = gate
+    before = run_git(f.repo, "rev-parse", "main")
+    (f.repo / ".git" / "commondir").write_text(f"{tmp_path / 'nowhere'}\n")
+    reply = f.ok(f.decide(aid))["effects"]["merge"]
+    assert reply["code"] == "GIT_COMMONDIR" and ".git/commondir" in reply["message"]
+    warning, retry = shown(f, aid)
+    assert reply["message"] in warning and retry
+    (f.repo / ".git" / "commondir").unlink()
+    assert run_git(f.repo, "rev-parse", "main") == before and shown(f, aid)[1]
+    f.ok(f.post(f"/tasks/{tid}/merge"))
+    assert f.task(tid)["status"] == "done"

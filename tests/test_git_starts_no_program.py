@@ -35,9 +35,9 @@ def plain(repo, *args, env=None):
     subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env)
 
 
-def every_call(repo):
+def every_call(repo, head=None):
     """One call through each of moshpit's git helpers; a failed git command is fine, a started program is not."""
-    head = run_git(repo, "rev-parse", "HEAD")
+    head = head or run_git(repo, "rev-parse", "HEAD")
     for call in (
         lambda: gitio.git(repo, "status", "--porcelain", check=False),
         lambda: gitio.git_bytes(repo, "status", "--porcelain"),
@@ -54,7 +54,7 @@ def every_call(repo):
     ):
         try:
             call()
-        except (subprocess.CalledProcessError, push.PushRefused):
+        except (subprocess.CalledProcessError, push.PushRefused, GateError):
             pass
 
 
