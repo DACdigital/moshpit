@@ -143,8 +143,8 @@ def set_status(f, tid, status):
 
 @pytest.mark.parametrize("code, retry", [
     ("MERGE_BLOCKED", True), ("REPO_DIRTY", True), ("WRONG_BRANCH", True), ("MERGE_CHECK_ERROR", True),
-    ("GIT_FAILED", True), ("MERGE_CONFLICT", False), ("MERGE_FAILED", False), ("MERGE_HYGIENE", False),
-    ("HUMAN_ONLY", False), ("SOMETHING_NEW", False)])
+    ("GIT_FAILED", True), ("MERGE_SCAN_FAILED", True), ("MERGE_CREDENTIAL", False), ("MERGE_CONFLICT", False),
+    ("MERGE_FAILED", False), ("MERGE_HYGIENE", False), ("HUMAN_ONLY", False), ("SOMETHING_NEW", False)])
 def test_a_retry_is_offered_only_for_a_reason_the_person_can_clear_on_the_same_commit(gate, monkeypatch, code, retry):
     f, tid, aid = gate
 
