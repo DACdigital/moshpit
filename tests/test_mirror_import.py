@@ -639,6 +639,21 @@ def test_a_lock_left_on_the_task_ref_does_not_block_the_import(data, made, clone
     assert not lock.exists() and ref(made, TASK_REF) == head
 
 
+@needs_sandbox
+def test_a_named_older_commit_of_the_branch_is_taken_and_never_moves_the_ref_back(data, made, based, clone):
+    older = task_branch(clone)
+    newer = commit(clone, "newer")
+    assert mirror_import.task_head(data, TASK, repo_path=clone) == newer
+    assert mirror_import.import_task(data, PID, TASK, "main", repo_path=clone, sha=older) == older == ref(made, TASK_REF)
+    assert imp_task(data, clone) == newer == ref(made, TASK_REF)
+    assert mirror_import.import_task(data, PID, TASK, "main", repo_path=clone, sha=older) == older
+    assert ref(made, TASK_REF) == newer
+    for bad in ("--all", "main", older[:12], ""):
+        with pytest.raises(mirror_import.ImportRefused) as e:
+            mirror_import.import_task(data, PID, TASK, "main", repo_path=clone, sha=bad)
+        assert e.value.category == "import_failed"
+
+
 # ---------------------------------------------------------------- an import and other work at the same time
 
 

@@ -146,6 +146,11 @@ def stoppable(stop: threading.Event) -> Iterator[None]:
         _stop.reset(token)
 
 
+def stop_event() -> threading.Event | None:
+    """The stop this thread runs under, for a wait that is not a command (a file lock)."""
+    return _stop.get()
+
+
 def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
                    input_data: bytes | None = None, pass_fds: Sequence[int] = ()) -> RunResult:
     """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at

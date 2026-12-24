@@ -516,6 +516,7 @@ class RunManager:
         self._msg_seq: dict[tuple[str, str], int] = {}  # (project, agent) -> last message number: ids stay unique across runs
         self.lead_orphans: dict[str, list[dict]] = {}  # project id -> messages of a dead lead, for the next lead
         self.switching: dict[str, str] = {}  # project id -> run being handed over; one switch at a time
+        self.task_run: dict[tuple[str, str], str] = {}  # (project, task) -> the last run that could commit on its branch
         self._start_error: dict[tuple[str, str], str] = {}  # (project, run) -> why a shadow start failed, for the switch
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
         # (project, stopped=, dropped=): a lead ended or was dropped and no lead is left or on its way
@@ -1566,6 +1567,8 @@ class RunManager:
         if self.poll_on_start and not target:
             self._poll_soon(e.seat_key)
         self.live[(e.project_id, e.run_id)] = live
+        if e.task_id and live.role_id != "reviewer":  # before the worker starts: see task_push.run_commit
+            self.task_run[(e.project_id, e.task_id)] = e.run_id
         if warning:
             log.warning("%s", warning)
             self._event(live, None, "system", {"event": "warning", "message": warning})

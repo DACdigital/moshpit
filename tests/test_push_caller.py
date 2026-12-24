@@ -29,6 +29,10 @@ def held(conn) -> list:
     return [json.loads(r["args"]) for r in conn.execute("SELECT args FROM held_step WHERE step = 'push_held'")]
 
 
+def noted(w):  # noqa: F811
+    return task_push.run_commit(w.conn, w.project, "T-1", run_id="R-1", is_last=lambda: True)
+
+
 def kill(w):  # noqa: F811
     stops.stop(w.conn, "p", stops.PROJECT)
     w.conn.commit()
@@ -38,18 +42,24 @@ def kill(w):  # noqa: F811
 
 
 @needs_sandbox
-def test_without_a_commit_the_task_branch_is_imported_and_its_head_is_pushed(w):  # noqa: F811
+def test_the_head_of_the_task_branch_is_noted_then_imported_and_pushed(w):  # noqa: F811
     w.project["repo_path"] = str(w.work)
     w.start()
     sha = w.commit({"t.txt": "task\n"})
-    out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1")
+    assert noted(w) == sha
+    out = w.push(sha)
     assert out["outcome"] == "ok" and w.refs()[BRANCH] == sha and w.rows()[0]["commit"] == sha
 
 
-def test_an_import_that_fails_is_shown_as_not_pushed(w):  # noqa: F811
-    out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1")  # the project's repo does not exist
-    assert out["outcome"] == "refused" and w.calls() == []
-    assert task_push.not_pushed(w.conn, "p") == [{"id": "T-1", "title": "t", "text": out["text"]}]
+@pytest.mark.parametrize("step", ["the branch is read", "the commit is imported"])
+def test_a_repo_that_cannot_be_read_is_shown_as_not_pushed(w, step):  # noqa: F811
+    if step == "the branch is read":  # the project's repo does not exist
+        assert noted(w) is None
+    else:
+        assert w.push("1" * 40)["outcome"] == "refused"
+    [row] = w.rows()
+    assert row["outcome"] == "refused" and w.calls() == [] and held(w.conn) == []
+    assert task_push.not_pushed(w.conn, "p") == [{"id": "T-1", "title": "t", "text": row["text"]}]
     assert w.project["repo_path"] not in json.dumps(w.rows())
 
 
@@ -61,9 +71,9 @@ def test_with_the_flag_off_nothing_changes_at_all(w, monkeypatch, flag):  # noqa
     assert task_push.not_pushed(w.conn, "p")
     w.configure(task_branches=flag)
     monkeypatch.setattr(mirror_import, "import_task", lambda *a, **k: pytest.fail("imported"))
+    monkeypatch.setattr(mirror_import, "task_head", lambda *a, **k: pytest.fail("the repo was read"))
     before = list(w.conn.iterdump()), run_git(w.mirror, "for-each-ref")
-    out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1")
-    assert out["outcome"] == "off" and task_push.not_pushed(w.conn, "p") == [] and w.calls() == []
+    assert noted(w) is None and w.push()["outcome"] == "off" and task_push.not_pushed(w.conn, "p") == [] and w.calls() == []
     assert (list(w.conn.iterdump()), run_git(w.mirror, "for-each-ref")) == before
 
 

@@ -62,11 +62,11 @@ def _stuck_cause_text(message: str) -> str:
     return re.sub(r"(?<![\w>.~-])/[\w.-]+(?:/[\w.-]+)+", "<path>", message)
 
 
-async def _in_daemon_thread(work: Callable[[], dict]) -> dict:
+async def _in_daemon_thread[T](work: Callable[[], T]) -> T:
     """Like `asyncio.to_thread`, but a stop of the server does not wait for the thread: it can wait for minutes for a
     mirror that another process holds. It also takes no worker thread from the rest of the server."""
     loop, done = asyncio.get_running_loop(), asyncio.Event()
-    out: list[dict] = []
+    out: list[T] = []
     failed: list[Exception] = []
 
     def run() -> None:
@@ -1247,11 +1247,20 @@ class FlowService:
         self._spawn(self._push_task(pid, tid, run_id, sha))
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
+        def commit() -> str | None:
+            with self.conn() as c:
+                return task_push.run_commit(c, self.project(c, pid), tid, run_id=run_id, is_last=lambda: (
+                    self.get_mgr().task_run.get((pid, tid), run_id) == run_id))
+
         def work() -> dict:
+            assert sha
             with self.conn() as c:
                 return task_push.push_task_branch(c, self.project(c, pid), tid, run_id=run_id, sha=sha,
                                                   stopping=self._stopping)
         try:
+            sha = sha or await _in_daemon_thread(commit)  # before any wait: the branch can get a newer run's commits
+            if sha is None:
+                return
             async with self._push_locks[pid]:
                 out = await _in_daemon_thread(work)
         except Exception as e:  # noqa: BLE001 - nobody awaits this step; the type only, the text may name a path
