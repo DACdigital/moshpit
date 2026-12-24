@@ -10,6 +10,7 @@ import ctypes
 import dataclasses
 import os
 import re
+import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any
 import claude_agent_sdk
 import pytest
 
+from moshpit.sandbox import hidden_config_paths
 from moshpit.workers.base import RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, ClaudeSDKClient, stage_wrapper
 from tests.fake_claude_api import Call, FakeApi, Results, serve
@@ -79,12 +81,13 @@ def run(place: Place, calls: list[Call], around: Callable[[], None] | None = Non
         env = {**options.env, "MOSHPIT_CHILD_CLI": str(BUNDLED_CLI)}
         return ClaudeSDKClient(dataclasses.replace(options, can_use_tool=asked, env=env))
 
-    role = {"allowed_tools": ["Read", "Grep", "Glob"], "disallowed_tools": ["Bash"], **role}
+    role = {"allowed_tools": ["Read", "Grep", "Glob"], "disallowed_tools": ["Bash"],
+            "workdir": str(place.work), **role}
 
     async def go(api: FakeApi) -> None:
         adapter = ClaudeAdapter(client)
         handle = await adapter.start(RunSpec(
-            run_id="A-01.1", agent_id="A-01", workdir=str(place.work), prompt="go", system_append="", model="haiku",
+            run_id="A-01.1", agent_id="A-01", prompt="go", system_append="", model="haiku",
             mode="build", seat=Seat("u1", str(place.top / "seat")), env=api.env, scratch=str(place.temp), **role))
         try:
             async for event in adapter.events(handle):
@@ -96,7 +99,7 @@ def run(place: Place, calls: list[Call], around: Callable[[], None] | None = Non
 
     with serve(calls) as api:
         asyncio.run(go(api))
-    assert {c[0] for c in calls} <= api.tools and len(api.results) == len(calls)
+    assert {c[0] for c in calls} & {"Read", "Grep", "Glob", "Bash"} <= api.tools and len(api.results) == len(calls)
     return api
 
 
@@ -204,3 +207,54 @@ def test_nothing_from_outside_while_the_files_change(place, base):
     assert from_outside(api, calls) == []
     # The test proves something only when the files did change and both answers were seen.
     assert changes[0] > 100 and refused and all(n >= 5 for n in good.values())
+
+
+# What stands in a Claude config dir. The text of an entry that is a folder is in a file below it.
+CONFIG_ENTRIES = [
+    "teams/t/config.json", "teams/t/inboxes/a.json", "agent-memory/b/MEMORY.md", "agent-memory-local/b/MEMORY.md",
+    "memory/MEMORY.md", "session-memory/x.md", "projects/p/s.jsonl", "projects/p/memory/MEMORY.md",
+    "projects/p/s/tool-results/x.txt", "tasks/s/1.json", "plans/x.md", "todos/x.json", "sessions/x.json", "jobs/j/x.txt",
+    "uploads/x.txt", "file-history/s/x", "paste-cache/x.txt", "debug/x.txt", "backups/x", "history.jsonl",
+    "shell-snapshots/x.sh", "session-env/s/x.sh", "scratchpad/x.md", "workflows/x.js", "cache/x.json", "stats-cache.json",
+    "CLAUDE.md", "settings.json", "skills/s/SKILL.md", "agents/a.md", "rules/r.md", "commands/c.md", "plugins/p/x.md",
+    "output-styles/o.md", "worktrees/x.txt"]
+
+
+def test_no_entry_of_the_config_folder_is_readable(place):
+    """With the deny list of a real run. An entry that an update of the CLI adds gets a row here."""
+    seat = place.top / "seat"
+    for name in CONFIG_ENTRIES:
+        (seat / name).parent.mkdir(parents=True, exist_ok=True)
+        (seat / name).write_text("{}" if name == "settings.json" else OUTSIDE)
+    calls: list[Call] = [("Read", {"file_path": str(seat / name)}) for name in CONFIG_ENTRIES]
+    calls += [(tool, {"pattern": pattern, "path": str(folder)}) for folder in (seat, seat / "teams", seat / "agent-memory")
+              for tool, pattern in (("Grep", "FAKE"), ("Glob", "**/*"))]
+    api = run(place, calls, deny_read=tuple(map(str, hidden_config_paths([str(seat)]))))
+    assert [calls[i] for i, (_, error) in sorted(api.results.items()) if not error] == []
+
+
+def test_no_tool_moves_the_run_to_another_worktree_or_makes_one(place):
+    repo = place.top / "repo"
+    own, other = repo / ".worktrees" / "t", repo / ".claude" / "worktrees" / "p"
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "first")
+    for folder in (own, other):
+        git("worktree", "add", "-q", str(folder))
+    (other / "a.txt").write_text(OUTSIDE)
+    before = git("worktree", "list"), git("branch")
+    read: Call = ("Read", {"file_path": str(other / "a.txt")})
+    calls: list[Call] = [
+        read, ("EnterWorktree", {"path": str(other)}), read, ("EnterWorktree", {"name": "fresh"}),
+        ("ExitWorktree", {"action": "keep"}),
+        *((name, {"description": "x", "prompt": "x", "subagent_type": "general-purpose", "isolation": "worktree"})
+          for name in ("Agent", "Task"))]  # two names of one tool
+    api = run(place, calls, workdir=str(own))
+    assert [calls[i] for i, (_, error) in sorted(api.results.items()) if not error] == []
+    for i in (5, 6):  # the CLI puts the name of its hook in front
+        assert api.results[i][0].endswith("A subagent works in your own project folder: start it without isolation.")
+    assert (git("worktree", "list"), git("branch")) == before
