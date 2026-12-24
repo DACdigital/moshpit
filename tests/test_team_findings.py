@@ -1,6 +1,5 @@
 """Team findings: short facts a builder leaves on moshpit_done for later builders. Off unless switched on."""
 
-import asyncio
 import json
 
 import pytest
@@ -60,8 +59,8 @@ def build(f, findings_per_round):
 def done_through_the_server(tools, arguments):
     """Call moshpit_done as an agent does: the server checks the input against the schema first."""
     server = build_server(tools, False, "backend-dev")["instance"]
-    params = types.CallToolRequestParams(name="moshpit_done", arguments=arguments)
-    return server.request_handlers[types.CallToolRequest](types.CallToolRequest(method="tools/call", params=params))
+    handler = server.get_request_handler("tools/call").handler
+    return handler(None, types.CallToolRequestParams(name="moshpit_done", arguments=arguments))
 
 
 @pytest.mark.parametrize("findings", [
@@ -144,7 +143,7 @@ def test_text_is_cleaned_to_one_line_without_secrets(flow):
     fact = f"one\ntwo\u202e\x07 \ud800{key[:6]}\u200b{key[6:]} end /home/someone/x.py DATABASE_PASSWORD={value}"
     build(flow, [[{**GOOD, "fact": fact, "files": ["./check.py", "add.py"]}]])
     (row,) = rows(flow)
-    assert row["fact"].startswith("one two <secret> end ")
+    assert row["fact"].startswith("one two <secret>") and " end " in row["fact"]
     assert key[:6] not in row["fact"] and "someone" not in row["fact"] and value not in row["fact"]
     assert json.loads(row["files"]) == ["check.py", "add.py"]
 

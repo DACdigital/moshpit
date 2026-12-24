@@ -133,9 +133,8 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
     if getattr(tools, "team_findings", False):
         done_text += (" findings is optional: 0 to 3 short facts that would help whoever changes the same files "
                       "later, each with how you checked it and the files (on your branch) it is about. None is normal.")
-        done_args["findings"] = {"type": "array", "items": {"type": "object", "properties": {
-            "fact": {"type": "string"}, "checked": {"type": "string"},
-            "files": {"type": "array", "items": {"type": "string"}}}, "required": ["fact", "checked", "files"]}}
+        # no type or required: the server would refuse the whole done call; team_findings.save refuses one finding
+        done_args["findings"] = {"description": "A list of {fact: string, checked: string, files: [string]}."}
 
     @tool("moshpit_done", done_text, {"type": "object", "properties": done_args, "required": ["summary"]})
     async def done(args):
