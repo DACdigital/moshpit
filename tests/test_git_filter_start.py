@@ -63,7 +63,7 @@ def test_no_run_starts_and_nothing_is_committed(env, name, text, shown):
     assert refused.value.code == "GIT_FILTER_REFUSED"
     assert "does not start in a project with a git filter it cannot run" in refused.value.message
     assert f"`{filter_name}`, named in {shown}" in refused.value.message
-    assert f"`filter={filter_name}`" in refused.value.message
+    assert f"Only if the filter does not protect secrets, take `filter={filter_name}` out of" in refused.value.message
     assert state(env) == before and not env.marker.exists()
 
 
@@ -151,10 +151,3 @@ def test_a_filter_added_while_a_run_waits_in_the_queue_stops_it(env, monkeypatch
 
     assert env.run(queued["id"])["exit_reason"] == "start" and not env.marker.exists()
     assert "git filter it cannot run" in env.agent("A-05")["step"]
-
-
-def test_the_advice_for_a_filter_in_the_repo_config_says_that_agents_cannot_run_yours(env):
-    run_git(env.repo, "config", "filter.x.clean", "cat")
-
-    with pytest.raises(GateError, match="Agents cannot run a filter from your own config"):
-        gitsafe.check_filters(env.repo, "main")

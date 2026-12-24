@@ -100,17 +100,32 @@ def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[
 MAX_SUBMODULE_NAMES = 500
 
 
+def _read(repo: Path, env: Mapping[str, str], *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=env)
+
+
 def _listed(repo: Path, env: Mapping[str, str], *args: str) -> list[str]:
-    r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=env)
+    r = _read(repo, env, *args)
     return os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []  # no key, no such file, or no repo yet
 
 
 def _ignore_names(repo: Path, env: Mapping[str, str]) -> set[str]:
     """Every submodule name with an `ignore` setting, wherever git may read one: the config (the user's too), and
-    `.gitmodules` as a file, in the index and in HEAD."""
+    `.gitmodules` as a file, in the index and in HEAD. Refuses one in the index or HEAD that git cannot list: git
+    still takes the names above the broken line."""
     names = set()
-    for source in ((), ("-f", ".gitmodules"), ("--blob", ":.gitmodules"), ("--blob", "HEAD:.gitmodules")):
-        for entry in _listed(repo, env, "config", "-z", *source, "--list"):
+    sources: tuple[tuple[str, ...], ...] = ((), ("-f", ".gitmodules"), ("--blob", ":.gitmodules"),
+                                            ("--blob", "HEAD:.gitmodules"))
+    for source in sources:
+        r = _read(repo, env, "config", "-z", *source, "--list")
+        if r.returncode != 0:
+            if source[:1] == ("--blob",) and _read(repo, env, "rev-parse", "-q", "--verify", source[1]).returncode == 0:
+                from moshpit.gates.errors import GateError
+                raise GateError(409, "GIT_CONFIG_REFUSED", (
+                    "moshpit does not run git here: git cannot read the `.gitmodules` in the "
+                    f"{'index' if source[1].startswith(':') else 'last commit'}. Fix that file and commit it."))
+            continue
+        for entry in os.fsdecode(r.stdout).split("\0"):
             key = entry.partition("\n")[0]
             if key.startswith("submodule.") and key.endswith(".ignore"):
                 names.add(key[len("submodule."):-len(".ignore")])
@@ -130,13 +145,17 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
     entry and of that folder."""
     from moshpit.gates.errors import GateError
     file = Path(origin.removeprefix("file:"))
+    pulled_in = not (file.name in ("config", "config.worktree") and ".git" in file.parts)
+    note = f" The entry is in `{file.name}`, which an include.path pulls in." if pulled_in else ""
+    if key.startswith("filter."):  # no removal command: without its filter a file that it encrypts is stored plain
+        raise GateError(409, code, (
+            f"moshpit does not support a project with this filter: the repository's own git config has {why}, "
+            f"`{key}`{f', in the folder `{at}`' if at else ''}.{note} {ONLY_IF}it out of the attributes file."))
     git = f"git -C {shlex.quote(at)} config" if at else "git config"
-    note = ""
-    if file.name in ("config", "config.worktree") and ".git" in file.parts:
-        where = "--worktree" if scope == "worktree" else "--local"
-    else:
+    if pulled_in:
         where = f"--file <path of {shlex.quote(file.name)}>"
-        note = f" The entry is in `{file.name}`, which an include.path pulls in."
+    else:
+        where = "--worktree" if scope == "worktree" else "--local"
     raise GateError(409, code, (
         f"moshpit does not run git here: the repository's own git config has {why}, `{key}`.{note} To remove it: "
         f"{git} {where} "
@@ -144,13 +163,12 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
            else f"--fixed-value --unset-all {shlex.quote(key)} {shlex.quote(value)}") + advice))
 
 
-# Said with a filter or merge driver: taking it out without a new home changes what git stores.
+# Said with a merge driver: how to keep using it.
 MOVE_IT = (". To keep using it, first set it in your own git config (`git config --global`), then remove it here. "
            "Removed without that it is off: files may then be committed as they are (for a filter that encrypts, in "
            "plain text), or `git add` fails where the filter is required.")
-# Added for a filter: the user's config is not enough where an attributes file names it (`check_filters`).
-AGENTS_CANNOT = (" Agents cannot run a filter from your own config: if `.gitattributes` names this one, "
-                 "remove it there too.")
+# The one advice for a filter, in the config or in an attributes file: a filter that encrypts must not just go.
+ONLY_IF = "Only if the filter does not protect secrets, take "
 
 
 def _in_project_files(path: Path, root: Path) -> bool:
@@ -178,7 +196,7 @@ def _check_entry(repo: Path, root: Path, at: str, scope: str, origin: str, key: 
             refuse("an include of a file among the project's files", value)
     kind, _, variable = key.rpartition(".")
     if kind.startswith("filter.") and variable in GIT_LFS and value not in GIT_LFS[variable]:
-        refuse("a filter that is not git-lfs", advice=MOVE_IT + AGENTS_CANNOT)
+        refuse("a filter that is not git-lfs")
     if kind.startswith("merge.") and variable == "driver":
         refuse("a merge driver", advice=MOVE_IT)
     # git-lfs, which moshpit lets run, starts the programs these name.
@@ -249,8 +267,8 @@ def check_filters(repo: Path | str, main_branch: str) -> None:
             for name in _filters(text):
                 if name != "lfs":
                     refuse(f"with a git filter it cannot run: `{name}`, named in {file}. Agents cannot run it, "
-                           f"and git would skip it without an error. To start, remove `filter={name}` from that "
-                           "file and keep the files it covered out of the repository. Only git-lfs works.")
+                           f"and git would skip it without an error. {ONLY_IF}`filter={name}` out of that file. "
+                           "Only git-lfs works.")
     except (OSError, ReadError, subprocess.CalledProcessError):
         refuse("whose git attributes it cannot read. Check `.git/info/attributes` and `git fsck`.")
 
