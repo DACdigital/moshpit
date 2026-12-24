@@ -600,17 +600,35 @@ def test_running_out_of_time_before_the_first_mutant_is_reported_as_the_time_cap
     assert "tests fail" not in out and "environment" not in out, out
 
 
-def test_a_test_run_that_ends_with_another_exit_code_has_not_caught_the_guard(repo, capsys):
+@pytest.mark.parametrize("returncode", [2, 1], ids=["interrupted", "1 with no failed test to name"])
+def test_a_test_run_that_ends_without_a_failed_test_has_not_caught_the_guard(repo, capsys, returncode):
     tests = (
         "import pytest\nfrom calc import div\n\n\ndef test_zero():\n    try:\n        div(1, 0)\n"
-        "    except ValueError:\n        return\n    except ZeroDivisionError:\n        pytest.exit('x', returncode=2)\n"
+        f"    except ValueError:\n        return\n    except ZeroDivisionError:\n        pytest.exit('x', returncode={returncode})\n"
     )
     commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_calc.py": tests})
 
     code, out = check(repo, capsys)
 
     assert code == 3, out
-    assert "cannot mutate src/calc.py:2 " in out and "exit code 2" in out and not lines_of(out, "caught"), out
+    assert "cannot mutate src/calc.py:2 " in out and f"exit code {returncode}" in out and not lines_of(out, "caught"), out
+
+
+def test_a_failed_test_that_does_not_finish_on_the_unchanged_copy_has_not_caught_the_guard(repo, capsys):
+    # fails at once with the guard removed, and never returns with it
+    tests = (
+        "import threading\nfrom calc import div\n\n\ndef test_zero():\n    try:\n        div(1, 0)\n"
+        "    except ValueError:\n        threading.Event().wait()\n"
+    )
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_calc.py": tests})
+
+    # A clock that stands still: every run gets 20 s, which the run on the unchanged copy uses up.
+    code = guard_mutation.check(repo, "main", "", 10, 20, now=lambda: 0.0)
+    out = capsys.readouterr().out
+
+    assert code == 3, out
+    assert "not checked (time cap) src/calc.py:2 " in out and "did not finish on the unchanged copy" in out, out
+    assert not lines_of(out, "caught")
 
 
 # --- the scratch copy holds what the tests read -----------------------------------------------------------------
