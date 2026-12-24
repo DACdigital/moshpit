@@ -77,7 +77,8 @@ def test_no_sideways_scroll(browser, base_url, path, viewport):
     ctx, page = open_page(browser, base_url, path, viewport)
     try:
         w = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
-        assert w[0] <= w[1], f"{path or '/'} scrolls sideways: {w[0]} > {w[1]}"
+        # a phone widens its layout viewport to fit wide content, so innerWidth is no limit
+        assert w[0] <= viewport["width"] and w[1] == viewport["width"], f"{path or '/'} scrolls sideways: {w}"
     finally:
         ctx.close()
 
