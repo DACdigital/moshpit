@@ -608,6 +608,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck
     app.router.on_shutdown.append(flow.stop_watch)
+    app.router.on_shutdown.append(flow.stop_pushes)
     if dispatch_auto:  # moshpit starts ready tasks by itself
         app.router.on_startup.append(flow.dispatcher.start)
         app.router.on_shutdown.append(flow.dispatcher.stop)

@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
-from moshpit import audit, gitsafe, mirror_remote
+from moshpit import audit, gitsafe, mirror, mirror_remote
 from moshpit.integrations import config
 from moshpit.privacy import git_env, scrub_paths
 
@@ -431,8 +431,9 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
         if problem:
             outcome, action, detail = "refused", "remote branch delete refused", {**detail, "reason": problem}
         else:
-            r = _git(repo, *_net_opts(), "push", "origin", "--delete", f"refs/heads/{branch}",
-                     env={**env, "LC_ALL": "C"})  # LC_ALL: the "does not exist" check reads English
+            with mirror.push_lock(str(config.data_dir_of(conn)), pid):  # a push under way ends first: it cannot remake the branch
+                r = _git(repo, *_net_opts(), "push", "origin", "--delete", f"refs/heads/{branch}",
+                         env={**env, "LC_ALL": "C"})  # LC_ALL: the "does not exist" check reads English
             err = (r.stderr or r.stdout).strip()
             if r.returncode == 0:
                 outcome, action = "deleted", "remote branch deleted"

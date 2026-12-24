@@ -230,11 +230,12 @@ def _fresh_load_warning_dedup():
 
 
 def fake_push_files(folder, data_dir, pid):
-    """What a push needs before it may reach the network: a fake deploy key in `folder` and the project's confirmed
-    host key file in the data dir. Returns the key path."""
+    """What a push needs before it may reach the network: a fake deploy key in `folder`, and in the data dir the folder
+    of the mirrors (for the push lock) and the project's confirmed host key file. Returns the key path."""
     key = folder / "fake_deploy"
     key.write_text("FAKE")
     key.chmod(0o600)
+    (data_dir / "mirrors").mkdir(mode=0o700, exist_ok=True)
     hosts = data_dir / "known_hosts"
     hosts.mkdir(mode=0o700, exist_ok=True)
     (hosts / pid).write_text("fake.invalid ssh-ed25519 FAKE\n")
