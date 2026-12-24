@@ -794,7 +794,15 @@ def test_a_kill_during_the_checks_leaves_the_task_in_review(env, then):  # noqa:
         await flow.review_step_failed("demo", tid, "BROKEN", "the reviewer could not start")
         await flow.retry_review("demo", tid)
         await env.until(lambda: flow.checking, 30)
+        stop = env.mgr.adapter.stop
+
+        async def held(*args):  # the checks end while the Kill still waits for the lead's turn
+            await env.until(lambda: not flow.background, 60)
+            await stop(*args)
+
+        env.mgr.adapter.stop = held
         await env.mgr.kill_all()
+        env.mgr.adapter.stop = stop
         if then == "lead started again":
             await wire(env).ensure("demo", manual=True)
         await env.until(lambda: not flow.background, 60)
