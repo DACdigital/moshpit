@@ -121,3 +121,20 @@ def test_no_request_is_sent_by_a_cli_that_does_not_read_the_key(disk, monkeypatc
         drive(disk, ["true"], api_key=KEY, keys=signed)
 
     assert signed == []
+
+
+@pytest.mark.parametrize("name, mode, key", [
+    ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "build", KEY),
+    ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "plan", KEY),
+    ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "build", None),
+], ids=["builds", "read only", "a run without a key"])
+def test_the_clis_own_config_does_not_change_what_bash_may_read(disk, name, mode, key):  # noqa: F811
+    """With its env scrubbing on, the CLI does not apply the sandbox's file rules."""
+    own_config(disk, {name: "1"})
+    (disk / "outside").write_text("PLANTED-outside")
+    work = disk / "work"
+    work.mkdir()
+
+    _, _, results = drive(disk, ["cat ../outside"], api_key=key, mode=mode)
+
+    assert len(results) == 1 and "PLANTED" not in str(results) and "No such file" in str(results), results

@@ -42,8 +42,10 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, a
     stage_wrapper(folder / "data")
 
     async def go(url, short):
-        env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": api_key, "TMPDIR": short,
+        env = {"ANTHROPIC_BASE_URL": url, "TMPDIR": short,
                "CLAUDE_CODE_TMPDIR": short, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        # None: a run without a product key, as on a local endpoint.
+        env |= {"ANTHROPIC_API_KEY": api_key} if api_key else {"ANTHROPIC_AUTH_TOKEN": "fake-token"}
         if path_front:
             env["PATH"] = os.pathsep.join(p for p in (str(path_front), extra_path(), os.environ["PATH"]) if p)
         # The suite refuses the default SDK client because a session costs money and needs a seat; this one has neither.

@@ -2,6 +2,7 @@
 product API key reaches the run env without leaking."""
 
 import asyncio
+import json
 import logging
 import sqlite3
 
@@ -517,3 +518,53 @@ def test_a_non_numeric_cap_logs_one_warning_and_means_no_cap(monkeypatch, caplog
         assert _env_cap() is None
     warns = [r for r in caplog.records if r.levelno == logging.WARNING and "MOSHPIT_MAX_AGENTS" in r.getMessage()]
     assert len(warns) == 1
+
+
+# custom headers in the CLI's own config -----------------------------------------------------------
+
+HEADERS = "x-team: FAKE-header-value"
+
+
+def two_runs(env, monkeypatch, config_text, mode="api_key"):
+    """Two runs, one after the other, with `config_text` as the CLI's own config file. Returns the database as text."""
+    config = env.data.parent / "cli-config"
+    config.mkdir()
+    if config_text is not None:
+        (config / ".claude.json").write_text(config_text)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setenv("MOSHPIT_PRODUCT_KEY", KEY)
+    write_auth(env, {"mode": mode, "key_env": "MOSHPIT_PRODUCT_KEY"})
+
+    async def go():
+        for agent in ("A-02", "A-03"):
+            await env.mgr.start_phase_run("demo", agent, "analyse")
+            await env.settle()
+        assert len(env.sdk.clients) == 2
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    db = sqlite3.connect(env.db_path)
+    text = "\n".join(db.iterdump())
+    db.close()
+    return text
+
+
+def test_ignored_custom_headers_are_named_once_and_their_value_never(env, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    text = two_runs(env, monkeypatch, json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": HEADERS}}))
+    assert text.count("ANTHROPIC_CUSTOM_HEADERS") == 1 and caplog.text.count("ANTHROPIC_CUSTOM_HEADERS") == 1
+    assert "FAKE-header-value" not in text + caplog.text
+
+
+@pytest.mark.parametrize("config_text, mode", [
+    (None, "api_key"),
+    ("{}", "api_key"),
+    ('{"env": {"ANTHROPIC_CUSTOM_HEADERS": ""}}', "api_key"),
+    ('{"env": ["ANTHROPIC_CUSTOM_HEADERS"]}', "api_key"),
+    ('["ANTHROPIC_CUSTOM_HEADERS"]', "api_key"),
+    ('{"env": ', "api_key"),
+    ("[" * 100_000, "api_key"),
+    (json.dumps({"env": {"ANTHROPIC_CUSTOM_HEADERS": HEADERS}}), "seat"),
+], ids=["no file", "no env", "empty", "env not an object", "not an object", "not JSON", "too deep", "seat mode"])
+def test_no_note_about_custom_headers_otherwise(env, monkeypatch, caplog, config_text, mode):
+    assert "ANTHROPIC_CUSTOM_HEADERS" not in two_runs(env, monkeypatch, config_text, mode) + caplog.text
