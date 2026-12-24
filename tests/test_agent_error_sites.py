@@ -205,7 +205,7 @@ def test_a_failed_install_keeps_the_error_block(flow, monkeypatch, output, expec
 def test_a_crashed_mobile_check_gives_one_clean_line(monkeypatch, tmp_path, result, expected):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", lambda cmd, **kw: result)
-    out = mobilecheck.run_project({"config": {"start_command": "true", "url": "http://127.0.0.1:{port}/"},
+    out = mobilecheck.run_project({"start": ["true"], "config": {"url": "http://127.0.0.1:{port}/"},
                                    "viewports": ["phone"]}, tmp_path)
     assert out["message"] == expected, out
 

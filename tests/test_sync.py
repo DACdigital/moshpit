@@ -101,7 +101,9 @@ def refusals(conn):
 def test_sync_proposes_every_repository_command_and_stores_none(conn, repo):
     write_template(repo, "Demo")
     write_commands(repo, "setup_command: uv sync\ntest_command: pytest -q | tee out\n"
-                         "acceptance_command: run {item} {results}\n", role="scripts/eval.sh")
+                         "acceptance_command: run {item} {results}\n"
+                         "mobile_check: {start_command: 'serve {port}', url: 'http://127.0.0.1:{port}/'}\n",
+                   role="scripts/eval.sh")
     run_git(repo, "commit", "-qam", "commands")
     sync_project(conn, repo)
     head = head_commit(repo)
@@ -109,9 +111,10 @@ def test_sync_proposes_every_repository_command_and_stores_none(conn, repo):
         "setup": ("uv sync", ".moshpit/project.yaml", head),
         "test": ("pytest -q | tee out", ".moshpit/project.yaml", head),
         "acceptance": ("run {item} {results}", ".moshpit/project.yaml", head),
+        "mobile_start": ("serve {port}", ".moshpit/project.yaml", head),
         "eval:agentic-engineer": ("scripts/eval.sh", ".moshpit/roles/agentic-engineer.md", head),
     }
-    assert [commands.get(conn, "demo", n) for n in offered(conn)] == [None] * 4
+    assert [commands.get(conn, "demo", n) for n in offered(conn)] == [None] * 5
     p = conn.execute("SELECT setup_command, test_command FROM project").fetchone()
     assert (p["setup_command"], p["test_command"]) == (None, None)  # the old columns are not written
 
@@ -140,7 +143,7 @@ def test_a_command_removed_from_the_repository_withdraws_its_proposal(conn, repo
     conn.commit()
     write_commands(repo, gone)
     sync_project(conn, repo)
-    assert list(offered(conn)) == ["mobile_start"]  # sync does not own this one
+    assert offered(conn) == {}
     assert refusals(conn) == []  # a blank value is no command, not a bad one
     with pytest.raises(commands.CommandError):
         commands.adopt(conn, "demo", "setup", commands.text_sha256("make setup"), by="local")

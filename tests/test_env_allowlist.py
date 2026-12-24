@@ -97,7 +97,7 @@ def test_the_merge_check_command_gets_the_project_allow_list(repo, tmp_path, mon
 def test_the_acceptance_command_gets_the_acceptance_allow_list(tmp_path, fakes):
     wt = tmp_path / "wt"
     wt.mkdir()
-    spec = {"item": "a", "command": "env > acceptance.env", "pid": "demo", "scenarios": [{"id": "S1"}]}
+    spec = {"item": "a", "command": ["sh", "-c", "env > acceptance.env"], "pid": "demo", "scenarios": [{"id": "S1"}]}
     acceptance.run({}, spec, wt, tmp_path / "data", task_id="T-1", commit=None, timeout=20)
     assert_allowed(parse((wt / "acceptance.env").read_text()), ACCEPTANCE)
 
@@ -110,15 +110,15 @@ def test_the_mobile_start_command_gets_the_project_allow_list(tmp_path, monkeypa
         monkeypatch.setenv("LANG", lang)
     bind_rw(monkeypatch, tmp_path)  # the env file is written outside the sandbox's private /tmp
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": f"env > {tmp_path}/mobile.env; exit 1", "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
+    spec = {"start": ["sh", "-c", f"env > {tmp_path}/mobile.env; exit 1"], "config": {"url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
     mobilecheck.run_project(spec, tmp_path)
     assert_allowed(parse((tmp_path / "mobile.env").read_text()), PROJECT)
 
 
 def test_the_mobile_checker_gets_its_own_allow_list(tmp_path, monkeypatch, fakes):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1",
-                       "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
+    spec = {"start": [sys.executable, "-m", "http.server", "{port}", "--bind", "127.0.0.1"],
+            "config": {"url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
     spy = SandboxSpy(monkeypatch)
     mobilecheck.run_project(spec, tmp_path, timeout=30)
     envs = [env for argv, env in spy.calls if "moshpit.flow.mobilecheck" in " ".join(argv)]

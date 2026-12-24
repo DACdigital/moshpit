@@ -39,7 +39,7 @@ KEPT = "the decision is in the decisions file but not in the database"
 ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
-REVIEW_FIXES = {"NO_WORKTREE": "Start the task again, its worktree is gone",
+REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the review",
                 "NO_AGENT": "Add an active reviewer agent to the crew",
                 "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
                 "COMMAND_UNUSABLE": "Then retry the review",
@@ -129,7 +129,8 @@ def merge_check_message(m: dict, main: str) -> str:
                 f"{main} (`git rebase {main}`; never fetch or pull) if main changed.")
     if m["reason"] == "mobile_fail" and m.get("start_failed"):
         return ("the mobile check could not start the app: " + m.get("message", "") + "\nCheck `mobile_check.start_command` "
-                "in project.yaml and that the app starts in a fresh worktree (dependencies installed).")
+                "in project.yaml and that the app starts in a fresh worktree (dependencies installed). A changed command "
+                f"runs only after the operator accepted it under {commands.WHERE}.")
     if m["reason"] == "mobile_fail":
         return ("the mobile check fails: " + (mobilecheck.summary(m.get("findings") or []) or m.get("message", ""))
                 + ". The app must work on a phone (390x844): no sideways scroll, nothing cut off, touch targets of "
@@ -1997,48 +1998,43 @@ class FlowService:
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
         gates_changed = hygiene.gates_changed(p["repo_path"], main_sha, head_sha)
         config = merge_guard.config_changes(p["repo_path"], main_sha, seen).payload()
-        claimed, acc_spec = False, None
-        if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
-            open_gate = self._open_merge_gate(c, pid, tid)
-            if open_gate:  # no second gate and no second check
-                return {"outcome": "pending", "approval": open_gate}
-            with self._merge_lock:  # request_merge runs in worker threads: check and set must be one step
-                if self.checking.get((pid, tid)) == "merge check":
-                    raise GateError(409, "MERGE_CHECK_RUNNING", f"task {tid}: a merge check is already running; "
-                                    "wait for it to end, then look at the merge gate or ask again")
-                self.checking[(pid, tid)] = "merge check"
-                claimed = True
-                acc_spec = acceptance.should_run(c, p, t)  # decided under the lock
+        open_gate = self._open_merge_gate(c, pid, tid)
+        if open_gate:  # no second gate and no second check
+            return {"outcome": "pending", "approval": open_gate}
+        checks.require_worktree(p, t, "the merge check did not run")  # no gate without the check
+        with self._merge_lock:  # request_merge runs in worker threads: check and set must be one step
+            if self.checking.get((pid, tid)) == "merge check":
+                raise GateError(409, "MERGE_CHECK_RUNNING", f"task {tid}: a merge check is already running; "
+                                "wait for it to end, then look at the merge gate or ask again")
+            self.checking[(pid, tid)] = "merge check"
         try:  # the marker stays until the gate is raised, so a second request cannot raise a second gate
-            if claimed:
-                open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
-                if open_gate:
-                    return {"outcome": "pending", "approval": open_gate}
-                merged = checks.merged_with_main(p, t, test=dict(checks.commands_for(c, pid, t))["tests"], timeout=self.check_timeout,
-                                                 acceptance_spec=acc_spec,
-                                                 data_dir=self.get_mgr().data_dir,
-                                                 mobile_spec=mobilecheck.plan(c, p, t),
-                                                 main_sha=main_sha, head_sha=head_sha)  # the pinned commits
-                if not merged["ok"]:  # a clash with the current main never reaches a human
-                    audit.record(c, pid, "merge check failed", "task", tid,
-                                 {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
-                                 actor_id="moshpit")
-                    c.commit()
-                    if merged.get("reason") == "error":  # git could not run: the builder cannot fix that
-                        raise GateError(409, "MERGE_CHECK_ERROR", f"task {tid}: "
-                                        f"{merge_check_message(merged, p['main_branch'])}")
-                    raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
-                                    + merged.get("log_tail", "")[-800:])
+            acc_spec = acceptance.should_run(c, p, t)  # decided once this request has the marker
+            open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
+            if open_gate:
+                return {"outcome": "pending", "approval": open_gate}
+            merged = checks.merged_with_main(p, t, **checks.merge_commands(c, p, t, acc_spec),
+                                             timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
+                                             main_sha=main_sha, head_sha=head_sha)  # the pinned commits
+            if not merged["ok"]:  # a clash with the current main never reaches a human
+                audit.record(c, pid, "merge check failed", "task", tid,
+                             {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
+                             actor_id="moshpit")
+                c.commit()
+                if merged.get("reason") == "error":  # git could not run: the builder cannot fix that
+                    raise GateError(409, "MERGE_CHECK_ERROR", f"task {tid}: "
+                                    f"{merge_check_message(merged, p['main_branch'])}")
+                raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
+                                + merged.get("log_tail", "")[-800:])
             # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
             # lands later makes the merge reopen the gate (merge._approved_commit).
             payload = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reviewed": bool(rev),
                        "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
-            if claimed and merged.get("warnings"):  # not configured, or no browser: shown, not blocking
+            if merged.get("warnings"):  # not configured, or no browser: shown, not blocking
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
-            if claimed and merged.get("mobile_checked"):
+            if merged.get("mobile_checked"):
                 payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
             if outside:  # the reviewer can miss these; the gate shows them
@@ -2059,9 +2055,8 @@ class FlowService:
                                        role=t["role_id"], payload=payload)
             return self._gate_out(c, res)
         finally:
-            if claimed:
-                with self._merge_lock:
-                    self.checking.pop((pid, tid), None)
+            with self._merge_lock:
+                self.checking.pop((pid, tid), None)
 
     # acceptance scenarios ---------------------------------------------------------
 

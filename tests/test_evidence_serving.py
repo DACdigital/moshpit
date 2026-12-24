@@ -232,7 +232,7 @@ def test_evidence_with_a_name_that_is_not_utf8_is_listed_and_opens(client, data,
     (tmp_path / "wt").mkdir()
     make = "; ".join(f"echo {i} > \"$(printf '%s/test-s1/{n}.png' {{evidence}})\""
                      for i, n in enumerate(("a\\377", "a\\376", long + "\\377")))
-    spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}], "command": "mkdir {evidence}/test-s1; " + make}
+    spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}], "command": ["sh", "-c", "mkdir {evidence}/test-s1; " + make]}
     acceptance.run({}, spec, tmp_path / "wt", data, task_id="T-1", commit=None, timeout=20)
     links = shown()
     assert sorted(client.get(u).content for u in links) == [b"0\n", b"1\n", b"2\n"]
@@ -249,7 +249,7 @@ def test_evidence_whose_stored_name_would_be_too_long_is_shortened(client, data,
         assert len(n) >= 254
         (tmp_path / "wt" / os.fsdecode(n)).write_bytes(b"%d" % i)
     spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}],
-            "command": "mkdir {evidence}/test-s1; cp *.png {evidence}/test-s1/"}
+            "command": ["sh", "-c", "mkdir {evidence}/test-s1; cp *.png {evidence}/test-s1/"]}
     acceptance.run({}, spec, tmp_path / "wt", data, task_id="T-1", commit=None, timeout=20)
     assert sorted(client.get(u).content for u in shown()) == [b"%d" % i for i in range(len(names))]
 
