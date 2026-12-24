@@ -273,10 +273,10 @@ def test_a_manager_with_no_event_bus_has_no_tasks_to_watch(env):
 
 @pytest.fixture
 def deep_and_closed():
-    """Fill a folder with one very long chain of folders and close the folder itself."""
+    """Fill a folder with one very long chain of folders and close the folder itself, and the last one too if asked."""
     made: list[Path] = []
 
-    def fill(top: Path) -> None:
+    def fill(top: Path, close_last: bool = False) -> None:
         made.append(top)
         fd = os.open(top, os.O_RDONLY)
         for _ in range(1500):  # by fd: the whole path is longer than a path may be
@@ -284,6 +284,8 @@ def deep_and_closed():
             below = os.open("d", os.O_RDONLY, dir_fd=fd)
             os.close(fd)
             fd = below
+        if close_last:
+            os.fchmod(fd, 0)
         os.close(fd)
         top.chmod(0)
 
@@ -294,13 +296,15 @@ def deep_and_closed():
             subprocess.run(["rm", "-rf", str(top)], check=True, timeout=60)
 
 
+@pytest.mark.parametrize("close_last", [False, True], ids=["top closed", "top and last closed"])
 @pytest.mark.parametrize("root", ["scratch", "uv-cache"])
-def test_the_app_starts_with_a_very_deep_closed_folder_in_a_root(tmp_path, monkeypatch, deep_and_closed, root):
+def test_the_app_starts_with_a_very_deep_closed_folder_in_a_root(tmp_path, monkeypatch, deep_and_closed, root,
+                                                                 close_last):
     monkeypatch.setenv("HOME", str(tmp_path))  # the app keeps its data in ~/.moshpit
     data = tmp_path / ".moshpit"
     p, lock = scratch.create(data) if root == "scratch" else uvcache.open_task(data, "demo", "T-1")
     os.close(lock)
-    deep_and_closed(p)
+    deep_and_closed(p, close_last)
     with TestClient(create_app(tmp_path / "app.db")) as c:
         assert c.get("/v1/health").status_code == 200
 
