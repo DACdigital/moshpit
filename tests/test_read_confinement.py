@@ -64,7 +64,8 @@ def place(tmp_path, monkeypatch):
     return Place(tmp_path)
 
 
-def run(place: Place, calls: list[Call], around: Callable[[], None] | None = None, **role: Any) -> FakeApi:
+def run(place: Place, calls: list[Call], around: Callable[[], None] | None = None, hooks: bool = True,
+        **role: Any) -> FakeApi:
     """One turn of the real CLI that makes `calls`. `around` runs before and after each permission question."""
     def client(options):
         ask = options.can_use_tool
@@ -79,16 +80,18 @@ def run(place: Place, calls: list[Call], around: Callable[[], None] | None = Non
                     around()
         # tests/conftest.py names a CLI that does not exist, so no test starts the real one by accident.
         env = {**options.env, "MOSHPIT_CHILD_CLI": str(BUNDLED_CLI)}
+        if not hooks:  # what the CLI's own rules and the permission callback hold without the PreToolUse hook
+            options = dataclasses.replace(options, hooks=None)
         return ClaudeSDKClient(dataclasses.replace(options, can_use_tool=asked, env=env))
 
-    role = {"allowed_tools": ["Read", "Grep", "Glob"], "disallowed_tools": ["Bash"],
+    role = {"mode": "build", "allowed_tools": ["Read", "Grep", "Glob"], "disallowed_tools": ["Bash"],
             "workdir": str(place.work), **role}
 
     async def go(api: FakeApi) -> None:
         adapter = ClaudeAdapter(client)
         handle = await adapter.start(RunSpec(
             run_id="A-01.1", agent_id="A-01", prompt="go", system_append="", model="haiku",
-            mode="build", seat=Seat("u1", str(place.top / "seat")), env=api.env, scratch=str(place.temp), **role))
+            seat=Seat("u1", str(place.top / "seat")), env=api.env, scratch=str(place.temp), **role))
         try:
             async for event in adapter.events(handle):
                 assert event.kind not in ("error", "permission_request"), event.data
