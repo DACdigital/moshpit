@@ -198,6 +198,10 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
         got = mirror_setup.setup(conn, data, pid, row["main_branch"], repo_path=row["repo_path"], remote=remote,
                                  key=key)
         _show(pid, got, bool(remote))
+        if got.unfetched:
+            hint = f"; {trust}" if got.unfetched == "host_key" else ""
+            return _no("the mirror is already set up and stays as before, but the server's main could not be fetched: "
+                       f"{mirror.MESSAGES[got.unfetched]}{hint}")
         return 0
     except config.ConfigError:
         return _no(f"{config.FILE} cannot be read")

@@ -189,6 +189,26 @@ def test_setup_on_a_ready_mirror_says_when_the_server_cannot_be_read(project, ca
     assert project.ref(MAIN) == main and project.ref(SEEN) == seen and project.audit() == rows
 
 
+@pytest.mark.parametrize("set_up", [False, True], ids=["new", "ready"])
+def test_a_server_main_that_cannot_be_noted_stops_setup(project, monkeypatch, capsys, set_up):
+    project.commit(project.clone, "one.txt")
+    if set_up:
+        run_git(project.clone, "push", "-q", str(project.forge), "main")
+        assert project.setup() == 0
+    real = gitsafe.run_mirror
+
+    def stuck(m, *args, **kw):
+        if args[:2] == ("update-ref", SEEN):
+            return subprocess.CompletedProcess(args, 1, "", "")
+        return real(m, *args, **kw)
+
+    monkeypatch.setattr(gitsafe, "run_mirror", stuck)
+    capsys.readouterr()
+    assert project.setup() == 1
+    assert "git could not be run" in capsys.readouterr().err
+    assert project.ref(HOLDING) == ""
+
+
 def test_setup_on_a_ready_mirror_with_no_forge_fetches_nothing(project, monkeypatch, capsys):
     main, _ = ready(project, capsys)
     project.configure(None, key=None)

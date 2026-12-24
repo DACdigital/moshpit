@@ -4,7 +4,8 @@ The clone's main is only a claim. It becomes the mirror's main without a person 
 or trusted by that: the forge's main has it, and then the mirror takes the forge's. Otherwise it waits in the holding
 ref until a person confirms that exact sha. The forge is asked first: when it cannot be reached nothing is held, so
 there is nothing to confirm around the check. Running setup again is safe: while there is no main it drops the held
-commit and takes the clone's main of now, so a person can refuse a commit by changing the clone.
+commit and takes the clone's main of now, so a person can refuse a commit by changing the clone. A mirror that has a
+main only gets the forge's main fetched, into the seen ref: its own main does not move.
 
 Each change of the mirror has an audit row, committed before the next git call: no DB lock is held while git runs. The
 holding ref is dropped only after the row of the new main is written, so a later run can write a row that failed. A
@@ -21,7 +22,7 @@ from pathlib import Path
 from moshpit import audit, gitsafe, mirror, mirror_import, mirror_remote
 
 HOLDING = mirror_import.HOLDING
-SEEN = mirror_import.SEEN  # the forge's main as the last setup without a main read it: what a person compares against
+SEEN = mirror_import.SEEN  # the forge's main as the last setup read it
 
 _NONE = "0" * 40  # the old value of a ref that must not exist yet
 
@@ -32,6 +33,7 @@ class Outcome:
     sha: str
     ahead: tuple[tuple[str, str], ...] = ()  # (sha, subject) the forge lacks, newest first, at most 50
     total: int = 0
+    unfetched: str = ""  # ready only: the category of the failure to read the forge's main
 
 
 def _value(m: Path, ref: str) -> str:
@@ -88,19 +90,35 @@ def _ahead(m: Path, sha: str, base: str | None) -> tuple[tuple[tuple[str, str], 
     return rows, int(count.stdout)                                                   # other line breaks
 
 
+def _refresh(data_dir: Path | str, pid: str, main_branch: str, remote: str, key: Path | str | None) -> str:
+    """Fetch the forge's main into the seen ref of a set-up mirror. "" or the category of why it could not."""
+    try:
+        mirror_remote.check_access(data_dir, pid, key or "")
+        forge = mirror_remote.fetch_main(data_dir, pid, main_branch, remote=remote, key=key or "")
+    except mirror_remote.RemoteUnavailable as e:
+        return e.category
+    with mirror.opened(data_dir, pid, main_branch) as m:
+        if gitsafe.run_mirror(m, "update-ref", SEEN, forge).returncode != 0:
+            raise mirror.MirrorUnavailable("git_failed")
+    return ""
+
+
 @mirror.refusals()
 def setup(conn: sqlite3.Connection, data_dir: Path | str, pid: str, main_branch: str, *, repo_path: Path | str,
           remote: str | None, key: Path | str | None) -> Outcome:
     """Make the mirror and give it its main, or leave it pending. `remote` and `key` are the project's push.remote and
     push.key; with no remote there is no forge and a person always confirms."""
     path = mirror.mirror_path(data_dir, pid)
+    ready = ""
     if os.path.lexists(path):
         with mirror.opened(data_dir, pid, main_branch) as m:
             main = _value(m, f"refs/heads/{main_branch}")
             if main:
                 mirror_import.drop_leftovers(m, main_branch)
                 _settle(conn, m, pid, main)
-                return Outcome("ready", main)
+                ready = main
+    if ready:
+        return Outcome("ready", ready, unfetched=_refresh(data_dir, pid, main_branch, remote, key) if remote else "")
     if remote:
         mirror_remote.check_access(data_dir, pid, key or "")  # before anything is made
     made = not os.path.lexists(path)
