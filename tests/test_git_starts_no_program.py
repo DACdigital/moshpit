@@ -7,9 +7,10 @@ import subprocess
 
 import pytest
 
-from moshpit import gitsafe, privacy, template
+from moshpit import cli, gitsafe, privacy, template
 from moshpit.flow import checks, codemap, gitio, hygiene, plan
 from moshpit.gates import approvals, autonomy
+from moshpit.gates.errors import GateError
 from moshpit.integrations import push, review_post
 from tests.conftest import init_repo, run_git
 
@@ -275,3 +276,75 @@ def test_a_changed_pointer_file_of_a_task_worktree_leads_no_call_of_moshpit_else
     assert merged["ok"]
     every_call(repo)
     assert not marker.exists()
+
+
+def include_a_hook(repo, tmp_path, prog, where):
+    """Give the own config of `repo` a conditional include of a file that defines a hook. Returns (the repo that holds
+    the entry, its key)."""
+    extra = tmp_path / "conditional.cfg"
+    extra.write_text(f'[hook "late"]\n\tcommand = {prog}\n\tevent = post-checkout\n\tevent = reference-transaction\n')
+    key = "includeif.onbranch:task/**.path"
+    target = add_submodule(tmp_path, repo) if where == "submodule" else repo
+    if where == "config.worktree":
+        run_git(repo, "config", "extensions.worktreeConfig", "true")
+        run_git(repo, "config", "--worktree", key, str(extra))
+    elif where == "included file":
+        plain_include = repo / ".git" / "plain.cfg"
+        run_git(repo, "config", "--file", str(plain_include), key, str(extra))
+        run_git(repo, "config", "include.path", "plain.cfg")
+    else:
+        run_git(target, "config", key, str(extra))
+    return target, key
+
+
+@pytest.mark.parametrize("where", ["config", "config.worktree", "included file", "submodule"])
+def test_a_conditional_include_of_the_own_config_is_refused(made, tmp_path, where):
+    repo, marker, prog = made
+    gitio.git(repo, "status", "--porcelain")  # the same repo is served before the entry is added
+    _, key = include_a_hook(repo, tmp_path, prog, where)
+    before = run_git(repo, "config", "--list", "--show-origin")
+    for call in (lambda: gitio.git(repo, "status", "--porcelain", check=False),
+                 lambda: gitsafe.run(repo, "worktree", "add", "-q", "-b", "task/T-1", str(tmp_path / "wt"))):
+        with pytest.raises(GateError) as refused:
+            call()
+        text = refused.value.message
+        assert refused.value.code == "GIT_CONDITIONAL_INCLUDE"
+        assert key in text and "--unset-all" in text and str(tmp_path) not in text
+        assert ("git -C sm config" in text) == (where == "submodule")
+    assert not marker.exists() and not (tmp_path / "wt").exists()
+    assert run_git(repo, "config", "--list", "--show-origin") == before  # nothing was changed for the user
+
+
+def test_a_conditional_include_of_the_users_config_is_left_alone(made, tmp_path, monkeypatch):
+    repo, _, _ = made
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text('[includeIf "gitdir:~/work/"]\n\tpath = ~/work.cfg\n')
+    monkeypatch.setenv("HOME", str(home))
+    listed = gitio.git(repo, "config", "--list", "--show-scope").stdout
+    assert "global\tincludeif.gitdir:~/work/.path" in listed
+    assert gitio.git(repo, "status", "--porcelain", check=False).returncode == 0
+
+
+@pytest.mark.parametrize("path", ["plain.cfg", "absolute"])
+def test_a_plain_include_reads_the_same_in_a_new_worktree(made, tmp_path, path):
+    repo, marker, prog = made
+    included = repo / ".git" / "plain.cfg" if path == "plain.cfg" else tmp_path / "plain.cfg"
+    run_git(repo, "config", "--file", str(included), "hook.fake.command", str(prog))
+    run_git(repo, "config", "--file", str(included), "hook.fake.event", "post-checkout")
+    run_git(repo, "config", "include.path", path if path == "plain.cfg" else str(included))
+    in_main = gitsafe.pinned(repo)[0]
+    assert "--config-env=hook.fake.enabled=MOSHPIT_OFF" in in_main
+    gitsafe.run(repo, "worktree", "add", "-q", "-b", "task/T-1", str(tmp_path / "wt"), check=True)
+    assert gitsafe.pinned(repo, tmp_path / "wt")[0] == in_main
+    assert not marker.exists()
+
+
+def test_init_names_the_entry_and_writes_nothing(made, tmp_path, capsys):
+    repo, marker, prog = made
+    _, key = include_a_hook(repo, tmp_path, prog, "config")
+    head = (repo / ".git" / "HEAD").read_text()
+    assert cli.main(["init", str(repo), "--db", str(tmp_path / "state" / "db.sqlite")]) != 0
+    err = capsys.readouterr().err
+    assert key in err and "--unset-all" in err and "GateError" not in err
+    assert not (repo / ".moshpit").exists() and (repo / ".git" / "HEAD").read_text() == head
