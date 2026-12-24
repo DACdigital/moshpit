@@ -16,7 +16,7 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, db, prompt_edit, stops
+from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
@@ -40,6 +40,8 @@ ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 MAX_TEST_FAILURES = 3
 REVIEW_FIXES = {"NO_WORKTREE": "Start the task again, its worktree is gone",
                 "NO_AGENT": "Add an active reviewer agent to the crew",
+                "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
+                "COMMAND_UNUSABLE": "Then retry the review",
                 "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
 MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # a merge request that waits, not one that failed
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
@@ -1080,7 +1082,7 @@ class FlowService:
         self._build_notices.add(key)
         try:
             try:
-                gave_up = await self._ask_lead(pid, f"Build cannot check its work: the project has no test_command. {text}")
+                gave_up = await self._ask_lead(pid, f"Build cannot check its work: the project has no accepted test command. {text}")
             except Exception:  # noqa: BLE001 - the card is already up; the notice is retried by the next check
                 gave_up = True
             with self.conn() as c:
@@ -1297,8 +1299,8 @@ class FlowService:
         """Send a task whose review step failed through the step again. The one function behind the card button, the
         route and the lead's tool. It takes a task id and nothing else: the command that runs is the project's
         test_command, never a caller's text. It refuses any task the review step did not stick (409 NOT_STUCK_REVIEW),
-        a review that is running (409 REVIEW_RUNNING), a missing test_command (409 NO_TEST_COMMAND, the task stays
-        stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT)."""
+        a review that is running (409 REVIEW_RUNNING), a missing test_command or a command that is not accepted yet (the task
+        stays stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT)."""
         lead = by == "lead"
         actor = {"actor_type": "agent", "actor_id": actor_id or "lead"} if lead else \
                 {"actor_type": "human", "actor_id": actor_id or self.actor}
@@ -1315,8 +1317,11 @@ class FlowService:
             if lead and retry.lead_retries(c, pid, tid) >= retry.LEAD_CAP:
                 raise GateError(409, "RETRY_LIMIT", f"the lead already retried the review of {tid} "
                                 f"{retry.LEAD_CAP} times; a person decides now")
-            if not (self.project(c, pid).get("test_command") or "").strip():
-                raise GateError(409, "NO_TEST_COMMAND", buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
+            try:
+                checks.commands_for(c, pid, t)
+            except GateError as e:
+                raise GateError(409, e.code, (buildstart.setup_text(c, pid) or buildstart.fix_text(c, pid))
+                                if e.code == "NO_TEST_COMMAND" else e.message)
             tasks.apply_transition(c, pid, tid, "building", note="review retried", via="retry review", **actor)
             out = tasks.apply_transition(c, pid, tid, "review", note="review retried", via="retry review", **actor)
             closed = approvals.withdraw_open_for_task(c, pid, tid, "stuck", raised_by_role="reviewer",
@@ -1377,10 +1382,12 @@ class FlowService:
         message is scrubbed of home paths here, whoever calls."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
-        restart = kind == "builder_restart"  # the same marking, in words that name the step that failed
-        action, what = {"builder_restart": ("builder restart failed", "its builder could not be restarted"),
-                        "merge_request": ("merge request failed", "its merge request failed")}.get(
-            kind, ("review step failed", "its review step failed"))
+        # The same marking, in words that name the step that failed. Only `retry.VIA` offers another review.
+        action, what, via = {
+            "builder_restart": ("builder restart failed", "its builder could not be restarted", "builder restart"),
+            "merge_request": ("merge request failed", "its merge request failed", retry.VIA),
+            "credential": ("credential in a commit", "a commit of its branch has a credential", "credential"),
+        }.get(kind, ("review step failed", "its review step failed", retry.VIA))
         with self.conn() as c:
             if tasks.get(c, pid, tid)["status"] == "stuck":
                 return
@@ -1393,7 +1400,7 @@ class FlowService:
             out = None
             if t["status"] in ("review", "building"):
                 out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                             note=cause, via="builder restart" if restart else retry.VIA)
+                                             note=cause, via=via)
             c.commit()
         if out:
             tasks.publish_task(self.bus, pid, out)
@@ -1445,7 +1452,7 @@ class FlowService:
         restarted = None
         if not passed and auto:
             with self.conn() as c:
-                command, wt = self.project(c, pid).get("test_command") or "", tasks.get(c, pid, tid).get("worktree_path")
+                command, wt = commands.get(c, pid, "test") or [], tasks.get(c, pid, tid).get("worktree_path")
             rebase = buildstart.missing_in_branch(results, command, wt)  # main's command needs a file this branch lacks
             restarted = await self._send_back(pid, tid, ("The test command needs a file this branch does not have: "
                                                          f"{buildstart.REBASE}, then run the tests again.\n" if rebase else "")
@@ -1864,6 +1871,8 @@ class FlowService:
                 return self.request_merge(c, pid, tid)
         try:
             await asyncio.to_thread(work)
+        except merge.CredentialFound as e:  # not back to the builder: no new commit takes it out of the branch
+            await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
         except GateError as e:
             if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
                 await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
@@ -1910,6 +1919,7 @@ class FlowService:
         # stand in for a branch name.
         head_sha = branch_sha(p["repo_path"], t["branch"])
         main_sha = branch_sha(p["repo_path"], p["main_branch"])
+        merge.refuse_credentials(p["repo_path"], main_sha, head_sha, t)
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
@@ -1934,7 +1944,7 @@ class FlowService:
                 open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
                 if open_gate:
                     return {"outcome": "pending", "approval": open_gate}
-                merged = checks.merged_with_main(p, t, timeout=self.check_timeout,
+                merged = checks.merged_with_main(p, t, test=dict(checks.commands_for(c, pid, t))["tests"], timeout=self.check_timeout,
                                                  acceptance_spec=acc_spec,
                                                  data_dir=self.get_mgr().data_dir,
                                                  mobile_spec=mobilecheck.plan(c, p, t),
@@ -2250,6 +2260,14 @@ class FlowService:
         assert res.approval is not None  # human-only, so never denied
         return res.approval
 
+    def ask_merge(self, c, pid: str, tid: str) -> dict:
+        """`request_merge` for a person."""
+        try:
+            return self.request_merge(c, pid, tid)
+        except merge.CredentialFound as e:
+            self._later(self.review_step_failed, pid, tid, e.code, e.message, "credential")
+            raise
+
     def merge(self, c, pid: str, tid: str) -> dict:
         try:
             r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
@@ -2260,6 +2278,9 @@ class FlowService:
             c.commit()
             gate = self._reopen_merge(c, pid, tid, moved.message)
             raise GateError(409, moved.code, f"{moved.message}: {gate['id']} is open") from None
+        except merge.CredentialFound as e:
+            self._later(self.review_step_failed, pid, tid, e.code, e.message, "credential")
+            raise
         if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on
             self.release_waiting_builders(c, pid, r["task"].get("item_id"))
         return r

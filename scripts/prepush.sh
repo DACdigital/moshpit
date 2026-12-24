@@ -39,11 +39,16 @@ fail() {
   exit 1
 }
 
+# A step line ends with the time it started.
+stamp() {
+  printf 'prepush: %s (%(%H:%M:%S)T)\n' "$1" -1
+}
+
 # step NAME CMD...: one line before, stop at the first failure.
 step() {
   local name="$1"
   shift
-  echo "prepush: step $name"
+  stamp "step $name"
   "$@" || fail "$name"
 }
 
@@ -69,7 +74,7 @@ skipped=()
 unmapped_count=0
 
 # Related tests.
-echo "prepush: step related tests"
+stamp "step related tests"
 plan="$(python3 tools/select_tests.py --base "$base")" || fail "select related tests"
 files=()
 unmapped=()
@@ -102,14 +107,11 @@ else
   if [ "${#files[@]}" -gt 40 ]; then
     echo "prepush: more than 40 files; running them anyway"
   fi
-  # A short base: a deep TMPDIR makes the AF_UNIX socket paths of some tests too long.
-  pt="$(mktemp -d "${PREPUSH_TMP_BASE:-/tmp}/prepush.XXXXXX")"
-  trap 'rm -rf "$pt"' EXIT
-  scripts/test.sh "${files[@]}" -p no:cacheprovider --basetemp="$pt/pt" || fail "related tests"
+  scripts/test.sh "${files[@]}" -p no:cacheprovider || fail "related tests"
 fi
 
 # fail-to-pass.
-echo "prepush: step fail-to-pass"
+stamp "step fail-to-pass"
 if [ -n "${PR_BODY_FILE:-}" ]; then
   scripts/fail-to-pass.sh --base "$base" --pr-body-file "$PR_BODY_FILE" || fail "fail-to-pass"
 elif pr="$(gh pr view --json number -q .number 2>/dev/null)" && [ -n "$pr" ]; then
@@ -121,7 +123,7 @@ fi
 
 # Guard mutation: each guard the branch adds under src/ is removed in a scratch copy; a guard no related test notices
 # fails the run (exit 1). Guards over a cap, or that cannot be mutated, are named and counted as skipped (exit 3).
-echo "prepush: step guard mutation"
+stamp "step guard mutation"
 mutation=(uv run python -m tools.guard_mutation --base "$base")
 if [ -n "${PR_BODY_FILE:-}" ]; then mutation+=(--pr-body-file "$PR_BODY_FILE"); elif [ -n "${pr:-}" ]; then mutation+=(--pr "$pr"); fi
 rc=0

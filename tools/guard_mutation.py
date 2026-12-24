@@ -49,14 +49,13 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from tools import select_tests
+from tools import select_tests, tmpfolder
 
 DEFAULT_MAX_MUTANTS = 10
 DEFAULT_MAX_SECONDS = 600
@@ -395,8 +394,9 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
     caught = 0
     exempt = 0
     mutants = 0
-    with tempfile.TemporaryDirectory(prefix="guard-mutation-", dir=os.environ.get("PREPUSH_TMP_BASE") or None) as tmp:
-        scratch = Scratch(repo, Path(tmp)) if guards else None
+    with tmpfolder.folder() as tmp:
+        (tmp / "g").mkdir()
+        scratch = Scratch(repo, tmp / "g") if guards else None
         selected: dict[str, list[str]] = {}
         baseline: dict[str, str | None] = {}  # path -> why the unchanged copy is unusable, or None when it is fine
         environment: dict[str, bool | None] = {}

@@ -379,9 +379,48 @@ def test_ask_user_question_answer_becomes_answers_map():
     assert out["answers"] == {"A?": "x", "B?": "y"}
 
 
+@pytest.mark.parametrize("allowed", [["Read", "Grep", "Glob", "LS", "NotebookRead"], []])
+@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob", "LS", "NotebookRead"])
+def test_a_read_that_the_cli_asks_about_is_refused_in_one_plain_line(tmp_path, tool, allowed):
+    """No person is asked, also when the role does not list the tool. The text names no folder of this machine."""
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        h = await a.start(spec(tmp_path, allowed_tools=allowed))
+        await collect(a, h)
+        answer = await asyncio.wait_for(sdk.clients[0].call_tool_gate(tool, {"path": "/elsewhere"}), 30)
+        await a.stop(h)
+        return answer
+
+    answer = asyncio.run(go())
+    assert isinstance(answer, PermissionResultDeny)
+    assert answer.message == "You may read only files in your project folder and your own temporary folder."
+
+
+def test_the_run_may_read_its_own_temporary_folder_and_no_rule_is_added_without_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+
+    def permissions(**kw):
+        sdk = FakeSDK()
+        a = ClaudeAdapter(sdk)
+
+        async def go():
+            await a.stop(await a.start(spec(tmp_path, **kw)))
+        asyncio.run(go())
+        settings = sdk.clients[0].options.settings
+        return json.loads(settings)["permissions"] if settings else None
+
+    assert permissions(scratch="/s/run-1", deny_read=("/x",)) == {
+        "allow": ["Read(//s/run-1/**)"], "deny": ["Read(//x)", "Read(//x/**)"]}
+    assert permissions(scratch="/s/run-1") == {"allow": ["Read(//s/run-1/**)"]}
+    assert permissions(deny_read=("/x",)) == {"deny": ["Read(//x)", "Read(//x/**)"]}
+    assert permissions() is None
+
+
 def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypatch):
-    """Read, Grep and Glob are held to the workdir; the CLI also gets Read deny rules for moshpit and other
-    projects, which hold for sandboxed Bash too."""
+    """The CLI allows reads in the workdir itself (tests/test_read_confinement.py), so the callback refuses the rest;
+    the CLI also gets Read deny rules for moshpit and other projects, which hold for sandboxed Bash too."""
     sdk = FakeSDK()
     a = ClaudeAdapter(sdk)
     other = "/home/someone/projects/tool-source"
@@ -397,11 +436,7 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
                 ("read_home", "Read", {"file_path": "~/.ssh/id_rsa"}),
                 ("grep_out", "Grep", {"pattern": "x", "path": "/home"}),
                 ("glob_out", "Glob", {"pattern": "/home/**/*.py"}),
-                ("glob_up", "Glob", {"pattern": "../**/*.md"}),
-                ("read_in", "Read", {"file_path": str(tmp_path / "a.py")}),
-                ("read_rel", "Read", {"file_path": "src/a.py"}),
-                ("grep_in", "Grep", {"pattern": "x"}),
-                ("glob_in", "Glob", {"pattern": "**/*.py"})]:
+                ("glob_up", "Glob", {"pattern": "../**/*.md"})]:
             out[name] = await c.call_tool_gate(tool, inp)
         await a.stop(h)
         return c.options, out
@@ -409,8 +444,6 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     o, out = asyncio.run(go())
     for k in ("read_out", "read_up", "read_home", "grep_out", "glob_out", "glob_up"):
         assert isinstance(out[k], PermissionResultDeny), k
-    for k in ("read_in", "read_rel", "grep_in", "glob_in"):
-        assert isinstance(out[k], PermissionResultAllow), k
     assert not {"Read", "Grep", "Glob"} & set(o.allowed_tools)
     assert json.loads(o.settings)["permissions"]["deny"] == [f"Read(/{other})", f"Read(/{other}/**)"]  # the path does not exist: both forms
     hook = o.hooks["PreToolUse"][0].hooks[0]

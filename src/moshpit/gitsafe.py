@@ -37,7 +37,7 @@ from pathlib import Path
 from moshpit import branchname
 from moshpit import sandbox
 from moshpit.privacy import NO_PROGRAMS, git_env
-from moshpit.safe_read import read_text_safe, write_new_under
+from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 
 
 # ---------------------------------------------------------------- the older pinned calls
@@ -685,6 +685,26 @@ def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: 
     m = check_mirror(mirror)
     with _scratch_dir(scratch) as sc:
         return _spawn(argv, fixed_env("mirror", m, sc), sc, input, timeout, max_output)
+
+
+def run_objects(repo: Path | str, *args: str, refs: Sequence[str] = (), timeout: float = 120,
+                max_output: int = MAX_OUTPUT) -> subprocess.CompletedProcess:
+    """`git <args> <refs>` on the commits of a project's repo, on the host, with the allow list, env and limits of
+    `run_mirror`. Of the repo's git folder only the objects are read, through a new, empty git folder of moshpit's own.
+    So its config, grafts, shallow file, refs and hooks do not count, and a missing object is an error, never fetched.
+    Refs must be full ids. Raises what `run_mirror` raises, and ValueError when `repo` is not a main checkout."""
+    _limits(timeout, max_output)
+    argv = _build("git", "mirror", args, refs, (), ())
+    argv[1:1] = ["-c", "core.commitGraph=false"]  # that file lies beside the objects and can name other parents
+    require_git()
+    objects = str(registered_gitdir(repo) / "objects")
+    quoted = objects.replace("\\", "\\\\").replace('"', '\\"')  # quoted: a colon would end the path
+    with _scratch_dir(None) as sc, _scratch_dir(None) as own:
+        for name in ("objects", "refs"):
+            make_dirs_under(own, (name,))
+        write_new_under(own, (), "HEAD", b"ref: refs/heads/main\n")
+        env = {**fixed_env("mirror", own, sc), "GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{quoted}"'}
+        return _spawn(argv, env, sc, None, timeout, max_output)
 
 
 def check_known_hosts(known_hosts: Path | str) -> None:

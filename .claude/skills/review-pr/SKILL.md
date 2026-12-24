@@ -47,8 +47,9 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
   You need not re-run every row. Steps and the `.venv` trap are in the checklist.
 - **Guard PRs** (a PR that adds or changes a check that refuses input): before you approve,
   name in the summary three inputs you tried to break the guard with, and what happened.
-- **Tools:** `scripts/test.sh --basetemp=$PWD/.pt <test files> -q` (changed code only; sets a
-  memory limit and a per-test timeout), `scripts/fail-to-pass.sh --base origin/main
+- **Tools:** `scripts/test.sh <test files> -q` (changed code only; sets a
+  memory limit and a per-test timeout, and makes and deletes the temp folder: do not pass
+  `--basetemp`), `scripts/fail-to-pass.sh --base origin/main
   --pr-body-file <body file>`, `scripts/check-tracker-ids.sh`, `scripts/check-safe-reads.sh`.
   CI runs the full suite.
 - **Fail-to-pass:** a new test must fail on `main`; check every new test. An exemption needs a

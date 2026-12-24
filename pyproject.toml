@@ -61,6 +61,8 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The temp folder of a passed test is deleted right away, so a run in memory stays small (tools/tmpfolder.py).
+tmp_path_retention_policy = "failed"
 # A hung test ends as one failed test after 120 s. "signal" (SIGALRM) raises inside the hung test in the main thread, so
 # the run goes on with the next test; "thread" would dump the stacks and kill the whole pytest process.
 timeout = 120
