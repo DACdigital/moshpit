@@ -192,7 +192,7 @@ def test_a_changed_pointer_file_of_a_task_worktree_leads_no_call_of_moshpit_else
     marker.unlink()
     assert gitsafe.run(repo, "status", "--porcelain", cwd=wt).returncode == 0
     merged = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"},
-                                     {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)})
+                                     {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}, test=None)
     assert merged["ok"]
     every_call(repo)
     assert not marker.exists()
