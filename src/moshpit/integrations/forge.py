@@ -673,8 +673,8 @@ def _try_audit(conn, project: dict, task: dict, step: str, outcome: str, reason:
 
 
 def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, call, done) -> dict:
-    """Run `call(GitHubPulls)` and return {ok, ...} or {ok: False, kind, reason}. Never raises. One audit row;
-    `done(result)` is its reason on success."""
+    """Run `call(GitHubPulls)` and return {ok, ...} or {ok: False, kind, reason}. Raises only Stopped: no call was made, so
+    nothing failed. Else one audit row; `done(result)` is its reason on success."""
     token = None
     if conn.in_transaction:  # the audit row commits: never commit a transaction the caller left open
         return {"ok": False, "kind": "in_transaction", "reason": "called inside an open database transaction"}
@@ -690,6 +690,8 @@ def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, ca
             _try_audit(conn, project, task, step, "refused", reason)
             return {"ok": False, "kind": "refused", "reason": reason}
         got = call(GitHubPulls(cfg.owner_repo, token, runner, data_dir_of(conn)))
+    except Stopped:
+        raise
     except Exception as e:  # incl. a timeout or a missing gh: the caller gets a result, never an exception
         kind = _classify(e)
         reason = safe_reason(str(e) if isinstance(e, ForgeError) else f"{type(e).__name__}: {e}", token)

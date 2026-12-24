@@ -128,6 +128,19 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
     return ensure_pr(conn, project, task, runner=forge.asked_first(runner, ask))
 
 
+def ready_at_gate(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner) -> dict | None:
+    """Take the task's pull request out of draft once its merge gate opened. None when there is nothing to do, also while the
+    task has no pull request: the step after the push asks again. Raises forge.Stopped when `runner` does."""
+    mode, task = _wanted(conn, project), _fresh(conn, project, {"id": task_id})
+    if mode is None or not mode.on or task.get("forge_state") != "pr_open" or task["status"] != "review":
+        return None
+    gate = conn.execute("SELECT status FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                        " ORDER BY rowid DESC LIMIT 1", (project["id"], task_id)).fetchone()
+    if gate is None or gate["status"] not in ("open", "approved"):
+        return None
+    return mark_pr_ready(conn, project, task, runner=runner)
+
+
 def _last(conn: sqlite3.Connection, pid: str, task_id: str) -> dict:
     """The last audit row of the task's pull request step."""
     row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?"
@@ -155,8 +168,8 @@ def _failure(reason: str) -> str:
 
 
 def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
-    """For the project page: the task work that is not on the server, and the pushed tasks with no pull request, each with
-    the reason. An entry with no task id says what the setup misses."""
+    """For the project page: the task work that is not on the server, and the pushed tasks with no pull request or with one
+    that could not leave draft, each with the reason. An entry with no task id says what the setup misses."""
     pid = project["id"]
     out = task_push.not_pushed(conn, pid)
     if any(not n["id"] for n in out) or (mode := _wanted(conn, project)) is None:
@@ -172,6 +185,9 @@ def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
         if not task["pr_number"] and last.get("empty") != sha:
             why = _failure(last.get("reason") or "") if task["forge_error"] == PR_FAILED else f". {AGAIN}"
             out.append({"id": tid, "title": task["title"], "text": f"No pull request yet{why}"})
+        elif task["forge_state"] == "pr_open" and task["forge_error"] == PR_FAILED:
+            out.append({"id": tid, "title": task["title"],
+                        "text": f"The pull request is still a draft{_failure(last.get('reason') or '')}"})
     return out
 
 
