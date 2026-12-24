@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_view, audit, commands, db, gitsafe, models, seat, seats, startup, stops
+from moshpit import agent_view, audit, commands, db, gitsafe, models, neutral, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
@@ -287,6 +287,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     startup.warn_credential_env()
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
+    neutral.use(path.parent)
     stage_wrapper(path.parent)  # a wrapper that cannot be staged or checked stops the server, not a run
     conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
     try:

@@ -208,6 +208,7 @@ my-project:
     task_branches: false                # default false: push the branch of a task from the moshpit mirror
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
+    # It starts in an empty folder of moshpit: paths in its command, args and env must be absolute.
     server: plane
     project_id: <plane project id>
   review_posting:

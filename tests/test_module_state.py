@@ -37,7 +37,7 @@ ALLOWED = {
     ("moshpit/gates/engine.py", "_SEGMENT_SEARCHES"): "cumulative str.find count; a test reads it to prove a bound and resets it first",
     ("moshpit/gitsafe.py", "_version_ok"): "the host git version is checked once per process",
     ("moshpit/mirror.py", "_open"): "the lock files this thread holds, so a second open in one thread is refused, not a hang",
-    ("moshpit/neutral.py", "_folder"): "one start folder per process, so the CLI records one and not one per call",
+    ("moshpit/neutral.py", "_data_dir"): "the data dir of this process, set where it is chosen; cleared between tests by conftest",
     ("moshpit/privacy.py", "_warned"): "log each problem once; cleared between tests by conftest",
     ("moshpit/runs/routes.py", "_load_warned"): "log each problem once; cleared between tests by conftest",
     ("moshpit/sandbox.py", "_protected"): "moshpit data dirs: appended once at start by protect(), read at each sandbox call",

@@ -383,9 +383,14 @@ def available() -> tuple[bool, str]:
     exe = shutil.which("bwrap")
     if not exe:
         return False, "bubblewrap (bwrap) is not installed: no project command runs without it"
+    exe = os.path.abspath(exe)  # found through a relative PATH entry too: the probe starts in another folder
     if exe not in _probe:
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            return False, str(e)
         r = subprocess.run([exe, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--die-with-parent", "true"],
-                           capture_output=True, text=True, cwd=neutral.folder(),
+                           capture_output=True, text=True, cwd=here,
                            stdin=subprocess.DEVNULL, timeout=20)
         _probe[exe] = None if r.returncode == 0 else (
             "Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. It cannot "
@@ -395,7 +400,7 @@ def available() -> tuple[bool, str]:
             try:
                 r = subprocess.run([exe, "--ro-bind", "/", "/", "--ro-bind-fd", str(fd), "/usr", "--unshare-pid",
                                     "--unshare-net", "--die-with-parent", "true"], capture_output=True, text=True,
-                                   stdin=subprocess.DEVNULL, timeout=20, pass_fds=(fd,), cwd=neutral.folder())
+                                   stdin=subprocess.DEVNULL, timeout=20, pass_fds=(fd,), cwd=here)
             finally:
                 os.close(fd)
             _probe[exe] = None if r.returncode == 0 else NO_BIND_FD
@@ -411,11 +416,16 @@ def nested_available() -> tuple[bool, str]:
         return True, ""  # nothing to check with; a missing bwrap has its own refusal
     key = f"nested {bwrap}"
     if key not in _probe:
+        bwrap, unshare = os.path.abspath(bwrap), os.path.abspath(unshare)
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            return False, str(e)
         kept = ["--cap-add", "CAP_SETFCAP"] if os.geteuid() == 0 else []  # as the CLI does, to map root again
         r = subprocess.run([bwrap, "--new-session", "--die-with-parent", "--unshare-user", "--unshare-net",
                             "--unshare-pid", "--cap-drop", "ALL", *kept, "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
                             "/proc", "--", unshare, "--user", "--map-root-user", "--mount", "--pid", "--fork", "true"],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20, cwd=neutral.folder())
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20, cwd=here)
         _probe[key] = None if r.returncode == 0 else short_reason(r.stderr)
     why = _probe[key]
     return (True, "") if why is None else (False, why)
@@ -610,7 +620,7 @@ def _ids(paths: Sequence[Path]) -> set[tuple[int, int]]:
 def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None,
                  data_dir: Path | None, hide: Sequence[Path | str], ro: Sequence[Path | str],
                  rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None) -> list[str]:
-    exe = shutil.which("bwrap") or "bwrap"
+    exe = os.path.abspath(found) if (found := shutil.which("bwrap")) else "bwrap"  # as `available` asks it
     home = Path.home()
     config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
     secrets = secret_paths(data_dir, hide, config_paths)

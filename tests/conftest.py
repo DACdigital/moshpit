@@ -141,10 +141,12 @@ def real_toolchain(monkeypatch):
 def _own_data_dir(tmp_path, monkeypatch):
     """Tests never write the real ~/.moshpit: the data dir (staged CLI wrapper, gh tmp dir) is inside tmp, and no
     wrapper copy of an earlier test is carried over."""
+    from moshpit import neutral
     from moshpit.workers import claude
 
     monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "data" / "moshpit.db"))
     monkeypatch.setattr(claude, "_staged", None, raising=False)
+    monkeypatch.setattr(neutral, "_data_dir", None)
 
 
 @pytest.fixture(autouse=True)

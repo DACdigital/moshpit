@@ -3,9 +3,7 @@ project there could hold settings the program reads (npx: `.npmrc`)."""
 
 import asyncio
 import json
-import shutil
 import stat
-import sys
 from pathlib import Path
 
 import pytest
@@ -42,12 +40,51 @@ def assert_neutral(seen: str, project: Path) -> None:
     assert not Path(lines[0]).is_relative_to(project.resolve())
 
 
-def test_the_folder_is_private_empty_and_kept(project):
+def test_the_folder_is_private_empty_and_in_the_data_dir(project, tmp_path):
+    neutral.use(tmp_path / "data")
     d = Path(neutral.folder())
+    assert d == (tmp_path / "data").resolve() / "neutral"
     assert stat.S_IMODE(d.stat().st_mode) == 0o700 and not list(d.iterdir())
-    assert neutral.folder() == str(d)
-    shutil.rmtree(d)  # a cleaner of the temp dir
-    assert Path(neutral.folder()).is_dir()
+    d.rmdir()
+    assert neutral.folder() == str(d) and d.is_dir()
+
+
+@pytest.mark.parametrize("wrong", ["link", "file", "mode"])
+def test_a_folder_that_is_not_ours_alone_is_refused_and_nothing_starts(project, tmp_path, monkeypatch, wrong):
+    d = Path(neutral.folder())
+    if wrong == "mode":
+        d.chmod(0o755)
+    else:
+        d.rmdir()
+        d.symlink_to(project) if wrong == "link" else d.write_text("")
+    with pytest.raises(neutral.Refused):
+        neutral.folder()
+    bin_dir = tmp_path / "bin"
+    for name in ("bwrap", "unshare", "claude", "zenity", "git"):
+        fake_program(bin_dir, name)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(gitsafe, "FIXED_PATH", str(bin_dir))
+    monkeypatch.setattr(sandbox, "_probe", {})
+    monkeypatch.setattr(sandbox.sys, "platform", "linux")
+    assert not sandbox.available()[0] and not nested_available()[0] and not sandbox._probe  # asked again next time
+    assert not asyncio.run(claude.ClaudeAdapter().check(None)).ok
+    monkeypatch.setattr(claude, "cli_launch", lambda env: ("/bin/false", {}))
+    assert asyncio.run(claude.ClaudeAdapter().usage(None)) is None
+    with pytest.raises(folder_dialog.DialogError, match="neutral"):
+        folder_dialog.choose_folder()
+    with pytest.raises(gitsafe.GitTooOld, match="neutral"):
+        gitsafe._git_version_text()
+    mcp = tmp_path / "mcp.json"
+    mcp.write_text(json.dumps({"mcpServers": {"plane": {"command": str(bin_dir / "claude")}}}))
+
+    async def start():
+        async with plane.stdio_session({"mcp_config": str(mcp)}):
+            pass
+
+    with pytest.raises(plane.NoPlaneServer, match="neutral"):
+        asyncio.run(start())
+    assert not list(bin_dir.glob("*.cwd"))
 
 
 def test_the_plane_server(project, tmp_path):
@@ -99,10 +136,15 @@ def test_the_cli_version_check(project, tmp_path):
     assert_neutral((tmp_path / "bin" / "claude.cwd").read_text(), project)
 
 
-def test_the_folder_dialog(project):
-    p = folder_dialog._popen([sys.executable, "-c", "import os; print(os.getcwd())"])
-    out, _ = p.communicate(timeout=30)
-    assert_neutral(out, project)
+@pytest.mark.parametrize("entry", ["absolute", "relative"])
+def test_the_folder_dialog(project, tmp_path, monkeypatch, entry):
+    bin_dir = tmp_path / "bin" if entry == "absolute" else project / "bin"
+    fake_program(bin_dir, "zenity", "/chosen")
+    monkeypatch.setenv("PATH", f"{bin_dir if entry == 'absolute' else 'bin'}:/usr/bin:/bin")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    assert folder_dialog.choose_folder() == "/chosen"
+    assert_neutral((bin_dir / "zenity.cwd").read_text(), project)
 
 
 def test_the_git_version_read(project, tmp_path, monkeypatch):
@@ -113,13 +155,15 @@ def test_the_git_version_read(project, tmp_path, monkeypatch):
     assert_neutral((tmp_path / "bin" / "git.cwd").read_text(), project)
 
 
-def test_the_sandbox_probes(project, tmp_path, monkeypatch):
+@pytest.mark.parametrize("entry", ["absolute", "relative"])
+def test_the_sandbox_probes(project, tmp_path, monkeypatch, entry):
+    bin_dir = tmp_path / "bin" if entry == "absolute" else project / "bin"
     for name in ("bwrap", "unshare"):
-        fake_program(tmp_path / "bin", name)
-    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+        fake_program(bin_dir, name)
+    monkeypatch.setenv("PATH", f"{bin_dir if entry == 'absolute' else 'bin'}:/usr/bin:/bin")
     monkeypatch.setattr(sandbox, "_probe", {})
     monkeypatch.setattr(sandbox.sys, "platform", "linux")
     assert sandbox.available() == (True, "") and nested_available() == (True, "")
-    seen = (tmp_path / "bin" / "bwrap.cwd").read_text()
+    seen = (bin_dir / "bwrap.cwd").read_text()
     assert len(seen.split()) == 3
     assert_neutral(seen, project)

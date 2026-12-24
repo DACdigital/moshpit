@@ -798,8 +798,12 @@ class ClaudeAdapter:
         if not exe:
             return AuthStatus(False, None, "claude CLI not found")
         env = clean_env(os.environ, seat)
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            return AuthStatus(False, None, str(e))
         proc = await asyncio.create_subprocess_exec(
-            os.path.abspath(exe), "auth", "status", env=env, cwd=neutral.folder(),  # a relative PATH entry too
+            os.path.abspath(exe), "auth", "status", env=env, cwd=here,  # abspath: a relative PATH entry too
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await proc.communicate()
         try:
@@ -812,7 +816,12 @@ class ClaudeAdapter:
         """Seat windows without spending tokens: start a bare session and send the CLI's
         `get_usage` control request (not in the SDK's public API). None when it fails."""
         cli_path, cli_env = cli_launch(clean_env(os.environ, seat))
-        opts = ClaudeAgentOptions(cwd=neutral.folder(), model="haiku", strict_mcp_config=True,
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            log.warning("no usage probe: %s", e)
+            return None
+        opts = ClaudeAgentOptions(cwd=here, model="haiku", strict_mcp_config=True,
                                   setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1)
         client = self._factory(opts)
         try:

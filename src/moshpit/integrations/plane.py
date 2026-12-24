@@ -182,8 +182,12 @@ async def stdio_session(cfg: dict):
 
     srv = load_server(cfg.get("mcp_config") or DEFAULT_MCP_CONFIG, cfg.get("server") or "plane")
     env = {str(k): str(v) for k, v in (srv.get("env") or {}).items()}
+    try:
+        here = neutral.folder()
+    except neutral.Refused as e:
+        raise NoPlaneServer(str(e)) from None
     params = StdioServerParameters(command=srv["command"], args=[str(a) for a in srv.get("args") or []],
-                                   env=env or None, cwd=neutral.folder())
+                                   env=env or None, cwd=here)
     secrets = [v for v in env.values() if len(v) >= 4]
     with open(os.devnull, "w") as errlog:
         async with contextlib.AsyncExitStack() as stack:

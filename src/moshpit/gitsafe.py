@@ -766,6 +766,8 @@ def _git_version_text() -> str:
                            cwd=neutral.folder(),
                            env={"PATH": FIXED_PATH, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
                                 "GIT_CONFIG_GLOBAL": "/dev/null"})
+    except neutral.Refused as e:
+        raise GitTooOld(str(e)) from None
     except (OSError, subprocess.TimeoutExpired):
         return ""  # unreadable: check_git_version refuses it
     return r.stdout
