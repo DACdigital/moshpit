@@ -379,9 +379,9 @@ def test_a_committed_secret_is_never_shown(api, secret):
     assert (api.repo / ROLE_FILE).read_text() == text
 
 
-@pytest.mark.parametrize("text", ["sk-" * 6000, "ghp_" * 4500, "Bearer " * 2800, "Bearer " + "a" * 19_000, "://" * 6000, "a://:" * 4000,
-                                  "eyJ-" * 5000, "/home/" * 3300, "-----BEGIN " * 1800],
-                         ids=["sk", "bearer", "long", "scheme", "login", "jwt", "home", "pem"])
+@pytest.mark.parametrize("text", ["sk-" * 6000, "ghp_" * 4500, "Bearer " * 2800, "Bearer " + "a" * 19_000, "://" * 6000,
+                                  "a://:" * 4000, "eyJ-" * 5000, "/home/" * 3300, "-----BEGIN " * 1800],
+                         ids=["sk", "ghp", "bearer", "long", "scheme", "login", "jwt", "home", "pem"])
 def test_the_check_of_large_hostile_text_ends(api, text):
     """The per-test timeout is the check: a quadratic pattern does not end in time on these."""
     assert api.post(f"{ROLE}/preview", json={"text": text}).status_code in (200, 422)
