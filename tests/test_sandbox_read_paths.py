@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -187,6 +188,29 @@ def test_a_linked_config_outside_every_project_works_and_a_link_loop_stops_the_s
     if loop:
         return run(refused())
     assert str((tmp_path / "tools").resolve()) in readable(env)
+
+
+def test_the_config_file_that_was_checked_is_the_one_read(env, tmp_path, monkeypatch):
+    from moshpit.runs.manager import extra_read_paths
+    from moshpit.sandbox import steps_to
+    for name in ("checked", "swapped"):
+        (tmp_path / name).mkdir()
+        config([str((tmp_path / name).resolve())], tmp_path / f"{name}.yaml")
+    link = tmp_path / "config.yaml"
+    link.symlink_to("checked.yaml")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(link))
+    swaps = []
+
+    def swap(frame, event, arg):  # the link changes at the moment the check of the way to the file ends
+        if event == "return" and frame.f_code is steps_to.__code__ and not swaps:
+            swaps.append(link.unlink())
+            link.symlink_to("swapped.yaml")
+    sys.setprofile(swap)
+    try:
+        paths = extra_read_paths(env.conn, tmp_path / "data")
+    finally:
+        sys.setprofile(None)
+    assert swaps and paths == (str((tmp_path / "checked").resolve()),)
 
 
 def test_without_the_sandbox_the_setting_is_not_read(env, monkeypatch):
