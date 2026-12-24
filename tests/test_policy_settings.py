@@ -12,13 +12,14 @@ import yaml
 
 from moshpit import audit, commands, db, seat
 from moshpit.commands import CommandError
-from moshpit.runs.manager import RunError
+from moshpit.runs.manager import HANDOFF_PROMPT, RunError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from moshpit.workers.claude import SANDBOX_DOMAINS
 from tests.command_store import accept, offer_setting, set_setting
 from tests.flow_env import GOOD_ADD, PLAN, builder
 from tests.run_env import Env
+from tests.test_runs import handoff_behavior
 from tests.test_start_queue import stop_live_runs
 
 WAITS = ("The seat owner from the repository is not accepted yet. Accept it under 'Commands to review' on the project"
@@ -118,6 +119,25 @@ def test_a_value_that_cannot_be_used_is_shown_with_the_reason_and_audited_once(s
     assert [(e["object_type"], e["detail"]["name"]) for e in refused] == [("setting", "sandbox_hosts")]
 
 
+@pytest.mark.parametrize("users,uid,problem", [
+    ([], "default", False), ([], "ada", True), (["bob"], "bob", False), (["bob"], "ada", True), (["bob"], "default", True)])
+def test_an_owner_nobody_knows_is_named_on_the_card_and_cannot_be_accepted(synced, users, uid, problem):
+    for u in users:
+        add_user(synced, u, u.title())
+    offer_setting(synced, "seat_owner", uid)
+    [p] = [p for p in commands.pending(synced, "demo") if p["name"] == "seat_owner"]
+    if not problem:
+        assert p["problem"] is None
+        accept(synced)
+        assert in_force(synced) == {"seat_owner": uid}
+        return
+    assert "no user with this id" in p["problem"]
+    with pytest.raises(CommandError) as e:
+        commands.adopt(synced, "demo", "seat_owner", p["sha256"], by="po")
+    assert (e.value.code, e.value.message) == ("UNKNOWN_USER", p["problem"])
+    assert in_force(synced) == {} and waiting_names(synced) == {"seat_owner": uid}
+
+
 def test_a_setting_cannot_be_stored_as_a_command(synced):
     with pytest.raises(CommandError):
         commands.set(synced, "demo", "seat_owner", ["ada"], by="po")
@@ -189,14 +209,20 @@ def test_no_run_starts_on_another_persons_seat_while_the_owner_waits(env):
     assert run_one(env).seat.user_id == "ada"
 
 
-@pytest.mark.parametrize("own", ["bob", "ada", "cy"])
-def test_an_agent_with_its_own_seat_goes_on(env, own):
+@pytest.mark.parametrize("own,goes_on", [("bob", True), ("ada", False), ("cy", False)])
+def test_an_agent_with_its_own_seat_is_compared_with_the_owner_in_force(env, own, goes_on):
+    """Bob is in force. The offer of Ada holds nobody who has a seat, and opens no other seat."""
     two_people(env.conn)
     add_user(env.conn, "cy", "Cy Third")
     offer_setting(env.conn, "seat_owner", "ada")
     env.conn.execute("UPDATE agent SET seat_user_id = ? WHERE id = 'A-02'", (own,))
     env.conn.commit()
-    assert run_one(env).seat.user_id == own
+    if goes_on:
+        assert run_one(env).seat.user_id == own
+        return
+    with pytest.raises(RunError) as e:
+        run_one(env)
+    assert e.value.code == "SEAT_OWNER_MISMATCH" and env.specs == []
 
 
 def test_an_agent_on_a_local_model_does_not_wait(env):
@@ -234,6 +260,109 @@ def test_a_queued_run_stays_queued_while_the_owner_waits(env):
     env.conn.commit()
     asyncio.run(env.mgr.wake_queue())
     assert env.mgr.queue == [entry] and env.agent("A-02")["status"] != "failed" and env.specs == []
+
+
+@pytest.mark.parametrize("place", ["builder", "no task"])
+def test_a_run_that_hands_off_while_the_owner_waits_goes_on_with_its_note_afterwards(env, place):
+    two_people(env.conn)
+    env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
+                           {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0},
+                           {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
+    hand_off = handoff_behavior()
+
+    async def behavior(client, text):
+        if text == HANDOFF_PROMPT:
+            offer_setting(env.conn, "seat_owner", "ada")
+        async for m in hand_off(client, text):
+            yield m
+
+    env.sdk.behavior = behavior
+    aid = "A-05" if place == "builder" else "A-02"
+
+    async def go():
+        if place == "builder":
+            await env.mgr.start_run("demo", aid, env.task())
+        else:
+            await env.mgr.start_phase_run("demo", aid, "analyse")
+        await env.until(lambda: env.run(f"{aid}.1")["status"] == "finished" and env.mgr.queue)
+        await env.mgr.wake_queue()  # still not accepted
+        assert [e.run_id for e in env.mgr.queue] == [f"{aid}.2"] and len(env.specs) == 1
+        assert (env.agent(aid)["status"], env.agent(aid)["step"]) == ("starting", "queued")
+        accept(env.conn)
+        await env.mgr.wake_queue()
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE id = ? AND status = 'finished'", f"{aid}.2"))
+
+    asyncio.run(go())
+    assert "goal: add()" in env.specs[1].prompt and env.specs[1].seat.user_id == "ada"
+    assert env.run(f"{aid}.2")["handoff_from"] == f"{aid}.1"
+
+
+@pytest.mark.parametrize("start", ["queued", "handoff"])
+def test_an_offer_that_comes_during_the_launch_puts_the_run_back_in_the_queue(env, start):
+    two_people(env.conn)
+    entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
+    real, seen = env.mgr._load, []
+
+    def load(*a, **k):
+        if not seen:  # the launch passed its first check
+            seen.append(1)
+            offer_setting(env.conn, "seat_owner", "ada")
+        return real(*a, **k)
+
+    env.mgr._load = load
+
+    async def go():
+        if start == "handoff":
+            entry.handoff_from = "A-02.0"
+            await env.mgr._enqueue(entry, "build")
+        else:
+            env.mgr.queue.append(entry)
+            await env.mgr.wake_queue()
+
+    if start == "handoff":  # the run it continues
+        env.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
+                         " VALUES ('demo', 'A-02.0', 'u0', 'A-02', 'build', 'finished', 'now', 'now')")
+        env.conn.commit()
+    asyncio.run(go())
+    assert seen and env.mgr.queue == [entry] and env.specs == [] and env.agent("A-02")["status"] != "failed"
+
+
+def test_a_queued_run_follows_the_limits_of_the_seat_it_will_use(env):
+    two_people(env.conn)
+    entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
+    offer_setting(env.conn, "seat_owner", "ada")
+    env.mgr.queue.append(entry)
+
+    async def go():
+        await env.mgr.wake_queue()
+        accept(env.conn)
+        env.mgr.seats["ada"] = {"windows": {}, "paused_until": env.now + 100}
+        await env.mgr.wake_queue()
+        assert env.mgr.queue == [entry] and env.specs == []  # Ada's seat is at its limit
+        env.mgr.seats["ada"]["paused_until"] = None
+        await env.mgr.wake_queue()
+        await env.settle()
+        live = [v.seat_key for v in env.mgr.live.values()]
+        await env.mgr.stop_all()
+        return live
+
+    assert asyncio.run(go()) == ["ada"]
+    assert env.specs[0].seat.config_dir == env.mgr.known_seats["ada"].config_dir == "/seats/ada"
+    assert "bob" not in env.mgr.known_seats  # no reading of Bob's usage comes from Ada's folder
+
+
+def test_an_owner_accepted_during_the_launch_gives_the_run_its_seat_key(env):
+    two_people(env.conn)
+    entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
+    set_setting(env.conn, "seat_owner", "ada")
+
+    async def go():
+        await env.mgr._launch(entry)
+        live = [v.seat_key for v in env.mgr.live.values()]
+        await env.mgr.stop_all()
+        return live
+
+    assert asyncio.run(go()) == ["ada"] and "bob" not in env.mgr.known_seats
 
 
 # the flow: what the operator sees, and what goes on afterwards -------------------------------------------------------
@@ -327,6 +456,17 @@ def test_a_sync_that_drops_the_unaccepted_owner_lets_the_waiting_start_go(f):
     before = len(f.sql("SELECT 1 FROM run"))
     f.ok(f.c.post("/v1/projects/demo/sync"))  # the file has no seat_owner
     f.until(lambda: queued(f) == [] and len(f.sql("SELECT 1 FROM run")) > before, "the builder started")
+
+
+@pytest.mark.parametrize("path,body", [("sync", None), ("agents", {"role": "analyst", "stage_name": "Night Owl"})])
+def test_every_route_that_syncs_wakes_the_queued_runs_when_the_offer_is_gone(f, path, body):
+    offer_owner(f)
+    mgr = f.c.app.state.runs
+    mgr.queue.append(mgr._entry("demo", "A-02", "A-02.9", "analyse", None, False,
+                                f.sql("SELECT * FROM agent WHERE id = 'A-02'")[0]))
+    r = f.c.post(f"/v1/projects/demo/{path}", json=body)  # the file has no seat_owner
+    assert r.status_code < 300, r.text
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE id = 'A-02.9'"), "the queued run started")
 
 
 # the upgrade ---------------------------------------------------------------------------------------------------------

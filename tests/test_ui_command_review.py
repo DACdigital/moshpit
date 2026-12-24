@@ -507,13 +507,34 @@ def test_an_offered_list_of_hosts_is_shown_in_words_next_to_what_is_in_force(ser
     accepted = page.get_by_role("group", name="Accepted setting allowed hosts")
     accepted.get_by_text("evil.example").wait_for()
     assert accepted.locator("li").all_inner_texts() == ["pypi.org", "evil.example"]
+    opens = "Without it, agent shell commands may reach the built-in list: PyPI, npm and GitHub."
+    assert opens not in accepted.inner_text()
     accepted.get_by_role("button", name="Remove allowed hosts").click()
+    assert opens in accepted.inner_text()
     accepted.get_by_role("button", name="Yes, remove allowed hosts").click()
     offer.wait_for()  # the repository still has it: it waits again
     assert "the built-in list" in offer.inner_text()
 
 
+def add_people(path):
+    """Bob is the first user, so an offer of Ada is another seat."""
+    conn = db.connect(path)
+    conn.executemany("INSERT INTO user (id, uid, name, claude_config_dir, created_at) VALUES (?, ?, ?, ?, ?)",
+                     [("bob", "uid-bob", "bob", "/seats/bob", "1"), ("ada", "uid-ada", "ada", "/seats/ada", "2")])
+    conn.commit()
+    conn.close()
+
+
+def test_an_owner_nobody_knows_says_so_and_cannot_be_adopted(server, open_home):
+    settings(server[1], offered={"seat_owner": "nobody"})
+    _, card = open_home()
+    offer = card.get_by_role("group", name="Proposed setting seat owner")
+    offer.get_by_text("no user with this id").wait_for()
+    assert offer.get_by_role("button", name="Adopt seat owner").is_disabled()
+
+
 def test_a_waiting_seat_owner_shows_in_your_move_with_a_button_to_the_card(server, open_home):
+    add_people(server[1])
     settings(server[1], offered={"seat_owner": "ada"})
     page, card = open_home()
     move = page.get_by_role("region", name="Your move")
