@@ -108,23 +108,48 @@ def test_secret_paths_names_each_entry_of_each_config_dir(world, source, name):
     assert world.cfg[source] / name in sandbox.secret_paths(world.data)
 
 
+# A sandbox start is slow: one start per config dir and mode reads every entry, and the result is judged entry by entry.
+
+def _cat_each(world, cfg: Path, **bind) -> dict[str, str]:
+    """One command in the sandbox that reads every entry of `cfg`: entry name -> what reading it printed."""
+    script = "".join(f"printf '\\n== {name}\\n'; cat '{_file(cfg, name)}' 2>&1; " for name in DIRS + FILES)
+    r = world.run(f"{script}echo; echo ran", **bind)
+    shown = dict(part.split("\n", 1) for part in r.output.split("\n== ")[1:])
+    assert list(shown) == DIRS + FILES and r.output.rstrip().endswith("ran"), f"{r.output} {r.reason}"
+    return shown
+
+
+def _leaked(shown: dict[str, str]) -> list[str]:
+    return [name for name, printed in shown.items() if SECRET in printed]
+
+
 @needs_bwrap
 @pytest.mark.parametrize("mode", ["ro", "rw"])
-@pytest.mark.parametrize("source,name", TABLE)
-def test_a_bound_config_dir_does_not_show_its_private_entries(world, source, name, mode):
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_bound_config_dir_does_not_show_its_private_entries(world, source, mode):
     cfg = world.cfg[source]
-    r = world.run(f"cat '{_file(cfg, name)}' 2>&1; echo ran", **{mode: [cfg]})
-    assert "ran" in r.output and SECRET not in r.output, f"{r.output} {r.reason}"
+    assert _leaked(_cat_each(world, cfg, **{mode: [cfg]})) == []
+
+
+def _inner(cfg: Path, name: str) -> Path:
+    return _file(cfg, name).parent if name in DIRS else _file(cfg, name)
 
 
 @needs_bwrap
-@pytest.mark.parametrize("mode", ["ro", "rw"])
-@pytest.mark.parametrize("source,name", TABLE)
-def test_a_private_entry_is_not_bound(world, source, name, mode):
-    target = _file(world.cfg[source], name)
-    inner = target.parent if name in DIRS else target
-    r = world.run(f"cat '{target}' 2>&1; true", **{mode: [inner]})
-    assert SECRET not in r.output, r.output
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_private_entry_bound_read_only_is_not_shown(world, source):
+    cfg = world.cfg[source]
+    assert _leaked(_cat_each(world, cfg, ro=[_inner(cfg, name) for name in DIRS + FILES])) == []
+
+
+@needs_bwrap
+@pytest.mark.parametrize("source", SOURCES)
+def test_a_private_entry_is_not_bound_for_writing(world, source):
+    # one call per entry: a refused bind refuses the whole command, so together they would hide each other
+    cfg = world.cfg[source]
+    shown = {name: world.run(f"cat '{_file(cfg, name)}' 2>&1; true", rw=[_inner(cfg, name)]).output
+             for name in DIRS + FILES}
+    assert _leaked(shown) == []
 
 
 LINKS = [("default", "projects"), ("seat", "projects"), ("env", "projects"), ("seat", "history.jsonl"),
