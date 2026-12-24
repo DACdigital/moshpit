@@ -67,7 +67,8 @@ def _run(repo: Path, tmp_path: Path, *, cwd: str = ".", script: str = "scripts/p
          args: tuple[str, ...] = ()):
     plain = tmp_path / "plain-cgroup"
     plain.write_text("0::/user.slice/app.slice/term.service\n", encoding="utf-8")
-    drop = ("TEST_SH_IN_SCOPE", "PREPUSH_WRAPPED", "PR_BODY_FILE", "PREPUSH_BASE", "TMPDIR")
+    drop = ("TEST_SH_IN_SCOPE", "PREPUSH_WRAPPED", "PR_BODY_FILE", "PREPUSH_BASE", "TMPDIR",
+            "TEST_SH_WORKERS", "TEST_SH_TIMEOUT", "PYTEST_ADDOPTS")  # an outer run (CI, --ci-set) sets these
     base = {k: v for k, v in os.environ.items() if k not in drop}
     base.update({"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FAKE_LOG": str(tmp_path / "log"),
                  "TEST_SH_CGROUP_FILE": str(plain), **(env or {})})
