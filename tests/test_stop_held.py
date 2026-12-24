@@ -16,6 +16,8 @@ from tests.test_lead import env  # noqa: F401  (env is a fixture)
 from tests.test_stop_all_starts import flow_of, pause, runs, task
 from tests.test_stop_means_stop import LEAD_RUN, audited, crash_then_hang, hang, wire
 
+pytestmark = pytest.mark.usefixtures("short_stop_grace")
+
 
 @pytest.mark.parametrize("how", ["pause", "kill"])
 def test_a_spec_rejected_during_a_hold_reaches_the_planner_after_it(build_flow, how):  # noqa: F811

@@ -164,6 +164,15 @@ def _no_machine_forge_token(monkeypatch):
     monkeypatch.setattr(startup, "start_env_names", lambda: real() - set(startup.GITHUB_TOKEN_NAMES))
 
 
+@pytest.fixture
+def short_stop_grace(monkeypatch):
+    """For tests where a stop waits out a turn that ignores the interrupt and the length of that wait is not under
+    test: the same interrupt, then cancel, after a fraction of a second."""
+    from moshpit.workers import claude
+
+    monkeypatch.setattr(claude, "STOP_GRACE_S", 0.2)
+
+
 @pytest.fixture(autouse=True)
 def _forge_scope(tmp_path):
     """Hosts built by tests.forge_helpers use a data dir inside tmp."""
