@@ -497,17 +497,17 @@ def test_remote_mode_allows_ssh_and_the_test_seam_protocols_only(mirror, scratch
 # ---------------------------------------------------------------- the git version
 
 @pytest.mark.parametrize("text", ["git version 2.39.5", "git version 2.30.0", "git version 1.9.1",
-                                  "git version 2.39.9.windows.1", "git version 0.99"])
-def test_git_older_than_2_40_is_refused(text):
+                                  "git version 2.40.0", "git version 2.42.9", "git version 0.99"])
+def test_git_older_than_2_43_is_refused(text):
     with pytest.raises(gitsafe.GitTooOld) as e:
         gitsafe.check_git_version(text)
-    assert "2.40" in str(e.value)
+    assert "2.43" in str(e.value)
 
 
-@pytest.mark.parametrize("text", ["git version 2.40.0", "git version 2.43.0", "git version 2.51.2.windows.1",
-                                  "git version 3.0.1", "git version 2.40.0-rc1"])
-def test_git_2_40_or_newer_passes(text):
-    assert gitsafe.check_git_version(text) >= (2, 40)
+@pytest.mark.parametrize("text", ["git version 2.43.0", "git version 2.44.1", "git version 2.51.2.windows.1",
+                                  "git version 3.0.1", "git version 2.43.0-rc1"])
+def test_git_2_43_or_newer_passes(text):
+    assert gitsafe.check_git_version(text) >= (2, 43)
 
 
 @pytest.mark.parametrize("text", ["", "hello", "git version", "git version x.y"])
