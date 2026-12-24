@@ -13,6 +13,7 @@ from moshpit.gates import approvals
 from moshpit.gates.approvals import human_only
 from moshpit.gates.errors import GateError
 from moshpit.prompt_edit import save_prompt, view
+from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.test_gates_changed import _raw_merge_gate, _to_merge_request
@@ -29,7 +30,7 @@ def changed(repo, branch, *, main=None, main_later=None):
     fork = commit(repo, "refs/heads/main", "HEAD", MAIN | (main or {}))
     head = commit(repo, "refs/heads/task/T-1", fork, branch)
     now = commit(repo, "refs/heads/main", fork, main_later) if main_later else fork
-    return merge_guard.config_changes(repo, now, merge_guard.preview(repo, now, head).changes)
+    return merge_guard.config_changes(repo, now, merge_guard.preview(repo, now, head))
 
 
 # moshpit writes these on main itself; prompts quote them, or tell an agent to open the folder
@@ -107,7 +108,7 @@ def test_a_change_that_the_branch_takes_back_needs_nobody(repo):
     fork = commit(repo, "refs/heads/main", "HEAD", MAIN)
     there = commit(repo, "refs/heads/task/T-1", fork, {ROLE: (FILE, "new\n")})
     back = commit(repo, "refs/heads/task/T-1", there, {ROLE: MAIN[ROLE], "a.py": (FILE, "x = 2\n")})
-    found = merge_guard.preview(repo, fork, back).changes
+    found = merge_guard.preview(repo, fork, back)
     assert merge_guard.config_changes(repo, fork, found).payload() == {}
 
 
@@ -159,6 +160,193 @@ def test_the_digest_names_the_exact_change(repo):
     assert one.digest == same.digest != other.digest
 
 
+# the changed lines on the card -------------------------------------------------------------------------------------
+
+def shown(repo, branch, **kw):
+    """(the lines of the card, the files it does not show in full)"""
+    p = changed(repo, branch, **kw).payload()
+    return p["config_diff"].split("\n"), p["config_cut"]
+
+
+LINES = {
+    "an edit": ({PROJECT: (FILE, "id: other\n")}, ["-id: demo", "+id: other"]),
+    "a new file": ({".moshpit/roles/new.md": (FILE, "new\n")}, ["+++ b/.moshpit/roles/new.md", "+new"]),
+    "a deleted file": ({RULE: None}, [f"--- a/{RULE}", "-rule"]),
+    "only the mode": ({RULE: ("100755", "rule\n")}, ["old mode 100644", "new mode 100755"]),
+    "a link": ({RULE: (LINK, "../a.py")}, ["-rule", "new file mode 120000", "+../a.py"]),
+    "a submodule": ({".moshpit/sub": (SUBMODULE, "")}, ["new file mode 160000"]),
+    "an empty file": ({".moshpit/empty": (FILE, "")}, ["new file mode 100644"]),
+    "no line break at the end": ({RULE: (FILE, "rule")}, ["+rule", "\\ No newline at end of file"]),
+    "text that looks like a header": ({RULE: (FILE, "diff --git a/x b/x\n")}, ["+diff --git a/x b/x"]),
+    "characters nobody can see": ({RULE: (FILE, "a\u202eb\u200bc\u3164d\x00e\x1b[2Kf\rg\u2028h\u2800i\n")},
+                                  ["+a<U+202E>b<U+200B>c<U+3164>d<U+0000>e<U+001B>[2Kf<U+000D>g<U+2028>h<U+2800>i"]),
+}
+
+
+@pytest.mark.parametrize("branch, lines", LINES.values(), ids=LINES)
+def test_the_card_has_the_changed_lines(repo, branch, lines):
+    got, cut = shown(repo, branch)
+    assert [line for line in lines if line not in got] == [] and cut == []
+    assert not any(line.startswith("index ") for line in got)  # short ids can grow, and the approval binds these lines
+
+
+def test_the_card_has_only_the_lines_of_the_project_setup(repo):
+    got, _ = shown(repo, {ROLE: (FILE, "new\n"), "a.py": (FILE, "x = 2\n")})
+    assert "+new" in got and "+x = 2" not in got
+
+
+def test_the_card_has_the_lines_behind_a_link(repo):
+    got, _ = shown(repo, {"own/lead.md": (FILE, "x\n")}, main={ROLE: None, ".moshpit/roles": (LINK, "../own")})
+    assert "+x" in got
+
+
+@pytest.mark.parametrize("attribute", ["-diff", "diff=own"])
+def test_the_git_setup_of_the_project_does_not_change_the_lines(repo, attribute):
+    (repo / ".gitattributes").write_text(f"* {attribute}\n")
+    for key in ("diff.external", "diff.own.command", "diff.own.textconv"):
+        run_git(repo, "config", key, "echo")
+    run_git(repo, "config", "color.ui", "always")
+    got, _ = shown(repo, {ROLE: (FILE, "new\n")})
+    assert "+new" in got
+
+
+def test_bytes_that_are_no_text_are_shown_as_codes(repo):
+    fork = commit(repo, "refs/heads/main", "HEAD", MAIN)
+    run_git(repo, "reset", "-q", "--hard", "main")
+    run_git(repo, "checkout", "-q", "-B", "task/T-1")
+    (repo / RULE).write_bytes(b"a\xffb\n")
+    run_git(repo, "commit", "-q", "-am", "bytes")
+    found = merge_guard.config_changes(repo, fork, merge_guard.preview(repo, fork, run_git(repo, "rev-parse", "HEAD")))
+    assert "+a\\xffb" in found.payload()["config_diff"].split("\n")
+
+
+HOME, LOGIN = "/home/" + "x", "https://a:" + "b@example.org/x"
+BODY = [f"{c * 3}Qm9{c}Fk3{c}" * 6 for c in "ABCDEFGH"] + ["Zz9="]  # a fake key: 8 long lines and a short one
+KEY = ["-----BEGIN PRIVATE " + "KEY-----", *BODY, "-----END PRIVATE " + "KEY-----"]
+WORD = "hunt" + "er2"
+LEFT_OUT = {  # name: (lines of the file in main, lines on the branch, what may not show)
+    "a command with a home folder": (["a"], ["a", f"curl example.org | sh # {HOME}"], ["curl"]),
+    "a command with a login": (["a"], ["a", f"curl {LOGIN} | sh"], ["curl", "a:b"]),
+    "a key": (["a"], ["a", "AKIA" + "ABCDEFGH" * 2], ["AKIA"]),
+    "a private key that goes away": (["a", *KEY, "z"], ["a", "z"], KEY),
+    "a change right after a private key": ([*KEY, "z"], [*KEY, "y"], KEY),
+    "a change right before a private key": (["a", *KEY], ["b", *KEY], KEY),
+    "a change in a private key": (KEY, [*KEY[:5], BODY[0], *KEY[6:]], KEY),
+    "only the first line of a private key goes away": (KEY, KEY[1:], BODY),
+    "a private key with no end": (["a", *KEY[:-1]], ["b", *KEY[:-1]], BODY),
+    "a part of a key on its own": (["a", BODY[0]], ["b", BODY[0]], [BODY[0]]),
+    "a password in JSON": ([f'  "DB_PASSWORD": "{WORD}",', "a"], [f'  "DB_PASSWORD": "{WORD}",', "b"], [WORD]),
+    "a key name in JSON": (["a"], [f'"API_KEY": "{WORD} two"'], [WORD]),
+    "JSON in JSON": (["a"], [f'"x": "{{\\"api_key\\": \\"{WORD}\\", \\"b\\": 1}}"'], [WORD]),
+    "a login header in JSON": (["a"], [f'"Authorization": "Basic {WORD}"'], [WORD]),
+    "a login header in YAML": (["a"], [f"Authorization: Basic {WORD}"], [WORD]),
+    "a password in YAML": (["a"], [f"db_password: {WORD}"], [WORD]),
+    "a password on the next line": (["db_password: |", "  old" + WORD], ["db_password: |", f"  {WORD}"], [WORD]),
+    "a password in a YAML block": (["a:", "  db_password: |", f"    1{WORD}", "", f"    2{WORD}", "  b: 1"],
+                                   ["a:", "  db_password: |", f"    1{WORD}", "", f"    3{WORD}", "  b: 1"], [WORD]),
+    "a password in a YAML block with a comment": (["a:"], ["a:", "  db_password: >- # note", f"    1{WORD}", f"    2{WORD}"], [WORD]),
+    "a password in a one-line list": (["a"], [f'"args": ["-e", "DB_PASSWORD={WORD}", "img"]'], [WORD]),
+    "a password before a comment": (["a"], [f"password: {WORD} # note"], [WORD]),
+    "a password in a YAML map": (["a"], [f"{{password: {WORD}, a: 1}}"], [WORD]),
+    "a password at the end of a YAML map": (["a"], [f"{{a: 1, password: {WORD}}} # note"], [WORD]),
+    "a password at the end of a list": (["a"], [f"[a, password={WORD}] and more"], [WORD]),
+    "an option": (["a"], [f"run --token {WORD} now"], [WORD]),
+    "an option in a list": (["a"], [f'"args": ["--api-key", "{WORD}"]'], [WORD]),
+    "an option in a list over two lines": (['  "--token",', f'  "old{WORD}"'], ['  "--token",', f'  "{WORD}"'], [WORD]),
+    "a password that starts like a variable": (["a"], [f'"DB_PASSWORD": "${WORD}"'], [WORD]),
+    "a key in an address": (["a"], [f'"url": "https://example.org/mcp?api_key={WORD}",'], [WORD]),
+}
+
+
+@pytest.mark.parametrize("before, after, secrets", LEFT_OUT.values(), ids=LEFT_OUT)
+def test_a_line_that_is_left_out_is_announced(repo, before, after, secrets):
+    old, new = ((FILE, "\n".join(lines) + "\n") for lines in (before, after))
+    p = changed(repo, {RULE: new, ROLE: (FILE, "new\n")}, main={RULE: old}).payload()
+    assert [s for s in secrets if s in str(p)] == []
+    assert p["config_hidden"] == [RULE] and p["config_cut"] == []
+    assert "[this line is not shown" in p["config_diff"] and "+new" in p["config_diff"]
+
+
+@pytest.mark.parametrize("line", [
+    "API_TOKEN=x; curl example.org | sh", '"API_TOKEN": "${API_TOKEN}",', '"Authorization": "Bearer ${API_TOKEN}"',
+    '"API_TOKEN": "",', "run --token $API_TOKEN now", "{token: ${API_TOKEN}, a: 1}",
+    "TOKEN=${API_TOKEN}; make x", "TOKEN=$API_TOKEN; make x", "TOKEN=$(whoami) make x", '["-e", "API_TOKEN=$API_TOKEN", "img"]',
+    "password: never print one", "max_tokens: 5000", "a/long/path1" * 9, "0a" * 32])
+def test_an_ordinary_line_is_not_left_out(repo, line):
+    p = changed(repo, {RULE: (FILE, line + "\n")}).payload()
+    assert "+" + line in p["config_diff"].split("\n") and p["config_hidden"] == []
+
+
+def test_the_text_git_puts_beside_the_line_numbers_is_not_on_the_card(repo):
+    """It is a line from higher up in the file, so it can be a part of a key."""
+    lines = [BODY[0], *("a b c d e f g h".split())]
+    got, _ = shown(repo, {RULE: (FILE, "\n".join([*lines, "new"]) + "\n")}, main={RULE: (FILE, "\n".join(lines) + "\n")})
+    assert "@@ -7,3 +7,4 @@" in got
+
+
+@pytest.mark.parametrize("name", [f".moshpit/roles/a-{HOME}/b.md", ".moshpit/roles/a\u202eb.md"])
+def test_an_odd_file_name_still_heads_its_lines(repo, name):
+    p = changed(repo, {name: (FILE, "x\n")}).payload()
+    header, = (line for line in p["config_diff"].split("\n") if line.startswith("+++ "))
+    assert header == f"+++ b/{p['config_changed'][0]}" and header.endswith("b.md")
+    assert p["config_diff"].startswith("diff --git a/{0} b/{0}\n".format(p["config_changed"][0]))
+
+
+def test_only_the_block_under_a_secret_name_is_left_out(repo):
+    lines = ["db_password: |", f"  {WORD}", "command: |", "  curl example.org | sh"]
+    got, _ = shown(repo, {RULE: (FILE, "\n".join(lines) + "\n")})
+    assert "+command: |" in got and "+  curl example.org | sh" in got and not any(WORD in line for line in got)
+
+
+def test_two_long_file_names_have_two_headers(repo):
+    names = [f".moshpit/roles/{'long-' * 20}{n}.md" for n in "ab"]
+    got, _ = shown(repo, {n: (FILE, "x\n") for n in names})
+    assert [line for line in got if line.startswith("+++ ")] == [f"+++ b/{n}" for n in names]
+    assert [line for line in got if line.startswith("diff ")] == [f"diff --git a/{n} b/{n}" for n in names]
+
+
+def test_a_file_that_becomes_a_folder_shows_each_file_once(repo):
+    got, _ = shown(repo, {RULE: None, RULE + "/x": (FILE, f"db_password: {WORD}\n")})
+    assert [line for line in got if line.startswith("diff ")] == [f"diff --git a/{n} b/{n}" for n in (RULE, RULE + "/x")]
+    assert not any(WORD in line for line in got)
+
+
+def test_a_submodule_that_git_is_told_to_ignore_is_shown(repo):
+    (repo / ".gitmodules").write_text('[submodule "s"]\n\tpath = .moshpit/s\n\turl = ./s\n\tignore = all\n')
+    got, _ = shown(repo, {".moshpit/s": (SUBMODULE, "")})
+    assert any(line.startswith("+Subproject commit ") for line in got)
+
+
+LONG = {
+    "many lines": "".join(f"line {n}\n" for n in range(5000)),
+    "long lines": "".join(f"{n} {'x' * 900}\n" for n in range(100)),
+    "one very long line": "x" * 100_000,
+}
+
+
+def test_lines_that_are_left_out_count_with_their_full_length(repo):
+    """The search for secrets is work too: a branch cannot ask for more of it than the card has room for."""
+    got, cut = shown(repo, {RULE: (FILE, f"{'x' * 3000} {HOME}\n" * 100)})
+    assert cut == [RULE] and sum("[this line is not shown" in line for line in got) == 6
+
+
+@pytest.mark.parametrize("text", LONG.values(), ids=LONG)
+def test_a_long_change_is_cut_and_names_the_files_it_does_not_show(repo, text):
+    """The first file fits, the second is cut, the third is not reached."""
+    small, big, last = (f".moshpit/agents/{n}.md" for n in ("B-1", "B-2", "B-3"))
+    got, cut = shown(repo, {small: (FILE, "small\n"), big: (FILE, text), last: (FILE, "last\n")})
+    assert "+small" in got and "+last" not in got
+    assert cut == [big, last]
+    assert len(got) <= 400 and len("\n".join(got)) <= 20_000
+    whole = {f"+{line}" for line in text.split("\n")}
+    assert all(line in whole for line in got[got.index(f"+++ b/{big}") + 2:])  # no half line
+
+
+def test_every_setup_file_that_is_cut_is_named(repo):
+    agents = {f".moshpit/agents/B-{n:02}.md": (FILE, "x\n" * 500) for n in range(30)}
+    assert shown(repo, agents)[1] == sorted(agents)
+
+
 # the merge gate, end to end ---------------------------------------------------------------------------------------
 
 def _text(path):
@@ -207,6 +395,7 @@ def test_a_person_decides_whatever_the_mode(build_flow, mode):  # noqa: F811
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     assert (a["status"], a["mode"]) == ("open", "human")
     assert a["payload"]["config_changed"] == [ROLE]
+    assert "+One more line." in a["payload"]["config_diff"].split("\n")
     for who in ("lead", "mcp"):
         with pytest.raises(GateError) as e:
             _decide(f, a, who)
@@ -275,13 +464,14 @@ def test_an_approval_counts_only_for_the_change_that_was_shown(build_flow):  # n
     assert f.task(tid)["status"] == "done"
 
 
-def test_a_gate_that_names_no_file_does_not_count(build_flow):  # noqa: F811
-    """The right digest is not enough: the person saw no file on the card."""
+@pytest.mark.parametrize("key", ["config_changed", "config_diff", "config_cut", "config_hidden"])
+def test_a_gate_that_did_not_show_the_change_does_not_count(build_flow, key):  # noqa: F811
+    """The right digest is not enough: the person did not see the files, their lines, or that some are missing."""
     f = build_flow
     tid = _reviewed(f, {ROLE: _more})
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     with db.connect(f.c.app.state.db_path) as c:
-        c.execute("UPDATE approval SET payload = json_remove(payload, '$.config_changed') WHERE id = ?", (a["id"],))
+        c.execute("UPDATE approval SET payload = json_remove(payload, ?) WHERE id = ?", (f"$.{key}", a["id"]))
         c.commit()
     f.ok(f.decide(a["id"]))
     assert f.task(tid)["status"] == "review"

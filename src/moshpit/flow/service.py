@@ -1920,8 +1920,8 @@ class FlowService:
         merge.refuse_credentials(p["repo_path"], main_sha, head_sha, t)
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
-        changes = merge_guard.preview(p["repo_path"], main_sha, head_sha).changes
-        own = merge_guard.moshpit_paths(changes, p["worktree_dir"])
+        seen = merge_guard.preview(p["repo_path"], main_sha, head_sha)
+        own = merge_guard.moshpit_paths(seen.changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
@@ -1929,7 +1929,7 @@ class FlowService:
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
         gates_changed = hygiene.gates_changed(p["repo_path"], main_sha, head_sha)
-        config = merge_guard.config_changes(p["repo_path"], main_sha, changes).payload()
+        config = merge_guard.config_changes(p["repo_path"], main_sha, seen).payload()
         claimed, acc_spec = False, None
         if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
             open_gate = self._open_merge_gate(c, pid, tid)
@@ -2246,7 +2246,7 @@ class FlowService:
                                    "same_commit": same, "note": f"{why}."}
         if not same:
             payload["note"] += " The checks and the review did not run on this commit."
-        payload |= merge_guard.config_changes(repo, main_sha, merge_guard.preview(repo, main_sha, head_sha).changes).payload()
+        payload |= merge_guard.config_changes(repo, main_sha, merge_guard.preview(repo, main_sha, head_sha)).payload()
         if rules:
             payload["gates_changed"] = rules
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"

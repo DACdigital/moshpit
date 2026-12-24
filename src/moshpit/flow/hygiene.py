@@ -187,14 +187,19 @@ KEY_LENGTH = 80
 _KEY_UNSAFE = re.compile(r"[^\w .:/~@+-]")
 
 
-def display_keys(keys: list[str]) -> list[str]:
-    """The changed keys for a card or a note. They come from a file an agent wrote, so each one is scrubbed of
-    the home path, stripped to plain characters (no markup, no markdown, no line breaks) and cut to KEY_LENGTH;
-    at most KEYS_SHOWN are listed, then "and N more"."""
+def clean_key(key: str) -> str:
+    """A key or file name from an agent, whole: without the home path, and in plain characters (no markup, no markdown,
+    no line breaks)."""
     from moshpit.privacy import scrub_paths  # late: privacy is not needed to load this module
+    return _KEY_UNSAFE.sub("?", scrub_paths(key))
+
+
+def display_keys(keys: list[str]) -> list[str]:
+    """The changed keys for a card or a note: each one through `clean_key` and cut to KEY_LENGTH; at most KEYS_SHOWN are
+    listed, then "and N more"."""
     out = []
     for k in keys[:KEYS_SHOWN]:
-        s = _KEY_UNSAFE.sub("?", scrub_paths(str(k)))
+        s = clean_key(str(k))
         out.append(s if len(s) <= KEY_LENGTH else s[:KEY_LENGTH - 3] + "...")
     if len(keys) > KEYS_SHOWN:
         out.append(f"and {len(keys) - KEYS_SHOWN} more")
