@@ -1,5 +1,6 @@
 """Take-over from a task folder with its own git dir; the sending side runs in the real sandbox. FAKE values only."""
 
+import contextlib
 import json
 import shutil
 import threading
@@ -13,6 +14,7 @@ from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.conftest import init_repo, run_git
+from tests.waiting import until
 
 pytestmark = pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
 
@@ -41,7 +43,7 @@ class World:
         return takeover.take_over(self.conn, None, project, task_id, self.folder, data_dir=self.data, **kw)
 
     def ref(self, name: str) -> str:
-        r = gitsafe.run(self.repo, "rev-parse", "--verify", "--quiet", name)
+        r = gitsafe.run(self.repo, "show-ref", "--verify", "--hash", name)  # this name and no other, as a tag would be
         return r.stdout.strip()
 
     def refused(self, category: str, **kw) -> None:
@@ -131,6 +133,7 @@ def test_the_refusals_that_need_no_hostile_folder(w):
     w.refused("import_failed", timeout=0.001)
     run_git(w.repo, "update-ref", "refs/heads/task/t1/x", "main")  # the branch's own name is now a folder
     w.refused("import_failed")
+    assert not w.conn.in_transaction
 
 
 def test_the_fetch_into_a_project_wants_a_checkout_with_no_conditional_include(tmp_path, w):
@@ -151,6 +154,82 @@ def test_a_commit_with_no_history_of_main_is_refused(w):
     w.commit("a.txt")
     run_git(w.folder, "branch", "-q", "-f", "task/t1", "other")
     w.refused("no_common_history")
+
+
+@pytest.mark.parametrize("name", ["refs/heads/task/t1", "refs/moshpit/incoming/t1"])
+def test_a_symbolic_ref_in_the_project_does_not_move_or_delete_what_it_names(w, name):
+    head = w.commit("a.txt")
+    run_git(w.repo, "symbolic-ref", name, "refs/heads/main")
+    assert w.take() == head
+    assert w.ref("refs/heads/main") == w.first and w.ref("refs/heads/task/t1") == head
+
+
+def test_a_tag_that_is_named_like_the_branch_is_not_the_branch(w):
+    run_git(w.repo, "update-ref", "refs/tags/refs/heads/task/t1", w.first)
+    assert w.take() == w.first == w.ref("refs/heads/task/t1")
+
+
+def test_the_same_commit_again_changes_nothing(w):
+    w.commit("a.txt")
+    assert w.take() == w.take()
+    assert w.conn.execute("SELECT count(*) FROM audit_event WHERE action = 'took over task branch'").fetchone()[0] == 1
+
+
+def test_a_commit_that_git_does_not_deliver_is_refused(w):
+    head = w.commit("a.txt")
+    (w.folder / ".git" / "shallow").write_text(head + "\n")  # the fetch ends well and leaves its ref unset
+    w.refused("import_failed")
+
+
+def test_a_history_that_git_cannot_walk_is_no_answer_about_shared_history(w):
+    run_git(w.repo, "commit", "-q", "--allow-empty", "-m", "second")
+    run_git(w.folder, "checkout", "-q", "--orphan", "other")
+    w.commit("a.txt")
+    run_git(w.folder, "branch", "-q", "-f", "task/t1", "other")
+    (w.repo / ".git" / "objects" / w.first[:2] / w.first[2:]).unlink()
+    w.refused("import_failed")
+
+
+def test_an_incoming_folder_that_is_a_link_is_refused(tmp_path, w):
+    w.commit("a.txt")
+    (w.repo / ".git" / "refs" / "moshpit").mkdir()
+    (w.repo / ".git" / "refs" / "moshpit" / "incoming").symlink_to(tmp_path)
+    w.refused("import_failed")
+
+
+def test_a_take_over_waits_for_one_before_it_and_takes_the_locks_as_a_merge_does(tmp_path, w):
+    head = w.commit("a.txt")
+
+    def start(task_id: str) -> tuple[threading.Thread, threading.Event]:
+        done = threading.Event()
+
+        def take() -> None:
+            project = {"id": "toy", "repo_path": str(w.repo), "main_branch": "main"}
+            conn = db.connect(tmp_path / "db" / "m.db")  # a connection belongs to one thread
+            with contextlib.suppress(takeover.TakeoverRefused):
+                takeover.take_over(conn, None, project, task_id, w.folder, data_dir=w.data)
+            conn.close()
+            done.set()
+
+        thread = threading.Thread(target=take)
+        thread.start()
+        return thread, done
+
+    db.begin_write(w.conn)  # a merge takes the DB write lock first, then the repo lock
+    first, first_done = start("t1")
+    until(lambda: w.ref("refs/moshpit/incoming/t1") == head)
+    second, second_done = start("t2")
+    assert not second_done.wait(2)  # alone it would be refused at once: it has no branch
+    assert REPO_LOCK.acquire(timeout=5)
+    try:
+        w.conn.commit()
+        assert not first_done.wait(2) and w.ref("refs/heads/task/t1") == ""
+    finally:
+        REPO_LOCK.release()
+    first.join(60)
+    second.join(60)
+    assert w.ref("refs/heads/task/t1") == head
+    assert w.conn.execute("SELECT count(*) FROM audit_event WHERE action = 'took over task branch'").fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("how", ["alternates", "objects_link", "branch_link", "commondir", "folder_link"])
@@ -204,20 +283,3 @@ def test_programs_that_the_folder_or_a_project_hook_names_do_not_run(tmp_path, w
     assert w.take() == head
     assert not marker.exists()
 
-
-def test_the_branch_does_not_move_while_another_holds_the_repo_lock(tmp_path, w):
-    head, done = w.commit("a.txt"), threading.Event()
-
-    def take() -> None:
-        project = {"id": "toy", "repo_path": str(w.repo), "main_branch": "main"}
-        conn = db.connect(tmp_path / "db" / "m.db")  # a connection belongs to one thread
-        takeover.take_over(conn, None, project, "t1", w.folder, data_dir=w.data)
-        conn.close()
-        done.set()
-
-    with REPO_LOCK:
-        thread = threading.Thread(target=take)
-        thread.start()
-        assert not done.wait(3) and w.ref("refs/heads/task/t1") == ""
-    thread.join(30)
-    assert done.is_set() and w.ref("refs/heads/task/t1") == head

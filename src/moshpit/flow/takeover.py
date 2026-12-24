@@ -9,14 +9,15 @@ the old tip stays under `refs/moshpit/replaced/<id>/` until `drop_replaced`, whi
 import re
 import sqlite3
 import threading
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
-from moshpit import audit, gitsafe, mirror, mirror_import
+from moshpit import audit, db, gitsafe, mirror, mirror_import
 from moshpit.flow.gitio import REPO_LOCK, git
 from moshpit.gates import approvals
-from moshpit.safe_read import FileMissing, unlink_under
+from moshpit.safe_read import FileMissing, ReadError, unlink_under
 
 MESSAGES = {
     "agent_repo": "the task folder or the project repo is not one that moshpit can read",
@@ -43,7 +44,7 @@ class TakeoverRefused(Exception):
 
 
 def _value(repo: Path | str, ref: str) -> str:
-    return git(repo, "rev-parse", "--verify", "--quiet", ref, check=False).stdout.strip()
+    return git(repo, "show-ref", "--verify", "--hash", ref, check=False).stdout.strip()  # this ref, never a tag
 
 
 def _ancestry(repo: Path | str, *args: str) -> bool:
@@ -83,8 +84,22 @@ def _fetch(project: Path | str, folder: Path, task_id: str, sha: str, incoming: 
         raise TakeoverRefused("import_failed")
 
 
+@contextmanager
+def _locked(conn: sqlite3.Connection) -> Iterator[None]:
+    """The DB write lock, then REPO_LOCK: the order of a merge. Commits, or rolls back on any error. A transaction the
+    caller left open is refused by sqlite."""
+    db.begin_write(conn)
+    try:
+        with REPO_LOCK:
+            yield
+            conn.commit()
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
+
+
 def _move(conn: sqlite3.Connection, bus: Any, pid: str, task_id: str, repo: Path | str, sha: str, old: str) -> None:
-    """Under REPO_LOCK: no merge runs between the withdrawn gate and the moved branch."""
+    """Inside `_locked`: no merge runs between the withdrawn gate and the moved branch."""
     rewritten = bool(old) and not _ancestry(repo, "--is-ancestor", old, sha)
     if rewritten:
         closed = approvals.withdraw_merge_gates(conn, pid, task_id, note="the task branch was rewritten")
@@ -93,11 +108,12 @@ def _move(conn: sqlite3.Connection, bus: Any, pid: str, task_id: str, repo: Path
             approvals.publish(bus, "decided", a)
         if git(repo, "update-ref", f"refs/moshpit/replaced/{task_id}/{old}", old, check=False).returncode != 0:
             raise TakeoverRefused("import_failed")
-    if git(repo, "update-ref", f"refs/heads/task/{task_id}", sha, old or _NONE, check=False).returncode != 0:
+    # --no-deref: a ref that names another ref is replaced, and the other one stays
+    ref = f"refs/heads/task/{task_id}"
+    if git(repo, "update-ref", "--no-deref", ref, sha, old or _NONE, check=False).returncode != 0:
         raise TakeoverRefused("import_failed")
     audit.record(conn, pid, "took over task branch", "task", task_id, {"commit": sha, "rewritten": rewritten},
                  actor_type="moshpit", actor_id="moshpit")
-    conn.commit()
 
 
 def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, folder: Path | str, *,
@@ -122,7 +138,7 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
             def drop() -> None:
                 with suppress(FileMissing):  # no folder: no lock was left there by a crash
                     unlink_under(gitdir, ("refs", "moshpit", "incoming"), f"{task_id}.lock")
-                git(repo, "update-ref", "-d", incoming)
+                git(repo, "update-ref", "--no-deref", "-d", incoming)
 
             drop()
             try:
@@ -131,7 +147,7 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
                 if not _ancestry(repo, main, sha):
                     raise TakeoverRefused("no_common_history")
                 _check_lfs(repo, main, sha)
-                with REPO_LOCK:
+                with _locked(conn):
                     _move(conn, bus, pid, task_id, repo, sha, _value(repo, ref))
             finally:
                 drop()
@@ -139,6 +155,8 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
             raise
         except mirror.MirrorUnavailable as e:  # how the reads of the task folder refuse
             raise TakeoverRefused(e.category if e.category in MESSAGES else "import_failed") from None
+        except ReadError:  # the lock's folder is a link
+            raise TakeoverRefused("import_failed") from None
         except gitsafe.RunnerError:  # a time or output limit, or an old git
             raise TakeoverRefused("import_failed") from None
     return sha
