@@ -1,18 +1,27 @@
 """Git worktree manager: one worktree per task, branch task/<T-id>."""
 
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import gitsafe, sandbox
-from moshpit.safe_read import NotARegularFile, ReadError, make_dirs_under, read_text_safe, write_bytes_under
+from moshpit import branchname, gitsafe, sandbox
+from moshpit.privacy import git_identity_args
+from moshpit.safe_read import (NotARegularFile, ReadError, make_dirs_under, read_text_safe, rmtree_under,
+                               write_bytes_under)
 
 SETUP_TIMEOUT_S = 900
 
 
 class WorktreeError(Exception):
     pass
+
+
+def _check_task_id(task_id: str) -> None:
+    """A task id goes into ref names and a folder name."""
+    if not re.fullmatch(branchname.SEG, task_id):
+        raise WorktreeError("the task id is not one plain name")
 
 
 @dataclass
@@ -81,28 +90,108 @@ class WorktreeManager:
         return self.root / task_id
 
     def create(self, task_id: str) -> Worktree:
+        path = self._new_path(task_id)
+        if self.setup and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
+            raise WorktreeError(f"setup command did not run: {refused}")
+        branch, start = self._new_start(task_id)
+        _git(self.repo, "worktree", "add", "-b", branch, str(path), start)
+        self.run_setup(path)
+        return Worktree(path, branch, _git(self.repo, "rev-parse", "HEAD", cwd=path))
+
+    def _new_path(self, task_id: str) -> Path:
         if self.dir_error:
             raise WorktreeError(self.dir_error)
         path = self.path_for(task_id)
         if path.exists():
             raise WorktreeError(f"worktree already exists: {path}")
-        if self.setup and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
-            raise WorktreeError(f"setup command did not run: {refused}")
+        return path
+
+    def _new_start(self, task_id: str) -> tuple[str, str]:
+        """(branch, commit of the main branch) for a new task folder; the folder it goes in is made and excluded."""
         self._exclude_root()
         try:  # no link below the repo is followed
             make_dirs_under(self.repo, self.root.relative_to(self.repo).parts)
         except ReadError as e:
             raise WorktreeError(f"could not make the worktree folder: {e}") from None
-        branch = self.branch_for(task_id)
         if not self.main_branch or self.main_branch.startswith("-"):
             raise WorktreeError(f"'{self.main_branch[:60]}' is not a branch name")
         # By commit id: a tag named like the main branch would win over the branch if the bare name were used.
         start = _git(self.repo, "show-ref", "--verify", "--hash", f"refs/heads/{self.main_branch}")
         if _git(self.repo, "rev-parse", "--verify", f"{start}^{{commit}}") != start:
             raise WorktreeError(f"'{self.main_branch[:60]}' does not point at a commit")
-        _git(self.repo, "worktree", "add", "-b", branch, str(path), start)
-        self.run_setup(path)
-        return Worktree(path, branch, _git(self.repo, "rev-parse", "HEAD", cwd=path))
+        return self.branch_for(task_id), start
+
+    # ---- a task folder with its own `.git`, which borrows the project's objects. No flow uses it yet.
+
+    def create_own(self, task_id: str) -> Worktree:
+        """Make the task folder, and the branch in the project. No setup command runs. moshpit runs git in the folder
+        here and never again. A failure leaves no folder, branch or ref of this task."""
+        _check_task_id(task_id)
+        path = self._new_path(task_id)
+        branch, start = self._new_start(task_id)
+        _git(self.repo, "update-ref", f"refs/heads/{branch}", start, "0" * 40)  # refuses a branch that is there
+        made = False
+        try:
+            os.mkdir(path)
+            made = True
+            self._fill_own(path, task_id, branch, start)
+        except BaseException as e:
+            if made:
+                rmtree_under(self.repo, self.root.relative_to(self.repo).parts, task_id)
+            self._drop_refs(task_id, delete_branch=True)
+            if isinstance(e, (OSError, ReadError)):
+                why = e.strerror if isinstance(e, OSError) else e  # no path in the text
+                raise WorktreeError(f"could not make the task folder: {why}") from None
+            raise
+        return Worktree(path, branch, start)
+
+    def _fill_own(self, path: Path, task_id: str, branch: str, start: str) -> None:
+        def own(*args: str, input: str | None = None) -> None:
+            r = gitsafe.run_new(path, *args, input=input)
+            if r.returncode != 0:
+                raise WorktreeError(f"git {args[0]} failed in the task folder: {r.stderr.strip()}")
+
+        self.set_base(task_id, start)  # before anything is borrowed
+        own("init", "--quiet", "--template=", f"--initial-branch={branch}")
+        common = gitsafe.registered_gitdir(self.repo)
+        write_bytes_under(path, (".git", "objects", "info"), "alternates", os.fsencode(f"{common / 'objects'}\n"))
+        excluded = read_text_safe(common / "info" / "exclude", default="")
+        write_bytes_under(path, (".git", "info"), "exclude", excluded.encode())
+        name, email = (gitsafe.run(self.repo, "config", "--local", "--get", f"user.{key}").stdout.strip()
+                       for key in ("name", "email"))
+        neutral = git_identity_args(name, email)  # empty when the project's own identity is neutral
+        for pair in neutral[1::2] or (f"user.name={name}", f"user.email={email}"):
+            own("config", *pair.split("=", 1))
+        shown = _git(self.repo, "for-each-ref", "--format=create %(refname) %(objectname)", "refs/tags",
+                     f"refs/remotes/origin/{self.main_branch}")
+        for line in shown.splitlines():
+            if line.split()[1].startswith("refs/remotes/"):
+                self._keep(task_id, line.split()[2], start)
+        mine = [f"create refs/heads/{name} {start}" for name in (self.main_branch, branch)]
+        own("update-ref", "--stdin", input="".join(f"{line}\n" for line in [*mine, *shown.splitlines()]))
+        own("reset", "--hard", "--quiet")
+
+    def set_base(self, task_id: str, commit: str) -> None:
+        """Keep in the project what the task folder borrows: `refs/moshpit/base/<id>` names the newest main given to
+        the folder, and a main that was rewound keeps the older commit under a ref of its own."""
+        _check_task_id(task_id)
+        base = f"refs/moshpit/base/{task_id}"
+        old = gitsafe.run(self.repo, "rev-parse", "--verify", "--quiet", base).stdout.strip()
+        if old:
+            self._keep(task_id, old, commit)
+        _git(self.repo, "update-ref", base, commit)
+
+    def _keep(self, task_id: str, commit: str, base: str) -> None:
+        """A ref of its own for `commit`, unless `base` holds it already."""
+        if gitsafe.run(self.repo, "merge-base", "--is-ancestor", commit, base).returncode != 0:
+            _git(self.repo, "update-ref", f"refs/moshpit/kept/{task_id}/{commit}", commit)
+
+    def _drop_refs(self, task_id: str, delete_branch: bool) -> None:
+        names = [f"refs/moshpit/base/{task_id}", f"refs/moshpit/kept/{task_id}"]
+        if delete_branch:
+            names.append(f"refs/heads/{self.branch_for(task_id)}")
+        for ref in _git(self.repo, "for-each-ref", "--format=%(refname)", *names).splitlines():
+            _git(self.repo, "update-ref", "-d", ref)
 
     def run_setup(self, path: Path) -> None:
         """Run the project's setup command (for example `uv sync`) inside a worktree."""

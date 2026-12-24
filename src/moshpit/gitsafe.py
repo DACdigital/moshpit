@@ -17,7 +17,7 @@ The hardened runner, `run_mirror`, `run_remote` and `run_agent`, is the one ever
   (`check_mirror`); `remote` also reaches the network through one pinned ssh (`ssh_command`);
 - `agent` is the only mode that touches a repo an agent can write, and it runs inside the project-command sandbox;
   `fetch_import`, the one fetch, keeps that rule: its upload side runs in the same sandbox;
-- git older than 2.40 is refused.
+- git older than 2.43 is refused.
 """
 
 import contextlib
@@ -168,6 +168,15 @@ def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool 
                           check=check)
 
 
+def run_new(folder: Path, *args: str, input: str | None = None) -> subprocess.CompletedProcess:
+    """`git <args>` in a folder with its own `.git` that moshpit is making and no agent has seen yet: never call it on
+    one later. The git dir is named, so git cannot go up to the project's when `.git` is not there yet."""
+    env = git_env()
+    env.update(GIT_DIR=str(folder / ".git"), GIT_COMMON_DIR=str(folder / ".git"), GIT_WORK_TREE=str(folder))
+    return subprocess.run(["git", "-C", str(folder), *no_programs(folder, env), *args], capture_output=True, text=True,
+                          env=env, input=input)
+
+
 # Not `\b`: it also matches after each `-`, and a long value then takes minutes. NUL ends an entry of `config -z`.
 _USERINFO = re.compile(r"(?<![a-z0-9+-])([a-z][a-z0-9+-]*)://([^/\s\0]+)@", re.I)
 
@@ -189,7 +198,7 @@ def remote_token(repo: Path | str) -> bool:
 
 SSH = "/usr/bin/ssh"             # a test seam: only tests set it (a fake ssh)
 EXTRA_PROTOCOLS: tuple[str, ...] = ()  # a test seam: only tests set it, to ("file",) for file:// remotes
-MIN_GIT = (2, 40)                # GIT_ATTR_SOURCE and merge-tree --write-tree
+MIN_GIT = (2, 43)                # the oldest git the tests run on
 FIXED_PATH = "/usr/bin:/bin"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 KNOWN_PROTOCOLS = ("ssh", "file")
