@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import threading
+import weakref
 from collections.abc import Iterator
 
 import pytest
@@ -61,7 +62,8 @@ def killed(child: subprocess.Popen) -> None:
     until(lambda: not alive(child.pid), "the child's group to be gone")  # an orphan takes a moment to be reaped
 
 
-@pytest.mark.parametrize("script", ["sleep 30", "true"], ids=["running", "already-over"])
+@pytest.mark.timeout(20)  # shorter than the project's: a run that does not stop at the interrupt fails soon
+@pytest.mark.parametrize("script", ["sleep 3600", "true"], ids=["running", "already-over"])
 def test_an_interrupt_during_a_thread_start_is_raised_after_the_child_is_killed(started, monkeypatch, script):
     real, went_on = threading.Thread.start, []
 
@@ -71,19 +73,40 @@ def test_an_interrupt_during_a_thread_start_is_raised_after_the_child_is_killed(
         real(self)
 
     monkeypatch.setattr(threading.Thread, "start", start)
-    with pytest.raises(KeyboardInterrupt):
-        run(script)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        run(script, timeout=3600)
+    assert caught.value.__context__ is None  # not the test's own time limit, turned into the held interrupt
     assert went_on  # it was raised by the runner, not inside a start
     killed(started[0])
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
+@pytest.mark.timeout(20)
 def test_an_interrupt_while_it_waits_kills_the_whole_group_at_once(started):
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(KeyboardInterrupt) as caught:
         # neither the command nor the limit ends within the test's own time limit: only the interrupt can
         run("sleep 3600 & kill -INT $PPID; wait", timeout=3600)
+    assert caught.value.__context__ is None  # not the test's own time limit, turned into the held interrupt
     killed(started[0])
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_an_interrupt_while_the_runners_threads_are_freed_is_raised(monkeypatch):
+    # An exception raised while CPython frees a thread is only printed: the interrupt would be lost.
+    real, refs, sent = threading.Thread.start, [], []
+
+    def freed(ref):
+        if not sent:
+            sent.append(True)
+            signal.raise_signal(signal.SIGINT)
+
+    def start(self):
+        refs.append(weakref.ref(self, freed))
+        real(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    with pytest.raises(KeyboardInterrupt):
+        run("true")
 
 
 def test_a_run_that_fails_midway_leaves_no_child(started, monkeypatch):
