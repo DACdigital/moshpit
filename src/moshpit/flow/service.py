@@ -1857,7 +1857,8 @@ class FlowService:
                   f"{main_map}\n\nStay in a small context: read only the diff, this task text and the files it touches. "
                   "Report with moshpit_review_report: verdict approve or changes, and findings "
                   "(blocking, should-fix or nit, with file and line). A blocking or should-fix finding means "
-                  "verdict changes.")
+                  "verdict changes. Add rework: true only with verdict changes, when the approach is wrong and most "
+                  "of the branch must be redone, so no other work should build on it yet.")
         try:
             run = await self.get_mgr().start_run(pid, reviewer, tid, prompt, actor_id="moshpit")
         except RunError as e:
@@ -1870,7 +1871,7 @@ class FlowService:
         return run
 
     async def review_report(self, pid: str, agent_id: str, run_id: str, tid: str | None, verdict: str, summary: str,
-                            findings: list[dict]) -> str:
+                            findings: list[dict], rework: object = None) -> str:
         if not tid:
             raise ValueError("a review belongs to a task")
         if verdict not in ("approve", "changes"):
@@ -1887,6 +1888,9 @@ class FlowService:
             raise ValueError("a review with blocking findings must have verdict changes")
         if any(f["severity"] == "should-fix" for f in clean):  # a should-fix means changes requested, whatever was stated
             verdict = "changes"
+        rework = rework is True  # a string or a number is not an answer
+        if rework and verdict == "approve":
+            raise ValueError("rework needs verdict changes")
         with self.conn() as c:  # each file outside the task's owns gets its own verdict
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
         owns = json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []
@@ -1901,8 +1905,9 @@ class FlowService:
                                  + ", ".join(missing))
         uid = db.new_uid()
         with self.conn() as c:
-            c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
-                      " VALUES (?,?,?,?,?,?,?,?)", (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now()))
+            c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at,"
+                      " rework) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now(), int(rework)))
             audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean)},
                          actor_type="agent", actor_id=agent_id)
             c.commit()

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from moshpit import db
 from moshpit.flow import discovery, render
 from moshpit.gates.errors import GateError
 from tests.decide_failures import (audit_of_decision_fails, check_left_clean, committed, counter_insert_fails,

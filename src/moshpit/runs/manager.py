@@ -3223,11 +3223,11 @@ class _Tools:
         self.m.watch_done(self.lv)
         return out
 
-    async def review_report(self, verdict: str, summary: str, findings: list[dict]) -> str:
+    async def review_report(self, verdict: str, summary: str, findings: list[dict], rework: object = None) -> str:
         if self.lv.lead or self.lv.role_id != "reviewer":  # a review is never the lead's own work
             raise ValueError("only a reviewer agent reports a review; the lead delegates reviews")
         out = await self._flow().review_report(self.lv.project_id, self.lv.agent_id, self.lv.run_id,
-                                               self.lv.task_id, verdict, summary, findings)
+                                               self.lv.task_id, verdict, summary, findings, rework)
         self.lv.done = True  # the review is the reviewer's whole job: the run ends at the turn end
         self.m.watch_done(self.lv)
         return out
