@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS project (
   worktree_dir TEXT NOT NULL DEFAULT '.worktrees',
   setup_command TEXT,
   test_command TEXT,
-  sandbox_hosts TEXT,  -- JSON list of hosts agent Bash may reach; NULL: moshpit default (schema 8)
+  sandbox_hosts TEXT,  -- not used since schema 33: the accepted value is in project_setting
   default_gate_mode TEXT NOT NULL DEFAULT 'human' CHECK (default_gate_mode IN ('human','reviewer','auto')),
   current_phase TEXT,
   max_parallel_agents INTEGER NOT NULL DEFAULT 30,
@@ -555,7 +555,8 @@ CREATE TABLE IF NOT EXISTS repo_command (
   PRIMARY KEY (project_id, name)
 );
 
--- Operator policy settings such as sandbox_hosts and seat_owner (schema 29), written only by the operator.
+-- Operator policy settings sandbox_hosts and seat_owner (schema 29, used since 33), written only by commands.py: the
+-- operator accepts a proposal. The upgrade to 33 may keep a narrower list of hosts in force (set_by "migration").
 CREATE TABLE IF NOT EXISTS project_setting (
   project_id TEXT NOT NULL REFERENCES project(id),
   key TEXT NOT NULL,

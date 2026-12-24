@@ -66,6 +66,8 @@ The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
 Each agent run gets its own temporary folder (`TMPDIR`) under `<data dir>-scratch` (by default `~/.moshpit-scratch`). moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep the data dir near the top of your home.
 
+The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; with the Bash sandbox on, another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
+
 Main settings, all optional:
 
 | Variable | Meaning |
@@ -107,7 +109,7 @@ An approval with an exception is a decision too. A merge that touches files outs
 
 **Lead and advisor.** The lead is a long-lived agent that handles approvals sent to it and escalates the rest to a human. The advisor checks the plan against the brief and files proposals. A human accepts or rejects each proposal.
 
-**Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.
+**Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, the seat owner named in `.moshpit/project.yaml` is not accepted yet, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.
 
 **Plane and git push.** moshpit can sync the roadmap one way to Plane, and push merged branches to a git remote. Both are set in `integrations.yaml`, outside the project repo, so agents cannot change them.
 
@@ -130,6 +132,8 @@ In `.moshpit/project.yaml`:
 acceptance: true            # default; false switches the flow off
 acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={results}
 ```
+
+moshpit runs the setup, test, acceptance, mobile start and eval commands only after you accept them under "Commands to review" on the project home page. A changed command runs only after you accept the new one. No shell runs them, unless the accepted line needs one.
 
 Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
 
@@ -330,7 +334,7 @@ uv run pre-commit install
 
 `pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet. Do not put tracker ids (`MOSH-n`) in code, comments or tests; a hook and CI fail on them.
 
-GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). The Python version comes from `.python-version` and `pyproject.toml`. A second job there, `git-matrix`, runs the whole suite on two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The job also fails on any skipped test outside its short allow list.
+GitHub Actions runs the full pytest suite on every push to `main` and on every pull request (`.github/workflows/tests.yml`). Each suite runs as three parallel jobs; the `pytest` and `git matrix (...)` checks are green only when every part succeeded and the parts together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. A second job there, `git-matrix`, runs the whole suite on two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The job also fails on any skipped test outside its short allow list.
 
 Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the test files related to your diff and fail-to-pass, and stops at the first failure. It does not run the full suite; CI does. It installs nothing beyond `uv sync --locked`.
 

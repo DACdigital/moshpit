@@ -1,38 +1,16 @@
 """The seat a project runs on: one project, one owner, no pooling.
 
-The owner is `seat_owner` (a user id) in .moshpit/project.yaml. Unset: the first user, else the default seat.
-Every agent of the project must run on that seat."""
+The owner is the accepted `seat_owner` setting (a user id, see commands.py). None accepted: the first user, else the
+default seat. Every agent of the project must run on that seat. A `seat_owner` in .moshpit/project.yaml is only an
+offer: while none is accepted and it is not the seat that would be used, the agents without a seat of their own wait
+(`waits`), so that no other person's account pays for them."""
 
+import json
 import sqlite3
-from pathlib import Path
 
-import yaml
-
-from moshpit.safe_read import FileTooLarge, ReadError, read_text_safe
+from moshpit import commands, models
 
 DEFAULT = "default"
-MAX_BYTES = 1_000_000  # a bigger project.yaml is never read
-
-
-class SeatConfigError(ValueError):
-    """project.yaml is over the size cap. The text holds the bare file name only, no path."""
-
-
-def _configured(repo_path: str, strict: bool = False) -> str | None:
-    """`seat_owner` of the project. A project.yaml over MAX_BYTES is not read: unset, or with `strict` an error."""
-    path = Path(repo_path) / ".moshpit" / "project.yaml"
-    try:
-        data = yaml.safe_load(read_text_safe(path, max_bytes=MAX_BYTES)) or {}
-        value = data.get("seat_owner")
-    except FileTooLarge:
-        if strict:
-            raise SeatConfigError(f"{path.name} is over {MAX_BYTES} bytes") from None
-        return None
-    except ReadError:
-        return None
-    except (OSError, ValueError, yaml.YAMLError, AttributeError):  # ValueError: not UTF-8
-        return None
-    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def _name(conn: sqlite3.Connection, uid: str) -> str:
@@ -45,13 +23,33 @@ def first_user(conn: sqlite3.Connection) -> str:
     return row[0] if row else DEFAULT
 
 
-def owner(conn: sqlite3.Connection, project_id: str, strict: bool = False) -> dict:
-    """{id, name} of the seat owner of the project. Display and the restore read it leniently (an over-cap
-    project.yaml is unset). The live paths pass `strict`: that case raises SeatConfigError, so it is not taken for
-    "no seat_owner"."""
-    row = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()
-    uid = (_configured(row[0], strict) if row else None) or first_user(conn)
-    return {"id": uid, "name": _name(conn, uid)}
+def owner(conn: sqlite3.Connection, project_id: str) -> dict:
+    """{id, name} of the seat owner of the project."""
+    uid = commands.setting(conn, project_id, "seat_owner") or first_user(conn)
+    return {"id": uid, "name": _name(conn, str(uid))}
+
+
+def waiting(conn: sqlite3.Connection, project_id: str) -> str | None:
+    """Why the project has no seat yet, in words for the operator: the repository names an owner that nobody accepted.
+    None when it names the seat that is used anyway."""
+    why = commands.waiting(conn, project_id, "seat_owner")
+    offered = [p["value"] for p in commands.pending(conn, project_id) if p["name"] == "seat_owner"]
+    return None if offered == [first_user(conn)] else why
+
+
+def waits(conn: sqlite3.Connection, project_id: str, agent_id: str) -> str | None:
+    """`waiting` for this agent. One with a seat of its own, or on a local model, goes on."""
+    a = conn.execute("SELECT a.seat_user_id, a.setup, r.model FROM agent a JOIN role r ON r.project_id = a.project_id"
+                     " AND r.id = a.role_id WHERE a.project_id = ? AND a.id = ?", (project_id, agent_id)).fetchone()
+    if a is None or a[0] or models.parse(json.loads(a[1] or "{}").get("model") or a[2]):
+        return None
+    return waiting(conn, project_id)
+
+
+def holds(conn: sqlite3.Connection, project_id: str) -> str | None:
+    """`waiting`, when at least one active agent waits for it."""
+    agents = conn.execute("SELECT id FROM agent WHERE project_id = ? AND def_status = 'active'", (project_id,)).fetchall()
+    return next((why for a in agents if (why := waits(conn, project_id, a[0]))), None)
 
 
 def key(conn: sqlite3.Connection, project_id: str, seat_user_id: str | None) -> str:
@@ -62,15 +60,12 @@ def key(conn: sqlite3.Connection, project_id: str, seat_user_id: str | None) -> 
 
 def mismatch(conn: sqlite3.Connection, project_id: str, agent_id: str) -> str | None:
     """The refusal text when the agent's seat is not the project owner's seat, else None. An agent with no
-    seat of its own uses the owner's seat."""
+    seat of its own uses the owner's seat. An offer that nobody accepted changes nothing here."""
     a = conn.execute("SELECT seat_user_id FROM agent WHERE project_id = ? AND id = ?",
                      (project_id, agent_id)).fetchone()
     if a is None:
         return None
-    try:
-        own = owner(conn, project_id, strict=True)
-    except SeatConfigError as e:
-        return str(e)  # the run is refused and the dispatcher waits, with this reason shown
+    own = owner(conn, project_id)
     seat = a[0] or own["id"]
     if seat == own["id"]:
         return None

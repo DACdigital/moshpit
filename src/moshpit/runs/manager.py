@@ -33,7 +33,7 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
-from moshpit.runs import scratch, transcript
+from moshpit.runs import scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
@@ -505,6 +505,7 @@ class RunManager:
         self._finishing: set[tuple[str, str]] = set()  # runs whose row _finish_steps has not written yet: out of
         # live, still "running" in the DB — a stop must see them as live, not as dead runs with no process
         self.seats: dict[str, dict] = {}
+        self._cache_lock = asyncio.Lock()  # a prune never runs while a run takes its task's uv cache
         self._seq = 0
         self._timers: dict[str, asyncio.Task] = {}
         self._launching = 0
@@ -1123,24 +1124,35 @@ class RunManager:
     def _entry(self, pid, agent_id, run_id, prompt, task, lead, agent) -> _Entry:
         with self._db() as c:
             self._check_seat(c, pid, agent_id)
-            seat_key = seat_rule.key(c, pid, agent["seat_user_id"])
+            seat_key = self._seat_key(c, agent)
         self._seq += 1
         with self._db() as c:
             row = c.execute("SELECT created_at, rowid FROM task WHERE project_id = ? AND id = ?",
                             (pid, task["id"] if task else None)).fetchone()
         created = (row["created_at"], row["rowid"]) if row else ("", 0)
-        with self._db() as c:
-            role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
-        loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=stops.decided(self._kills),
                       seq=self._seq, task_id=task["id"] if task else None, manual=stops.asked(),
-                      seat_key=f"local:{loc[0]}" if loc else seat_key)
+                      seat_key=seat_key)
+
+    @staticmethod
+    def _seat_key(c: sqlite3.Connection, agent: dict[str, Any]) -> str:
+        """The seat the agent would use now. A queued run asks again at each try: the owner can change while it waits."""
+        role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?",
+                         (agent["project_id"], agent["role_id"])).fetchone()
+        loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
+        return f"local:{loc[0]}" if loc else seat_rule.key(c, agent["project_id"], agent["seat_user_id"])
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
-        self._refuse_stopped(entry)
-        if self._can_start(entry):
-            await self._launch(entry)
-            return self.get_run(entry.project_id, entry.run_id)
+        # The run before this one has ended, and only this entry has its note: a hold keeps it in the queue.
+        keep = entry.handoff_from is not None and entry.predecessor is None
+        try:
+            self._refuse_stopped(entry)
+            if self._can_start(entry):
+                await self._launch(entry)
+                return self.get_run(entry.project_id, entry.run_id)
+        except RunError as ex:
+            if not keep or ex.code != stops.HELD:
+                raise
         self.queue.append(entry)
         if not self._overlaps(entry):
             self._set_agent(entry.project_id, entry.agent_id, status="starting", step="queued")
@@ -1164,8 +1176,11 @@ class RunManager:
             return stops.line(c, pid)
 
     def _blocked(self, pid: str, task_id: str | None, agent_id: str, lead: bool, person: bool, handoff: bool = False):
+        """Also held, like a start in a pause: an agent without a seat of its own, while the seat owner is not accepted."""
         with self._db() as c:
-            return stops.blocked(c, pid, task_id=task_id, agent_id=agent_id, lead=lead, person=person, handoff=handoff)
+            why = stops.blocked(c, pid, task_id=task_id, agent_id=agent_id, lead=lead, person=person, handoff=handoff)
+            wait = None if why else seat_rule.waits(c, pid, agent_id)
+            return (stops.HELD, wait) if wait else why
 
     def _why_blocked(self, e: _Entry) -> tuple[str, str] | None:
         return self._blocked(e.project_id, e.task_id, e.agent_id, e.lead, e.manual, e.handoff_from is not None)
@@ -1321,7 +1336,7 @@ class RunManager:
         return e.predecessor is not None and (e.project_id, e.predecessor) in self.live
 
     def _can_start(self, e: _Entry) -> bool:
-        if (self._why_blocked(e) or ("",))[0] == stops.HELD:  # dispatch is paused: it waits in the queue
+        if (self._why_blocked(e) or ("",))[0] == stops.HELD:  # dispatch is paused, or no seat yet: it waits in the queue
             return False
         if self.disk_block():  # the disk is nearly full: the run waits in the queue, the recheck timer drains it
             self._schedule_disk_recheck()
@@ -1329,6 +1344,9 @@ class RunManager:
         with self._db() as c:
             p = c.execute("SELECT max_parallel_agents, queue_at FROM project WHERE id = ?",
                           (e.project_id,)).fetchone()
+            agent = c.execute("SELECT * FROM agent WHERE project_id = ? AND id = ?", (e.project_id, e.agent_id)).fetchone()
+            if agent:  # else a sync deleted it: the launch says so
+                e.seat_key = self._seat_key(c, dict(agent))
         extra = 1 if self._overlaps(e) else 0  # the successor of a live lead gets one more slot for the overlap
         active = sum(1 for k in self.live if k[0] == e.project_id) + self._launching - extra
         if self.stale_block(e.seat_key):  # unknown usage: ask for a reading, the poll drains the queue
@@ -1365,6 +1383,9 @@ class RunManager:
             except Exception as e:  # a RunError for one agent must not stop the others
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
+                    continue
+                if getattr(e, "code", None) == stops.HELD:  # held since: it waits again
+                    self.queue.append(nxt)
                     continue
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
                 try:
@@ -1498,6 +1519,7 @@ class RunManager:
     async def _launch_inner(self, e: _Entry) -> None:
         with self._db() as c:
             project, agent, task, role = self._load(c, e.project_id, e.agent_id, None)
+            e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
             target = local_target(setup["model"], e.project_id, self.data_dir, role["id"])
             seat = self._seat(c, agent) if not target else Seat(
@@ -1507,6 +1529,7 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
+            hosts = commands.setting(c, e.project_id, "sandbox_hosts")
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
             with self._db() as c:  # read again at launch: a queued entry may wait while the file changes
@@ -1544,7 +1567,7 @@ class RunManager:
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
-            sandbox_hosts=None if project["sandbox_hosts"] is None else tuple(json.loads(project["sandbox_hosts"])),
+            sandbox_hosts=None if hosts is None else tuple(hosts),
             main_checkout=task is None, read_programs=programs)
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
@@ -1624,10 +1647,7 @@ class RunManager:
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
-        try:
-            uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"], strict=True)["id"]
-        except seat_rule.SeatConfigError as e:
-            raise RunError(409, "SEAT_CONFIG", str(e)) from None
+        uid = agent["seat_user_id"] or seat_rule.owner(c, agent["project_id"])["id"]
         row = c.execute("SELECT * FROM user WHERE id = ?", (uid,)).fetchone()
         return Seat(uid, row["claude_config_dir"] if row else None, agent["auth_mode"])
 
@@ -1654,10 +1674,16 @@ class RunManager:
     async def _drive(self, live: _Live) -> None:
         e = live.entry
         tmp: Path | None = None
-        lock = -1
+        cache: Path | None = None
+        lock = held = -1  # the locks on the run's own folder and on its task's uv cache
         try:
             tmp, lock = scratch.create(self.data_dir)
-            live.spec = dataclasses.replace(live.spec, scratch=str(tmp))
+            closed = scratch.private_root(self.data_dir, "uv-cache")
+            if live.task_id:
+                async with self._cache_lock:
+                    cache, held = uvcache.open_task(self.data_dir, live.project_id, live.task_id)
+            live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
+                                            closed_roots=(str(closed),))
             if e.resume_session_id:
                 live.turn_active = bool(live.spec.prompt)
                 live.handle = await self.adapter.resume(SessionRef(e.resume_session_id, live.spec.workdir), live.spec)
@@ -1692,6 +1718,36 @@ class RunManager:
                 if tmp:  # the CLI process is gone by now
                     await asyncio.to_thread(scratch.remove, self.data_dir, tmp)
                     os.close(lock)
+                if cache:
+                    os.close(held)
+                    await self.prune_caches()
+
+    def _kept_caches(self) -> set[str]:
+        """The cache names of the tasks that are not over: merged (done) and cancelled tasks lose theirs."""
+        with self._db() as c:
+            return {uvcache.name(r["project_id"], r["id"]) for r in
+                    c.execute("SELECT project_id, id FROM task WHERE status NOT IN ('done', 'cancelled')")}
+
+    async def prune_caches(self) -> None:
+        """Remove finished tasks' uv caches and hold the rest to the size caps. Never raises."""
+        async with self._cache_lock:
+            try:
+                await asyncio.to_thread(uvcache.prune, self.data_dir, keep=self._kept_caches())
+            except (OSError, sqlite3.Error) as ex:
+                log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
+
+    async def watch_tasks(self) -> None:
+        """Prune when a task is merged or cancelled. A missed event is made up at the next run end or start."""
+        if not self.bus:
+            return
+        q = self.bus.subscribe()
+        try:
+            while True:
+                ev = await q.get()
+                if ev.get("kind") == "task" and ev.get("status") in ("done", "cancelled"):
+                    await self.prune_caches()
+        finally:
+            self.bus.unsubscribe(q)
 
     async def _on_event_safe(self, live: _Live, ev: WorkerEvent) -> None:
         """A busy database must not kill the event pump: then the run would stay "running" forever with no
@@ -2667,6 +2723,10 @@ class RunManager:
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.data_dir)
+        try:
+            uvcache.prune(self.data_dir, keep=self._kept_caches())
+        except (OSError, sqlite3.Error) as ex:
+            log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
         with self._db() as c:
             db.begin_write(c)  # the write lock first: the reads below and the updates are one step
             # A lead that waited in the queue is gone with it. Read first: the updates below reset the agent rows.
@@ -2713,7 +2773,7 @@ class RunManager:
         rows = c.execute("SELECT r.project_id, r.id, a.seat_user_id FROM run r"
                          " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                          " ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?", (self.RESTORE_RUNS,)).fetchall()
-        keys: dict[tuple[str, str | None], str | None] = {}  # one project.yaml read per project and agent seat
+        keys: dict[tuple[str, str | None], str | None] = {}  # one lookup per project and agent seat
         keyed = []
         for r in rows:
             ident = (r["project_id"], r["seat_user_id"])

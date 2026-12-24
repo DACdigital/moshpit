@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import commands, db
+from tests.command_store import offer_setting, set_setting
 from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
@@ -49,6 +50,7 @@ def change(path, *statements, propose=()):
     conn.execute("DELETE FROM command_proposal")
     conn.execute("DELETE FROM project_command")
     conn.execute("DELETE FROM repo_command")
+    conn.execute("DELETE FROM project_setting")
     for sql, args in statements:
         conn.execute(sql, args)
     for name, text in propose:
@@ -521,3 +523,86 @@ def test_a_command_that_changed_after_the_question_is_not_removed_unseen(server,
     yes.click()
     card.wait_for(state="detached")
     assert stored(server[1], "setup") is None
+
+
+# the policy settings on the same card ---------------------------------------------------------------------------------
+
+def settings(path, **fn):
+    """Start from an empty store, then `offered` and `accepted` settings."""
+    change(path)
+    conn = db.connect(path)
+    for name, value in fn.get("accepted", {}).items():
+        set_setting(conn, name, value, DEMO_ID)
+    for name, value in fn.get("offered", {}).items():
+        offer_setting(conn, name, value, DEMO_ID)
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_offered_hosts_show_what_is_in_force(server, open_home, width):
+    settings(server[1], accepted={"sandbox_hosts": []}, offered={"sandbox_hosts": ["pypi.org", "evil.example"]})
+    page, card = open_home(width)
+    offer = card.get_by_role("group", name="Proposed setting allowed hosts")
+    offer.wait_for()
+    assert offer.locator("li").all_inner_texts() == ["pypi.org", "evil.example"]
+    text = offer.inner_text()
+    assert "In force until you decide: Agent shell commands have no network." in text and "words" not in text
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    offer.get_by_role("button", name="Adopt allowed hosts").click()
+    card.get_by_text("Saved allowed hosts.").wait_for()
+    accepted = page.get_by_role("group", name="Accepted setting allowed hosts")
+    accepted.get_by_text("evil.example").wait_for()
+    assert accepted.locator("li").all_inner_texts() == ["pypi.org", "evil.example"]
+    opens = "Without it, agent shell commands may reach the built-in list: PyPI, npm and GitHub."
+    assert opens not in accepted.inner_text()
+    accepted.get_by_role("button", name="Remove allowed hosts").click()
+    assert opens in accepted.inner_text()
+    accepted.get_by_role("button", name="Yes, remove allowed hosts").click()
+    offer.wait_for()  # the repository still has it: it waits again
+    assert "the built-in list" in offer.inner_text()
+
+
+def add_people(path):
+    """Bob is the first user, so an offer of Ada is another seat."""
+    conn = db.connect(path)
+    conn.executemany("INSERT INTO user (id, uid, name, claude_config_dir, created_at) VALUES (?, ?, ?, ?, ?)",
+                     [("bob", "uid-bob", "bob", "/seats/bob", "1"), ("ada", "uid-ada", "ada", "/seats/ada", "2")])
+    conn.commit()
+    conn.close()
+
+
+def test_an_unknown_owner_cannot_be_adopted(server, open_home):
+    settings(server[1], offered={"seat_owner": "nobody"})
+    _, card = open_home()
+    offer = card.get_by_role("group", name="Proposed setting seat owner")
+    offer.get_by_text("no user with this id").wait_for()
+    assert offer.get_by_role("button", name="Adopt seat owner").is_disabled()
+
+
+def test_a_waiting_owner_shows_in_your_move(server, open_home):
+    add_people(server[1])
+    settings(server[1], offered={"seat_owner": "ada"})
+    page, card = open_home()
+    move = page.get_by_role("region", name="Your move")
+    move.get_by_text("Agents are waiting for you to accept the seat owner").wait_for()
+    assert page.get_by_text("Claude seat: not accepted yet").is_visible()
+    move.get_by_role("button", name="Show the command").click()
+    assert card.evaluate("el => el === document.activeElement")
+    offer = card.get_by_role("group", name="Proposed setting seat owner")
+    assert "Agents run on the Claude seat of ada." in offer.inner_text()
+    offer.get_by_role("button", name="Adopt seat owner").click()
+    page.get_by_text("Claude seat: ada").wait_for()
+    page.get_by_text("Agents are waiting for you to accept the seat owner").wait_for(state="detached")  # its own reload
+
+
+def test_kept_hosts_say_nobody_accepted_them(server, open_home):
+    settings(server[1])
+    conn = db.connect(server[1])
+    commands.keep_hosts(conn, DEMO_ID, [])
+    conn.commit()
+    conn.close()
+    page, _ = open_home()
+    kept = page.get_by_role("group", name="Accepted setting allowed hosts")
+    kept.wait_for()
+    assert "Agent shell commands have no network." in kept.inner_text() and "Nobody accepted it yet" in kept.inner_text()

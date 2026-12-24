@@ -3,7 +3,6 @@
 import asyncio
 from contextlib import closing
 import logging
-import sqlite3
 import time
 from datetime import datetime, UTC
 from pathlib import Path
@@ -44,7 +43,7 @@ def _mgr(request: Request) -> RunManager:
 
 @router.post("/projects/{pid}/runs", status_code=201, dependencies=PERSON)
 async def start_run(pid: str, body: StartRun, request: Request):
-    with closing(sqlite3.connect(request.app.state.db_path)) as conn:
+    with closing(db.connect(request.app.state.db_path)) as conn:
         wrong = seat.mismatch(conn, pid, body.agent_id)
     if wrong:
         raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
@@ -298,6 +297,17 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
                             status_code=e.status)
 
     app.router.on_startup.append(lead.start)
+
+    async def start_task_watch() -> None:
+        app.state.task_watch = asyncio.create_task(app.state.runs.watch_tasks())
+
+    async def stop_task_watch() -> None:
+        task = getattr(app.state, "task_watch", None)
+        if task:
+            task.cancel()
+
+    app.router.on_startup.append(start_task_watch)
+    app.router.on_shutdown.append(stop_task_watch)
     if meter_poll_s:
         mgr.align_stale(meter_poll_s)
 

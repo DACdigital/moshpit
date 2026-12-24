@@ -8,7 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
-from moshpit import commands
+from moshpit import commands, seat
 from moshpit.flow import buildstart, design, discovery, discovery_next, plan, retry, stall
 from moshpit.gates import routing
 
@@ -123,6 +123,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                                               review=bool(getattr(flow, "auto_review", True)))}
                  if mgr is not None else set())
     stuck_or_stalled = stalled(conn, pid, busy, invariant)
+    no_seat = seat.holds(conn, pid)
+    if no_seat:  # a start parked for the seat waits for the operator: it is not stalled
+        parked = {r["task_id"] for r in conn.execute("SELECT task_id FROM start_queue WHERE project_id = ?", (pid,))}
+        stuck_or_stalled = [s for s in stuck_or_stalled if s["status"] == "stuck" or s["id"] not in parked]
     drafts = stall.draft_specs(conn, pid)
 
     def act(kind, title, detail, screen, primary, count=None, waiting_on="you"):
@@ -134,6 +138,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         return a, waiting_on
 
     def pick():
+        if no_seat:  # first: whatever else the person decides, no agent can act on it
+            return act("accept_command", "Agents are waiting for you to accept the seat owner", no_seat, "home", "Open")
         # An agent stopped mid-work on a tool or stuck gate comes first: a planner once waited 55 minutes on a
         # read command while the card said "check 22 passes".
         blocking = [a for a in open_ap if a["gate"] == "risky"

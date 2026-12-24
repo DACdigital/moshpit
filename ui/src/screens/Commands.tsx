@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
-import { api, type Commands } from '../api'
+import { api, type Commands, type SettingValue } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { ErrorBox, useAction } from '../ui'
@@ -23,7 +23,18 @@ type Proposal = Commands['proposals'][number]
 const Argv = ({ argv }: { argv: string[] }) =>
   <ol className="cmd-argv">{argv.map((a, i) => <li key={i}><code><Exact text={a} /></code></li>)}</ol>
 
-const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b)
+/** A policy setting in words. `null`: none is in force. */
+function Setting({ name, value }: { name: string; value: SettingValue | null }) {
+  if (name === 'seat_owner') return value === null ? <>No seat owner is accepted.</> : <>Agents run on the Claude seat of <code><Exact text={String(value)} /></code>.</>
+  if (value === null) return <>Agent shell commands may reach the built-in list: PyPI, npm and GitHub.</>
+  if (value.length === 0) return <>Agent shell commands have no network.</>
+  return <>Agent shell commands may reach only:<ul className="cmd-argv">{[...value].map((h, i) => <li key={i}><code><Exact text={h} /></code></li>)}</ul></>
+}
+
+const TITLE: Record<string, string> = { sandbox_hosts: 'allowed hosts', seat_owner: 'seat owner' }
+const title = (name: string) => TITLE[name] ?? name
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
@@ -45,10 +56,10 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
   const act = useAction()
   const [asked, setAsked] = useState<Commands['accepted'][number] | null>(null)
   if (!d.accepted.length && !act.error) return null
-  const remove = async ({ name, argv }: Commands['accepted'][number]) => {
+  const remove = async ({ name, argv, value }: Commands['accepted'][number]) => {
     const done = await act.run(async () => {
       const now = (await api.commands(pid)).accepted.find((c) => c.name === name)
-      return now && !same(now.argv, argv) ? 'changed' : api.removeCommand(pid, name)
+      return now && !same([now.argv, now.value], [argv, value]) ? 'changed' : api.removeCommand(pid, name)
     })
     if (done !== 'changed') setAsked(null)
     reload()
@@ -59,27 +70,33 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
       <section className="card stack cmds" aria-label={ACCEPTED} tabIndex={-1}>
         {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not removed." />}
-        {d.accepted.map((c) => (
-          <div key={c.name} role="group" aria-label={`Accepted command ${c.name}`}>
-            <h3>{c.name}</h3>
-            <Argv argv={c.argv} />
-            {c.dropped && <div className="note">The repository no longer has it. It stays required until you remove it.</div>}
-            {asked?.name === c.name && !same(asked.argv, c.argv) &&
-              <div className="errbox" role="alert"><Icon name="alert" /><div>This command changed since you asked to remove it. It was not removed.</div></div>}
-            {asked?.name === c.name && same(asked.argv, c.argv)
+        {d.accepted.map((c) => {
+          const unchanged = asked?.name === c.name && same([asked.argv, asked.value], [c.argv, c.value])
+          return (
+          <div key={c.name} role="group" aria-label={`Accepted ${c.argv ? 'command' : 'setting'} ${title(c.name)}`}>
+            <h3>{title(c.name)}</h3>
+            {c.argv ? <Argv argv={c.argv} /> : <div><Setting name={c.name} value={c.value} /></div>}
+            {!c.argv && c.set_by === 'migration' && <div className="note">Kept by the upgrade from the hosts used before. Nobody accepted it yet.</div>}
+            {c.dropped && <div className="note">The repository no longer has it. It stays {c.argv ? 'required' : 'in force'} until you remove it.</div>}
+            {asked?.name === c.name && !unchanged &&
+              <div className="errbox" role="alert"><Icon name="alert" /><div>This {c.argv ? 'command' : 'setting'} changed since you asked to remove it. It was not removed.</div></div>}
+            {asked && unchanged && c.name === 'sandbox_hosts' &&
+              <div className="note">Without it, agent shell commands may reach the built-in list: PyPI, npm and GitHub.</div>}
+            {asked && unchanged
               ? <div className="row wrap cmd-act">
-                  <button className="btn btn-go" disabled={act.busy || !!d.blocked} onClick={() => remove(asked)}>Yes, remove {c.name}</button>
-                  <button className="btn btn-line" disabled={act.busy} onClick={() => setAsked(null)}>Keep {c.name}</button>
+                  <button className="btn btn-go" disabled={act.busy || !!d.blocked} onClick={() => remove(asked)}>Yes, remove {title(c.name)}</button>
+                  <button className="btn btn-line" disabled={act.busy} onClick={() => setAsked(null)}>Keep {title(c.name)}</button>
                 </div>
-              : <button className="btn btn-line cmd-act" disabled={act.busy || !!d.blocked} onClick={() => setAsked(c)}>Remove {c.name}</button>}
+              : <button className="btn btn-line cmd-act" disabled={act.busy || !!d.blocked} onClick={() => setAsked(c)}>Remove {title(c.name)}</button>}
           </div>
-        ))}
+          )
+        })}
       </section>
     </>
   )
 }
 
-/** Commands from the repository that wait for the operator, texts that cannot be one, and the accepted commands. */
+/** Commands and policy settings from the repository that wait for the operator, texts that cannot be one, and the accepted commands. */
 export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: number; onListed: (listed: boolean) => void }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
   const listed = !!q.data
@@ -113,36 +130,44 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
       <section className="card stack cmds" aria-label={TO_REVIEW} tabIndex={-1}>
         {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
-        {inForce && <div className="note" role="status">Saved {saved.name}.</div>}
+        {inForce && <div className="note" role="status">Saved {title(saved.name)}.</div>}
         {d.proposals.map((latest) => {
           const p = held[latest.name] ?? latest
           const changed = p.sha256 !== latest.sha256
           return (
-          <div key={p.name} role="group" aria-label={`Proposed command ${p.name}`}>
-            <h3>{p.name}</h3>
+          <div key={p.name} role="group" aria-label={`Proposed ${p.argv ? 'command' : 'setting'} ${title(p.name)}`}>
+            <h3>{title(p.name)}</h3>
             {changed && (
               <div className="errbox" role="alert"><Icon name="alert" /><div>This proposal changed since you opened it.{' '}
-                <button className="btn btn-line btn-sm" onClick={() => setHeld({ ...held, [p.name]: latest })}>Show the new {p.name}</button>
+                <button className="btn btn-line btn-sm" onClick={() => setHeld({ ...held, [p.name]: latest })}>Show the new {title(p.name)}</button>
               </div></div>
             )}
-            <code className="cmd-line"><Exact text={p.text} /></code>
-            <div className="cmd-meta">{p.shell ? 'Needs a shell. Runs as these words:' : 'Runs as these words, without a shell:'}</div>
-            <Argv argv={p.argv} />
+            {p.argv
+              ? <>
+                  <code className="cmd-line"><Exact text={p.text} /></code>
+                  <div className="cmd-meta">{p.shell ? 'Needs a shell. Runs as these words:' : 'Runs as these words, without a shell:'}</div>
+                  <Argv argv={p.argv} />
+                </>
+              : <>
+                  <div><Setting name={p.name} value={p.value} /></div>
+                  <div className="cmd-meta">In force until you decide: <Setting name={p.name} value={latest.current} /></div>
+                </>}
             <div className="cmd-meta">
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
               <Exact text={p.reason} />
             </div>
-            <button className="btn btn-go cmd-act" disabled={act.busy || !!d.blocked || changed} onClick={() => adopt(p)}>
-              <Icon name="check" />Adopt {p.name}
+            {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
+            <button className="btn btn-go cmd-act" disabled={act.busy || !!d.blocked || changed || !!latest.problem} onClick={() => adopt(p)}>
+              <Icon name="check" />Adopt {title(p.name)}
             </button>
           </div>
           )
         })}
         {d.skipped.map((s) => (
           <div key={s.name} role="group" aria-label={`Skipped command ${s.name}`}>
-            <h3>Skipped: <Exact text={s.name} /></h3>
+            <h3>Skipped: <Exact text={title(s.name)} /></h3>
             <code className="cmd-line"><Exact text={s.text} /></code>
-            <div className="cmd-meta">This text from the repository cannot be a command: <Exact text={s.reason} /></div>
+            <div className="cmd-meta">This text from the repository cannot be {s.name in TITLE ? 'used' : 'a command'}: <Exact text={s.reason} /></div>
           </div>
         ))}
       </section>

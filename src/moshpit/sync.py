@@ -156,20 +156,20 @@ def _sync(conn: sqlite3.Connection, repo_path: Path | str, actor_id: str, defini
     cap = d.gates.gates["budget"].cap if "budget" in d.gates.gates else None
     values = (p.name, str(repo), main_branch, p.worktree_dir, d.gates.default,
               p.limits.max_parallel_agents, p.limits.queue_at, p.limits.share, d.gates.autonomy, d.gates.lead_role,
-              dumps(cap) if cap else None, None if p.sandbox_hosts is None else dumps(p.sandbox_hosts), commit)
+              dumps(cap) if cap else None, commit)
     if created:
         conn.execute(
             "INSERT INTO project (name, repo_path, main_branch, worktree_dir,"
             " default_gate_mode, max_parallel_agents, queue_at, share, autonomy, lead_role, budget_cap,"
-            " sandbox_hosts, synced_commit, id, uid, created_at, current_phase)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " synced_commit, id, uid, created_at, current_phase)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (*values, p.id, new_uid(), ts, p.current_phase or p.phases[0].id),
         )
     else:
         conn.execute(
             "UPDATE project SET name=?, repo_path=?, main_branch=?, worktree_dir=?,"
             " default_gate_mode=?, max_parallel_agents=?, queue_at=?, share=?, autonomy=?, lead_role=?,"
-            " budget_cap=?, sandbox_hosts=?, synced_commit=? WHERE id=?",
+            " budget_cap=?, synced_commit=? WHERE id=?",
             (*values, p.id),
         )
     _sync_phases(conn, d, ts, created)
@@ -248,14 +248,19 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
 
 
 def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None, committed_files: set[str]) -> None:
-    """Offer the repository's commands to the operator. Text that cannot be a command is audited once per text."""
+    """Offer the repository's commands and policy settings to the operator. Text that cannot be one is audited once per
+    text."""
     pid = d.project.id
+    hosts, owner = d.project.sandbox_hosts, (d.project.seat_owner or "").strip()
     found = {"setup": (d.project.setup_command, PROJECT_FILE), "test": (d.project.test_command, PROJECT_FILE),
              "acceptance": (d.project.acceptance_command, PROJECT_FILE),
+             "sandbox_hosts": (None if hosts is None else json.dumps(hosts), PROJECT_FILE),
+             "seat_owner": (json.dumps(owner) if owner else None, PROJECT_FILE),
+             "mobile_start": (d.project.mobile_check and d.project.mobile_check.start_command, PROJECT_FILE),
              **{f"eval:{r.id}": (r.eval_command, _role_file(r.id)) for r in d.roles.values()}}
     wanted = {name: (text, source) for name, (text, source) in found.items() if text and text.strip()}
     for p in commands.pending(conn, pid):
-        if p["name"] != "mobile_start" and p["name"] not in wanted:  # sync does not read mobile_start
+        if p["name"] not in wanted:
             commands.withdraw(conn, pid, p["name"])
     conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
     for name, (text, source) in wanted.items():
@@ -268,10 +273,11 @@ def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | Non
             commands.note_repo(conn, pid, name, text, source, at, error=e)
             digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()  # any refused text, not only UTF-8
             detail = {"name": name, "code": e.code, "sha256": digest, "source_file": source}
-            last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'command.refused'"
-                                " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, name)).fetchone()
+            kind = commands.kind(name)
+            last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ?"
+                                " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, f"{kind}.refused", name)).fetchone()
             if not last or json.loads(last["detail"]).get("sha256") != detail["sha256"]:
-                audit.record(conn, pid, "command.refused", "command", name, detail,
+                audit.record(conn, pid, f"{kind}.refused", kind, name, detail,
                              actor_type="moshpit", actor_id="sync")
 
 

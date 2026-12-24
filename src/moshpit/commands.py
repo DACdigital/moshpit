@@ -4,9 +4,11 @@ A command is a JSON argv list, run without a shell. Only the operator sets one (
 into the store (`adopt`). Text from the repository (project.yaml, roles/*.md) can only become a proposal (`propose`),
 and nothing runs a proposal. `adopt` takes the sha256 of the proposal text the operator saw, and refuses any other.
 
-Setup, test and eval run from the store only (`runnable`). Acceptance and the mobile check still use their old sources
-until they are switched over. Functions here do not commit; the caller commits. They take the write lock when no transaction is
-open, so a check and the write after it are one step.
+Every one of them runs from the store only (`runnable`). Functions here do not commit; the caller commits. They take the
+write lock when no transaction is open, so a check and the write after it are one step.
+
+The two policy settings of project.yaml (`SETTINGS`) take the same way: the text of the proposal is the value as JSON,
+and the accepted value is in project_setting. Only `setting` gives one to the code that uses it.
 """
 
 import hashlib
@@ -20,6 +22,8 @@ from moshpit.db import begin_write, now
 
 FIXED_NAMES = ("setup", "test", "acceptance", "mobile_start")
 PLACEHOLDERS = ("port", "item", "results", "evidence")
+SETTINGS = ("sandbox_hosts", "seat_owner")
+VALUES = {"acceptance": ("item", "results", "evidence"), "mobile_start": ("port",)}  # what each command gets when it runs
 MAX_LINE = 8192  # characters of a command line, and of the whole argv
 SHELL_CHARS = "|&;<>`$\n\r"  # refused anywhere in a line, quoted or not: no shell runs it, so none of it would work
 
@@ -28,6 +32,7 @@ _PLACEHOLDER = re.compile(r"(?<!\$)\{([a-z_]+)\}")  # ${port} is the shell's own
 _SAFE_VALUE = re.compile(r"[A-Za-z0-9_./][A-Za-z0-9_./-]*")  # one plain word: nothing a shell or a program reads
 _ASSIGNMENT = re.compile(r"\s*[A-Za-z_][A-Za-z0-9_]*\+?=")
 _UNUSABLE = re.compile(r"[\0\ud800-\udfff]")  # NUL and lone surrogates: no program or database takes them
+_HOST = re.compile(r"(\*\.)?[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*(:[0-9]{1,5})?")  # ASCII: no lookalikes
 # first words that only mean something to a shell
 _BUILTINS = frozenset("! . : alias builtin case cd command eval exec exit export for hash if local read readonly return"
                       " set shift source times trap type ulimit umask unalias unset until wait while {".split())
@@ -51,6 +56,31 @@ def check_name(name: str) -> str:
         return name
     raise CommandError("UNKNOWN_COMMAND", "unknown command name",
                        "use setup, test, acceptance, mobile_start or eval:<role id>")
+
+
+def kind(name: str) -> str:
+    return "setting" if name in SETTINGS else "command"
+
+
+def _check_known(name: str) -> None:
+    if name not in SETTINGS:
+        check_name(name)
+
+
+def check_setting(name: str, text: str) -> list[str] | str:
+    """The value in the JSON `text` of a setting: a list of host names, or one user id. Refuses anything else."""
+    if len(text) > MAX_LINE:
+        raise CommandError("TOO_LONG", f"the value is longer than {MAX_LINE} characters")
+    value = json.loads(text)
+    if name == "sandbox_hosts":
+        if not isinstance(value, list):
+            raise CommandError("BAD_HOST", "it is not a list of host names")
+        for i, host in enumerate(value, 1):
+            if not isinstance(host, str) or not _HOST.fullmatch(host):
+                raise CommandError("BAD_HOST", f"entry {i} is not a host name")
+    elif not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise CommandError("BAD_USER", "it is not a user id")
+    return value
 
 
 def text_sha256(text: str) -> str:
@@ -177,9 +207,29 @@ def get(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] | Non
     return json.loads(row["argv"]) if row else None
 
 
-def _store(conn: sqlite3.Connection, project_id: str, name: str, argv: list[str], by: str) -> list[str] | None:
-    previous = get(conn, project_id, name)
+def setting(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] | str | None:
+    """The value of a policy setting in force, or None when none is. The one way it reaches the code that uses it."""
+    row = conn.execute("SELECT value FROM project_setting WHERE project_id = ? AND key = ?", (project_id, name)).fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def _in_force(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] | str | None:
+    return setting(conn, project_id, name) if name in SETTINGS else get(conn, project_id, name)
+
+
+def _detail(name: str, value: list[str] | str) -> dict:
+    return {"value" if name in SETTINGS else "argv": value}
+
+
+def _store(conn: sqlite3.Connection, project_id: str, name: str, argv: list[str] | str,
+           by: str) -> list[str] | str | None:
+    previous = _in_force(conn, project_id, name)
     ts = now()
+    if name in SETTINGS:
+        conn.execute("INSERT INTO project_setting (project_id, key, value, set_by, set_at, created_at) VALUES (?,?,?,?,?,?)"
+                     " ON CONFLICT(project_id, key) DO UPDATE SET value = excluded.value, set_by = excluded.set_by,"
+                     " set_at = excluded.set_at", (project_id, name, json.dumps(argv), by, ts, ts))
+        return previous
     conn.execute("INSERT INTO project_command (project_id, name, argv, set_by, set_at, created_at) VALUES (?,?,?,?,?,?)"
                  " ON CONFLICT(project_id, name) DO UPDATE SET argv = excluded.argv, set_by = excluded.set_by,"
                  " set_at = excluded.set_at", (project_id, name, json.dumps(argv), by, ts, ts))
@@ -197,6 +247,13 @@ def set(conn: sqlite3.Connection, project_id: str, name: str, argv: list[str], b
                  actor_type="human", actor_id=by)
 
 
+def keep_hosts(conn: sqlite3.Connection, project_id: str, hosts: list[str]) -> None:
+    """The upgrade keeps hosts of the built-in list in force, so that no agent reaches more than before."""
+    _store(conn, project_id, "sandbox_hosts", hosts, "migration")
+    audit.record(conn, project_id, "setting.kept", "setting", "sandbox_hosts", {"name": "sandbox_hosts", "value": hosts},
+                 actor_type="moshpit", actor_id="migration")
+
+
 def _adoptable(text: str, argv_json: str | None) -> list[str]:
     return json.loads(argv_json) if argv_json is not None else ["sh", "-c", text]
 
@@ -207,7 +264,7 @@ def _supersede(conn: sqlite3.Connection, project_id: str, name: str, actor_type:
     if row:
         conn.execute("UPDATE command_proposal SET state = 'superseded', updated_at = ? WHERE id = ? AND state = 'pending'",
                      (now(), row["id"]))
-        audit.record(conn, project_id, "command.superseded", "command", name, {"name": name, "sha256": row["sha256"]},
+        audit.record(conn, project_id, f"{kind(name)}.superseded", kind(name), name, {"name": name, "sha256": row["sha256"]},
                      actor_type=actor_type, actor_id=actor_id)
 
 
@@ -229,13 +286,17 @@ def offer(text: str) -> tuple[list[str] | None, list[str]]:
     return argv, check_argv(argv if argv is not None else ["sh", "-c", text])
 
 
+def _offer(name: str, text: str) -> tuple[list[str] | None, list[str] | str]:
+    return (None, check_setting(name, text)) if name in SETTINGS else offer(text)
+
+
 def propose(conn: sqlite3.Connection, project_id: str, name: str, text: str, source_file: str | None,
             source_commit: str | None, reason: str, actor_type: str = "moshpit", actor_id: str = "sync") -> dict | None:
     """Record repository text as a proposal for this command. Returns the new proposal, or None when nothing was
     added: the text is the pending proposal already, or it splits to the argv in the store (then a pending proposal
     for another text is superseded). A new text supersedes the pending one. Nothing runs a proposal."""
-    check_name(name)
-    argv, offered = offer(text)
+    _check_known(name)
+    argv, offered = _offer(name, text)
     digest = text_sha256(text)
     _lock(conn)
     current = conn.execute("SELECT sha256 FROM command_proposal WHERE project_id = ? AND name = ? AND state = 'pending'",
@@ -243,14 +304,14 @@ def propose(conn: sqlite3.Connection, project_id: str, name: str, text: str, sou
     if current and current["sha256"] == digest:
         return None
     _supersede(conn, project_id, name, actor_type, actor_id)
-    if get(conn, project_id, name) == offered:
+    if _in_force(conn, project_id, name) == offered:
         return None  # the repository says what the store says: nothing to review
     ts = now()
     conn.execute("INSERT INTO command_proposal (project_id, name, text, argv, sha256, source_file, source_commit, reason,"
                  " state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?)",
                  (project_id, name, text, None if argv is None else json.dumps(argv), digest, source_file, source_commit,
                   reason, ts, ts))
-    audit.record(conn, project_id, "command.proposed", "command", name,
+    audit.record(conn, project_id, f"{kind(name)}.proposed", kind(name), name,
                  {"name": name, "sha256": digest, "text": text, "source_file": source_file,
                   "source_commit": source_commit, "reason": reason}, actor_type=actor_type, actor_id=actor_id)
     return next(p for p in pending(conn, project_id) if p["name"] == name)
@@ -267,30 +328,43 @@ def note_repo(conn: sqlite3.Connection, project_id: str, name: str, text: str, s
 
 def skipped(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
     """Repository texts that cannot be a command: name, text, and why. A name that has a waiting proposal or an accepted
-    command is left out."""
+    command is left out; hosts the upgrade kept (`keep_hosts`) are no acceptance."""
     return [dict(r) for r in conn.execute(
         "SELECT name, text, code, reason FROM repo_command WHERE project_id = :p AND code IS NOT NULL AND name NOT IN"
         " (SELECT name FROM command_proposal WHERE project_id = :p AND state = 'pending'"
-        " UNION SELECT name FROM project_command WHERE project_id = :p) ORDER BY rowid", {"p": project_id})]
+        " UNION SELECT name FROM project_command WHERE project_id = :p"
+        " UNION SELECT key FROM project_setting WHERE project_id = :p AND set_by != 'migration') ORDER BY rowid", {"p": project_id})]
 
 
 def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
-    """The operator's commands. `dropped`: the repository no longer has it, and it stays in force until removed."""
-    rows = conn.execute("SELECT c.name, c.argv, c.set_by, c.set_at, r.name IS NULL AS gone FROM project_command c"
+    """The operator's commands (`argv`) and settings (`value`); the other key is None. `dropped`: the repository no
+    longer has it, and it stays in force until removed."""
+    rows = conn.execute("SELECT c.name, c.argv, c.value, c.set_by, c.set_at, r.name IS NULL AS gone FROM"
+                        " (SELECT project_id, name, argv, NULL AS value, set_by, set_at FROM project_command UNION ALL"
+                        " SELECT project_id, key, NULL, value, set_by, set_at FROM project_setting) c"
                         " LEFT JOIN repo_command r ON r.project_id = c.project_id AND r.name = c.name"
-                        " WHERE c.project_id = ? ORDER BY c.name", (project_id,)).fetchall()
-    return [{"name": r["name"], "argv": json.loads(r["argv"]), "set_by": r["set_by"], "set_at": r["set_at"],
-             "dropped": bool(r["gone"]) and r["name"] != "mobile_start"} for r in rows]  # sync does not read that one
+                        " WHERE c.project_id = ? ORDER BY c.value IS NOT NULL, c.name", (project_id,)).fetchall()
+    return [{"name": r["name"], "argv": r["argv"] and json.loads(r["argv"]),
+             "value": None if r["value"] is None else json.loads(r["value"]), "set_by": r["set_by"], "set_at": r["set_at"],
+             "dropped": bool(r["gone"])} for r in rows]
 
 
 def _label(name: str) -> str:
-    return f"eval command of the role {name[5:]}" if name.startswith("eval:") else f"{name} command"
+    if name in SETTINGS:
+        return {"sandbox_hosts": "list of allowed hosts", "seat_owner": "seat owner"}[name]
+    return f"eval command of the role {name[5:]}" if name.startswith("eval:") else f"{name.replace('_', ' ')} command"
+
+
+def unread(name: str) -> str:
+    """The words for a command that is in the repository file and that no sync has read yet."""
+    return (f"moshpit has not read the {_label(name)} from the repository yet. Sync the project, then accept it under"
+            f" {WHERE}.")
 
 
 def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
-    """Why this command cannot run yet, in words for the operator: the repository has one and none is accepted.
-    None when one is accepted, or when there is none at all."""
-    if get(conn, project_id, name) is not None:
+    """Why this command cannot run yet (or the setting is not in force), in words for the operator: the repository has
+    one and none is accepted. None when one is accepted, or when there is none at all."""
+    if _in_force(conn, project_id, name) is not None:
         return None
     row = conn.execute("SELECT code, reason, source_file FROM repo_command WHERE project_id = ? AND name = ?",
                        (project_id, name)).fetchone()
@@ -303,8 +377,9 @@ def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
 
 
 def runnable(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] | None:
-    """The accepted command, ready to run, or None when the project has none. The one way setup, test and eval
-    commands reach the runner. Refuses a command that is not accepted yet, and one `substitute` refuses."""
+    """The accepted command, or None when the project has none. The one way a project command reaches the runner; one
+    with `VALUES` still goes through `substitute` for them. Refuses a command that is not accepted yet, and one that
+    needs a value it does not get."""
     argv = get(conn, project_id, name)
     if argv is None:
         why = waiting(conn, project_id, name)
@@ -312,7 +387,8 @@ def runnable(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] 
             raise CommandError("COMMAND_NOT_ACCEPTED", why)
         return None
     try:
-        return substitute(argv, {})  # these commands get no values
+        substitute(argv, dict.fromkeys(VALUES.get(name, ()), "x"))
+        return argv
     except CommandError as e:
         raise CommandError("COMMAND_UNUSABLE", f"The {_label(name)} cannot run: {e.message}. Change it in the repository,"
                            f" then accept the new one under {WHERE}.", e.hint)
@@ -327,19 +403,33 @@ def refusal(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
     return None
 
 
+def _problem(conn: sqlite3.Connection, name: str, value: list[str] | str) -> str | None:
+    """Why a valid offer cannot be accepted now. A run for an owner with no user would use the login of the server."""
+    if name != "seat_owner" or conn.execute("SELECT 1 FROM user WHERE id = ?", (value,)).fetchone():
+        return None
+    if value == "default" and not conn.execute("SELECT 1 FROM user").fetchone():
+        return None
+    return "There is no user with this id. Correct seat_owner in .moshpit/project.yaml, then sync the project."
+
+
 def pending(conn: sqlite3.Connection, project_id: str) -> list[dict]:
     """The proposals waiting for the operator, one per command name. `argv` is what adopt would store, and `shell`
-    says it is ["sh", "-c", text] because the text uses shell syntax."""
+    says it is ["sh", "-c", text] because the text uses shell syntax. A setting has `value` instead, and `current`: the
+    value in force until the operator decides, or None. `problem` says why it cannot be accepted, or is None."""
     rows = conn.execute("SELECT * FROM command_proposal WHERE project_id = ? AND state = 'pending' ORDER BY name",
                         (project_id,)).fetchall()
-    return [{"name": r["name"], "text": r["text"], "sha256": r["sha256"], "argv": _adoptable(r["text"], r["argv"]),
-             "shell": r["argv"] is None, "source_file": r["source_file"], "source_commit": r["source_commit"],
+    return [{"name": r["name"], "text": r["text"], "sha256": r["sha256"],
+             **({"argv": None, "shell": False, "value": json.loads(r["text"]),
+                 "current": setting(conn, project_id, r["name"])} if r["name"] in SETTINGS else
+                {"argv": _adoptable(r["text"], r["argv"]), "shell": r["argv"] is None, "value": None, "current": None}),
+             "problem": _problem(conn, r["name"], json.loads(r["text"])) if r["name"] in SETTINGS else None,
+             "source_file": r["source_file"], "source_commit": r["source_commit"],
              "reason": r["reason"], "created_at": r["created_at"]} for r in rows]
 
 
-def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by: str) -> list[str]:
-    """Copy the pending proposal into the store, only if `sha256` is that proposal's. Returns the stored argv."""
-    check_name(name)
+def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by: str) -> list[str] | str:
+    """Copy the pending proposal into the store, only if `sha256` is that proposal's. Returns the stored argv or value."""
+    _check_known(name)
     by = _actor(by)
     _lock(conn)
     current = conn.execute("SELECT * FROM command_proposal WHERE project_id = ? AND name = ? AND state = 'pending'",
@@ -352,28 +442,32 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
             raise CommandError("NO_PROPOSAL", "no proposal is waiting for this command", "reload the project commands")
         raise CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
                            "reload the project commands and review the new text")
-    argv = check_argv(_adoptable(current["text"], current["argv"]))
+    argv = (check_setting(name, current["text"]) if name in SETTINGS else
+            check_argv(_adoptable(current["text"], current["argv"])))
+    if problem := _problem(conn, name, argv):
+        raise CommandError("UNKNOWN_USER", problem)
     moved = conn.execute("UPDATE command_proposal SET state = 'adopted', updated_at = ? WHERE id = ? AND state = 'pending'",
                          (now(), current["id"])).rowcount
     if moved != 1:  # unreachable under the write lock; fail closed if a caller held a stale read
         raise CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
                            "reload the project commands and review the new text")
     previous = _store(conn, project_id, name, argv, by)
-    audit.record(conn, project_id, "command.adopted", "command", name,
-                 {"name": name, "sha256": sha256, "argv": argv, "previous": previous}, actor_type="human", actor_id=by)
+    audit.record(conn, project_id, f"{kind(name)}.adopted", kind(name), name,
+                 {"name": name, "sha256": sha256, **_detail(name, argv), "previous": previous}, actor_type="human", actor_id=by)
     return argv
 
 
 def remove(conn: sqlite3.Connection, project_id: str, name: str, by: str) -> None:
-    """The operator takes an accepted command back. When the repository still offers one, it waits for the operator
+    """The operator takes an accepted command or setting back. When the repository still offers one, it waits for the operator
     again, so the command stays required."""
     by = _actor(by)
     _lock(conn)
-    argv = get(conn, project_id, name)
+    argv = _in_force(conn, project_id, name)
     if argv is None:
         raise CommandError("NOT_ACCEPTED", "no accepted command has this name", "reload the project commands")
-    conn.execute("DELETE FROM project_command WHERE project_id = ? AND name = ?", (project_id, name))
-    audit.record(conn, project_id, "command.removed", "command", name, {"name": name, "argv": argv},
+    conn.execute("DELETE FROM project_setting WHERE project_id = ? AND key = ?" if name in SETTINGS else
+                 "DELETE FROM project_command WHERE project_id = ? AND name = ?", (project_id, name))
+    audit.record(conn, project_id, f"{kind(name)}.removed", kind(name), name, {"name": name, **_detail(name, argv)},
                  actor_type="human", actor_id=by)
     row = conn.execute("SELECT * FROM repo_command WHERE project_id = ? AND name = ? AND code IS NULL",
                        (project_id, name)).fetchone()
