@@ -569,6 +569,9 @@ def test_selecting_text_in_an_open_row_keeps_it_open(run_server, browser, viewpo
 
         assert drag(res), "the drag selects text"
         assert row.get_attribute("aria-expanded") == "true", "a drag in the result keeps the row open"
+        page.evaluate("getSelection().removeAllRanges()")
+        res.click(position={"x": 12, "y": 6})
+        assert row.get_attribute("aria-expanded") == "true", "a click in the opened text does not close the row"
         res.dblclick(position={"x": 12, "y": 6})
         assert row.get_attribute("aria-expanded") == "true", "a double click on a word keeps the row open"
         assert drag(row.locator(".tool-sum")), "the drag selects text"
