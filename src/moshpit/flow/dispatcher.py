@@ -14,7 +14,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 
-from moshpit import audit, db, models, seat, stops
+from moshpit import audit, commands, db, models, seat, stops
 from moshpit.flow import plan
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
@@ -67,6 +67,8 @@ class Dispatcher:
 
     def wants(self, ev: dict) -> bool:
         kind = ev.get("kind")
+        if kind == "commands":  # the operator accepted or removed one: a task may have waited for it
+            return True
         if kind == "approval":
             return ev.get("status") in ("approved", "rejected", "answered")
         if kind == "seat":
@@ -138,6 +140,9 @@ class Dispatcher:
             "SELECT id, owns FROM task WHERE project_id = ? AND status IN ('building', 'review')", (pid,))]
         gated = {r["task_id"] for r in c.execute(
             "SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND task_id IS NOT NULL", (pid,))}
+        no_setup = commands.refusal(c, pid, "setup")
+        if commands.waiting(c, pid, "setup"):
+            no_setup = "waiting for you to accept the setup command"
         taken: set[str] = set()
         out = []
         for t in [dict(r) for r in c.execute(
@@ -153,6 +158,9 @@ class Dispatcher:
                 continue
             if stopped := stops.blocked(c, pid, task_id=t["id"], agent_id="", lead=False, person=stops.asked(), handoff=False):
                 row["reason"] = stopped[1]  # a stopped task takes no slot and no agent from the ones behind it
+                continue
+            if no_setup and not t["worktree_path"]:  # a new worktree needs the setup command
+                row["reason"] = no_setup
                 continue
             held = plan.task_hold(c, pid, t)
             if held:

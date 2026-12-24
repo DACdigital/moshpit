@@ -8,6 +8,7 @@ import sqlite3
 import time
 from datetime import datetime
 
+from moshpit import commands
 from moshpit.flow import buildstart, design, discovery, discovery_next, plan, retry, stall
 from moshpit.gates import routing
 
@@ -191,9 +192,18 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "spec-review", "Review spec", d["blocked"])
             a["item"] = d["item"]
             return a, w
-        ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'ready'",
-                                                    (pid,))]
-        ready = sum(1 for t in ready_rows if not plan.task_hold(conn, pid, t))
+        ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
+                                                    " AND status = 'ready'", (pid,))]
+        free = [t for t in ready_rows if not plan.task_hold(conn, pid, t)]
+        ready = len(free)
+        no_setup = commands.refusal(conn, pid, "setup")
+        held = sum(1 for t in free if not t["worktree_path"]) if no_setup else 0  # sending these would be refused
+        if held:
+            title = (f"{_plural(held, 'ready task is', 'ready tasks are')} waiting for you to accept the setup command"
+                     if commands.waiting(conn, pid, "setup") else
+                     f"{_plural(held, 'ready task', 'ready tasks')} cannot start: the setup command cannot run")
+            others = f" {_plural(ready - held, 'other ready task', 'other ready tasks')} can start now." if ready > held else ""
+            return act("accept_command", title, f"{no_setup}{others}", "home", "Open", held)
         if ready:
             return act("dispatch", f"Send {_plural(ready, 'ready task', 'ready tasks')} to the crew",
                        "Ready tasks have no agent yet.", "home", "Send", ready)

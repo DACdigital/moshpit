@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_view, audit, db, models, seat, seats, startup, stops
+from moshpit import agent_view, audit, commands, db, models, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
@@ -122,7 +122,7 @@ def _load(value):
 
 
 def _row(row: sqlite3.Row, json_cols: tuple[str, ...] = ()) -> dict:
-    d = dict(row)
+    d = {k: v for k, v in dict(row).items() if k not in db.OLD_COMMAND_COLUMNS}
     for c in json_cols:
         if c in d and d[c] is not None:
             d[c] = _load(d[c])
@@ -504,7 +504,11 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         p = _project(conn, pid)
         if not conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone():
             raise ApiError(404, "TASK_NOT_FOUND", f"task '{tid}' not found")
-        mgr = WorktreeManager(p["repo_path"], p["worktree_dir"], p["main_branch"], p["setup_command"])
+        try:
+            setup = commands.runnable(conn, pid, "setup")
+        except commands.CommandError as e:
+            raise ApiError(409, e.code, e.message)
+        mgr = WorktreeManager(p["repo_path"], p["worktree_dir"], p["main_branch"], setup)
         try:
             wt = mgr.create(tid)
         except WorktreeError as e:
