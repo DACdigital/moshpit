@@ -187,6 +187,19 @@ def test_each_of_two_bad_commands_is_audited_once_per_text(conn, repo):
     assert [r["name"] for r in refusals(conn)] == ["setup", "test", "test"]
 
 
+def test_a_failed_sync_gives_its_lock_back_and_keeps_the_callers_transaction(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    (repo / ".moshpit" / "project.yaml").write_text("[")
+    with pytest.raises(LoadError):
+        sync_project(conn, repo)
+    assert not conn.in_transaction
+    conn.execute("UPDATE agent SET step = 'busy' WHERE id = 'A-05'")
+    with pytest.raises(LoadError):
+        sync_project(conn, repo)
+    assert conn.in_transaction and conn.execute("SELECT step FROM agent WHERE id = 'A-05'").fetchone()[0] == "busy"
+
+
 def test_the_commit_is_checked_against_the_text_that_was_loaded(conn, repo):
     write_template(repo, "Demo")
     write_commands(repo, "setup_command: make setup\n", role="make eval")

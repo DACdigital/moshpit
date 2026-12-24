@@ -34,7 +34,7 @@ from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import scratch, transcript
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
     Budget,
@@ -782,6 +782,11 @@ class RunManager:
             for key in [k for k in self._start_error if k[0] == pid]:  # a reason nobody took must not stay
                 self._start_error.pop(key, None)
 
+    def _write_note(self, path: Path, note: str) -> None:
+        """Write a handoff note, a path in the data folder. No link below the data folder is followed (ReadError)."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
+        write_bytes_under(self.data_dir, path.relative_to(self.data_dir).parent.parts, path.name, note.encode())
+
     async def _switch_locked(self, live: _Live) -> None:
         pid = live.project_id
         new_id, error, recorded = None, None, None
@@ -789,8 +794,7 @@ class RunManager:
         try:
             builder = cast(Callable[[], str], live.note_builder)
             path = self.data_dir / "handoff" / f"lead-{pid}" / f"{live.run_id}.handoff.md"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(builder())
+            self._write_note(path, builder())
             live.note_path = str(path)
             new_id = await self._handoff_run(live, overlap=True)
             if new_id and (pid, new_id) not in self.live:  # queued or failed to start: not live
@@ -2748,7 +2752,9 @@ class _Tools:
         reply = ask_reply(task.result())
         self.late_answers = {**getattr(self, "late_answers", {}), question: reply}
         text = self._late_text(question, reply)
-        asyncio.get_running_loop().create_task(self.m.deliver(lv.project_id, lv.run_id, text))
+        t = asyncio.create_task(self.m.deliver(lv.project_id, lv.run_id, text))
+        lv.gate_tasks.add(t)
+        t.add_done_callback(lv.gate_tasks.discard)
 
     async def ask_po(self, question: str, context: str, options: list[str], recommendation: str | None,
                      blocking: bool, kind: str | None = None) -> str:
@@ -2869,8 +2875,7 @@ class _Tools:
         if words > HANDOFF_MAX_WORDS:
             raise ValueError(f"the note has {words} words; the limit is {HANDOFF_MAX_WORDS}. Shorten it.")
         path = self.m.data_dir / "handoff" / (self.lv.task_id or f"lead-{self.lv.project_id}") / f"{self.lv.run_id}.md"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(note)
+        self.m._write_note(path, note)
         self.lv.note_path = str(path)
         self.m._event(self.lv, None, "system", {"event": "handoff_note", "path": str(path), "words": words})
         return "saved"

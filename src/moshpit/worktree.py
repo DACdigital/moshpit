@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe, sandbox
-from moshpit.safe_read import NotARegularFile, ReadError, read_text_safe, write_bytes_under
+from moshpit.safe_read import NotARegularFile, ReadError, make_dirs_under, read_text_safe, write_bytes_under
 
 SETUP_TIMEOUT_S = 900
 
@@ -39,7 +39,8 @@ def check_worktree_dir(repo: Path | str, value: str) -> str | None:
     """None when `value` is a fine worktree folder for `repo`, else a fixed sentence that says why not (no path).
     Fine: relative, every part a plain name (not empty, `.` or `..`, no NUL) and no link or file in the part of the
     path that exists under the repo, so the folder cannot lead out of the repo, for example into the data folder.
-    This is a check at one moment: the descriptor walk that closes the gap between check and use is separate work."""
+    This is a check at one moment. `create` makes the folder with a descriptor walk that follows no link, but
+    `git worktree add` takes a path: a folder swapped between the two is not seen."""
     if not isinstance(value, str) or value.startswith("/"):
         return WORKTREE_DIR_REFUSED
     parts = value.split("/")
@@ -87,7 +88,10 @@ class WorktreeManager:
         if self.setup_command and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
             raise WorktreeError(f"setup command did not run: {refused}")
         self._exclude_root()
-        self.root.mkdir(parents=True, exist_ok=True)
+        try:  # no link below the repo is followed
+            make_dirs_under(self.repo, self.root.relative_to(self.repo).parts)
+        except ReadError as e:
+            raise WorktreeError(f"could not make the worktree folder: {e}") from None
         branch = self.branch_for(task_id)
         if not self.main_branch or self.main_branch.startswith("-"):
             raise WorktreeError(f"'{self.main_branch[:60]}' is not a branch name")
@@ -154,6 +158,8 @@ class WorktreeManager:
             existing = read_text_safe(exclude, default="")
         except NotARegularFile:  # a link or a FIFO in place of the file
             raise WorktreeError("could not add the worktree folder to .git/info/exclude: not a regular file") from None
+        except ReadError as e:  # a folder, or text that is not UTF-8
+            raise WorktreeError(f"could not add the worktree folder to .git/info/exclude: {e}") from None
         if line not in existing.splitlines():
             new = existing + ("" if existing.endswith("\n") or not existing else "\n") + line + "\n"
             try:  # from the git folder down, no link is followed
