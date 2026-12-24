@@ -1,4 +1,4 @@
-"""moshpit's own git calls start no other program, whatever the repo's config says. FAKE programs only: each one writes
+"""The hook, fsmonitor, signing, diff and fetch settings of a repo start no program through moshpit's git calls. FAKE programs only: each one writes
 a marker file. Every test first shows with a plain git call that the config does start the program."""
 
 import os
@@ -83,6 +83,54 @@ def test_no_hook_runs(made, tmp_path):
     assert not marker.exists()
 
 
+def git_has_config_hooks():
+    out = subprocess.run(["git", "version"], capture_output=True, text=True, check=True).stdout.split()[2]
+    return tuple(int(x) for x in out.split(".")[:2]) >= (2, 54)
+
+
+def add_submodule(tmp_path, repo):
+    """A second repo, checked out as the submodule `sm` of `repo`, committed."""
+    other = init_repo(tmp_path / "other")
+    (other / "f").write_text("one\n")
+    run_git(other, "add", "f")
+    run_git(other, "commit", "-q", "-m", "f")
+    run_git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other), "sm")
+    run_git(repo, "commit", "-q", "-m", "submodule")
+    return repo / "sm"
+
+
+@pytest.mark.parametrize("name, where", [("fake", "repo"), ("a=b.c d", "repo"), ("fake", "switch named"), ("fake", "submodule")])
+def test_no_hook_of_the_config_runs(made, tmp_path, name, where):
+    repo, marker, prog = made
+    target = add_submodule(tmp_path, repo) if where == "submodule" else repo
+    run_git(target, "config", f"hook.{name}.command", str(prog))
+    for event in HOOKS:
+        run_git(target, "config", "--add", f"hook.{name}.event", event)
+    if where == "switch named":  # a command named like an event: git then reads that event's switch as a hook's name
+        for event in HOOKS:
+            run_git(repo, "config", f"hook.{event}.command", "true")
+    if git_has_config_hooks():
+        plain(target, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        assert marker.exists()
+        marker.unlink()
+    assert f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" in gitsafe.no_programs(repo)
+    (repo / "README.md").write_text("changed\n")
+    if where == "submodule":
+        (target / "f").write_text("two\n")
+    every_call(repo)
+    assert gitio.commit_paths(repo, ["README.md"], "change")
+    template.git(repo, *template.identity_args(repo), "commit", "-q", "--allow-empty", "-m", "empty")
+    assert not marker.exists()
+
+
+def test_the_options_of_every_call():
+    assert privacy.NO_PROGRAMS[::2] == ["-c"] * (len(privacy.NO_PROGRAMS) // 2)
+    assert privacy.NO_PROGRAMS[1::2] == [
+        "core.fsmonitor=", "core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false", "commit.gpgSign=false",
+        "tag.gpgSign=false", "log.showSignature=false", "merge.verifySignatures=false", "gpg.program=/bin/false",
+        "gpg.ssh.program=/bin/false", "gpg.x509.program=/bin/false", "diff.submodule=short"]
+
+
 def test_no_gpg_program_runs(made):
     repo, marker, prog = made
     tree = run_git(repo, "rev-parse", "HEAD^{tree}")
@@ -118,6 +166,33 @@ def test_no_diff_program_runs(made, key):
     every_call(repo)  # spec_diff: the committed file
     (repo / "README.md").write_text("changed\n")
     every_call(repo)  # spec_diff: the uncommitted file
+    assert not marker.exists()
+    run_git(repo, "config", "diff.trustExitCode", "true")  # git then runs the program for a `--quiet` diff too
+    assert gitio.commit_paths(repo, ["README.md"], "change")
+    (repo / "new.md").write_text("one version\n")
+    run_git(repo, "add", "new.md")
+    run_git(repo, "commit", "-q", "-m", "new")
+    plan.spec_diff(repo, "new.md")  # spec_diff: a file with one commit
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("key", ["diff.external", "diff.fake.textconv"])
+def test_no_diff_program_of_a_submodule_runs(made, tmp_path, key):
+    repo, marker, prog = made
+    sub = add_submodule(tmp_path, repo)
+    base = run_git(repo, "rev-parse", "HEAD")
+    (sub / "f").write_text("two\n")
+    run_git(sub, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "two")
+    run_git(repo, "commit", "-q", "-am", "bump")
+    gitdir = repo / ".git" / "modules" / "sm"
+    (gitdir / "info" / "attributes").write_text("f diff=fake\n")
+    run_git(sub, "config", key, str(prog))
+    run_git(repo, "config", "diff.submodule", "diff")
+    plain(repo, "diff", "HEAD~1", "HEAD")
+    assert marker.exists()
+    marker.unlink()
+    hygiene.scan(str(repo), base, "HEAD")
+    plan.spec_diff(repo, "sm")
     assert not marker.exists()
 
 
