@@ -87,6 +87,27 @@ def test_repo_cwds_on_git_failure_is_just_the_repo(repo, tmp_path):
     assert repo_cwds(repo) == [str(repo)]
 
 
+def test_repo_cwds_adds_the_task_folders_it_is_given(repo, tmp_path):
+    wt = tmp_path / "wt-one"
+    run_git(repo, "worktree", "add", "-b", "wt-one", str(wt), "main")
+    own = repo / ".worktrees" / "T-1"  # a folder with its own `.git`: git does not list it
+    assert repo_cwds(repo, [str(wt), str(own), str(repo)]) == [str(repo), str(wt), str(own)]
+
+
+def test_repo_cwds_keeps_the_task_folders_on_git_failure(tmp_path):
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    assert repo_cwds(plain, [str(plain / "T-1")]) == [str(plain), str(plain / "T-1")]
+
+
+def test_list_sessions_finds_the_sessions_of_a_task_folder(repo, tmp_path):
+    store = make_store(tmp_path)
+    own = repo / ".worktrees" / "T-1"
+    one_session(store, str(own))
+    found = list_sessions(repo, store, NOW, [str(own)])
+    assert [(s.id, s.cwd_rel) for s in found] == [(ID_A, "<worktree:T-1>")]
+
+
 def test_repo_cwds_keeps_a_worktree_path_that_is_a_symlink_loop(repo, tmp_path):
     wt = tmp_path / "wt-loop"
     run_git(repo, "worktree", "add", "-b", "wt-loop", str(wt), "main")

@@ -18,6 +18,7 @@ from moshpit.runs.manager import RunError, bash_hint, deny_read
 from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, SandboxUnavailable, resolve_cli, stage_wrapper
+from moshpit.worktree import WorktreeManager
 from tests import fake_model
 from tests.conftest import init_repo, run_git
 from tests.fakes import FakeSDK
@@ -292,6 +293,30 @@ def test_ignored_env_files_of_submodules_and_nested_repos_are_closed_too(env):
     assert {f"Read(/{repo}/{n})" for n in ("sub/.env", "vendor/app/.env", "vendor/app/app/.env.local", "free/one/.env",
                                            "free/one/deep/two/.env")} <= set(rules)
     assert not [r for r in rules if "/.worktrees/" in r or r.endswith("settings.env)")]
+
+
+def test_a_run_in_the_main_checkout_leaves_out_only_the_task_folders_the_database_names(env):
+    """A task folder with its own `.git` is not a worktree to git, so only the task table says what it is. A folder
+    that is not directly in the worktree dir, a link there, or a repo there that no task names is still looked into."""
+    (env.repo / ".gitignore").write_text(".env\nvendor/\n")
+    own, nested, linked = env.task(), env.task(), env.task()
+    folder = WorktreeManager(env.repo).create_own(own).path
+    (folder / ".env").write_text(PLANTED)
+    nested_repo(env.repo / ".worktrees" / "stray")
+    nested_repo(env.repo / "vendor" / "app")
+    outside = env.repo.parent / "outside"
+    nested_repo(outside)
+    (env.repo / ".worktrees" / "link").symlink_to(outside)
+    head = run_git(env.repo, "rev-parse", "HEAD")
+    run_git(env.repo, "update-index", "--add", "--cacheinfo", f"160000,{head},.worktrees/link")
+    top = env.repo.resolve()
+    for tid, path in ((own, folder), (nested, top / "vendor" / "app"), (linked, top / ".worktrees" / "link")):
+        env.conn.execute("UPDATE task SET worktree_path = ? WHERE project_id = 'demo' AND id = ?", (str(path), tid))
+    env.conn.commit()
+    env.sdk.behavior = hang_behavior()
+    rules = json.loads(started(env, lambda: env.mgr.start_lead("demo")).settings)["permissions"]["deny"]
+    assert {f"Read(/{top}/{n}/.env)" for n in (".worktrees/stray", "vendor/app", ".worktrees/link")} <= set(rules)
+    assert not [r for r in rules if f"/.worktrees/{own}/" in r]
 
 
 @pytest.mark.parametrize("place_of", ["app", "vendor/one"])
