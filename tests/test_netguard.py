@@ -7,7 +7,8 @@ import pytest
 
 from moshpit import netguard
 
-LAN4 = next(a for a in netguard.own_addresses() if "." in a and not a.startswith("127."))
+# "" when there is none, so the module still loads and the test of the addresses says what is missing
+LAN4 = next((a for a in netguard.own_addresses() if "." in a and not a.startswith("127.")), "")
 # documentation ranges (RFC 5737, RFC 3849): no machine has them
 ELSEWHERE = "192.0.2.10"
 
