@@ -1,6 +1,7 @@
 """A project whose attributes files name a git filter that agents cannot run does not start. The filter here is a fake
 program that only the user's own git config names."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -241,12 +242,12 @@ def test_an_attributes_file_named_by_the_projects_config_is_read(env):
     (env.repo / "mine").write_text("*.cfg filter=fake\n")
     run_git(env.repo, "config", "core.attributesFile", "mine")
 
-    with pytest.raises(GateError, match="`fake`, named in `.*mine` \\(your own attributes file\\)"):
+    with pytest.raises(GateError, match="`fake`, named in `.*mine` \\(the file `core.attributesFile` names\\)"):
         gitsafe.check_filters(env.repo, "main")
 
 
 def test_the_system_attributes_file_is_read(env, tmp_path, monkeypatch):
-    monkeypatch.setattr(gitsafe, "SYSTEM_ATTRIBUTES", tmp_path / "gitattributes")
+    monkeypatch.setattr(gitsafe, "_system_attributes", lambda repo, env: tmp_path / "gitattributes")
     (tmp_path / "gitattributes").write_text("*.cfg filter=fake\n")
 
     with pytest.raises(GateError, match="`fake`, named in `.*/gitattributes`"):
@@ -343,3 +344,137 @@ def test_the_project_page_says_that_moshpit_does_not_push_git_lfs(env):
     set_up_lfs(env.repo)
 
     assert "moshpit does not push such a project" in project_detail(env.conn, "demo", None)["lfs_note"]
+
+
+def test_the_system_attributes_file_is_the_one_git_names(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(gitsafe, "SYSTEM_ATTRIBUTES", tmp_path / "not-this")
+    said = run_git(env.repo, "var", "GIT_ATTR_SYSTEM").strip()
+
+    assert gitsafe._system_attributes(env.repo, gitsafe.host_env(env.repo)) == Path(said)
+
+
+@pytest.mark.parametrize("dot_git", ["folder", "file"])
+def test_an_entry_named_git_that_is_no_repository_hides_nothing(env, dot_git):
+    _, folder = finished_task(env)
+    (folder / "sub").mkdir()
+    if dot_git == "folder":
+        (folder / "sub" / ".git").mkdir()
+    else:
+        (folder / "sub" / ".git").write_text("")
+    (folder / "sub" / ".gitattributes").write_text("*.cfg filter=fake\n")
+
+    with pytest.raises(GateError, match="`sub/.gitattributes` in the task folder"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_a_staged_attributes_file_that_left_the_folder_is_read(env):
+    _, folder = finished_task(env)
+    (folder / ".gitattributes").write_text("*.cfg filter=fake\n")
+    run_git(folder, "add", ".gitattributes")
+    (folder / ".gitattributes").unlink()
+
+    with pytest.raises(GateError, match="`.gitattributes` staged in the task folder"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+@pytest.mark.parametrize("where", ["an included file", "the worktree's config"])
+def test_git_lfs_that_is_not_required_in_the_end_is_refused(env, tmp_path, where):
+    _, folder = finished_task(env)
+    set_up_lfs(env.repo)
+    put(env.repo, ".gitattributes", "*.big filter=lfs\n")
+    gitsafe.check_filters(env.repo, "main", None, folder)
+    if where == "an included file":
+        (tmp_path / "off").write_text('[filter "lfs"]\n\trequired = false\n')
+        run_git(env.repo, "config", "include.path", str(tmp_path / "off"))
+    else:
+        run_git(env.repo, "config", "extensions.worktreeConfig", "true")
+        run_git(folder, "config", "--worktree", "filter.lfs.required", "false")
+
+    with pytest.raises(GateError, match="does not set up git-lfs"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_a_task_folder_that_is_gone_leaves_the_branches_checked(env, tmp_path):
+    gitsafe.check_filters(env.repo, "main", None, tmp_path / "gone")
+    put(env.repo, ".gitattributes", "*.cfg filter=fake\n")
+
+    with pytest.raises(GateError, match="`fake`, named in `.gitattributes` on `main`"):
+        gitsafe.check_filters(env.repo, "main", None, tmp_path / "gone")
+
+
+def dependency(folder, ignore, text="*.bin filter=lfs\n"):
+    """A package under node_modules of the task folder that ships an attributes file."""
+    (folder / "node_modules" / "dep").mkdir(parents=True)
+    (folder / "node_modules" / "dep" / ".gitattributes").write_text(text)
+    (folder / ".gitignore").write_text(ignore)
+
+
+def test_git_lfs_named_in_an_ignored_dependency_stops_no_task(env):
+    _, folder = finished_task(env)
+    dependency(folder, "node_modules/\n")
+
+    gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+@pytest.mark.parametrize("how", ["not ignored", "ignored only by your own exclude file", "holds a tracked file",
+                                 "another filter"])
+def test_a_dependency_git_could_apply_it_from_is_refused(env, tmp_path, monkeypatch, how):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _, folder = finished_task(env)
+    dependency(folder, "node_modules/\n" if how in ("holds a tracked file", "another filter") else "",
+               "*.bin filter=fake\n" if how == "another filter" else "*.bin filter=lfs\n")
+    if how == "ignored only by your own exclude file":
+        (tmp_path / "mine").write_text("node_modules/\n")
+        (tmp_path / ".gitconfig").write_text(f"[core]\n\texcludesFile = {tmp_path / 'mine'}\n")
+    if how == "holds a tracked file":
+        (folder / "node_modules" / "dep" / "kept.bin").write_text("x")
+        run_git(folder, "add", "-f", "node_modules/dep/kept.bin")
+
+    with pytest.raises(GateError, match="`node_modules/dep/.gitattributes` in the task folder"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_a_staged_link_that_left_the_folder_is_read_as_git_reads_it(env):
+    _, folder = finished_task(env)
+    (folder / ".gitattributes").symlink_to("*.cfg filter=fake")
+    run_git(folder, "add", ".gitattributes")
+    (folder / ".gitattributes").unlink()
+
+    with pytest.raises(GateError, match="`.gitattributes` staged in the task folder"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_the_file_in_the_folder_counts_and_not_its_staged_copy(env):
+    _, folder = finished_task(env)
+    (folder / ".gitattributes").write_text("*.cfg filter=fake\n")
+    run_git(folder, "add", ".gitattributes")
+    (folder / ".gitattributes").write_text("*.cfg text\n")
+
+    gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+@pytest.mark.parametrize("broken", ["the index", "a staged blob"])
+def test_a_staged_file_that_cannot_be_read_is_refused(env, broken):
+    _, folder = finished_task(env)
+    (folder / ".gitattributes").write_text("*.cfg text eol=lf\n")
+    run_git(folder, "add", ".gitattributes")
+    (folder / ".gitattributes").unlink()
+    if broken == "the index":
+        Path(run_git(folder, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()).write_text("x")
+    else:
+        blob = run_git(folder, "rev-parse", ":.gitattributes").strip()
+        (env.repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+
+    with pytest.raises(GateError, match="cannot read"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
+
+
+def test_an_ignore_check_that_fails_is_refused(env, monkeypatch):
+    _, folder = finished_task(env)
+    dependency(folder, "node_modules/\n")
+    read = gitsafe._read
+    monkeypatch.setattr(gitsafe, "_read", lambda repo, e, *args: (
+        subprocess.CompletedProcess(args, 128, b"", b"") if "check-ignore" in args else read(repo, e, *args)))
+
+    with pytest.raises(GateError, match="cannot read"):
+        gitsafe.check_filters(env.repo, "main", None, folder)
