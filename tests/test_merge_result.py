@@ -3,6 +3,8 @@ is true (moshpit.flow.service, moshpit.gates.approvals)."""
 
 import pytest
 
+from moshpit.flow import service
+from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.decide_failures import db_fails
 from tests.flow_env import noop
@@ -114,3 +116,73 @@ def test_a_reason_that_cannot_be_stored_still_reaches_the_caller(gate):
     merge = f.ok(f.decide(aid))["effects"]["merge"]
     assert merge["code"] == "MERGE_BLOCKED" and why in merge["message"]
     assert shown(f, aid) == (None, False)
+
+
+def reworked(f, tid):
+    """The builder adds a commit and the task is back in review."""
+    run_git(f.repo / ".worktrees" / tid, "commit", "-q", "--allow-empty", "-m", "fix")
+    set_status(f, tid, "review")
+
+
+def set_status(f, tid, status):
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET status = ? WHERE id = ?", (status, tid))
+        c.commit()
+
+
+@pytest.mark.parametrize("code, retry", [
+    ("MERGE_BLOCKED", True), ("REPO_DIRTY", True), ("WRONG_BRANCH", True), ("MERGE_CHECK_ERROR", True),
+    ("GIT_FAILED", True), ("MERGE_CONFLICT", False), ("MERGE_FAILED", False), ("MERGE_HYGIENE", False),
+    ("HUMAN_ONLY", False), ("SOMETHING_NEW", False)])
+def test_a_retry_is_offered_only_for_a_reason_the_person_can_clear_on_the_same_commit(gate, monkeypatch, code, retry):
+    f, tid, aid = gate
+
+    def refuse(*a, **k):
+        raise GateError(409, code, "the reason")
+
+    monkeypatch.setattr(service.merge, "merge_task", refuse)
+    f.ok(f.decide(aid))
+    said = "approved, but not merged: the reason"
+    assert shown(f, aid) == (said, retry)
+    set_status(f, tid, "stuck")
+    assert shown(f, aid) == (said, False)
+    set_status(f, tid, "review")
+    assert shown(f, aid) == (said, retry)
+    reworked(f, tid)
+    assert shown(f, aid) == (None, False)  # the reason was about a commit that is no longer the branch
+
+
+def test_a_conflict_offers_no_retry_after_the_rework(gate):
+    f, tid, aid = gate
+    (f.repo / "add.py").write_text("main's own version")
+    run_git(f.repo, "add", "add.py")
+    run_git(f.repo, "commit", "-q", "-m", "main's own add.py")
+    f.ok(f.decide(aid))
+    assert "conflicts with main" in shown(f, aid)[0]
+    reworked(f, tid)
+    assert shown(f, aid) == (None, False)
+
+
+def test_a_branch_that_is_gone_offers_no_retry_and_the_list_still_loads(gate):
+    f, tid, aid = gate
+    in_the_way(f)
+    f.ok(f.decide(aid))
+    assert shown(f, aid)[1]
+    run_git(f.repo, "update-ref", "-d", f"refs/heads/{f.task(tid)['branch']}")
+    assert shown(f, aid) == (None, False)
+    f.post(f"/tasks/{tid}/merge")
+    warning, retry = shown(f, aid)
+    assert warning.startswith("approved, but not merged: ") and not retry
+
+
+def test_the_waiting_filter_gives_the_open_gates_and_the_merges_to_retry(gate):
+    f, tid, aid = gate
+    waiting = lambda: [a["id"] for a in f.ok(f.get("/approvals?waiting=true&inbox=false"))["items"]]  # noqa: E731
+    assert waiting() == [aid]
+    in_the_way(f)
+    f.ok(f.decide(aid))
+    assert waiting() == [aid]
+    (f.repo / "add.py").unlink()
+    f.ok(f.post(f"/tasks/{tid}/merge"))
+    assert waiting() == []
+    assert aid in [a["id"] for a in f.ok(f.get("/approvals"))["items"]]
