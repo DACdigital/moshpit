@@ -101,14 +101,15 @@ def test_a_cli_that_does_not_answer_is_refused_and_ended(tmp_path, cli):
     # A child of its own, away from stdout, so only ending the whole group ends it. A good version comes, but too late.
     cli(f"sleep 30 >/dev/null 2>&1 & echo $! > '{child}'; wait; {printing('2.1.337')}")
     adapter = ClaudeAdapter(FakeSDK())
-    adapter.version_timeout_s = 2
+    adapter.version_timeout_s = 5  # room for a loaded machine to start the script before the limit
     with pytest.raises(RuntimeError, match="cannot be read"):
         start(tmp_path, adapter)
+    pid = int(child.read_text())  # no file: the script never got as far as its child, and nothing was tested
 
     def ended() -> bool:
         try:
-            state = Path(f"/proc/{int(child.read_text())}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):  # gone before the open, or between the open and the read
             return True
         return state == "Z"
 
