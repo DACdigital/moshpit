@@ -15,7 +15,12 @@ _data_dir: Path | None = None  # set by `use` where the data dir is chosen
 
 
 class Refused(OSError):
-    """The folder cannot be used, so the program is not started. The text names the condition, never a path."""
+    """The folder cannot be used, so the program is not started. `reason` is what to show: one of the sentences
+    below, which name the condition and never a path."""
+
+    @property
+    def reason(self) -> str:
+        return str(self.args[0])
 
 
 def use(data_dir: Path | str) -> None:

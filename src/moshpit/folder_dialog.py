@@ -260,7 +260,7 @@ def choose_folder(timeout: float | None = None) -> str | None:
         try:
             neutral.folder()  # said as it is, not as "no dialog tool"
         except neutral.Refused as e:
-            raise DialogError(502, "FOLDER_DIALOG_FAILED", str(e)) from None
+            raise DialogError(502, "FOLDER_DIALOG_FAILED", e.reason) from None
         attempts = []
         if (g := _which("gdbus")) and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
             attempts.append(lambda: _portal(g, deadline))

@@ -388,7 +388,7 @@ def available() -> tuple[bool, str]:
         try:
             here = neutral.folder()
         except neutral.Refused as e:
-            return False, str(e)
+            return False, e.reason
         r = subprocess.run([exe, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--die-with-parent", "true"],
                            capture_output=True, text=True, cwd=here,
                            stdin=subprocess.DEVNULL, timeout=20)
@@ -420,7 +420,7 @@ def nested_available() -> tuple[bool, str]:
         try:
             here = neutral.folder()
         except neutral.Refused as e:
-            return False, str(e)
+            return False, e.reason
         kept = ["--cap-add", "CAP_SETFCAP"] if os.geteuid() == 0 else []  # as the CLI does, to map root again
         r = subprocess.run([bwrap, "--new-session", "--die-with-parent", "--unshare-user", "--unshare-net",
                             "--unshare-pid", "--cap-drop", "ALL", *kept, "--ro-bind", "/", "/", "--dev", "/dev", "--proc",

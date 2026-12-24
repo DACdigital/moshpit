@@ -801,7 +801,7 @@ class ClaudeAdapter:
         try:
             here = neutral.folder()
         except neutral.Refused as e:
-            return AuthStatus(False, None, str(e))
+            return AuthStatus(False, None, e.reason)
         proc = await asyncio.create_subprocess_exec(
             os.path.abspath(exe), "auth", "status", env=env, cwd=here,  # abspath: a relative PATH entry too
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
