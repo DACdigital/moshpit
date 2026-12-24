@@ -25,6 +25,8 @@ from tests.test_control_mcp import mc  # noqa: F401  (mc is a fixture)
 from tests.test_lead import env, tools_of  # noqa: F401  (env is a fixture)
 from tests.test_stop_means_stop import LEAD_RUN, audited, crash_then_hang, hang, lead_runs_in_db, wire
 
+pytestmark = pytest.mark.usefixtures("short_stop_grace")
+
 
 def flow_of(env) -> FlowService:
     return FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
