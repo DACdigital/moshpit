@@ -51,9 +51,12 @@ def test_work_in_the_folder_leaves_the_projects_git_dir_unchanged(repo, tmp_path
     index = (repo / ".git/index").read_bytes()
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # what moshpit inherited is not used
     monkeypatch.setenv("GIT_INDEX_FILE", str(repo / ".git/index"))
+    monkeypatch.setenv("GIT_CONFIG", str(tmp_path / "config"))  # `git config` would write there
     wt = WorktreeManager(repo).create_own("T-1")
     monkeypatch.delenv("GIT_DIR")
     monkeypatch.delenv("GIT_INDEX_FILE")
+    monkeypatch.delenv("GIT_CONFIG")
+    assert run_git(wt.path, "config", "--local", "user.name") == "moshpit" and not (tmp_path / "config").exists()
     assert not (tmp_path / "elsewhere").exists() and (repo / ".git/index").read_bytes() == index
     assert run_git(wt.path, "status", "--porcelain") == ""
     before = tree(repo / ".git")
@@ -275,7 +278,7 @@ def test_a_folder_that_somebody_else_made_meanwhile_is_left_alone(repo, monkeypa
     m = WorktreeManager(repo)
 
     def other():
-        m.path_for("T-1").mkdir()
+        m.path_for("T-1").mkdir(exist_ok=True)  # runs after each update-ref, the cleanup's too
         (m.path_for("T-1") / "theirs").write_text("x\n")
 
     around(monkeypatch, "run", "update-ref", other)
@@ -428,3 +431,14 @@ def test_a_second_remove_finishes_after_a_branch_that_could_not_be_deleted(repo)
     lock.unlink()
     m.remove_own("T-1", delete_branch=True)
     assert set(refs(repo)) == {"refs/heads/main"}
+
+
+def test_the_kept_ref_of_a_tag_never_moves_main(repo):
+    main = run_git(repo, "rev-parse", "main")
+    off = run_git(repo, "commit-tree", "-p", main, "-m", "off main", "HEAD^{tree}")
+    run_git(repo, "tag", "v9", off)
+    run_git(repo, "tag", "v9-again", off)  # one ref for both
+    run_git(repo, "checkout", "-q", "--detach")
+    run_git(repo, "symbolic-ref", f"refs/moshpit/kept/T-1/{off}", "refs/heads/main")
+    WorktreeManager(repo).create_own("T-1")
+    assert refs(repo)["refs/heads/main"] == main and refs(repo)[f"refs/moshpit/kept/T-1/{off}"] == off
