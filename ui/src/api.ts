@@ -121,7 +121,7 @@ export interface ProjectDetail {
   stopped?: string | null
   id: string; name: string; repo_path: string; current_phase: string; autonomy: Autonomy; share?: number
   max_parallel_agents: number; phases: { id: string; name: string; position: number; roles: string[]; outputs: string[]; exit_gate?: string }[]
-  seat_owner?: { id: string; name: string }; seat_waiting?: string | null; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; gates_uncommitted?: string | null; push_note?: string | null; review_note?: string | null
+  seat_owner?: { id: string; name: string }; seat_waiting?: string | null; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; remote_token?: boolean; gates_uncommitted?: string | null; push_note?: string | null; review_note?: string | null
   roles: Role[]; agents: Agent[]; gate_rules: GateRule[]; rule_sets: { id: string }[]; lead_role?: string; default_gate_mode?: string
 }
 export interface CompareRow {

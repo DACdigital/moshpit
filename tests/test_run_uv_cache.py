@@ -124,7 +124,7 @@ def test_another_task_cannot_reach_the_cache(env):
     (first, rules_one, tmp_one), (second, rules_two, tmp_two) = seen
     assert first != second
     for own, tmp, rules, other in ((first, tmp_one, rules_one, second), (second, tmp_two, rules_two, first)):
-        assert rules["allowWrite"] == rules["allowRead"] == [str(tmp), str(own)]
+        assert rules["allowWrite"] == [str(tmp), str(own)] and {str(tmp), str(own)} <= set(rules["allowRead"])
         assert str(cache_root(env)) in rules["denyRead"] and str(other) not in rules["allowRead"]
 
 

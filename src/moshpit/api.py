@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_view, audit, commands, db, models, seat, seats, startup, stops
+from moshpit import agent_view, audit, commands, db, gitsafe, models, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
@@ -383,6 +383,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     def get_project(pid: str, conn: sqlite3.Connection = Conn):
         p = project_detail(conn, pid, app.state.runs.data_dir)
         p["config_error"] = app.state.runs.config_error(conn, pid)  # a standing problem with integrations.yaml, or None
+        p["remote_token"] = gitsafe.remote_token(p["repo_path"])  # never the address itself
         return p
 
     @app.post("/v1/projects/{pid}/sync")

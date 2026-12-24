@@ -34,6 +34,6 @@ Out of scope:
 
 ## What moshpit does on your machine
 
-moshpit runs AI agents that execute commands and edit files on your machine. The Bash sandbox and the permission gates reduce the risk. They do not remove it. Run moshpit on a machine and under an account that you are ready to expose to this.
+moshpit runs AI agents that execute commands and edit files on your machine. The Bash sandbox and the permission gates reduce the risk. They do not remove it. Run moshpit on a machine and under an account that you are ready to expose to this. The README lists what agent Bash can read (see "With the Bash sandbox on"). With `MOSHPIT_BASH_SANDBOX=0` it can read everything your account can.
 
 Keep the server bound to 127.0.0.1. This is the default, and `moshpit serve` has no option to change it. Do not put it behind a proxy or a tunnel that makes it reachable from other machines.

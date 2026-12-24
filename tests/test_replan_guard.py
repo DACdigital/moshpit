@@ -51,11 +51,18 @@ PLAN3 = {"milestones": PLAN2["milestones"] + [{"id": "M2", "name": "Later", "ite
 ]}]}
 
 
+def recorded(f) -> bool:
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        return flow.replan_state(c, "demo") is not None
+
+
 def begin(f, note=NOTE, wait=True, doc=PLAN2):
     plan(f, doc)
     r = Replan(f, note)
     if wait:
-        f.until(lambda: r.tools is not None or r.err, "the replan started")
+        # The planner has its tools a moment before moshpit records the replan, and only a recorded one blocks.
+        f.until(lambda: r.err or (r.tools is not None and recorded(f)), "the replan started")
     return r
 
 
