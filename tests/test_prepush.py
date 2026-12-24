@@ -321,7 +321,7 @@ def test_an_unknown_flag_stops_the_run(fake, tmp_path):
 
 def _ci_set(fake: Path, tmp_path: Path, waiting: str, *, picked: str = "tests/test_a.py", held: int = 0,
             chooser: str = "", folder: bool = False, full: bool = False, extra: tuple[str, ...] = (),
-            wait: str = "0"):
+            wait: str = "0", uncommitted: str = ""):
     """prepush --ci-set with `waiting` as gh's answer, a stub choice of tests, and `held` of the 2 slots taken.
     The uv stub logs for each slot whether it can be locked while the tests run."""
     (fake / "tools" / "ci_select.py").write_text(
@@ -329,6 +329,8 @@ def _ci_set(fake: Path, tmp_path: Path, waiting: str, *, picked: str = "tests/te
         encoding="utf-8")
     for rel in ("tests/test_b.py", *extra):
         _commit(fake, rel)
+    if uncommitted:
+        (fake / uncommitted).write_text("def test_c():\n    pass\n", encoding="utf-8")
     _exe(tmp_path / "bin" / "gh", f'case "$*" in "run list"*) echo "gh $*" >> "$FAKE_LOG"; {waiting} ;; *) exit 1 ;; esac')
     _exe(tmp_path / "bin" / "uv",
          'echo "uv $* workers=${TEST_SH_WORKERS:-} limit=${TEST_SH_TIMEOUT:-}" >> "$FAKE_LOG"\n'
@@ -392,6 +394,7 @@ def test_a_ci_set_run_keeps_its_slot_while_its_tests_run_and_frees_it_after(fake
 
 
 def test_a_process_left_by_the_tests_does_not_keep_the_slot(fake, tmp_path):
+    # with a --basetemp of the caller's, scripts/test.sh stops no leftover process
     left = tmp_path / "left.pid"
     body = f'case "$*" in "run pytest"*) setsid sleep 30 >/dev/null 2>&1 & echo $! > "{left}" ;; esac'
     (fake / "tools" / "ci_select.py").write_text("", encoding="utf-8")
@@ -400,7 +403,8 @@ def test_a_process_left_by_the_tests_does_not_keep_the_slot(fake, tmp_path):
     _exe(tmp_path / "bin" / "uv", body)
     (tmp_path / "run").mkdir()
     try:
-        proc, _ = _run(fake, tmp_path, args=("--ci-set",), env={"XDG_RUNTIME_DIR": str(tmp_path / "run")})
+        proc, _ = _run(fake, tmp_path, args=("--ci-set",), env={"XDG_RUNTIME_DIR": str(tmp_path / "run"),
+                                                          "PYTEST_ADDOPTS": f"--basetemp={tmp_path / 'bt'}"})
         assert proc.returncode == 0, proc.stdout + proc.stderr
         os.kill(int(left.read_text()), 0)  # it is still there
         with (tmp_path / "run" / "moshpit-ci-set-1.lock").open("a") as f:
@@ -439,21 +443,17 @@ def test_a_choice_that_fails_runs_every_test(fake, tmp_path):
 
 @pytest.mark.parametrize("full", [False, True], ids=["short", "full"])
 def test_a_ci_set_run_names_and_counts_what_it_did_not_cover(fake, tmp_path, full):
-    (fake / "tests" / "test_c.py").write_text("def test_c():\n    pass\n", encoding="utf-8")  # not committed
-
-    out, pytest_line = _ci_set(fake, tmp_path, "echo 11", full=full, extra=("tools/odd.txt",))
+    out, pytest_line = _ci_set(fake, tmp_path, "echo 11", full=full, extra=("tools/odd.txt",), uncommitted="tests/test_c.py")
 
     assert "tests/test_c.py" not in pytest_line
     assert "prepush: unmapped: tools/odd.txt" in out.splitlines()
     assert "prepush: uncommitted changes NOT in the CI set (1 files): tests/test_c.py" in out.splitlines()
     last = out.splitlines()[-1]
-    assert "not tested: 1 uncommitted file" in last and "unmapped: 1 file" in last
+    assert "not tested: 1 uncommitted file" in last and "unmapped: 2 files" in last
 
 
 def test_uncommitted_files_are_tested_when_the_ci_set_is_the_whole_suite(fake, tmp_path):
-    (fake / "tests" / "test_c.py").write_text("def test_c():\n    pass\n", encoding="utf-8")
-
-    out, _ = _ci_set(fake, tmp_path, "echo 11", picked="")
+    out, _ = _ci_set(fake, tmp_path, "echo 11", picked="", uncommitted="tests/test_c.py")
 
     assert "uncommitted changes included (1 files): tests/test_c.py" in out
     assert "not tested" not in out.splitlines()[-1]

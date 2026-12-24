@@ -144,19 +144,8 @@ if [ -n "$ci_set" ]; then
   esac
 fi
 
-if [ -n "$ci_run" ]; then
-
-stamp "step tests (CI set)"
-chosen="$(mktemp)"
-GITHUB_OUTPUT="$chosen" GITHUB_STEP_SUMMARY="" python3 -m tools.ci_select --base "$base" || true
-read -ra files <<<"$(sed -n 's/^files=//p' "$chosen")"  # empty: every test, as in CI
-rm -f "$chosen"
-TEST_SH_WORKERS=4 scripts/test.sh "${files[@]+"${files[@]}"}" -p no:cacheprovider {lock}>&- || fail "tests"
-
-else
-
 # Tests of the change: the touched files' own, or with --full every test that imports them too.
-stamp "step tests"
+if [ -n "$ci_run" ]; then stamp "step tests (CI set)"; else stamp "step tests"; fi
 select=(python3 tools/select_tests.py --base "$base")
 [ -n "$full" ] || select+=(--own)
 plan="$("${select[@]}")" || fail "select tests"
@@ -172,16 +161,39 @@ while IFS= read -r line; do
   esac
 done <<<"$plan"
 
-if [ "${#dirty[@]}" -gt 0 ]; then
-  echo "prepush: uncommitted changes included (${#dirty[@]} files): ${dirty[*]}"
-fi
 for path in "${unmapped[@]+"${unmapped[@]}"}"; do
   echo "prepush: unmapped: $path"
 done
 unmapped_count="${#unmapped[@]}"
+dirty_note="uncommitted changes included"
+untested=0
+
+if [ -n "$ci_run" ]; then
+
+chosen="$(mktemp)"
+GITHUB_OUTPUT="$chosen" GITHUB_STEP_SUMMARY="" python3 -m tools.ci_select --base "$base" || true
+read -ra files <<<"$(sed -n 's/^files=//p' "$chosen")"  # empty: every test, as in CI
+rm -f "$chosen"
+# the choice is made from the commits: an uncommitted file is covered only when every test runs
+if [ "${#files[@]}" -gt 0 ]; then
+  dirty_note="uncommitted changes NOT in the CI set"
+  untested="${#dirty[@]}"
+fi
+
+fi
+
+if [ "${#dirty[@]}" -gt 0 ]; then
+  echo "prepush: $dirty_note (${#dirty[@]} files): ${dirty[*]}"
+fi
+
+if [ -n "$ci_run" ]; then
+
+TEST_SH_WORKERS=4 scripts/test.sh "${files[@]+"${files[@]}"}" -p no:cacheprovider {lock}>&- || fail "tests"
+
+else
 
 if [ "${#files[@]}" -eq 0 ]; then
-  echo "prepush: no related tests selected (CI runs the full suite)"
+  echo "prepush: no related tests selected (the merge queue runs the full suite)"
   skipped+=("no related tests")
 else
   word=files
@@ -238,6 +250,11 @@ if [ "${#skipped[@]}" -gt 0 ]; then
   list="${skipped[0]}"
   for item in "${skipped[@]:1}"; do list="$list, $item"; done
   notes+=("skipped: $list")
+fi
+if [ "$untested" -gt 0 ]; then
+  word=files
+  [ "$untested" -eq 1 ] && word=file
+  notes+=("not tested: $untested uncommitted $word")
 fi
 if [ "$unmapped_count" -gt 0 ]; then
   word=files
