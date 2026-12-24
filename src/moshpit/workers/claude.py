@@ -43,7 +43,7 @@ from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
-from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, drop_quiet_redirects, every_part_matches, is_compound,
+from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
                                 simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
@@ -373,9 +373,12 @@ def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
     """Does the role's allow list cover this call? `Read`, or `Bash(pytest*)` style patterns. A compound command is
     covered only when every part of it matches one of the Bash patterns."""
     command = str(tool_input.get("command") or "")
-    if tool == "Bash" and "Bash" not in patterns and "Bash(*)" not in patterns and is_compound(command):
+    if tool == "Bash" and "Bash" not in patterns and "Bash(*)" not in patterns:
         globs = [p[5:-1] for p in patterns if p.startswith("Bash(") and p.endswith(")")]
-        return every_part_matches(drop_quiet_redirects(command), lambda w: any(rule_pattern_match(g, " ".join(w)) for g in globs))
+        if any("*" not in g and g == command for g in globs):
+            return True
+        parts = covered_parts(command)
+        return bool(parts) and all(any(rule_pattern_match(g, part) for g in globs) for part in parts or [])
     for p in patterns:
         if "(" in p and p.endswith(")"):
             name, _, arg = p[:-1].partition("(")
@@ -550,8 +553,9 @@ def sandbox_status() -> dict:
 
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
-COMPOUND_DENY = ("Your role's allow list does not cover every part of this command. Run the commands one by one, "
-                 "without pipes, $(...) or redirections to a file.")
+COMPOUND_DENY = ("Your role's allow list does not cover this command. Run simple commands one by one, without pipes, "
+                 "$(...), heredocs or redirections to a file (for a long commit message use git commit -F <file>). A "
+                 "rule that names a chain counts only for that exact text, without *.")
 CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
 
 

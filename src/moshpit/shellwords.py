@@ -6,7 +6,7 @@ data, not a command. This is a first check; the sandbox is what really limits Ba
 
 import re
 import shlex
-from collections.abc import Callable
+from dataclasses import dataclass, field
 
 _HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _SEPARATORS = {";", "&", "&&", "|", "||", "|&", ";;", "\n", "(", ")"}
@@ -16,10 +16,6 @@ _SHELLS = {"sh", "bash", "zsh", "dash"}
 _PUNCTUATION = ";&|()<>\n"
 # The operators inside one run of punctuation: redirections first, so `>&` and `>|` do not split a command.
 _OPERATORS = re.compile(r"<<<|<<-?|&>>|&>|>>|>&|<&|>\||<>|[<>]|&&|\|\||\|&|;;|[;&|()\n]")
-# A redirection that writes no file: to /dev/null, or one descriptor onto another. The target must end there.
-_QUIET = re.compile(r"(?:(?:&>>?|>>?)[ \t]*/dev/null|>&(?:[0-9]+|-))(?=[ \t\n;&|()<>]|$)")
-# Text that starts a command inside another one, or quoting that the splitter reads differently from the shell.
-_NESTED = ("`", "$(", "<(", ">(", "$'", '$"')
 MAX_COMMAND = 8192  # characters; the read-only guard's limit too
 
 
@@ -223,56 +219,161 @@ def command_strings(command: str) -> list[str]:
     return out
 
 
-def _parts(command: str) -> list[list[str]] | None:
-    """`simple_commands`, or None when the split cannot be trusted: a command inside another one, an open quote, or
-    a command past the limit."""
-    if len(command) > MAX_COMMAND or any(x in command for x in _NESTED):
+# The reading below decides what an allow rule covers. It is an allow list of syntax, not a model of the shell: what it
+# cannot place in the same way as bash and zsh for certain is not read at all, so no allow rule covers it. Deny and
+# gate rules use `simple_commands` above, which reads anything.
+
+# A redirection that writes no file: to /dev/null, or one descriptor onto another. The target must end there.
+_QUIET = re.compile(r"(?:(?:&>>?|>>?)[ \t]*/dev/null|>&(?:[0-9]+|-))(?=[ \t\n;&|()<>]|$)")
+_WRITE = re.compile(r"&>>?|>>|>\||>&|>")
+_EXPANSION = re.compile(r"\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*(?![\[A-Za-z0-9_])|[0-9?$!#*@-])")
+_PLAIN_DOLLAR = re.compile(r"\$(?=[ \t\n\"/]|$)")  # a `$` that starts nothing
+_UNREADABLE = re.compile(r"\\\n|[\x00-\x08\x0b-\x1f\x7f]")  # a joined line, a control character
+
+
+@dataclass
+class _Reading:
+    parts: list[str] = field(default_factory=list)  # each simple command as written, without quiet redirections
+    writes: bool = False  # some redirection names a file to write
+
+
+def read_strictly(command: str) -> _Reading | None:
+    """The simple commands of `command`, or None when they cannot be told for certain. Known: words with quotes,
+    escapes and plain `$NAME`, comments, `; && || | |& &`, newlines, subshells and redirections. Not read: a command
+    or process substitution, a heredoc, `$'..'`, arithmetic, a `(` that does not start a command, a joined line."""
+    n = len(command)
+    if n > MAX_COMMAND or _UNREADABLE.search(command):
         return None
-    try:
-        _lex(strip_heredocs(command))
-    except ValueError:
+    out = _Reading()
+    raw: list[str] = []  # the text of the current command
+    word: int | None = None  # where the current word starts in `raw`
+    target = closed = False  # a redirection waits for its file; a subshell has just closed
+    depth, i = 0, 0
+
+    def end() -> None:
+        nonlocal word, closed
+        if text := "".join(raw).strip(" \t"):
+            out.parts.append(text)
+        raw.clear()
+        word, closed = None, False
+
+    def put(text: str) -> bool:
+        """`text` belongs to a word. False where no word may stand."""
+        nonlocal word, target
+        if closed and not target:
+            return False
+        if word is None:
+            word = len(raw)
+        target = False
+        raw.append(text)
+        return True
+
+    while i < n:
+        c, nxt = command[i], command[i + 1:i + 2]
+        if c in " \t":
+            word = None
+            raw.append(c)
+        elif c == "#" and word is None:
+            if target:
+                return None
+            i = n if (at := command.find("\n", i)) < 0 else at
+            continue
+        elif c in "<>" or c == "&" and nxt == ">":
+            if target:
+                return None
+            if word is not None and "".join(raw[word:]).isdigit():
+                del raw[word:]  # the number of the redirected descriptor, a word of its own
+            word = None
+            if m := _QUIET.match(command, i):
+                raw.append(" ")
+                i = m.end()
+                continue
+            if c == "<":
+                if nxt and nxt in "<>&(":
+                    return None  # a heredoc, a here-string, `<>`, `<&` or a process substitution
+                operator = c
+            else:
+                operator = _WRITE.match(command, i).group(0)  # type: ignore[union-attr]
+                out.writes = True
+            raw.append(operator)
+            target = True
+            i += len(operator)
+            continue
+        elif c in "\n;&|":
+            if target:
+                return None
+            end()
+            i += 2 if command[i:i + 2] in ("&&", "||", "|&") else 1
+            continue
+        elif c == "(":
+            if target or closed or "".join(raw).strip(" \t") or nxt in ("(", "#"):
+                return None
+            raw.clear()
+            word, depth = None, depth + 1
+        elif c == ")":
+            if target or not depth:
+                return None
+            end()
+            closed, depth = True, depth - 1
+        elif c == "\\":
+            if not nxt or not put(command[i:i + 2]):
+                return None
+            i += 2
+            continue
+        elif c == "'":
+            j = command.find("'", i + 1)
+            if j < 0 or not put(command[i:j + 1]):
+                return None
+            i = j + 1
+            continue
+        elif c == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                if command[j] == "`":
+                    return None
+                if command[j] == "$":
+                    m = _EXPANSION.match(command, j) or _PLAIN_DOLLAR.match(command, j)
+                    if not m:
+                        return None
+                    j = m.end()
+                else:
+                    j += 2 if command[j] == "\\" else 1
+            if j >= n or not put(command[i:j + 1]):
+                return None
+            i = j + 1
+            continue
+        elif c == "$":
+            m = _EXPANSION.match(command, i)
+            if not m and command[i + 1:i + 2] not in ('"', "'"):
+                m = _PLAIN_DOLLAR.match(command, i)
+            if not m or not put(m.group(0)):
+                return None
+            i = m.end()
+            continue
+        elif c == "`" or not put(c):
+            return None
+        i += 1
+    if target or depth:
         return None
-    return simple_commands(command)
+    end()
+    return out
 
 
 def is_compound(command: str) -> bool:
     """True unless `command` is certainly one simple command."""
-    parts = _parts(command)
-    return parts is None or len(parts) > 1
+    read = read_strictly(command)
+    return read is None or len(read.parts) > 1 or len(simple_commands(command)) > 1
 
 
-def drop_quiet_redirects(command: str) -> str:
-    """`command` without its comments and without the redirections outside quotes that write no file."""
-    text = strip_comments(command)
-    out: list[str] = []
-    quote, i = "", 0
-    while i < len(text):
-        c = text[i]
-        if c == "\\" and quote != "'":
-            out.append(text[i:i + 2])
-            i += 2
-            continue
-        if quote:
-            quote = "" if c == quote else quote
-        elif c in "'\"":
-            quote = c
-        elif c in "&>" and (i == 0 or text[i - 1] not in "<>&|") and (m := _QUIET.match(text, i)):
-            fd = len(out)
-            while fd and out[fd - 1].isdigit():
-                fd -= 1
-            if fd == 0 or out[fd - 1] in (" ", "\t", "\n", ";", "&", "|", "(", ")"):
-                del out[fd:]  # the number of the redirected descriptor, a word of its own
-            out.append(" ")
-            i = m.end()
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
+def is_cd(part: str) -> bool:
+    words = part.split()
+    return words[0] == "cd" and len(words) <= 2
 
 
-def every_part_matches(command: str, matches: Callable[[list[str]], bool]) -> bool:
-    """True when `matches` holds for every simple command, except a bare `cd`. False when that cannot be said for
-    certain: see `_parts`, and a redirection or a heredoc."""
-    parts = None if ">" in command or "<<" in command else _parts(command)
-    cmds = [w for w in parts or [] if not (w[0] == "cd" and len(w) <= 2)]
-    return bool(cmds) and all(matches(w) for w in cmds)
+def covered_parts(command: str) -> list[str] | None:
+    """The commands an allow rule must each match to cover `command`; a bare `cd` among others needs none. None when
+    no rule may: the text cannot be read for certain, it holds nothing, or a compound command writes a file."""
+    read = read_strictly(command)
+    if read is None or len(read.parts) > 1 and read.writes:
+        return None
+    return [p for p in read.parts if not is_cd(p)] or read.parts or None

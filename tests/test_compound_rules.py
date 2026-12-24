@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from moshpit.gates.engine import Policy, Rule, decide_mode
+from moshpit.gates.engine import Policy, Rule, decide_mode, match_every_command
 from moshpit.workers import claude as c
 from moshpit.workers.claude import ClaudeAdapter, tool_allowed
 from tests.test_claude_adapter import FakeSDK, _decide, collect, spec
@@ -42,7 +42,6 @@ NOT_COVERED = [
     "git add x <>/dev/null && pytest",
     "git add x >/dev/null >y && pytest",
     "git add x 2>&1 | tail -5",
-    "git commit -m 'a >/dev/null b' && pytest",  # a `>` in quotes is not read as a redirection
     "git add x && git difftool",
     "git add x; cat y '",
     "git add $'\\'' ; cat y ; git add $'\\''",
@@ -51,6 +50,12 @@ NOT_COVERED = [
 COVERED = [
     "git add x",
     "git add x && git commit -m y",
+    "git commit -m 'a >/dev/null b' && pytest",
+    'git commit -m "a -> b" && pytest',
+    'git commit -m "a\\nb; <<c (d) #e"',
+    "git add x # y",
+    "git add *.py && pytest -q $HOME/x ${TMP}",
+    "git add x; pytest < in",
     "cd sub && pytest -q",
     "pytest -q; git add x",
     'git commit -m "a && b"',
@@ -64,6 +69,33 @@ COVERED = [
     "pytest -q >&2 && git add x",
 ]
 
+# Text the shell may read in another way than a simple splitter: none of it is covered.
+UNSURE = [
+    "git add \\ #; cat y",
+    "git add \\;#; cat y",
+    "git add x\\\n#; cat y",
+    'git add "a\n<<EOF\n" ; cat y ; git add "\nEOF\n"',
+    "git add x\\<<-EOF\ncat y",
+    "git add x<<'EOF'\\\n\nEOF\ncat y",
+    "git add x<<EOF&\\\ncat y \nEOF\n&&",
+    "((git add<<EOF))\ncat y\nEOF",
+    'git add "$\\\n(cat y)"',
+    'git add x && "git add /y"',
+    'git "add /y" && git add x',
+    "git add x|\\((\t#)|cat y",
+    "git add x2>&1*((|#!2>&1&cat y",
+    'git add "${ cat y; }"',
+    "git add ${| cat y; }",
+    "git add ${(e)x}",
+    "git add $[x]",
+    "git add $x[1]",
+    "git add *(e:cat:)",
+    "git add =(cat y)",
+    "git add x\rcat y",
+    "git commit -F - <<'EOF'\nm\nEOF",
+    "git add x <<<y",
+]
+
 
 def _bash(command):
     return tool_allowed(RULES, "Bash", {"command": command})
@@ -72,6 +104,23 @@ def _bash(command):
 @pytest.mark.parametrize("command", NOT_COVERED)
 def test_allow_list_needs_every_part(command):
     assert not _bash(command)
+
+
+@pytest.mark.parametrize("command", UNSURE)
+def test_text_that_cannot_be_read_for_certain_is_not_covered(command):
+    assert not _bash(command)
+
+
+@pytest.mark.parametrize("command", UNSURE)
+def test_text_that_cannot_be_read_for_certain_is_no_auto_and_no_cover(command):
+    assert _mode(AUTO, command) == "human"
+    assert not match_every_command("Bash(git add*)", f"Bash({command})")
+
+
+@pytest.mark.parametrize("command", UNSURE)
+def test_build_hook_refuses_text_that_cannot_be_read_for_certain(tmp_path, command):
+    _, hook = _hook(tmp_path)
+    assert _decide(hook, command)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.parametrize("command", COVERED)
@@ -160,3 +209,46 @@ def test_auto_gate_rules_pass_a_redirection_that_writes_no_file(command, expecte
 
 def test_the_descriptor_number_is_not_an_argument_of_the_part():
     assert tool_allowed(["Bash(pytest)"], "Bash", {"command": "pytest 2>&1; pytest 2>/dev/null"})
+
+
+@pytest.mark.parametrize("stricter", ["deny", "human", "lead"])
+@pytest.mark.parametrize("command", ["git commit -m x && git push", "git push; git commit -m x",
+                                     "git commit -m x && git push \\\n-f"])
+def test_the_strictest_part_decides_when_a_longer_auto_rule_matches_another(stricter, command):
+    policy = _policy(("auto", "Bash(git*)"), ("auto", "Bash(git commit*)"), (stricter, "Bash(git push*)"))
+    assert _mode(policy, command) == stricter
+
+
+def test_a_role_auto_rule_on_one_part_does_not_hide_a_project_rule_on_another():
+    policy = Policy(rules=[Rule("risky", "auto", "dev", "Bash(git add*)"),
+                           Rule("risky", "deny", None, "Bash(cat*)")], default_mode="human")
+    assert _mode(policy, "git add x && cat y") == "deny"
+
+
+def test_the_auto_rule_of_another_role_covers_no_part():
+    policy = Policy(rules=[Rule("risky", "auto", "dev", "Bash(git add*)"),
+                           Rule("risky", "auto", "ops", "Bash(cat*)")], default_mode="human")
+    assert _mode(policy, "git add x && cat y") == "human"
+
+
+CHAIN = "npm ci && npm test"
+
+
+def test_a_rule_without_a_star_covers_exactly_the_chain_it_names():
+    assert tool_allowed([f"Bash({CHAIN})"], "Bash", {"command": CHAIN})
+    assert not tool_allowed([f"Bash({CHAIN})"], "Bash", {"command": CHAIN + "; cat y"})
+    assert _mode(_policy(("auto", f"Bash({CHAIN})")), CHAIN) == "auto"
+    assert _mode(_policy(("auto", f"Bash({CHAIN})"), ("deny", "Bash(npm ci*)")), CHAIN) == "deny"
+
+
+def test_a_rule_with_a_star_that_names_a_chain_covers_no_chain():
+    rule = "Bash(cd ui && npm test*)"
+    assert not tool_allowed([rule], "Bash", {"command": "cd ui && npm test"})
+    assert _mode(_policy(("auto", rule)), "cd ui && npm test; cat y") == "human"
+    assert "without *" in c.COMPOUND_DENY
+
+
+def test_a_quoted_command_word_is_not_the_command_the_rule_names():
+    for command in ('"git add/y"', "'git add' y"):
+        assert not _bash(command)
+        assert _mode(AUTO, command) == "human"
