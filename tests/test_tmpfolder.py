@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests.waiting import until
+from tools import tmpfolder
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "test.sh"
@@ -343,6 +344,92 @@ def test_a_folder_that_cannot_be_emptied_keeps_its_mark_for_the_next_start(machi
     machine.where()
 
     assert not folder.exists()
+
+
+def _changed(info: os.stat_result, *, uid: int | None = None, device: int | None = None) -> os.stat_result:
+    values = list(info)
+    values[2] = info.st_dev if device is None else device
+    values[4] = info.st_uid if uid is None else uid
+    return os.stat_result(values)
+
+
+# Another user's files and a mounted file system need root to make, so the answer of one os call is changed instead.
+
+
+def test_a_folder_of_another_user_is_left_alone(machine, monkeypatch):
+    folder = _fake_folder(machine.shm / "mpt-otheruid", _dead_mark())
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        return _changed(info, uid=info.st_uid + 1) if os.fspath(path) == str(folder) else info
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    tmpfolder.sweep(machine.shm)
+
+    assert (folder / "pt" / "file").exists()
+
+
+def test_a_mark_of_another_user_is_no_mark(machine, monkeypatch):
+    folder = _fake_folder(machine.shm / "mpt-othermrk", _dead_mark())
+    real = os.fstat
+
+    def fstat(fd):
+        info = real(fd)
+        return _changed(info, uid=info.st_uid + 1) if stat.S_ISREG(info.st_mode) else info
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    tmpfolder.sweep(machine.shm)
+
+    assert (folder / "pt" / "file").exists()
+
+
+def test_another_file_system_inside_a_dead_folder_is_kept_and_so_is_the_mark(machine, monkeypatch):
+    folder = _fake_folder(machine.shm / "mpt-mounted0", _dead_mark())
+    mounted = folder / "mounted"  # directly below the folder: nothing else would notice that it was skipped
+    mounted.mkdir()
+    (mounted / "keep").write_text("x\n", encoding="utf-8")
+    inode = mounted.stat().st_ino
+    real = os.fstat
+
+    def fstat(fd):
+        info = real(fd)
+        return _changed(info, device=info.st_dev + 1) if info.st_ino == inode else info
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", fstat)
+        tmpfolder.sweep(machine.shm)
+
+    assert (mounted / "keep").exists()
+    assert (folder / ".run").exists()  # the next start tries again, when it may be unmounted
+    tmpfolder.sweep(machine.shm)
+    assert not folder.exists()
+
+
+def test_little_free_space_in_shared_memory_puts_the_folder_on_disk(machine, monkeypatch):
+    real = os.statvfs
+
+    def statvfs(path):
+        values = list(real(path))
+        values[1], values[4] = 4096, 1024  # f_frsize, f_bavail: 4 MB free
+        return os.statvfs_result(values)
+
+    monkeypatch.setattr(os, "statvfs", statvfs)
+    path, where = tmpfolder.make(machine.env)
+    tmpfolder.remove_tree(path)
+
+    assert path.parent == machine.disk and "free in" in where
+
+
+def test_a_closed_error_stream_leaves_no_folder(machine):
+    read, write = os.pipe()
+    os.close(read)  # every write to the pipe now fails
+    try:
+        subprocess.run([sys.executable, str(HELPER), "true"], env=machine.env, stdout=subprocess.DEVNULL,
+                       stderr=write, timeout=60, check=False)
+    finally:
+        os.close(write)
+    assert machine.folders() == []
 
 
 @pytest.mark.parametrize("args,addopts", [(["--basetemp=/x"], ""), (["--basetemp", "/x"], ""), ([], "--basetemp=/x")],
