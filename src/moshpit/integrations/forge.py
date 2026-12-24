@@ -445,7 +445,8 @@ def tool_env(tool: str, token: str, home: str, tmpdir: str) -> dict[str, str]:
     empty directory: HOME and the tool's config dir point to it, so the tool has no login of the machine to fall
     back to when the token is refused. `tmpdir` is a private dir of moshpit and the ceiling of git's search for a
     repository: when the data dir sits inside a repository, the tool does not climb into it and read its origin."""
-    env = {"PATH": GH_PATH, "LANG": "C.UTF-8", "TMPDIR": tmpdir, "HOME": home, "GIT_CEILING_DIRECTORIES": tmpdir}
+    env = {"PATH": GH_PATH, "LANG": "C.UTF-8", "TMPDIR": tmpdir, "HOME": home, "GIT_CEILING_DIRECTORIES": tmpdir,
+           **privacy.NO_LFS_DOWNLOAD}  # `gh` and `glab` run git themselves
     if tool == "gh":
         env |= {"GH_CONFIG_DIR": home, "GH_TOKEN": token, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
     elif tool == "glab":
