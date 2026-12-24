@@ -120,7 +120,7 @@ export interface ProjectDetail {
   stopped?: string | null
   id: string; name: string; repo_path: string; current_phase: string; autonomy: Autonomy; share?: number
   max_parallel_agents: number; phases: { id: string; name: string; position: number; roles: string[]; outputs: string[]; exit_gate?: string }[]
-  seat_owner?: { id: string; name: string }; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; gates_uncommitted?: string | null; push_note?: string | null; review_note?: string | null
+  seat_owner?: { id: string; name: string }; seat_waiting?: string | null; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; gates_uncommitted?: string | null; push_note?: string | null; review_note?: string | null
   roles: Role[]; agents: Agent[]; gate_rules: GateRule[]; rule_sets: { id: string }[]; lead_role?: string; default_gate_mode?: string
 }
 export interface CompareRow {
@@ -286,7 +286,7 @@ export const api = {
   commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
   /** `sha256` is of the proposal text shown to the operator: any other is refused. */
   adoptCommand: (pid: string, name: string, sha256: string) =>
-    post<{ name: string; argv: string[] }>(`${P(pid)}/commands/adopt`, { name, sha256 }),
+    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256 }),
   removeCommand: (pid: string, name: string) => post<{ name: string }>(`${P(pid)}/commands/remove`, { name }),
   startLead: (pid: string) => post<{ run_id: string; started: boolean; state: string; reason: string | null }>(`${P(pid)}/lead`),
   /** Kill the amps: stop every run and drop every queued start, in every project. */
@@ -354,9 +354,11 @@ export const api = {
 
 /** Command proposals from the repository, the accepted commands (`dropped`: the repository no longer has it),
  *  repository texts that cannot be one, and why nothing can be changed now. */
+/** A policy setting of project.yaml: the hosts agent Bash may reach, or a user id. A command has an argv instead. */
+export type SettingValue = string[] | string
 export type Commands = {
-  proposals: { name: string; text: string; sha256: string; argv: string[]; shell: boolean; source_file: string | null; source_commit: string | null; reason: string }[]
-  accepted: { name: string; argv: string[]; set_by: string; set_at: string; dropped: boolean }[]
+  proposals: { name: string; text: string; sha256: string; argv: string[] | null; shell: boolean; value: SettingValue | null; current: SettingValue | null; problem: string | null; source_file: string | null; source_commit: string | null; reason: string }[]
+  accepted: { name: string; argv: string[] | null; value: SettingValue | null; set_by: string; set_at: string; dropped: boolean }[]
   skipped: { name: string; text: string; code: string; reason: string }[]
   blocked: string | null
 }

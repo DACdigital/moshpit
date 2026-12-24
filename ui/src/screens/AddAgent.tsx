@@ -52,7 +52,7 @@ export function AddAgent({ d, onClose, onCreated }: { d: ProjectDetail; onClose:
         </select>
       </div>
       <div className="field">
-        <label htmlFor="aa-extra">Prompt additions (optional)</label>
+        <label htmlFor="aa-extra">Extra instructions</label>
         <textarea id="aa-extra" rows={4} maxLength={4000} value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="Extra instructions for this agent only." />
       </div>
       {act.error && <div style={{ marginBottom: 12 }}><ErrorBox error={act.error} /></div>}

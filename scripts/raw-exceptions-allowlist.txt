@@ -16,7 +16,6 @@ src/moshpit/loader.py :: raise LoadError([str(e)]) from None :: response
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{e}"]) from None :: response
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e :: response
 src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
-src/moshpit/seat.py :: return str(e) # the run is refused and the dispatcher waits, with this reason shown :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "BANK_UNREADABLE", str(e)) from None :: response
@@ -61,7 +60,6 @@ src/moshpit/runs/manager.py :: msg = f"{err}. Fix {config.FILE} and start again.
 src/moshpit/runs/manager.py :: return f"{err}. Fix {config.FILE} and start again." :: response
 src/moshpit/runs/manager.py :: raise RunError(409, "WORKTREE_FAILED", str(e)) :: response
 src/moshpit/runs/manager.py :: return why + (f" (last poll: {err})" if err else "") + " (MOSHPIT_METER_STALE_S=0 turns this check off)" :: response
-src/moshpit/runs/manager.py :: raise RunError(409, "SEAT_CONFIG", str(e)) from None :: response
 src/moshpit/runs/manager.py :: if "locked" not in str(ex) and "busy" not in str(ex): :: comparison
 src/moshpit/privacy.py :: return agent_text((isinstance(e, OSError) and e.strerror) or str(e)) :: response; this is the scrubber itself
 src/moshpit/runs/manager.py :: self._event(live, None, "error", {"kind": "handoff", "message": _short_reason(str(err))}) :: event; scrubbed by short_reason

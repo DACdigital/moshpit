@@ -328,7 +328,8 @@ def test_everything_runs_on_a_database_without_the_old_columns(tmp_path, repo, m
     """The proof that no code path reads or writes them: they are gone, and the whole way to a merge gate works."""
     client, f = make_api(tmp_path, repo, monkeypatch, eval_command="python3 check.py", auto_review=False)
     conn = db.connect(tmp_path / "db" / "api.db")
-    for table, column in (("project", "setup_command"), ("project", "test_command"), ("role", "eval_command")):
+    for table, column in (("project", "setup_command"), ("project", "test_command"), ("project", "sandbox_hosts"),
+                          ("role", "eval_command")):
         conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
     conn.commit()
     conn.close()

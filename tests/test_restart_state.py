@@ -3,7 +3,6 @@
 import contextlib
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -407,42 +406,7 @@ def test_the_seat_is_looked_up_once_per_project_and_agent_seat(started, monkeypa
         calls, real = [], seat_rule.key
         monkeypatch.setattr(seat_rule, "key", lambda *a: (calls.append(a), real(*a))[1])
         c.app.state.runs._restore_readings(conn)
-        assert len(calls) == 1  # five runs, one agent: project.yaml is read once
-
-
-def huge_project_yaml(conn):
-    repo = conn.execute("SELECT repo_path FROM project WHERE id = 'demo'").fetchone()[0]
-    cfg = Path(repo) / ".moshpit" / "project.yaml"
-    cfg.parent.mkdir(exist_ok=True)
-    cfg.write_text("seat_owner: someone\n")
-    assert seat_rule.owner(conn, "demo")["id"] == "someone"  # under the cap: read
-    cfg.write_text("seat_owner: someone\n# " + "x" * 1_200_000 + "\n")
-
-
-def test_a_huge_project_yaml_is_refused_on_the_live_paths(started):
-    conn = started
-    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' LIMIT 1").fetchone()[0]
-    huge_project_yaml(conn)
-    with pytest.raises(seat_rule.SeatConfigError, match="^project.yaml is over 1000000 bytes$"):
-        seat_rule.owner(conn, "demo", strict=True)
-    refusal = seat_rule.mismatch(conn, "demo", agent)  # what the dispatcher shows and the start route refuses with
-    assert refusal == "project.yaml is over 1000000 bytes"
-    with conn.restart() as c:
-        task = conn.execute("SELECT id FROM task WHERE project_id = 'demo'").fetchone()[0]
-        resp = c.post(f"{P}/runs", json={"agent_id": agent, "task_id": task})
-        assert resp.status_code == 409 and "project.yaml is over 1000000 bytes" in resp.text
-        assert str(Path(conn.execute("SELECT repo_path FROM project").fetchone()[0])) not in resp.text  # bare name only
-
-
-def test_a_huge_project_yaml_counts_as_unset_for_display_and_restore(started):
-    seed_rate_limit(started, minutes=20)
-    huge_project_yaml(started)
-    assert seat_rule.owner(started, "demo")["id"] != "someone"  # display: unset, no error
-    with started.restart() as c:
-        rule_on(c.app.state.runs)
-        s = next(x for x in c.get("/v1/usage/meter").json()["seats"] if x["seat"] == c.seat)
-        assert s["restored"] is True  # restored for the first user's seat, not for "someone"
-        assert all(x["seat"] != "someone" for x in c.get("/v1/usage/meter").json()["seats"])
+        assert len(calls) == 1  # five runs, one agent: looked up once
 
 
 @pytest.mark.parametrize("status", ["starting", "waiting"])
