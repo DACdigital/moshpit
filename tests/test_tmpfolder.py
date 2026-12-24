@@ -42,7 +42,8 @@ class Machine:
             path.mkdir()
         self.available(20)
         self.env = {k: v for k, v in os.environ.items()
-                    if k not in ("CI", "PREPUSH_TMP_BASE", "PYTEST_ADDOPTS", "TEST_SH_WORKERS", "TEST_SH_TIMEOUT")}
+                    if k not in ("CI", "TEST_TMP_CI_MEMORY", "PREPUSH_TMP_BASE", "PYTEST_ADDOPTS", "TEST_SH_WORKERS",
+                                 "TEST_SH_TIMEOUT")}
         self.env.update(TEST_TMP_SHM_ROOT=str(self.shm), TEST_TMP_DISK_ROOT=str(self.disk),
                         TEST_TMP_MEMINFO=str(self.meminfo), TEST_TMP_GRACE="1", TEST_SH_IN_SCOPE="1")
 
@@ -102,8 +103,14 @@ def test_little_free_memory_puts_the_folder_on_disk(machine, available, where):
     assert machine.folders() == []  # deleted after the run
 
 
-@pytest.mark.parametrize("env,where", [({}, "shm"), ({"CI": "true"}, "disk")], ids=["local", "ci"])
-def test_ci_keeps_the_folder_on_disk(machine, env, where):
+ASKED = {"CI": "true", "TEST_TMP_CI_MEMORY": "1"}
+
+
+@pytest.mark.parametrize("env,available,where", [
+    ({}, 20, "shm"), ({"CI": "true"}, 20, "disk"), (ASKED, 20, "shm"), (ASKED, 9, "disk"),
+], ids=["local", "ci", "ci job that asks for memory", "it asks and there is no room"])
+def test_ci_keeps_the_folder_on_disk_unless_the_job_asks_for_memory(machine, env, available, where):
+    machine.available(available)
     assert machine.where(**env) == where
 
 
