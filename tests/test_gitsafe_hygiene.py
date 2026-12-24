@@ -130,10 +130,14 @@ def test_an_empty_scratch_the_caller_names_is_used_and_left_empty(mirror, tmp_pa
 # ---------------------------------------------------------------- host spawn: timeout, output cap, group kill
 
 
+LOCAL_RUNNERS = ["run_mirror", "run_objects"]  # both check a call before they look at the folder
+
+
 @pytest.mark.parametrize("bad", [None, 0, -1, float("inf"), float("nan"), "5", True])
 def test_a_host_call_needs_a_real_timeout(bad, mirror, tmp_path):
-    with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.run_mirror(mirror, "rev-parse", timeout=bad)
+    for run in LOCAL_RUNNERS:
+        with pytest.raises(gitsafe.ArgRefused):
+            getattr(gitsafe, run)(mirror, "rev-parse", timeout=bad)
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                            timeout=bad)
@@ -141,8 +145,9 @@ def test_a_host_call_needs_a_real_timeout(bad, mirror, tmp_path):
 
 @pytest.mark.parametrize("bad", [None, 0, -1, True, "10", 1.5])
 def test_a_host_call_needs_a_real_output_cap(bad, mirror, tmp_path):
-    with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.run_mirror(mirror, "rev-parse", max_output=bad)
+    for run in LOCAL_RUNNERS:
+        with pytest.raises(gitsafe.ArgRefused):
+            getattr(gitsafe, run)(mirror, "rev-parse", max_output=bad)
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_remote(mirror, "ls-remote", refs=[URL], key=_key(tmp_path), known_hosts=_known_hosts(tmp_path),
                            max_output=bad)
@@ -445,8 +450,9 @@ def test_a_known_hosts_that_is_not_0600_is_refused(mode, mirror, tmp_path):
 
 @pytest.mark.parametrize("bad", ["", "-", "--", "-x", "a\0b", " ", "a b", "a\n"])
 def test_an_empty_or_odd_ref_or_path_is_refused_by_the_runner(bad, mirror):
-    with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.run_mirror(mirror, "log", refs=[bad])
+    for run in LOCAL_RUNNERS:
+        with pytest.raises(gitsafe.ArgRefused):
+            getattr(gitsafe, run)(mirror, "log", refs=[bad])
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_mirror(mirror, "log", refs=["main"], paths=[bad])
 
