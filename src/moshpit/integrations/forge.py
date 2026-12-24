@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Protocol
 from moshpit import audit, privacy
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
 from moshpit.integrations.config import data_dir_of
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import read_text_safe, write_bytes_under
 
 log = logging.getLogger(__name__)
 
@@ -227,9 +227,11 @@ def review_path(data_dir: Path | str, project_id: str, task_id: str, uid: str) -
 
 
 def save_review(data_dir: Path | str, project_id: str, task_id: str, uid: str, review: dict) -> Path:
+    """Save the review in the data folder. No link below the data folder is followed (ReadError)."""
     p = review_path(data_dir, project_id, task_id, uid)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(review, indent=2, ensure_ascii=False))
+    Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
+    write_bytes_under(data_dir, p.relative_to(data_dir).parent.parts, p.name,
+                      json.dumps(review, indent=2, ensure_ascii=False).encode())
     return p
 
 
