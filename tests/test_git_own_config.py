@@ -2,7 +2,9 @@
 of a file of the project. FAKE programs only: each one writes a marker file."""
 
 import os
+import shlex
 import shutil
+import subprocess
 
 import pytest
 
@@ -22,18 +24,29 @@ def refused(repo, key):
         gitio.git(repo, "rev-parse", "HEAD")
     assert error.value.code == "GIT_CONFIG_REFUSED" and f"`{key}`" in error.value.message
     assert f"--unset-all {key}" in error.value.message
+    return error.value.message
 
 
 @pytest.mark.parametrize("key,value", [
     ("filter.x.clean", None), ("filter.x.smudge", None), ("filter.x.process", None), ("merge.x.driver", None),
     ("filter.lfs.clean", "git-lfs clean -- %f; true"), ("include.path", "../inc.cfg"), ("include.path", "{repo}/inc.cfg"),
-    ("include.path", "worktrees/T-1/inc.cfg"), ("include.path", "{repo}/away/inc.cfg")])
-def test_an_entry_of_the_own_config_is_refused(made, tmp_path, key, value):  # noqa: F811
+    ("include.path", "worktrees/T-1/inc.cfg"), ("include.path", "{repo}/away/inc.cfg"),
+    ("include.path", "modules/inc.cfg"), ("include.path", "info/inc.cfg"), ("include.path", "{tmp}/back/inc.cfg"),
+    ("include.path", "~/proj/inc.cfg"), ("include.path", "%(prefix)/inc.cfg"), ("lfs.extension.x.clean", None),
+    ("lfs.extension.x.smudge", None), ("lfs.customtransfer.x.path", None), ("lfs.standalonetransferagent", None)])
+def test_an_entry_of_the_own_config_is_refused(made, tmp_path, monkeypatch, key, value):  # noqa: F811
     repo, marker, prog = made
     head = run_git(repo, "rev-parse", "HEAD")
     (repo / "away").symlink_to(tmp_path)  # a link among the project's files: it can be pointed elsewhere later
-    run_git(repo, "config", key, (value or str(prog)).replace("{repo}", str(repo)))
-    refused(repo, key)
+    (tmp_path / "back").symlink_to(repo)  # and one from outside into them
+    monkeypatch.setenv("HOME", str(tmp_path))
+    value = (value or str(prog)).replace("{repo}", str(repo)).replace("{tmp}", str(tmp_path))
+    run_git(repo, "config", key, value)
+    message = refused(repo, key)
+    if key == "include.path":
+        assert f"--fixed-value --unset-all include.path {shlex.quote(value)}" in message
+    elif key.startswith(("filter.", "merge.")):
+        assert "git config --global" in message and "plain text" in message
     every_call(repo, head)
     assert not marker.exists()
 
@@ -54,8 +67,9 @@ def test_the_standard_git_lfs_commands_are_accepted(made, lfs):  # noqa: F811
     for key, value in LFS.items():
         run_git(repo, "config", key, value)
     gitsafe.no_programs(repo)
-    run_git(repo, "config", "--unset", "filter.lfs.process")  # the fake speaks no long-running protocol
-    (repo / ".git" / "info" / "attributes").write_text("*.bin filter=lfs\n")
+    # A name that no config of the machine defines; the fake speaks no long-running protocol, so no `process`.
+    run_git(repo, "config", "filter.own.clean", LFS["filter.lfs.clean"])
+    (repo / ".git" / "info" / "attributes").write_text("*.bin filter=own\n")
     (repo / "a.bin").write_text("data\n")
     assert gitio.commit_paths(repo, ["a.bin"], "add")
     assert "clean" in lfs.read_text()
@@ -199,3 +213,45 @@ def test_a_hook_of_a_submodule_is_found_where_git_reads_it(submodule, tmp_path):
     run_git(repo, "config", "--file", other, "hook.fake.command", str(prog))
     run_git(repo, "config", "--file", other, "hook.fake.event", "post-index-change")
     assert "--config-env=hook.fake.enabled=MOSHPIT_OFF" in gitsafe.no_programs(repo)
+
+
+def task_worktree(repo):
+    work = repo / ".worktrees" / "T-1"
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(work), "main")
+    return work
+
+
+@pytest.mark.parametrize("where", ["include of a file of the project", "config.worktree"])
+def test_a_call_in_a_task_worktree_checks_it_against_the_project(made, where):  # noqa: F811
+    repo, _, prog = made
+    work = task_worktree(repo)
+    if where == "config.worktree":
+        run_git(repo, "config", "extensions.worktreeConfig", "true")
+        run_git(work, "config", "--worktree", "filter.x.clean", str(prog))
+    else:
+        run_git(repo, "config", "include.path", str(repo / "inc.cfg"))
+    with pytest.raises(GateError) as error:
+        gitsafe.run(repo, "status", "--porcelain", cwd=work)
+    assert error.value.code == "GIT_CONFIG_REFUSED" and "git -C .worktrees/T-1 config" in error.value.message
+
+
+@pytest.mark.parametrize("where", ["the project's config", "the user's config"])
+def test_merges_and_an_abort_keep_the_edits_of_a_submodule(submodule, tmp_path, monkeypatch, where):
+    repo, _, _ = submodule
+    if where == "the user's config":
+        users_config(tmp_path, monkeypatch, "[submodule]\n\trecurse = true\n")
+    else:
+        run_git(repo, "config", "submodule.recurse", "true")
+    run_git(repo, "checkout", "-q", "-b", "side", "main")
+    (repo / "README.md").write_text("one\n")
+    run_git(repo, "commit", "-q", "-m", "side", "--", "README.md")
+    run_git(repo, "checkout", "-q", "main")
+    (repo / "sm" / "README.md").write_text("mine\n")
+    merge = ("-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-ff", "-m", "x")
+    assert gitio.git(repo, *merge, "other", check=False).returncode == 0
+    (repo / "README.md").write_text("two\n")
+    run_git(repo, "commit", "-q", "-m", "main", "--", "README.md")
+    assert gitio.git(repo, *merge, "side", check=False).returncode
+    assert (repo / "sm" / "README.md").read_text() == "mine\n"
+    gitio.git(repo, "merge", "--abort")
+    assert (repo / "sm" / "README.md").read_text() == "mine\n"
