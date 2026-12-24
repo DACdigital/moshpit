@@ -468,10 +468,15 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 
 # ---- decide ----
 
+# What a merge gate can carry that only a person may decide
+MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "reopened", "mobile_checked")
+
+
 def human_only(gate: str, payload: dict) -> bool:
     """Proposals, new dependencies (D-29), blocking PO questions, a merge that changes the project's own setup
-    (merge_guard.config_changes) and a merge that went through the mobile check always go to the human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile
-    check pass comes from code the agent wrote and can be forged, so it is never the final approval.)
+    (merge_guard.config_changes) and a merge that went through the mobile check always go to the human (the PO),
+    whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile check pass comes from code
+    the agent wrote and can be forged, so it is never the final approval.)
 
     A question or stuck gate whose payload has a `kind` key follows its kind (gates/routing.py), with or without a
     question text: only how, what and why may go to an agent seat, a blocking one included ("blocking" means the asker
@@ -483,8 +488,7 @@ def human_only(gate: str, payload: dict) -> bool:
         return bool((payload.get("prompt") or {}).get("human"))
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override")))
-            or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
-                                         or payload.get("config_changed") or payload.get("reopened") or payload.get("mobile_checked"))))
+            or (gate == "merge" and any(payload.get(k) for k in MERGE_HUMAN_KEYS)))
 
 
 def _check_open(conn, bus, a: dict) -> None:

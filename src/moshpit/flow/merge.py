@@ -144,7 +144,7 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
         raise BranchMoved(tid, "the branch has a new commit since the gate was approved")
     if rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or []):
         raise BranchMoved(tid, "the gate did not show what this branch changes", sha)
-    if config and config["config_digest"] != payload.get("config_digest"):
+    if any(payload.get(k) != v for k, v in config.items()):
         raise BranchMoved(tid, "the gate did not show this change of the project setup", sha)
     return sha
 

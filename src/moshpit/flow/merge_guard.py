@@ -20,12 +20,18 @@ from moshpit.worktree import DEFAULT_WORKTREE_DIR
 SUBMODULE = b"160000"
 ABSENT = b"000000"
 LINK = b"120000"
+PLAIN_FILE = b"100644"
 DEFINITION = ".moshpit"
 
-# What decides what an agent is told and may run. A merge that changes one of these needs a person, whatever the
-# approval mode. This is the only list. tests/test_cli_project_files.py pins what the CLI loads by itself: nothing.
-CONFIG_FILES = (".moshpit/project.yaml",)
-CONFIG_FOLDERS = (".moshpit/roles", ".moshpit/agents", ".moshpit/rules")
+# A merge that changes the definition folder needs a person, whatever the approval mode: its files decide what the agents
+# are told and may run. The exceptions are RECORDS, exact paths. A file belongs there only when moshpit never puts its
+# text in a prompt, never tells an agent to work from it, and takes no command, tool, connector or gate from it.
+# tests/test_cli_project_files.py pins what the CLI loads by itself from the rest of the project: nothing.
+RECORDS = frozenset((
+    ".moshpit/discovery/verdict.md",  # written for people, never read back
+    ".moshpit/discovery/roadmap-draft.yaml",  # only shown on the roadmap screen
+    ".moshpit/design/accepted",  # only compared with the database, which decides
+))
 CONFIG_NAMES = ("mcp.json", ".mcp.json")  # in any folder
 
 
@@ -126,25 +132,36 @@ class ConfigChange:
 
 
 def _is_config(path: bytes) -> bool:
-    """True for a config path, and for anything inside it: a folder can take the place of a file."""
+    """True for the definition folder, for mcp.json, and for anything inside them: a folder can take the place of a
+    file."""
     parts = _plain(path.decode(errors="replace")).split("/")
-    roots = [r.split("/") for r in (*CONFIG_FILES, *CONFIG_FOLDERS)]
-    return any(parts[:len(r)] == r for r in roots) or any(p in CONFIG_NAMES for p in parts)
+    return parts[0] == DEFINITION or any(p in CONFIG_NAMES for p in parts)
+
+
+def _is_record(c: Change) -> bool:
+    """A plain file with the exact name of a record, before and after."""
+    return c.path.decode(errors="replace") in RECORDS and not {c.old, c.new} - {PLAIN_FILE, ABSENT}
 
 
 def config_changes(repo: Path | str, main_sha: str, found: list[Change]) -> ConfigChange:
     """The changes in `found` (a preview against `main_sha`) that only a person may approve, as names for a card. With a
-    link at a config path, in main or in the merge, any file can be the config, so every change counts."""
+    link at a config path, in main or in the merge, any file can be the config, so every change counts. The card names
+    every config file; only the list of the others is cut."""
     links = [c.path for c in found if c.new == LINK]
     for line in _read(repo, "ls-tree", "-r", "-z", main_sha)[1].split(b"\0")[:-1]:
         meta, path = line.split(b"\t", 1)
         if meta.startswith(LINK):
             links.append(path)
-    config = [c for c in found if _is_config(c.path)]
-    if any(_is_config(p) for p in links):
-        config += [c for c in found if not _is_config(c.path)]  # after the config files: the card cuts a long list
-    raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config)
-    return ConfigChange(display_keys([c.path.decode(errors="replace") for c in config]), hashlib.sha256(raw).hexdigest())
+    config: list[Change] = []
+    others: list[Change] = []
+    for c in found:
+        (config if _is_config(c.path) and not _is_record(c) else others).append(c)
+    if not any(_is_config(p) for p in links):
+        others = []
+    raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config + others)
+    names, other_names = ([c.path.decode(errors="replace") for c in part] for part in (config, others))
+    shown = [s for n in names for s in display_keys([n])] + display_keys(other_names)
+    return ConfigChange(shown, hashlib.sha256(raw).hexdigest())
 
 
 def in_the_way(repo: Path | str, main_sha: str, found: list[Change]) -> list[str]:
