@@ -349,7 +349,7 @@ def _lfs_config(repo: Path | str, *args: str) -> str:
     return r.stdout.strip()
 
 
-def lfs_set_up(repo: Path | str) -> bool:
+def lfs_blocks_push(repo: Path | str) -> bool:
     """True when the project's own config has git-lfs entries: moshpit does not push such a project."""
     if not os.path.lexists(Path(repo) / ".git"):  # no project repo here: the task push reads only the mirror
         return False
