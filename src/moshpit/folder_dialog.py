@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from moshpit import userconfig
+from moshpit import neutral, userconfig
 
 log = logging.getLogger(__name__)
 
@@ -68,11 +68,13 @@ def _env() -> dict[str, str]:
 
 
 def _which(name: str) -> str | None:
-    return shutil.which(name)
+    found = shutil.which(name)
+    return os.path.abspath(found) if found else None  # the dialog starts in another folder than the server
 
 
 def _popen_kwargs() -> dict:
     return dict(shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(),
+                cwd=neutral.folder(),
                 start_new_session=True, text=True, encoding="utf-8", errors="surrogateescape")
 
 
@@ -255,6 +257,10 @@ def choose_folder(timeout: float | None = None) -> str | None:
             raise DialogError(409, "FS_DIALOG_TIMEOUT_INVALID", "The `fs.dialog_timeout_s` setting in the config file is not "
                               "valid: it must be a number of seconds above 0 and up to 600. Fix the config file; "
                               "moshpit will not guess.") from None
+        try:
+            neutral.folder()  # said as it is, not as "no dialog tool"
+        except neutral.Refused as e:
+            raise DialogError(502, "FOLDER_DIALOG_FAILED", e.reason) from None
         attempts = []
         if (g := _which("gdbus")) and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
             attempts.append(lambda: _portal(g, deadline))
