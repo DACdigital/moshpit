@@ -243,6 +243,8 @@ def test_the_auto_rule_of_another_role_covers_no_part():
     policy = Policy(rules=[Rule("risky", "auto", "dev", "Bash(git add*)"),
                            Rule("risky", "auto", "ops", "Bash(cat*)")], default_mode="human")
     assert _mode(policy, "git add x && cat y") == "human"
+    exact = Policy(rules=[Rule("risky", "auto", "ops", f"Bash({CHAIN})")], default_mode="human")
+    assert _mode(exact, CHAIN) == "human"
 
 
 CHAIN = "npm ci && npm test"
@@ -266,11 +268,6 @@ def test_a_quoted_command_word_is_not_the_command_the_rule_names():
     for command in ('"git add/y"', "'git add' y"):
         assert not _bash(command)
         assert _mode(AUTO, command) == "human"
-
-
-def test_an_exact_chain_rule_of_another_role_covers_nothing():
-    policy = Policy(rules=[Rule("risky", "auto", "ops", f"Bash({CHAIN})")], default_mode="human")
-    assert _mode(policy, CHAIN) == "human"
 
 
 def test_a_blanket_auto_rule_still_holds_for_a_command_that_cannot_be_read():
