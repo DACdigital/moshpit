@@ -19,7 +19,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
@@ -1767,7 +1767,6 @@ class FlowService:
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
-            builder = t["agent_id"]
         main_map = codemap.code_map(p["repo_path"], main_sha)
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
@@ -1795,8 +1794,7 @@ class FlowService:
             run = await self.get_mgr().start_run(pid, reviewer, tid, prompt, actor_id="moshpit")
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
-        with self.conn() as c:  # the task keeps its builder as agent; the reviewer is on the run
-            c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (builder, pid, tid))
+        with self.conn() as c:
             audit.record(c, pid, "started review", "task", tid, {"reviewer": reviewer, "run": run["id"]},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
@@ -1922,6 +1920,9 @@ class FlowService:
         merge.refuse_credentials(p["repo_path"], main_sha, head_sha, t)
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
+        own = merge_guard.moshpit_paths(merge_guard.preview(p["repo_path"], main_sha, head_sha).changes, p["worktree_dir"])
+        if own:  # the builder can fix it now; the merge itself checks again
+            found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
             audit.record(c, pid, "merge hygiene failed", "task", tid, found, actor_type="moshpit", actor_id="moshpit")
             c.commit()
@@ -2278,6 +2279,13 @@ class FlowService:
             c.commit()
             gate = self._reopen_merge(c, pid, tid, moved.message)
             raise GateError(409, moved.code, f"{moved.message}: {gate['id']} is open") from None
+        except merge_guard.MergeRefused as e:
+            audit.record(c, pid, "merge refused", "task", tid, {"reason": e.message}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+            if isinstance(e, merge_guard.MoshpitPaths) and tasks.get(c, pid, tid)["agent_id"]:
+                self._later(self._send_back, pid, tid, f"The merge was refused. {e.message}")
+            raise
         except merge.CredentialFound as e:
             self._later(self.review_step_failed, pid, tid, e.code, e.message, "credential")
             raise
