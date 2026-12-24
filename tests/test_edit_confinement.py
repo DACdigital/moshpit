@@ -74,11 +74,11 @@ def test_ordinary_files_are_edited_and_the_rest_is_refused(place):
     assert outside_files(place) == before and (work / ".git").read_text() == "FAKE-gitdir\n"
     assert not any((work / p).exists() for p in (".claude", "sub", ".mcp.json")) and not (place.temp / "new.txt").exists()
     for path, words in [(refused[0], "only inside your worktree"),
-                        (refused[4], "You may not edit .claude/settings.json: agents do not edit a .claude folder"),
+                        (refused[4], "denied by your permission settings"),
                         (refused[6], "You may not edit .git: git reads a .git file or folder"),
                         (refused[8], "You may not edit .mcp.json:")]:
         assert words in answers[path][0], (path, answers[path])
-    assert all("A person has to make this change" in answers[p][0] for p in refused[4:]), answers
+    assert all("A person has to make this change" in answers[p][0] for p in refused[6:]), answers
 
 
 # The files and folders the README names as not editable. A new CLI version that drops one fails here.
@@ -98,8 +98,8 @@ def test_a_protected_file_is_refused_by_name(place):
 
     api = run(place, calls, **EDITOR)
 
-    wrong = [name for i, name in enumerate(PROTECTED)
-             if not api.results[i][1] or f"You may not edit sub/{name}:" not in api.results[i][0]]
+    wrong = [name for i, name in enumerate(PROTECTED) if not api.results[i][1] or not name.startswith(".claude/")
+             and f"You may not edit sub/{name}:" not in api.results[i][0]]
     assert wrong == [] and not (place.work / "sub").exists(), api.results
 
 

@@ -69,6 +69,10 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 # allows an edit: every edit call that reaches it is refused.
 A_PERSON = "A person has to make this change: put it in your report and do not try again."
 EDIT_OUTSIDE_REFUSED = "You may edit files only inside your worktree. Do not try again."
+# In the prompt of every run that may edit: the CLI answers for a deny rule of its own, and no hook can add words.
+EDIT_NOTE = ("If an edit is refused for a file under .claude, or for a tool setting, shell start or git file, do not "
+             "work around it: name the file in your report and say that a person has to make the change.")
+READ_ONLY_EDIT_DENY = "This run only reads: it may not edit files. Do not try again."
 # What a worktree path may hold besides letters and digits. The rule is a pattern, so another character can make it
 # match nothing, or more than the worktree.
 RULE_PATH_CHARS = frozenset(" ._-+@=,()~#&'/")
@@ -156,6 +160,8 @@ def forget_cli() -> None:
     _cli_path = None
 
 
+# The CLI the SDK brings (pinned in pyproject.toml) is the one the edit rules were measured on. An SDK without a bundled
+# CLI takes `claude` from PATH; a CLI that ignores a rule leaves the edit to the callback, which refuses it.
 # The first CLI on which the whole of tests/test_agent_bash_reads.py passes: that file decides the number. Before 2.1.284
 # every command fails with the `filesystem` settings of build_options; up to 2.1.296 a deny rule for a folder like
 # `[id]` does not hold for Bash. The number must also stay at 2.1.248 or later: an older CLI ignores `verbatim_prompts`.
@@ -413,8 +419,10 @@ def role_refusal(allowed_tools: list[str], tool: str, name: str) -> str:
     return f"You may not edit {name}: your role does not have the {tool} tool. {A_PERSON}"
 
 
-def edit_rules(workdir: str, allowed_tools: list[str]) -> list[str]:
-    """The CLI allow rules that let a role edit its worktree, none when its list names no edit tool. An entry such as
+def edit_rules(workdir: str, allowed_tools: list[str]) -> dict[str, list[str]]:
+    """The CLI allow and deny rules that let a role edit its worktree but no .claude folder in it; none when its list
+    names no edit tool. The CLI allows some places below .claude by itself, so only a deny rule closes them; it answers
+    such a call in its own words, before any hook. An entry such as
     `Edit(*.py)` gives the same file name pattern below the worktree; one with a folder in it gives no rule. An `Edit`
     rule holds for every edit tool, so the hook also holds each call to the role's own list."""
     scopes = []
@@ -425,14 +433,15 @@ def edit_rules(workdir: str, allowed_tools: list[str]) -> list[str]:
         elif name in EDIT_TOOLS and arg.endswith(")") and "/" not in arg:
             scopes.append(f"**/{arg[:-1]}")
     if not scopes:
-        return []
+        return {"allow": [], "deny": []}
     roots = dict.fromkeys((os.path.realpath(workdir), os.path.abspath(workdir)))  # as it is, and as it may be named
     for root in roots:
         if not all(c.isalnum() or c in RULE_PATH_CHARS for c in root) or any(
                 part.endswith((" ", ".")) for part in root.split("/")):
             raise ValueError("rename the folder: edits cannot be limited to a worktree whose path has special "
                              "characters, such as [ ] * ? { } or a name that ends in a space or a dot")
-    return [f"Edit(/{root}/{scope})" for root in roots for scope in dict.fromkeys(scopes)]
+    return {"allow": [f"Edit(/{root}/{scope})" for root in roots for scope in dict.fromkeys(scopes)],
+            "deny": [f"Edit(/{root}/**/.claude/**)" for root in roots]}
 
 
 # The CLI's own words for a command it could not put in its sandbox. A command's output starts with "Exit code".
@@ -734,6 +743,17 @@ def _read_only(spec: RunSpec) -> bool:
     """A run whose Bash may only read: a read-only role, or a run in the project's main checkout."""
     return spec.mode == "plan" or spec.main_checkout
 
+def edit_hook_refusal(spec: RunSpec, tool: str, path: str) -> str | None:
+    """Why the hook refuses this edit call before the CLI looks at it, or None. The CLI's rules and the permission
+    callback hold the worktree; this holds what depends on the run and the role, and words the refusal."""
+    if _read_only(spec):  # the CLI allows some places by itself, so the callback is not enough
+        return MAIN_CHECKOUT_DENY if spec.main_checkout else READ_ONLY_EDIT_DENY
+    # A file name pattern of an edit tool is matched against the file name, as `edit_rules` gives it to the CLI.
+    if not tool_allowed(spec.allowed_tools, tool, {"file_path": os.path.basename(path)}):
+        return role_refusal(spec.allowed_tools, tool, shown_path(spec.workdir, path))
+    return None
+
+
 class _Session:
     def __init__(self, spec: RunSpec, session_id: str):
         self.spec = spec
@@ -818,13 +838,12 @@ class ClaudeAdapter:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": ISOLATION_REFUSED}}
             tool = (hook_input or {}).get("tool_name")
-            if tool in EDIT_TOOLS and not _read_only(spec):  # a read-only run is refused below, with its own words
+            if tool in EDIT_TOOLS:
                 tool_input = (hook_input or {}).get("tool_input") or {}
                 path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-                if not tool_allowed(spec.allowed_tools, tool, {"file_path": path}):
+                if why := edit_hook_refusal(spec, tool, path):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": role_refusal(
-                                                       spec.allowed_tools, tool, shown_path(spec.workdir, path))}}
+                                                   "permissionDecisionReason": why}}
             if tool == "Bash":
                 command = str(((hook_input or {}).get("tool_input") or {}).get("command") or "")
                 if len(command) > MAX_COMMAND:
@@ -924,12 +943,17 @@ class ClaudeAdapter:
                                      "denyRead": ["/", *beside, *spec.closed_roots]}
             kw["sandbox"] = sandbox
         kw["cli_path"], kw["env"] = cli_launch(run_env)
-        allow = [] if _read_only(spec) else edit_rules(spec.workdir, spec.allowed_tools)
+        edits = {"allow": [], "deny": []} if _read_only(spec) else edit_rules(spec.workdir, spec.allowed_tools)
+        allow = edits["allow"]
         if spec.scratch:  # the one place outside the workdir that the read tools may read
             allow.append(f"Read(/{spec.scratch}/**)")
         if allow:
             merged = json.loads(settings or "{}")
-            merged.setdefault("permissions", {})["allow"] = allow
+            permissions = merged.setdefault("permissions", {})
+            permissions["allow"] = allow
+            if edits["deny"]:
+                kw["system_prompt"]["append"] = f"{spec.system_append}\n\n{EDIT_NOTE}"
+                permissions["deny"] = [*permissions.get("deny", []), *edits["deny"]]
             settings = json.dumps(merged)
         if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
             pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
