@@ -82,7 +82,7 @@ def test_git_env_drops_forge_variables_and_identity_ones():
     env = privacy.git_env({"PATH": "/bin", VAR: SECRET, "MOSHPIT_FORGE_OTHER": "FAKE", "GIT_AUTHOR_NAME": "n"})
     assert env == {"PATH": "/bin", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "1",
                    "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "MOSHPIT_OFF": "false",
-                   "GIT_LFS_SKIP_SMUDGE": "1"}
+                   **privacy.NO_LFS_DOWNLOAD}
     assert VAR not in privacy.git_env()
 
 

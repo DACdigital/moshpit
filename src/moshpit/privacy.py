@@ -394,8 +394,15 @@ PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")
 
 
 # In every env that moshpit builds for a git call on the host: git-lfs then downloads no file and leaves the pointer.
-# Set after anything inherited, so a `0` from outside does not count.
-NO_LFS_DOWNLOAD = {"GIT_LFS_SKIP_SMUDGE": "1"}
+# Set after anything inherited, so a `0` from outside does not count. The two settings beat every config file:
+# - `lfs.url` is an address that reaches nothing, as some git-lfs versions connect before they read the variable;
+# - `merge.lfs.driver` is git's own line merge, as the git-lfs driver downloads: two changes of one file are a conflict.
+NO_LFS_DOWNLOAD = {
+    "GIT_LFS_SKIP_SMUDGE": "1",
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "lfs.url", "GIT_CONFIG_VALUE_0": "file:///dev/null",
+    "GIT_CONFIG_KEY_1": "merge.lfs.driver", "GIT_CONFIG_VALUE_1": "git merge-file --marker-size=%L %A %O %B",
+}
 
 
 def git_env(base: dict | None = None) -> dict:

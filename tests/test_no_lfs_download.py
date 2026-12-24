@@ -6,7 +6,7 @@ import os
 import pytest
 
 from moshpit import gitsafe
-from moshpit.flow import gitio
+from moshpit.flow import gitio, merge_guard
 from moshpit.integrations import forge, push
 from moshpit.privacy import git_env
 from tests.conftest import run_git
@@ -39,8 +39,12 @@ def test_every_env_of_a_host_git_call_downloads_no_lfs_file(repo, tmp_path, monk
     assert {env.get(VAR) for env in envs(repo, tmp_path, monkeypatch)} == {"1"}
 
 
-# What it "downloads" is noted in the log and replaces the pointer. With the variable it passes the pointer on.
+# It notes what it would fetch: a connection to the configured address, which some versions open before they read the
+# variable, and a download, which the variable stops.
 STAND_IN = """#!/bin/sh
+if [ "$1" = smudge ] && [ "$(git config lfs.url)" != file:///dev/null ]; then
+    echo "connect $(git config lfs.url)" >> "{log}"
+fi
 if [ "$1" = smudge ] && [ "$GIT_LFS_SKIP_SMUDGE" != 1 ]; then
     echo "$2" >> "{log}"
     echo downloaded
@@ -57,6 +61,7 @@ def test_a_checkout_and_a_merge_leave_the_lfs_pointer(repo, tmp_path, monkeypatc
     program.chmod(0o755)
     monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv(VAR, "0")
+    run_git(repo, "config", "lfs.url", "ssh://git@lfs.invalid/x.git")
     for key, value in (("clean", "git-lfs clean %f"), ("smudge", "git-lfs smudge %f"), ("required", "true")):
         run_git(repo, "config", f"filter.lfs.{key}", value)
     (repo / ".gitattributes").write_text("*.bin filter=lfs -text\n")
@@ -85,3 +90,28 @@ def test_a_checkout_and_a_merge_leave_the_lfs_pointer(repo, tmp_path, monkeypatc
     (repo / "c.txt").write_text("c\n")
     assert gitio.commit_paths(repo, ["c.txt", "b.bin"], "c")
     assert run_git(repo, "show", "HEAD:b.bin") == pointer.strip()
+
+
+def test_a_host_merge_runs_no_lfs_merge_driver(repo, tmp_path):
+    log, driver = tmp_path / "driver.log", tmp_path / "driver"
+    driver.write_text(f'#!/bin/sh\necho ran >> "{log}"\n')  # it says success and keeps our side
+    driver.chmod(0o755)
+    run_git(repo, "config", "merge.lfs.driver", f"{driver} %O %A %B")
+    (repo / ".gitattributes").write_text("*.bin merge=lfs -text\n")
+    (repo / "b.bin").write_text("oid base\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-qm", "base")
+    run_git(repo, "switch", "-qc", "task/T-1")
+    (repo / "b.bin").write_text("oid theirs\n")
+    run_git(repo, "commit", "-qam", "theirs")
+    sha = run_git(repo, "rev-parse", "HEAD")
+    run_git(repo, "switch", "-q", "main")
+    (repo / "b.bin").write_text("oid ours\n")
+    run_git(repo, "commit", "-qam", "ours")
+
+    assert merge_guard.preview(repo, run_git(repo, "rev-parse", "HEAD"), sha).conflict
+    merge = gitio.git(repo, "-c", "user.name=m", "-c", "user.email=m@localhost", "merge", "--no-ff", "-m", "m", sha,
+                      check=False)
+    assert merge.returncode != 0 and not log.exists()
+    assert gitio.git(repo, "diff", "--name-only", "--diff-filter=U").stdout.split() == ["b.bin"]
+    assert "oid ours" in (repo / "b.bin").read_text() and "oid theirs" in (repo / "b.bin").read_text()
