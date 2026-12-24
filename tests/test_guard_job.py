@@ -1,5 +1,8 @@
 """The guard check as a CI job: it reads only, and answers a branch without guards before it installs anything."""
 
+import os
+import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -29,9 +32,42 @@ def test_everything_that_installs_waits_for_the_count_of_guards():
     assert all(step["if"] == "steps.guards.outputs.count != '0'" for step in JOB["steps"][count + 1:])
 
 
-def test_the_report_goes_to_the_job_summary():
-    run = next(s["run"] for s in JOB["steps"] if "--max-seconds" in s.get("run", ""))
-    assert "GITHUB_STEP_SUMMARY" in run and 'exit "$status"' in run
+def run_step(tmp_path, pick, program, body):
+    """The step's shell text as the runner runs it (`bash -e`), with `program` replaced by a stub of `body`."""
+    stub = tmp_path / "bin" / program
+    stub.parent.mkdir()
+    stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    env = {"PATH": f"{stub.parent}{os.pathsep}/usr/bin:/bin", "BASE_REF": "main", "PR_NUMBER": "1",
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "output"),
+           "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    run = next(s["run"] for s in JOB["steps"] if pick in s.get("run", ""))
+    done = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    read = {name: (tmp_path / name).read_text(encoding="utf-8") if (tmp_path / name).exists() else ""
+            for name in ("output", "summary")}
+    return done, read["output"], read["summary"]
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 3, 137])
+def test_the_check_step_ends_with_the_tools_own_code_and_reports_its_lines(tmp_path, code):
+    done, _, summary = run_step(tmp_path, "--max-seconds", "uv",
+                                f'echo "guard-mutation: said {code}"\necho "other noise"\nexit {code}')
+
+    assert done.returncode == code, done.stdout + done.stderr
+    assert f"guard-mutation: said {code}" in summary and "other noise" not in summary
+
+
+@pytest.mark.parametrize(("body", "output", "says_none"), [
+    ("echo 0", "count=0\n", True),
+    ("echo 2", "count=2\n", False),
+    ("echo broken >&2; exit 2", "count=\n", False),  # not '0', so the full run starts and meets the same error
+], ids=["no guard", "two guards", "the count fails"])
+def test_only_a_count_of_zero_is_read_as_no_guard(tmp_path, body, output, says_none):
+    done, written, summary = run_step(tmp_path, "--count", "python3", body)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert written == output
+    assert ("No guard added" in summary) is says_none
 
 
 @pytest.mark.parametrize(("head", "count"), [

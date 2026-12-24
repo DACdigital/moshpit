@@ -273,10 +273,41 @@ def test_the_full_run_adds_the_importing_tests_fail_to_pass_and_the_guard_check(
     assert proc.stdout.splitlines()[-1] == "prepush: PASS"
 
 
+def _failing(name: str, repo: Path, tmp_path: Path) -> None:
+    if name == "select tests":
+        (repo / "tools" / "select_tests.py").write_text("raise SystemExit(2)\n", encoding="utf-8")
+    elif name == "tests":
+        _exe(tmp_path / "bin" / "uv", 'echo "uv $*" >> "$FAKE_LOG"\ncase "$*" in "run pytest"*) exit 1 ;; esac')
+    else:
+        _exe(repo / "scripts" / "fail-to-pass.sh", "exit 1")
+
+
+@pytest.mark.parametrize(("name", "args", "with_body"), [
+    ("tests", (), False), ("select tests", (), False), ("tests", ("--full",), True),
+    ("fail-to-pass", ("--full",), True), ("fail-to-pass", ("--full",), False),
+], ids=["red tests", "a failed selection", "red tests, full run", "fail-to-pass by body file", "fail-to-pass by PR"])
+def test_a_failed_step_ends_the_run_without_a_pass(fake, tmp_path, name, args, with_body):
+    _commit(fake, "tests/test_a.py")
+    _failing(name, fake, tmp_path)
+    if name == "fail-to-pass":
+        _git(fake, "add", "-A")
+        _git(fake, "commit", "-q", "-m", "stub", "--allow-empty")
+    if not with_body:
+        _exe(tmp_path / "bin" / "gh", "echo 7")
+    body = tmp_path / "body.md"
+    body.write_text("body\n", encoding="utf-8")
+
+    proc, _ = _run(fake, tmp_path, env={"PR_BODY_FILE": str(body)} if with_body else {}, args=args)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"prepush: FAIL at {name}" in proc.stderr and "PASS" not in proc.stdout
+
+
 def test_every_guard_test_the_prepush_names_exists():
     text = (ROOT / "scripts" / "prepush.sh").read_text(encoding="utf-8")
     named = re.findall(r"^  (tests/test_\w+\.py)$", text, re.M)
     assert "tests/test_process_import_guard.py" in named and "tests/test_module_state.py" in named
+    assert "tests/test_forge_no_env_scan.py" in named  # reads every file of src/moshpit/integrations
     assert [n for n in named if not (ROOT / n).is_file()] == []
 
 

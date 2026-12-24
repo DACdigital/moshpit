@@ -179,6 +179,7 @@ def test_over_the_mutant_cap_the_rest_is_named_and_the_run_is_not_a_pass(repo, c
     assert len(lines_of(out, "caught")) == 2
     assert len(lines_of(out, "not checked (cap of 2 mutants)")) == 1
     assert "INCOMPLETE" in out and "PASS" not in out
+    assert "need a look by hand" in out and "CI does not" not in out  # CI runs this check itself
 
 
 def test_without_time_left_nothing_runs_and_every_guard_is_named(repo, capsys):
