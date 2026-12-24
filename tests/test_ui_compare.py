@@ -26,9 +26,8 @@ T0 = "2026-01-05T"
 def seed_compare_agents(path):
     """Compare fixture data. The analyst role (plan mode, so never the default role) gets three agents: A-02 from
     the template with no work at all, plus A-90 and A-91 with different finished work, so every ranked column has
-    a winner and Stuck ties at zero. The advisor role (also plan mode) gets a second agent: the picker lists the
-    roles with two or more agents plus the current one, and with a single comparable role the picker would hide
-    after a switch, leaving no way back."""
+    a winner and Stuck ties at zero. The advisor role (also plan mode) gets a second agent, so the picker has
+    two comparable roles to move between."""
     c = db.connect(path)
     now = db.now()
 
@@ -39,7 +38,7 @@ def seed_compare_agents(path):
     for aid, name in (("A-90", "Echo Vale"), ("A-91", "Silent Sol")):
         ins("agent", id=aid, uid=db.new_uid(), role_id="analyst", stage_name=name, def_status="active",
             created_by="test", avatar=json.dumps({"seed": 7}), created_at=now)
-    # no runs or tasks: this agent only makes the advisor role comparable, so the picker survives a switch
+    # no runs or tasks: this agent only makes the advisor role comparable
     ins("agent", id="A-92", uid=db.new_uid(), role_id="advisor", stage_name="Second Advisor", def_status="active",
         created_by="test", avatar=json.dumps({"seed": 8}), created_at=now)
 
@@ -172,14 +171,19 @@ def test_role_picker_lists_roles_with_agents_and_switches(browser, base_url):
         page.wait_for_selector("table.cmp tbody tr td b:text-is('Silent Sol')")
         assert picker.input_value() == "analyst"
         assert page.locator("table.cmp tbody tr").count() == 3
-        # a comparable role stays selectable once one is chosen; the single-agent default role is only an
-        # option while it is the current one, so the picker moves between the two comparable roles
+        # the single-agent default role stays on offer after a switch, so there is a way back to it
+        everything = ["Business advisor", "Agentic engineer", "Business analyst"]
+        assert picker.locator("option").all_text_contents() == everything
         picker.select_option("advisor")
         page.wait_for_selector("table.cmp tbody tr td b:text-is('Detour Dee')")
         assert picker.input_value() == "advisor"
         # the advisor view holds the template agent and the seeded second agent, ordered by agent id
         assert [page.locator("table.cmp tbody tr").nth(i).locator("td b").text_content()
                 for i in range(2)] == ["Detour Dee", "Second Advisor"]
+        assert picker.locator("option").all_text_contents() == everything
+        picker.select_option("agentic-engineer")
+        page.wait_for_selector("table.cmp tbody tr td b:text-is('Prompt Injection')")
+        assert picker.input_value() == "agentic-engineer"
     finally:
         ctx.close()
 
