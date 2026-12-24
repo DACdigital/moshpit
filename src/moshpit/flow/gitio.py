@@ -23,6 +23,11 @@ def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.Complete
     return r
 
 
+def git_bytes(repo: Path | str, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """`git` with the output as bytes, for `-z` lists: a file name need not be UTF-8. The caller checks returncode."""
+    return subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=git_env())
+
+
 def head(repo: Path | str, ref: str = "HEAD") -> str | None:
     r = git(repo, "rev-parse", "--verify", ref, check=False)
     return r.stdout.strip() if r.returncode == 0 else None

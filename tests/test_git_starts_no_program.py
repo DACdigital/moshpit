@@ -39,6 +39,7 @@ def every_call(repo):
     head = run_git(repo, "rev-parse", "HEAD")
     for call in (
         lambda: gitio.git(repo, "status", "--porcelain", check=False),
+        lambda: gitio.git_bytes(repo, "status", "--porcelain"),
         lambda: gitio.git(repo, "show", f"{head}:README.md", check=False),
         lambda: template.git(repo, "status", "--porcelain", check=False),
         lambda: hygiene.scan(str(repo), f"{head}~1", head),
