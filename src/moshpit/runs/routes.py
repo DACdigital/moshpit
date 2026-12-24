@@ -298,6 +298,17 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
                             status_code=e.status)
 
     app.router.on_startup.append(lead.start)
+
+    async def start_task_watch() -> None:
+        app.state.task_watch = asyncio.create_task(app.state.runs.watch_tasks())
+
+    async def stop_task_watch() -> None:
+        task = getattr(app.state, "task_watch", None)
+        if task:
+            task.cancel()
+
+    app.router.on_startup.append(start_task_watch)
+    app.router.on_shutdown.append(stop_task_watch)
     if meter_poll_s:
         mgr.align_stale(meter_poll_s)
 

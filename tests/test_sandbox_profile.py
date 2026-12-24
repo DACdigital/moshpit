@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "packaging" / "apparmor" / "moshpit-bwrap"
 STILL_ON = 'test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1'
 # The jobs that test on a runner's own system. The git matrix runs as root in a container and cannot load a profile.
-JOBS = [("tests.yml", "pytest"), ("fail-to-pass.yml", "fail-to-pass"),
+JOBS = [("tests.yml", "pytest-part"), ("fail-to-pass.yml", "fail-to-pass"),
         ("guard-mutation.yml", "guard-mutation")]
 
 

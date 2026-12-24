@@ -13,6 +13,7 @@ import yaml
 from moshpit import audit
 from moshpit.flow import mobilecheck, po
 from moshpit.flow.render import find_chrome
+from tests import command_store
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import build_flow, flow  # noqa: F401  (fixtures)
@@ -369,6 +370,9 @@ def settings(f, **cfg):
     p.write_text(yaml.safe_dump(data))
     run_git(f.repo, "add", ".moshpit")
     run_git(f.repo, "commit", "-q", "-m", "settings")
+    f.ok(f.post("/sync"))
+    with f.c.app.state.flow.conn() as c:
+        command_store.accept(c)
 
 
 CONFIG = {"mobile_check": {"start_command": "true", "url": "http://127.0.0.1:{port}/", "paths": ["/"]}}
@@ -535,7 +539,7 @@ def test_a_runner_failure_keeps_its_own_hint(monkeypatch, tmp_path, real_home):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     monkeypatch.setattr(mobilecheck.sandbox, "run_project_command",
                         lambda cmd, **kw: RunResult(0, "", limit="output", reason="the output limit"))
-    r = mobilecheck.run_project({"config": {"start_command": "true", "url": "http://127.0.0.1:{port}/"},
+    r = mobilecheck.run_project({"start": ["true"], "config": {"url": "http://127.0.0.1:{port}/"},
                                  "viewports": ["phone"]}, tmp_path)
     assert r["status"] == "fail" and r["start_failed"] and "the output limit" in r["message"]
     from moshpit.flow.service import merge_check_message
@@ -554,9 +558,9 @@ def test_the_timeout_budget_is_one_overall_timeout_across_viewports(tmp_path, mo
 
     monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", fake_run)
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    cfg = {"start_command": "true", "url": "http://127.0.0.1:{port}/", "paths": ["/"]}
+    cfg = {"url": "http://127.0.0.1:{port}/", "paths": ["/"]}
     for vps in (["phone"], ["phone", "tablet", "desktop"]):
-        mobilecheck.run_project({"config": cfg, "viewports": vps}, tmp_path, timeout=10)
+        mobilecheck.run_project({"start": ["true"], "config": cfg, "viewports": vps}, tmp_path, timeout=10)
     assert seen == [mobilecheck.START_WAIT_S + 10 + mobilecheck.STOP_GRACE_S + 10] * 2
 
 
@@ -575,7 +579,7 @@ def test_only_loopback_urls_and_relative_paths(monkeypatch, tmp_path):
                 {"url": "http://127.0.0.1:{port}/", "paths": ["\n/other.host/x"]},
                 {"url": "http://127.0.0.1:{port}/", "paths": [" //x.test/"]},
                 {"url": "http://127.0.0.1:{port}/", "paths": [" //x.test@127.0.0.1/x"]}):
-        r = mobilecheck.run_project({"config": {"start_command": "true", **cfg}, "viewports": ["phone"]}, tmp_path)
+        r = mobilecheck.run_project({"start": ["true"], "config": cfg, "viewports": ["phone"]}, tmp_path)
         assert r["status"] == "fail" and "mobile_check" in r["message"]
 
 

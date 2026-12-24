@@ -1,0 +1,388 @@
+"""The acceptance and mobile start commands run from the command store only, like setup, test and eval."""
+
+import ast
+import copy
+import json
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from moshpit import commands, sandbox
+from moshpit.flow import acceptance, checks, mobilecheck
+from moshpit.gates.errors import GateError
+from moshpit.sync import sync_project
+from moshpit.template import write_template
+from tests.command_store import accept, set_command
+from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
+from tests.test_acceptance import RUNNER, S1, S2, approve_all, scenario_gates, writes_tests
+
+WHERE = "'Commands to review' on the project home page"
+MOBILE = {"start_command": "serve-app {port}", "url": "http://127.0.0.1:{port}/"}
+ACCEPTED = {"setup": "accepted-setup", "test": "python3 check.py", "eval:backend-dev": "python3 check.py eval",
+            "acceptance": "python3 fake_accept.py {item} {results} {evidence}", "mobile_start": "serve-app {port}"}
+UI_PLAN = copy.deepcopy(PLAN)
+UI_PLAN["milestones"][0]["items"][0]["tasks"][0]["owns"] = ["ui/add.py"]  # a frontend task: it gets the mobile check
+
+
+@pytest.fixture
+def ran(monkeypatch):
+    """(kind, command) of everything that reaches the runner. Setup (no network here) and the app and browser of the
+    mobile check are only recorded; the rest runs."""
+    calls: list[tuple[str, str]] = []
+    real = sandbox.run_project_command
+
+    def run(cmd, *, kind, **kw):
+        calls.append((kind, " ".join(cmd) if isinstance(cmd, list) else cmd))
+        if kind == "setup":
+            return sandbox.RunResult(0, "")
+        if kind == "mobile":
+            return sandbox.RunResult(0, '{"status": "pass", "message": "", "findings": []}')
+        return real(cmd, kind=kind, **kw)
+    monkeypatch.setattr(sandbox, "run_project_command", run)
+    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    return calls
+
+
+@pytest.fixture
+def f(build_api):
+    client, flow = build_api(acceptance=True)
+    with client:
+        (flow.repo / "ui").mkdir()
+        commit_in(flow.repo, {"fake_accept.py": RUNNER, "add.py": GOOD_ADD, "ui/README": "the app"}, "runner")
+
+        async def po(client, text, tools):
+            await tools.scenarios_write("R-1", [S1, S2], None)
+        flow.script.on["po-agent"] = po
+        yield flow
+
+
+def repo_says(f, lines):
+    """These commands in the committed files of the repository: {name: line}."""
+    y = f.repo / ".moshpit" / "project.yaml"
+    data = yaml.safe_load(y.read_text())
+    for name, line in lines.items():
+        if name == "mobile_start":
+            data["mobile_check"] = {**MOBILE, "start_command": line}
+        elif name.startswith("eval:"):
+            role = f.repo / ".moshpit" / "roles" / f"{name[5:]}.md"
+            role.write_text(role.read_text().replace("---\n", f"---\neval_command: {line}\n", 1))
+        else:
+            data[f"{name}_command"] = line
+    y.write_text(yaml.safe_dump(data))
+    f.git("commit", "-qam", "commands")
+
+
+def operator_accepts(f, lines):
+    with f.c.app.state.flow.conn() as c:
+        for name, line in lines.items():
+            set_command(c, name, line)
+
+
+def ready_to_merge(f):
+    """The builder's task, reviewed, with the item's acceptance tests on main. Asking for its merge runs everything."""
+    f.script.on["reviewer"] = approve_all
+    f.script.on["backend-dev"] = builder({"ui/add.py": GOOD_ADD})
+    f.script.on["test-agent"] = writes_tests({"S1": "pass", "S2": "pass"})
+    f.plan_and_approve_specs(UI_PLAN)
+    f.ok(f.decide(f.until(lambda: scenario_gates(f), "the scenarios gate")[0]["id"]))
+    for tid in ("T-1", "T-2"):
+        f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+        f.wait_task(tid, "review")
+        f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"the review of {tid}")
+    gate = f.ok(f.post("/tasks/T-2/merge-request"), 201)["approval"]
+    assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["outcome"] == "merged"
+    return "T-1"
+
+
+def refused(f, tid):
+    r = f.post(f"/tasks/{tid}/merge-request")
+    assert r.status_code == 409, r.text
+    return r.json()["error"]["code"], r.json()["error"]["message"]
+
+
+def test_a_command_changed_in_the_repository_does_not_run_in_a_task_or_in_the_merge_check(f, ran):
+    operator_accepts(f, ACCEPTED)
+    repo_says(f, {name: f"changed-{name.split(':')[0]} {{item}}" if name == "acceptance" else f"changed-{name.split(':')[0]}"
+                  for name in ACCEPTED})
+    f.ok(f.post("/sync"))  # every changed command now waits for the operator
+    with f.c.app.state.flow.conn() as c:
+        assert {p["name"] for p in commands.pending(c, "demo")} >= set(ACCEPTED)
+    tid = ready_to_merge(f)
+    assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["gate"] == "merge"
+    assert [c for c in ran if "changed-" in c[1]] == []
+    for kind, line in (("setup", "accepted-setup"), ("test", "python3 check.py"), ("test", "python3 check.py eval"),
+                       ("merge_check", "python3 check.py"), ("acceptance", "python3 fake_accept.py R-1"),
+                       ("mobile", '"start": ["serve-app", ')):
+        assert any(k == kind and line in cmd for k, cmd in ran), (kind, ran)
+
+
+@pytest.mark.parametrize("name,kind", [("acceptance", "acceptance"), ("mobile_start", "mobile")])
+def test_the_merge_waits_until_the_operator_accepts_the_command(f, ran, name, kind):
+    label = name.replace("_", " ")
+    operator_accepts(f, {"test": ACCEPTED["test"]})
+    tid = ready_to_merge(f)
+    repo_says(f, {name: ACCEPTED[name]})
+    assert refused(f, tid) == ("COMMAND_NOT_ACCEPTED", f"moshpit has not read the {label} command from the repository "
+                                                       f"yet. Sync the project, then accept it under {WHERE}.")
+    f.ok(f.post("/sync"))
+    assert refused(f, tid) == ("COMMAND_NOT_ACCEPTED",
+                               f"The {label} command from the repository is not accepted yet. Accept it under {WHERE}.")
+    assert not [c for c in ran if c[0] in (kind, "merge_check") and "fake_accept" in c[1]] and f.approvals("merge") == []
+    with f.c.app.state.flow.conn() as c:
+        accept(c)
+    if name == "mobile_start":  # moshpit's own acceptance command needs a real test there
+        operator_accepts(f, {"acceptance": ACCEPTED["acceptance"]})
+    f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+    assert [k for k, _ in ran].count(kind) == 1
+
+
+def test_after_an_approving_review_the_home_card_says_what_to_accept_and_a_retry_goes_on(f, ran):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    repo_says(f, {"mobile_start": "serve-app {port} --new"})
+    f.ok(f.post("/sync"))
+    with f.c.app.state.flow.conn() as c:
+        commands.remove(c, "demo", "mobile_start", by="po")
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow._auto_merge_request, "demo", tid)
+    f.wait_task(tid, "stuck")
+    action = f.get("/next").json()["action"]
+    assert (f"The mobile start command from the repository is not accepted yet. Accept it under {WHERE}. "
+            "Then retry the review.") in action["detail"]
+    assert action["retry_task"] == tid
+    with f.c.app.state.flow.conn() as c:
+        accept(c)
+    f.ok(f.post(f"/tasks/{tid}/retry-review"))
+    f.wait_task(tid, "review")
+
+
+@pytest.mark.parametrize("gone", ["folder", "path"])
+def test_without_the_worktree_there_is_no_merge_gate_and_nothing_is_called_passed(f, ran, gone):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    before = len(ran)
+    with f.c.app.state.flow.conn() as c:
+        wt = Path(c.execute("SELECT worktree_path FROM task WHERE id = ?", (tid,)).fetchone()[0])
+        if gone == "path":
+            c.execute("UPDATE task SET worktree_path = NULL WHERE id = ?", (tid,))
+            c.commit()
+    if gone == "folder":
+        shutil.rmtree(wt)
+    code, said = refused(f, tid)
+    assert code == "NO_WORKTREE" and f"task {tid}" in said and "merge check" in said
+    assert f.approvals("merge") == [] and len(ran) == before
+    checked = f.post(f"/tasks/{tid}/checks/run")  # asking for the checks alone: the same refusal, nothing recorded
+    assert checked.status_code == 409 and checked.json()["error"]["code"] == "NO_WORKTREE" and len(ran) == before
+
+
+def test_the_card_of_a_missing_worktree_gives_a_command_that_brings_the_task_back(f, ran):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    shutil.rmtree(f.repo / ".worktrees" / tid)
+    f.c.portal.call(f.c.app.state.flow._auto_merge_request, "demo", tid)
+    f.wait_task(tid, "stuck")
+    action = f.get("/next").json()["action"]
+    assert action["retry_task"] == tid and "Bring the worktree folder back, then retry the review." in action["detail"]
+    line = re.search(r"run: git (worktree add -f \S+ \S+?)\. ", action["detail"])
+    assert line, action["detail"]
+    f.git(*line[1].split())
+    f.ok(f.post(f"/tasks/{tid}/retry-review"))
+    f.until(lambda: len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 2, "the review after the retry")
+    before = [kind for kind, _ in ran].count("merge_check")
+    assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["gate"] == "merge"
+    assert [kind for kind, _ in ran].count("merge_check") == before + 1
+
+
+def test_an_open_merge_gate_stays_the_answer_when_the_worktree_goes(f, ran):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
+    shutil.rmtree(f.repo / ".worktrees" / tid)
+    assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"] == gate
+
+
+def test_a_gate_raised_by_another_request_at_the_last_moment_is_the_answer_and_no_second_check_runs(f, ran, monkeypatch):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    flow, real, other = f.c.app.state.flow, checks.require_worktree, []
+
+    def another_request_first(*a):  # after the first look for an open gate, before this request has the marker
+        monkeypatch.setattr(checks, "require_worktree", real)
+        with flow.conn() as c:
+            other.append(flow.request_merge(c, "demo", tid)["approval"]["id"])
+        return real(*a)
+    before = [kind for kind, _ in ran].count("merge_check")
+    monkeypatch.setattr(checks, "require_worktree", another_request_first)
+    assert [f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]] == other
+    assert len(f.approvals("merge")) == 1 and [kind for kind, _ in ran].count("merge_check") == before + 1
+
+
+# what the merge check gets ------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def merge_commands(conn, repo):
+    """merge_commands() for a frontend task with acceptance scenarios; `**settings` go into project.yaml."""
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    set_command(conn, "test", "make test")
+    base = (repo / ".moshpit" / "project.yaml").read_text()
+
+    def go(**settings):
+        (repo / ".moshpit" / "project.yaml").write_text(base + yaml.safe_dump(settings) if settings else base)
+        project = {"id": "demo", "repo_path": str(repo)}
+        spec = {"item": "R-1", "offers_command": acceptance.settings(project)["offers_command"]}
+        return checks.merge_commands(conn, project, {"id": "T-1", "role_id": "frontend-dev"}, spec)
+    return go
+
+
+def test_a_project_that_offers_no_command_gets_moshpits_own_acceptance_and_a_warning(merge_commands):
+    out = merge_commands()
+    assert out["acceptance_spec"]["command"] == acceptance.DEFAULT_COMMAND
+    assert out["mobile_spec"]["config"] is None and "not configured" in out["mobile_spec"]["warnings"][0]
+    for half in ({"url": "http://127.0.0.1:{port}/"}, {"start_command": "serve-app {port}"}):  # one without the other
+        out = merge_commands(mobile_check=half)
+        assert out["mobile_spec"]["config"] is None and "not configured" in out["mobile_spec"]["warnings"][0]
+
+
+def test_the_accepted_commands_stay_when_the_repository_drops_its_own(merge_commands, conn):
+    set_command(conn, "acceptance", "run {item}")
+    set_command(conn, "mobile_start", "serve {port}")
+    out = merge_commands(mobile_check={"url": "http://127.0.0.1:{port}/"})
+    assert out["acceptance_spec"]["command"] == ["run", "{item}"]
+    assert out["mobile_spec"]["start"] == ["serve", "{port}"]
+
+
+@pytest.mark.parametrize("name,line,said", [
+    ("acceptance", "run {port}", "The acceptance command cannot run: no value for {port}."),
+    ("mobile_start", "serve {item}", "The mobile start command cannot run: no value for {item}.")])
+def test_a_command_that_needs_a_value_it_does_not_get_is_refused_before_anything_runs(merge_commands, conn, name, line, said):
+    set_command(conn, name, line)
+    with pytest.raises(GateError) as e:
+        merge_commands(mobile_check=MOBILE if name == "mobile_start" else {"url": "http://127.0.0.1:{port}/"})
+    assert e.value.code == "COMMAND_UNUSABLE" and said in e.value.message and WHERE in e.value.message
+
+
+def test_without_scenarios_and_for_other_roles_neither_command_is_needed(conn, repo):
+    write_template(repo, "Demo")
+    (repo / ".moshpit" / "project.yaml").open("a").write(yaml.safe_dump({"mobile_check": MOBILE, "acceptance_command": "x"}))
+    sync_project(conn, repo)
+    set_command(conn, "test", "make test")
+    out = checks.merge_commands(conn, {"id": "demo", "repo_path": str(repo)}, {"id": "T-1", "role_id": "backend-dev"}, None)
+    assert out == {"test": ["make", "test"], "acceptance_spec": None, "mobile_spec": None}
+
+
+# running ------------------------------------------------------------------------------------------------------------
+
+def test_an_acceptance_value_that_is_not_a_plain_word_runs_nothing_and_leaves_no_folder(tmp_path, monkeypatch, ran):
+    odd = tmp_path / "a b"
+    odd.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(odd))
+    spec = {"item": "R-1", "command": ["run", "{results}"], "pid": "demo", "scenarios": [{"id": "S1"}]}
+    with pytest.raises(GateError) as e:
+        acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=5)
+    assert e.value.code == "UNSAFE_VALUE" and "The acceptance command cannot run" in e.value.message
+    assert "Set TMPDIR to a folder with only letters, digits, _ . / and -" in e.value.message
+    assert str(odd) not in e.value.message
+    assert ran == [] and list(odd.iterdir()) == []
+
+
+def test_a_start_program_that_is_missing_is_named(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    r = mobilecheck.drive({"start": ["no-such-program", "x"], "base": "http://127.0.0.1:1/", "urls": [], "viewports": []})
+    assert r == {"status": "fail", "start_failed": True, "findings": [],
+                 "message": "the program no-such-program could not start: No such file or directory"}
+
+
+def test_a_failed_start_says_that_a_changed_command_must_be_accepted():
+    from moshpit.flow.service import merge_check_message
+    said = merge_check_message({"reason": "mobile_fail", "start_failed": True, "message": "x"}, "main")
+    assert f"A changed command runs only after the operator accepted it under {WHERE}." in said
+
+
+# sync ---------------------------------------------------------------------------------------------------------------
+
+def test_a_project_with_mobile_settings_loads_and_offers_its_start_command(conn, repo):
+    write_template(repo, "Demo")
+    y = repo / ".moshpit" / "project.yaml"
+    base = y.read_text()
+    y.write_text(base + yaml.safe_dump({
+        "mobile_check": {**MOBILE, "paths": ["/"], "viewports": ["phone"]}, "acceptance_viewports": ["phone", "tablet"],
+        "mobile": {"required": False, "decision": "D-4"}}))
+    sync_project(conn, repo)
+    [p] = commands.pending(conn, "demo")
+    assert (p["name"], p["text"], p["source_file"]) == ("mobile_start", "serve-app {port}", ".moshpit/project.yaml")
+    y.write_text(base)
+    sync_project(conn, repo)
+    assert commands.pending(conn, "demo") == []  # the repository no longer offers it: nothing to accept
+    y.write_text(base + yaml.safe_dump({"mobile_check": MOBILE}))
+    sync_project(conn, repo)
+    accept(conn)
+    y.write_text(base)
+    sync_project(conn, repo)
+    [a] = commands.accepted(conn, "demo")
+    assert (a["name"], a["dropped"]) == ("mobile_start", True)  # it stays in force until the operator removes it
+
+
+# the source ---------------------------------------------------------------------------------------------------------
+
+KEYS = {"setup_command", "test_command", "eval_command", "acceptance_command", "start_command"}
+
+
+def command_reads(tree) -> set[str]:
+    """Where a command of the repository files is named: as a key ("start_command") or as an attribute of the loaded
+    definition (`d.project.test_command`). The name of the function, or "<module>" for a line outside every function."""
+    found = set()
+
+    def look(n, where):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            where = n.name
+        if (isinstance(n, ast.Constant) and n.value in KEYS) or (isinstance(n, ast.Attribute) and n.attr in KEYS):
+            found.add(where)
+        for child in ast.iter_child_nodes(n):
+            look(child, where)
+    look(tree, "<module>")
+    return found
+
+
+@pytest.mark.parametrize("line,seen", [('cfg["start_command"]', True), ('data.get("acceptance_command")', True),
+                                       ("d.project.test_command", True), ('"Set test_command in project.yaml"', False)])
+def test_the_source_guard_sees_keys_and_attributes(line, seen):
+    assert command_reads(ast.parse(f"def fn():\n    return {line}\n")) == ({"fn"} if seen else set())
+    assert command_reads(ast.parse(f"KEY = {line}\ndef fn():\n    return data[KEY]\n")) == ({"<module>"} if seen else set())
+
+
+def test_no_runner_reads_a_command_from_the_repository_files():
+    src = Path(commands.__file__).parent
+    found = {(p.relative_to(src).as_posix(), name) for p in sorted(src.rglob("*.py"))
+             for name in command_reads(ast.parse(p.read_text(encoding="utf-8")))}
+    assert found == {
+        ("sync.py", "_as_committed"), ("sync.py", "_propose_commands"),  # the offer to the operator
+        ("db.py", "<module>"), ("db.py", "_add_columns"), ("db.py", "_old_commands"),  # migrations
+        ("flow/acceptance.py", "settings"), ("flow/mobilecheck.py", "plan"),  # only whether there is one, see below
+    }
+
+
+@pytest.mark.parametrize("value,offers", [("run", True), (["a", "b"], True), (5, True), ("", False), ("  ", False),
+                                          (None, False), ([], False)])
+def test_every_value_that_is_not_empty_counts_as_an_offered_command(conn, repo, value, offers):
+    write_template(repo, "Demo")
+    (repo / ".moshpit" / "project.yaml").open("a").write(yaml.safe_dump(
+        {"acceptance_command": value, "mobile_check": {**MOBILE, "start_command": value}}))
+    project = {"id": "demo", "repo_path": str(repo)}
+    assert acceptance.settings(project)["offers_command"] is offers
+    plan = mobilecheck.plan(conn, project, {"role_id": "frontend-dev"})
+    assert bool(plan.get("offers_command")) is offers
+
+
+def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):
+    write_template(repo, "Demo")
+    (repo / ".moshpit" / "project.yaml").open("a").write(yaml.safe_dump(
+        {"acceptance_command": "secret-text", "mobile_check": {**MOBILE, "start_command": "secret-text"}}))
+    sync_project(conn, repo)
+    project = {"id": "demo", "repo_path": str(repo)}
+    out = acceptance.settings(project), mobilecheck.plan(conn, project, {"role_id": "frontend-dev"})
+    assert "secret-text" not in json.dumps(out) and all(x["offers_command"] is True for x in out)

@@ -83,7 +83,7 @@ def test_a_known_fix_code_sticks_at_once_with_its_fix(ready, monkeypatch):
 
     monkeypatch.setattr(flow, "request_merge", refuse)
     _ask(f, flow, tid)
-    assert "Start the task again" in _stuck_cause(f, tid)
+    assert "Bring the worktree folder back, then retry the review" in _stuck_cause(f, tid)
 
 
 def test_a_second_failure_does_not_tell_the_lead_twice(ready, monkeypatch):
