@@ -139,6 +139,8 @@ def test_a_command_removed_from_the_repository_withdraws_its_proposal(conn, repo
     write_commands(repo, "setup_command: make setup\n", role="make eval")
     sync_project(conn, repo)
     assert set(offered(conn)) == {"setup", "eval:agentic-engineer"}
+    commands.propose(conn, "demo", "mobile_start", "npm start", source_file=None, source_commit=None, reason="x")
+    conn.commit()
     write_commands(repo, gone)
     sync_project(conn, repo)
     assert offered(conn) == {}
