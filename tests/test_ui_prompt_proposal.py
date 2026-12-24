@@ -79,6 +79,8 @@ def test_a_person_sees_the_whole_change_and_approves_it(site, page):  # noqa: F8
     expect(c.locator("pre.diff .add").last).to_contain_text("+Rule 39")
     expect(c.locator("pre.diff .del").first).to_contain_text("-You are the backend developer")
     assert fits(page, c)
+    # no box that scrolls on its own: a line could hide in it while Approve is in view
+    assert c.locator("pre.diff").evaluate("d => d.scrollHeight <= d.clientHeight")
     assert now(site)["text"] == old  # nothing changed yet
     c.get_by_role("button", name="Approve").click()
     expect(c.locator(".verdict")).to_have_text("approved")
