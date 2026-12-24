@@ -367,7 +367,8 @@ a.chip { text-decoration: none; }
 .cmd-line { display: block; background: var(--well); border-radius: 4px; padding: 8px 10px; margin-bottom: 6px; }
 .cmd-argv { margin: 4px 0 6px; padding-left: 1.8em; }
 .cmd-argv code { background: var(--well); border-radius: 3px; padding: 0 4px; }
-.cmd-adopt { margin-top: 8px; }
+.cmd-act { margin-top: 8px; }
+.cmds { scroll-margin-top: 72px; }  /* the jump to it keeps its heading in view */
 
 /* remember a decision, batch spec review */
 .remember { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 0.9em; }

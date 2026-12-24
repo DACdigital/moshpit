@@ -72,7 +72,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const coveredBy: string | undefined = a.payload?.covered_by
 
   return (
-    <article className={`pass ${open ? '' : 'done'} ${info.cls}`} aria-label={`${info.plain}: ${a.title}`}>
+    <article className={`pass ${open || a.merge_retry ? '' : 'done'} ${info.cls}`} aria-label={`${info.plain}: ${a.title}`}>
       <div className="strip"><span className="hole" /><Icon name={info.icon} /><span className="vt" title={info.fun}>{info.plain}</span><span className="hole" /></div>
       <div className="body">
         <div className="top2">
@@ -99,6 +99,9 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
               <Link className="chip" to={`/p/${pid}/inbox`} title={`Answered from decision ${coveredBy}. To stop this, replace that decision in the inbox.`}>
                 <Icon name="check" />Answered by {coveredBy}
               </Link>
+            )}
+            {!readOnly && a.merge_retry && a.task_id && (
+              <button className="btn btn-go" disabled={act.busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
             )}
             {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && (
               <button className="btn btn-no btn-sm" onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
