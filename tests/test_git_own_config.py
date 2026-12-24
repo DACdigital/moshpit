@@ -2,6 +2,7 @@
 of a file of the project. FAKE programs only: each one writes a marker file."""
 
 import os
+import shutil
 
 import pytest
 
@@ -158,3 +159,37 @@ def test_a_submodule_of_a_task_worktree_is_checked_too(submodule, tmp_path):
     with pytest.raises(GateError) as error:
         gitsafe.run(repo, "status", "--porcelain", cwd=work)
     assert error.value.code == "GIT_CONFIG_REFUSED" and not marker.exists()
+
+
+def follows_elsewhere(repo, tmp_path):
+    """Give the submodule's git folder a `commondir` that names a copy of it. Returns the copy's config file."""
+    mine = repo / ".git" / "modules" / "sm"
+    other = tmp_path / "copy"
+    shutil.copytree(mine, other)
+    run_git(repo, "config", "--file", str(other / "config"), "--unset", "core.worktree")
+    run_git(repo, "config", "--file", str(other / "config"), "core.bare", "false")
+    (mine / "commondir").write_text(f"{other}\n")
+    return other / "config"
+
+
+@pytest.mark.parametrize("call", ["add", "merge"])  # the calls that have no option to stay out of a submodule
+def test_a_submodule_is_read_as_git_itself_reads_it(submodule, tmp_path, call):
+    repo, marker, prog = submodule
+    run_git(repo, "config", "--file", str(follows_elsewhere(repo, tmp_path)), "filter.x.clean", str(prog))
+    touch(repo)
+    plain(repo, "add", "-A")
+    assert marker.exists()  # git's own call in the submodule follows the file
+    marker.unlink()
+    run_git(repo, "reset", "-q")
+    touch(repo)
+    with pytest.raises(GateError) as error:
+        gitio.git(repo, *CALLS[call], check=False)
+    assert error.value.code == "GIT_CONFIG_REFUSED" and not marker.exists()
+
+
+def test_a_hook_of_a_submodule_is_found_where_git_reads_it(submodule, tmp_path):
+    repo, _, prog = submodule
+    other = str(follows_elsewhere(repo, tmp_path))
+    run_git(repo, "config", "--file", other, "hook.fake.command", str(prog))
+    run_git(repo, "config", "--file", other, "hook.fake.event", "post-index-change")
+    assert "--config-env=hook.fake.enabled=MOSHPIT_OFF" in gitsafe.no_programs(repo)
