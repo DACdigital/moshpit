@@ -51,8 +51,10 @@ def test_an_import_that_fails_is_shown_as_not_pushed(w):  # noqa: F811
 @pytest.mark.parametrize("flag", [None, False])
 def test_with_the_flag_off_nothing_changes_at_all(w, monkeypatch, flag):  # noqa: F811
     w.task()
-    w.configure(task_branches=flag)
     kill(w)
+    w.push()  # held while it was on: a reason is stored
+    assert task_push.not_pushed(w.conn, "p")
+    w.configure(task_branches=flag)
     monkeypatch.setattr(mirror_import, "import_task", lambda *a, **k: pytest.fail("imported"))
     before = list(w.conn.iterdump()), run_git(w.mirror, "for-each-ref")
     out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1")
@@ -265,8 +267,21 @@ def test_a_run_that_ends_pushes_its_task_branch(forge):
     assert forge.branch(tid) == forge.head(tid)
     f.until(lambda: forge.rows(), "the audit row")
     forge.runs_ended()
-    assert [r["run"] for r in forge.rows()] == [forge.run_of(tid)]  # the reviewer's run pushes nothing
+    assert [r["run"] for r in forge.rows()] == [forge.run_of(tid)]
     assert f.get("/next").json()["not_pushed"] == []
+
+
+def test_only_the_run_that_works_on_the_branch_asks_for_a_push(forge, monkeypatch):
+    f, asked, ended = forge.f, [], []
+    flow = f.c.app.state.flow
+    real = flow.on_run_end
+    monkeypatch.setattr(flow, "on_task_run_ended", lambda pid, tid, run: asked.append((tid, run)))
+    monkeypatch.setattr(flow, "on_run_end", lambda: (ended.append(1), real()))  # called last at the end of each run
+    tid = build_one(f)[0]
+    f.until(lambda: len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 1, "the review")
+    forge.runs_ended()
+    f.until(lambda: len(ended) >= 2, "both runs told the flow")
+    assert asked == [(tid, forge.run_of(tid))]
 
 
 @needs_sandbox
