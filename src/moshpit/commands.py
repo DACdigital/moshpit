@@ -4,9 +4,8 @@ A command is a JSON argv list, run without a shell. Only the operator sets one (
 into the store (`adopt`). Text from the repository (project.yaml, roles/*.md) can only become a proposal (`propose`),
 and nothing runs a proposal. `adopt` takes the sha256 of the proposal text the operator saw, and refuses any other.
 
-Setup, test and eval run from the store only (`runnable`). Acceptance and the mobile check still use their old sources
-until they are switched over. Functions here do not commit; the caller commits. They take the write lock when no transaction is
-open, so a check and the write after it are one step.
+Every one of them runs from the store only (`runnable`). Functions here do not commit; the caller commits. They take the
+write lock when no transaction is open, so a check and the write after it are one step.
 """
 
 import hashlib
@@ -20,6 +19,7 @@ from moshpit.db import begin_write, now
 
 FIXED_NAMES = ("setup", "test", "acceptance", "mobile_start")
 PLACEHOLDERS = ("port", "item", "results", "evidence")
+VALUES = {"acceptance": ("item", "results", "evidence"), "mobile_start": ("port",)}  # what each command gets when it runs
 MAX_LINE = 8192  # characters of a command line, and of the whole argv
 SHELL_CHARS = "|&;<>`$\n\r"  # refused anywhere in a line, quoted or not: no shell runs it, so none of it would work
 
@@ -280,11 +280,17 @@ def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
                         " LEFT JOIN repo_command r ON r.project_id = c.project_id AND r.name = c.name"
                         " WHERE c.project_id = ? ORDER BY c.name", (project_id,)).fetchall()
     return [{"name": r["name"], "argv": json.loads(r["argv"]), "set_by": r["set_by"], "set_at": r["set_at"],
-             "dropped": bool(r["gone"]) and r["name"] != "mobile_start"} for r in rows]  # sync does not read that one
+             "dropped": bool(r["gone"])} for r in rows]
 
 
 def _label(name: str) -> str:
-    return f"eval command of the role {name[5:]}" if name.startswith("eval:") else f"{name} command"
+    return f"eval command of the role {name[5:]}" if name.startswith("eval:") else f"{name.replace('_', ' ')} command"
+
+
+def unread(name: str) -> str:
+    """The words for a command that is in the repository file and that no sync has read yet."""
+    return (f"moshpit has not read the {_label(name)} from the repository yet. Sync the project, then accept it under"
+            f" {WHERE}.")
 
 
 def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
@@ -303,8 +309,9 @@ def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
 
 
 def runnable(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] | None:
-    """The accepted command, ready to run, or None when the project has none. The one way setup, test and eval
-    commands reach the runner. Refuses a command that is not accepted yet, and one `substitute` refuses."""
+    """The accepted command, or None when the project has none. The one way a project command reaches the runner; one
+    with `VALUES` still goes through `substitute` for them. Refuses a command that is not accepted yet, and one that
+    needs a value it does not get."""
     argv = get(conn, project_id, name)
     if argv is None:
         why = waiting(conn, project_id, name)
@@ -312,7 +319,8 @@ def runnable(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] 
             raise CommandError("COMMAND_NOT_ACCEPTED", why)
         return None
     try:
-        return substitute(argv, {})  # these commands get no values
+        substitute(argv, dict.fromkeys(VALUES.get(name, ()), "x"))
+        return argv
     except CommandError as e:
         raise CommandError("COMMAND_UNUSABLE", f"The {_label(name)} cannot run: {e.message}. Change it in the repository,"
                            f" then accept the new one under {WHERE}.", e.hint)

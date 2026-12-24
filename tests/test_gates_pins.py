@@ -301,3 +301,9 @@ def test_a_new_worktree_does_not_start_from_a_tag_when_main_is_gone(repo):
     _main_deleted_and_shadowed(repo)
     with pytest.raises(WorktreeError):
         WorktreeManager(str(repo), "wt", "main").create("T-9")
+
+
+def test_a_merge_check_that_ran_no_tests_does_not_say_that_they_passed(tmp_path):
+    repo = _merge_check_repo(tmp_path)
+    _add(tmp_path / "wt" / "T-1", "a.txt", "one\n")
+    assert checks.merged_with_main(_project(repo), _task(tmp_path, 1), test=None) == {"ok": True, "reason": "merged"}

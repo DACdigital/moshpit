@@ -408,7 +408,7 @@ def test_a_builder_restart_refused_with_a_known_fix_is_stuck_at_once_with_a_clea
                             for role, t in f.script.calls), "the lead was told, in builder words")
         card, notice, audit = _everything_the_user_or_the_log_can_see(f, tid)
         assert repo not in card + notice + audit and "<repo>/worktree" in card
-        assert "Start the task again" in card and f.sql("SELECT 1 FROM start_queue") == []
+        assert "Bring the worktree folder back, then retry the review" in card and f.sql("SELECT 1 FROM start_queue") == []
 
 
 def test_the_cause_of_a_failure_falls_back_to_the_code_when_the_project_row_is_gone(build_flow):
