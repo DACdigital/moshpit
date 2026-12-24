@@ -12,6 +12,7 @@ import pytest
 from moshpit import gitsafe
 from moshpit.flow import gitio
 from moshpit.gates.errors import GateError
+from moshpit.template import write_template
 from tests.conftest import init_repo, run_git
 from tests.test_git_starts_no_program import every_call, made, plain  # noqa: F401
 
@@ -24,8 +25,14 @@ def refused(repo, key):
     with pytest.raises(GateError) as error:
         gitio.git(repo, "rev-parse", "HEAD")
     assert error.value.code == "GIT_CONFIG_REFUSED" and f"`{key}`" in error.value.message
-    assert f"--unset-all {key}" in error.value.message
-    return error.value.message
+    message = error.value.message
+    if key.startswith("filter."):  # no command and no new home: removing or moving a filter that encrypts leaks
+        assert message.startswith("moshpit does not support a project with this filter")
+        assert "Only if the filter does not protect secrets, take it out of the attributes file." in message
+        assert "--unset-all" not in message and "--global" not in message
+    else:
+        assert f"--unset-all {key}" in message
+    return message
 
 
 @pytest.mark.parametrize("key,value", [
@@ -46,7 +53,7 @@ def test_an_entry_of_the_own_config_is_refused(made, tmp_path, monkeypatch, key,
     message = refused(repo, key)
     if key == "include.path":
         assert f"--fixed-value --unset-all include.path {shlex.quote(value)}" in message
-    elif key.startswith(("filter.", "merge.")):
+    elif key.startswith("merge."):
         assert "git config --global" in message and "plain text" in message
     every_call(repo, head)
     assert not marker.exists()
@@ -200,6 +207,29 @@ def test_a_name_git_cannot_read_starts_nothing(submodule):
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("where", ["index", "HEAD"])
+def test_a_gitmodules_git_cannot_list_is_refused(submodule, where):
+    repo, marker, prog = submodule
+    run_git(repo / "sm", "config", "filter.x.clean", str(prog))
+    run_git(repo, "config", "--remove-section", "submodule.sm")
+    gitmodules(repo, (b"sm", NONE))
+    with (repo / ".gitmodules").open("ab") as file:  # git keeps the names above the broken line
+        file.write(b"[broken\n")
+    blob = run_git(repo, "hash-object", "-w", ".gitmodules")
+    run_git(repo, "update-index", "--cacheinfo", f"100644,{blob},.gitmodules")
+    if where == "HEAD":
+        tree = run_git(repo, "write-tree")
+        run_git(repo, "update-ref", "HEAD", run_git(repo, *ID, "commit-tree", tree, "-p", "HEAD", "-m", "broken"))
+        run_git(repo, "update-index", "--force-remove", ".gitmodules")
+    (repo / ".gitmodules").unlink()
+    touch(repo)
+    for call in CALLS.values():
+        with pytest.raises(GateError) as error:
+            gitsafe.run(repo, *call)
+        assert error.value.code == "GIT_CONFIG_REFUSED" and ".gitmodules" in error.value.message
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("merge", ["--no-ff", "--ff-only", "conflict"])
 def test_a_name_that_only_the_merged_branch_has_is_not_entered(submodule, merge):
     repo, marker, prog = submodule
@@ -264,6 +294,17 @@ def test_an_add_that_would_enter_a_submodule_does_not(submodule, path):
     assert not marker.exists()
 
 
+def test_init_does_not_add_a_submodule(submodule):
+    repo, marker, prog = submodule
+    run_git(repo, "mv", "sm", ".gitignore")  # one of the two paths `moshpit init` adds
+    run_git(repo, "commit", "-q", "-m", "moved")
+    run_git(repo / ".gitignore", "config", "filter.x.clean", str(prog))
+    touch(repo, ".gitignore")
+    with pytest.raises(GateError):
+        write_template(repo, "p")
+    assert not marker.exists()
+
+
 def test_a_path_next_to_a_submodule_is_added(submodule):
     repo, marker, prog = submodule
     run_git(repo / "sm", "config", "filter.x.clean", str(prog))
@@ -309,7 +350,8 @@ def test_a_call_in_a_task_worktree_checks_it_against_the_project(made, where):  
         run_git(repo, "config", "include.path", str(repo / "inc.cfg"))
     with pytest.raises(GateError) as error:
         gitsafe.run(repo, "status", "--porcelain", cwd=work)
-    assert error.value.code == "GIT_CONFIG_REFUSED" and "git -C .worktrees/T-1 config" in error.value.message
+    folder = "in the folder `.worktrees/T-1`" if where == "config.worktree" else "git -C .worktrees/T-1 config"
+    assert error.value.code == "GIT_CONFIG_REFUSED" and folder in error.value.message
 
 
 @pytest.mark.parametrize("where", ["the project's config", "the user's config"])
