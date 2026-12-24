@@ -8,7 +8,7 @@ from typing import NoReturn
 import yaml
 
 from moshpit import audit, db, push_scan
-from moshpit.flow import checks, hygiene, merge_guard, po
+from moshpit.flow import checks, hygiene, merge_guard, po, team_findings
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, head
 from moshpit.gates import approvals, tasks
@@ -243,6 +243,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
                                  note=f"merged as {merge_commit[:8]}", via="gate")
     audit.record(conn, pid, "merged task", "task", tid, {"commit": merge_commit, "branch": task["branch"]},
                  actor_type=actor_type, actor_id=actor_id)
+    team_findings.merged(conn, pid, tid, merge_commit)
     removed = True
     try:
         WorktreeManager(repo, project["worktree_dir"], main).remove(tid, force=True)

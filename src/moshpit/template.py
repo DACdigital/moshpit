@@ -137,9 +137,9 @@ def _is_repo_top(repo: Path) -> bool:
     and not a linked worktree (its `git config --local` writes the config shared with the main repo). The parent
     is a ceiling, so git cannot look above `repo` for an enclosing repo."""
     real = Path(repo).resolve()
-    env = {**host_env(real), "GIT_CEILING_DIRECTORIES": str(real.parent)}
     r = subprocess.run(["git", "-C", str(real), *no_programs(real), "rev-parse", "--path-format=absolute", "--show-toplevel",
-                        "--git-dir", "--git-common-dir"], capture_output=True, text=True, env=env)
+                        "--git-dir", "--git-common-dir"], capture_output=True, text=True,
+                       env={**host_env(real), "GIT_CEILING_DIRECTORIES": str(real.parent)})
     lines = r.stdout.splitlines()
     if r.returncode != 0 or len(lines) != 3:
         return False
