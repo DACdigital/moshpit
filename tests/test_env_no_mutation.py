@@ -122,7 +122,7 @@ def fake_cli(tmp_path, monkeypatch):
     """A CLI that writes the environment it was started with (NUL separated) to a file and exits."""
     dump = tmp_path / "cli-env.dump"
     cli = tmp_path / "fake-claude"
-    cli.write_text(f"#!/bin/sh\n/usr/bin/env -0 > {dump}\n")
+    cli.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo 9.9.9 && exit 0\n/usr/bin/env -0 > {dump}\n')
     cli.chmod(0o755)
     monkeypatch.setattr(claude, "resolve_cli", lambda: str(cli), raising=False)
 

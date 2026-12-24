@@ -17,7 +17,7 @@ You need:
 - Python 3.12 and [uv](https://docs.astral.sh/uv/).
 - git 2.43 or newer (the range CI tests).
 - Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
-- [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below).
+- [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below). Runs use the CLI that `uv sync` installs, or the `claude` on your `PATH` if there is none. It must be 2.1.248 or newer: no run starts on an older one.
 - On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
 
 macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
@@ -173,13 +173,30 @@ my-project:
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
-  - Push also needs the forge host key confirmed; nothing in the app does that yet.
+  - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
+  - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
   - It never uses force options.
   - Every attempt is audited.
 - **Plane:** a one-way sync, from moshpit to Plane.
   - A milestone becomes a module, a roadmap item a work item, and a task a sub work item. Task states map to Plane states.
   - Only an allow list of Plane tools is called. Each call must carry the configured project id.
   - The Plane token is passed to the MCP server process only. It is never logged.
+
+### Push mirror
+
+The mirror is moshpit's own bare copy of a project, in the data dir, where agents cannot write. Set it up from a terminal. No API route or agent tool runs these commands.
+
+```
+uv run moshpit mirror trust-host <project id>          # pin the forge's ssh host key: paste the fingerprint the forge publishes
+uv run moshpit mirror setup <project id>               # make the mirror and give it its main branch
+uv run moshpit mirror confirm-main <project id> <sha>  # take the commit that `setup` showed as main
+```
+
+Each takes `--db <file>` when the database is not `~/.moshpit/moshpit.db`.
+
+- `trust-host` and `setup` with a forge use `push.remote` and `push.key` from `integrations.yaml`. `push.remote` must name the real host: a `Host` alias from `~/.ssh/config` does not work.
+- `setup` takes the forge's main when your clone's main is equal to it or behind it. Otherwise it lists the commits the forge does not have and waits for `confirm-main`. With no `push.remote` it always waits. It can be run again: while the mirror has no main, it replaces the waiting commit with your clone's main of now, so to refuse a commit, change your clone and run `setup` again. On a set-up mirror it only fetches the forge's main; the mirror's main does not move.
+- One import of your clone may send at most 2 GiB (compressed).
 
 ## Lead and reviews
 

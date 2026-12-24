@@ -32,7 +32,9 @@ FIXED_PROGRAMS = {"git"}
 RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
 RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
-                           ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group")}
+                           ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
+                           # the agent CLI's own `--version`, on the host as the run itself starts it
+                           ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
 DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "nt", "_posixsubprocess", "ctypes",
@@ -304,6 +306,10 @@ def test_the_guard_lets_the_allowed_ones_through():
     assert violations(driver, "flow/render.py")  # and only in the two drivers
     assert violations(driver, "flow/render_driver.py") == []  # the render driver, inside the render sandbox
     assert violations(driver.replace("drive", "other"), "flow/render_driver.py")
+    version = ("from moshpit import sandbox as s\ndef cli_version_line(argv):\n"
+               "    return s.run_host_group(argv, cwd='.', env={}, timeout=1, max_output=1)\n")
+    assert violations(version, "workers/claude.py") == []
+    assert violations(version.replace("cli_version_line", "other"), "workers/claude.py")  # only that function
     hints = "import subprocess\ndef f(p: subprocess.Popen) -> subprocess.CompletedProcess: ...\n"
     assert violations(hints, "x.py") == []  # a type hint starts nothing
     own = "def _run_group(c): ...\n_run_group(1)\n"

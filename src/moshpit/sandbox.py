@@ -149,7 +149,8 @@ def stoppable(stop: threading.Event) -> Iterator[None]:
 def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
                    input_data: bytes | None = None, pass_fds: Sequence[int] = ()) -> RunResult:
     """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
-    `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe); `env` is used as given.
+    `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe) and the agent CLI's `--version`
+    (workers/claude.py); `env` is used as given.
     `pass_fds`: the bind fds of a build_bwrap command that a child of `argv` starts."""
     return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data,
                       pass_fds=pass_fds)
