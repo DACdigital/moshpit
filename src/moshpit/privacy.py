@@ -7,6 +7,7 @@ import getpass
 import logging
 import os
 import re
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -189,6 +190,16 @@ def secret_line(text: str) -> int | None:
     if home and (m := re.search(rf"(?<![A-Za-z0-9]){re.escape(home)}(?![\w-])", text)):
         found.append(m.start())
     return text.count("\n", 0, min(found)) + 1 if found else None
+
+
+# drawn as nothing, though their category is a letter or a mark; U+FE0F (a coloured emoji) is harmless and stays
+_BLANK = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x3164, 0xFFA0,
+                             *range(0xFE00, 0xFE0F), *range(0xE0100, 0xE01F0))))
+
+
+def unseen(c: str) -> bool:
+    """A character that a person cannot see on a screen, or that changes the order of the others. A tab is none."""
+    return c in _BLANK or (c != "\t" and unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
 
 
 TEXT_CAP = 20_000  # characters of one input the cleaners take

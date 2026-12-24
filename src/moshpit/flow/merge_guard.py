@@ -14,7 +14,7 @@ from pathlib import Path
 from moshpit.flow.gitio import git_bytes
 from moshpit.flow.hygiene import display_keys
 from moshpit.gates.errors import GateError
-from moshpit.privacy import short_reason
+from moshpit.privacy import secret_line, short_reason, unseen
 from moshpit.worktree import DEFAULT_WORKTREE_DIR
 
 SUBMODULE = b"160000"
@@ -27,6 +27,7 @@ DEFINITION = ".moshpit"
 # own records on main, not on a task branch.
 # tests/test_cli_project_files.py pins what the CLI loads by itself from the rest of the project: nothing.
 CONFIG_NAMES = ("mcp.json", ".mcp.json")  # in any folder
+DIFF_LINES, DIFF_CHARS = 400, 20_000  # what the card shows of such a change; it names the files that do not fit
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class Change:
 class Preview:
     """What a merge would do, worked out without touching the checkout."""
     changes: list[Change]
+    tree: str  # git's id of the merged tree
     conflict: bool
     files: list[str]  # the files in conflict
     reason: str  # git's first CONFLICT line
@@ -59,12 +61,12 @@ def preview(repo: Path | str, main_sha: str, sha: str) -> Preview:
         old, new, before, after = meta.lstrip(b":").split()[:4]
         changes.append(Change(path, old, new, before + b" " + after))
     if code == 0:
-        return Preview(changes, False, [], "")
+        return Preview(changes, tree.decode(), False, [], "")
     end = rest.index(b"")  # the files in conflict, an empty field, then the messages
     files = [f.decode(errors="replace") for f in rest[:end]]
     # A file git would move aside is listed as `name~<commit>`, which is not on disk: show the name.
     files = list(dict.fromkeys(f.split(f"~{main_sha}")[0].split(f"~{sha}")[0] for f in files))
-    return Preview(changes, True, files, _conflict_line(rest[end + 1:]))
+    return Preview(changes, tree.decode(), True, files, _conflict_line(rest[end + 1:]))
 
 
 def _conflict_line(fields: list[bytes]) -> str:
@@ -116,13 +118,17 @@ def moshpit_paths_message(paths: list[str]) -> str:
 
 @dataclass(frozen=True)
 class ConfigChange:
-    """The changes of a merge that only a person may approve. `digest` names their exact content."""
+    """The changes of a merge that only a person may approve. `digest` names their exact content, `diff` is what the
+    card shows of it, and `cut` names the files it does not show in full."""
     files: list[str]
     digest: str
+    diff: str
+    cut: list[str]
 
     def payload(self) -> dict:
         """What the merge gate carries; {} when there is nothing."""
-        return {"config_changed": self.files, "config_digest": self.digest} if self.files else {}
+        return {"config_changed": self.files, "config_digest": self.digest, "config_diff": self.diff,
+                "config_cut": self.cut} if self.files else {}
 
 
 def _is_config(path: bytes) -> bool:
@@ -132,25 +138,51 @@ def _is_config(path: bytes) -> bool:
     return parts[0] == DEFINITION or any(p in CONFIG_NAMES for p in parts)
 
 
-def config_changes(repo: Path | str, main_sha: str, found: list[Change]) -> ConfigChange:
-    """The changes in `found` (a preview against `main_sha`) that only a person may approve, as names for a card. With a
+def _shown(line: str) -> str:
+    """A line of a diff for a person to approve. An agent wrote it, so nothing is hidden without a word: a character
+    nobody can see is shown as its code, and a line with a key or a home folder says that it is left out."""
+    line = "".join(f"<U+{ord(c):04X}>" if unseen(c) else c for c in line)
+    return line[:1] + "[this line is not shown: it has a key, a login or a home folder]" if secret_line(line) else line
+
+
+def _diff(repo: Path | str, main_sha: str, tree: str, changes: list[Change]) -> tuple[str, list[str]]:
+    """(the changed lines, the names of the files that do not fit). Whole lines only. An attribute of the project
+    can call a file binary, which hides its lines, so all of it counts as text."""
+    out: list[str] = []
+    room = DIFF_CHARS
+    for i, c in enumerate(changes):
+        raw = _read(repo, "diff-tree", "-r", "-p", "-U3", "--text", "--no-renames", "--ignore-submodules=none",
+                    main_sha, tree, "--", os.fsdecode(c.path))[1]
+        for line in raw.decode(errors="backslashreplace").removesuffix("\n").split("\n"):
+            if line.startswith("index "):  # ids for git; a line of the file starts with a space, + or -
+                continue
+            line = _shown(line) if len(line) < room else line
+            room -= len(line) + 1
+            if room < 0 or len(out) == DIFF_LINES:
+                return "\n".join(out), display_keys([x.path.decode(errors="replace") for x in changes[i:]])
+            out.append(line)
+    return "\n".join(out), []
+
+
+def config_changes(repo: Path | str, main_sha: str, seen: Preview) -> ConfigChange:
+    """The changes in `seen` (a preview against `main_sha`) that only a person may approve, as names for a card. With a
     link at a config path, in main or in the merge, any file can be the config, so every change counts. The card names
     every config file; only the list of the others is cut."""
-    links = [c.path for c in found if c.new == LINK]
+    links = [c.path for c in seen.changes if c.new == LINK]
     for line in _read(repo, "ls-tree", "-r", "-z", main_sha)[1].split(b"\0")[:-1]:
         meta, path = line.split(b"\t", 1)
         if meta.startswith(LINK):
             links.append(path)
     config: list[Change] = []
     others: list[Change] = []
-    for c in found:
+    for c in seen.changes:
         (config if _is_config(c.path) else others).append(c)
     if not any(_is_config(p) for p in links):
         others = []
     raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config + others)
     names, other_names = ([c.path.decode(errors="replace") for c in part] for part in (config, others))
     shown = [s for n in names for s in display_keys([n])] + display_keys(other_names)
-    return ConfigChange(shown, hashlib.sha256(raw).hexdigest())
+    return ConfigChange(shown, hashlib.sha256(raw).hexdigest(), *_diff(repo, main_sha, seen.tree, config + others))
 
 
 def in_the_way(repo: Path | str, main_sha: str, found: list[Change]) -> list[str]:
