@@ -718,10 +718,19 @@ def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_ru
                     lambda got: "created" if got["created"] else "reused an open pull request")
 
 
+CLOSED = "the pull request is closed on GitHub"  # or merged
+_NOT_OPEN = re.compile(r"is (?:closed|merged)\. Only draft pull requests")  # what `gh pr ready` says then
+
+
 def mark_ready(conn, project: dict, task: dict, cfg, number: int, *, runner: Runner = default_runner) -> dict:
     """Take the pull request out of draft. Returns {ok: True, number} or {ok: False, kind, reason}; kind is
     unreachable, refused, unsupported or in_transaction (the caller has a database write open: nothing was called)."""
     def call(gh: GitHubPulls) -> dict:
-        gh.mark_ready(number)
+        try:
+            gh.mark_ready(number)
+        except ForgeError as e:
+            if _NOT_OPEN.search(str(e)):
+                raise ForgeError(CLOSED) from None
+            raise
         return {"number": number}
     return _guarded(conn, project, task, cfg, "ready", runner, call, lambda got: "marked ready")
