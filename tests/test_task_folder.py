@@ -1,10 +1,11 @@
 """A task folder with its own `.git`: how it is made and removed, and what the project keeps for it. No flow uses it yet."""
 
+import os
 import shutil
 
 import pytest
 
-from moshpit import gitsafe, worktree
+from moshpit import gitsafe, sandbox, worktree
 from moshpit.worktree import WorktreeError, WorktreeManager
 from tests.conftest import run_git
 
@@ -49,10 +50,12 @@ def test_the_folder_has_its_own_git_dir_with_the_projects_main_and_tags(repo):
 def test_work_in_the_folder_leaves_the_projects_git_dir_unchanged(repo, tmp_path, monkeypatch):
     index = (repo / ".git/index").read_bytes()
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))  # what moshpit inherited is not used
+    monkeypatch.setenv("GIT_COMMON_DIR", str(tmp_path / "elsewhere"))
     monkeypatch.setenv("GIT_INDEX_FILE", str(repo / ".git/index"))
     monkeypatch.setenv("GIT_CONFIG", str(tmp_path / "config"))  # `git config` would write there
     wt = WorktreeManager(repo).create_own("T-1")
     monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_COMMON_DIR")
     monkeypatch.delenv("GIT_INDEX_FILE")
     monkeypatch.delenv("GIT_CONFIG")
     assert run_git(wt.path, "config", "--local", "user.name") == "moshpit" and not (tmp_path / "config").exists()
@@ -429,3 +432,36 @@ def test_the_kept_ref_of_a_tag_never_moves_main(repo):
     run_git(repo, "symbolic-ref", f"refs/moshpit/kept/T-1/{off}", "refs/heads/main")
     WorktreeManager(repo).create_own("T-1")
     assert refs(repo)["refs/heads/main"] == main and refs(repo)[f"refs/moshpit/kept/T-1/{off}"] == off
+
+
+def test_a_project_command_in_the_folder_reads_the_borrowed_history_and_writes_no_git(repo, monkeypatch):
+    """Setup and the mobile check run like this: real bubblewrap."""
+    folder = WorktreeManager(repo).create_own("T-1").path
+    (repo / "bin").mkdir()  # a PATH folder of the project stays hidden, as it does from a worktree
+    monkeypatch.setenv("PATH", f"{repo / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    script = ('git log -1 --format=%s && echo x > made && ! test -e "$1/config" && test -d "$1/objects" '
+              '&& ! touch "$1/objects/x" 2>/dev/null && ! touch .git/x 2>/dev/null && ! test -e "$1/../bin"')
+
+    r = sandbox.run_project_command(["sh", "-c", script, "sh", str(repo / ".git")], kind="setup", cwd=folder,
+                                    repo=repo, timeout=60, network="none")
+
+    assert (r.returncode, r.stdout) == (0, "init\n"), r.stderr
+    assert (folder / "made").exists()
+
+
+@pytest.mark.parametrize("linked", [".git/objects", ".git"])
+def test_borrowed_objects_are_never_reached_through_a_link(repo, tmp_path, linked):
+    folder = WorktreeManager(repo).create_own("T-1").path
+    os.rename(repo / linked, tmp_path / "elsewhere")
+    (repo / linked).symlink_to(tmp_path / "elsewhere")
+
+    with pytest.raises(sandbox.BindRefused, match="through a link"):
+        sandbox.borrowed_objects(folder, repo)
+    assert sandbox.borrowed_objects(repo, repo) is None  # the main folder itself borrows nothing
+
+
+def test_only_a_task_folder_of_the_project_borrows_its_objects(repo, tmp_path):
+    linked = WorktreeManager(repo).create("T-1").path
+    assert [sandbox.borrowed_objects(d, repo) for d in (linked, repo, tmp_path)] == [None, None, None]
+    (tmp_path / "plain" / "sub").mkdir(parents=True)  # a project that is no git repo has nothing to lend
+    assert sandbox.borrowed_objects(tmp_path / "plain" / "sub", tmp_path / "plain") is None

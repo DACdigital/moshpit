@@ -42,7 +42,7 @@ from moshpit import gitsafe, neutral
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
-from moshpit.safe_read import read_text_safe, write_new_under
+from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
 from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
@@ -974,6 +974,13 @@ class ClaudeAdapter:
                                          "one, is or holds the home folder, is in or around this project, or is in a "
                                          "folder agents may not read: name the real path of a smaller folder, or of "
                                          "the tool itself") from None
+            try:  # the project's objects and LFS files, read-only, for a task folder with its own `.git`
+                borrowed = project_sandbox.borrowed_objects(spec.workdir, spec.repo)
+                lfs = project_sandbox.borrowed_lfs(borrowed) if borrowed else None
+            except project_sandbox.BindRefused:
+                raise SandboxUnavailable("`.git/objects` or `.git/lfs/objects` in the project is reached through a "
+                                         "link, so the run cannot read it safely: make it a plain folder") from None
+            readable += [p for p in (borrowed, lfs) if p]
             if _read_only(spec):
                 readable.append(run_env["CLAUDE_CODE_SHELL"])
             path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)
@@ -988,8 +995,26 @@ class ClaudeAdapter:
             # only reads them: moshpit writes both on the host. Only what is there: the CLI puts a stand-in file on a
             # missing path.
             if spec.main_checkout:
-                folders = [os.path.realpath(os.path.join(spec.workdir, name)) for name in (".git", ".moshpit")]
-                sandbox["filesystem"]["denyWrite"] = [p for p in folders if os.path.exists(p)]
+                # A run with no task of its own writes no task folder. The top folder that holds them is made first:
+                # the rule holds only what is there when the run starts.
+                tops = list(dict.fromkeys((".worktrees", spec.task_root)))
+                names = [os.path.join(spec.workdir, name) for name in (".git", ".moshpit", *tops)]
+                for named in names:  # the rule would hold the target of a link, and the run could replace the link
+                    if os.path.islink(named):
+                        raise SandboxUnavailable(f"`{os.path.basename(named)}` in the project folder is a link, so a "
+                                                 "run there could replace it: make it a plain folder")
+                for top in tops:
+                    try:
+                        make_dirs_under(spec.workdir, (top,))
+                    except (ReadError, OSError):
+                        raise SandboxUnavailable("the folder for the task folders cannot be made in the project "
+                                                 "folder") from None
+                sandbox["filesystem"]["denyWrite"] = [p for p in map(os.path.realpath, names) if os.path.exists(p)]
+            elif borrowed:  # the task's own git folder stays writable, but not what makes git run or read elsewhere
+                own_git = os.path.join(os.path.realpath(spec.workdir), ".git")
+                closed = [os.path.join(own_git, name) for name in ("config", "hooks", "objects/info/alternates")]
+                sandbox["filesystem"]["denyWrite"] = [os.path.dirname(borrowed),
+                                                      *(p for p in closed if os.path.exists(p))]
             kw["sandbox"] = sandbox
         kw["cli_path"], kw["env"] = cli_launch(run_env)
         edits = {"allow": [], "deny": []} if _read_only(spec) else edit_rules(spec.workdir, spec.allowed_tools)

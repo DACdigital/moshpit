@@ -151,7 +151,8 @@ def test_a_clone_that_is_equal_or_behind_takes_the_forge_main(project, capsys, f
     mine = project.head()
     theirs = project.forge_commit("b.txt") if forge_ahead else mine
     assert project.setup() == 0
-    assert f"main is set to {theirs}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"main is set to {theirs}" in out and "plan files and earlier approved tasks" in out
     assert project.ref(MAIN) == theirs and project.ref(HOLDING) == ""
     assert project.ref("refs/moshpit/forge/main") == ""
     assert project.audit() == [created(), imported(mine), fetched(theirs)]
@@ -219,7 +220,8 @@ def test_setup_on_a_ready_mirror_with_no_forge_fetches_nothing(project, monkeypa
     project.configure(None, key=None)
     project.reachable(False)
     assert project.setup() == 0
-    assert "already set up" in capsys.readouterr().out and project.ref(MAIN) == main
+    out = capsys.readouterr().out
+    assert "already set up" in out and "pushes task branches" not in out and project.ref(MAIN) == main
 
 
 # ---------------------------------------------------------------- pending, and confirm

@@ -36,7 +36,7 @@ from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.template import give_identity
-from moshpit.worktree import WorktreeError, WorktreeManager
+from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager
 from moshpit.workers.base import (
     Budget,
     Decision,
@@ -251,9 +251,10 @@ def extra_read_paths(c: sqlite3.Connection, data_dir: Path) -> tuple[str, ...]:
     return tuple(paths)
 
 
-def ignored_env_files(repo: Path) -> tuple[str, ...]:
+def ignored_env_files(repo: Path, worktree_dir: str, task_folders: list[str]) -> tuple[str, ...]:
     """The git-ignored `.env` and `.env.*` files of a main checkout, for the deny list of a run that works there. In a
-    submodule or another repo inside it, which git does not look into, every such file. Task worktrees are left out."""
+    submodule or another repo inside it, which git does not look into, every such file. Worktrees are left out, and so
+    are the `task_folders` that are directly in `worktree_dir` and are no links, whatever `.git` they hold."""
     def listed(*args: str) -> list[str]:
         try:
             r = gitsafe.run(repo, *args, "-z", text=False)
@@ -269,9 +270,11 @@ def ignored_env_files(repo: Path) -> tuple[str, ...]:
     repos = [n for n in (*ignored, *listed("ls-files", "--others", "--exclude-standard")) if n.endswith("/")]
     repos += [n.partition("\t")[2] for n in listed("ls-files", "--stage") if n.startswith("160000 ")]
     worktrees = {n.removeprefix("worktree ") for n in listed("worktree", "list", "--porcelain")}
+    skipped = worktrees | {str(p) for p in map(Path, task_folders)
+                           if p.parent == top / worktree_dir and not os.path.islink(p)}
     files = [top / n for n in ignored]
     for inner in (top / n for n in repos):
-        if str(inner) not in worktrees:
+        if str(inner) not in skipped:
             files += [Path(folder, name) for folder, _, names in os.walk(inner) for name in names]
     out = [str(p) for p in sandbox.names_and_targets([f for f in files if f"{f.name}.".startswith(".env.")])]
     if any(os.fsencode(p).decode(errors="replace") != p for p in out):
@@ -294,6 +297,14 @@ def _deploy_keys(c, data_dir) -> list[Path]:
         except Exception:  # a broken file must not stop a run from starting: the data dir entry still holds
             continue
     return out
+
+
+def _task_root(project: dict) -> str:
+    """The top folder of the project that holds its task folders."""
+    mgr = WorktreeManager(project["repo_path"], project["worktree_dir"])
+    if mgr.dir_error == WORKTREE_DIR_LINK:  # plain names with a link on the way: the run is refused for a linked top
+        return project["worktree_dir"].split("/")[0]
+    return mgr.root.relative_to(mgr.repo).parts[0]
 
 
 def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
@@ -1597,6 +1608,8 @@ class RunManager:
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
             read_paths = extra_read_paths(c, self.data_dir) if sandbox_enabled() else ()
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
+            task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
+                                                    "worktree_path IS NOT NULL", (e.project_id,))]
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
             with self._db() as c:  # read again at launch: a queued entry may wait while the file changes
@@ -1615,7 +1628,7 @@ class RunManager:
         await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
-            denied += await asyncio.to_thread(ignored_env_files, repo)
+            denied += await asyncio.to_thread(ignored_env_files, repo, project["worktree_dir"], task_folders)
         extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
@@ -1639,7 +1652,8 @@ class RunManager:
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
-            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths)
+            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
+            task_root=_task_root(project))
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
@@ -3240,11 +3254,11 @@ class _Tools:
         self.m.watch_done(self.lv)
         return out
 
-    async def review_report(self, verdict: str, summary: str, findings: list[dict]) -> str:
+    async def review_report(self, verdict: str, summary: str, findings: list[dict], rework: object = None) -> str:
         if self.lv.lead or self.lv.role_id != "reviewer":  # a review is never the lead's own work
             raise ValueError("only a reviewer agent reports a review; the lead delegates reviews")
         out = await self._flow().review_report(self.lv.project_id, self.lv.agent_id, self.lv.run_id,
-                                               self.lv.task_id, verdict, summary, findings)
+                                               self.lv.task_id, verdict, summary, findings, rework)
         self.lv.done = True  # the review is the reviewer's whole job: the run ends at the turn end
         self.m.watch_done(self.lv)
         return out
