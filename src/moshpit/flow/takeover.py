@@ -31,6 +31,7 @@ MESSAGES = {
     "import_failed": "the task's commits could not be taken into the project repo",
     "no_common_history": "the task branch shares no history with main",
     "lfs_missing": "the task branch needs large files (LFS) that the project repo does not have",
+    "git_filter": "the task's commits name a git filter that agents cannot run",
 }
 _NONE = "0" * 40  # the old value of a ref that must not exist yet
 _ONE = threading.Lock()  # one take-over at a time: two would share an incoming ref. Taken before REPO_LOCK.
@@ -41,10 +42,11 @@ _POINTER = re.compile(rb"version (?:https://(?:git-lfs|hawser)\.github\.com/spec
 
 
 class TakeoverRefused(Exception):
-    """A take-over that did not happen. `category` is a key of MESSAGES; the text holds no path and no git output."""
+    """A take-over that did not happen. `category` is a key of MESSAGES; the text, which `why` can spell out, holds no
+    absolute path and no git output."""
 
-    def __init__(self, category: str):
-        super().__init__(MESSAGES[category])
+    def __init__(self, category: str, why: str | None = None):
+        super().__init__(why or MESSAGES[category])
         self.category = category
 
 
@@ -85,6 +87,14 @@ def _check_lfs(repo: Path | str, main: str, sha: str, timeout: float, max_output
     for oid in lfs_pointers(entries, len(small)):
         if not (Path(repo) / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4] / oid).is_file():
             raise TakeoverRefused("lfs_missing")
+
+
+def _check_filters(repo: Path | str, main_branch: str, incoming: str, branch: str) -> None:
+    """The run start's filter check, on the fetched commit: a start cannot see what only a folder's index holds."""
+    try:
+        gitsafe.check_filters(repo, main_branch, incoming=(incoming, branch))
+    except GateError as e:
+        raise TakeoverRefused("git_filter", f"the commits were not taken over: {e.message}") from None
 
 
 def _fetch(project: Path | str, folder: Path, task_id: str, sha: str, incoming: str, data_dir: Path | str,
@@ -179,6 +189,7 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
                 if not _ancestry(repo, main, sha):
                     raise TakeoverRefused("no_common_history")
                 _check_lfs(repo, main, sha, timeout, max_output)
+                _check_filters(repo, project["main_branch"], incoming, f"task/{task_id}")
                 _move(conn, bus, pid, task_id, repo, sha)
             finally:
                 drop()
@@ -211,8 +222,8 @@ def bring_up_to_date(conn: sqlite3.Connection, bus: Any, project: dict, task_id:
         _audit(conn, project["id"], task_id,
                {"outcome": "failed" if e.category == "import_failed" else "refused", "category": e.category})
         conn.commit()
-        # the fixed text of the category, never the exception's own
-        raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {MESSAGES[e.category]}") from None
+        said = e.args[0]  # a fixed text, or the filter check's, which scrubs its paths
+        raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {said}") from None
 
 
 def drop_replaced(repo: Path | str, task_id: str) -> None:
