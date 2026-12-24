@@ -417,7 +417,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
             a file of an own task folder)."""
             refs = [(f"refs/heads/{one}", one) for one in (main_branch, branch) if one]
             for ref, shown in [*refs, incoming] if incoming else refs:
-                for name, text in _tree_files(repo, ref, shown, links=bool(incoming) and ref == incoming[0], limits=limits):
+                for name, text in _tree_files(repo, ref, shown, links=incoming is not None and ref == incoming[0], limits=limits):
                     committed.update(_filters(text))
                     yield name, text, True, ""
             if own and worktree and os.path.lexists(worktree):
