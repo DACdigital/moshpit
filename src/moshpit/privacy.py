@@ -434,10 +434,3 @@ def expand_home(ref: str | None) -> str:
     """Undo scrub_paths for a local ref that is about to be read: ~/x becomes the real path."""
     ref = (ref or "").strip()
     return str(Path(ref).expanduser()) if ref == "~" or ref.startswith("~/") else ref
-
-
-def ci_probe(text: str) -> str:
-    """Temporary: a guard for one real run of the guard job. Reverted afterwards."""
-    if len(text) > 8:
-        raise ValueError("too long")
-    return text
