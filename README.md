@@ -29,7 +29,7 @@ uv run moshpit serve                 # http://127.0.0.1:8765, local only
 uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's current branch (main when it exists), register the project
 ```
 
-Open http://127.0.0.1:8765 in a browser.
+Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a computer name is refused.
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
 
@@ -37,7 +37,25 @@ Open http://127.0.0.1:8765 in a browser.
 
 `bwrap` must be allowed to create user namespaces, also inside a sandbox it made: agent commands run in a sandbox inside a sandbox. Ubuntu 24.04 and later restrict this by default (AppArmor), so installing the packages is not enough there, and no agent run starts until an administrator allows it.
 
-Allow it for `bwrap` only. Do not turn the restriction off for the whole system. Restart moshpit afterwards. The commands for Ubuntu will be added here when they are tested.
+Allow it for `bwrap` only. Do not turn the restriction off for the whole system. On Ubuntu 24.04 and later, run this once from the moshpit folder, then restart moshpit.
+
+These commands give up a protection: Ubuntu blocks user namespaces for most programs by default, and afterwards any program on this computer can get them by starting `bwrap`.
+
+```sh
+sudo install -m 644 packaging/apparmor/moshpit-bwrap /etc/apparmor.d/moshpit-bwrap
+if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ && sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
+```
+
+The commands load the profile in [packaging/apparmor/moshpit-bwrap](packaging/apparmor/moshpit-bwrap). CI runs these commands. moshpit never asks for admin rights and changes no system setting.
+
+If your system has Ubuntu's own profile for `bwrap` (`bwrap-userns-restrict`), the commands turn it off, also after a restart. That profile stops programs started through `bwrap` from using user namespaces to gain extra rights. The file itself is not changed. To undo everything (agent runs then stop working):
+
+```sh
+sudo apparmor_parser -R /etc/apparmor.d/moshpit-bwrap
+sudo rm /etc/apparmor.d/moshpit-bwrap
+if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
+```
 
 ### Sign-in
 

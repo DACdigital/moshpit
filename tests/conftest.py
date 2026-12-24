@@ -60,6 +60,22 @@ def pytest_runtest_makereport(item, call):
     return report
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _client_on_loopback():
+    """moshpit answers only on localhost or an IP address, so a TestClient that names no base_url uses loopback in
+    place of its own "testserver". A websocket test gives a full ws:// URL: the client ignores base_url there."""
+    from fastapi.testclient import TestClient
+
+    real = TestClient.__init__
+
+    def init(self, app, base_url="http://127.0.0.1", *args, **kwargs):
+        real(self, app, base_url, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TestClient, "__init__", init)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _no_folders_beside_tmp_path(request, tmp_path):
     """pytest deletes the tmp_path of a passed test, but not the folders tests make beside it (`<tmp_path>-repo`)."""
