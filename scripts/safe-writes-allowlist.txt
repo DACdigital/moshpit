@@ -19,6 +19,7 @@ src/moshpit/flow/deps.py:_run:write: agent-writable, already safe: mkdir of .ven
 src/moshpit/flow/checks.py:_run_cmds:write: not agent-writable: makes the operator's data folder itself; the log in it goes through write_bytes_under
 src/moshpit/runs/manager.py:_write_note:write: not agent-writable: makes the operator's data folder itself; the note in it goes through write_bytes_under
 src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
+src/moshpit/neutral.py:folder:write: not agent-writable: a folder in the operator's data folder, which no project command may see; lstat then refuses a link, another owner or another mode
 src/moshpit/flow/mobilecheck.py:drive:write: not agent-writable: a log in a fresh temporary folder, opened before the app starts
 src/moshpit/flow/render_driver.py:drive:write: not agent-writable: a log in a fresh temporary folder, opened before Chrome starts
 src/moshpit/gitsafe.py:_scratch_dir:write: not agent-writable: a private folder made by mkdtemp as HOME and TMPDIR of one host git call, then removed
