@@ -9,7 +9,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 - Allowed shell commands:
   - `git status`, `git diff`, `git add`, `git commit`, `git log`
   - `scripts/test.sh`, with or without targeted args such as a path or `-k` (the only way to run tests; it sets the timeouts and the memory cap, so do not call `pytest` directly)
-  - `scripts/prepush.sh [BASE]` (run it before every push, not the full suite: static checks, the tests related to your diff, fail-to-pass; set `PR_BODY_FILE` to your PR body file; CI runs the full suite and is the final gate)
+  - `scripts/prepush.sh [BASE]` (run it before every push, not the full suite: static checks, the guard tests and the tests of the files you touched; `--full` adds the importing tests, fail-to-pass and the guard check, which CI also runs; set `PR_BODY_FILE` to your PR body file; CI runs the full suite and is the final gate)
   - `uv run ruff check .`
   - `uv run mypy src`
   - `scripts/check-tracker-ids.sh`
@@ -65,7 +65,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 Review workers do only step 5: no commit, no push. Build and fix workers do steps 1 to 5.
 
 1. Commit.
-2. Before every push run `scripts/prepush.sh` (not the full suite). Push only when it ends with `prepush: PASS`. A `PASS (skipped: ...; unmapped: ...)` line is not a full pass: say in your `[done]` message what it lists and why CI covers it. Then run [the finish-task skill](../.claude/skills/finish-task/SKILL.md) and put its answers in the PR body under "Self-check" (a fix round: under its "Round N"). Do this before `gh pr ready` and before every push of a fix round; early draft pushes may skip it.
+2. Before every push run `scripts/prepush.sh` (not the full suite). Push only when it ends with `prepush: PASS`, bare or with brackets. A `PASS (short: ...; skipped: ...; unmapped: ...)` line is not a full pass: say in your `[done]` message what it lists and why CI covers it. Then run [the finish-task skill](../.claude/skills/finish-task/SKILL.md) and put its answers in the PR body under "Self-check" (a fix round: under its "Round N"). Do this before `gh pr ready` and before every push of a fix round; early draft pushes may skip it.
 3. Push.
 4. Non-Qwen build workers: if the PR is still a draft, do the checklist step of section 7 first, then run `gh pr ready N`. Fix workers and Qwen workers skip this step; the lead opens the Qwen PR.
 5. Send the `[done]` message to the lead. A fix worker first does the checklist step of section 7. A build or fix worker keeps it short and includes the PR link (or, for Qwen workers, the branch name) and the test output. A Qwen fix worker adds its Round N lines. A review worker sends the review as its `[done]` message.
