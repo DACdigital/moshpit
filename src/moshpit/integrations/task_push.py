@@ -26,6 +26,7 @@ from moshpit.integrations.push import HOST_NOT_CONFIRMED, NEEDS_MIRROR, branch_a
 log = logging.getLogger(__name__)
 
 ACTION = "forge push"  # the audit action of every attempt
+KILLED = "Not pushed: the project is stopped. Start the lead to push again."
 PUSHABLE = ("building", "review", "stuck")  # a done or cancelled task may have had its branch deleted on the server
 
 
@@ -69,10 +70,11 @@ def _task_may_leave(conn: sqlite3.Connection, pid: str, task_id: str, run_id: st
         raise _Stop("refused", "UNKNOWN_RUN", "the project has no such task or run")
     if task["status"] not in PUSHABLE:
         raise _Stop("skipped", "TASK_STATUS", f"the task is {task['status']}")
+    if stops.killed(conn, pid):  # first: Kill the amps also stops the runs, and the person must know which stop it is
+        raise _Stop("skipped", "STOPPED", KILLED)
     paused = conn.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL", (pid,)).fetchone()
     held = conn.execute("SELECT 1 FROM dispatch_hold WHERE project_id = ? AND task_id = ?", (pid, task_id)).fetchone()
     for stopped, text in ((run["exit_reason"] == "stopped", "a person stopped this run"),
-                          (stops.killed(conn, pid), "a person pressed Kill the amps"),
                           (paused, "a person paused the project"), (held, "a person holds this task")):
         if stopped:
             raise _Stop("skipped", "STOPPED", f"{text}; the commits go with the next push of this task")
@@ -173,6 +175,10 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
 
 
 def _told_before(conn: sqlite3.Connection, pid: str, task_id: str, code: str, text: str) -> bool:
+    if text == KILLED:  # told once, and again after any other outcome
+        last = conn.execute("SELECT json_extract(detail, '$.text') FROM audit_event WHERE project_id = ? AND action = ?"
+                            " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, ACTION, task_id)).fetchone()
+        return last is not None and last[0] == text
     row = conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?"
                        " AND json_extract(detail, '$.code') = ? AND json_extract(detail, '$.text') = ? LIMIT 1",
                        (pid, ACTION, task_id, code, text)).fetchone()
@@ -184,8 +190,8 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, r
 
     Returns {ok, outcome, code, text, first}. `outcome` is ok, skipped, refused, failed or off. `text` is for the person.
     `first` is False when an earlier push of this task ended with the same `code` and `text`: a caller shows
-    such a text once. Every outcome but off writes one audit row. The caller holds no repo lock and no DB transaction: with a
-    transaction open, nothing is pushed."""
+    such a text once. Every outcome but off writes one audit row; while Kill the amps holds, only the first does.
+    The caller holds no repo lock and no DB transaction: with a transaction open, nothing is pushed."""
     if conn.in_transaction:  # the audit write needs the lock; a rollback would drop the caller's work
         return {"ok": False, "outcome": "failed", "code": "IN_TRANSACTION", "first": True,
                 "text": "a database transaction is open; nothing was pushed"}
@@ -206,11 +212,12 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, r
     if outcome != "off":
         try:
             first = not _told_before(conn, pid, task_id, code, text)
-            db.begin_write(conn)
-            audit.record(conn, pid, ACTION, "task", task_id,
-                         {"task": task_id, "run": run_id, "commit": sha, "outcome": outcome, "code": code, "text": text},
-                         actor_type="moshpit", actor_id="moshpit")
-            conn.commit()
+            if first or text != KILLED:
+                db.begin_write(conn)
+                audit.record(conn, pid, ACTION, "task", task_id,
+                             {"task": task_id, "run": run_id, "commit": sha, "outcome": outcome, "code": code, "text": text},
+                             actor_type="moshpit", actor_id="moshpit")
+                conn.commit()
         except Exception as e:  # the push outcome stands; only the row is missing
             conn.rollback()
             log.warning("the audit row of a task push is missing: %s", type(e).__name__)
