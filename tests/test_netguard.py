@@ -67,6 +67,15 @@ def test_a_lookup_that_hangs_is_refused_as_not_resolved():
     assert why and "does not resolve" in why
 
 
+def test_every_host_is_refused_when_the_addresses_cannot_be_read(monkeypatch):
+    def unreadable():
+        raise OSError("getifaddrs failed")
+
+    monkeypatch.setattr(netguard, "own_addresses", unreadable)  # the operating system, at its boundary
+    why = refusal(ELSEWHERE)
+    assert why and "cannot read the addresses" in why
+
+
 def test_the_addresses_of_this_computer_include_loopback_and_a_network_address():
     found = netguard.own_addresses()
     assert "127.0.0.1" in found and LAN4 in found and len(found) == len(set(found))
