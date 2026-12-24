@@ -77,11 +77,21 @@ def _bare(host: str) -> str:
     return h.rstrip(".")
 
 
+def _binds(address: str) -> bool:
+    """Does the kernel take this as an address of this machine?"""
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind((address, 0))
+    except OSError:
+        return False
+    return True
+
+
 def _is_own(address: str, own: set) -> bool:
-    ip = ipaddress.ip_address(address.partition("%")[0])
+    ip = ipaddress.ip_address(address)
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return ip.is_loopback or ip.is_unspecified or (ip.version == 4 and ip.packed[0] == 0) or ip in own
+    return ip.is_loopback or ip.is_unspecified or (ip.version == 4 and ip.packed[0] == 0) or ip in own or _binds(str(ip))
 
 
 def _as_written(host: str, own: set) -> bool | None:
