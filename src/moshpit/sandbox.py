@@ -244,7 +244,7 @@ def protect(data_dir: Path | str, db_path: Path | str | None = None) -> None:
         _seat_dbs.append(Path(db_path).resolve())
 
 
-def _names_and_targets(paths: Sequence[Path]) -> list[Path]:
+def names_and_targets(paths: Sequence[Path]) -> list[Path]:
     """Each path as named and, when a symlink leads elsewhere, resolved. A path that leads to /dev/null (a config file
     switched off) is left out: it holds nothing, and every command may need /dev/null."""
     out: dict[Path, None] = {}
@@ -257,7 +257,7 @@ def _names_and_targets(paths: Sequence[Path]) -> list[Path]:
 
 def private_home_paths() -> list[Path]:
     """The operator's private home files: HIDDEN_IN_HOME, and the same tools' places below $XDG_CONFIG_HOME and at
-    $GH_CONFIG_DIR when set (an empty or relative value is ignored), see _names_and_targets. A $GH_CONFIG_DIR that is
+    $GH_CONFIG_DIR when set (an empty or relative value is ignored), see names_and_targets. A $GH_CONFIG_DIR that is
     or holds HOME gives only its GH_FILES, or no project command could run. A symlink inside a listed folder is not
     followed: its target is not on the list."""
     home = Path.home()
@@ -269,7 +269,7 @@ def private_home_paths() -> list[Path]:
         named += [Path(gh) / n for n in GH_FILES]
         if not Path(os.path.realpath(home)).is_relative_to(os.path.realpath(gh)):
             named.append(Path(gh))
-    return _names_and_targets(named)
+    return names_and_targets(named)
 
 
 def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
@@ -285,8 +285,8 @@ def claude_config_dirs(seat_dirs: Sequence[object] = ()) -> list[Path]:
 
 
 def hidden_config_paths(seat_dirs: Sequence[object] = ()) -> list[Path]:
-    """The HIDDEN_IN_CONFIG_DIR entries of every config dir, see _names_and_targets."""
-    return _names_and_targets([cfg / name for cfg in claude_config_dirs(seat_dirs) for name in HIDDEN_IN_CONFIG_DIR])
+    """The HIDDEN_IN_CONFIG_DIR entries of every config dir, see names_and_targets."""
+    return names_and_targets([cfg / name for cfg in claude_config_dirs(seat_dirs) for name in HIDDEN_IN_CONFIG_DIR])
 
 
 def _seat_config_dirs() -> list[object]:
@@ -709,7 +709,7 @@ _NODE_VERSION = re.compile(r"v?\d+(\.\d+)+", re.ASCII)
 
 def _in_tool_config(p: Path) -> bool:
     """Agent and tool config, also where a linked config folder leads: never a tool folder for a command."""
-    return _inside(p, _names_and_targets([Path.home() / ".claude", Path.home() / ".config"]))
+    return _inside(p, names_and_targets([Path.home() / ".claude", Path.home() / ".config"]))
 
 
 def toolchain_ro() -> list[Path]:
@@ -733,6 +733,26 @@ def toolchain_ro() -> list[Path]:
         lib = node.parent.parent / "lib"
         if not lib.is_symlink():
             out.append(lib)
+    return out
+
+
+def run_read_paths(workdir: str, own: Sequence[str], deny: Sequence[str], repo: str | None = None) -> list[str]:
+    """What the Bash of an agent run may read; the rest of the disk is hidden from it: the system dirs, the run's
+    `workdir` and `own` folders, and the tools of `toolchain_ro`. Links are followed first. BindRefused when the
+    workdir or an own folder is HOME, the root, above HOME, or in a `deny` path. A tool like that is left out, and so
+    is one inside the main checkout `repo`."""
+    home, closed = Path(os.path.realpath(Path.home())), names_and_targets([Path(d) for d in deny])
+    out = [d for d in (*SYSTEM_RO, "/etc", *SYSTEM_LINKS) if os.path.exists(d)]
+    for d in (workdir, *own):
+        real = Path(os.path.realpath(d))
+        if why := _unsafe_source(real, home, closed, inside_secret=True):
+            raise BindRefused(f"a folder of the run {why}")
+        out.append(str(real))
+    for tool in toolchain_ro():
+        real = Path(os.path.realpath(tool))
+        if not _unsafe_source(real, home, closed, inside_secret=True) and not (
+                repo and _inside(real, [Path(os.path.realpath(repo))])):
+            out.append(str(real))
     return out
 
 

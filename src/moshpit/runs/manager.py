@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, commands, db, models, sandbox, seats, stops
+from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -35,6 +35,7 @@ from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
+from moshpit.template import give_identity
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers.base import (
     Budget,
@@ -48,6 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
+from moshpit.workers.claude import sandbox_enabled
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -124,6 +126,10 @@ def bash_hint(allow: list[str]) -> str:
     cmds = [p[5:-1] for p in allow if p.startswith("Bash(") and p.endswith(")")]
     line = ("\n\nYour working directory is already set. Use Read, Glob and Grep to look at files, "
             "not Bash (no pwd, ls, cat or find).")
+    if sandbox_enabled():
+        line += (" Bash sees only this directory, the system folders and git, python, uv and node: the home folder is "
+                 "hidden. Read a file of the main branch with `git show`. If a tool is missing, say so: a person can "
+                 "add its path.")
     if "Bash" in allow:
         return line
     if cmds:
@@ -208,15 +214,29 @@ def decisions_block(repo) -> str:
 
 
 def _claude_binaries() -> list[Path]:
-    """The claude launcher on PATH and the folder of its real binary (for example ~/.local/share/claude)."""
+    """Every claude launcher on PATH and the folder of its real binary (for example ~/.local/share/claude, or the
+    @anthropic-ai folder of an npm install)."""
     import shutil
     out = []
-    found = shutil.which("claude")
-    if found:
-        out.append(Path(found))
-        real = Path(found).resolve()
-        out.append(real.parent.parent if real.parent.name == "versions" else real)
+    for folder in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        if folder and (found := shutil.which("claude", path=folder)):
+            real = Path(found).resolve()
+            npm = next((p for p in real.parents if p.name == "@anthropic-ai"), None)
+            out += [Path(found), npm or (real.parent.parent if real.parent.name == "versions" else real)]
     return out
+
+
+def ignored_env_files(repo: Path) -> tuple[str, ...]:
+    """The git-ignored `.env` and `.env.*` files of a main checkout, for the deny list of a run that works there."""
+    try:
+        r = gitsafe.run(repo, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", text=False)
+    except (OSError, ValueError):
+        r = None
+    if r is None or r.returncode != 0:
+        raise RunError(409, "ENV_FILES", "git cannot list the ignored files of the main checkout, so no run starts "
+                       "there: check the repo with `git status`")
+    names = [n for n in os.fsdecode(r.stdout).split("\0") if (n.rpartition("/")[2] + ".").startswith(".env.")]
+    return tuple(str(p) for p in sandbox.names_and_targets([repo.resolve() / n for n in names]))
 
 
 def _deploy_keys(c, data_dir) -> list[Path]:
@@ -1523,6 +1543,9 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
+        await asyncio.to_thread(give_identity, repo, e.project_id)
+        if not task:
+            denied += await asyncio.to_thread(ignored_env_files, repo)
         extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
@@ -1546,7 +1569,7 @@ class RunManager:
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if project["sandbox_hosts"] is None else tuple(json.loads(project["sandbox_hosts"])),
-            main_checkout=task is None, read_programs=programs)
+            main_checkout=task is None, read_programs=programs, repo=str(repo))
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,

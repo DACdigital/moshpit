@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import logging
 import re
 import subprocess
 from importlib import resources
@@ -11,6 +12,9 @@ from moshpit import branchname
 from moshpit.privacy import git_env, git_identity_args
 from moshpit.project_types import as_list
 from moshpit.safe_read import read_text_safe, write_new_under
+
+
+log = logging.getLogger(__name__)
 
 
 class TemplateError(Exception):
@@ -143,17 +147,27 @@ def _is_repo_top(repo: Path) -> bool:
 
 
 def ensure_identity(repo: Path, project_id: str) -> bool:
-    """Give the repo a neutral local git identity if it has none. Claude Code shows the repo's git user to every
-    agent, so a person's name there reaches the crew and its output. True when it was set.
+    """Give the repo a neutral local git name and email where it has none. Claude Code shows the repo's git user to every
+    agent, so a person's name there reaches the crew and its output, and the global git config is hidden from agents.
+    True when something was set.
     Only a path that is itself the top of a repo gets an identity: a plain directory inside another repo would
     otherwise write into that repo's config."""
     if not _is_repo_top(repo):
         return False
-    if git(repo, "config", "--local", "--get", "user.name", check=False).stdout.strip():
-        return False
-    git(repo, "config", "--local", "user.name", f"{project_id}-po")
-    git(repo, "config", "--local", "user.email", f"{project_id}-po@noreply.invalid")
-    return True
+    missing = {k: v for k, v in (("user.name", f"{project_id}-po"), ("user.email", f"{project_id}-po@noreply.invalid"))
+               if not git(repo, "config", "--local", "--get", k, check=False).stdout.strip()}
+    for key, value in missing.items():
+        git(repo, "config", "--local", key, value)
+    return bool(missing)
+
+
+def give_identity(repo: Path, project_id: str) -> None:
+    """ensure_identity at a run start: an agent cannot read the global git config, so its commits need an identity in
+    the repo. Never raises: another run may hold the config at this moment, and it sets the same."""
+    try:
+        ensure_identity(repo, project_id)
+    except (OSError, subprocess.CalledProcessError) as ex:
+        log.warning("the git identity of the repo could not be set: %s", type(ex).__name__)
 
 
 def git_init(repo: Path, project_id: str | None = None) -> None:

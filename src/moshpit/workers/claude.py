@@ -148,9 +148,10 @@ def forget_cli() -> None:
     _cli_path = None
 
 
-# The first CLI that keeps text in a prompt as text (`verbatim_prompts` in build_options). An older one ignores the
-# option without an error, so no run starts on it.
-MIN_CLI = (2, 1, 248)
+# The first CLI whose sandbox can close the whole disk and open single folders (the `filesystem` settings in
+# build_options): on an older one every command fails. It also keeps text in a prompt as text (`verbatim_prompts`), which
+# one before 2.1.248 does not, without an error. So no run starts on an older one.
+MIN_CLI = (2, 1, 284)
 _CLI_VERSION = re.compile(rb"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[ \r\n]|$)")
 CLI_VERSION_OUTPUT = 65536  # a CLI that writes more than this to `--version` is ended and refused
 
@@ -572,13 +573,12 @@ MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only revie
 def read_deny_rules(path: str) -> list[str]:
     """The Read deny rules of one absolute path. A directory takes `/**` for what is inside it; a file takes the
     path alone, because a pattern ending in `/**` matches only what is below a directory. A path that does not exist
-    yet (it may become either) takes both."""
+    yet (it may become either) takes both. A rule is a pattern, so a path with pattern characters (`app/[id]`) is also
+    given with these escaped: the Read tool needs that form, the Bash sandbox the plain one."""
     p = path.rstrip("/")
-    if os.path.isdir(p):
-        return [f"Read(/{p}/**)"]
-    if os.path.exists(p):
-        return [f"Read(/{p})"]
-    return [f"Read(/{p})", f"Read(/{p}/**)"]
+    ends = ["/**"] if os.path.isdir(p) else [""] if os.path.exists(p) else ["", "/**"]
+    escaped = re.sub(r"[\\*?\[\]{}!]", lambda m: "?" if m[0] == "\\" else "\\" + m[0], p)
+    return [f"Read(/{form}{end})" for form in dict.fromkeys((p, escaped)) for end in ends]
 
 
 def _loopback_host(host: str) -> bool:
@@ -823,10 +823,22 @@ class ClaudeAdapter:
             if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
                 raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
                                          "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
-            if spec.scratch:  # write and read its own folders; the others beside them stay closed
-                own = [p for p in (spec.scratch, spec.uv_cache) if p]
-                sandbox["filesystem"] = {"allowWrite": own, "allowRead": own,
-                                         "denyRead": [str(Path(spec.scratch).parent), *spec.closed_roots]}
+            # Bash sees no disk but this list; `deny_read` and the folders beside the run's own stay closed inside it.
+            own = [p for p in (spec.scratch, spec.uv_cache) if p]
+            try:
+                readable = project_sandbox.run_read_paths(spec.workdir, own, spec.deny_read, spec.repo)
+            except project_sandbox.BindRefused:
+                raise SandboxUnavailable("a folder of the run is or holds the home folder, or is a folder agents may not "
+                                         "read, so its commands cannot be isolated: move the project or the moshpit "
+                                         "data folder") from None
+            if _read_only(spec):
+                readable.append(run_env["CLAUDE_CODE_SHELL"])
+            path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)
+            if socat := shutil.which("socat", path=path):  # it also runs inside the sandbox, for the network
+                readable.append(os.path.realpath(socat))
+            beside = [str(Path(spec.scratch).parent)] if spec.scratch else []
+            sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
+                                     "denyRead": ["/", *beside, *spec.closed_roots]}
             kw["sandbox"] = sandbox
         if spec.scratch:  # the one place outside the workdir that the read tools may read
             merged = json.loads(settings or "{}")
