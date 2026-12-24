@@ -17,7 +17,7 @@ The hardened runner, `run_mirror`, `run_remote` and `run_agent`, is the one ever
   (`check_mirror`); `remote` also reaches the network through one pinned ssh (`ssh_command`);
 - `agent` is the only mode that touches a repo an agent can write, and it runs inside the project-command sandbox;
   `fetch_import`, the one fetch, keeps that rule: its upload side runs in the same sandbox;
-- git older than 2.40 is refused.
+- git older than 2.43 is refused.
 """
 
 import contextlib
@@ -299,11 +299,31 @@ def branch_sha(repo: Path | str, branch: str) -> str:
 
 
 def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool = True,
-        check: bool = False) -> subprocess.CompletedProcess:
+        check: bool = False, input: str | None = None) -> subprocess.CompletedProcess:
     """`git <args>` in `cwd` (default: the repo), pinned as above. Output is captured."""
     pre, env = pinned(repo, cwd)
     return subprocess.run(["git", "-C", str(cwd or repo), *pre, *args], capture_output=True, text=text, env=env,
-                          check=check)
+                          check=check, input=input)
+
+
+# What `git rev-parse --local-env-vars` lists and git_env keeps, and the namespace: inherited, they would point the
+# calls of `run_new` at another index, object store or set of refs.
+_LOCATION_ENV = frozenset({"GIT_CONFIG", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+                           "GIT_SHALLOW_FILE", "GIT_NAMESPACE"})
+
+
+def run_new(git_dir: Path, *args: str, work_tree: Path | None = None,
+            input: str | None = None) -> subprocess.CompletedProcess:
+    """`git <args>` on a git dir that moshpit is making and no agent can write yet: never call it on one later. The git
+    dir is named, so git cannot go up to the project's when it is not there yet."""
+    env = {k: v for k, v in git_env().items() if k not in _LOCATION_ENV}
+    env.update(GIT_DIR=str(git_dir), GIT_COMMON_DIR=str(git_dir))
+    if work_tree:
+        env["GIT_WORK_TREE"] = str(work_tree)
+    cwd = work_tree or git_dir.parent
+    return subprocess.run(["git", "-C", str(cwd), *no_programs(cwd, env), *args], capture_output=True, text=True,
+                          env=env, input=input)
 
 
 # Not `\b`: it also matches after each `-`, and a long value then takes minutes. NUL ends an entry of `config -z`.
@@ -327,7 +347,7 @@ def remote_token(repo: Path | str) -> bool:
 
 SSH = "/usr/bin/ssh"             # a test seam: only tests set it (a fake ssh)
 EXTRA_PROTOCOLS: tuple[str, ...] = ()  # a test seam: only tests set it, to ("file",) for file:// remotes
-MIN_GIT = (2, 40)                # GIT_ATTR_SOURCE and merge-tree --write-tree
+MIN_GIT = (2, 43)                # the oldest git the tests run on
 FIXED_PATH = "/usr/bin:/bin"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 KNOWN_PROTOCOLS = ("ssh", "file")
