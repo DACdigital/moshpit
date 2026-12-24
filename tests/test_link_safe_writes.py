@@ -61,7 +61,7 @@ def test_a_linked_evidence_folder_gets_no_file(tmp_path, outside, command):
     item = data / "evidence" / "demo" / "R-1"
     item.mkdir(parents=True)
     (item / "S1").symlink_to(outside)
-    spec = {"item": "R-1", "command": command, "pid": "demo", "scenarios": [{"id": "S1"}]}
+    spec = {"item": "R-1", "command": ["sh", "-c", command], "pid": "demo", "scenarios": [{"id": "S1"}]}
     with pytest.raises(ReadError):
         acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
     assert [p for p in outside.rglob("*") if p.is_file()] == []
@@ -148,7 +148,7 @@ def evidence_run(tmp_path, command):
     wt, data = tmp_path / "wt", tmp_path / "data"
     wt.mkdir()
     spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}],
-            "command": "printf %s {evidence} > where.txt && mkdir {evidence}/test-s1 && " + command}
+            "command": ["sh", "-c", "printf %s {evidence} > where.txt && mkdir {evidence}/test-s1 && " + command]}
     return acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
 
 
@@ -246,7 +246,7 @@ def test_old_runs_behind_a_linked_evidence_folder_are_not_removed(tmp_path, outs
     item = data / "evidence" / "demo" / "R-1"
     item.mkdir(parents=True)
     (item / "S1").symlink_to(outside)
-    spec = {"item": "R-1", "command": SKIPPED, "pid": "demo", "scenarios": [{"id": "S1"}]}
+    spec = {"item": "R-1", "command": ["sh", "-c", SKIPPED], "pid": "demo", "scenarios": [{"id": "S1"}]}
     out = acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
     assert out["scenarios"][0]["outcome"] == "not-run"  # nothing is written for it, only the old runs are looked at
     assert sorted(p.name for p in outside.iterdir()) == ["a", "b"]
