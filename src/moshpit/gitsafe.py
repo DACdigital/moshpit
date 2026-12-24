@@ -396,6 +396,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
     from moshpit.gates.errors import GateError
 
     def refuse(why: str) -> None:
+        why = why.encode(errors="replace").decode()  # a name or a text of the repo need not be UTF-8: the db needs it
         raise GateError(409, "GIT_FILTER_REFUSED", f"moshpit does not start in a project {why}")
 
     repo = Path(repo)
