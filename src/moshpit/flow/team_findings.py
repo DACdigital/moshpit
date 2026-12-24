@@ -129,7 +129,8 @@ def matching(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: 
     finding is still true, it is left out."""
     if not owns:
         return []
-    exact, inside = [], []
+    exact: list[dict] = []
+    inside: list[dict] = []
     for row in conn.execute("SELECT * FROM team_finding WHERE project_id = ? AND task_id != ? AND state = 'active'"
                             " AND base_commit IS NOT NULL ORDER BY rowid DESC", (project_id, task_id)):
         files = json.loads(row["files"])
