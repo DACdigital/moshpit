@@ -19,6 +19,8 @@ def git(*args):
 git_dir = git("rev-parse", "--absolute-git-dir").decode().strip()
 top = git("rev-parse", "--show-toplevel").decode().strip()
 project = os.path.dirname(open(os.path.join(git_dir, "objects/info/alternates")).read().strip())
+if os.listdir(os.path.join(project, "lfs")) != ["objects"]:
+    sys.exit("more of the project's LFS folder is shown than its objects")
 for path in git("ls-tree", "-r", "--name-only", "HEAD").decode().splitlines():
     blob = git("cat-file", "blob", "HEAD:" + path)
     if not blob.startswith(b"version https://git-lfs"):
@@ -84,6 +86,7 @@ def test_the_folder_has_the_content_and_names_what_the_project_does_not_have(lfs
     add_lfs_file(lfs_repo, "a.bin", b"real content\n")
     gone = add_lfs_file(lfs_repo, "with space.bin", b"never fetched\n", stored=False)
     install(lfs_repo, f"git-lfs smudge{skip} -- %f", f"git-lfs filter-process{skip}")
+    (lfs_repo / ".git/lfs/tmp").mkdir()  # not to be shown in the sandbox
     before = {p: p.read_bytes() for p in (lfs_repo / ".git/lfs").rglob("*") if p.is_file()}
     wt = WorktreeManager(lfs_repo).create_own("T-1")
     assert (wt.path / "a.bin").read_bytes() == b"real content\n"
@@ -96,7 +99,9 @@ def test_the_folder_has_the_content_and_names_what_the_project_does_not_have(lfs
 
 def test_without_the_standard_entries_in_the_project_nothing_is_written(lfs_repo):
     text = add_lfs_file(lfs_repo, "a.bin", b"real content\n")
-    install(lfs_repo, smudge="other-program %f")
+    install(lfs_repo)
+    for key in ("smudge", "process"):  # part of the standard entries (moshpit refuses another program outright)
+        run_git(lfs_repo, "config", "--unset", f"filter.lfs.{key}")
     wt = WorktreeManager(lfs_repo).create_own("T-1")
     assert (wt.path / "a.bin").read_text() == text and wt.lfs_missing == ()
     assert "lfs" not in (wt.path / ".git/config").read_text()

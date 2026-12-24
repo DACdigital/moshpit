@@ -367,7 +367,7 @@ def run_lfs(repo: Path, git_dir: Path, work_tree: Path, *args: str, timeout: flo
     common = repo / ".git"
     return sandbox.run_project_command(
         ["git", f"--git-dir={git_dir}", f"--work-tree={work_tree}", "lfs", *args], kind="git", cwd=work_tree,
-        timeout=timeout, ro=[common / "objects", common / "lfs"], rw=[git_dir])
+        timeout=timeout, ro=[common / "objects", common / "lfs" / "objects"], rw=[git_dir])
 
 
 # Not `\b`: it also matches after each `-`, and a long value then takes minutes. NUL ends an entry of `config -z`.
