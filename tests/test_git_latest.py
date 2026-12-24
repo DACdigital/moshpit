@@ -1,6 +1,7 @@
 """The latest git suite is left out only when the latest git is known to be the one the pytest job ran on."""
 
 import gzip
+import http.client
 import io
 import urllib.error
 
@@ -36,8 +37,9 @@ def test_the_suite_runs_unless_both_gits_of_the_runner_are_the_latest(tmp_path, 
 
 @pytest.mark.parametrize(("answer", "version"), [
     (gzip.compress(INDEX.encode()), "2.56.1"), (b"not gzip", None), (gzip.compress(INDEX.encode())[:20], None),
-    (gzip.compress(b"\xff\xfe"), None), (urllib.error.URLError("down"), None), (TimeoutError(), None)],
-    ids=["index", "not gzip", "cut short", "not text", "unreachable", "timeout"])
+    (gzip.compress(b"\xff\xfe"), None), (urllib.error.URLError("down"), None), (TimeoutError(), None),
+    (gzip.compress(INDEX.encode())[:10] + b"\xff" * 20, None), (http.client.IncompleteRead(b""), None)],
+    ids=["index", "not gzip", "cut short", "not text", "unreachable", "timeout", "damaged", "short answer"])
 def test_an_index_that_cannot_be_read_gives_no_version(monkeypatch, answer, version):
     def urlopen(url, timeout):
         assert url == git_latest.PACKAGES and timeout
@@ -76,4 +78,6 @@ def test_the_gate_relies_on_the_pytest_parts_only_when_each_printed_the_latest_g
     assert (status == 0) is ok
     assert (tmp_path / "summary").exists() is ok
     if ok:
-        assert (tmp_path / "summary").read_text() == "same git as the pytest job: 2.56.1\n"
+        # the git that ran is named, not only the one it was compared with
+        assert (tmp_path / "summary").read_text() == (
+            "relied on the pytest job: git 2.56.0, 2.56.1 (latest stable 2.56.1)\n")

@@ -72,6 +72,12 @@ def test_the_suite_jobs_that_run(event, latest_suite, jobs):
     assert suite_jobs(event, latest_suite) == jobs
 
 
+def test_the_gate_waits_for_every_job_it_reads_and_the_latest_git_job_runs_after_a_red_schema_check():
+    assert JOBS["git-matrix"]["needs"] == ["git-matrix-part", "git-matrix-latest-part", "pytest-part", "schema-versions"]
+    assert " ".join(JOBS["git-matrix-latest-part"]["if"].split()) == (
+        "!cancelled() && github.event_name == 'pull_request' && needs.schema-versions.outputs.latest_suite != 'false'")
+
+
 def test_the_latest_git_job_is_the_matrix_job_on_one_leg():
     whole, latest = JOBS["git-matrix-part"], JOBS["git-matrix-latest-part"]
     for key in ("name", "runs-on", "container", "defaults", "timeout-minutes", "steps"):
