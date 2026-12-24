@@ -365,6 +365,7 @@ def test_the_waiting_card_leads_to_the_command(server, open_home, width):
         "action": {"kind": "accept_command", "title": "1 ready task is waiting for you to accept the setup command",
                    "detail": f"Accept it under {commands.WHERE}.", "screen": None, "primary": None}}))
     page.reload()
+    review.wait_for()  # the button can show before the list has loaded, and does nothing until there is a card
     go = page.get_by_role("button", name="Show the command")
     go.click()
     until(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == "Commands to review",
@@ -449,17 +450,27 @@ def test_a_command_that_changed_after_the_question_is_not_removed_unseen(server,
     change(server[1])
     accept(server[1], "setup", "uv", "sync")
     page, _ = open_home()
+    if not redrawn:  # the page also loads the list by itself (once right after it opens): count those, to stop them
+        page.add_init_script("""
+            const real = window.fetch
+            window.listsOnTheWay = 0
+            window.holdList = false
+            window.fetch = (url, ...rest) => {
+                if (!String(url).endsWith('/commands')) return real(url, ...rest)
+                if (window.holdList) return Promise.reject(new Error('not yet'))
+                window.listsOnTheWay++
+                return real(url, ...rest).finally(() => window.listsOnTheWay--)
+            }""")
+        page.reload()
     page.get_by_role("button", name="Remove setup").click()
     yes = page.get_by_role("button", name="Yes, remove setup")
     yes.wait_for()
-    if not redrawn:  # the page also loads the list by itself: held back until the click has happened in the page
+    if not redrawn:  # no new load until the click, and none still on its way that could answer with the new words
         page.evaluate("""() => {
-            const real = window.fetch
-            let clicked = false
-            document.addEventListener('click', () => { clicked = true }, true)
-            window.fetch = (url, ...rest) => clicked || !String(url).endsWith('/commands')
-                ? real(url, ...rest) : Promise.reject(new Error('not yet'))
+            window.holdList = true
+            document.addEventListener('click', () => { window.holdList = false }, true)
         }""")
+        page.wait_for_function("window.listsOnTheWay === 0")
     accept(server[1], "setup", "make", "setup", offered=False)  # the store only: the page is not told
     if redrawn:
         something_happened(server)
