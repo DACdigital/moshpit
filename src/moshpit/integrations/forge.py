@@ -335,7 +335,7 @@ def refuse_credential(value) -> None:
         for v in value:
             refuse_credential(v)
     elif isinstance(value, str):
-        for text in (value, *_joined(value)):
+        for text in dict.fromkeys((value, *_joined(value))):  # each text once: most have no joiner
             if kind := push_scan.credential_in(text):
                 raise CredentialFound(kind)
 
@@ -343,8 +343,6 @@ def refuse_credential(value) -> None:
 def _joined(value: str) -> list[str]:
     """The text without its joiners; then the same with a space where a joiner stood right before the start of a key: a
     letter in front of the joiner is not a part of that key."""
-    if _ZWJ not in value:
-        return []
     parts = value.split(_ZWJ)
     text, stood = "".join(parts), set(accumulate(len(p) for p in parts[:-1]))
     cuts = [0, *(at for at in privacy.key_starts(text) if at in stood), len(text)]
