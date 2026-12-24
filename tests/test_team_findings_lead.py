@@ -112,3 +112,50 @@ class Fake:
 def test_the_tools_are_the_leads_and_only_when_on(lead, on, offered):
     assert TOOLS & {t.name for t in build_tools(Fake(on), lead=lead)} == offered
     assert TOOLS <= set(tool_names(True)) and not TOOLS & set(tool_names(False))
+
+
+@pytest.fixture
+def flow(build_api):
+    client, f = build_api()
+    with client:
+        yield f
+
+
+def test_a_run_that_is_not_the_lead_cannot_curate(flow):
+    refused = []
+
+    async def backend(client, text, tools):
+        for call in (tools.findings_list(), tools.finding_drop("F-1", "x"), tools.finding_merge("F-1", ["F-2"])):
+            with pytest.raises(PermissionError):
+                await call
+            refused.append(True)
+        assert not tools.lead_findings
+
+    flow.script.on["backend-dev"] = backend
+    tid = flow.plan_and_approve_specs()[0]
+    flow.until(lambda: flow.task(tid)["status"] == "ready", "ready")
+    flow.ok(flow.post("/build/dispatch"))
+    flow.until(lambda: len(refused) == 3, "refused")
+
+
+def test_the_lead_lists_drops_and_sees_the_count(flow):
+    flow.c.app.state.runs.data_dir.mkdir(parents=True, exist_ok=True)
+    (flow.c.app.state.runs.data_dir / "integrations.yaml").write_text("demo: {team_findings: {enabled: true}}")
+    with flow.c.app.state.flow.conn() as c:
+        for n in (1, 2, 3):
+            c.execute("INSERT INTO team_finding (project_id, id, task_id, run_id, agent_id, fact, checked, files,"
+                      " created_at) VALUES ('demo', ?, 'T-1', 'r', 'a', ?, 'ran', '[\"add.py\"]', '2026-01-01')",
+                      (f"F-{n}", f"fact {n}"))
+        c.commit()
+    seen = []
+
+    async def lead(client, text, tools):
+        if "## Team findings" in text:
+            seen.append((tools.lead_findings, await tools.findings_list(), await tools.finding_drop("F-1", "wrong")))
+
+    flow.script.on["lead"] = lead
+    agent = flow.sql("SELECT id FROM agent WHERE role_id = 'lead' AND def_status = 'active'")[0]["id"]
+    flow.ok(flow.post("/runs", {"agent_id": agent}), 201)
+    flow.until(lambda: seen, "the lead read the list")
+    on, listed, dropped = seen[0]
+    assert on and '"fact 2"' in listed and "[not merged]" in listed and "F-1 is dropped" in dropped
