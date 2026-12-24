@@ -11,11 +11,12 @@ PROFILE = ROOT / "packaging" / "apparmor" / "moshpit-bwrap"
 JOBS = [("tests.yml", "pytest"), ("fail-to-pass.yml", "fail-to-pass"), ("tests.yml", "apparmor-profile")]
 
 
-def readme_commands() -> list[str]:
+def readme_commands(part: int = 0) -> list[str]:
+    """The command blocks of the README part: 0 sets up, 1 undoes."""
     section = (ROOT / "README.md").read_text().split("\n### Linux sandbox\n")[1].split("\n### ")[0]
-    block = re.search(r"```sh\n(.*?)```", section, re.S)
-    assert block, "the Linux sandbox part of the README has no commands"
-    return block.group(1).strip().splitlines()
+    blocks = re.findall(r"```sh\n(.*?)```", section, re.S)
+    assert len(blocks) == 2, "the Linux sandbox part of the README gives the setup and how to undo it"
+    return blocks[part].strip().splitlines()
 
 
 def script(workflow: str, job: str) -> list[str]:
@@ -42,5 +43,14 @@ def test_ci_sets_the_sandbox_up_with_the_readme_commands_alone():
     for workflow, job in JOBS:
         lines = script(workflow, job)
         assert any(lines[i:i + len(wanted)] == wanted for i in range(len(lines))), (workflow, job)
-        others = [line for line in lines if line not in wanted and re.search(r"sysctl -w|apparmor_parser", line)]
+        others = [line for line in lines if line not in wanted + readme_commands(1) and re.search(r"sysctl -w|apparmor_parser", line)]
         assert not others, (workflow, job, others)
+
+
+def test_the_readme_says_what_the_profile_allows_and_ci_runs_the_undo():
+    readme = (ROOT / "README.md").read_text()
+    assert ("With this profile any program on the computer can get user namespaces through `bwrap`, which Ubuntu "
+            "blocks by default.") in readme
+    undo = readme_commands(1)
+    lines = script("tests.yml", "apparmor-profile")
+    assert any(lines[i:i + len(undo)] == undo for i in range(len(lines)))
