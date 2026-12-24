@@ -118,15 +118,16 @@ def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool 
                           check=check)
 
 
-_USERINFO = re.compile(r"\b([a-z][a-z0-9+-]*)://([^/\s]+)@", re.I)
+# Not `\b`: it also matches after each `-`, and a long value then takes minutes. NUL ends an entry of `config -z`.
+_USERINFO = re.compile(r"(?<![a-z0-9+-])([a-z][a-z0-9+-]*)://([^/\s\0]+)@", re.I)
 
 
 def remote_token(repo: Path | str) -> bool:
-    """Does an address in the repo's git config hold a password or token? A user name alone is none, except a long one
-    over HTTP: that is how a token without a user is written. False when the config cannot be read."""
+    """Does an address in the repo's git config, in any key or value, hold a password or token? A user name alone is
+    none, except a long one over HTTP: that is how a token without a user is written. False when the config cannot be
+    read."""
     try:
-        r = run(repo, "config", "--local", "-z", "--get-regexp",
-                r"^(remote\..*\.(url|pushurl)|url\..*\.(insteadof|pushinsteadof))$", text=False)
+        r = run(repo, "config", "--local", "-z", "--list", text=False)
     except (OSError, ValueError):
         return False
     return any(user.partition(":")[2] or (scheme.lower() in ("http", "https") and len(user) >= 20)
