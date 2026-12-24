@@ -1,10 +1,12 @@
 """moshpit takes a task's pull request out of draft when the task's merge gate opens. `gh`, the agents and the ssh in
 front of the server are fake; the app, the mirror and the server repo are real."""
 
+import asyncio
 import json
 
 import pytest
 
+from moshpit import audit
 from moshpit.flow import forge_flow
 from moshpit.integrations import forge as forge_calls
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
@@ -19,10 +21,17 @@ def readies(gh) -> int:
     return sum(1 for argv, _, _ in gh.calls if argv[1:3] == ["pr", "ready"])
 
 
-def gate(p, status, name="merge", task="T-1"):  # noqa: F811
+def gate(p, status, name="merge", task="T-1", head=None):  # noqa: F811
+    """A gate for `head`, else for the commit that was pushed."""
+    payload = json.dumps({"head": head or p.sha})
     p.sql("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode, status, created_at)"
-          f" SELECT 'p', 'AP-' || (COUNT(*) + 1), 'u' || COUNT(*), '{name}', 'x', '{task}', '{{}}', 'human', 'human', '{status}',"
+          f" SELECT 'p', 'AP-' || (COUNT(*) + 1), 'u' || COUNT(*), '{name}', 'x', '{task}', '{payload}', 'human', 'human', '{status}',"
           " 't' FROM approval")
+
+
+def push_failed(p):  # noqa: F811
+    audit.record(p.conn, "p", "forge push", "task", "T-1", {"code": "REMOTE_FAILED", "text": "Not pushed: x", "commit": p.sha})
+    p.conn.commit()
 
 
 def at_gate(p):  # noqa: F811
@@ -55,6 +64,9 @@ NOT_NOW = {
     "merged": lambda p: p.sql("UPDATE task SET status = 'done'"),
     "no pull request": lambda p: p.sql("UPDATE task SET pr_number = NULL, forge_state = NULL"),
     "not approved for the forge": lambda p: configure(p.data, "p", p.key, forge={**FORGE, "approved": None}),
+    "the commit at the gate is not on GitHub": lambda p: (p.sql("DELETE FROM approval"), gate(p, "open", head="b" * 40)),
+    "a gate that names no commit": lambda p: p.sql("UPDATE approval SET payload = '{}'"),
+    "the last push failed": lambda p: push_failed(p),
     **{k: OFF[k] for k in ("supervised", "push switched off", "gitlab")},
 }
 
@@ -74,7 +86,49 @@ def test_a_stop_is_no_failure(p):  # noqa: F811
     assert (p.row()["forge_state"], p.row()["forge_error"]) == ("pr_open", None) and p.notes() == []
 
 
+def test_after_a_push_that_failed_the_next_one_that_works_marks_it_ready(p):  # noqa: F811
+    at_gate(p)
+    old, p.sha = p.sha, p.imported(p.commit({"round2.txt": "x\n"}))
+    p.sql("DELETE FROM approval")
+    gate(p, "open")
+    assert p.ready() is None
+    [note] = p.notes()
+    assert note["text"] == ("The pull request is still a draft: the commit at the merge gate is not on GitHub yet. "
+                            "The next push or merge gate of this task tries again.")
+    assert p.push()["code"] == "OK" and p.sha != old
+    assert p.ready()["ok"] and readies(p.gh) == 1 and p.notes() == []
+
+
 # ---------------------------------------------------------------- a failure
+
+
+@pytest.mark.parametrize("state", ["closed", "merged"])
+def test_a_pull_request_that_a_person_closed_is_named_and_not_asked_for_again(p, state):  # noqa: F811
+    at_gate(p).gh.prs[0]["state"] = state
+    assert p.ready()["ok"] is False
+    rows = p.conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0]
+    assert p.ready() is None and readies(p.gh) == 1
+    assert p.conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == rows
+    assert [n["text"] for n in p.notes()] == [
+        "The pull request is closed on GitHub. moshpit does not open another one or change this one."]
+
+
+WHY = {
+    "a server error": ("gh: FAKE words (HTTP 502)", "GitHub did not do it (HTTP 502)"),
+    "an error of moshpit": (ValueError("FAKE words"), "moshpit could not mark it ready; the audit log says why"),
+}
+
+
+@pytest.mark.parametrize(("error", "says"), WHY.values(), ids=WHY)
+def test_the_page_says_why_a_ready_step_failed(p, error, says):  # noqa: F811
+    def broken(argv, **k):
+        raise error
+    at_gate(p)
+    if isinstance(error, str):
+        p.gh.fail["ready"] = (error, 1)
+    p.ready(p.gh if isinstance(error, str) else broken)
+    assert [n["text"] for n in p.notes()] == [
+        f"The pull request is still a draft: {says}. The next push or merge gate of this task tries again."]
 
 
 def test_a_failure_is_on_the_page_until_it_works(p):  # noqa: F811
@@ -82,7 +136,7 @@ def test_a_failure_is_on_the_page_until_it_works(p):  # noqa: F811
     assert p.ready()["ok"] is False
     [note] = p.notes()
     assert note["id"] == "T-1" and note["text"] == (
-        "The pull request is still a draft: GitHub did not do it (HTTP 502). The next push of this task tries again.")
+        "The pull request is still a draft: GitHub did not do it (HTTP 502). The next push or merge gate of this task tries again.")
     assert p.conn.execute("SELECT status FROM approval").fetchone()["status"] == "open"
     assert p.ready()["ok"] and p.notes() == []
 
@@ -126,6 +180,21 @@ def test_a_pull_request_that_comes_after_the_gate_is_marked_ready_too(app):
     app.ended_again(tid)
     app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
     assert len(app.gh.prs) == 1 and readies(app.gh) == 1
+
+
+@needs_sandbox
+def test_the_ready_step_waits_for_a_push_of_the_project(app):
+    app.gh.fail["ready"] = ("gh: Bad gateway (HTTP 502)", 1)
+    tid = build_one(app.f)[0]
+    app.f.until(app.gates, "the gate")
+    app.idle()
+    lock, calls = app.flow._push_locks["demo"], len(app.gh.calls)
+    app.f.c.portal.call(lock.acquire)  # a push runs
+    app.f.c.portal.call(app.flow.ready_held, "demo", tid)
+    app.f.c.portal.call(asyncio.sleep, 0.5)
+    assert len(app.gh.calls) == calls and app.flow.background
+    app.f.c.portal.call(lock.release)
+    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
 
 
 @needs_sandbox
