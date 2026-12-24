@@ -119,6 +119,12 @@ def test_an_unchanged_binary_and_an_empty_file(store):
     (repo / "empty").write_text("now full\n")
     commit(repo)
     assert seen(store, ["logo", "empty"]) == ["T-1"]
+    (repo / "gone").write_text("")
+    commit(repo)
+    add(store, "T-3", "gone")
+    (repo / "gone").unlink()  # no line differs, but the file is not on main
+    commit(repo)
+    assert seen(store, ["gone"]) == []
 
 
 def test_git_trouble_or_no_time_left_shows_nothing(store, monkeypatch):
