@@ -140,6 +140,45 @@ def test_while_a_stop_holds_nothing_is_posted_answered_or_resolved(proj, tmp_pat
     assert len(host.posted) == 2 and len(host.replies) == 2 and len(host.resolved) == 1
 
 
+@pytest.mark.parametrize("seen_by", ["the check before", "the check of each call"])
+def test_a_kill_between_a_post_and_its_resolve_only_delays_the_resolve(proj, tmp_path, seen_by):  # noqa: F811
+    host = FakeForge()
+
+    def post(uid, review):
+        return review_post.post_round(proj, tmp_path, "p", "T-1", uid, review, "task/T-1", host)["outcome"]
+    assert post("u1", CLEAN) == "posted"
+    if seen_by == "the check before":
+        real = host.post_review
+
+        def post_review(*a, **k):
+            stops.stop(proj, "p", stops.PROJECT)
+            proj.commit()
+            return real(*a, **k)
+        host.post_review = post_review
+    else:
+        host.resolve_threads = stopped
+    assert post("u2", APPROVE) == "held" and len(host.posted) == 2 and host.resolved == []
+    stops.lift(proj, "p")
+    proj.commit()
+    host.__dict__.pop("resolve_threads", None)
+    assert post("u2", APPROVE) == "posted" and len(host.posted) == 2 and len(host.resolved) == 1
+
+
+def stopped(*a, **k):
+    raise forge.Stopped()
+
+
+def test_a_kill_between_two_replies_sends_the_rest_later_and_none_twice(proj, tmp_path):  # noqa: F811
+    host = FakeForge()
+    review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CLEAN, "task/T-1", host)
+    real = host.reply
+    host.reply = lambda *a: stopped() if host.replies else real(*a)
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "task/T-1", host) == {"replied": 1, "held": True}
+    host.reply = real
+    assert review_post.reply_fixed(proj, "p", "T-1", "abc", "task/T-1", host) == {"replied": 1}
+    assert len({cid for _, cid, _ in host.replies}) == len(host.replies) == 2
+
+
 def test_a_stop_of_another_task_holds_nothing(proj, tmp_path):  # noqa: F811
     stops.stop_work(proj, "p", "T-2")
     assert review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CLEAN, "task/T-1", FakeForge())["outcome"] == "posted"
@@ -188,6 +227,28 @@ def test_kill_between_the_review_and_its_post_only_delays_it(build_flow, data_di
         f.c.portal.call(flow._replay_held)
         f.until(lambda: not flow.background, "the steps are over")
     assert len(gh.reviews) == 1 and f.sql("SELECT 1 FROM held_step") == []
+
+
+def test_a_reply_that_a_kill_held_goes_out_once_when_the_lead_starts(build_flow, data_dir):  # noqa: F811
+    f, host = build_flow, FakeForge()
+    flow = app(f, data_dir, "/no/such/key", None)
+    flow.forge_for = lambda project: host
+    tid = build_one(f)[0]
+    f.until(lambda: host.posted and not flow.background, "the approval is posted")
+    with flow.conn() as c:
+        review_post._save(c, "demo", tid, "u0", 5, 70, {0: 501}, [])  # an earlier round with one comment
+        stops.stop(c, "demo", stops.PROJECT)
+        c.commit()
+    f.c.portal.call(flow.reply_held, "demo", tid)
+    f.until(lambda: not flow.background, "the step is over")
+    assert host.replies == [] and [r["step"] for r in f.sql("SELECT step FROM held_step")] == ["reply_held"]
+    with flow.conn() as c:
+        stops.lift(c, "demo")
+        c.commit()
+    for _ in range(2):
+        f.c.portal.call(flow._replay_held)
+        f.until(lambda: not flow.background, "the steps are over")
+    assert [cid for _, cid, _ in host.replies] == [501] and f.sql("SELECT 1 FROM held_step") == []
 
 
 def test_the_project_page_shows_a_review_that_was_not_posted(build_flow, data_dir):  # noqa: F811
