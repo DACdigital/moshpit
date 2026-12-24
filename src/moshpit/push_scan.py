@@ -14,7 +14,6 @@ encoded, compressed or split over lines. A scan that cannot finish raises `ScanF
 """
 
 import re
-import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from time import monotonic
@@ -55,7 +54,13 @@ class _Git(Protocol):
     def __call__(self, *args: str, refs: list[str], max_output: int) -> str: ...
 
 
-def _git(run: Callable[..., subprocess.CompletedProcess], repo: Path | str) -> _Git:
+class _Done(Protocol):
+    """What a runner of `gitsafe` gives back: this module starts no process itself."""
+    returncode: int
+    stdout: str
+
+
+def _git(run: Callable[..., _Done], repo: Path | str) -> _Git:
     """The git calls of one scan, by a runner that kills git at its limits. All calls share the one time limit."""
     end = monotonic() + TIME_LIMIT_S
 
