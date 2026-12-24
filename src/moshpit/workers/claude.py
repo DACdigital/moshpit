@@ -141,6 +141,32 @@ def resolve_cli() -> str:
     return _cli_path
 
 
+def forget_cli() -> None:
+    """The next `resolve_cli` looks again. `_cli_path` has its links resolved, so an update that adds a file and moves
+    a link to it is not seen through it."""
+    global _cli_path
+    _cli_path = None
+
+
+# The first CLI that keeps text in a prompt as text (`verbatim_prompts` in build_options). An older one ignores the
+# option without an error, so no run starts on it.
+MIN_CLI = (2, 1, 248)
+_CLI_VERSION = re.compile(rb"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[ \r\n]|$)")
+CLI_VERSION_OUTPUT = 65536  # a CLI that writes more than this to `--version` is ended and refused
+
+
+async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float) -> bytes:
+    """What `--version` prints for the CLI a run would start: the same wrapper and env. b"" when there is no answer."""
+    try:
+        # The runner ends the whole process group at a limit and does not wait for a child that left the group.
+        ran = await asyncio.to_thread(
+            project_sandbox.run_host_group, [cli_path, "--version"], cwd=os.path.dirname(cli_path), env=env,
+            timeout=timeout, max_output=CLI_VERSION_OUTPUT)
+    except OSError:
+        return b""
+    return ran.stdout.encode() if ran.returncode == 0 else b""  # None: ended at a limit
+
+
 def _uid() -> int:
     return os.getuid()
 
@@ -661,6 +687,7 @@ class ClaudeAdapter:
     name = "claude"
     # The longest TMPDIR, in bytes, that the CLI's sandbox supports. A longer one is refused.
     max_scratch_bytes = 72
+    version_timeout_s = 30.0
 
     def __init__(self, client_factory: Callable[[ClaudeAgentOptions], Any] = ClaudeSDKClient,
                  cli_version: str | None = None):
@@ -830,12 +857,35 @@ class ClaudeAdapter:
         if self._active_on_session(session_id):
             raise RuntimeError(f"session {session_id} already has a process")  # one process per session
         sess = _Session(spec, session_id)
-        sess.client = self._factory(self.build_options(sess, resume))
+        options = self.build_options(sess, resume)
+        await self._require_new_cli(options)
+        sess.client = self._factory(options)
         await sess.client.connect()
         self._sessions[spec.run_id] = sess
         if spec.prompt:
             self._start_turn(sess, spec.prompt)
         return sess.handle
+
+    async def _require_new_cli(self, options: ClaudeAgentOptions) -> None:
+        """Read at every start: the CLI can be replaced while moshpit runs. Before refusing, the CLI is looked for again,
+        and `options` then names the one that was checked."""
+        async def version() -> tuple[int, ...] | None:
+            line = await cli_version_line(str(options.cli_path), options.env, self.version_timeout_s)
+            match = _CLI_VERSION.match(line)
+            return tuple(map(int, match.groups())) if match else None
+
+        found = await version()
+        if not found or found < MIN_CLI:
+            forget_cli()
+            cli = resolve_cli()
+            if cli != options.env["MOSHPIT_CHILD_CLI"]:  # the same file has just been asked
+                options.env["MOSHPIT_CHILD_CLI"] = cli
+                found = await version()
+        if found and found >= MIN_CLI:
+            return
+        have = ".".join(map(str, found)) if found else "one whose version cannot be read"
+        raise RuntimeError(f"moshpit needs claude CLI {'.'.join(map(str, MIN_CLI))} or later and would start {have}: "
+                           "run `uv sync` in moshpit, or `claude update` for your own CLI")
 
     def _active_on_session(self, session_id: str) -> bool:
         return any(s.handle.session_id == session_id and not s.closed for s in self._sessions.values())
