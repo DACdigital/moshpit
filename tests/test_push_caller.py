@@ -2,6 +2,8 @@
 start of the server after a push it ended. The app, the sandboxed import, the mirror and the server repo are real; the
 agents and the ssh in front of the server are fake. Keys are FAKE."""
 
+import asyncio
+import fcntl
 import json
 import threading
 
@@ -9,9 +11,11 @@ import pytest
 import yaml
 
 from moshpit import cli, db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
+from moshpit.flow.gitio import REPO_LOCK
 from moshpit.integrations import push, task_push
 from tests.conftest import fake_push_files, run_git
-from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
+from tests.flow_env import builder
+from tests.test_flow import GOOD_ADD, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_push import env  # noqa: F401  (fixture)
 from tests.test_push_task import BRANCH, FAKE_SSH, KEY, LS_REMOTE, PUSH, SERVER_MAIN, URL, w  # noqa: F401  (w is a fixture)
 from tests.waiting import until
@@ -284,6 +288,47 @@ def test_only_the_run_that_works_on_the_branch_asks_for_a_push(forge, monkeypatc
     forge.runs_ended()
     f.until(lambda: len(ended) >= 2, "both runs told the flow")
     assert asked == [(tid, forge.run_of(tid))]
+
+
+@needs_sandbox
+def test_a_push_that_waits_for_a_busy_mirror_stops_nothing_else(forge, monkeypatch):
+    """A setup in another process can hold the mirror for minutes. The server answers, the database takes a write and the
+    repo lock is free all that time."""
+    f, go, waits, real = forge.f, threading.Event(), threading.Event(), mirror_import.import_task
+    free: dict = {}
+
+    def import_task(*a, **k):
+        waits.set()
+        return real(*a, **k)
+    monkeypatch.setattr(mirror_import, "import_task", import_task)
+
+    def others():
+        free["answers"] = f.get("/next").status_code == 200
+        with f.c.app.state.flow.conn() as c:
+            db.begin_write(c)
+            c.rollback()
+        free["database"] = True
+        with REPO_LOCK:
+            free["repo lock"] = True
+    build = builder({"add.py": GOOD_ADD})
+
+    async def dev(*a):
+        while not go.is_set():
+            await asyncio.sleep(0.02)
+        await build(*a)
+    f.script.on["backend-dev"] = dev
+    tid = f.plan_and_approve_specs()[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    with open(mirror.lock_path(forge.data, "demo"), "rb+") as held_outside:
+        fcntl.flock(held_outside, fcntl.LOCK_EX)
+        go.set()
+        assert waits.wait(30)
+        t = threading.Thread(target=others, daemon=True)
+        t.start()
+        t.join(20)
+        assert free == {"answers": True, "database": True, "repo lock": True} and not forge.rows()
+    f.until(lambda: forge.branch(tid) == forge.head(tid), "pushed when the mirror was free")
 
 
 @needs_sandbox
