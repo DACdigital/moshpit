@@ -679,7 +679,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
         if not p.is_dir():
             continue
         rp = p.resolve()  # the operator's PATH: a symlink is judged by where it leads, and that is bound (by fd)
-        if _inside(rp, [home / ".claude", home / ".config"]):  # agent and tool config: never a tool dir for a command
+        if _in_tool_config(rp):
             continue
         if rp in (home, Path("/")) or _inside(rp, secrets) or any(s.is_relative_to(rp) for s in secrets if rp != s):
             continue
@@ -689,9 +689,15 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
             if not bind_fd(str(rp), source="PATH dir", writable=False, refuse=False, holds_secret=True,
                            inside_secret=True):
                 continue
-        visible_path.append(d)
+        visible_path.append(str(rp))  # where it is bound: a link on the way there does not exist in the sandbox
     for tree in toolchain_ro():  # moshpit's own list; uv may link its pythons: judged by where they lead
-        bind_fd(str(Path(tree).resolve()), source="toolchain", writable=False, refuse=False, holds_secret=True,
+        try:
+            rp = Path(tree).resolve()
+        except RuntimeError:  # a link loop: the tool is missing
+            continue
+        if _inside(rp, checkouts):
+            continue
+        bind_fd(str(rp), source="toolchain", writable=False, refuse=False, holds_secret=True,
                 inside_secret=True)
     for ro_tree in ro:  # a read-only tree that is HOME, a secret, holds one or is inside a HOME secret is skipped; a
         # symlink in its path is refused. A tree the operator keeps under the data dir (a repo there) is bound.
@@ -722,13 +728,36 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     return a
 
 
+_NODE_VERSION = re.compile(r"v?\d+(\.\d+)+", re.ASCII)
+
+
+def _in_tool_config(p: Path) -> bool:
+    """Agent and tool config, also where a linked config folder leads: never a tool folder for a command."""
+    return _inside(p, _names_and_targets([Path.home() / ".claude", Path.home() / ".config"]))
+
+
 def toolchain_ro() -> list[Path]:
-    """Read-only trees every project command may see besides the system dirs and PATH: the python builds that uv
-    manages (a project's .venv/bin/python links into them) and the Playwright browsers. None holds a credential.
-    A fixed list: no env var or config adds a bind, so nothing hidden can be re-exposed from outside the code.
-    Other caches and tools are the call site's own `ro`."""
+    """The one list of tool paths for every sandbox, read-only, besides the system dirs: the python builds that uv
+    manages (a project's .venv/bin/python links into them), the Playwright browsers, `uv` and `uvx` as single files
+    (their folder can hold anything), and the active node: `bin` and `lib` (npm) of its version folder. A node in a
+    folder that is not named after a version is left out: that folder can hold other things too. So is a `lib` that
+    is a link, and a tool under agent or tool config.
+    The names are fixed; only the operator's PATH says where uv and node are. Other caches and tools are the call
+    site's own `ro`."""
     home = Path.home()
-    return [home / ".local/share/uv/python", home / ".cache/ms-playwright"]
+    out = [home / ".local/share/uv/python", home / ".cache/ms-playwright"]
+    # An empty or relative entry means "the folder moshpit happens to be in": never a tool folder.
+    path = ":".join(d for d in os.environ.get("PATH", DEFAULT_PATH).split(":") if d.startswith("/"))
+    found = {name: Path(exe).resolve() for name in ("uv", "uvx", "node") if (exe := shutil.which(name, path=path))}
+    found = {name: exe for name, exe in found.items() if not _in_tool_config(exe)}
+    node = found.pop("node", None)
+    out.extend(found.values())
+    if node and node.parent.name == "bin" and _NODE_VERSION.fullmatch(node.parent.parent.name):
+        out.append(node.parent)
+        lib = node.parent.parent / "lib"
+        if not lib.is_symlink():
+            out.append(lib)
+    return out
 
 
 def python_runtime() -> list[Path]:
