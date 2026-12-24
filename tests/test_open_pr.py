@@ -68,7 +68,7 @@ def already_in_the_servers_main(w):  # noqa: F811
 @pytest.mark.parametrize("work", [no_commit, no_commit_and_main_is_ahead, already_in_the_servers_main])
 def test_a_branch_with_nothing_of_its_own_waits_for_its_first_commit(w, work):  # noqa: F811
     p = pushed(w, work(w))
-    assert p.open() is None and p.open() is None and p.gh.calls == []
+    assert p.open()["kind"] == "empty" and p.open() is None and p.gh.calls == []
     assert p.notes() == [] and p.row()["forge_error"] is None
     assert p.conn.execute("SELECT COUNT(*) FROM audit_event WHERE action = 'forge pr'").fetchone()[0] == 1  # told once
     p.sha = w.imported(w.commit({"new.txt": "x\n"}))
@@ -253,6 +253,32 @@ def test_a_run_that_ends_opens_the_pull_request_and_a_kill_only_delays_it(forge,
 
 
 @needs_sandbox
+def test_an_open_page_hears_of_a_run_without_a_commit(forge, monkeypatch):  # noqa: F811
+    """After the event of the push the page shows the task; the next event takes it away."""
+    f, gh, seen = forge.f, FakeGh(), []
+    flow = f.c.app.state.flow
+    publish = flow.bus.publish
+
+    def told(e):
+        if e["kind"] == "push" or "push" in [k for k, _ in seen]:
+            seen.append((e["kind"], bool(f.sql("SELECT 1 FROM audit_event WHERE action = 'forge pr'"))))
+        publish(e)
+    monkeypatch.setattr(flow.bus, "publish", told)
+    flow.pr_runner = gh
+    configure(forge.data, "demo", forge.key)
+    f.ok(f.c.put("/v1/projects/demo/autonomy", json={"autonomy": "autonomous"}))
+
+    async def nothing(client, text, tools):
+        await tools.done("nothing to change", [])
+    f.script.on["backend-dev"] = nothing
+    tid = f.plan_and_approve_specs()[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: ("task", True) in seen, "the task is told after the step was skipped")
+    assert [c for c, _, _ in gh.calls if c[1] == "api"] == []
+
+
+@needs_sandbox
 def test_a_refused_push_opens_no_pull_request(forge):  # noqa: F811
     f, gh = forge.f, FakeGh()
     f.c.app.state.flow.pr_runner = gh
@@ -264,4 +290,5 @@ def test_a_refused_push_opens_no_pull_request(forge):  # noqa: F811
     forge.runs_ended()
     names = lambda: [getattr(t.get_coro(), "__name__", "") for t in list(f.c.app.state.flow.background)]  # noqa: E731
     f.until(lambda: "_push_task" not in names(), "the step is over")
-    assert forge.rows()[0]["code"] == "HOST_NOT_CONFIRMED" and gh.calls == []
+    assert forge.rows()[0]["code"] == "HOST_NOT_CONFIRMED"
+    assert [c for c, _, _ in gh.calls if c[1] == "api"] == []  # `gh pr list` is the review's own search

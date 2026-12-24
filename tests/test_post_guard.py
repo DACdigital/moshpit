@@ -1,0 +1,204 @@
+"""What leaves for a git host as text is checked for credentials, and nothing leaves while a person's stop holds. The
+hosts are fake; keys are FAKE and built from parts."""
+
+import json
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from moshpit import stops
+from moshpit.integrations import forge, review_post
+from tests.forge_helpers import scoped_github, scoped_gitlab, write_token
+from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
+from tests.test_gitlab import FakeGlab
+from tests.test_open_pr import FORGE, configure
+from tests.test_review_post import APPROVE, FakeForge, StatefulGh, proj  # noqa: F401  (proj is a fixture)
+
+KEY = "gh" + "p_" + "Fake0" * 8
+ZWJ = "\u200d"
+CLEAN = {"verdict": "changes", "summary": "Fix it.", "findings": [
+    {"severity": "blocking", "file": "a.py", "line": 2, "text": "Bad."},
+    {"severity": "nit", "file": None, "line": None, "text": "Name."}]}
+
+
+def with_key(where):
+    r = json.loads(json.dumps(CLEAN))
+    if where == "summary":
+        r["summary"] = f"see {KEY}"
+    else:
+        r["findings"][int(where)]["text"] = f"see {KEY}"
+    return r
+
+
+# ---------------------------------------------------------------- the one place all calls go through
+
+
+PAYLOADS = {
+    "title": {"title": KEY, "body": "x"}, "body": {"title": "x", "body": f"a\n{KEY}\nb"},
+    "inline comment": {"body": "x", "comments": [{"path": "a.py", "body": f"use {KEY}"}]},
+    "a path": {"body": "x", "comments": [{"path": f"{KEY}/a.py", "body": "x"}]},
+    "a new field": {"body": "x", "later": {"deep": [KEY]}},
+    "a key with an invisible character": {"body": KEY[:9] + ZWJ + KEY[9:]},
+}
+
+
+@pytest.mark.parametrize("tool", ["gh", "glab"])
+@pytest.mark.parametrize("payload", PAYLOADS.values(), ids=PAYLOADS)
+def test_no_call_starts_with_a_credential_in_its_text(tmp_path, tool, payload):
+    with pytest.raises(forge.CredentialFound) as e:
+        forge.run_tool(lambda *a, **k: pytest.fail("called"), tool, ["api", "x", "--input", "-"], stdin=json.dumps(payload),
+                       token="FAKE", data_dir=tmp_path)
+    assert KEY[:12] not in str(e.value) and "GitHub token" in str(e.value)
+
+
+def test_a_commit_id_is_no_credential(tmp_path):
+    ran = []
+    forge.run_tool(lambda *a, **k: ran.append(1), "gh", ["api", "x", "--input", "-"],
+                   stdin=json.dumps({"body": "Fixed in " + "a1" * 20}), token="FAKE", data_dir=tmp_path)
+    assert ran == [1]
+
+
+@pytest.mark.parametrize("host", [scoped_github, scoped_gitlab])
+def test_a_reply_with_a_credential_is_not_sent(host):
+    posts = []
+
+    def run(argv, stdin=None, **k):
+        posts.extend([stdin] if stdin else [])
+        return subprocess.CompletedProcess(argv, 0, json.dumps([{"id": "d1", "notes": [{"id": 9}]}]), "")
+    with pytest.raises(forge.CredentialFound):
+        host(run).reply(5, 9, f"Fixed with {KEY}")
+    assert posts == []
+
+
+# ---------------------------------------------------------------- a review round
+
+
+def hosts(name):
+    """(host, how many posts it got)"""
+    if name == "github":
+        gh = StatefulGh()
+        return scoped_github(gh), lambda: len(gh.reviews)
+    lab = FakeGlab(diff_pages=[[{"old_path": "a.py", "new_path": "a.py", "diff": "@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n"}]])
+    return scoped_gitlab(lab), lambda: sum(1 for method, _, _ in lab.calls if method == "POST")
+
+
+def task(conn):
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, description, status, branch, created_by,"
+                 " created_at) VALUES ('p', 'T-1', 'tu', 'PH', 'Add login', 'd', 'review', 'task/T-1', 'm', 't')")
+    conn.commit()
+
+
+@pytest.mark.parametrize("name", ["github", "gitlab"])
+@pytest.mark.parametrize("where", ["summary", "0", "1"])
+def test_a_round_with_a_credential_is_kept_and_named_but_no_part_is_posted(proj, tmp_path, name, where):  # noqa: F811
+    task(proj)
+    host, posts = hosts(name)
+    out = review_post.post_round(proj, tmp_path, "p", "T-1", "u1", with_key(where), "task/T-1", host)
+    assert out["outcome"] == "credential" and posts() == 0
+    assert forge.load_review(forge.review_path(tmp_path, "p", "T-1", "u1")) == with_key(where)  # not lost
+    [note] = review_post.not_posted(proj, "p")
+    assert (note["id"], note["title"]) == ("T-1", "Add login") and "GitHub token" in note["text"]
+    told = json.dumps([dict(r) for r in proj.execute("SELECT * FROM audit_event")]) + json.dumps([out, note])
+    assert KEY not in told
+    assert review_post.post_round(proj, tmp_path, "p", "T-1", "u2", CLEAN, "task/T-1", host)["outcome"] == "posted"
+    assert posts() > 0 and review_post.not_posted(proj, "p") == []
+
+
+# ---------------------------------------------------------------- a stop
+
+
+HOLDS = {
+    "kill": (lambda c: stops.stop(c, "p", stops.PROJECT), lambda c: stops.lift(c, "p")),
+    "task stopped": (lambda c: stops.stop_work(c, "p", "T-1"), lambda c: stops.lift_work(c, "p", "T-1")),
+    "paused": (lambda c: c.execute("INSERT INTO dispatch_state (project_id, paused_at) VALUES ('p', 't')"),
+               lambda c: c.execute("DELETE FROM dispatch_state")),
+}
+
+
+@pytest.mark.parametrize(("hold", "lift"), HOLDS.values(), ids=HOLDS)
+def test_while_a_stop_holds_nothing_is_posted_answered_or_resolved(proj, tmp_path, hold, lift):  # noqa: F811
+    host = FakeForge()
+
+    def post(uid, review):
+        return review_post.post_round(proj, tmp_path, "p", "T-1", uid, review, "task/T-1", host)["outcome"]
+
+    def reply():
+        return review_post.reply_fixed(proj, "p", "T-1", "abc", "task/T-1", host).get("held", False)
+    assert post("u1", CLEAN) == "posted"
+    hold(proj)
+    proj.commit()
+    host.find_pr = lambda b: pytest.fail("the host was asked")
+    assert post("u2", APPROVE) == "held" and reply() is True
+    assert post("u1", APPROVE) == "held"  # already posted: its resolve waits too
+    assert len(host.posted) == 1 and host.replies == [] and host.resolved == []
+    lift(proj)
+    proj.commit()
+    del host.find_pr
+    assert reply() is False and post("u2", APPROVE) == "posted" and post("u2", APPROVE) == "posted"
+    assert len(host.posted) == 2 and len(host.replies) == 2 and len(host.resolved) == 1
+
+
+def test_a_stop_of_another_task_holds_nothing(proj, tmp_path):  # noqa: F811
+    stops.stop_work(proj, "p", "T-2")
+    assert review_post.post_round(proj, tmp_path, "p", "T-1", "u1", CLEAN, "task/T-1", FakeForge())["outcome"] == "posted"
+
+
+# ---------------------------------------------------------------- in the app
+
+
+def app(f, data, key, runner):
+    """The app posts through its own host code; only the start of `gh` is fake."""
+    (data / "known_hosts").mkdir(mode=0o700, exist_ok=True)
+    configure(data, "demo", key, forge=FORGE)
+    write_token(data)
+    f.c.app.state.flow.pr_runner = runner
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "Looks good.", [])
+    f.script.on["reviewer"] = reviewer
+    return f.c.app.state.flow
+
+
+@pytest.mark.parametrize("during", [1, 2, 3, 4])
+def test_kill_between_the_review_and_its_post_only_delays_it(build_flow, data_dir, during):  # noqa: F811
+    """`during`: Kill is pressed during this call to the host. The 4th is the post itself."""
+    f, gh, n = build_flow, StatefulGh(), SimpleNamespace(calls=0, at_kill=None)
+
+    def runner(argv, **k):
+        n.calls += 1
+        out = gh(argv, **k)
+        if n.at_kill is None and n.calls == during:
+            with flow.conn() as c:
+                stops.stop(c, "demo", stops.PROJECT)
+                c.commit()
+            n.at_kill = n.calls
+        return out
+    flow = app(f, data_dir, "/no/such/key", runner)
+    build_one(f)
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = 'post_held'") or len(gh.reviews) == 1, "held or posted")
+    f.until(lambda: not flow.background, "the steps are over")
+    assert n.calls == n.at_kill  # no call after the Kill
+    assert len(gh.reviews) == (1 if during == 4 else 0)
+    with flow.conn() as c:
+        stops.lift(c, "demo")
+        c.commit()
+    for _ in range(2):  # a second replay posts nothing more
+        f.c.portal.call(flow._replay_held)
+        f.until(lambda: not flow.background, "the steps are over")
+    assert len(gh.reviews) == 1 and f.sql("SELECT 1 FROM held_step") == []
+
+
+def test_the_project_page_shows_a_review_that_was_not_posted(build_flow, data_dir):  # noqa: F811
+    f, gh = build_flow, StatefulGh()
+    app(f, data_dir, "/no/such/key", gh)
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", f"see {KEY}", [])
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.get("/next").json()["not_pushed"], "the note")
+    [note] = f.get("/next").json()["not_pushed"]
+    assert note["id"] == tid and "The review was not posted" in note["text"] and KEY not in note["text"]
+    assert gh.reviews == [] and len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 1

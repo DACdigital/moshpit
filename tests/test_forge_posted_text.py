@@ -193,9 +193,9 @@ TOOLS = {"gh", "glab"}
 
 
 def _round_the_function(source: str) -> list[int]:
-    """Lines that start gh or glab, or build their env, outside `run_tool`."""
+    """Lines that start gh or glab, or build their env, outside `run_tool` and `asked_first`, which wraps its runner."""
     tree = ast.parse(source)
-    inside = {n for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "run_tool" for n in ast.walk(f)}
+    inside = {n for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name in ("run_tool", "asked_first") for n in ast.walk(f)}
     bad = []
     for node in ast.walk(tree):
         if node in inside or not isinstance(node, ast.Call):
