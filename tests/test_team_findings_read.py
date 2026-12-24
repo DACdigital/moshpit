@@ -4,7 +4,7 @@ import pytest
 
 from moshpit import db
 from moshpit.flow import team_findings
-from moshpit.flow.gitio import git
+from moshpit.flow.gitio import branch_sha, git
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 
@@ -57,6 +57,7 @@ def test_exact_files_come_first_then_folders_newest_first(store):
     add(store, "T-3", "a.py")
     add(store, "T-4", "pkg/c.py", "a.py")
     assert seen(store, ["pkg", "a.py"]) == ["T-4", "T-3", "T-1", "T-2"]
+    assert seen(store, ["./a.py", "pkg"]) == ["T-4", "T-3", "T-1", "T-2"]  # owns stored before the cleaning rule
     (first,) = read(store, ["pkg/c.py"])
     assert (first["id"], first["matched"], first["fact"]) == ("F-4", ["pkg/c.py"], "it works")
 
@@ -66,6 +67,10 @@ def test_what_is_left_out(store):
     add(store, "T-2", "a.py")
     add(store, "T-9", "a.py")  # the reading task's own
     conn = store[0]
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('other', 'o', 'O', 'r', 'now')")
+    conn.execute("INSERT INTO team_finding (project_id, id, task_id, run_id, agent_id, fact, checked, files, created_at,"
+                 " base_commit) SELECT 'other', id, task_id, run_id, agent_id, fact, checked, files, created_at,"
+                 " base_commit FROM team_finding WHERE task_id = 'T-2'")
     assert seen(store, ["a.py"]) == ["T-2"]
     assert seen(store, []) == [] and seen(store, None) == [] and seen(store, ["pkg"]) == []
     conn.execute("UPDATE team_finding SET state = 'dropped'")
@@ -116,20 +121,24 @@ def test_an_unchanged_binary_and_an_empty_file(store):
     assert seen(store, ["logo", "empty"]) == ["T-1"]
 
 
-def test_git_trouble_or_no_time_left_shows_nothing(store):
+def test_git_trouble_or_no_time_left_shows_nothing(store, monkeypatch):
     add(store, "T-1", "a.py")
     assert seen(store, ["a.py"], budget_s=0) == []
     store[0].execute("UPDATE team_finding SET base_commit = ?", ("0" * 40,))
     assert seen(store, ["a.py"]) == []
     assert team_findings.matching(store[0], str(store[1]), "gone", "demo", "T-9", ["a.py"]) == []
+    monkeypatch.setenv("PATH", "/nonexistent")  # git itself cannot start
+    assert seen(store, ["a.py"]) == []
 
 
 def test_only_the_newest_matches_are_checked(store):
     for n in range(22):
         add(store, f"T-{n + 100}", "a.py")
-    assert len(read(store, ["a.py"])) == 20
+    assert seen(store, ["a.py"]) == [f"T-{n + 100}" for n in range(21, 1, -1)]
 
 
 def test_a_git_call_over_its_time_is_a_git_failure(repo):
     with pytest.raises(GateError, match="timed out"):
         git(repo, "log", timeout=1e-9)
+    with pytest.raises(GateError, match="timed out"):
+        branch_sha(repo, "main", timeout=1e-9)
