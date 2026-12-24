@@ -1,25 +1,13 @@
 """An agent proposes a prompt change with its tool, a person sees all of it and decides, and the next run gets the text.
 On a phone and on a desktop, on the real server with a fake agent SDK."""
 
-import asyncio
-from concurrent.futures import ThreadPoolExecutor
-
-import pytest
-
-from moshpit.flow.gitio import REPO_LOCK
-from moshpit.workers.mcp import build_tools
 from tests.conftest import run_git
+from tests.test_prompt_proposal_tool import caller
 from tests.test_ui_prompt_edit import ROLE_FILE, browser, page, site  # noqa: F401
 from tests.waiting import until
 
 PROMPT = "/v1/projects/demo/prompts/role/backend-dev"
 WORKER = "A-05"
-
-
-def answer(tool, args):
-    """In its own thread: playwright keeps an event loop in this one."""
-    with ThreadPoolExecutor(1) as pool:
-        return pool.submit(lambda: asyncio.run(tool.handler(args))).result(timeout=30)
 
 
 def set_gate(site, mode):  # noqa: F811
@@ -38,13 +26,7 @@ def tool(site, lead=False):  # noqa: F811
         until(lambda: len(site.sdk.clients) > before, "the lead client")
     else:
         site.next_prompt(WORKER)
-    run = site.sdk.clients[-1].options.mcp_servers["moshpit"]["tools"]
-    found = {t.name: t for t in build_tools(run, lead, "lead" if lead else "backend-dev")}["moshpit_propose_prompt"]
-
-    def call(text, reason="two bugs came back", kind="role", id="backend-dev"):
-        out = answer(found, {"kind": kind, "id": id, "text": text, "reason": reason})
-        return out["content"][0]["text"], bool(out.get("is_error"))
-    return call
+    return caller(site.sdk.clients[-1], lead)
 
 
 def now(site):  # noqa: F811
@@ -123,49 +105,3 @@ def test_a_change_applied_without_a_person_is_shown_and_undone(site, page):  # n
     dialog.get_by_role("button", name="Reverse").click()
     expect(c.locator(".verdict")).to_have_text("reversed")
     assert now(site)["text"] == old
-
-
-def test_the_agent_hears_who_decides_and_why_a_proposal_is_refused(site):  # noqa: F811
-    set_gate(site, "auto")
-    call = tool(site)
-    said, error = call("New text.")
-    assert not error and "lead" in said and "Nothing has changed yet" in said
-    for kw, word in (({"text": "Again."}, "AP-1"), ({"text": "x", "id": "reviewer"}, "tell the lead"),
-                     ({"text": "a\u200bb", "kind": "agent", "id": WORKER}, "U+200B")):
-        said, error = call(**kw)
-        assert error and word in said, said
-
-
-def test_the_lead_can_propose_for_the_source_fetcher_but_the_fetcher_cannot(site):  # noqa: F811
-    call = tool(site, lead=True)
-    said, error = call("Read one page at a time.", id="fetcher")
-    assert not error and "human" in said, said
-
-
-def test_a_proposal_that_waits_for_the_repo_does_not_stop_the_other_runs(site):  # noqa: F811
-    site.next_prompt(WORKER)
-    run = site.sdk.clients[-1].options.mcp_servers["moshpit"]["tools"]
-    order = []
-
-    async def propose():
-        order.append((await run.propose_prompt("role", "backend-dev", "New text.", "why"))[:4])
-
-    async def another_run():
-        order.append("other")
-        REPO_LOCK.release()  # only now can the proposal go on
-
-    async def both():
-        await asyncio.wait_for(asyncio.gather(propose(), another_run()), 30)
-    with ThreadPoolExecutor(1) as pool:  # the lock belongs to the thread that takes it
-        pool.submit(lambda: (REPO_LOCK.acquire(), asyncio.run(both()))).result(timeout=60)
-    assert order == ["other", "AP-1"]
-
-
-@pytest.mark.parametrize("missing", ["kind", "id", "text", "reason"])
-def test_a_call_without_a_field_is_an_error_the_agent_can_read(site, missing):  # noqa: F811
-    site.next_prompt(WORKER)
-    run = site.sdk.clients[-1].options.mcp_servers["moshpit"]["tools"]
-    t = {x.name: x for x in build_tools(run, False, "backend-dev")}["moshpit_propose_prompt"]
-    args = {"kind": "role", "id": "backend-dev", "text": "New.", "reason": "why"}
-    del args[missing]
-    assert answer(t, args)["is_error"]
