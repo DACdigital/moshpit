@@ -14,6 +14,7 @@ from moshpit.workers.claude import ClaudeAdapter
 from tests.fakes import FakeSDK
 from tests.run_env import Env
 from tests.test_runs import run
+from tests.waiting import until
 
 BUNDLED_CLI = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
 
@@ -96,13 +97,21 @@ def test_a_cli_whose_version_cannot_be_read_is_refused(tmp_path, cli, script):
 
 
 def test_a_cli_that_does_not_answer_is_refused_and_ended(tmp_path, cli):
-    gone = tmp_path / "gone"
-    cli(f"trap '' HUP; (sleep 30; : > '{gone}') & wait")
+    child = tmp_path / "child.pid"
+    cli(f"sleep 60 & echo $! > '{child}'; wait")  # a child of its own, which also holds stdout
     adapter = ClaudeAdapter(FakeSDK())
-    adapter.version_timeout_s = 0.5
+    adapter.version_timeout_s = 2
     with pytest.raises(RuntimeError, match="cannot be read"):
         start(tmp_path, adapter)
-    assert not gone.exists()
+
+    def ended() -> bool:
+        try:
+            state = Path(f"/proc/{int(child.read_text())}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return True
+        return state == "Z"
+
+    until(ended, "the child of the CLI is ended with it", 5)
 
 
 def test_the_version_is_read_again_at_every_start(tmp_path, cli):
