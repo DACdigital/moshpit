@@ -203,8 +203,8 @@ class WorktreeManager:
             rmtree_under(self.repo, self.root.relative_to(self.repo).parts, task_id)
         except FileMissing:
             pass
-        except ReadError as e:
-            raise WorktreeError(f"could not remove the task folder: {e}") from None
+        except ReadError:  # a link in place of the worktree dir
+            raise WorktreeError("could not remove the task folder") from None
         if os.path.lexists(path):
             raise WorktreeError("could not remove the task folder")
         self._drop_refs(task_id, delete_branch)
