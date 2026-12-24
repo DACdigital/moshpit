@@ -13,9 +13,10 @@ export default function Approvals() {
   const items = q.data?.items ?? []
   const open = items.filter((a) => a.status === 'open')
   const asks = open.filter(isOpenQuestion)  // answered in one list, on the Open questions screen
-  const mine = open.filter((a) => a.mode === 'human' && !isOpenQuestion(a))
+  const unmerged = items.filter((a) => a.merge_retry)  // approved, but the merge still waits for the person
+  const mine = [...unmerged, ...open.filter((a) => a.mode === 'human' && !isOpenQuestion(a))]
   const lead = open.filter((a) => a.mode !== 'human')
-  const decided = items.filter((a) => a.status !== 'open')
+  const decided = items.filter((a) => a.status !== 'open' && !a.merge_retry)
   const specs = mine.filter((a) => a.gate === 'spec').length
   return (
     <>
