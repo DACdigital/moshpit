@@ -10,6 +10,7 @@ import threading
 import pytest
 
 from moshpit import db
+from tests.command_store import set_command
 from tests.conftest import run_git
 from tests.test_ui_sign_checks import DIST, browser  # noqa: F401  (fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
@@ -42,7 +43,9 @@ def served(tmp_path):
     conn.execute("UPDATE task SET branch = 'task/T-2' WHERE project_id = ? AND id = 'T-2'", (DEMO_ID,))
     conn.execute("UPDATE approval SET payload = ? WHERE project_id = ? AND gate = 'merge'",
                  (json.dumps({"branch": "task/T-2", "head": head}), DEMO_ID))
-    conn.commit()
+    conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, ran_at)"
+                 " VALUES (?,?,'T-2','tests','fake-test',?,'pass',?)", (DEMO_ID, db.new_uid(), head, db.now()))
+    set_command(conn, "test", "fake-test", DEMO_ID)
     conn.close()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
