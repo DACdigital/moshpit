@@ -132,7 +132,7 @@ def test_the_merge_check_test_command_gets_a_clean_env(repo, tmp_path, monkeypat
 def test_the_acceptance_command_gets_a_clean_env(tmp_path, monkeypatch):
     wt = tmp_path / "wt"
     wt.mkdir()
-    spec = {"item": "a", "command": "echo MARK-acceptance {item}", "pid": "demo", "scenarios": [{"id": "S1"}]}
+    spec = {"item": "a", "command": ["echo", "MARK-acceptance", "{item}"], "pid": "demo", "scenarios": [{"id": "S1"}]}
     spy = SandboxSpy(monkeypatch)
     acceptance.run({}, spec, wt, tmp_path / "data", task_id="T-1", commit=None, timeout=20)
     spy.assert_clean("MARK-acceptance")
@@ -140,7 +140,7 @@ def test_the_acceptance_command_gets_a_clean_env(tmp_path, monkeypatch):
 
 def test_the_mobile_start_command_gets_a_clean_env(tmp_path, monkeypatch):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": "echo MARK-start; exit 1", "url": "http://127.0.0.1:{port}/"},
+    spec = {"start": ["sh", "-c", "echo MARK-start; exit 1"], "config": {"url": "http://127.0.0.1:{port}/"},
             "viewports": ["phone"]}
     spy = SandboxSpy(monkeypatch)
     mobilecheck.run_project(spec, tmp_path)
@@ -149,8 +149,8 @@ def test_the_mobile_start_command_gets_a_clean_env(tmp_path, monkeypatch):
 
 def test_the_mobile_checker_gets_a_clean_env(tmp_path, monkeypatch):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    spec = {"config": {"start_command": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1 # MARK-serve",
-                       "url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
+    spec = {"start": ["sh", "-c", f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1 # MARK-serve"],
+            "config": {"url": "http://127.0.0.1:{port}/"}, "viewports": ["phone"]}
     spy = SandboxSpy(monkeypatch)
     mobilecheck.run_project(spec, tmp_path, timeout=30)
     spy.assert_clean("moshpit.flow.mobilecheck")  # the checker; it starts the app (MARK-serve) from inside the sandbox

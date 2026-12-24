@@ -1,12 +1,13 @@
 """The CI skip gate: every skipped test must be in the allow list, matched by node id and reason.
 
-Run: uv run python tools/check_skips.py --skips PATH --allowed PATH
+Run: uv run python tools/check_skips.py --skips PATH [PATH ...] --allowed PATH
 
-The git matrix job runs the suite with `-p tests.skip_report --skip-report=PATH`; that plugin
+Each part of the git matrix suite runs with `-p tests.skip_report --skip-report=PATH`; that plugin
 (tests/skip_report.py) records every skipped test by pytest's own node id and its reason. The gate checks
 that file against ALLOWED_SKIPS, written as one "node id: reason" entry per line, for example
 tests/x.py::test_y[default]: reason. The entries live in .github/workflows/tests.yml; this tool is the
-"No skipped test outside the allow list" step.
+"No skipped test outside the allow list" step of the git matrix job, which judges the reports of all parts
+together: an entry is stale only when no part skipped it.
 
 A skip is allowed only when its node id and its reason both equal an entry exactly: no prefix, no
 substring, no pattern. A skip that is not listed, or listed with a different reason, is a violation.
@@ -117,11 +118,12 @@ def stale(skips: list[tuple[str, str]], allowed: dict[str, str]) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--skips", required=True, help="the skip report written by tests/skip_report.py")
+    ap.add_argument("--skips", required=True, nargs="+", help="the skip reports written by tests/skip_report.py")
     ap.add_argument("--allowed", required=True, help="the allow list, one 'node id: reason' per line")
     a = ap.parse_args(argv)
     try:
-        skips = parse_report(Path(a.skips))
+        # A module-level skip is in the report of every part: count it once.
+        skips = list(dict.fromkeys(skip for path in a.skips for skip in parse_report(Path(path))))
         allowed = parse_allowed(Path(a.allowed))
     except SkipCheckError as e:
         print(f"check_skips: {e}", file=sys.stderr)

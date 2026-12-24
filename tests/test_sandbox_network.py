@@ -46,7 +46,7 @@ def spawns(monkeypatch):
 
 def _sandbox(kind):
     def go(tmp_path, repo, spawns):
-        r = sandbox.run_project_command("echo ran > ran.txt", kind=kind, cwd=tmp_path, timeout=20, network="user")
+        r = sandbox.run_project_command(["sh", "-c", "echo ran > ran.txt"], kind=kind, cwd=tmp_path, timeout=20, network="user")
         assert r.limit == "unavailable" and r.returncode is None
         return r.reason, [tmp_path / "ran.txt"]
     return go
@@ -105,4 +105,4 @@ def test_the_status_says_the_network_is_off():
 def test_only_setup_and_deps_may_ask_for_the_network(tmp_path):
     for kind in ("test", "merge_check", "acceptance", "mobile", "render"):
         with pytest.raises(ValueError):
-            sandbox.run_project_command("true", kind=kind, cwd=tmp_path, timeout=5, network="user")
+            sandbox.run_project_command(["true"], kind=kind, cwd=tmp_path, timeout=5, network="user")

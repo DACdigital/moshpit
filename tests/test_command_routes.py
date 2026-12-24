@@ -170,8 +170,8 @@ def test_a_command_the_repository_dropped_stays_accepted_and_says_so_until_it_is
     with database(path) as conn:
         add_project(conn)
         commands.set(conn, "p", "eval:qa", ["make", "eval"], by="po")
-        commands.set(conn, "p", "mobile_start", ["npm", "start"], by="po")  # sync does not read this one
-    assert accepted(api) == [("eval:qa", ["make", "eval"], True), ("mobile_start", ["npm", "start"], False)]
+        commands.set(conn, "p", "mobile_start", ["npm", "start"], by="po")
+    assert accepted(api) == [("eval:qa", ["make", "eval"], True), ("mobile_start", ["npm", "start"], True)]
     assert remove(api, "eval:qa").status_code == 200
     body = api.get(LIST, headers=OWN).json()
     assert [a["name"] for a in body["accepted"]] == ["mobile_start"] and body["proposals"] == []
