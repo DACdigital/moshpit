@@ -21,11 +21,12 @@ def test_the_warning_shows_without_the_token_and_goes_away_with_it(browser, app_
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         block = page.locator("section[aria-label='Token in a remote address']")
         block.get_by_text("git remote set-url").wait_for()
+        assert "--push" in block.inner_text() and ".git/config" in block.inner_text()
         assert SECRET not in page.content()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         run_git(tmp_path / "repo", "config", "remote.origin.url", "git@forge.invalid:o/r.git")
         page.reload()
-        page.get_by_role("heading").first.wait_for()
+        page.locator("h1").wait_for()  # the project data has arrived
         block.wait_for(state="detached")
     finally:
         close_page(page)
