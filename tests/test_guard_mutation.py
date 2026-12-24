@@ -595,14 +595,49 @@ def test_state_left_by_a_changed_test_does_not_count_as_catching(repo, capsys):
     assert code == 1 and "SURVIVED src/calc.py:2 " in out and not lines_of(out, "caught"), out
 
 
-def test_state_left_by_an_earlier_test_of_the_same_file_does_not_count_as_catching(repo, capsys):
-    leak = ("from calc import div\n\nSEEN = []\n\n\ndef test_one():\n    SEEN.append(div(4, 2))\n\n\n"
-            "def test_two():\n    assert not SEEN\n")
-    commit(repo, {**ONLY_THE_GUARD, "tests/test_calc.py": leak})
+HEAD_OF_DIV = "import pytest\nfrom calc import div\n\nSEEN = []\n\n\n"
+# with the guard removed something fails, but not because the guard is gone, or nothing shows that it is
+NOT_A_CATCH = {
+    "state left by an earlier test": "def test_one():\n    SEEN.append(div(4, 2))\n\n\ndef test_two():\n    assert not SEEN\n",
+    "another parameter fails anyway": "@pytest.mark.parametrize('n', [0, 1])\ndef test_n(n):\n    assert n == 0\n",
+    "a teardown fails anyway": ("@pytest.fixture\ndef broken():\n    yield\n    raise RuntimeError\n\n\n"
+                                "def test_down(broken):\n    pass\n"),
+    "skipped on the unchanged copy": ("def test_zero():\n    try:\n        div(1, 0)\n    except ValueError:\n"
+                                      "        pytest.skip('x')\n"),
+}
+
+
+@pytest.mark.parametrize("body", NOT_A_CATCH.values(), ids=NOT_A_CATCH)
+def test_a_failure_the_guard_does_not_explain_is_not_a_catch(repo, capsys, body):
+    commit(repo, {**ONLY_THE_GUARD, "tests/test_calc.py": HEAD_OF_DIV + body})
 
     code, out = check(repo, capsys)
 
     assert code == 3 and "tests fail in the copy before any change" in out and not lines_of(out, "caught"), out
+
+
+def test_a_skipped_parameter_does_not_hide_a_catch_by_another_one(repo, capsys):
+    catches = ("@pytest.mark.parametrize('b', [pytest.param(1, marks=pytest.mark.skip), 0])\ndef test_b(b):\n"
+               "    with pytest.raises(ValueError):\n        div(1, b)\n")
+    commit(repo, {**ONLY_THE_GUARD, "tests/test_calc.py": HEAD_OF_DIV + catches})
+
+    code, out = check(repo, capsys)
+
+    assert code == 0 and "caught src/calc.py:2 " in out, out
+
+
+def test_changed_tests_cut_off_by_the_time_cap_are_not_read_as_a_survivor(repo, capsys):
+    # the only test that reaches the guard is a changed one, which never returns without it
+    reaches = ("import importlib\nimport threading\n\n\ndef test_reaches():\n    try:\n"
+               "        importlib.import_module('o' + 'ther').f(None)\n    except ValueError:\n        return\n"
+               "    threading.Event().wait()\n")
+    commit(repo, {"src/other.py": "def f(x):\n    if x is None:\n        raise ValueError('x')\n    return x\n",
+                  "tests/test_reach.py": reaches})
+
+    code = guard_mutation.check(repo, "main", "", 10, 20, now=lambda: 0.0)
+    out = capsys.readouterr().out
+
+    assert code == 3 and "not checked (time cap) src/other.py:2 " in out and "SURVIVED" not in out, out
 
 
 @pytest.mark.parametrize("unrelated", [
