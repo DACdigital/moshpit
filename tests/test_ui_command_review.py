@@ -356,6 +356,43 @@ def test_a_change_made_in_another_window_shows_at_once(server, open_home):
     page.get_by_role("group", name="Accepted command setup").wait_for()
 
 
+@pytest.mark.parametrize("answer", ["comes late", "is refused"])
+def test_the_button_to_the_commands_is_off_until_the_list_has_loaded(server, open_home, answer):
+    change(server[1], propose=[("setup", "uv sync")])
+    page, review = open_home()
+    page.route("**/next", lambda route: route.fulfill(json={
+        "phase": "build", "phases": [], "progress": {"done": 0, "total": 0}, "waiting_on": "you",
+        "action": {"kind": "accept_command", "title": "1 ready task is waiting for you to accept the setup command",
+                   "detail": f"Accept it under {commands.WHERE}.", "screen": None, "primary": None}}))
+    held, released = [], []
+
+    def the_list(route):
+        if answer == "is refused":
+            route.fulfill(status=403, json={"error": {"code": "FOREIGN_HOST", "message": "loopback only", "details": []}})
+        elif released:
+            route.continue_()
+        else:
+            held.append(route)
+
+    page.route("**/commands", the_list)
+    page.reload()
+    go = page.get_by_role("button", name="Show the command")
+    go.wait_for()
+    if answer == "is refused":
+        page.get_by_role("alert").filter(has_text="Could not load the commands to review.").wait_for()
+        assert go.is_disabled()
+        return
+    until(lambda: held, "the request for the list", pump=pump(page))
+    assert go.is_disabled()
+    released.append(True)
+    for route in held:
+        route.continue_()
+    go.click()  # waits until the button is on
+    until(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == "Commands to review",
+          "the focus on the commands", pump=pump(page))
+    assert review.count() == 1
+
+
 @pytest.mark.parametrize("width", [360, 1280])
 def test_the_waiting_card_leads_to_the_command(server, open_home, width):
     change(server[1], propose=[("setup", "uv run " + "x" * 300)])
@@ -365,7 +402,6 @@ def test_the_waiting_card_leads_to_the_command(server, open_home, width):
         "action": {"kind": "accept_command", "title": "1 ready task is waiting for you to accept the setup command",
                    "detail": f"Accept it under {commands.WHERE}.", "screen": None, "primary": None}}))
     page.reload()
-    review.wait_for()  # the button can show before the list has loaded, and does nothing until there is a card
     go = page.get_by_role("button", name="Show the command")
     go.click()
     until(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == "Commands to review",
