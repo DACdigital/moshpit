@@ -267,6 +267,7 @@ def test_a_queued_run_stays_queued_while_the_owner_waits(env):
 @pytest.mark.parametrize("place", ["builder", "no task"])
 def test_a_run_that_hands_off_while_the_owner_waits_goes_on_with_its_note_afterwards(env, place):
     two_people(env.conn)
+    offer_setting(env.conn, "seat_owner", "bob")  # in force already: nothing waits yet
     env.sdk.contexts[:] = [{"totalTokens": 800, "maxTokens": 1000, "percentage": 80.0},
                            {"totalTokens": 820, "maxTokens": 1000, "percentage": 82.0},
                            {"totalTokens": 100, "maxTokens": 400, "percentage": 25.0}]
@@ -302,6 +303,7 @@ def test_a_run_that_hands_off_while_the_owner_waits_goes_on_with_its_note_afterw
 @pytest.mark.parametrize("start", ["queued", "handoff"])
 def test_an_offer_that_comes_during_the_launch_puts_the_run_back_in_the_queue(env, start):
     two_people(env.conn)
+    offer_setting(env.conn, "seat_owner", "bob")  # in force already: nothing waits yet
     entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
     real, seen = env.mgr._load, []
 
