@@ -37,24 +37,27 @@ def _clean(text: str) -> str:
     return " ".join(safe_text(kept).split())
 
 
-def _check(repo: str, sha: str, item: object) -> tuple[str, str, list[str]]:
-    """(fact, checked, files) of one finding, or ValueError that says why it is refused."""
+def _check(repo: str, sha: str, item: object) -> str | tuple[str, str, list[str]]:
+    """(fact, checked, files) of one finding, or why it is refused."""
     if not isinstance(item, dict):
-        raise ValueError("not an object")
+        return "not an object"
     text = {}
     for key, limit in MAX_TEXT.items():
         raw = item.get(key)
         if not isinstance(raw, str) or len(raw) > limit or not (clean := _clean(raw)):
-            raise ValueError(f"{key} must be 1 to {limit} characters")
+            return f"{key} must be 1 to {limit} characters"
         text[key] = clean
     files = item.get("files")
     if not isinstance(files, list) or not 0 < len(files) <= MAX_FILES or not all(isinstance(f, str) for f in files):
-        raise ValueError(f"files must list 1 to {MAX_FILES} paths")
-    files = normalise_owns(files)
+        return f"files must list 1 to {MAX_FILES} paths"
+    try:
+        files = normalise_owns(files)
+    except ValueError:
+        return "files must be paths inside the repo"
     for path in files:
         entry = git(repo, "ls-tree", "-z", sha, "--", path).stdout
         if not entry.startswith("100"):  # a regular file: no folder, link or submodule
-            raise ValueError(f"{path} is not a file on the task branch")
+            return safe_text(f"{path} is not a file on the task branch")
     return text["fact"], text["checked"], files
 
 
@@ -69,10 +72,11 @@ def save(conn: sqlite3.Connection, repo: str, task: dict, *, run_id: str, agent_
         if n > MAX_PER_TASK:
             refused.append(f"#{n}: only {MAX_PER_TASK} per task")
             continue
-        try:
-            good.append(_check(repo, sha, item))
-        except ValueError as e:
-            refused.append(f"#{n}: {safe_text(str(e))}")
+        got = _check(repo, sha, item)
+        if isinstance(got, str):
+            refused.append(f"#{n}: {got}")
+        else:
+            good.append(got)
     pid, tid = task["project_id"], task["id"]
     db.begin_write(conn)
     conn.execute("UPDATE team_finding SET state = 'replaced', state_by = ? WHERE project_id = ? AND task_id = ?"
