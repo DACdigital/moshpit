@@ -188,8 +188,8 @@ def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
     (world.wt / "good.html").write_text(
         '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>'
         "<body><p>Hello there</p></body></html>")
-    spec = {"config": {"start_command": "python3 -m http.server {port} --bind 127.0.0.1",
-                       "url": "http://127.0.0.1:{port}/", "paths": ["/good.html"]},
+    spec = {"start": ["python3", "-m", "http.server", "{port}", "--bind", "127.0.0.1"],
+            "config": {"url": "http://127.0.0.1:{port}/", "paths": ["/good.html"]},
             "viewports": ["phone"], "warnings": []}
     r = mobilecheck.run_project(spec, world.wt, repo=world.repo, timeout=120)
     assert r["status"] in ("pass", "fail", "skipped"), r
