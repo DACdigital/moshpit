@@ -203,7 +203,7 @@ my-project:
     remote: git@github.com:example-org/my-project.git
     key: ~/.ssh/my_project_deploy       # moshpit passes this path to ssh and never reads the key
     branches: [main, task/*]
-    task_branches: false                # default false: push the branch of a task from the moshpit mirror
+    task_branches: true                 # push the branch of a task from the moshpit mirror. Default: on in autonomous mode, else off
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
     server: plane
@@ -212,7 +212,7 @@ my-project:
     enabled: false                      # default true: post review rounds on the task's pull request
 ```
 
-- **Task branches:** off unless `push.task_branches` is `true`, and then `push.branches` must allow them too (`task/*`). moshpit pushes the branch each time a run of the task ends. A task branch also carries earlier approved work and moshpit's plan files that the server's main does not have yet. Before each push moshpit checks every commit that would leave for credentials, and one finding stops the push. It pushes from its own mirror of the project, never by force, and not while a person's stop, pause or hold is on. After Kill the amps nothing is pushed until the lead is started, also not for a task that a person started alone; what waited is pushed then. The work of a run that was stopped goes with the next push of the task. The project page shows each task whose last push did not happen, with the reason.
+- **Task branches:** in autonomous mode they are pushed by default, as soon as `push.remote`, `push.key` and the [push mirror](#push-mirror) are set up. Until then the project page lists what is missing. `push.task_branches: false` turns the push off. In supervised mode it is off unless `push.task_branches` is `true`. `push.branches` must allow them (`task/*`); in autonomous mode they are also allowed when `push.branches` has no value. moshpit pushes the branch each time a run of the task ends. A task branch also carries earlier approved work and moshpit's plan files that the server's main does not have yet. Before each push moshpit checks every commit that would leave for credentials, and one finding stops the push. It pushes from its own mirror of the project, never by force, and not while a person's stop, pause or hold is on. After Kill the amps nothing is pushed until the lead is started, also not for a task that a person started alone; what waited is pushed then. The work of a run that was stopped goes with the next push of the task. The project page shows each task whose last push did not happen, with the reason.
 - **Review posting:** on by default. Each review round goes on the task branch's open pull request as one review.
   - The verdict and summary are in the review body. Each finding on a line of the PR diff is an inline comment; the other findings are in the body. The review event is always a comment, because an account cannot approve its own pull request.
   - The review text is saved under `<data dir>/reviews/` when it arrives and posted from that file.
@@ -253,6 +253,7 @@ Each takes `--db <file>` when the database is not `~/.moshpit/moshpit.db`.
 
 - `trust-host` and `setup` with a forge use `push.remote` and `push.key` from `integrations.yaml`. `push.remote` must name the real host: a `Host` alias from `~/.ssh/config` does not work.
 - `setup` takes the forge's main when your clone's main is equal to it or behind it. Otherwise it lists the commits the forge does not have and waits for `confirm-main`. With no `push.remote` it always waits. It can be run again: while the mirror has no main, it replaces the waiting commit with your clone's main of now, so to refuse a commit, change your clone and run `setup` again. On a set-up mirror it only fetches the forge's main; the mirror's main does not move.
+- In autonomous mode, task branches are pushed once the mirror is set up. Such a branch also carries moshpit's plan files and earlier approved tasks that the server's main does not have yet.
 - If you rewrite main on the server, run `setup` again. Until then moshpit may not check the old commits again.
 - One import of your clone may send at most 2 GiB (compressed).
 

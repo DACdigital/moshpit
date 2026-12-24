@@ -257,9 +257,26 @@ FORGE = "refs/moshpit/forge/main"  # the forge's main as last fetched: a scratch
 
 
 @mirror.refusals(RemoteUnavailable)
+def check_host_key(data_dir: Path | str, pid: str) -> None:
+    """Refuses a host key that no person confirmed."""
+    gitsafe.check_known_hosts(known_hosts_file(data_dir, pid))
+
+
+@mirror.refusals(RemoteUnavailable)
+def check_main(data_dir: Path | str, pid: str, main_branch: str) -> None:
+    """Refuses a mirror that cannot be used or has no main yet, as it is now: takes no lock, so it can show a state but
+    not guard a push (`check_ready` does)."""
+    state = mirror.status(data_dir, pid, main_branch)
+    if state.category:
+        raise RemoteUnavailable(state.category)
+    if _value(mirror.mirror_path(data_dir, pid), f"refs/heads/{main_branch}") is None:
+        raise RemoteUnavailable("no_main")
+
+
+@mirror.refusals(RemoteUnavailable)
 def check_access(data_dir: Path | str, pid: str, key: Path | str) -> None:
     """Refuses, before anything is made, a host key that no person confirmed or a key ssh cannot be given."""
-    gitsafe.check_known_hosts(known_hosts_file(data_dir, pid))
+    check_host_key(data_dir, pid)
     gitsafe.check_key_file(key)
 
 
