@@ -209,8 +209,9 @@ def test_tests_that_fail_in_the_copy_without_any_change_do_not_count_as_catching
     commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": "from pathlib import Path\n" + needs_git})
     code, out = check(repo, capsys)
     assert code == 3, out
-    assert "cannot mutate src/calc.py:2 " in out and "tests fail in the copy before any change" in out
-    assert not lines_of(out, "caught")
+    # line 8 is "caught" only by test_git, which fails with or without it; line 2 has a real test
+    assert "cannot mutate src/calc.py:8 " in out and "tests fail in the copy before any change: tests/test_calc.py::test_git" in out
+    assert [ln.split()[2] for ln in lines_of(out, "caught")] == ["src/calc.py:2"], out
 
 
 def test_a_module_that_does_not_resolve_into_the_copy_stops_with_environment(repo, capsys):
@@ -557,11 +558,12 @@ def ordered_repo(repo, tmp_path, changed, module, rest):
 
 
 @pytest.mark.parametrize(("changed", "module", "rest", "ran", "code"), [
-    # the last run of a caught guard is the failed test again, on the unchanged copy
+    # the last run of a caught guard is the failed test again, on the unchanged copy; the last stage holds every other
+    # related file, the changed test's own among them
     pytest.param(CATCHES, CATCHES, CATCHES, ["changed", "changed"], 0, id="a changed test catches it: nothing else runs"),
     pytest.param(MISSES, CATCHES, CATCHES, ["changed", "module", "module"], 0, id="then the module's own tests"),
     pytest.param(MISSES, MISSES, CATCHES, ["changed", "module", "rest", "rest"], 0, id="then the rest"),
-    pytest.param(MISSES, MISSES, MISSES, ["changed", "module", "rest"], 1, id="every related test before it survives"),
+    pytest.param(MISSES, MISSES, MISSES, ["changed", "module", "rest", "changed"], 1, id="every related test before it survives"),
 ])
 def test_the_tests_run_nearest_first_and_stop_at_the_first_failure(repo, tmp_path, capsys, changed, module, rest, ran, code):
     log = ordered_repo(repo, tmp_path, changed, module, rest)
