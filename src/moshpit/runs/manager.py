@@ -36,7 +36,7 @@ from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.template import give_identity
-from moshpit.worktree import WorktreeError, WorktreeManager
+from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager
 from moshpit.workers.base import (
     Budget,
     Decision,
@@ -297,6 +297,14 @@ def _deploy_keys(c, data_dir) -> list[Path]:
         except Exception:  # a broken file must not stop a run from starting: the data dir entry still holds
             continue
     return out
+
+
+def _task_root(project: dict) -> str:
+    """The top folder of the project that holds its task folders."""
+    mgr = WorktreeManager(project["repo_path"], project["worktree_dir"])
+    if mgr.dir_error == WORKTREE_DIR_LINK:  # plain names with a link on the way: the run is refused for a linked top
+        return project["worktree_dir"].split("/")[0]
+    return mgr.root.relative_to(mgr.repo).parts[0]
 
 
 def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
@@ -1644,7 +1652,8 @@ class RunManager:
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
-            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths)
+            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
+            task_root=_task_root(project))
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
