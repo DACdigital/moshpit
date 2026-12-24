@@ -6,7 +6,8 @@ never touch the network.
 
 The same account cannot approve its own pull request, so the verdict is written in the review body and the
 GitHub review event is always COMMENT. Review text is saved to a file when it arrives and posted from that file.
-Text is scrubbed of AI attribution and home paths before it leaves.
+Text is scrubbed of AI attribution and home paths before it leaves. `run_tool` passes every posted text through
+`neutralise`, so no comment pings a person, closes an issue or runs a quick action.
 """
 
 import json
@@ -261,11 +262,35 @@ def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, t
              data_dir: Path | str | None) -> subprocess.CompletedProcess:
     """Every gh and glab call goes through here: the token is required, the child gets the fixed env of `tool_env`
     and runs in a NEUTRAL cwd, an empty 0700 dir of moshpit that is also its HOME and is removed after the call. It
-    never runs in a clone: the tool would read the repository and host from the clone's git config."""
+    never runs in a clone: the tool would read the repository and host from the clone's git config.
+
+    Text is posted only as JSON on stdin, where `_quiet` neutralises it; text in the arguments is refused."""
     token = require_token(token)
+    if any(_TEXT_ARGUMENT.search(a) for a in argv):
+        raise ForgeError("text is posted as JSON input only")
+    if stdin is not None:
+        try:
+            stdin = json.dumps(_quiet(json.loads(stdin)))
+        except ValueError:
+            raise ForgeError("the input of a forge call is not JSON")
     root = _private_dir(Path(data_dir) if data_dir is not None else None)
     with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
         return runner([tool, *argv], stdin=stdin, cwd=home, env=tool_env(tool, token, home, str(root)))
+
+
+_TEXT_ARGUMENT = re.compile(r"^(?:--(?:body|body-file|title|description|message)(?:=|$)|-[bt]$)"
+                            r"|(?:^|[?&])(?:body|title|description|message|commit_message)(?:\[\])?=")
+# Keys of a payload that hold a name or a place, not text. Every other string is text, so a new field is covered.
+_NOT_TEXT = {"head", "base", "path", "old_path", "new_path", "side", "event", "position_type", "base_sha",
+             "start_sha", "head_sha"}
+
+
+def _quiet(value, key: str = ""):
+    if isinstance(value, dict):
+        return {k: _quiet(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_quiet(v, key) for v in value]
+    return neutralise(value) if isinstance(value, str) and key not in _NOT_TEXT else value
 
 
 _THREADS = ("query($owner:String!,$name:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$name)"
@@ -467,19 +492,24 @@ TITLE_MAX = 256
 BODY_MAX = 65_000  # GitHub refuses 65536 and more
 _ZWJ = "\u200d"
 # "fixes #1", "Closes: org/repo#2", "resolved https://github.com/o/r/issues/3": each closes an issue when the PR merges.
+# GitLab also takes "closing", "fixing", "resolving", "implements" and the word "issue" before the reference.
 # ASCII classes only: a Unicode-aware `\b` or `\w` treats an accented letter as part of the word, and GitHub does not.
 # The keyword may be wrapped in markdown (`**Fixes**`), and anything up to 8 characters that are not a letter, a digit,
 # `#`, `[` or `<` may stand between it and the reference: `#1`, `GH-1`, `[#1](url)`, `<url>` or a URL.
-CLOSING_KEYWORD = re.compile(r"(?<![A-Za-z0-9])(clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))(?![A-Za-z0-9])"
+CLOSING_KEYWORD = re.compile(r"(?<![A-Za-z0-9])(clos(?:e|es|ed|ing)|fix(?:es|ed|ing)?|resolv(?:e|es|ed|ing)"
+                             r"|implement(?:s|ed|ing)?)(?![A-Za-z0-9])"
                              r"([^A-Za-z0-9#\[<]{0,8})"
-                             r"(?=(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d|GH-\d|\[|<|https?://)", re.I | re.ASCII)
+                             r"(?=(?:issues?[ \t]+)?"
+                             r"(?:(?:[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)?#\d|GH-\d|\[|<|https?://))", re.I | re.ASCII)
 _MENTION = re.compile(r"(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_])", re.ASCII)
+_SLASH = re.compile(r"((?:^|[\r\n])[^\S\r\n]*)/(?=[A-Za-z])")  # GitLab runs "/merge" on its own line as a command
 
 
 def neutralise(text: str) -> str:
-    """Agent text must not close an issue or ping a person: a zero-width joiner breaks the keyword and the `@`."""
+    """Agent text must not close an issue, ping a person or run a command: a zero-width joiner breaks the keyword, the
+    `@` and a line that starts with a slash. A second pass changes nothing."""
     text = CLOSING_KEYWORD.sub(lambda m: f"{m.group(1)[0]}{_ZWJ}{m.group(1)[1:]}{m.group(2)}", text)
-    return _MENTION.sub(f"@{_ZWJ}", text)
+    return _SLASH.sub(rf"\1{_ZWJ}/", _MENTION.sub(f"@{_ZWJ}", text))
 
 
 def pr_title(task: dict) -> str:
