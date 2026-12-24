@@ -148,9 +148,10 @@ def forget_cli() -> None:
     _cli_path = None
 
 
-# The first CLI that keeps text in a prompt as text (`verbatim_prompts` in build_options). An older one ignores the
-# option without an error, so no run starts on it.
-MIN_CLI = (2, 1, 248)
+# The first CLI on which the whole of tests/test_agent_bash_reads.py passes: that file decides the number. Before 2.1.284
+# every command fails with the `filesystem` settings of build_options; up to 2.1.296 a deny rule for a folder like
+# `[id]` does not hold for Bash. The number must also stay at 2.1.248 or later: an older CLI ignores `verbatim_prompts`.
+MIN_CLI = (2, 1, 299)
 _CLI_VERSION = re.compile(rb"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[ \r\n]|$)")
 CLI_VERSION_OUTPUT = 65536  # a CLI that writes more than this to `--version` is ended and refused
 
@@ -584,13 +585,12 @@ MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only revie
 def read_deny_rules(path: str) -> list[str]:
     """The Read deny rules of one absolute path. A directory takes `/**` for what is inside it; a file takes the
     path alone, because a pattern ending in `/**` matches only what is below a directory. A path that does not exist
-    yet (it may become either) takes both."""
+    yet (it may become either) takes both. A rule is a pattern, so a path with pattern characters (`app/[id]`) is also
+    given with these escaped: the Read tool needs that form, the Bash sandbox the plain one."""
     p = path.rstrip("/")
-    if os.path.isdir(p):
-        return [f"Read(/{p}/**)"]
-    if os.path.exists(p):
-        return [f"Read(/{p})"]
-    return [f"Read(/{p})", f"Read(/{p}/**)"]
+    ends = ["/**"] if os.path.isdir(p) else [""] if os.path.exists(p) else ["", "/**"]
+    escaped = re.sub(r"[\\*?\[\]{}!]", lambda m: "?" if m[0] == "\\" else "\\" + m[0], p)
+    return [f"Read(/{form}{end})" for form in dict.fromkeys((p, escaped)) for end in ends]
 
 
 def _loopback_host(host: str) -> bool:
@@ -800,10 +800,8 @@ class ClaudeAdapter:
             run_env["TMPDIR"] = run_env["CLAUDE_CODE_TMPDIR"] = spec.scratch
         if spec.uv_cache:
             run_env["UV_CACHE_DIR"] = spec.uv_cache
-        cli_path, cli_env = cli_launch(run_env)
         kw: dict[str, Any] = dict(
             cwd=spec.workdir,
-            cli_path=cli_path,
             model=spec.model,
             system_prompt={"type": "preset", "preset": "claude_code", "append": spec.system_append},
             mcp_servers=servers,
@@ -824,7 +822,6 @@ class ClaudeAdapter:
             disallowed_tools=[*spec.disallowed_tools, *WORKTREE_TOOLS, *(READ_ONLY_DENY if spec.mode == "plan" else ())],
             can_use_tool=lambda tool, tool_input, ctx: self._can_use_tool(sess, tool, tool_input),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keepalive])]},
-            env=cli_env,
             # Text in a prompt stays text: much of it is written by agents or comes from other people, and the CLI
             # must not read it as an instruction to itself. For every role and every sender, because messages are
             # joined into one text. Commands typed in a message are plain text too.
@@ -835,11 +832,35 @@ class ClaudeAdapter:
             if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
                 raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
                                          "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
-            if spec.scratch:  # write and read its own folders; the others beside them stay closed
-                own = [p for p in (spec.scratch, spec.uv_cache) if p]
-                sandbox["filesystem"] = {"allowWrite": own, "allowRead": own,
-                                         "denyRead": [str(Path(spec.scratch).parent), *spec.closed_roots]}
+            # Bash sees no disk but this list; `deny_read` and the folders beside the run's own stay closed inside it.
+            own = [p for p in (spec.scratch, spec.uv_cache) if p]
+            try:
+                readable = project_sandbox.run_read_paths(spec.workdir, own, spec.deny_read, spec.repo)
+            except project_sandbox.BindRefused:
+                raise SandboxUnavailable("a folder of the run is or holds the home folder, or is a folder agents may not "
+                                         "read, so its commands cannot be isolated: move the project or the moshpit "
+                                         "data folder") from None
+            beside = [str(Path(spec.scratch).parent)] if spec.scratch else []
+            try:
+                readable += project_sandbox.operator_read_paths(
+                    spec.read_paths, [*spec.deny_read, *beside, *spec.closed_roots], spec.repo)
+            except project_sandbox.BindRefused:
+                raise SandboxUnavailable("an entry of sandbox.read_paths in the user config is a link or passes through "
+                                         "one, is or holds the home folder, is in or around this project, or is in a "
+                                         "folder agents may not read: name the real path of a smaller folder, or of "
+                                         "the tool itself") from None
+            if _read_only(spec):
+                readable.append(run_env["CLAUDE_CODE_SHELL"])
+            path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)
+            if socat := shutil.which("socat", path=path):  # it also runs inside the sandbox, for the network
+                readable.append(os.path.realpath(socat))
+            run_env["PATH"], names = project_sandbox.run_path(
+                run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo)
+            readable += names
+            sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
+                                     "denyRead": ["/", *beside, *spec.closed_roots]}
             kw["sandbox"] = sandbox
+        kw["cli_path"], kw["env"] = cli_launch(run_env)
         if spec.scratch:  # the one place outside the workdir that the read tools may read
             merged = json.loads(settings or "{}")
             merged.setdefault("permissions", {})["allow"] = [f"Read(/{spec.scratch}/**)"]

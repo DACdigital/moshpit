@@ -287,6 +287,23 @@ def run(repo: Path | str, *args: str, cwd: Path | str | None = None, text: bool 
                           check=check)
 
 
+# Not `\b`: it also matches after each `-`, and a long value then takes minutes. NUL ends an entry of `config -z`.
+_USERINFO = re.compile(r"(?<![a-z0-9+-])([a-z][a-z0-9+-]*)://([^/\s\0]+)@", re.I)
+
+
+def remote_token(repo: Path | str) -> bool:
+    """Does an address in the repo's git config, in any key or value, hold a password or token? A user name alone is
+    none, except a long one over HTTP: that is how a token without a user is written. False when the config cannot be
+    read, or has a conditional include, where `run` refuses."""
+    from moshpit.gates.errors import GateError
+    try:
+        r = run(repo, "config", "--local", "-z", "--list", text=False)
+    except (OSError, ValueError, GateError):
+        return False
+    return any(user.partition(":")[2] or (scheme.lower() in ("http", "https") and len(user) >= 20)
+               for scheme, user in _USERINFO.findall(os.fsdecode(r.stdout)))
+
+
 # ---------------------------------------------------------------- the hardened runner
 
 SSH = "/usr/bin/ssh"             # a test seam: only tests set it (a fake ssh)
