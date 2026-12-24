@@ -209,6 +209,7 @@ table.t td { padding: 8px 10px; border-bottom: 1px solid rgba(128,128,150,.2); v
 table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.t tr.epic td { background: var(--panel-hi); font-weight: 700; }
 table.t tfoot td { font-weight: 700; border-top: 2px solid var(--seam-soft); }
+table.cmp td .rl { white-space: nowrap; }
 table.cmp td.best { color: var(--acid); font-weight: 700; }
 table.cmp td.best .i { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 .prio { display: inline-block; padding: 2px 6px; border-radius: 3px; font: 700 11px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; border: 1.5px solid currentColor; }

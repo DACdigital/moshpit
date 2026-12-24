@@ -584,6 +584,23 @@ def test_waive_closes_the_open_scenarios_gate(acc):
     assert f.get("/acceptance/items/R-1").json()["status"] == "waived"
 
 
+def test_waive_keeps_a_scenarios_decision_made_meanwhile(acc):
+    f = acc
+    gate, ran = to_scenario_gate(f), []
+
+    def on_statement(sql):  # after the waive has read the open gate, before it writes
+        if sql.startswith("BEGIN") and not ran:
+            ran.append(sql)
+            with flow.conn() as c:
+                c.execute("UPDATE approval SET status = 'approved' WHERE id = ?", (gate["id"],))
+                c.commit()
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        c.set_trace_callback(on_statement)
+        flow.waive_acceptance(c, "demo", "R-1", "tests come later")
+    assert ran and [a for a in f.get("/approvals").json()["items"] if a["id"] == gate["id"]][0]["status"] == "approved"
+
+
 
 # viewports -------------------------------------------------------------------------------
 
