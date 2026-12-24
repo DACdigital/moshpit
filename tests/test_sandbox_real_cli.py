@@ -126,6 +126,7 @@ def test_a_main_checkout_run_cannot_write_git_or_moshpit_and_still_reads_the_log
 
     assert ran == ["1"], full
     assert (work / "log").read_text() == "init\n" and (work / "read").read_text().startswith("name: x"), full
+    assert "?? .moshpit/" in (work / "status").read_text(), full
     now = _files(work / ".git")
     # The CLI itself leaves empty stand-ins on paths it protects, so a new empty entry says nothing.
     written = [k for k, v in before.items() if now.get(k) != v] + [k for k, v in now.items() if k not in before and v]
