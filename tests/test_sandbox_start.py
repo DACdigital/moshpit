@@ -92,7 +92,7 @@ def test_a_refused_run_says_first_what_to_do(tmp_path, monkeypatch, refused_case
 
 @pytest.mark.parametrize("wording", [
     "Sandbox is required but failed to initialize: x",
-    "Sandbox is enabled (sandbox.failIfUnavailable) and stopped being available: x",
+    "Sandbox is required (sandbox.failIfUnavailable) and stopped being available in this session: x",
 ])
 @pytest.mark.parametrize("is_error", [True, False])
 def test_only_the_clis_error_about_the_sandbox_stops_the_run(tmp_path, wording, is_error):

@@ -286,7 +286,8 @@ def _file_lock(path: Path) -> Iterator[None]:
 @contextmanager
 def locks(data_dir: Path | str, pid: str) -> Iterator[None]:
     """The file lock of the project's mirror, against other threads and other processes; released also on an exception.
-    The caller holds no `REPO_LOCK` and no DB transaction. The mirrors dir must exist (`create` makes it). One thread cannot open the same mirror twice."""
+    The caller holds no `REPO_LOCK` and no DB transaction. The mirrors dir must exist (`create` makes it). One thread
+    cannot open the same mirror twice."""
     path = lock_path(data_dir, pid)
     with _file_lock(path):
         yield
@@ -334,8 +335,9 @@ def _ensure_mirrors_dir(data: Path) -> Path:
     mirrors = data / "mirrors"
     try:
         if not os.path.lexists(mirrors):
-            os.mkdir(mirrors, 0o700)
-            os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
+            with suppress(FileExistsError):  # another project made it just now: checked below like any other
+                os.mkdir(mirrors, 0o700)
+                os.chmod(mirrors, 0o700)  # the umask may have narrowed the mode; never widened it
         st = os.lstat(mirrors)
     except OSError:
         raise MirrorUnavailable("unreadable") from None  # an OSError text names a path
