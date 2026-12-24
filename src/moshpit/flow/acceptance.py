@@ -47,6 +47,7 @@ from moshpit.safe_read import (
     open_under,
     read_bytes_safe,
     read_text_safe,
+    rmtree_under,
     write_bytes_under,
 )
 
@@ -419,7 +420,6 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     """Run the acceptance command in `worktree`, store per-scenario results and evidence, prune old runs.
     Returns {ok, scenarios: [{id, outcome, message}], log_tail}. Blocking."""
     item, pid = spec["item"], spec["pid"]
-    root = evidence_root(data_dir, pid, item)
     stamp = _stamp()
     # Outside the data dir: the sandbox hides that, and the command needs to write its results and evidence here.
     tmp = Path(tempfile.mkdtemp(prefix=f"moshpit-acceptance-{stamp}-"))
@@ -466,7 +466,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     finally:  # a copy that fails leaves no evidence behind in the temp folder
         shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
-        prune(root / f["id"])
+        prune(data_dir, ("evidence", pid, item, f["id"]))  # as evidence_root
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
 
 
@@ -539,9 +539,11 @@ def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[di
             "ran_at": db.now(), "run": stamp}).encode())
 
 
-def prune(scenario_dir: Path, now: float | None = None) -> None:
-    """Keep the newest run and the KEEP_FAILED newest failing runs; delete the rest. A run folder without a result
-    younger than YOUNG_S is a run in progress and stays."""
+def prune(root: Path | str, parts: tuple[str, ...], now: float | None = None) -> None:
+    """In the scenario folder `root/parts...`: keep the newest run and the KEEP_FAILED newest failing runs; delete the
+    rest. A run folder without a result younger than YOUNG_S is a run in progress and stays. Nothing is removed behind
+    a link below `root`."""
+    scenario_dir = Path(root).joinpath(*parts)
     now = time.time() if now is None else now
     done = []
     for p in sorted((x for x in scenario_dir.iterdir() if x.is_dir()), key=lambda x: x.name) if scenario_dir.is_dir() else []:
@@ -557,7 +559,10 @@ def prune(scenario_dir: Path, now: float | None = None) -> None:
     keep |= set(failing[-KEEP_FAILED:])
     for p, _ in done:
         if p not in keep:
-            shutil.rmtree(p, ignore_errors=True)
+            try:
+                rmtree_under(root, parts, p.name)
+            except ReadError as e:  # old runs that stay are no reason to fail the check
+                log.warning("old acceptance runs were not removed: %s", e)
 
 
 # views ------------------------------------------------------------------------------------------

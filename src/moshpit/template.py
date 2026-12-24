@@ -1,5 +1,6 @@
 """Default project template: writes .moshpit/ into a repo and commits it."""
 
+import contextlib
 import json
 import re
 import subprocess
@@ -9,7 +10,7 @@ from pathlib import Path
 from moshpit import branchname
 from moshpit.privacy import git_env, git_identity_args
 from moshpit.project_types import as_list
-from moshpit.safe_read import read_text_safe
+from moshpit.safe_read import read_text_safe, write_new_under
 
 
 class TemplateError(Exception):
@@ -193,16 +194,16 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     if not (repo / ".git").exists():
         raise TemplateError(f"{repo} is not a git repository")
     target = repo / ".moshpit"
-    if target.exists():
+    if target.exists() or target.is_symlink():  # a link that leads nowhere does not "exist"
         raise TemplateError(f"{target} already exists")
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
     _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
-    ignore = repo / ".gitignore"  # D-30: build output never reaches a commit (an agent committed .pyc files)
-    if not ignore.exists():
-        ignore.write_text(GITIGNORE)
+    # D-30: build output never reaches a commit (an agent committed .pyc files)
+    with contextlib.suppress(FileExistsError):  # one that is there stays as it is, a link too
+        write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
     if commit:
         try:
             git(repo, "add", ".moshpit", ".gitignore")

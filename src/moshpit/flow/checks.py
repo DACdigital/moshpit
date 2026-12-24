@@ -1,7 +1,7 @@
 """Run the project's test command (and the role's eval command) in a task worktree and store the results."""
 
+import logging
 import secrets
-import shutil
 import threading
 import time
 from pathlib import Path
@@ -10,6 +10,9 @@ from moshpit import audit, db, gitsafe, sandbox
 from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import ReadError, rmtree_under, write_bytes_under
+
+log = logging.getLogger(__name__)
 
 branch_sha = gitsafe.branch_sha  # pinned: no git is started in an agent's worktree to find a commit
 
@@ -52,7 +55,19 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     finally:
         with _repo_lock(repo):
             gitsafe.run(repo, "worktree", "remove", "--force", str(scratch))
-        shutil.rmtree(scratch, ignore_errors=True)
+        _remove_scratch(repo, scratch)
+
+
+def _remove_scratch(repo: Path | str, path: Path) -> None:
+    """Remove what git left of a scratch checkout. No link below the repo is followed: with one on the way, or for a
+    path outside the repo, nothing is removed and the log says so."""
+    root = Path(repo).resolve()
+    try:
+        rmtree_under(root, path.parent.relative_to(root).parts, path.name)
+    except ReadError as e:
+        log.warning("scratch checkout cleanup skipped: %s", e)
+    except ValueError:  # relative_to: its text holds both paths
+        log.warning("scratch checkout cleanup skipped: it is outside the repo")
 
 
 def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, cwd: Path, commit: str,
@@ -67,8 +82,12 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
         else:
             outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.output
         log = Path(data_dir) / "tests" / task["id"] / f"{db.now().replace(':', '')}-{kind}.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text(text)
+        Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
+        try:
+            write_bytes_under(data_dir, ("tests", task["id"]), log.name, text.encode())
+        except ReadError:
+            raise GateError(409, "LOG_NOT_SAVED", "the check log could not be saved: there is a link or a file in place "
+                            "of its folder in the data folder") from None
         uid = db.new_uid()
         conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, exit_code,"
                      " log_ref, ran_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -104,7 +123,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
         return gitsafe.run(repo, *args, cwd=cwd)  # pinned git dirs, fsmonitor and hooks off
 
     with _repo_lock(repo):  # add, remove and prune of one repo take turns: they all write its .git/worktrees
-        _remove_stale(base, task["id"], timeout + 300, git)  # margin for a slow merge
+        _remove_stale(repo, base, task["id"], timeout + 300, git)  # margin for a slow merge
         r = git("worktree", "add", "--detach", str(wt), main)
     if r.returncode != 0:
         return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
@@ -174,7 +193,7 @@ def _repo_lock(repo) -> threading.Lock:
         return _repo_locks.setdefault(key, threading.Lock())
 
 
-def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:
+def _remove_stale(repo: Path | str, base: Path, tid: str, max_age_s: float, git) -> None:
     """Delete scratch worktrees of this task (merge checks and test runs) left by a crash. A running check is younger
     than the timeout, so it stays. A test run holds up to two commands (tests, then eval): its age limit is double."""
     now = time.time()
@@ -184,7 +203,7 @@ def _remove_stale(base: Path, tid: str, max_age_s: float, git) -> None:
         try:
             if old.is_dir() and old.stat().st_mtime < now - age:
                 git("worktree", "remove", "--force", str(old))
-                shutil.rmtree(old, ignore_errors=True)
+                _remove_scratch(repo, old)
         except OSError:
             continue
     git("worktree", "prune")

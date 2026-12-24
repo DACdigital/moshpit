@@ -20,7 +20,8 @@ import yaml
 
 from moshpit import db
 from moshpit.flow import discovery, po
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.flow.gitio import snapshot
+from moshpit.safe_read import ReadError
 
 KINDS = ("change", "add", "cut", "pivot")
 CONFIDENCE = ("low", "medium", "high")
@@ -54,12 +55,10 @@ def record(conn: sqlite3.Connection, pid: str, triggers: list[dict], run_id: str
 
 
 def _roadmap(repo: Path | str) -> list[dict]:
-    f = Path(repo) / ".moshpit" / "roadmap.yaml"
-    if not f.is_file():
-        return []
+    """The milestones of roadmap.yaml. No link below the repo is followed; a file that cannot be read counts as empty."""
     try:
-        doc = yaml.safe_load(read_text_safe(f)) or {}
-    except (ReadError, yaml.YAMLError):
+        doc = yaml.safe_load((snapshot(repo, ".moshpit/roadmap.yaml") or b"").decode()) or {}
+    except (ReadError, UnicodeDecodeError, yaml.YAMLError):
         return []
     return [m for m in doc.get("milestones") or [] if isinstance(m, dict)]
 
