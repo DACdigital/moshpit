@@ -10,8 +10,11 @@ from moshpit import db, gitsafe, mirror_remote
 from moshpit.flow import github_main
 from moshpit.flow.gitio import REPO_LOCK
 from tests.conftest import run_git
+from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
+from tests.test_forge_pr import FakeGh
 from tests.test_open_pr import configure
 from tests.test_post_guard import HOLDS
+from tests.test_push_caller import forge, needs_sandbox  # noqa: F401  (forge is a fixture)
 from tests.test_push_task import w  # noqa: F401  (fixture)
 from tests.waiting import until
 
@@ -195,18 +198,21 @@ def test_a_server_that_cannot_be_read_changes_nothing(g, broken):
     assert g.note() and str(g.dir) not in g.note() and str(g.data) not in g.note()
 
 
-def test_a_broken_object_is_not_taken(g, monkeypatch):
-    """The mirror checks what it gets. The way into the project checks it again."""
-    sha = g.on_github({"a.txt": "a\n"})
-    mirror_remote.fetch_main(g.data, "p", "main", remote=github_main.settings(g.conn, "p").remote, key=g.key)
-    blob = run_git(g.mirror, "rev-parse", f"{sha}:a.txt")
-    file = g.mirror / "objects" / blob[:2] / blob[2:]
-    if not file.exists():
-        pytest.fail("the test needs a loose object")
-    file.chmod(0o600)
-    file.write_bytes(b"broken")
-    before = g.state()
-    assert g.take()["outcome"] == "failed" and g.state() == before
+@pytest.mark.parametrize("good", [True, False])
+def test_the_copy_checks_every_object(g, good):
+    """The mirror checks what it gets; the way into the project checks it again. A tree may not have an entry `.git`."""
+    blob = run_git(g.mirror, "rev-parse", f"{g.first}:README.md")
+    tree = g.dir / "tree"
+    tree.write_bytes(b"100644 " + (b"a.txt" if good else b".git") + b"\0" + bytes.fromhex(blob))
+    made = run_git(g.mirror, "hash-object", "-w", "--literally", "-t", "tree", str(tree))
+    sha = run_git(g.mirror, "commit-tree", made, "-p", g.first, "-m", "x")
+    assert (gitsafe.fetch_to_project(g.mirror, g.work, sha).returncode == 0) is good
+
+
+@pytest.mark.parametrize("sha", ["main", "--upload-pack=x", "a" * 39, "refs/heads/main"])
+def test_the_copy_takes_only_a_full_commit_id(g, sha):
+    with pytest.raises(gitsafe.ArgRefused):
+        gitsafe.fetch_to_project(g.mirror, g.work, sha)
 
 
 # ---------------------------------------------------------------- when it is off, held or not alone
@@ -302,3 +308,77 @@ def test_a_crash_after_the_copy_leaves_a_state_the_next_run_finishes(g, monkeypa
     assert g.state() == before and not g.conn.in_transaction
     monkeypatch.setattr(gitsafe, "fetch_to_project", copy)
     assert g.take()["outcome"] == "taken" and len(parents(g, g.main())) == 2
+
+
+# ---------------------------------------------------------------- in the app
+
+
+@pytest.fixture
+def a(forge):  # noqa: F811
+    """The app with a project on GitHub. `on_github` is a commit of a person there."""
+    configure(forge.data, "demo", forge.key)
+    forge.flow = forge.f.c.app.state.flow
+    forge.flow.pr_runner = FakeGh()
+    there = forge.dir / "there"
+    run_git(forge.dir, "clone", "-q", str(forge.server), str(there))
+
+    def on_github(name, text):
+        (there / name).write_text(text)
+        run_git(there, "add", "-A")
+        run_git(there, "commit", "-q", "-m", "on GitHub")
+        run_git(there, "push", "-q", "origin", "HEAD:refs/heads/main")
+        return run_git(there, "rev-parse", "HEAD")
+    forge.on_github = on_github
+    forge.has = lambda sha: sha in run_git(forge.f.repo, "rev-list", "refs/heads/main").split()
+    forge.steps = lambda: forge.f.sql("SELECT args FROM held_step WHERE step = 'github_main_held'")
+    forge.page = lambda: [n["text"] for n in forge.f.get("/next").json()["not_pushed"]]
+    forge.look = lambda: forge.f.c.portal.call(forge.flow.start_queue_at_boot)
+    forge.idle = lambda: forge.f.until(lambda: not forge.flow.background, "the steps are over")
+    return forge
+
+
+@needs_sandbox
+def test_the_push_of_a_task_brings_main_back(a):
+    sha = a.on_github("a.txt", "a\n")
+    build_one(a.f)
+    a.f.until(lambda: a.has(sha), "the commit is in the project's main")
+    a.idle()
+    assert a.page() == []
+
+
+def test_the_start_of_the_server_brings_main_back(a):
+    sha = a.on_github("a.txt", "a\n")
+    a.look()
+    a.f.until(lambda: a.has(sha), "the commit is in the project's main")
+
+
+def test_the_page_shows_the_reason_and_an_open_page_hears_of_it(a, monkeypatch):
+    seen, publish = [], a.flow.bus.publish
+    monkeypatch.setattr(a.flow.bus, "publish", lambda e: (seen.append((e["kind"], e.get("code"))), publish(e)))
+    a.on_github(".mcp.json", "{}\n")
+    a.look()
+    a.f.until(a.page, "the reason")
+    a.idle()
+    assert ".mcp.json" in a.page()[0] and ("push", "NEEDS_PERSON") in seen
+
+
+@pytest.mark.parametrize("name", ["kill", "paused"])
+def test_a_stop_keeps_the_step_and_it_runs_when_the_stop_ends(a, name):
+    hold, lift = HOLDS[name]
+    sha = a.on_github("a.txt", "a\n")
+    with a.flow.conn() as c:
+        hold(c, "demo")
+        c.commit()
+    a.look()
+    a.f.until(a.steps, "the step waits")
+    a.idle()
+    a.f.c.portal.call(a.flow._replay_held)  # still stopped: it stays
+    a.idle()
+    assert len(a.steps()) == 1 and not a.has(sha) and not (a.dir / "calls").exists()
+    with a.flow.conn() as c:
+        lift(c, "demo")
+        c.commit()
+    a.f.c.portal.call(a.flow._replay_held)
+    a.f.until(lambda: a.has(sha), "the commit is in the project's main")
+    a.idle()
+    assert a.steps() == []
