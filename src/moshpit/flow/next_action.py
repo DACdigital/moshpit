@@ -11,6 +11,7 @@ from datetime import datetime
 from moshpit import commands, seat
 from moshpit.flow import buildstart, design, discovery, discovery_next, forge_flow, plan, retry, stall
 from moshpit.gates import routing
+from moshpit.integrations import review_post
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
@@ -245,4 +246,4 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
 
     action, waiting_on = pick()
     return {"phase": phase, "phases": phases, "progress": progress, "action": action, "waiting_on": waiting_on,
-            "stalled": stuck_or_stalled, "not_pushed": forge_flow.waiting(conn, dict(p))}
+            "stalled": stuck_or_stalled, "not_pushed": [*forge_flow.waiting(conn, dict(p)), *review_post.not_posted(conn, pid)]}

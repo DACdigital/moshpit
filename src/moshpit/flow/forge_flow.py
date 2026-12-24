@@ -114,17 +114,18 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
     if task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
         return None
     if task_push.adds_nothing(conn, project, task, sha, stopping):
-        if _last(conn, project["id"], task_id).get("empty") != sha:
-            audit.record(conn, project["id"], ACTION, "task", task_id, {"task": task_id, "step": "create", "outcome": "skipped",
-                         "reason": "the task has no commit of its own yet", "empty": sha}, actor_type="moshpit", actor_id="moshpit")
-            conn.commit()
-        return None
+        if _last(conn, project["id"], task_id).get("empty") == sha:
+            return None
+        why = "the task has no commit of its own yet"
+        audit.record(conn, project["id"], ACTION, "task", task_id, {"task": task_id, "step": "create", "outcome": "skipped",
+                     "reason": why, "empty": sha}, actor_type="moshpit", actor_id="moshpit")
+        conn.commit()
+        return {"ok": False, "kind": "empty", "reason": why}  # the page changes: the caller tells it
 
-    def guarded(argv, **kw):
+    def ask() -> None:
         if why := task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
             raise forge.ForgeError(STOPPED + why)
-        return runner(argv, **kw)
-    return ensure_pr(conn, project, task, runner=guarded)
+    return ensure_pr(conn, project, task, runner=forge.asked_first(runner, ask))
 
 
 def _last(conn: sqlite3.Connection, pid: str, task_id: str) -> dict:

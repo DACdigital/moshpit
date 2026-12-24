@@ -40,6 +40,18 @@ class ForgeError(Exception):
         self.status = status  # the HTTP status the host answered, when the error text showed one
 
 
+class CredentialFound(ForgeError):
+    """A text to post has a credential. The message names its kind, never the value."""
+
+    def __init__(self, kind: str):
+        super().__init__(f"the text has a credential ({kind})")
+        self.kind = kind
+
+
+class Stopped(Exception):
+    """A person's stop holds: no call was made. Not a ForgeError, so that no host code goes on without the answer."""
+
+
 _STATUS_TEXT = re.compile(r"\bHTTP[ /]?(?:\d(?:\.\d)? )?([1-5]\d\d)\b", re.I)  # "(HTTP 422)", "HTTP 400 Bad Request"
 _STATUS_LEAD = re.compile(r"^\s*(?:\w+: )?([1-5]\d\d)\b")  # "glab: 422 Unprocessable Entity", "400 Bad request - ..."
 
@@ -264,18 +276,29 @@ def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, t
     and runs in a NEUTRAL cwd, an empty 0700 dir of moshpit that is also its HOME and is removed after the call. It
     never runs in a clone: the tool would read the repository and host from the clone's git config.
 
-    Text is posted only as JSON on stdin, where `_quiet` neutralises it; text in the arguments is refused."""
+    Text is posted only as JSON on stdin, where `_quiet` neutralises it; text in the arguments is refused. A credential in
+    it is refused too (CredentialFound)."""
     token = require_token(token)
     if not _no_text_in(argv):
         raise ForgeError("text is posted as JSON input only")
     if stdin is not None:
         try:
-            stdin = json.dumps(_quiet(json.loads(stdin)))
+            payload = json.loads(stdin)
         except ValueError:
             raise ForgeError("the input of a forge call is not JSON")
+        refuse_credential(payload)
+        stdin = json.dumps(_quiet(payload))
     root = _private_dir(Path(data_dir) if data_dir is not None else None)
     with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
         return runner([tool, *argv], stdin=stdin, cwd=home, env=tool_env(tool, token, home, str(root)))
+
+
+def asked_first(runner: Runner, ask: Callable[[], None]) -> Runner:
+    """A runner for `run_tool` that calls `ask` before each start; what `ask` raises stops the call."""
+    def run(argv, **kw):
+        ask()
+        return runner(argv, **kw)
+    return run
 
 
 # The only flags and `-f`/`-F` field names in use. Anything else is refused, in whatever form it is written.
@@ -299,6 +322,19 @@ def _no_text_in(argv: list[str]) -> bool:
 # Keys of a payload that hold a name or a place, not text. Every other string is text, so a new field is covered.
 _NOT_TEXT = {"head", "base", "path", "old_path", "new_path", "side", "event", "position_type", "base_sha",
              "start_sha", "head_sha"}
+
+
+def refuse_credential(value) -> None:
+    """Raises CredentialFound when any string in `value` has one, by the rules of the push. `neutralise` can have put its
+    joiner into it already."""
+    if isinstance(value, dict):
+        for v in value.values():
+            refuse_credential(v)
+    elif isinstance(value, list):
+        for v in value:
+            refuse_credential(v)
+    elif isinstance(value, str) and (kind := push_scan.credential_in(value.replace(_ZWJ, ""))):
+        raise CredentialFound(kind)
 
 
 def _quiet(value, key: str = ""):
