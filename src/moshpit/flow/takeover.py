@@ -51,8 +51,11 @@ def _value(repo: Path | str, ref: str) -> str:
 
 
 def _ancestry(repo: Path | str, *args: str) -> bool:
+    """`merge-base`: yes or no, and a refusal when git cannot tell. git 2.43 says "no" (1) for a history it cannot
+    read, so a "no" counts only when both histories can be walked."""
     code = git(repo, "merge-base", *args, check=False).returncode
-    if code not in (0, 1):
+    commits = [a for a in args if a != "--is-ancestor"]
+    if code != 0 and (code != 1 or git(repo, "rev-list", "--quiet", *commits, check=False).returncode != 0):
         raise TakeoverRefused("import_failed")
     return code == 0
 
