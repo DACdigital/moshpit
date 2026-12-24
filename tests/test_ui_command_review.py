@@ -425,3 +425,44 @@ def test_the_card_of_an_accepted_command_that_cannot_run_leads_to_it(server, ope
     page.get_by_role("button", name="Show the command").click()
     until(lambda: page.evaluate("document.activeElement.getAttribute('aria-label')") == "Accepted commands",
           "the focus on the accepted commands", pump=pump(page))
+
+
+@pytest.mark.parametrize("where", ["here", "in another window"])
+def test_saved_is_not_said_once_the_command_is_removed(server, open_home, where):
+    change(server[1], propose=[("setup", "uv sync")])
+    conn = db.connect(server[1])
+    commands.note_repo(conn, DEMO_ID, "setup", "uv sync", ".moshpit/project.yaml", None)
+    conn.commit()
+    conn.close()
+    page, review = open_home()
+    page.get_by_role("button", name="Adopt setup").click()
+    review.get_by_text("Saved setup.").wait_for()
+    window = page if where == "here" else open_home()[0]
+    window.get_by_role("button", name="Remove setup").click()
+    window.get_by_role("button", name="Yes, remove setup").click()
+    review.get_by_role("group", name="Proposed command setup").wait_for()
+    assert review.get_by_text("Saved setup.").count() == 0
+
+
+@pytest.mark.parametrize("redrawn", [True, False])
+def test_a_command_that_changed_after_the_question_is_not_removed_unseen(server, open_home, redrawn):
+    change(server[1])
+    accept(server[1], "setup", "uv", "sync")
+    page, _ = open_home()
+    page.get_by_role("button", name="Remove setup").click()
+    yes = page.get_by_role("button", name="Yes, remove setup")
+    yes.wait_for()
+    accept(server[1], "setup", "make", "setup")
+    if redrawn:
+        something_happened(server)
+    else:
+        yes.click()  # the page still shows the old words
+    card = page.get_by_role("group", name="Accepted command setup")
+    card.get_by_role("alert").filter(has_text="This command changed since you asked").wait_for()
+    assert card.locator(".cmd-argv li").all_inner_texts() == ["make", "setup"]
+    assert stored(server[1], "setup") == ["make", "setup"] and yes.count() == 0
+    page.get_by_role("button", name="Remove setup").click()  # asked again, about the new words
+    assert card.get_by_role("alert").count() == 0
+    yes.click()
+    card.wait_for(state="detached")
+    assert stored(server[1], "setup") is None
