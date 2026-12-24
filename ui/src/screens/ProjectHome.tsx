@@ -87,6 +87,7 @@ export default function ProjectHome() {
   const { pid, detail, detailError, tick } = useProject()
   const nav = useNavigate()
   const { overview } = useStore()
+  const [listed, setListed] = useState(false)  // the command cards below are on the page
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
   const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
@@ -128,7 +129,7 @@ export default function ProjectHome() {
             {act.detail && <p>{act.detail}</p>}
           </div>
           {act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
-          <ToCommands detail={act.detail} />
+          <ToCommands detail={act.detail} listed={listed} />
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
@@ -162,7 +163,7 @@ export default function ProjectHome() {
         </Empty>
       )}
 
-      <CommandsCard pid={pid} tick={tick} />
+      <CommandsCard pid={pid} tick={tick} onListed={setListed} />
 
       <h2 className="sec">The crew <small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
       <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>

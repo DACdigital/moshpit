@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { api, type Commands, type SettingValue } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
@@ -40,7 +40,7 @@ const TO_REVIEW = 'Commands to review'  // the server's messages name the sectio
 const ACCEPTED = 'Accepted commands'
 
 /** A button to the commands, on a card whose text sends the operator there. */
-export function ToCommands({ detail }: { detail?: string }) {
+export function ToCommands({ detail, listed }: { detail?: string; listed: boolean }) {
   if (!detail?.includes(TO_REVIEW)) return null
   const go = () => {
     const at = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)
@@ -48,7 +48,7 @@ export function ToCommands({ detail }: { detail?: string }) {
     card?.scrollIntoView({ block: 'start' })
     card?.focus({ preventScroll: true })
   }
-  return <button className="btn btn-go btn-big" onClick={go}>Show the command<Icon name="chevron" /></button>
+  return <button className="btn btn-go btn-big" disabled={!listed} onClick={go}>Show the command<Icon name="chevron" /></button>
 }
 
 /** The commands in force. Removing one takes a second click, about the words that were on screen at the first. */
@@ -97,8 +97,10 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
 }
 
 /** Commands and policy settings from the repository that wait for the operator, texts that cannot be one, and the accepted commands. */
-export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
+export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: number; onListed: (listed: boolean) => void }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
+  const listed = !!q.data
+  useEffect(() => onListed(listed), [listed, onListed])  // until then the button to these cards has nowhere to go
   const act = useAction()
   const [saved, setSaved] = useState<Proposal | null>(null)  // what this operator last adopted
   const d = q.data
