@@ -1920,7 +1920,8 @@ class FlowService:
         merge.refuse_credentials(p["repo_path"], main_sha, head_sha, t)
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
-        own = merge_guard.moshpit_paths(merge_guard.preview(p["repo_path"], main_sha, head_sha).changes, p["worktree_dir"])
+        changes = merge_guard.preview(p["repo_path"], main_sha, head_sha).changes
+        own = merge_guard.moshpit_paths(changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))
         if found["blockers"]:  # D-30 (attribution only when switched on): build output, home paths never reach main
@@ -1928,6 +1929,7 @@ class FlowService:
             c.commit()
             raise GateError(409, "MERGE_HYGIENE", f"task {tid}: {hygiene.message(found)}")
         gates_changed = hygiene.gates_changed(p["repo_path"], main_sha, head_sha)
+        config = merge_guard.config_changes(p["repo_path"], main_sha, changes).payload()
         claimed, acc_spec = False, None
         if t.get("worktree_path") and Path(t["worktree_path"]).is_dir():
             open_gate = self._open_merge_gate(c, pid, tid)
@@ -1980,9 +1982,11 @@ class FlowService:
                 shown = hygiene.display_keys(gates_changed)  # the keys come from a file the agent wrote
                 payload["gates_changed"] = shown
                 payload["note"] = f"This change edits gate rules: {', '.join(shown)}"
+            payload |= config  # and so is a change of what the agents are told or may run
             res = approvals.raise_gate(c, self.bus, pid, "merge", f"Merge {t['branch']}: {t['title']}"
                                        + (" (changes dependencies)" if found["dependency_files"] else "")
                                        + (" (edits gate rules)" if gates_changed else "")
+                                       + (" (edits the project setup)" if config else "")
                                        + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
                                        task_id=tid,
                                        role=t["role_id"], payload=payload)
@@ -2225,9 +2229,10 @@ class FlowService:
         self._later(self._send_back, pid, tid, text)
         return {"sent_back": tid}
 
-    def _reopen_merge(self, c, pid: str, tid: str, why: str) -> dict:
-        """A new merge gate for what the branch is now, after the approved one was refused. The checks and the review
-        did not run on this commit, so the gate says so and is always the human's call. Nothing is merged."""
+    def _reopen_merge(self, c, pid: str, tid: str, why: str, approved: str | None = None) -> dict:
+        """A new merge gate for what the branch is now, after the approved one was refused. It is always the human's
+        call. The checks and the review did not run on a commit other than the `approved` one, so the gate says so.
+        Nothing is merged."""
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         open_gate = self._open_merge_gate(c, pid, tid)
         if open_gate:
@@ -2236,8 +2241,12 @@ class FlowService:
         head_sha, main_sha = branch_sha(repo, t["branch"]), branch_sha(repo, p["main_branch"])  # ids, not names
         rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, head_sha))
         deps = hygiene.dependency_files(repo, main_sha, head_sha)
+        same = approved == head_sha
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
-                                   "note": f"{why}. The checks and the review did not run on this commit."}
+                                   "same_commit": same, "note": f"{why}."}
+        if not same:
+            payload["note"] += " The checks and the review did not run on this commit."
+        payload |= merge_guard.config_changes(repo, main_sha, merge_guard.preview(repo, main_sha, head_sha).changes).payload()
         if rules:
             payload["gates_changed"] = rules
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
@@ -2253,7 +2262,8 @@ class FlowService:
                 c.rollback()
                 return open_gate
             res = approvals.raise_gate(c, self.bus, pid, "merge",
-                                       f"Merge {t['branch']}: {t['title']} (new commit after approval)",
+                                       f"Merge {t['branch']}: {t['title']} "
+                                       + ("(needs a new approval)" if same else "(new commit after approval)"),
                                        task_id=tid, role=t["role_id"], payload=payload)  # commits
         finally:
             if c.in_transaction:
@@ -2301,12 +2311,12 @@ class FlowService:
         try:
             r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
                                  actor_type="human", actor_id=self.actor)
-        except merge.BranchMoved as moved:  # nothing was merged: a new gate shows what the branch is now
+        except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
             audit.record(c, pid, "merge gate reopened", "task", tid, {"reason": moved.message}, actor_type="moshpit",
                          actor_id="moshpit")
             c.commit()
-            gate = self._reopen_merge(c, pid, tid, moved.message)
-            raise GateError(409, moved.code, f"{moved.message}: {gate['id']} is open") from None
+            gate = self._reopen_merge(c, pid, tid, moved.message, moved.commit)
+            raise GateError(moved.status, moved.code, f"{moved.message}: {gate['id']} is open") from None
         except merge_guard.MergeRefused as e:
             audit.record(c, pid, "merge refused", "task", tid, {"reason": e.message}, actor_type="moshpit",
                          actor_id="moshpit")

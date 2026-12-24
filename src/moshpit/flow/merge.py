@@ -76,11 +76,28 @@ def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, acto
     return _after_merge(conn, bus, project, task, merged, actor_type=actor_type, actor_id=actor_id)
 
 
-class BranchMoved(GateError):
-    """The branch is not what the merge gate was approved for. Nothing was merged."""
+class NewGateNeeded(GateError):
+    """The approval does not cover this merge, so a person decides on a new gate. Nothing was merged. `commit` is the
+    one the approval was for."""
 
-    def __init__(self, tid: str, why: str):
-        super().__init__(409, "BRANCH_MOVED", f"task {tid}: {why}; a new merge gate is needed")
+    def __init__(self, status: int, code: str, message: str, commit: str | None):
+        super().__init__(status, code, message)
+        self.commit = commit
+
+
+class BranchMoved(NewGateNeeded):
+    """The branch is not what the merge gate was approved for."""
+
+    def __init__(self, tid: str, why: str, commit: str | None = None):
+        super().__init__(409, "BRANCH_MOVED", f"task {tid}: {why}; a new merge gate is needed", commit)
+
+
+class HumanOnly(NewGateNeeded):
+    """Only a person may approve this merge, and somebody else did."""
+
+    def __init__(self, tid: str, commit: str | None):
+        super().__init__(403, "HUMAN_ONLY", f"task {tid}: this merge edits gate rules, dependencies or the project "
+                         "setup; only the human can approve it", commit)
 
 
 class CredentialFound(GateError):
@@ -110,22 +127,25 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     """The commit to merge: the branch head, checked against the approved gate. Under REPO_LOCK, so the commit
     checked is the commit merged (the merge takes this id, not the branch name). The rules are recomputed here, not
     taken from the payload: a gate raised some other way can lack them, and a lead or the auto rule must not decide
-    a merge that edits gate rules or dependencies. The gate also pins the head it was raised for."""
+    a merge that edits gate rules, dependencies or the project setup. The gate also pins the head it was raised for."""
     tid, payload = task["id"], approval["payload"]
     sha = branch_sha(repo, task["branch"])
     main_sha = branch_sha(repo, main)  # an id: a tag named like the main branch must not stand in for it
     refuse_credentials(repo, main_sha, sha, task)  # first: the other refusals can open a new gate
     rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha))
     deps = hygiene.dependency_files(repo, main_sha, sha)
-    if (rules or deps) and approval["decider_kind"] != "human":
-        raise GateError(403, "HUMAN_ONLY", f"task {tid}: this merge edits gate rules or dependencies; only the human "
-                        "can approve it")
+    seen = merge_guard.preview(repo, main_sha, sha)
+    config = {} if seen.conflict else merge_guard.config_changes(repo, main_sha, seen.changes).payload()  # no merge then
+    if (rules or deps or config) and approval["decider_kind"] != "human":
+        raise HumanOnly(tid, payload.get("head"))
     if not payload.get("head"):
         raise BranchMoved(tid, "the gate does not name the commit it was approved for")
     if payload["head"] != sha:
         raise BranchMoved(tid, "the branch has a new commit since the gate was approved")
     if rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or []):
-        raise BranchMoved(tid, "the gate did not show what this branch changes")
+        raise BranchMoved(tid, "the gate did not show what this branch changes", sha)
+    if config and config["config_digest"] != payload.get("config_digest"):
+        raise BranchMoved(tid, "the gate did not show this change of the project setup", sha)
     return sha
 
 
