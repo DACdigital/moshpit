@@ -18,10 +18,14 @@ How a guard is removed: the `raise` or `assert` statement, or the body statement
 `if` condition still runs. The result is parsed again; if the removal does not parse, the guard is reported as
 "cannot mutate", never as tested.
 
-Which tests run: tools/select_tests.py picks them for the file the guard is in (tests that import it or name it).
-No test selected: the guard is reported as NO TEST. Every mutant runs on its own, with `-x`, through scripts/test.sh;
-the file is restored between mutants. Before a file's first mutant its tests run once on the unchanged copy: if they
-fail there, the guards of that file are "cannot mutate" (a test that fails without the change would "catch" everything).
+Which tests run, nearest first, stopping at the first failure: the test functions the branch adds or changes, then
+tests/test_<module>.py of the guard's file (and tests/test_<module>_*.py), then the other files tools/select_tests.py
+picks (tests that import the guard's file or name it). No test at all: the guard is reported as NO TEST. Every mutant
+runs on its own through scripts/test.sh; the file is restored between mutants. A failed test counts only if it passes
+in the same run on the unchanged copy (same files, same order); if it does not, the guard is "cannot mutate". The
+changed tests run first for every guard, so they may only add a catch: any other end of theirs is left to the later
+files. There is no run of all the tests before the first mutant. A test that ran into its time limit (a mutant that hangs) catches
+nothing: the guard is "not checked".
 
 The scratch copy holds every tracked file and every untracked file git does not ignore (symlinks stay symlinks, nothing
 is followed), plus a ui/dist link. It has no .venv and no .git. The tests run with the caller's virtualenv and
@@ -50,18 +54,21 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from tools import select_tests, tmpfolder
+from tools import fail_to_pass, select_tests, tmpfolder
 
 DEFAULT_MAX_MUTANTS = 10
 DEFAULT_MAX_SECONDS = 600
 TEXT_LIMIT = 100
 NEWLINE = re.compile(r"\r\n|\r|\n")
 EXEMPT_PREFIX = "guard-mutation exempt: "
+TIMEOUT_MARK = "from pytest-timeout"  # in the message of a test that pytest-timeout cut off
+TIME_CAP = "not checked (time cap)"
 
 
 class ToolError(Exception):
@@ -227,6 +234,30 @@ def added_lines(repo: Path, base: str) -> dict[str, set[int]]:
     return out
 
 
+def changed_tests(repo: Path, base: str) -> list[str]:
+    """Node ids of the test functions added or changed since the merge base, in the working tree."""
+    mb = git(repo, "merge-base", base, "HEAD").decode().strip()
+    ids: list[str] = []
+    for name in work_files(repo, "tests"):
+        file = repo / name
+        if not (Path(name).name.startswith("test_") and name.endswith(".py")) or file.is_symlink() or not file.is_file():
+            continue
+        try:
+            now = fail_to_pass.test_functions(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # it still runs with the related files, where a broken file is reported
+        before = fail_to_pass.test_functions(fail_to_pass.show(repo, mb, name))
+        ids += [f"{name}::{test}" for test, dump in now.items() if before.get(test) != dump]
+    return ids
+
+
+def stages(path: str, changed: list[str], related: list[str]) -> list[list[str]]:
+    """What to run for a guard of `path`, nearest first: the changed tests, the module's own files, the rest."""
+    stem = Path(path).stem
+    own = [f for f in related if Path(f).name == f"test_{stem}.py" or Path(f).name.startswith(f"test_{stem}_")]
+    return [group for group in (changed, own, [f for f in related if f not in own]) if group]
+
+
 def read_body(args: argparse.Namespace) -> str:
     if args.pr_body_file:
         try:
@@ -333,11 +364,46 @@ class Scratch:
             return False
         return Path(where).resolve().is_relative_to((self.root / "src").resolve())
 
-    def tests(self, files: list[str], seconds: float) -> int | None:
+    def tests(self, what: list[str], seconds: float) -> tuple[int | None, str, str]:
+        """Run test files or node ids to the first failure: (exit code or None when cut off, the failed node id,
+        its failure text)."""
+        report = self.root / "result.xml"
+        report.unlink(missing_ok=True)
         # -n 0, whatever TEST_SH_WORKERS says: with workers, -x ends a failing run with 2 (interrupted), not 1.
-        cmd = [str(self.root / "scripts" / "test.sh"), *files, "-n", "0", "-x", "-q", "-p", "no:cacheprovider",
-               f"--basetemp={self.root / 'pt'}"]
-        return run(cmd, self.root, self.env, seconds)
+        cmd = [str(self.root / "scripts" / "test.sh"), *what, "-n", "0", "-x", "-q", "-p", "no:cacheprovider",
+               f"--basetemp={self.root / 'pt'}", f"--junitxml={report}"]
+        code = run(cmd, self.root, self.env, seconds)
+        return (code, *first_failure(report)) if code == 1 else (code, "", "")
+
+
+def case_name(case: ET.Element) -> str:
+    """The node id of a junit test case, its parameters included: each parameter is a test of its own."""
+    name = case.get("name", "")
+    return fail_to_pass.case_to_id(case.get("classname", ""), name) + name[len(name.split("[")[0]):]
+
+
+def first_failure(report: Path) -> tuple[str, str]:
+    """(node id, message) of the first failed test in a junit report; ("", "") when there is none to read."""
+    try:
+        cases = ET.parse(report).getroot().iter("testcase")
+        for case in cases:
+            bad = case.find("failure")
+            if bad is None:
+                bad = case.find("error")
+            if bad is not None and case.get("classname"):
+                return case_name(case), (bad.get("message") or "") + (bad.text or "")
+    except (OSError, ET.ParseError):
+        pass
+    return "", ""
+
+
+def passed_tests(report: Path) -> set[str]:
+    """Node ids a junit report shows as run and neither failed, broken nor skipped; empty when there is none to read."""
+    try:
+        return {case_name(case) for case in ET.parse(report).getroot().iter("testcase")
+                if all(case.find(tag) is None for tag in ("failure", "error", "skipped"))}
+    except (OSError, ET.ParseError):
+        return set()
 
 
 def module_of(path: str) -> str:
@@ -398,7 +464,8 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
         (tmp / "g").mkdir()
         scratch = Scratch(repo, tmp / "g") if guards else None
         selected: dict[str, list[str]] = {}
-        baseline: dict[str, str | None] = {}  # path -> why the unchanged copy is unusable, or None when it is fine
+        changed = changed_tests(repo, base) if guards else []
+        unchanged: dict[tuple[str, ...], set[str]] = {}  # test run -> the tests that pass in it on the unchanged copy
         environment: dict[str, bool | None] = {}
 
         def survived(guard: Guard, word: str, why: str) -> None:
@@ -410,6 +477,34 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
             else:
                 exempt += 1
                 say("exempt", f"{guard.path}:{guard.line}", guard.text, reason)
+
+        def judge(scratch: Scratch, path: str, mutated: str, group: list[str]) -> tuple[str, str] | None:
+            """What `group` says about the guard that `mutated` lacks: None when nothing failed, else (word, why).
+            "caught" only when the failed test passes in the same run, in the same order, on the unchanged copy: a test
+            can fail because of what an earlier one left behind."""
+            target = scratch.root / path
+            try:
+                target.write_bytes(mutated.encode("utf-8"))
+                code, node, message = scratch.tests(group, remaining())
+            finally:
+                target.write_bytes(sources[path])
+            if code is None:
+                return TIME_CAP, "the test run was cut off"
+            if code in (0, 5):  # 5: the files of this group hold no test
+                return None
+            if code != 1 or not node:
+                return "cannot mutate", f"the test run ended with exit code {code}"
+            if TIMEOUT_MARK in message:
+                return "not checked (hang)", f"{node} ran into its time limit"
+            file = node.split("::")[0]
+            same = tuple(group[:group.index(file) + 1] if file in group else group)  # files after it never ran
+            if same not in unchanged:
+                if scratch.tests(list(same), remaining())[0] is None:
+                    return TIME_CAP, f"{node} did not finish on the unchanged copy"
+                unchanged[same] = passed_tests(scratch.root / "result.xml")
+            if node in unchanged[same]:
+                return "caught", ""
+            return "cannot mutate", f"tests fail in the copy before any change: {node}"
 
         for guard in guards:
             assert scratch is not None
@@ -435,20 +530,9 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                 continue
             if guard.path not in selected:
                 selected[guard.path] = select_tests.select(repo, [guard.path])
-            tests = selected[guard.path]
-            if not tests:
+            groups = stages(guard.path, changed, selected[guard.path])
+            if not groups:
                 survived(guard, "NO TEST", "no related test file")
-                continue
-            if guard.path not in baseline:
-                code = scratch.tests(tests, remaining())
-                if code is None:
-                    say("not checked (time cap)", where, guard.text, "the tests did not finish before any change")
-                    incomplete += 1
-                    continue
-                baseline[guard.path] = None if code == 0 else "tests fail in the copy before any change"
-            if baseline[guard.path] is not None:
-                say("cannot mutate", where, guard.text, baseline[guard.path] or "")
-                incomplete += 1
                 continue
             original = sources[guard.path].decode("utf-8")
             mutated = mutate(original, guard)
@@ -456,23 +540,22 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                 say("cannot mutate", where, guard.text, "the removal does not parse")
                 incomplete += 1
                 continue
-            target = scratch.root / guard.path
             mutants += 1
-            try:
-                target.write_bytes(mutated.encode("utf-8"))
-                code = scratch.tests(tests, remaining())
-            finally:
-                target.write_bytes(sources[guard.path])
-            if code is None:
-                say("not checked (time cap)", where, guard.text, "the test run was cut off")
-                incomplete += 1
-            elif code == 1:
+            verdict: tuple[str, str] | None = None
+            for group in groups:
+                found = judge(scratch, guard.path, mutated, group)
+                # the changed tests run whatever the guard is, so they may only add a catch (or use up the time)
+                if found is None or (group is changed and found[0] not in ("caught", TIME_CAP)):
+                    continue
+                verdict = found
+                break
+            if verdict is None:
+                survived(guard, "SURVIVED", "no related test fails without it")
+            elif verdict[0] == "caught":
                 caught += 1
                 say("caught", where, guard.text)
-            elif code == 0:
-                survived(guard, "SURVIVED", "no related test fails without it")
             else:
-                say("cannot mutate", where, guard.text, f"the test run ended with exit code {code}")
+                say(verdict[0], where, guard.text, verdict[1])
                 incomplete += 1
 
     detail = f"{caught} caught, {exempt} exempt, {survivors} survived, {incomplete} not checked"
