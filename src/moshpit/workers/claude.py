@@ -184,10 +184,9 @@ async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float
 # In API key mode the wrapper gives the CLI the key on a file descriptor (cli_env.sh). A CLI that does not read it there
 # goes on with another login if it finds one, so before every such start it has to say that it uses the key. The run
 # itself loads no settings file, so neither does the question.
-_KEY_STATUS = ("--setting-sources=", "auth", "status")
 _KEY_IN_USE = {"loggedIn": True, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}
-KEY_NOT_USED = ("Update the claude CLI (`uv sync` in moshpit, or `claude update`). No run starts in API key mode: this "
-                "CLI does not use the key moshpit gives it.")
+KEY_NOT_USED = ("No run starts in API key mode: the CLI did not say it uses this key. Update it (`uv sync`, `claude "
+                "update`), remove a login in its own config, or retry if it did not answer in time.")
 
 
 def _uid() -> int:
@@ -976,9 +975,13 @@ class ClaudeAdapter:
             if edits["deny"]:
                 permissions["deny"] = [*permissions.get("deny", []), *edits["deny"]]
             settings = json.dumps(merged)
-        if _read_only(spec):  # the CLI's own config can set env names over ours; `settings` wins over it
-            pinned = {"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
-                      "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""}  # only the clean shell sets the marker
+        # The CLI's own config can set env names over ours; `settings` wins over it.
+        # A key or a header there would be used instead of the key on the descriptor, so both names are blanked.
+        pinned = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": ""} if "ANTHROPIC_API_KEY" in run_env else {}
+        if _read_only(spec):
+            pinned.update({"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
+                           "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""})  # only the clean shell sets the marker
+        if pinned:
             settings = json.dumps({**json.loads(settings or "{}"), "env": pinned})
         if settings:
             kw["settings"] = settings
@@ -1038,7 +1041,9 @@ class ClaudeAdapter:
     async def _require_key_in_use(self, options: ClaudeAgentOptions) -> None:
         if "ANTHROPIC_API_KEY" not in options.env:
             return
-        out = await cli_version_line(str(options.cli_path), options.env, self.version_timeout_s, _KEY_STATUS)
+        # Asked with the settings of the run, so that the answer is about the same setup.
+        ask = ("--setting-sources=", "--settings", str(options.settings), "auth", "status")
+        out = await cli_version_line(str(options.cli_path), options.env, self.version_timeout_s, ask)
         try:
             said = json.loads(out)
         except ValueError:
