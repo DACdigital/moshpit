@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import fcntl
 import os
 import re
@@ -124,12 +125,13 @@ def _empty_dir(fd: int, device: int) -> None:
 
 
 def _remove_dir(parent: int, name: str, device: int) -> None:
-    """Delete the folder `name` in the open folder `parent`. Another file system (a mount) is left alone."""
+    """Delete the folder `name` in the open folder `parent`. Another file system (a mount) is left alone and raises
+    OSError, so that the folder keeps its mark."""
     handle = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
     try:
         info = os.fstat(handle)
         if info.st_dev != device:
-            return
+            raise OSError(errno.EXDEV, "another file system")
         if info.st_mode & 0o700 != 0o700:  # a test may leave a read-only folder
             os.chmod(f"/proc/self/fd/{handle}", stat.S_IMODE(info.st_mode) | 0o700)
         fd = os.open(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_DIRECTORY)
@@ -143,7 +145,8 @@ def _remove_dir(parent: int, name: str, device: int) -> None:
 
 
 def remove_tree(path: Path) -> None:
-    """Delete the folder `path`, as far as it can be. A link at `path` is left alone."""
+    """Delete the folder `path`, as far as it can be. A link at `path` is left alone. A tree deeper than the recursion
+    limit (about a thousand folders) stays, with its mark."""
     try:
         parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
@@ -265,8 +268,8 @@ def make(env: Mapping[str, str]) -> tuple[Path, str]:
 def folder(env: Mapping[str, str] | None = None) -> Iterator[Path]:
     """A temp folder for one run, deleted on the way out."""
     path, where = make(os.environ if env is None else env)
-    print(f"tmpfolder: temp folder {where}: {path}", file=sys.stderr, flush=True)
     try:
+        print(f"tmpfolder: temp folder {where}: {path}", file=sys.stderr, flush=True)
         yield path
     finally:
         remove_tree(path)

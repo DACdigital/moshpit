@@ -11,9 +11,16 @@ cd "$(dirname "$0")/.."
 
 limit="${TEST_SH_TIMEOUT:-1800}"
 temp=()
+foreground=()
 if [ "${1:-}" = "--wrap" ]; then
-  # scripts/test.sh --wrap CMD [ARGS...]: run CMD (not pytest) under the same scope and timeout.
+  # scripts/test.sh --wrap [--foreground] CMD [ARGS...]: run CMD (not pytest) under the same scope and timeout.
+  # --foreground is for a CMD started from inside another wrap: it stays in that run's process group, so that stopping
+  # the outer run stops it too.
   shift
+  if [ "${1:-}" = "--foreground" ]; then
+    foreground=(--foreground)
+    shift
+  fi
   cmd=("$@")
 else
   # One process by default (-n 0): several agents on one machine must not each start 4 workers. CI sets
@@ -39,7 +46,7 @@ if command -v timeout >/dev/null 2>&1; then
     # --foreground: the run stays in our process group; tmpfolder.py stops what is left of it.
     cmd=(python3 tools/tmpfolder.py timeout --foreground "$limit" "${cmd[@]}")
   else
-    cmd=(timeout "$limit" "${cmd[@]}")
+    cmd=(timeout "${foreground[@]}" "$limit" "${cmd[@]}")
   fi
 elif [ "${#temp[@]}" -gt 0 ]; then
   cmd=(python3 tools/tmpfolder.py "${cmd[@]}")
