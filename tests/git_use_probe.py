@@ -51,5 +51,7 @@ def pytest_runtest_protocol(item):
     yield
     line = {"id": item.nodeid, "s": round(time.monotonic() - start, 3), "started": sorted(_current)}  # noqa: TID251
     _current = None
-    with Path(os.environ["GIT_USE_DIR"], f"gituse-{os.getpid()}.jsonl").open("a", encoding="utf-8") as out:
+    folder = Path(os.environ["GIT_USE_DIR"])
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / f"gituse-{os.getpid()}.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps(line) + "\n")
