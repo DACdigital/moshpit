@@ -63,7 +63,8 @@ def test_no_run_starts_and_nothing_is_committed(env, name, text, shown):
     assert refused.value.code == "GIT_FILTER_REFUSED"
     assert "does not start in a project with a git filter it cannot run" in refused.value.message
     assert f"`{filter_name}`, named in {shown}" in refused.value.message
-    assert f"Only if the filter does not protect secrets, take `filter={filter_name}` out of" in refused.value.message
+    assert (f"Only if the filter does not protect secrets: take `filter={filter_name}` out of that file, then remove "
+            "its entries from the git config.") in refused.value.message
     assert state(env) == before and not env.marker.exists()
 
 
