@@ -10,7 +10,6 @@ import pytest
 
 from moshpit import sandbox
 from moshpit.flow import acceptance, takeover
-from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
 from tests.conftest import run_git
@@ -273,8 +272,7 @@ def test_work_started_by_a_step_in_a_thread_reaches_the_loop(manual, monkeypatch
         f.c.portal.call(flow._auto_merge_request, "demo", tid)
     else:
         monkeypatch.setattr(acceptance, "write_scenarios", lambda *a, **kw: {"no_criteria": True})
-        monkeypatch.setattr(approvals, "raise_gate", lambda *a, **kw: None)
-        monkeypatch.setattr(flow, "_gate_out", approved_at_once)
+        monkeypatch.setattr(flow, "_raise_gate", approved_at_once)
         f.c.portal.call(flow.scenarios_write, "demo", "agent", "US-1", [], None)
 
     f.until(lambda: later, "the work started from the thread ran")

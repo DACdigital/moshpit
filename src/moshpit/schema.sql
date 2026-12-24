@@ -368,7 +368,8 @@ CREATE TABLE IF NOT EXISTS review (
   verdict TEXT NOT NULL CHECK (verdict IN ('approve','changes')),
   summary TEXT NOT NULL DEFAULT '',
   findings TEXT NOT NULL DEFAULT '[]',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  rework INTEGER NOT NULL DEFAULT 0  -- 1: the reviewer says the approach must be redone
 );
 
 -- A review round posted on a pull request: the host's review id and the comment id of each finding.

@@ -1,7 +1,8 @@
-"""Push one task branch to the server, from the project's mirror, at the end of each run of the task. Off by default.
+"""Push one task branch to the server, from the project's mirror, at the end of each run of the task.
 
 The source is only ever the mirror, which agents cannot write. The project's own repo is read by `mirror_import` only. The rules:
-- it runs only with `push.task_branches: true` in integrations.yaml, and `push.branches` must allow the branch too;
+- it runs with `push.task_branches: true` in integrations.yaml, and in autonomous mode also with no value there, once
+  the server is set; `push.branches` must allow the branch too (in autonomous mode no value there allows `task/*`);
 - it sends the commit the run left on the task branch, noted when the run ended, as `refs/heads/task/<id>`: never what a
   later run added, never forced, never another branch;
 - a person's stop holds it back: a stopped run, Kill the amps, a paused dispatcher, a held task;
@@ -48,22 +49,45 @@ class _Stop(Exception):
         self.outcome, self.code, self.text = outcome, code, text
 
 
+_KEYS = ("remote", "key", "branches", "task_branches")  # of the push section
+
+
 class _Settings(NamedTuple):
     remote: str
     key: Path
 
 
-def _settings(data_dir: Path | None, pid: str, branch: str) -> _Settings | None:
-    """What integrations.yaml says about this push now; None when it is off."""
-    cfg = config.section(data_dir, pid, "push")
-    flag = cfg.get("task_branches", False) if cfg else False
+def _check_keys(cfg: dict, pid: str) -> None:
+    """Raises ConfigError for a key nobody reads: with the push on by default, a misspelled `task_branches: false` would
+    not switch it off."""
+    if unknown := sorted(str(k) for k in cfg if k not in _KEYS):
+        raise config.ConfigError(f"{config.FILE}: {pid}.push has unknown keys: {', '.join(unknown)} (only "
+                                 f"{', '.join(_KEYS)} are allowed)")
+
+
+def _autonomous(conn: sqlite3.Connection, pid: str) -> bool:
+    row = conn.execute("SELECT autonomy FROM project WHERE id = ?", (pid,)).fetchone()
+    return row is not None and row["autonomy"] == "autonomous"
+
+
+def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch: str) -> _Settings | None:
+    """What integrations.yaml and the project's mode say about this push now; None when it is off. On by default with no
+    server set is off too: `_missing` tells the person."""
+    cfg = config.section(data_dir, pid, "push") or {}
+    auto = _autonomous(conn, pid)
+    flag, entries = cfg.get("task_branches"), cfg.get("branches")
+    if flag is None:
+        flag = bool(auto and cfg.get("remote") and cfg.get("key"))
+    if entries is None and auto:
+        entries = ["task/*"]
     if flag is False:
         return None
+    _check_keys(cfg, pid)
     if flag is not True:
         raise _Stop("refused", "PUSH_CONFIG", "push.task_branches must be true or false")
-    if not cfg or not cfg.get("remote") or not cfg.get("key"):
+    if not cfg.get("remote") or not cfg.get("key"):
         raise _Stop("refused", "PUSH_CONFIG", "push config needs remote and key")
-    if not branch_allowed(cfg.get("branches") or [], branch):
+    if not branch_allowed(entries or [], branch):
         raise _Stop("skipped", "BRANCH_NOT_ALLOWED", "push.branches does not allow this branch")
     try:
         key = Path(str(cfg["key"])).expanduser()
@@ -156,7 +180,7 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
           stopping: threading.Event | None = None) -> str:
     """The text of a push that worked. Everything else is a `_Stop` or a MirrorUnavailable."""
     pid, branch = project["id"], f"task/{task_id}"
-    settings = _settings(data_dir, pid, branch)
+    settings = _settings(conn, data_dir, pid, branch)
     if settings is None or data_dir is None:
         raise _Stop("off", "OFF", "")
     at, ref = (data_dir, pid, project["main_branch"]), f"refs/heads/{branch}"
@@ -190,7 +214,7 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
         def last_check() -> None:
             if stopping and stopping.is_set():
                 raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
-            if _settings(data_dir, pid, branch) != settings:
+            if _settings(conn, data_dir, pid, branch) != settings:
                 raise _Stop("skipped", "SETTINGS_CHANGED", "the push settings changed while this push waited")
             _task_may_leave(conn, pid, task_id, run_id)
         try:
@@ -258,11 +282,57 @@ def _end(e: Exception) -> _Stop:
     return _Stop("failed", "FAILED", f"the push failed ({type(e).__name__})")
 
 
+def _refusal(check: Callable[[], object]) -> str:
+    """The category of a refusal of the mirror side, or "" when `check` passes."""
+    try:
+        check()
+    except mirror.MirrorUnavailable as e:
+        return e.category
+    return ""
+
+
+def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
+    """What an autonomous project still needs before a task branch can be pushed. Empty in another mode, and when the
+    person switched the push off. No network call and no wait for a lock: the project page asks this at each load."""
+    if not _autonomous(conn, pid):
+        return []
+    try:
+        cfg = config.section(data_dir, pid, "push") or {}
+        if cfg.get("task_branches") is False:
+            return []
+        _check_keys(cfg, pid)
+    except config.ConfigError as e:
+        return [_end(e).text]
+    out, remote = [], str(cfg.get("remote") or "")
+    no_remote = _refusal(lambda: mirror_remote.remote_host(remote))
+    if no_remote:
+        out.append(f"push.remote in {config.FILE}, the ssh address of the server")
+    try:
+        gitsafe.check_key_file(Path(str(cfg.get("key") or "")).expanduser())
+    except (gitsafe.KeyFileRefused, RuntimeError, ValueError):  # as in `_settings`
+        out.append(f"push.key in {config.FILE}, the path of a private deploy key file with mode 0600")
+    if _refusal(lambda: mirror_remote.check_host_key(data_dir, pid, None if no_remote else remote)):
+        out.append(f"the host key of the server, confirmed by you: run `moshpit mirror trust-host {pid}`")
+    main = conn.execute("SELECT main_branch FROM project WHERE id = ?", (pid,)).fetchone()["main_branch"]
+    state = _refusal(lambda: mirror_remote.check_main(data_dir, pid, main))
+    if state == "missing":
+        out.append(f"the push mirror: run `moshpit mirror setup {pid}`")
+    elif state == "no_main":
+        out.append(f"a main branch in the push mirror, confirmed by you: run `moshpit mirror setup {pid}`")
+    elif state:
+        out.append(f"a push mirror that can be used ({mirror.MESSAGES[state]})")
+    return out
+
+
 def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
-    """The tasks under work whose last push did not happen, with the reason for the person. None while it is off."""
+    """The tasks under work whose last push did not happen, with the reason for the person. None while it is off. In
+    autonomous mode, while the push is not set up: one entry with no task, which says what is missing."""
     try:
         data_dir = config.data_dir_of(conn)
-        if data_dir is None or _settings(data_dir, pid, "task/any") is None:
+        if data_dir and (missing := _missing(conn, data_dir, pid)):
+            text = f"Missing: {'; '.join(missing)}. To work without it, set push.task_branches to false in {config.FILE}."
+            return [{"id": "", "title": "Task branches are not pushed yet", "text": text}]
+        if data_dir is None or _settings(conn, data_dir, pid, "task/any") is None:
             return []
     except (_Stop, config.ConfigError):
         pass  # wanted, but the settings are wrong: that is a reason too
@@ -285,7 +355,7 @@ def run_commit(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id:
     pid = project["id"]
     try:
         data_dir = config.data_dir_of(conn)
-        if data_dir is None or _settings(data_dir, pid, f"task/{task_id}") is None:
+        if data_dir is None or _settings(conn, data_dir, pid, f"task/{task_id}") is None:
             return None
         sha = mirror_import.task_head(data_dir, task_id, repo_path=project["repo_path"])
         return sha if is_last() else None

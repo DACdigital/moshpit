@@ -146,6 +146,11 @@ def _commits(n: int) -> str:
     return f"{n} commit" if n == 1 else f"{n} commits"
 
 
+# What a push of a task branch sends besides the task's own work: the person who sets the mirror up must know it.
+_ALSO_SENT = ("In autonomous mode moshpit pushes task branches by default (push.task_branches: false turns it off).\n"
+              "A task branch also carries moshpit's plan files and earlier approved tasks that the forge's main lacks.")
+
+
 def _show(pid: str, got: "Outcome", has_forge: bool) -> None:
     if got.state == "ready":
         print("the mirror is already set up")
@@ -199,6 +204,8 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
         got = mirror_setup.setup(conn, data, pid, row["main_branch"], repo_path=row["repo_path"], remote=remote,
                                  key=key)
         _show(pid, got, bool(remote))
+        if remote:
+            print(_ALSO_SENT)
         if got.unfetched:
             hint = f"; {trust}" if got.unfetched == "host_key" else ""
             return _no("the mirror is already set up and stays as before, but the server's main could not be fetched: "
