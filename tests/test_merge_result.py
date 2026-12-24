@@ -95,6 +95,17 @@ def test_a_newer_merge_gate_takes_the_retry_away(gate):
     assert shown(f, new) == (None, False)
 
 
+def test_a_newer_merge_gate_for_the_same_commit_takes_the_retry_away(gate):
+    f, tid, aid = gate
+    in_the_way(f)
+    f.ok(f.decide(aid))
+    assert shown(f, aid)[1]
+    f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+    warning, retry = shown(f, aid)
+    assert "add.py" in warning and not retry
+    assert f.post(f"/tasks/{tid}/merge").json()["error"]["code"] == "GATE_REQUIRED"
+
+
 def test_a_merge_asked_for_before_the_approval_leaves_no_warning(gate):
     f, tid, aid = gate
     assert f.post(f"/tasks/{tid}/merge").json()["error"]["code"] == "GATE_REQUIRED"
