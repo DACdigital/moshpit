@@ -1,5 +1,6 @@
 """scripts/prepush.sh on a throw-away repo with fake uv, gh and check scripts: paths, scope, temp base, result line."""
 
+import fcntl
 import os
 import re
 import shutil
@@ -315,3 +316,50 @@ def test_an_unknown_flag_stops_the_run(fake, tmp_path):
     proc, log = _run(fake, tmp_path, args=("--ful",))
     assert proc.returncode == 1 and "unknown option --ful" in proc.stderr
     assert "uv " not in log
+
+
+def _ci_set(fake: Path, tmp_path: Path, waiting: str, *, picked: str = "tests/test_a.py", held: int = 0):
+    """prepush --ci-set with `waiting` as gh's answer, a stub choice of tests, and `held` of the 2 slots taken."""
+    (fake / "tools" / "ci_select.py").write_text(
+        f"import os\nopen(os.environ['GITHUB_OUTPUT'], 'a').write('files={picked}\\npicked=x\\n')\n", encoding="utf-8")
+    _commit(fake, "tests/test_b.py")
+    _exe(tmp_path / "bin" / "gh", f'case "$*" in "run list"*) echo "gh $*" >> "$FAKE_LOG"; {waiting} ;; *) exit 1 ;; esac')
+    _exe(tmp_path / "bin" / "uv", 'echo "uv $* workers=${TEST_SH_WORKERS:-} limit=${TEST_SH_TIMEOUT:-}" >> "$FAKE_LOG"')
+    slots = tmp_path / "run"
+    slots.mkdir()
+    taken = [(slots / f"moshpit-ci-set-{n}.lock").open("a") for n in range(1, held + 1)]
+    try:
+        for f in taken:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        proc, log = _run(fake, tmp_path, args=("--ci-set",),
+                         env={"XDG_RUNTIME_DIR": str(slots), "PREPUSH_SLOT_WAIT": "0"})
+    finally:
+        for f in taken:
+            f.close()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc.stdout, next(line for line in log.splitlines() if line.startswith("uv run pytest"))
+
+
+@pytest.mark.parametrize(("waiting", "held", "runs", "said"), [
+    ("echo 11", 0, True, "step tests (CI set)"),
+    ("echo 11", 1, True, "step tests (CI set)"),
+    ("echo 11", 2, False, "no free slot"),
+    ("echo 10", 0, False, "10 runs wait on GitHub (10 or fewer)"),
+    ("echo 0", 0, False, "0 runs wait on GitHub"),
+    ("exit 1", 0, False, "gh cannot say"),
+    ("echo busy", 0, False, "gh cannot say"),
+], ids=["full", "one slot taken", "both slots taken", "ten", "none", "gh fails", "gh says no number"])
+def test_the_ci_set_runs_only_when_github_is_full_and_a_slot_is_free(fake, tmp_path, waiting, held, runs, said):
+    out, pytest_line = _ci_set(fake, tmp_path, waiting, held=held)
+
+    assert said in out
+    assert ("workers=4" in pytest_line) is runs
+    assert ("tests/test_a.py" in pytest_line) is runs  # the stub's choice; the change itself is tests/test_b.py
+    assert ("tests/test_b.py" in pytest_line) is not runs
+    assert "limit=3600" in pytest_line
+    assert out.splitlines()[-1].startswith("prepush: PASS (CI set:" if runs else "prepush: PASS (short:")
+
+
+def test_the_ci_set_is_the_whole_suite_when_ci_would_run_it(fake, tmp_path):
+    _, pytest_line = _ci_set(fake, tmp_path, "echo 50", picked="")
+    assert "tests/test_" not in pytest_line and "workers=4" in pytest_line
