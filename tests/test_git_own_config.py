@@ -28,7 +28,8 @@ def refused(repo, key):
     message = error.value.message
     if key.startswith("filter."):  # no command and no new home: removing or moving a filter that encrypts leaks
         assert message.startswith("moshpit does not support a project with this filter")
-        assert "Only if the filter does not protect secrets, take it out of the attributes file." in message
+        assert ("Only if the filter does not protect secrets: take it out of the attributes file, then remove its "
+                "entries from the git config.") in message
         assert "--unset-all" not in message and "--global" not in message
     else:
         assert f"--unset-all {key}" in message
@@ -54,7 +55,7 @@ def test_an_entry_of_the_own_config_is_refused(made, tmp_path, monkeypatch, key,
     if key == "include.path":
         assert f"--fixed-value --unset-all include.path {shlex.quote(value)}" in message
     elif key.startswith("merge."):
-        assert "git config --global" in message and "plain text" in message
+        assert "git config --global" in message and "normal merge" in message and "encrypt" not in message
     every_call(repo, head)
     assert not marker.exists()
 
