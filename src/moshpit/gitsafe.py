@@ -150,8 +150,8 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
     if key.startswith("filter."):  # no removal command: without its filter a file that it encrypts is stored plain
         raise GateError(409, code, (
             f"moshpit does not support a project with this filter: the repository's own git config has {why}, "
-            f"`{key}`{f', in the folder `{at}`' if at else ''}.{note} Only if the filter does not protect secrets, "
-            "take it out of the attributes file."))
+            f"`{key}`{f', in the folder `{at}`' if at else ''}.{note} Only if the filter does not protect secrets: "
+            "take it out of the attributes file, then remove its entries from the git config."))
     git = f"git -C {shlex.quote(at)} config" if at else "git config"
     if pulled_in:
         where = f"--file <path of {shlex.quote(file.name)}>"
@@ -166,8 +166,7 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
 
 # Said with a merge driver: how to keep using it.
 MOVE_IT = (". To keep using it, first set it in your own git config (`git config --global`), then remove it here. "
-           "Removed without that it is off: files may then be committed as they are (for a filter that encrypts, in "
-           "plain text), or `git add` fails where the filter is required.")
+           "Removed without that it is off, and git uses its normal merge.")
 
 
 def _in_project_files(path: Path, root: Path) -> bool:

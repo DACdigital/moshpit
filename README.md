@@ -37,7 +37,7 @@ moshpit does not run git in a repository whose own git config has one of these: 
 
 moshpit asks git not to look inside submodules: one with only local edits does not show as a change, and a changed submodule commit does. moshpit does not add a path that holds a submodule.
 
-moshpit does not support a project with its own filter (other than git-lfs) and refuses it. Only if the filter does not protect secrets, take it out of the attributes file.
+moshpit does not support a project with its own filter (other than git-lfs) and refuses it. Only if the filter does not protect secrets: take it out of the attributes file, then remove its entries from the git config.
 
 A project with its own merge driver is refused too: to keep it, first set it in your user git config (`git config --global`), then remove the entry with `git config --local --unset-all merge.<name>.driver`.
 
