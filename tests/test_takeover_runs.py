@@ -2,6 +2,7 @@
 
 import json
 
+import anyio
 import pytest
 
 from moshpit import sandbox
@@ -101,6 +102,40 @@ def test_a_refused_take_over_at_a_run_end_is_told_as_a_push_that_did_not_happen(
         assert [r["id"] for r in told] == [t.id] and "task branch" in told[0]["text"]
     else:
         assert told == [] and t.f.sql("SELECT 1 FROM audit_event WHERE action = ?", task_push.ACTION) == []
+
+
+def test_a_refused_take_over_is_not_told_after_a_later_run_started(t, monkeypatch):
+    with t.flow.conn() as c:
+        data_dir = config.data_dir_of(c)
+    (data_dir / "integrations.yaml").write_text(json.dumps({"demo": {"push": {
+        "remote": "git@example.invalid:toy.git", "key": str(data_dir / "key"), "branches": ["task/*"],
+        "task_branches": True}}}))
+    monkeypatch.setitem(t.flow.get_mgr().task_run, ("demo", t.id), "A-05.2")
+    lose_the_task_branch(t)
+
+    t.f.c.portal.call(t.flow._push_task, "demo", t.id, "A-05.1")
+
+    assert rows(t) == ["refused"]
+    assert t.f.sql("SELECT 1 FROM audit_event WHERE action = ?", task_push.ACTION) == []
+
+
+def test_the_take_over_of_a_launch_runs_in_an_anyio_thread(t, monkeypatch):
+    real, ran_in = RunManager._take_over, []
+
+    def spy(self, project, task):
+        try:
+            anyio.from_thread.run_sync(lambda: None)  # reaches the loop from an anyio thread only
+            ran_in.append("an anyio thread")
+        except RuntimeError:
+            ran_in.append("elsewhere")
+        real(self, project, task)
+
+    monkeypatch.setattr(RunManager, "_take_over", spy)
+
+    assert send_back(t) == "building"
+
+    t.f.until(lambda: ran_in, "the launch took the branch over")
+    assert set(ran_in) == {"an anyio thread"}
 
 
 def test_the_take_over_comes_before_the_filter_check_of_a_start(t, monkeypatch):
