@@ -11,7 +11,7 @@ from moshpit.flow import acceptance, discovery
 from moshpit.flow.service import FlowService
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
-from tests.test_flow import PLAN, build_flow  # noqa: F401  (build_flow is a fixture)
+from tests.test_flow import PLAN, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_lead import env  # noqa: F401  (env is a fixture)
 from tests.test_stop_all_starts import flow_of, pause, runs, task
 from tests.test_stop_means_stop import LEAD_RUN, audited, crash_then_hang, hang, wire
@@ -514,7 +514,6 @@ def test_a_merge_rejected_after_a_kill_set_the_task_aside_keeps_the_note(env, ba
         with flow.conn() as c:
             flow.merge_rejected(c, {"id": "AP-1", "project_id": "demo", "task_id": tid,
                                     "decision_note": "rename the flag"})
-            c.commit()
         if back == "resume run":
             await env.mgr.resume_run("demo", run["id"], manual=True)
         else:
@@ -565,3 +564,23 @@ def test_a_merge_rejected_on_a_task_stuck_for_another_reason_keeps_nothing(env):
 
     asyncio.run(go())
     assert env.q("SELECT * FROM builder_note") == []
+
+
+def test_a_merge_rejected_over_http_after_a_kill_keeps_the_note(build_flow):  # noqa: F811
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+        await asyncio.Event().wait()  # still live when the merge gate opens
+
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "the review")
+    f.until(lambda: f.approvals("merge") or f.post(f"/tasks/{tid}/merge-request").status_code == 201, "the merge gate")
+    gate = f.approvals("merge")[0]
+    assert f.c.post("/v1/stop-all").status_code == 200
+    f.until(lambda: f.task(tid)["status"] == "stuck", "set aside")
+    out = f.ok(f.decide(gate["id"], "reject", note="rename the flag"))
+    assert out["effects"] == {"kept_for": tid}
+    assert "rename the flag" in f.sql("SELECT note FROM builder_note")[0]["note"]
+    assert f.sql("SELECT status_before_stuck FROM task WHERE id = ?", tid)[0]["status_before_stuck"] == "building"
