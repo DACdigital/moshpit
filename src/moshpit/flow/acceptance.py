@@ -5,8 +5,9 @@ Flow per roadmap item, after its spec is approved: the po-agent writes Given/Whe
 -> on approval a test task for the test-agent (owns tests/acceptance/<item>) -> the merge check of the item's
 builder tasks runs the acceptance tests and keeps evidence per scenario.
 
-project.yaml: `acceptance: false` switches the flow off; `acceptance_command` sets the command. Placeholders:
-{item}, {results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
+project.yaml: `acceptance: false` switches the flow off; `acceptance_command` offers a command, which runs only after
+the operator accepted it (moshpit.commands). Without one, moshpit's own DEFAULT_COMMAND runs. Placeholders: {item},
+{results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
 are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test is matched to a scenario by name:
 `test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). Evidence files
 (png/jpg screenshots, webm/mp4 videos, *trace*.zip traces) whose path names the scenario are kept.
@@ -25,7 +26,6 @@ import logging
 import os
 import re
 import secrets
-import shlex
 import shutil
 import tempfile
 import time
@@ -37,7 +37,7 @@ from urllib.parse import quote
 
 import yaml
 
-from moshpit import audit, db, gitsafe, sandbox
+from moshpit import audit, commands, db, gitsafe, sandbox
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import (
@@ -55,7 +55,7 @@ log = logging.getLogger(__name__)
 
 MAX_RESULTS_BYTES = 5_000_000
 MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
-DEFAULT_COMMAND = "python3 -m pytest tests/acceptance/{item} -q --junitxml={results}"
+DEFAULT_COMMAND = ["python3", "-m", "pytest", "tests/acceptance/{item}", "-q", "--junitxml={results}"]
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
@@ -76,7 +76,8 @@ VIEWPORT_RE = re.compile(r"(?<![a-z0-9])(phone|tablet|desktop)(?![a-z0-9])")
 # settings ---------------------------------------------------------------------------------------
 
 def settings(project: dict) -> dict:
-    """{on, command} from .moshpit/project.yaml. Unreadable file: on, default command."""
+    """{on, offers_command, viewports} from .moshpit/project.yaml. Unreadable file: on, no command. The text of the
+    command stays out: only an accepted one runs (checks.merge_commands)."""
     try:
         data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
     except (OSError, ValueError, yaml.YAMLError):
@@ -86,7 +87,7 @@ def settings(project: dict) -> dict:
     vps = data.get("acceptance_viewports")
     vps = [v for v in vps if v in VIEWPORT_SIZES] if isinstance(vps, list) else []
     return {"on": on if isinstance(on, bool) else True,
-            "command": cmd.strip() if isinstance(cmd, str) and cmd.strip() else DEFAULT_COMMAND,
+            "offers_command": isinstance(cmd, str) and bool(cmd.strip()),
             "viewports": vps or DEFAULT_VIEWPORTS}
 
 
@@ -367,7 +368,8 @@ def protected_files(repo: str, base: str, branch: str) -> list[str]:
 
 
 def should_run(conn, project: dict, task: dict) -> dict | None:
-    """What the merge check of this task runs: {item, command, scenarios, pid, extra}, or None. Call it while holding
+    """What the merge check of this task runs: {item, scenarios, pid, extra, ...}, or None; checks.merge_commands adds
+    the command. Call it while holding
     the flow's merge lock. It runs for a builder task when the item has approved scenarios and a test task, unless
     another builder task of the item is still unfinished (spec, ready, building or stuck): that one runs it later.
     Other tasks of the item that are finished (in review) are merged into the scratch tree too, so two finished
@@ -384,7 +386,7 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
         return None
     extra = [conn.execute("SELECT branch FROM task WHERE project_id = ? AND id = ?", (pid, r["id"])).fetchone()["branch"]
              for r in others]
-    return {"item": item, "command": st["command"], "scenarios": s["scenarios"], "pid": pid, "extra": extra,
+    return {"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid, "extra": extra,
             "viewports": st["viewports"]}
 
 
@@ -425,8 +427,11 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     tmp = Path(tempfile.mkdtemp(prefix=f"moshpit-acceptance-{stamp}-"))
     out_dir, results = tmp / "out", tmp / "results.xml"
     out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = (spec["command"].replace("{item}", shlex.quote(item)).replace("{results}", shlex.quote(str(results)))
-           .replace("{evidence}", shlex.quote(str(out_dir))))
+    try:
+        cmd = commands.substitute(spec["command"], {"item": item, "results": str(results), "evidence": str(out_dir)})
+    except commands.CommandError as e:  # an odd item id or temp folder: nothing the builder can fix
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise GateError(409, e.code, f"The acceptance command cannot run: {e.message}.") from None
     vps = spec.get("viewports") or DEFAULT_VIEWPORTS
     env = {"MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
            "MOSHPIT_VIEWPORTS": ",".join(vps),
@@ -470,7 +475,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
 
 
-def _run_group(cmd: str, cwd, env: dict, timeout: int, **bind) -> tuple[int | None, str]:
+def _run_group(cmd: list[str], cwd, env: dict, timeout: int, **bind) -> tuple[int | None, str]:
     """Run the acceptance command through the project-command runner (`env` is the site's own variables, `bind` the
     runner's data_dir, ro, rw and the project repo). At a limit the whole process group is killed and the code is
     None, with the reason first in the text."""

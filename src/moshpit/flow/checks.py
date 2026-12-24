@@ -42,6 +42,26 @@ def commands_for(conn, pid: str, task: dict) -> list[tuple[str, list[str]]]:
     return [("tests", test)] + ([("eval", ev)] if ev else [])
 
 
+def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None) -> dict:
+    """The arguments of `merged_with_main` that name a command: `test`, `acceptance_spec` and `mobile_spec`, each with
+    the accepted command. Refuses when one of them is not accepted yet, or is in the file and no sync has read it."""
+    pid = project["id"]
+    test = dict(commands_for(conn, pid, task))["tests"]
+
+    def accepted(name: str, spec: dict) -> list[str] | None:
+        argv = runnable(conn, pid, name)
+        if argv is None and spec["offers_command"]:
+            raise GateError(409, "COMMAND_NOT_ACCEPTED", commands.unread(name))
+        return argv
+    if acceptance_spec:
+        acceptance_spec = {**acceptance_spec, "command": accepted("acceptance", acceptance_spec) or acceptance.DEFAULT_COMMAND}
+    mobile = mobilecheck.plan(conn, project, task)
+    if mobile and mobile["config"]:
+        start = accepted("mobile_start", mobile)
+        mobile = {**mobile, "start": start} if start else mobilecheck.NOT_CONFIGURED
+    return {"test": test, "acceptance_spec": acceptance_spec, "mobile_spec": mobile}
+
+
 def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout: int = TIMEOUT_S) -> list[dict]:
     """Run tests, then the eval if the role has one. Blocking: call it from a thread. Returns the stored results."""
     pid = project["id"]
@@ -115,8 +135,9 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                      main_sha: str | None = None, head_sha: str | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
-    `test` is the accepted test command (see `commands_for`); None checks only the merge.
+    `test` is the accepted test command; None checks only the merge.
     The scratch worktree sits next to the task worktrees, so a relative test command works the same.
+    `merge_commands` gives the three arguments that name a command.
     with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason

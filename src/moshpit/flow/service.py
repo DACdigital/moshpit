@@ -106,7 +106,8 @@ def merge_check_message(m: dict, main: str) -> str:
                 f"{main} (`git rebase {main}`; never fetch or pull) if main changed.")
     if m["reason"] == "mobile_fail" and m.get("start_failed"):
         return ("the mobile check could not start the app: " + m.get("message", "") + "\nCheck `mobile_check.start_command` "
-                "in project.yaml and that the app starts in a fresh worktree (dependencies installed).")
+                "in project.yaml and that the app starts in a fresh worktree (dependencies installed). A changed command "
+                f"runs only after the operator accepted it under {commands.WHERE}.")
     if m["reason"] == "mobile_fail":
         return ("the mobile check fails: " + (mobilecheck.summary(m.get("findings") or []) or m.get("message", ""))
                 + ". The app must work on a phone (390x844): no sideways scroll, nothing cut off, touch targets of "
@@ -1944,10 +1945,8 @@ class FlowService:
                 open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
                 if open_gate:
                     return {"outcome": "pending", "approval": open_gate}
-                merged = checks.merged_with_main(p, t, test=dict(checks.commands_for(c, pid, t))["tests"], timeout=self.check_timeout,
-                                                 acceptance_spec=acc_spec,
-                                                 data_dir=self.get_mgr().data_dir,
-                                                 mobile_spec=mobilecheck.plan(c, p, t),
+                merged = checks.merged_with_main(p, t, **checks.merge_commands(c, p, t, acc_spec),
+                                                 timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                                  main_sha=main_sha, head_sha=head_sha)  # the pinned commits
                 if not merged["ok"]:  # a clash with the current main never reaches a human
                     audit.record(c, pid, "merge check failed", "task", tid,
