@@ -150,7 +150,7 @@ export default function ProjectHome() {
           <div className="eyebrow"><Icon name="alert" />Task work that is not on the server yet</div>
           <div className="stack">{next.not_pushed.map((t) => (
             <div key={t.id}>
-              <div className="row"><strong>{t.id}</strong><span className="plain">{t.title}</span></div>
+              <div className="row"><strong style={{ whiteSpace: 'nowrap' }}>{t.id}</strong><span className="plain">{t.title}</span></div>
               <p className="detail">{t.text}</p>
             </div>))}
           </div>
