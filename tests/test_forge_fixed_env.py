@@ -17,9 +17,9 @@ from tests.forge_helpers import write_token
 TOKEN = "FAKE-forge-token"
 BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
 CA = {"SSL_CERT_FILE"} if any(os.path.exists(b) for b in BUNDLES) else set()
-GH_SET = {"PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GH_CONFIG_DIR", "GH_TOKEN",
+GH_SET = {"GIT_LFS_SKIP_SMUDGE", "PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GH_CONFIG_DIR", "GH_TOKEN",
           "GH_PROMPT_DISABLED", "GH_NO_UPDATE_NOTIFIER"} | CA
-GLAB_SET = {"PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GLAB_CONFIG_DIR", "GITLAB_TOKEN", "NO_PROMPT",
+GLAB_SET = {"GIT_LFS_SKIP_SMUDGE", "PATH", "LANG", "TMPDIR", "HOME", "GIT_CEILING_DIRECTORIES", "GLAB_CONFIG_DIR", "GITLAB_TOKEN", "NO_PROMPT",
             "GLAB_CHECK_UPDATE"} | CA
 PROXY = "http://FAKEUSER:FAKEPASS@proxy"
 POISON = {"HTTPS_PROXY": PROXY, "https_proxy": PROXY, "HTTP_PROXY": PROXY, "ALL_PROXY": PROXY,
