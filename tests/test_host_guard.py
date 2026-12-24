@@ -202,7 +202,7 @@ def test_the_ui_own_websocket_is_accepted(client, socket, origin):
     ("/", {}, 200), ("/v1/projects", {}, 200), ("/v1/no-such-route", {}, 404),
     ("/v1/health", {"host": "evil.example"}, 403), ("/v1/health", {"origin": "null"}, 403),
 ])
-def test_every_answer_may_be_framed_by_its_own_origin_only(client, path, headers, status):
+def test_every_answer_is_sent_with_x_frame_options_sameorigin(client, path, headers, status):
     r = client.get(path, headers=headers)
     assert r.status_code == status, r.text
     assert r.headers.get_list("x-frame-options") == ["SAMEORIGIN"]

@@ -61,15 +61,15 @@ def _refusal(scope: Scope) -> tuple[str, str] | None:
     return None
 
 
-def _same_origin_frames(send: Send) -> Send:
+def _with_frame_options(send: Send) -> Send:
     """Answers are sent with X-Frame-Options: SAMEORIGIN."""
 
-    async def framed(message: Message) -> None:
+    async def sender(message: Message) -> None:
         if message["type"] == "http.response.start":
             MutableHeaders(scope=message)["x-frame-options"] = "SAMEORIGIN"
         await send(message)
 
-    return framed
+    return sender
 
 
 class HostOriginGuard:
@@ -80,7 +80,7 @@ class HostOriginGuard:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
-            send = _same_origin_frames(send)
+            send = _with_frame_options(send)
         refused = _refusal(scope) if scope["type"] in ("http", "websocket") else None
         if refused is None:
             await self.app(scope, receive, send)
