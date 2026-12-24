@@ -30,6 +30,7 @@ import functools
 import io
 import os
 import secrets
+import shutil
 import stat
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -330,6 +331,24 @@ def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
             pass
         except OSError as e:
             raise ReadError(f"{name} cannot be removed: {_reason(e)}") from None
+    finally:
+        os.close(dfd)
+
+
+def make_dirs_under(root: Path | str, parts: Sequence[str]) -> None:
+    """Make the folder `root/parts...` and what is missing on the way to it. A folder that is there is fine; a link or
+    a file anywhere below `root` raises ReadError (the name of the failing part only), and nothing is made behind it."""
+    os.close(_walk(root, parts, create=True))
+
+
+def rmtree_under(root: Path | str, parts: Sequence[str], name: str) -> None:
+    """Remove the folder `root/parts.../name` and all in it, as far as that works: what cannot be removed stays, and
+    a missing folder is fine. No link is followed: one in the folder chain raises ReadError, one at `name` stays, and
+    one inside the folder is removed as a name."""
+    _single(name)
+    dfd = _walk(root, parts)
+    try:
+        shutil.rmtree(name, ignore_errors=True, dir_fd=dfd)
     finally:
         os.close(dfd)
 

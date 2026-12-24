@@ -1141,6 +1141,35 @@ def test_a_message_that_arrives_right_before_the_old_run_stops_is_not_lost(env, 
     assert seen["live"] == [("demo", "A-01.2")]
 
 
+def test_a_switch_does_not_write_its_note_through_a_linked_folder(env, tmp_path):
+    crew = Crew(env)
+    outside, seen = tmp_path / "outside", {}
+    outside.mkdir()
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        folder = env.mgr.data_dir / "handoff"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "lead-demo").symlink_to(outside)
+
+        async def on_switch(new_id, error):
+            seen["switch"] = (new_id, error)
+
+        await env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch)
+        await env.until(lambda: "switch" in seen)
+        seen["live"] = env.mgr.lead_runs("demo")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    new_id, error = seen["switch"]
+    assert new_id is None and error and str(tmp_path) not in error
+    assert seen["live"] == [("demo", "A-01.1")]  # the old lead goes on
+    assert list(outside.iterdir()) == []
+
+
 def test_a_stop_during_the_overlap_stops_the_new_lead_too(env, monkeypatch):
     crew = Crew(env)
     gate = gate_second_connect(monkeypatch, env)
