@@ -1,0 +1,135 @@
+"""`sandbox.read_paths` in the user config: folders and files that the operator opens to agent Bash."""
+
+import asyncio
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+from moshpit import userconfig
+from moshpit.runs.manager import RunError
+from moshpit.workers.claude import ClaudeAdapter, SandboxUnavailable
+from tests.fakes import FakeSDK
+from tests.run_env import Env
+from tests.test_agent_bash_reads import PLANTED, place  # noqa: F401
+from tests.test_runs import hang_behavior, run
+
+
+def config(value, path: Path | None = None) -> None:
+    path = path or userconfig.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"sandbox": {"read_paths": value}}))
+
+
+@pytest.fixture
+def env(tmp_path, repo, monkeypatch):
+    e = Env(tmp_path, repo, monkeypatch)
+    e.sdk.behavior = hang_behavior()
+    yield e
+    e.close()
+
+
+def readable(env) -> list[str]:
+    """The read list of a run that starts now."""
+    async def go():
+        await env.mgr.start_run("demo", "A-05", env.task())
+        await env.until(lambda: env.sdk.clients)
+        await env.mgr.kill_all()
+        await env.until(lambda: not env.mgr.live)
+    run(go())
+    return env.client().options.sandbox["filesystem"]["allowRead"]
+
+
+def test_bash_runs_a_tool_from_an_opened_folder_and_a_denied_file_in_it_stays_closed(place, monkeypatch):  # noqa: F811
+    tool, denied, beside = place.plant("home/tools/bin/hello", "home/tools/secret/key", "home/other/file")
+    tool.write_text("#!/bin/sh\necho tool-ran\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}:{os.environ['PATH']}")
+    said = place.run("hello", f"cat '{denied}' '{beside}' 2>&1; true",
+                     read_paths=(str(place.home / "tools"),), deny_read=(str(denied.parent),))
+    assert "tool-ran" in said and PLANTED not in said
+
+
+@pytest.mark.parametrize("entry", ["home", ".", "/", "home/.ssh", "home/.ssh/sub", "link-to-home", "home/proj",
+                                   "home/proj/.worktrees/T-2", "home/code"])
+def test_no_run_starts_with_an_entry_that_opens_home_a_secret_or_the_project(place, entry):  # noqa: F811
+    (place.home / ".ssh" / "sub").mkdir(parents=True)
+    (place.top / "link-to-home").symlink_to(place.home)
+    repo = place.repo
+    if entry == "home/code":  # a folder that holds the project
+        repo = place.home / "code" / "proj"
+        repo.mkdir(parents=True)
+    sdk = FakeSDK()
+    spec = place.spec(repo=str(repo), deny_read=(str(place.home / ".ssh"),), read_paths=(str(place.top / entry),))
+    with pytest.raises(SandboxUnavailable, match="sandbox.read_paths") as refused:
+        asyncio.run(ClaudeAdapter(sdk).start(spec))
+    assert str(place.top) not in str(refused.value) and not sdk.clients
+
+
+def test_a_run_gets_the_entries_of_the_user_config_with_links_followed(env, tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    (tmp_path / "one-file").write_text("x")
+    config([str(tmp_path / "link"), str(tmp_path / "one-file")])
+    assert {str((tmp_path / n).resolve()) for n in ("real", "one-file")} <= set(readable(env))
+
+
+@pytest.mark.parametrize("text", [None, "", "fs: {}", "sandbox:", "sandbox: {}", "sandbox: {read_paths: []}"])
+def test_nothing_is_opened_without_entries(text):
+    userconfig.path().unlink()
+    if text is not None:
+        userconfig.path().write_text(text)
+    assert userconfig.sandbox_read_paths() == []
+
+
+@pytest.mark.parametrize("value", ["/usr", None, ["relative"], ["."], ["~/tools"], [1], ["/not/there"], ["/a\0b"]])
+def test_a_wrong_value_stops_the_start_and_names_the_key(env, value):
+    config(value)
+
+    async def go():
+        with pytest.raises(RunError, match="sandbox.read_paths in config.yaml is invalid") as refused:
+            await env.mgr.start_run("demo", "A-05", env.task())
+        assert refused.value.code == "READ_PATHS"
+    run(go())
+    assert not env.sdk.clients
+
+
+@pytest.mark.parametrize("text", ["sandbox: [", "- a list", "sandbox: text"])
+def test_a_config_that_cannot_be_read_as_one_stops_the_start(env, text):
+    userconfig.path().parent.mkdir(parents=True, exist_ok=True)
+    userconfig.path().write_text(text)
+
+    async def go():
+        with pytest.raises(RunError, match="sandbox.read_paths in config.yaml is invalid"):
+            await env.mgr.start_run("demo", "A-05", env.task())
+    run(go())
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_config_inside_the_repo_of_any_project_opens_nothing(env, tmp_path, monkeypatch, linked):
+    other = tmp_path / "other-repo"
+    env.conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES"
+                     " ('other', 'u-other', 'Other', ?, '2026-01-01')", (str(other),))
+    env.conn.commit()
+    (tmp_path / "tools").mkdir()
+    config([str(tmp_path / "tools")], other / "config.yaml")
+    (tmp_path / "config.yaml").symlink_to(other / "config.yaml")
+    monkeypatch.setenv("MOSHPIT_CONFIG", str(tmp_path / "config.yaml" if linked else other / "config.yaml"))
+
+    async def go():
+        with pytest.raises(RunError, match="outside every project"):
+            await env.mgr.start_run("demo", "A-05", env.task())
+    run(go())
+
+
+def test_without_the_sandbox_the_setting_is_not_read(env, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+    config("wrong")
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", env.task())
+        await env.until(lambda: env.sdk.clients)
+        await env.mgr.kill_all()
+        await env.until(lambda: not env.mgr.live)
+    run(go())
