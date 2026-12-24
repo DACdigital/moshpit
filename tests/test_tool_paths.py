@@ -148,7 +148,7 @@ def test_uv_and_uvx_are_listed_as_single_files(home, monkeypatch):
     (".asdf/installs/nodejs/20.1.0", True),
     (".local", False),       # node unpacked into a folder that holds other things
     ("", False),
-    ("tools/v20-old", False),
+    ("tools/v20.1-old", False),
     ("work/2024", False),    # a plain number is not a version
 ])
 def test_only_a_folder_of_one_node_version_is_listed(home, monkeypatch, folder, listed):
