@@ -88,13 +88,21 @@ def _old_strip_comments(text):
     return "".join(out)
 
 
+def _cut_operators(tokens):
+    """The one intended difference from the old parser: adjacent operators (`;` then a newline) are cut apart."""
+    out = []
+    for t in tokens:
+        out.extend(sw._OPERATORS.findall(t) if t and all(c in sw._PUNCTUATION for c in t) else [t])
+    return out
+
+
 def _old_tokens(text):
     lx = shlex.shlex(_old_strip_comments(text), posix=True, punctuation_chars=";&|()<>\n")
     lx.commenters = ""
     lx.whitespace = " \t\r"
     lx.whitespace_split = True
     try:
-        return list(lx)
+        return _cut_operators(list(lx))
     except ValueError:
         out = []
         for line in text.split("\n"):

@@ -6,12 +6,18 @@ data, not a command. This is a first check; the sandbox is what really limits Ba
 
 import re
 import shlex
+from collections.abc import Callable
 
 _HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _SEPARATORS = {";", "&", "&&", "|", "||", "|&", ";;", "\n", "(", ")"}
 _WRAPPERS = {"env", "command", "exec", "nohup", "time", "sudo", "nice"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELLS = {"sh", "bash", "zsh", "dash"}
+_PUNCTUATION = ";&|()<>\n"
+# The operators inside one run of punctuation: redirections first, so `>&` and `>|` do not split a command.
+_OPERATORS = re.compile(r"<<<|<<-?|&>>|&>|>>|>&|<&|>\||<>|[<>]|&&|\|\||\|&|;;|[;&|()\n]")
+# Text that starts a command inside another one, or quoting that the splitter reads differently from the shell.
+_NESTED = ("`", "$(", "<(", ">(", "$'", '$"')
 MAX_COMMAND = 8192  # characters; the read-only guard's limit too
 
 
@@ -134,13 +140,25 @@ class _LinearShlex(shlex.shlex):
         return None if result is None else str(result)
 
 
-def _tokens(text: str) -> list[str]:
-    lx = _LinearShlex(strip_comments(text), posix=True, punctuation_chars=";&|()<>\n")
+def _lex(text: str) -> list[str]:
+    """The words and operators of `text`. shlex gives adjacent operators as one token (`;\\n`), so those are cut
+    apart here. Raises ValueError on an open quote."""
+    lx = _LinearShlex(strip_comments(text), posix=True, punctuation_chars=_PUNCTUATION)
     lx.commenters = ""
     lx.whitespace = " \t\r"
     lx.whitespace_split = True
+    out: list[str] = []
+    for t in lx:
+        if t and all(c in _PUNCTUATION for c in t):
+            out.extend(_OPERATORS.findall(t))
+        else:
+            out.append(t)
+    return out
+
+
+def _tokens(text: str) -> list[str]:
     try:
-        return list(lx)
+        return _lex(text)
     except ValueError:  # unbalanced quotes: fall back to plain words per line
         out: list[str] = []
         for line in text.split("\n"):
@@ -201,3 +219,29 @@ def command_strings(command: str) -> list[str]:
             if s and s not in out:
                 out.append(s)
     return out
+
+
+def _parts(command: str) -> list[list[str]] | None:
+    """`simple_commands`, or None when the split cannot be trusted: a command inside another one, an open quote, or
+    a command past the limit."""
+    if len(command) > MAX_COMMAND or any(x in command for x in _NESTED):
+        return None
+    try:
+        _lex(strip_heredocs(command))
+    except ValueError:
+        return None
+    return simple_commands(command)
+
+
+def is_compound(command: str) -> bool:
+    """True unless `command` is certainly one simple command."""
+    parts = _parts(command)
+    return parts is None or len(parts) > 1
+
+
+def every_part_matches(command: str, matches: Callable[[list[str]], bool]) -> bool:
+    """True when `matches` holds for every simple command, except a bare `cd`. False when that cannot be said for
+    certain: see `_parts`, and a redirection or a heredoc."""
+    parts = None if ">" in command or "<<" in command else _parts(command)
+    cmds = [w for w in parts or [] if not (w[0] == "cd" and len(w) <= 2)]
+    return bool(cmds) and all(matches(w) for w in cmds)
