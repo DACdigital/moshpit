@@ -1,0 +1,86 @@
+"""Which hosts are this computer. A run gets no network connection to it, and nobody can approve one."""
+
+import asyncio
+import socket
+
+import pytest
+
+from moshpit import hosts
+
+LAN4 = next(a for a in hosts.own_addresses() if "." in a and not a.startswith("127."))
+# documentation ranges (RFC 5737, RFC 3849): no machine has them
+ELSEWHERE = "192.0.2.10"
+
+OWN = ("localhost", "LocalHost.", "api.localhost", "*", "", "127.0.0.1", "127.0.0.2", "127.200.3.4", "127.1",
+       "2130706433", "0x7f.1", "0.0.0.0", "0", "0.1.2.3", "::1", "[::1]", "::", "::ffff:127.0.0.1",
+       "0:0:0:0:0:0:0:1", "localhost:8000", "127.0.0.1:80", "[::1]:80", LAN4, f"{LAN4}:80", f"::ffff:{LAN4}",
+       f"[::ffff:{LAN4}]:443")
+
+
+def answers(*addresses):
+    """A resolver that gives these addresses for any name, or fails when there are none."""
+    async def resolve(_host, _port):
+        if not addresses:
+            raise socket.gaierror("unknown name")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, 0)) for a in addresses]
+
+    return resolve
+
+
+def refusal(host, resolve=None):
+    return asyncio.run(hosts.refusal(host, resolve or answers(ELSEWHERE)))
+
+
+@pytest.mark.parametrize("host", OWN)
+def test_this_computer_is_refused_however_it_is_written(host):
+    assert refusal(host) == hosts.OWN_HOST_DENY
+
+
+@pytest.mark.parametrize("address", hosts.own_addresses())
+def test_every_address_of_this_computer_is_refused_also_with_a_zone(address):
+    assert refusal(address) == hosts.OWN_HOST_DENY
+    if ":" in address:
+        assert refusal(f"[{address}%1]:80") == hosts.OWN_HOST_DENY
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "127.9.9.9", "::1", "0.0.0.0", "::ffff:127.0.0.1", LAN4])
+def test_a_name_that_resolves_here_is_refused(address):
+    assert refusal("dev.example", answers(ELSEWHERE, address)) == hosts.OWN_HOST_DENY
+
+
+@pytest.mark.parametrize("host", ["example.org", "example.org:443", "sub.localhost.example", ELSEWHERE,
+                                  "2001:db8::1", "[2001:db8::1]:443"])
+def test_another_computer_is_not_refused(host):
+    assert refusal(host) is None
+
+
+def test_a_name_that_does_not_resolve_is_refused_and_the_message_says_so():
+    why = refusal("no-such.example", answers())
+    assert why and "no-such.example" in why and "does not resolve" in why and why != hosts.OWN_HOST_DENY
+
+
+def test_a_lookup_that_hangs_is_refused_as_not_resolved():
+    async def never(_host, _port):
+        await asyncio.Event().wait()
+
+    why = asyncio.run(hosts.refusal("slow.example", never, seconds=0))
+    assert why and "does not resolve" in why
+
+
+def test_the_addresses_of_this_computer_include_loopback_and_a_network_address():
+    found = hosts.own_addresses()
+    assert "127.0.0.1" in found and LAN4 in found and len(found) == len(set(found))
+
+
+# the socket address as Linux and as the BSDs (macOS) lay it out: family, then port, then the address
+@pytest.mark.parametrize("raw, bsd, address", [
+    (socket.AF_INET.to_bytes(2, "little") + b"\0\0" + bytes([192, 0, 2, 1]), False, "192.0.2.1"),
+    (bytes([16, socket.AF_INET]) + b"\0\0" + bytes([192, 0, 2, 1]), True, "192.0.2.1"),
+    (socket.AF_INET6.to_bytes(2, "little") + bytes(6) + socket.inet_pton(socket.AF_INET6, "2001:db8::2"), False,
+     "2001:db8::2"),
+    # the BSDs put the interface number inside a link-local address
+    (bytes([28, socket.AF_INET6]) + bytes(6) + socket.inet_pton(socket.AF_INET6, "fe80:4::1"), True, "fe80::1"),
+    ((17).to_bytes(2, "little") + bytes(22), False, None),
+])
+def test_a_socket_address_is_read(raw, bsd, address):
+    assert hosts.sockaddr_ip(raw, bsd) == address
