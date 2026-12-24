@@ -128,7 +128,7 @@ EXTRA_PROTOCOLS: tuple[str, ...] = ()
 
 def _net_protocols() -> tuple[str, ...]:
     """What GIT_ALLOW_PROTOCOL of a network call names: the same protocols as its `-c` options."""
-    return ("ssh", *EXTRA_PROTOCOLS)
+    return (*EXTRA_PROTOCOLS, "ssh")
 
 
 def _net_opts(extra: tuple[str, ...] | None = None) -> list[str]:

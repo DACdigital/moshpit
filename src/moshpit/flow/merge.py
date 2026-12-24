@@ -104,6 +104,13 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     return sha
 
 
+def failure_line(stderr: str, stdout: str) -> str:
+    """The line of a failed merge that says why: from both streams, blank lines dropped (a rerere note on stderr must
+    not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause)."""
+    lines = [ln for ln in (stderr + "\n" + stdout).splitlines() if ln.strip()]
+    return next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
+
+
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
     """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
@@ -133,9 +140,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     if r.returncode != 0:
         files = [f for f in git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split("\n") if f]
         git(repo, "merge", "--abort", check=False)
-        lines = [ln for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
-        marker = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
-        cause = short_reason(marker)  # the audit row and the reply carry this cleaned cause, never the raw output
+        cause = short_reason(failure_line(r.stderr, r.stdout))  # the audit row and the reply carry this cleaned cause, never the raw output
         out = tasks.apply_transition(conn, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
                                      note=f"merge conflict in {', '.join(files) or 'unknown files'}", via="merge")
         audit.record(conn, pid, "merge conflict", "task", tid, {"files": files, "output": cause},

@@ -4,6 +4,9 @@ reaches the stuck task, the audit row and the reply is the cleaned short reason,
 import json
 import subprocess
 
+import pytest
+
+from moshpit.flow.merge import failure_line
 from tests.conftest import run_git
 from tests.decide_failures import db_fails
 from tests.flow_env import BAD_ADD, GOOD_ADD, builder, noop
@@ -14,13 +17,9 @@ LEAK = "/home/someone/secret-repo"  # a path that is no home on this machine: on
 
 
 def _refuse_the_merge_commit(f):
-    """A commit-msg hook that refuses the merge commit and prints a repo path on stderr, as git does when it cannot
-    write (decide_failures.py injects commit failures the same way, with a real hook). Installed after the build:
-    only the merge commit meets it."""
-    hook = f.repo / ".git" / "hooks" / "commit-msg"
-    hook.parent.mkdir(parents=True, exist_ok=True)
-    hook.write_text(f'#!/bin/sh\necho "fatal: unable to write new index file: {LEAK}/.git/index.lock" >&2\nexit 1\n')
-    hook.chmod(0o755)
+    """A lock file left in the repo: git refuses the merge and names its path on stderr. Made after the build, so only
+    the merge meets it."""
+    (f.repo / ".git" / "index.lock").touch()
 
 
 def _merge_request(f, tmp):
@@ -52,30 +51,22 @@ def test_a_merge_git_refuses_leaves_a_cleaned_cause_in_the_audit_row_and_the_rep
     _refuse_the_merge_commit(f)
     m = f.ok(f.decide(approval))["effects"]["merge"]
     assert m["outcome"] == "failed" and m["code"] == "MERGE_FAILED", m
-    assert LEAK not in m["message"] and "<path>" in m["message"], m["message"]
+    assert str(f.repo) not in m["message"] and "<path>" in m["message"], m["message"]
     row = f.sql("SELECT detail FROM audit_event WHERE action = 'merge conflict' AND object_id = ?", tid)[0]
     output = json.loads(row["detail"])["output"]
-    assert LEAK not in output and "<path>" in output, output
+    assert str(f.repo) not in output and "<path>" in output, output
     assert f.task(tid)["status"] == "stuck"
     assert f.git("status", "--porcelain").strip() == ""  # the merge was aborted: the repo is left clean
 
 
-def test_a_commit_msg_hook_that_prints_a_blank_line_first_still_names_the_reason(build_flow, data_dir):
-    f = build_flow
-    tid, res = _merge_request(f, data_dir)
-    hook = f.repo / ".git" / "hooks" / "commit-msg"  # installed after the build: only the merge commit meets it
-    hook.parent.mkdir(parents=True, exist_ok=True)
-    hook.write_text('#!/bin/sh\necho ""\necho "merge rejected: release note missing"\nexit 1\n')
-    hook.chmod(0o755)
-    d = f.ok(f.decide(res["approval"]["id"]))
-    m = d["effects"]["merge"]
-    assert m["outcome"] == "failed" and m["code"] == "MERGE_FAILED", m
-    assert "merge rejected: release note missing" in m["message"], m["message"]  # a blank first line is no longer the cause
-    row = f.sql("SELECT detail FROM audit_event WHERE action = 'merge conflict' AND object_id = ?", tid)[0]
-    output = json.loads(row["detail"])["output"]
-    assert output == "merge rejected: release note missing", output
-    assert f.task(tid)["status"] == "stuck"
-    assert f.git("status", "--porcelain").strip() == ""  # the merge was aborted: the repo is left clean
+@pytest.mark.parametrize("stderr,stdout,expect", [
+    ("\nmerge rejected: release note missing\n", "", "merge rejected: release note missing"),
+    ("Recorded preimage\n", "Auto-merging a\nCONFLICT (content): in a\n", "CONFLICT (content): in a"),
+    ("note\nfatal: no\n", "", "fatal: no"),
+    ("", "", ""),
+])
+def test_the_cause_of_a_failed_merge_is_never_a_blank_line(stderr, stdout, expect):
+    assert failure_line(stderr, stdout) == expect
 
 
 def test_a_branch_delete_that_cannot_write_its_audit_row_reports_a_cleaned_error(build_flow, data_dir):

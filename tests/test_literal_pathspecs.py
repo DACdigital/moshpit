@@ -105,9 +105,7 @@ def test_failed_commit_leaves_nothing_of_ours_staged_and_the_twin_alone(repo, na
     _put(repo, fn, "name-2\n")
     _put(repo, ft, "twin-2\n")
     run_git(repo, "add", "-A", "--", f":(literal){ft}")  # stage the twin only
-    hook = repo / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\nexit 1\n")
-    hook.chmod(0o755)
+    run_git(repo, "config", "commit.cleanup", "no-such-mode")  # git add works, git commit fails
     with pytest.raises(GateError):
         gitio.commit_paths(repo, [name], "note")
     assert _staged(repo) == [ft]  # our path is unstaged again; the twin's own staging is not ours to undo
@@ -119,9 +117,7 @@ def test_failed_commit_with_nothing_else_staged_leaves_nothing_staged(repo, name
     _put(repo, name, "name-1\n")
     _commit_all(repo, "base")
     _put(repo, name, "name-2\n")
-    hook = repo / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\nexit 1\n")
-    hook.chmod(0o755)
+    run_git(repo, "config", "commit.cleanup", "no-such-mode")  # git add works, git commit fails
     with pytest.raises(GateError):
         gitio.commit_paths(repo, [name], "note")
     assert _staged(repo) == []

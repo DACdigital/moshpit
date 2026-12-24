@@ -15,7 +15,7 @@ MISMATCH = "git does not resolve the repo to its own git directory"
 
 STRIPPED = ["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
             "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_CONFIG",
-            "GIT_ALLOW_PROTOCOL", "GIT_EXEC_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_TRACE", "GIT_TRACE2",
+            "GIT_EXEC_PATH", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_TRACE", "GIT_TRACE2",
             "GIT_TRACE_PACKET", "GIT_TRACE_CURL", "GIT_TRACE_SETUP", "GIT_TRACE_FOO"]
 
 
@@ -84,6 +84,28 @@ def test_each_variable_is_dropped_from_every_git_call_of_the_main_push(sx, monke
     monkeypatch.setenv(var, str(sx.dir / "elsewhere"))
     sx.run(sha)
     assert seen and all(var not in e for e in seen)
+
+
+@pytest.mark.parametrize("main", [False, True])
+def test_the_callers_protocol_list_never_reaches_git(sx, monkeypatch, main):
+    """moshpit names the protocols itself: none for a local call, ssh for a network call."""
+    if main:
+        sx.configure(remote=run_git(sx.repo, "remote", "get-url", "--push", "origin"), branches=["main"])
+        sha = sx.commit()
+    else:
+        task_commit(sx)
+    seen, real = [], subprocess.run
+
+    def spy(argv, **kw):
+        seen.append(("push" in argv or "ls-remote" in argv, kw["env"]["GIT_ALLOW_PROTOCOL"]))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(push.subprocess, "run", spy)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "ext:fd")
+    sx.run(sha) if main else go(sx)
+    network = ":".join((*push.EXTRA_PROTOCOLS, "ssh"))
+    assert (True, network) in seen
+    assert all(value == (network if net else "") for net, value in seen)
 
 
 def test_the_env_given_to_git_by_the_caller_is_stripped_too(sx, monkeypatch):
