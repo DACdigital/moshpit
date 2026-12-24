@@ -5,9 +5,9 @@ import socket
 
 import pytest
 
-from moshpit import hosts
+from moshpit import netguard
 
-LAN4 = next(a for a in hosts.own_addresses() if "." in a and not a.startswith("127."))
+LAN4 = next(a for a in netguard.own_addresses() if "." in a and not a.startswith("127."))
 # documentation ranges (RFC 5737, RFC 3849): no machine has them
 ELSEWHERE = "192.0.2.10"
 
@@ -28,24 +28,24 @@ def answers(*addresses):
 
 
 def refusal(host, resolve=None):
-    return asyncio.run(hosts.refusal(host, resolve or answers(ELSEWHERE)))
+    return asyncio.run(netguard.refusal(host, resolve or answers(ELSEWHERE)))
 
 
 @pytest.mark.parametrize("host", OWN)
 def test_this_computer_is_refused_however_it_is_written(host):
-    assert refusal(host) == hosts.OWN_HOST_DENY
+    assert refusal(host) == netguard.OWN_HOST_DENY
 
 
-@pytest.mark.parametrize("address", hosts.own_addresses())
+@pytest.mark.parametrize("address", netguard.own_addresses())
 def test_every_address_of_this_computer_is_refused_also_with_a_zone(address):
-    assert refusal(address) == hosts.OWN_HOST_DENY
+    assert refusal(address) == netguard.OWN_HOST_DENY
     if ":" in address:
-        assert refusal(f"[{address}%1]:80") == hosts.OWN_HOST_DENY
+        assert refusal(f"[{address}%1]:80") == netguard.OWN_HOST_DENY
 
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "127.9.9.9", "::1", "0.0.0.0", "::ffff:127.0.0.1", LAN4])
 def test_a_name_that_resolves_here_is_refused(address):
-    assert refusal("dev.example", answers(ELSEWHERE, address)) == hosts.OWN_HOST_DENY
+    assert refusal("dev.example", answers(ELSEWHERE, address)) == netguard.OWN_HOST_DENY
 
 
 @pytest.mark.parametrize("host", ["example.org", "example.org:443", "sub.localhost.example", ELSEWHERE,
@@ -56,19 +56,19 @@ def test_another_computer_is_not_refused(host):
 
 def test_a_name_that_does_not_resolve_is_refused_and_the_message_says_so():
     why = refusal("no-such.example", answers())
-    assert why and "no-such.example" in why and "does not resolve" in why and why != hosts.OWN_HOST_DENY
+    assert why and "no-such.example" in why and "does not resolve" in why and why != netguard.OWN_HOST_DENY
 
 
 def test_a_lookup_that_hangs_is_refused_as_not_resolved():
     async def never(_host, _port):
         await asyncio.Event().wait()
 
-    why = asyncio.run(hosts.refusal("slow.example", never, seconds=0))
+    why = asyncio.run(netguard.refusal("slow.example", never, seconds=0))
     assert why and "does not resolve" in why
 
 
 def test_the_addresses_of_this_computer_include_loopback_and_a_network_address():
-    found = hosts.own_addresses()
+    found = netguard.own_addresses()
     assert "127.0.0.1" in found and LAN4 in found and len(found) == len(set(found))
 
 
@@ -83,4 +83,4 @@ def test_the_addresses_of_this_computer_include_loopback_and_a_network_address()
     ((17).to_bytes(2, "little") + bytes(22), False, None),
 ])
 def test_a_socket_address_is_read(raw, bsd, address):
-    assert hosts.sockaddr_ip(raw, bsd) == address
+    assert netguard.sockaddr_ip(raw, bsd) == address

@@ -39,6 +39,7 @@ from claude_agent_sdk import (
 )
 
 from moshpit import gitsafe
+from moshpit import netguard
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
@@ -688,11 +689,6 @@ def read_deny_rules(path: str) -> list[str]:
     return [f"Read(/{form}{end})" for form in dict.fromkeys((p, escaped)) for end in ends]
 
 
-def _loopback_host(host: str) -> bool:
-    h = host.strip().lower().strip("[]")
-    return h in ("*", "localhost", "::1", "::", "0.0.0.0", "0") or h.endswith(".localhost") or h.startswith("127.")
-
-
 def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None = None) -> tuple[dict | None, str | None]:
     """The CLI sandbox for Bash and the Read deny rules (they hold for the tools and for sandboxed Bash).
     Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts.
@@ -715,11 +711,19 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
     usable, why = project_sandbox.nested_available()
     if not usable:
         raise SandboxUnavailable(_nested_refusal(why))
-    domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not _loopback_host(d)]
-    # No localhost for Bash: the moshpit API, the MCP port and any dev server on this machine stay out of reach.
+    # No network to this computer for Bash: the moshpit API, the MCP port and any dev server stay out of reach. The
+    # sandbox checks the address it connects to, and a deny beats an approval and an allowed name.
+    try:
+        own = netguard.own_addresses()
+        domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not netguard.written_as_own(d)]
+    except OSError:
+        raise SandboxUnavailable("the addresses of this computer cannot be read, so a run cannot be kept off them: "
+                                 "no agent run starts") from None
+    denied = list(dict.fromkeys((*netguard.ALWAYS_DENIED, *own)))
     return ({"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
              "allowUnsandboxedCommands": False,
-             "network": {"allowedDomains": domains, "allowUnixSockets": [], "allowLocalBinding": False}}, settings)
+             "network": {"allowedDomains": domains, "deniedDomains": denied, "allowUnixSockets": [],
+                         "allowLocalBinding": False}}, settings)
 
 
 # Rate limits ---------------------------------------------------------------------------------
@@ -1256,6 +1260,9 @@ class ClaudeAdapter:
     # permission callback ---------------------------------------------------------------------
 
     async def _can_use_tool(self, sess: _Session, tool: str, tool_input: dict):
+        # Before any rule or question: no role, rule or person may open this computer to a run.
+        if tool == netguard.NETWORK_TOOL and (why := await netguard.refusal(str(tool_input.get("host") or ""))):
+            return PermissionResultDeny(message=why)
         if connectors.is_connector(tool):  # never through the gate: read tools for the fetcher, nothing else
             if sess.spec.connectors is not None and connectors.allowed(tool, sess.spec.connectors):
                 return PermissionResultAllow()
@@ -1296,7 +1303,7 @@ class ClaudeAdapter:
             sess.pending.pop(request_id, None)
         if not d.allow:
             return PermissionResultDeny(message=d.message or "Refused.")
-        if d.remember:
+        if d.remember and tool != netguard.NETWORK_TOOL:  # there a yes is for one host, never for the tool
             sess.always_allow.add(tool)
         updated = {**tool_input, **d.updated_input} if d.updated_input else None
         if tool == "AskUserQuestion" and updated is not None:

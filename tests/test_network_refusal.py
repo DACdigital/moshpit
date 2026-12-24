@@ -6,7 +6,7 @@ import asyncio
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
-from moshpit import hosts
+from moshpit import netguard
 from moshpit.gates import cover
 from moshpit.gates.client import _title, action_string
 from moshpit.workers import claude
@@ -16,7 +16,7 @@ from tests.fakes import FakeSDK
 from tests.test_claude_adapter import collect, spec
 
 NET = "SandboxNetworkAccess"
-LAN4 = next(a for a in hosts.own_addresses() if "." in a and not a.startswith("127."))
+LAN4 = next(a for a in netguard.own_addresses() if "." in a and not a.startswith("127."))
 ELSEWHERE, ELSEWHERE_TOO = "192.0.2.10", "192.0.2.11"  # RFC 5737: no machine has them
 
 
@@ -25,7 +25,7 @@ ELSEWHERE, ELSEWHERE_TOO = "192.0.2.10", "192.0.2.11"  # RFC 5737: no machine ha
 def test_the_sandbox_denies_every_address_of_this_computer():
     settings, _ = claude.sandbox_settings(())
     denied = settings["network"]["deniedDomains"]
-    assert {"localhost", "*.localhost", "127.0.0.1", "::1", "0.0.0.0", "::", *hosts.own_addresses()} <= set(denied)
+    assert {"localhost", "*.localhost", "127.0.0.1", "::1", "0.0.0.0", "::", *netguard.own_addresses()} <= set(denied)
 
 
 def test_a_stored_host_for_this_computer_is_not_passed_on():
@@ -39,7 +39,7 @@ def test_no_run_starts_when_the_addresses_of_this_computer_cannot_be_read(monkey
     def unreadable():
         raise OSError("getifaddrs failed")
 
-    monkeypatch.setattr(hosts, "own_addresses", unreadable)  # the operating system, at its boundary
+    monkeypatch.setattr(netguard, "own_addresses", unreadable)  # the operating system, at its boundary
     with pytest.raises(claude.SandboxUnavailable, match="addresses of this computer"):
         claude.sandbox_settings(())
 
@@ -62,7 +62,7 @@ def run(tmp_path, steps, **kw):
     return asyncio.run(go())
 
 
-async def ask(client, adapter, handle, host, decision=Decision(True)):
+async def ask(client, adapter, handle, host, decision=None):
     """The answer to one network request, and whether a person or the lead was asked."""
     call = asyncio.create_task(client.call_tool_gate(NET, {"host": host}))
     event = asyncio.create_task(adapter.events(handle).__anext__())
@@ -70,7 +70,7 @@ async def ask(client, adapter, handle, host, decision=Decision(True)):
     if call in done:
         event.cancel()
         return call.result(), False
-    await adapter.answer(handle, event.result().data["request_id"], decision)
+    await adapter.answer(handle, event.result().data["request_id"], decision or Decision(True))
     return await call, True
 
 
@@ -83,7 +83,7 @@ def test_a_request_for_this_computer_is_refused_without_asking(tmp_path, role):
         return [await ask(*run_, host) for host in ("localhost", "127.0.0.2", "::1", "0.0.0.0", LAN4, "")]
 
     for result, asked in run(tmp_path, steps, **role):
-        assert isinstance(result, PermissionResultDeny) and result.message == hosts.OWN_HOST_DENY and not asked
+        assert isinstance(result, PermissionResultDeny) and result.message == netguard.OWN_HOST_DENY and not asked
 
 
 def test_a_name_that_does_not_resolve_is_refused_and_the_agent_is_told_why(tmp_path):
