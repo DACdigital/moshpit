@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import mirror, push_scan
+from moshpit import mirror, privacy, push_scan
 from tests.conftest import run_git
 
 FAKE_TOKEN = "sk-ant-" + "oat01-" + "FAKE"
@@ -86,6 +86,95 @@ def test_a_branch_with_nothing_new_has_no_hit(repo):
 def test_each_seat_pattern_in_an_added_line_is_found_and_not_echoed(repo, text, pattern):
     sha = repo.commit({"b.txt": f"x = '{text}'\n"})
     assert repo.scan() == (pattern, sha)
+
+
+# Every key is FAKE and joined here, so this file has none. (kind, prefix, the shortest rest that is a key)
+KEYS = {
+    "private key": ("private key", "-----BEGIN ", "PRIVATE KEY-----"),
+    "private key rsa": ("private key", "-----BEGIN RSA ", "PRIVATE KEY-----"),
+    "private key openssh": ("private key", "-----BEGIN OPENSSH ", "PRIVATE KEY-----"),
+    "private key pgp": ("private key", "-----BEGIN PGP ", "PRIVATE KEY BLOCK-----"),
+    **{f"github {p}": ("GitHub token", p, "a1" * 15) for p in ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")},
+    **{f"gitlab {p}": ("GitLab token", p, "a-" * 10) for p in ("glpat-", "gldt-", "glrt-")},
+    **{f"slack {p}": ("Slack token", p, "12345-" * 5) for p in ("xoxb-", "xapp-")},
+    "aws": ("AWS access key", "AKIA", "A1" * 8),
+    "aws session": ("AWS access key", "ASIA", "A1" * 8),
+    "google": ("Google API key", "AIza", "a-" * 15),
+    "stripe": ("Stripe live key", "sk_live_", "a1" * 10),
+    "stripe restricted": ("Stripe live key", "rk_live_", "a1" * 10),
+    "api": ("API key (sk-)", "sk-", "a1" * 10),
+    "api project": ("API key (sk-)", "sk-" + "proj-x-", "a_" * 10),
+}
+
+
+@pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
+def test_each_key_shape_is_found_from_its_shortest_length_on(repo, kind, prefix, rest):
+    clean = f"x = '{prefix}'\ny = '{prefix}{rest[:-1]}'\nz = r'{prefix}[A-Za-z0-9]{{36}}'\n"
+    repo.commit({"b.txt": clean})
+    assert repo.scan() is None
+    sha = repo.commit({"b.txt": f"{clean}k = '{prefix}{rest}'\n"})
+    repo.commit({"b.txt": clean})
+    assert repo.scan() == (kind, sha)
+
+
+# What stands right before a key in a JSON or env string, a URL, or a file name git prints with escapes.
+ESCAPES = ["\\n", "\\r", "\\t", "\\0", "\\x0a", "\\u000a", "\\303\\266", "%20", "%3D", "%0a"]
+
+
+@pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
+def test_a_key_right_after_an_escape_is_found(kind, prefix, rest):
+    assert {e: push_scan._hits(f'"a": "x{e}{prefix}{rest}"') for e in ESCAPES} == dict.fromkeys(ESCAPES, [kind])
+
+
+@pytest.mark.parametrize("kind,prefix,rest", KEYS.values(), ids=KEYS)
+def test_a_role_text_with_a_key_the_scan_finds_cannot_be_saved(kind, prefix, rest):
+    """Else moshpit commits the text, and no branch with that commit can be pushed or merged."""
+    letters = "".join(c if not c.isdigit() else "b" for c in rest) if kind != "AWS access key" else rest
+    texts = [f"one\n{lead}{prefix}{end}" for end in (rest, letters) for lead in ("", "x ", "x", *(f"x{e}" for e in ESCAPES))
+             if push_scan._hits(f"{lead}{prefix}{end}")]
+    assert len(texts) >= 2 * (len(ESCAPES) + 2)
+    assert {t: privacy.secret_line(t) for t in texts} == dict.fromkeys(texts, 2)
+
+
+def test_a_key_in_a_json_string_and_after_an_odd_letter_in_a_file_name_is_found(repo):
+    kind, prefix, rest = KEYS["private key"]
+    sha = repo.commit({"b.json": f'{{"tls": "cert\\n{prefix}{rest}\\nMII"}}\n'})
+    assert repo.scan() == (kind, sha)
+    repo.git("reset", "-q", "--hard", repo.first)
+    kind, prefix, rest = KEYS["api"]
+    sha = repo.commit({f"ö{prefix}{rest}.txt": "x\n"})
+    assert repo.scan() == (kind, sha)
+
+
+def test_a_key_in_the_message_or_a_file_name_is_found(repo):
+    _, prefix, rest = KEYS["gitlab glpat-"]
+    sha = repo.commit({}, message=f"use {prefix}{rest}")
+    assert repo.scan() == ("GitLab token", sha)
+    repo.git("reset", "-q", "--hard", repo.first)
+    sha = repo.commit({f"{prefix}{rest}.txt": "x\n"})
+    assert repo.scan() == ("GitLab token", sha)
+
+
+# Names and words that end like the start of a key, some longer than a key.
+NAMES = ["test_highs_and_lows_are_reported_for_each_sensor", "weighs_the_parcel_before_it_leaves_the_hall",
+         "laughs_" + "a1" * 18, "task_live_progress_updates_count", "disk_live_usage_percent_total",
+         "network_live_status_of_each_node", "wxapp-component-library-for-mini-programs",
+         "maxapp-settings-page-for-the-second-user", "task-" + "a1" * 20, "disk-" + "a1" * 20]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_name_that_ends_like_the_start_of_a_key_is_no_key(name):
+    text = f"def {name}(): ..."
+    assert (push_scan._hits(text), privacy.secret_line(text)) == ([], None)
+    assert privacy.safe_text(name) == name
+
+
+def test_normal_source_text_has_no_key(repo):
+    repo.commit({"b.txt": "\n".join([
+        "import sklearn  # sk-learn", *NAMES, "class='sk-loading-spinner-container-wide-screen'", "task-" + "a1" * 20, "disk-" + "a1" * 20, "20sk-" + "a1" * 20,
+        "password = os.environ['DB_PASSWORD']", "token: ${{ secrets.DEPLOY }}", "sha512-" + "Ab1" * 28 + "==",
+        "f" * 40, "-----BEGIN " + "PUBLIC KEY-----", "-----BEGIN " + "CERTIFICATE-----", "A" * 5000]) + "\n"})
+    assert repo.scan() is None
 
 
 def test_a_credential_that_a_later_commit_removes_is_found(repo):
