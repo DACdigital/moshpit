@@ -1,6 +1,9 @@
 """Checks, review start, merge request and merge read the task's branch from the project repo. For a task whose folder
 has its own git dir they take the branch over first; the sending side runs in the real sandbox."""
 
+import asyncio
+import functools
+import json
 import shutil
 
 import pytest
@@ -12,6 +15,7 @@ from moshpit.runs.manager import RunManager
 from moshpit.worktree import WorktreeManager
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
+from tests.test_control_mcp import Mcp
 from tests.test_flow import manual  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
@@ -107,6 +111,23 @@ def test_a_commit_made_after_the_approval_needs_a_new_gate(t):
     assert [a["payload"]["head"] for a in t.f.approvals("merge")] == [head]
 
 
+def card(t, gate_id: str) -> dict:
+    return next(a for status in ("approved", "withdrawn") for a in t.f.approvals("merge", status=status)
+                if a["id"] == gate_id)
+
+
+def test_a_merge_refused_after_a_take_over_keeps_its_reason_and_retry_on_the_card(t):
+    gate = t.gate()
+    t.commit("more.py", "x = 1\n")
+    (t.f.repo / ".moshpit" / "roadmap.yaml").write_text("changed, not committed\n")
+
+    done = t.f.ok(t.f.decide(gate["id"]))
+
+    assert done["effects"]["merge"]["code"] == "REPO_DIRTY"
+    shown = card(t, gate["id"])
+    assert "uncommitted" in shown["decision_warning"] and shown["merge_retry"]
+
+
 def test_a_rewrite_after_the_approval_stops_the_merge(t):
     gate = t.gate()
     head, main = t.commit("add.py", GOOD_ADD + "\n", "--amend"), run_git(t.f.repo, "rev-parse", "main")
@@ -116,7 +137,8 @@ def test_a_rewrite_after_the_approval_stops_the_merge(t):
     merge = done["effects"]["merge"]
     assert merge["code"] == "BRANCH_REWRITTEN" and "ask for the merge again" in merge["message"]
     assert t.in_project() == head and run_git(t.f.repo, "rev-parse", "main") == main
-    assert gate["id"] in [a["id"] for a in t.f.approvals("merge", status="withdrawn")]
+    shown = card(t, gate["id"])
+    assert shown["status"] == "withdrawn" and "was rewritten" in shown["decision_warning"] and not shown["merge_retry"]
 
 
 @pytest.mark.parametrize("step", ["checks", "review", "merge request", "merge"])
@@ -143,6 +165,52 @@ def test_a_refused_take_over_stops_the_step(t, step):
     assert (code, message) == ("TAKEOVER_REFUSED", said)
     assert t.in_project() == was and run_git(t.f.repo, "rev-parse", "main") == main
     assert t.f.task(t.id)["status"] == "review"
+    with t.flow.conn() as c:
+        row = c.execute("SELECT actor_type, detail FROM audit_event WHERE action = 'task branch taken over'"
+                        " AND object_id = ? ORDER BY id DESC", (t.id,)).fetchone()
+    assert row["actor_type"] == "moshpit"
+    assert json.loads(row["detail"]) == {"outcome": "refused", "category": "no_task_branch"}
+    if step == "merge":
+        shown = card(t, gate["id"])
+        assert takeover.MESSAGES["no_task_branch"] in shown["decision_warning"] and shown["merge_retry"]
+
+
+@pytest.mark.parametrize("who", ["review start", "the lead", "an MCP client"])
+def test_a_take_over_does_not_run_on_the_event_loop(t, monkeypatch, who):
+    gate = None if who == "review start" else t.gate()
+    real, ran_on, later = takeover.take_over, [], []
+
+    async def note() -> None:
+        later.append(True)
+
+    def spy(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            ran_on.append("the event loop")
+        except RuntimeError:
+            ran_on.append("a thread")
+        t.flow._later(note)  # work a step starts from there must reach the loop
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(takeover, "take_over", spy)
+    if who == "review start":
+        monkeypatch.setattr(RunManager, "_refuse_filters", staticmethod(lambda project, task: None))
+        t.f.c.portal.call(t.flow.start_review, "demo", t.id)
+    elif who == "the lead":
+        with t.flow.conn() as c:
+            c.execute("UPDATE approval SET mode = 'lead' WHERE project_id = 'demo' AND id = ?", (gate["id"],))
+            c.commit()
+        lead = t.f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+        decide = functools.partial(t.f.c.app.state.gate_client.decide, project_id="demo")
+        done = t.f.c.portal.call(decide, gate["id"], "approve", "tests pass", lead)
+        assert done["effects"]["merge"]["outcome"] == "merged"
+    else:
+        t.f.ok(t.f.c.put(t.f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
+        done = Mcp(t.f).ok("decide", project_id="demo", approval_id=gate["id"], outcome="approve", reason="tests pass")
+        assert done["effects"]["merge"]["outcome"] == "merged"
+
+    assert ran_on == ["a thread"]
+    t.f.until(lambda: later, "the work started from the thread ran")
 
 
 def test_a_task_in_a_worktree_is_not_taken_over(manual, monkeypatch):  # noqa: F811
@@ -168,6 +236,10 @@ def test_a_folder_is_own_only_when_it_is_no_worktree_and_has_a_base_ref(repo):
     assert folders.is_own("T-1")
     shutil.rmtree(folders.path_for("T-1"))
     assert folders.is_own("T-1")  # a folder that is gone is not a worktree: its take-over refuses
+    folders.path_for("T-1").symlink_to(folders.path_for("W-1"))
+    assert folders.is_own("T-1")  # a link to a worktree is not that worktree
+    folders.path_for("T-9").symlink_to(folders.path_for("W-1"))
+    assert not folders.is_own("T-9")
 
 
 def test_a_review_that_is_refused_for_the_task_state_takes_nothing_over(t):

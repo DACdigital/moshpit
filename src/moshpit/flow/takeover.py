@@ -115,6 +115,10 @@ def _withdraw(conn: sqlite3.Connection, pid: str, task_id: str) -> list[dict]:
     return approvals.withdraw_merge_gates(conn, pid, task_id, note="the task branch was rewritten")
 
 
+def _audit(conn: sqlite3.Connection, pid: str, task_id: str, detail: dict) -> None:
+    audit.record(conn, pid, "task branch taken over", "task", task_id, detail, actor_type="moshpit", actor_id="moshpit")
+
+
 def _move(conn: sqlite3.Connection, bus: Any, pid: str, task_id: str, repo: Path | str, sha: str) -> None:
     """Move the project's branch to `sha`. A rewrite takes two steps, each under `_locked`: the merge gates are
     withdrawn and committed first, so a crash never leaves a moved branch with its approval."""
@@ -124,8 +128,7 @@ def _move(conn: sqlite3.Connection, bus: Any, pid: str, task_id: str, repo: Path
         # --no-deref: a ref that names another ref is replaced, and the other one stays
         if git(repo, "update-ref", "--no-deref", ref, sha, old or _NONE, check=False).returncode != 0:
             raise TakeoverRefused("import_failed")
-        audit.record(conn, pid, "took over task branch", "task", task_id, {"commit": sha, "rewritten": rewritten},
-                     actor_type="moshpit", actor_id="moshpit")
+        _audit(conn, pid, task_id, {"outcome": "moved", "sha": sha, "old": old or None, "rewritten": rewritten})
 
     with _locked(conn):
         old = _value(repo, ref)
@@ -205,6 +208,9 @@ def bring_up_to_date(conn: sqlite3.Connection, bus: Any, project: dict, task_id:
     try:
         take_over(conn, bus, project, task_id, _folders(project).path_for(task_id), data_dir=data_dir)
     except TakeoverRefused as e:
+        _audit(conn, project["id"], task_id,
+               {"outcome": "failed" if e.category == "import_failed" else "refused", "category": e.category})
+        conn.commit()
         # the fixed text of the category, never the exception's own
         raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {MESSAGES[e.category]}") from None
 

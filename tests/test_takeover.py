@@ -88,7 +88,7 @@ def test_a_rewrite_withdraws_the_gates_and_keeps_the_old_tip_until_dropped(w):
     assert [approvals.get(w.conn, "toy", g)["status"] for g in ("ap1", "ap2")] == ["withdrawn", "withdrawn"]
     kept = "refs/moshpit/replaced/t1/" + old
     assert w.ref(kept) == old and w.ref("refs/heads/task/t1") == new
-    detail = w.conn.execute("SELECT detail FROM audit_event WHERE action = 'took over task branch'"
+    detail = w.conn.execute("SELECT detail FROM audit_event WHERE action = 'task branch taken over'"
                             " ORDER BY id DESC").fetchone()[0]
     assert json.loads(detail)["rewritten"] is True
     with pytest.raises(GateError, match="needs an approved merge gate"):
@@ -285,7 +285,7 @@ def test_a_tag_that_is_named_like_the_branch_is_not_the_branch(w):
 def test_the_same_commit_again_changes_nothing(w):
     w.commit("a.txt")
     assert w.take() == w.take()
-    assert w.conn.execute("SELECT count(*) FROM audit_event WHERE action = 'took over task branch'").fetchone()[0] == 1
+    assert w.conn.execute("SELECT count(*) FROM audit_event WHERE action = 'task branch taken over'").fetchone()[0] == 1
 
 
 def test_a_commit_that_git_does_not_deliver_is_refused(w):
@@ -346,7 +346,7 @@ def test_a_take_over_waits_for_one_before_it_and_takes_the_locks_as_a_merge_does
     first.join(60)
     second.join(60)
     assert w.ref("refs/heads/task/t1") == head
-    rows = w.conn.execute("SELECT count(*) FROM audit_event WHERE action = 'took over task branch'").fetchone()[0]
+    rows = w.conn.execute("SELECT count(*) FROM audit_event WHERE action = 'task branch taken over'").fetchone()[0]
     assert rows == 1 + rewrite
 
 

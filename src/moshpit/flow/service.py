@@ -1816,7 +1816,7 @@ class FlowService:
             def work():
                 with self.conn() as c:
                     self._take_over(c, p, tid)
-            await asyncio.to_thread(work)
+            await anyio.to_thread.run_sync(work)  # an anyio thread: what it starts reaches the loop
         with self.conn() as c:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
             if t["status"] != "review":
@@ -2363,9 +2363,11 @@ class FlowService:
         approved = bool(gate and gate["status"] == "approved")
         commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"]) if approved else None
         try:
-            if gate:
+            if approved:
                 self._take_over(c, self.project(c, pid), tid)
-                if approved and approvals.get(c, pid, gate["id"])["status"] != "approved":
+                # read again: the card keeps a reason only with the commit the branch is at now
+                commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"])
+                if approvals.get(c, pid, gate["id"])["status"] != "approved":
                     raise GateError(409, "BRANCH_REWRITTEN", f"task {tid}: the task branch was rewritten, so the "
                                     "approval is withdrawn; ask for the merge again")
             return self._merge(c, pid, tid)

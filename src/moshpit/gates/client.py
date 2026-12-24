@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import anyio
+
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals
@@ -86,17 +88,20 @@ class EngineGate:
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
                      project_id: str) -> dict:
         """The lead agent's decision (moshpit_decide). Only the lead's own session calls this."""
-        conn = self._connect()
-        try:
-            a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
-                                 decider_id=decided_by, note=reason)
-            if self.flow is not None:  # same effects as a human decision: accept design, merge, ...
-                fx = self.flow.after_decision(conn, a)
-                if fx:
-                    a = {**a, "effects": fx}
-            return a
-        finally:
-            conn.close()
+        def work() -> dict:
+            conn = self._connect()
+            try:
+                a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
+                                     decider_id=decided_by, note=reason)
+                if self.flow is not None:  # same effects as a human decision: accept design, merge, ...
+                    fx = self.flow.after_decision(conn, a)
+                    if fx:
+                        a = {**a, "effects": fx}
+                return a
+            finally:
+                conn.close()
+        # A merge can wait for minutes. An anyio thread, as for the HTTP route: the flow reaches the loop from it.
+        return await anyio.to_thread.run_sync(work)
 
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *, project_id: str) -> dict:
         """The lead answers a crew question (moshpit_answer); allowed only when the question is set to the lead."""
