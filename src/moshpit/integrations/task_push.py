@@ -397,6 +397,11 @@ def pushed(conn: sqlite3.Connection, pid: str) -> list[tuple[str, str]]:
     return [(r["id"], r["sha"]) for r in _last_pushes(conn, pid) if r["code"] in DONE]
 
 
+def waits_for_task(conn: sqlite3.Connection, pid: str, task_id: str, sha: str) -> bool:
+    """A person stopped the task, and the server has `sha`: the next step waits, and there is nothing to push."""
+    return stops.work_stopped_at(conn, pid, task_id) is not None and (task_id, sha) in pushed(conn, pid)
+
+
 def run_commit(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str,
                is_last: Callable[[], bool]) -> str | None:
     """The commit that run `run_id`, which just ended, leaves on the task branch: the only one its push may send. None

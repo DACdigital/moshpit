@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import urllib.parse
 from collections.abc import Callable
+from itertools import accumulate, pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -326,16 +327,28 @@ _NOT_TEXT = {"head", "base", "path", "old_path", "new_path", "side", "event", "p
 
 def refuse_credential(value) -> None:
     """Raises CredentialFound when any string in `value` has one, by the rules of the push. Read as it is written, and
-    without the joiner that `neutralise` can have put into it already."""
+    without the joiner that `neutralise` can have put into it already (`_joined`)."""
     if isinstance(value, dict):
         for v in value.values():
             refuse_credential(v)
     elif isinstance(value, list):
         for v in value:
             refuse_credential(v)
-    elif isinstance(value, str) and (
-            kind := push_scan.credential_in(value) or push_scan.credential_in(value.replace(_ZWJ, ""))):
-        raise CredentialFound(kind)
+    elif isinstance(value, str):
+        for text in (value, *_joined(value)):
+            if kind := push_scan.credential_in(text):
+                raise CredentialFound(kind)
+
+
+def _joined(value: str) -> list[str]:
+    """The text without its joiners; then the same with a space where a joiner stood right before the start of a key: a
+    letter in front of the joiner is not a part of that key."""
+    if _ZWJ not in value:
+        return []
+    parts = value.split(_ZWJ)
+    text, stood = "".join(parts), set(accumulate(len(p) for p in parts[:-1]))
+    cuts = [0, *(at for at in privacy.key_starts(text) if at in stood), len(text)]
+    return [text, " ".join(text[a:b] for a, b in pairwise(cuts))]
 
 
 def _quiet(value, key: str = ""):

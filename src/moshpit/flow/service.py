@@ -1253,7 +1253,10 @@ class FlowService:
 
     def push_held(self, pid: str, tid: str, run_id: str, sha: str) -> None:
         """The held step of a push that Kill the amps held. In the background: the other held steps must not wait for
-        the network. Still stopped: the push stores the step again."""
+        the network. Still stopped: the push stores the step again, or the step stays as it is when only the pull request
+        waits for the task."""
+        with self.conn() as c:
+            self._refuse_held(task_push.waits_for_task(c, pid, tid, sha))
         self._spawn(self._push_task(pid, tid, run_id, sha))
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
