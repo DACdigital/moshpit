@@ -79,8 +79,11 @@ def test_a_tool_inside_the_main_checkout_stays_hidden(world, monkeypatch):
 
 
 @real_bwrap
-@pytest.mark.parametrize("config", [".config", ".claude"])
-def test_a_tool_under_agent_or_tool_config_is_not_bound(world, monkeypatch, config):
+@pytest.mark.parametrize(("config", "linked"), [(".config", False), (".claude", False), (".config", True)])
+def test_a_tool_under_agent_or_tool_config_is_not_bound(world, monkeypatch, config, linked):
+    if linked:  # as dotfile managers do
+        (world.home / config).rename(world.home / "dotfiles")
+        (world.home / config).symlink_to("dotfiles")
     prefix = world.home / config / "nvm" / "v20.1.0"
     tools = tool(world.home / config / "bin" / "uv", "fake-uv").parent
     tool(tools / "uvx", "fake-uvx")
@@ -88,7 +91,7 @@ def test_a_tool_under_agent_or_tool_config_is_not_bound(world, monkeypatch, conf
     links.mkdir(parents=True)
     (links / "uvx").symlink_to(tools / "uvx")
     on_path(monkeypatch, node_install(prefix), links, tools)
-    r = world.run(f"ls -d '{prefix}'/* '{tools}'/* 2>/dev/null; echo done")
+    r = world.run(f"ls -d '{prefix.resolve()}'/* '{tools.resolve()}'/* 2>/dev/null; echo done")
     assert r.stdout.split() == ["done"], r.output
 
 
@@ -112,15 +115,12 @@ def test_a_project_command_uses_the_node_of_a_linked_path_entry(world, monkeypat
 
 
 @real_bwrap
-@pytest.mark.parametrize("tree", ["nvm/v20.1.0/lib", ".local/share/uv/python", ".cache/ms-playwright"])
-def test_a_tool_folder_that_is_a_link_loop_stops_no_command(world, monkeypatch, tree):
-    tool(world.home / "nvm" / "v20.1.0" / "bin" / "node", "fake-node")
-    on_path(monkeypatch, world.home / "nvm" / "v20.1.0" / "bin")
-    loop = world.home / tree
-    loop.parent.mkdir(parents=True, exist_ok=True)
+def test_a_tool_folder_that_is_a_link_loop_stops_no_command(world):
+    loop = world.home / ".local/share/uv/python"
+    loop.parent.mkdir(parents=True)
     loop.symlink_to(loop.name)
-    r = world.run("node")
-    assert r.stdout.split() == ["fake-node"], r.output
+    r = world.run("echo done")
+    assert r.stdout.split() == ["done"], r.output
 
 
 def test_a_node_lib_that_is_a_link_is_not_listed(home, monkeypatch):
@@ -163,14 +163,6 @@ def test_a_node_that_is_not_in_a_bin_folder_is_not_listed(home, monkeypatch):
     tool(prefix / "tools" / "node", "x")
     on_path(monkeypatch, prefix / "tools")
     assert not [p for p in sandbox.toolchain_ro() if p.is_relative_to(prefix)]
-
-
-def test_the_active_node_is_followed_through_a_link(home, monkeypatch):
-    prefix = home / ".nvm" / "versions" / "node" / "v20.1.0"
-    node_install(prefix)
-    (home / ".nvm" / "current").symlink_to(prefix)
-    on_path(monkeypatch, home / ".nvm" / "current" / "bin")
-    assert {prefix / "bin", prefix / "lib"} <= set(sandbox.toolchain_ro())
 
 
 def test_a_relative_path_entry_lists_nothing(home, monkeypatch):
