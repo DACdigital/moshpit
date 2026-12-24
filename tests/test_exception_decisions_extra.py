@@ -4,6 +4,9 @@ Each test checks the text of the decisions.md entry. The audit row is checked wh
 """
 
 import asyncio
+import sqlite3
+
+import pytest
 
 from moshpit.flow import po
 from moshpit.gates import approvals
@@ -50,9 +53,8 @@ def test_gate_approved_at_once_by_policy_is_written_as_moshpit(env):
     f = env
     set_policy(f, merge_mode="auto")
     flow = f.c.app.state.flow
-    with flow.conn() as c:  # the way the flow raises its merge gate (request_merge): raise, then _gate_out
-        res = approvals.raise_gate(c, flow.bus, "demo", "merge", "Merge feat/widget: list widgets", payload=OUTSIDE)
-        r = flow._gate_out(c, res)
+    with flow.conn() as c:  # the way the flow raises its merge gate (request_merge)
+        r = flow._raise_gate(c, "demo", "merge", "Merge feat/widget: list widgets", payload=OUTSIDE)
     a = r["approval"]
     assert a["status"] == "approved" and a["decider_kind"] == "auto"
     did = r["effects"]["exception_decision"]
@@ -62,6 +64,57 @@ def test_gate_approved_at_once_by_policy_is_written_as_moshpit(env):
     assert field(e, "Authority") == "gate policy"
     assert "lead" not in field(e, "Answered by")
     assert audit_actor(f, did) == "moshpit"
+
+
+def decided_events(f, monkeypatch) -> list[tuple[int, str | None]]:
+    """Per "decided" event: how many decisions of the approval are recorded, and the warning the event carries."""
+    bus, seen = f.c.app.state.bus, []
+    real = bus.publish
+
+    def publish(event):
+        if event.get("kind") == "approval" and event.get("event") == "decided":
+            done = [d for d in po.list_decisions(f.repo) if d["approval_id"] == event["approval_id"]]
+            seen.append((len(done), event["approval"].get("decision_warning")))
+        real(event)
+
+    monkeypatch.setattr(bus, "publish", publish)
+    return seen
+
+
+def test_a_gate_approved_at_once_is_announced_after_its_effects(env, monkeypatch):
+    f = env
+    set_policy(f, merge_mode="auto")
+    seen = decided_events(f, monkeypatch)
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        flow._raise_gate(c, "demo", "merge", "Merge feat/widget: list widgets", payload=OUTSIDE)
+    assert seen == [(1, None)]
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_decided_event_shows_the_step_that_failed_when_it_can_be_read(env, monkeypatch, readable):
+    f = env
+
+    def boom(*args, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(po, "add", boom)
+    a = raise_gate(f, "merge", "Merge feat/widget: list widgets", OUTSIDE)
+    seen = decided_events(f, monkeypatch)
+    if not readable:  # the database cannot be read after the effects: the event still goes out, with the earlier read
+        flow = f.c.app.state.flow
+        effects = flow.after_decision
+
+        def locked(*args):
+            raise sqlite3.OperationalError("database is locked")
+
+        def then_locked(c, a):
+            effects(c, a)
+            monkeypatch.setattr(approvals, "get", locked)
+
+        monkeypatch.setattr(flow, "after_decision", then_locked)
+    f.ok(f.decide(a["id"]))
+    assert len(seen) == 1 and bool(seen[0][1]) is readable
 
 
 def test_a_failed_write_still_returns_the_decision(env, monkeypatch):
