@@ -155,9 +155,23 @@ def test_a_key_in_the_message_or_a_file_name_is_found(repo):
     assert repo.scan() == ("GitLab token", sha)
 
 
+# Names and words that end like the start of a key, some longer than a key.
+NAMES = ["test_highs_and_lows_are_reported_for_each_sensor", "weighs_the_parcel_before_it_leaves_the_hall",
+         "laughs_" + "a1" * 18, "task_live_progress_updates_count", "disk_live_usage_percent_total",
+         "network_live_status_of_each_node", "wxapp-component-library-for-mini-programs",
+         "maxapp-settings-page-for-the-second-user", "task-" + "a1" * 20, "disk-" + "a1" * 20]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_name_that_ends_like_the_start_of_a_key_is_no_key(name):
+    text = f"def {name}(): ..."
+    assert (push_scan._hits(text), privacy.secret_line(text)) == ([], None)
+    assert privacy.safe_text(name) == name
+
+
 def test_normal_source_text_has_no_key(repo):
     repo.commit({"b.txt": "\n".join([
-        "import sklearn  # sk-learn", "class='sk-loading-spinner-container-wide-screen'", "task-" + "a1" * 20, "disk-" + "a1" * 20, "20sk-" + "a1" * 20,
+        "import sklearn  # sk-learn", *NAMES, "class='sk-loading-spinner-container-wide-screen'", "task-" + "a1" * 20, "disk-" + "a1" * 20, "20sk-" + "a1" * 20,
         "password = os.environ['DB_PASSWORD']", "token: ${{ secrets.DEPLOY }}", "sha512-" + "Ab1" * 28 + "==",
         "f" * 40, "-----BEGIN " + "PUBLIC KEY-----", "-----BEGIN " + "CERTIFICATE-----", "A" * 5000]) + "\n"})
     assert repo.scan() is None
