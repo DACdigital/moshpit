@@ -352,8 +352,13 @@ def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit:
 
 def _report(conn, bus, pid, action, detail, actor_type, actor_id) -> dict:
     """The human notice: an audit entry plus a bus event of kind "push" (the UI shows it)."""
-    audit.record(conn, pid, action, "push", detail.get("ref", "-"), detail, actor_type=actor_type, actor_id=actor_id)
-    conn.commit()
+    try:
+        audit.record(conn, pid, action, "push", detail.get("ref", "-"), detail, actor_type=actor_type, actor_id=actor_id)
+        conn.commit()
+    except Exception as e:  # the outcome stands; only the row is missing
+        conn.rollback()
+        log.warning("the audit row of a push is missing: %s", type(e).__name__)
+        detail = {**detail, "audit_error": type(e).__name__}
     outcome = {"pushed": "pushed", "push refused": "refused", "push failed": "failed"}[action]
     if bus:
         bus.publish({"project_id": pid, "run_id": None, "kind": "push", "outcome": outcome, **detail})

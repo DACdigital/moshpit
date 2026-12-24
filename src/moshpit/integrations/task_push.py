@@ -148,9 +148,9 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
         ahead = mirror_remote.count_ahead(*at, base=server.base, start=start, sha=sha)
         there = mirror_remote.ls_remote(*at, **net).get(ref)
         if there == sha:
-            mirror_remote.set_pushed(*at, ref=ref, sha=sha)
+            mirror_remote.set_pushed(*at, remote=settings.remote, ref=ref, sha=sha)
             raise _Stop("skipped", "NO_NEW_COMMITS", "the server already has this commit")
-        if there is None and mirror_remote.pushed_sha(*at, ref=ref):
+        if there is None and mirror_remote.pushed_sha(*at, remote=settings.remote, ref=ref):
             raise _Stop("refused", "BRANCH_DELETED", (
                 f"the branch {branch} was deleted on the server, so moshpit does not push it again. Its commits are "
                 "still in the project"))
@@ -163,7 +163,7 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
         mirror_remote.push_ref(*at, **net, ref=ref, sha=sha)
         text = _also_sent(server, ahead)
         try:
-            mirror_remote.set_pushed(*at, ref=ref, sha=sha)
+            mirror_remote.set_pushed(*at, remote=settings.remote, ref=ref, sha=sha)
         except mirror.MirrorUnavailable as e:  # the push itself worked
             text = f"{text} moshpit could not note this push: {mirror.MESSAGES[e.category]}.".strip()
     return text

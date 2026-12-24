@@ -147,7 +147,7 @@ def test_the_imported_commit_is_pushed_as_the_task_branch_and_nothing_else(w):
     out = w.push()
     assert out == {"ok": True, "outcome": "ok", "code": "OK", "text": "", "first": True}
     assert w.refs() == {"refs/heads/main": w.first, BRANCH: sha}
-    assert mirror_remote.pushed_sha(w.data, "p", "main", ref=BRANCH) == sha
+    assert mirror_remote.pushed_sha(w.data, "p", "main", remote=URL, ref=BRANCH) == sha
     assert w.rows() == [{"task": "T-1", "run": "R-1", "commit": sha, "outcome": "ok", "code": "OK", "text": ""}]
 
 
@@ -437,7 +437,7 @@ def test_a_call_that_fails_is_reported_without_the_servers_text(w, monkeypatch, 
     out = w.push()
     assert (out["outcome"], out["code"]) == (outcome, code) and "exit 128, id " in out["text"]
     assert KEY not in str([out, w.rows()]) and "forge.invalid" not in str([out, w.rows()])
-    assert BRANCH not in w.refs() and mirror_remote.pushed_sha(w.data, "p", "main", ref=BRANCH) is None
+    assert BRANCH not in w.refs() and mirror_remote.pushed_sha(w.data, "p", "main", remote=URL, ref=BRANCH) is None
 
 
 def test_a_commit_the_server_already_has_is_not_pushed_again(w):
@@ -447,7 +447,7 @@ def test_a_commit_the_server_already_has_is_not_pushed_again(w):
         out = w.push()
         assert (out["ok"], out["outcome"], out["code"]) == (True, "skipped", "NO_NEW_COMMITS")
     assert not [c for c in w.calls() if "receive-pack" in c]
-    assert mirror_remote.pushed_sha(w.data, "p", "main", ref=BRANCH) == sha
+    assert mirror_remote.pushed_sha(w.data, "p", "main", remote=URL, ref=BRANCH) == sha
 
 
 def test_the_next_commit_follows_on_the_same_branch(w):
@@ -478,6 +478,15 @@ def test_a_branch_deleted_on_the_server_stays_deleted_and_the_person_is_told_onc
     assert [(o["outcome"], o["code"], o["first"]) for o in outs] == [
         ("refused", "BRANCH_DELETED", True), ("refused", "BRANCH_DELETED", False)]
     assert "was deleted on the server" in outs[0]["text"] and BRANCH not in w.refs()
+
+
+def test_a_branch_pushed_to_another_server_does_not_count_as_deleted_here(w):
+    sha = w.task()
+    assert w.push()["code"] == "OK"
+    run_git(w.server, "update-ref", "-d", BRANCH)  # the new server has no such branch
+    w.configure(remote=URL.replace("/r.git", "/moved.git"))
+    assert w.push()["code"] == "OK" and w.refs()[BRANCH] == sha
+
 
 
 def test_a_delete_after_the_merge_waits_for_a_push_under_way_and_no_branch_is_left(w):
