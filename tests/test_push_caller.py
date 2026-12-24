@@ -332,6 +332,22 @@ def test_a_push_that_waits_for_a_busy_mirror_stops_nothing_else(forge, monkeypat
 
 
 @needs_sandbox
+def test_an_error_around_the_push_is_logged_by_its_type_and_the_next_push_works(forge, monkeypatch, caplog):
+    f, flow = forge.f, forge.f.c.app.state.flow
+    forge.turn(False)
+    tid = build_one(f)[0]
+    forge.runs_ended()
+    forge.turn(True)
+    with monkeypatch.context() as m:
+        m.setattr(task_push, "push_task_branch", lambda *a, **k: (_ for _ in ()).throw(PermissionError("/a/path")))
+        f.c.portal.call(flow._push_task, "demo", tid, forge.run_of(tid))
+    lines = [r.getMessage() for r in caplog.records if "push of a task branch" in r.getMessage()]
+    assert lines == ["the push of a task branch did not run: PermissionError"]
+    f.c.portal.call(flow._push_task, "demo", tid, forge.run_of(tid))
+    assert forge.branch(tid) == forge.head(tid)
+
+
+@needs_sandbox
 def test_a_push_held_by_kill_goes_out_when_the_lead_starts_and_does_not_hold_up_the_start(forge):
     f = forge.f
     forge.turn(False)
