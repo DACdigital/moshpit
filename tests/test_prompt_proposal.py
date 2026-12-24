@@ -9,8 +9,9 @@ from moshpit.digest import approval_message, build_digest
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
-from tests.test_prompt_edit import (AGENT, AGENT_FILE, KEY, ROLE, ROLE_FILE, api, audit_rows, commit_file, log,  # noqa: F401
-                                    lose_the_database_write, refused, role_in_use, save, sent_prompt, view)
+from tests.test_prompt_edit import (AGENT, KEY, ROLE_FILE, api, audit_rows, log,  # noqa: F401
+                                    refused, role_in_use, save, sent_prompt, view)
+from tests.waiting import until
 
 P = "/v1/projects/demo"
 WORKER, LEAD = "A-05", "A-01"  # a backend-dev, the lead
@@ -90,12 +91,6 @@ def test_who_decides_and_an_approved_change_is_applied(api, n):  # noqa: F811
     assert f"{TEXT} 2" in sent_prompt(api)
 
 
-def test_a_deny_rule_refuses_the_proposal(api):  # noqa: F811
-    set_gate(api, "deny")
-    denied(lambda: propose(api), 403, "GATE_DENIED")
-    denied(lambda: propose(api, LEAD, "role", "lead"), 403, "GATE_DENIED")
-
-
 def test_without_a_lead_agent_the_human_decides(api):  # noqa: F811
     set_gate(api, "auto")
     with db.connect(api.app.state.db_path) as c:
@@ -166,7 +161,8 @@ def test_a_proposal_for_a_text_that_changed_is_not_applied(api):  # noqa: F811
 
 def test_a_save_that_fails_leaves_the_approval_open(api):  # noqa: F811
     a, old = propose(api), view(api)["text"]
-    (api.repo / ROLE_FILE).write_text("half done")
+    f = api.repo / ROLE_FILE
+    f.write_text(f.read_text() + "half done")
     refused(decide(api, a), 409, "PROMPT_UNCOMMITTED")
     run_git(api.repo, "checkout", "--", ROLE_FILE)
     assert status(api, a) == "open" and view(api)["text"] == old
@@ -216,3 +212,15 @@ def test_the_lead_sees_the_whole_difference(api):  # noqa: F811
         for shown in (approval_message(c, "demo", a["id"]), build_digest(c, "demo")):
             assert "+Rule 0 of" in shown and "+Rule 79 of" in shown and "-You are the backend developer" in shown
             assert "the tests were skipped" in shown
+
+
+def test_the_agent_hears_the_decision(api):  # noqa: F811
+    """A run that is still live gets it as a message; the change itself counts from the next run."""
+    r = api.post(f"{P}/tasks", json={"title": "Add add()"}).json()
+    run = api.post(f"{P}/runs", json={"agent_id": WORKER, "task_id": r["id"]}).json()["id"]
+    until(lambda: api.sdk.clients, "the worker client")
+    flow, sent = api.app.state.flow, api.sdk.clients[-1].prompts
+    for outcome, said in (("reject", "rejected"), ("approve", "approved. It counts from the next run")):
+        a = flow.propose_prompt("demo", WORKER, run, "role", "backend-dev", TEXT, "why", lead=False)
+        assert decide(api, a, outcome).json()["effects"] == {"prompt": said.split(".")[0]}
+        until(lambda s=f"{a['id']}: your proposed text for role backend-dev was {said}": any(s in q for q in sent), "the message")

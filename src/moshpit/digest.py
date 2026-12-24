@@ -65,6 +65,8 @@ def _cut_questions(data: dict) -> dict:
 def _context(payload: dict) -> str:
     """The approval context for the lead. An open question, or a list of them, keeps every question, option and
     suggested answer; only the question text is cut. Any other payload keeps the plain cut at a word."""
+    if isinstance(p := payload.get("prompt"), dict):  # a proposed prompt text: whole, the lead decides about all of it
+        return json.dumps({"reason": p.get("reason"), "difference": p.get("diff")}, ensure_ascii=False)
     questions = payload.get("questions")
     if isinstance(questions, list):
         shown = {**payload, "questions": [_cut_questions(q) if isinstance(q, dict) else q for q in questions]}

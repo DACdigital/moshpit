@@ -13,12 +13,12 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Any, Callable
 
-from moshpit import audit, db
+from moshpit import audit, db, prompt_edit
 from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
-from moshpit.gates.routing import classify, is_crew_question, known_kind, settle_question
+from moshpit.gates.routing import classify, is_crew_question, known_kind, settle_prompt, settle_question
 from moshpit.privacy import git_env
 from moshpit.safe_read import write_bytes_under
 
@@ -193,16 +193,18 @@ def refuse_duplicate_open(conn: sqlite3.Connection, project_id: str, task_id: st
 def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title: str, *,
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
-               payload: dict | None = None, expires_at: str | None = None,
+               payload: dict | None = None, expires_at: str | None = None, prompt: dict | None = None,
                defer: list | None = None) -> GateResult:
     """A gate fires. The engine picks who decides; deny creates no approval, auto approves at once.
 
     `defer` is a list: the caller owns the transaction. Nothing is committed or published here; the events
-    are appended to the list as (event, approval) for the caller to publish after its own commit."""
+    are appended to the list as (event, approval) for the caller to publish after its own commit.
+    `prompt` is a checked prompt change (prompt_edit.proposal); a payload cannot carry one of its own."""
     if gate not in GATES:
         raise GateError(422, "UNKNOWN_GATE", f"unknown gate '{gate}'")
     payload = dict(payload or {})
     payload.pop("human_reason", None)  # only moshpit says why the human is needed: never a caller
+    payload.pop("prompt", None)
     crew_question = is_crew_question(gate, payload)
     if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
         payload["kind"] = known_kind(payload.get("kind"))
@@ -217,6 +219,14 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
                                         lead_role=policy.lead_role, autonomy=autonomy)
         if why:
             payload["human_reason"] = why
+    if prompt is not None:
+        leads_own = policy.lead_role in (prompt["id"] if prompt["kind"] == "role" else None,
+                                         _agent_role(conn, project_id, prompt["id"]))
+        by_lead = role == policy.lead_role
+        has_lead = conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active'",
+                                (project_id, policy.lead_role)).fetchone() is not None
+        decision = settle_prompt(decision, leads_own=leads_own, by_lead=by_lead, has_lead=has_lead)
+        payload["prompt"] = {**prompt, "human": decision.mode == "human" and (leads_own or by_lead)}
     if task_id:
         tasks.get(conn, project_id, task_id)
     who = {"actor_type": "agent", "actor_id": agent_id} if agent_id else {"actor_type": "moshpit", "actor_id": "moshpit"}
@@ -305,6 +315,8 @@ def _covered(conn, project_id: str, gate: str, action: str | None, task_id: str 
 def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -> None:
     if a["gate"] == "phase":
         phases.on_approved(conn, a, actor_type, actor_id)
+    elif is_prompt_change(a):  # a failure refuses the decision: the caller rolls back and the gate stays open
+        prompt_edit.apply_proposal(conn, a, actor_type=actor_type, actor_id=actor_id)
     elif a["gate"] == "spec" and _payload(a).get("changed"):  # a replan changed the spec
         p = _payload(a)
         for tid in p.get("held_tasks") or []:
@@ -321,6 +333,10 @@ def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -
             tasks.publish_task(bus, a["project_id"], out)
             if t["item_id"]:  # the spec of the item is approved at the current commit
                 _approve_spec(conn, a["project_id"], t["item_id"])
+
+
+def is_prompt_change(a: dict) -> bool:
+    return a["gate"] == "role" and "prompt" in _payload(a)
 
 
 def _payload(a: dict) -> dict:
@@ -411,6 +427,8 @@ def human_only(gate: str, payload: dict) -> bool:
     no `kind` key keeps the old rule."""
     if gate in ANSWERABLE and "kind" in payload:
         return classify(payload["kind"]).to_human
+    if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt)
+        return bool((payload.get("prompt") or {}).get("human"))
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override")))
             or (gate == "merge" and bool(payload.get("dependency_files") or payload.get("gates_changed")
@@ -465,6 +483,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"]):
         raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} is always the human's call; "
                         "only a human can decide it")
+    if decider_kind == "mcp" and outcome != "withdraw" and is_prompt_change(a):
+        raise GateError(403, "HUMAN_ONLY", "a prompt change is decided in the moshpit UI or by the lead agent")
     if decider_kind == "lead":
         _check_lead(conn, a, decider_id)
         if not (note or "").strip():
@@ -515,7 +535,9 @@ def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, no
                   "decided_by": a["decided_by"], "note": note}, actor_type="human", actor_id=decider_id)
     new = get(conn, project_id, approval_id)
     if a["status"] == "approved":
-        if a["gate"] == "phase":
+        if is_prompt_change(a):
+            prompt_edit.undo_proposal(conn, a, actor_id=decider_id)
+        elif a["gate"] == "phase":
             phases.on_reversed(conn, a, "human", decider_id)
         elif a["gate"] == "spec" and a["task_id"]:
             t = tasks.get(conn, project_id, a["task_id"])
