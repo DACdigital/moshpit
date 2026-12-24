@@ -41,7 +41,8 @@ def test_the_folder_has_its_own_git_dir_with_the_projects_main_and_tags(repo):
     assert refs(wt.path) == {**refs(repo, "refs/tags"), "refs/heads/main": main, "refs/heads/task/T-1": main,
                              "refs/remotes/origin/main": run_git(repo, "rev-parse", "origin/main")}
     assert refs(repo, "refs/heads/task") == {"refs/heads/task/T-1": main}
-    assert refs(repo, "refs/moshpit") == {"refs/moshpit/base/T-1": main}
+    tag = run_git(repo, "rev-parse", "refs/tags/v1")  # annotated: the tag object needs a ref
+    assert refs(repo, "refs/moshpit") == {"refs/moshpit/base/T-1": main, f"refs/moshpit/kept/T-1/{tag}": tag}
     assert str(wt.path) not in run_git(repo, "worktree", "list") and run_git(repo, "status", "--porcelain") == ""
 
 

@@ -335,6 +335,22 @@ def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
         os.close(dfd)
 
 
+def rename_under(root: Path | str, parts: Sequence[str], name: str, to_parts: Sequence[str]) -> None:
+    """Move `root/parts.../name` into the folder `root/to_parts...`, under the same name, through descriptors of both
+    folders: no link below `root` is followed. A link or a missing folder raises ReadError; a failed rename is the
+    OSError."""
+    _single(name)
+    src = _walk(root, parts)
+    try:
+        dst = _walk(root, to_parts)
+        try:
+            os.rename(name, name, src_dir_fd=src, dst_dir_fd=dst)
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+
+
 def make_dirs_under(root: Path | str, parts: Sequence[str]) -> None:
     """Make the folder `root/parts...` and what is missing on the way to it. A folder that is there is fine; a link or
     a file anywhere below `root` raises ReadError (the name of the failing part only), and nothing is made behind it."""
