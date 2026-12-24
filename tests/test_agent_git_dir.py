@@ -20,10 +20,10 @@ CLOSED = ("config", "config.worktree", "hooks/pre-commit", "objects/info/alterna
 OPEN = {
     "commondir": "test_git_common_dir.py::test_a_commondir_file_starts_nothing",
     "info/attributes": "test_git_common_dir.py::test_an_attributes_file_alone_starts_nothing",
-    "modules/sm/config": "test_git_own_config.py::test_a_submodule_with_a_filter_is_refused_on_each_call",
-    "modules/sm/commondir": "test_git_own_config.py::test_a_submodule_is_read_as_git_itself_reads_it",
-    "worktrees/T-1/modules/sm/commondir": "test_git_own_config.py::test_a_submodule_is_read_as_git_itself_reads_it",
-    "worktrees/T-1/modules/sm/config": "test_git_own_config.py::test_a_submodule_of_a_task_worktree_is_checked_too",
+    "modules/sm/config": "test_git_own_config.py::test_a_submodule_is_not_entered_wherever_it_is_named",
+    "modules/sm/commondir": "test_git_own_config.py::test_a_submodule_is_not_entered_wherever_it_is_named",
+    "worktrees/T-1/modules/sm/commondir": "test_git_own_config.py::test_a_submodule_of_a_task_worktree_is_not_entered",
+    "worktrees/T-1/modules/sm/config": "test_git_own_config.py::test_a_submodule_of_a_task_worktree_is_not_entered",
 }
 EXISTING = ("modules/sm/config", "worktrees/T-1/modules/sm/config", "worktrees/T-2/modules/sm/config")
 
@@ -52,7 +52,8 @@ def test_what_an_agent_can_write_in_the_git_folder(on_disk, monkeypatch):
     for name in EXISTING:
         (git / name).parent.mkdir(parents=True)
         (git / name).write_text("[core]\n")
-    targets = {name: git / name for name in (*CLOSED, *OPEN)} | {"the .git file of the worktree": place.work / ".git"}
+    targets = {name: git / name for name in (*CLOSED, *OPEN)} | {"the .git file of the worktree": place.work / ".git",
+                                                                "the .gitmodules of the project": repo / ".gitmodules"}
     steps = [f"mkdir -p '{path.parent}' 2>/dev/null; (echo '# x' >> '{path}') 2>/dev/null && echo 'wrote {name}'"
              for name, path in targets.items()]
     steps.append("echo a > a.txt && git add a.txt && git commit -q -m x && echo committed")  # ordinary work goes on

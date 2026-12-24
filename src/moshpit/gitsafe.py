@@ -75,16 +75,46 @@ def host_env(repo: Path | str) -> dict[str, str]:
 
 
 def no_programs(repo: Path | str, env: Mapping[str, str] | None = None) -> list[str]:
-    """NO_PROGRAMS, and the switch-off of every hook that the config of `repo` or of a submodule of it defines. Git 2.54
-    and later runs such a hook without a hook file. It goes off by its name: the switch of a whole event does not hold
-    when the config also uses the event's name as a hook's name. `env` is that of the call (`host_env(repo)` by default).
-    Raises GateError 409 for an entry of the own config of the repo or of a checked-out submodule that moshpit does not
-    accept: see `_hook_names`."""
+    """NO_PROGRAMS, and what depends on the repo: the switch-off of every hook that its config defines, and
+    `ignore=dirty` for every submodule name that has an `ignore` setting, so that git stays out of the submodule. Git
+    2.54 and later runs a config hook without a hook file. It goes off by its name: the switch of a whole event does not
+    hold when the config also uses the event's name as a hook's name. `env` is that of the call (`host_env(repo)` by
+    default). Raises GateError 409 for an entry of the repo's own config that moshpit does not accept."""
+    env = host_env(repo) if env is None else env
     common = _common_dir(repo)
-    root = common.parent if common and common.name == ".git" else Path(repo).resolve()
-    names = _hook_names(Path(repo), host_env(repo) if env is None else env, root)
+    here = Path(repo).resolve()
+    root = common.parent if common and common.name == ".git" else here
+    at = here.relative_to(root).as_posix() if here.is_relative_to(root) and here != root else ""
+    hooks = _hook_names(Path(repo), env, root, at)
+    ignored = _ignore_names(Path(repo), env)
+    if len(ignored) > MAX_SUBMODULE_NAMES or sum(map(len, ignored)) > 100_000:  # one command line holds them all
+        from moshpit.gates.errors import GateError
+        raise GateError(409, "GIT_CONFIG_REFUSED", (
+            f"moshpit does not run git here: more than {MAX_SUBMODULE_NAMES} submodule names have an `ignore` setting in "
+            ".gitmodules and the git config, or the names are too long for one command."))
     # --config-env, not -c: a name may hold `=`, where -c would cut the key.
-    return [*NO_PROGRAMS, *(f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" for name in sorted(names))]
+    return [*NO_PROGRAMS, *(f"--config-env=hook.{name}.enabled=MOSHPIT_OFF" for name in sorted(hooks)),
+            *(f"--config-env=submodule.{name}.ignore=MOSHPIT_DIRTY" for name in sorted(ignored))]
+
+
+MAX_SUBMODULE_NAMES = 500
+
+
+def _listed(repo: Path, env: Mapping[str, str], *args: str) -> list[str]:
+    r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=env)
+    return os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []  # no key, no such file, or no repo yet
+
+
+def _ignore_names(repo: Path, env: Mapping[str, str]) -> set[str]:
+    """Every submodule name with an `ignore` setting, wherever git may read one: the config (the user's too), and
+    `.gitmodules` as a file, in the index and in HEAD."""
+    names = set()
+    for source in ((), ("-f", ".gitmodules"), ("--blob", ":.gitmodules"), ("--blob", "HEAD:.gitmodules")):
+        for entry in _listed(repo, env, "config", "-z", *source, "--list"):
+            key = entry.partition("\n")[0]
+            if key.startswith("submodule.") and key.endswith(".ignore"):
+                names.add(key[len("submodule."):-len(".ignore")])
+    return names
 
 
 # The values of a filter that git-lfs itself writes. Any other filter, and any merge driver, is a program moshpit would
@@ -93,9 +123,11 @@ GIT_LFS = {"clean": ("git-lfs clean -- %f",), "smudge": ("git-lfs smudge -- %f",
            "process": ("git-lfs filter-process", "git-lfs filter-process --skip")}
 
 
-def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str) -> None:
-    """Raise for the entry `key` of a repo's own config. `at` is the submodule's path, "" for the project itself. The
-    message names no path but those of the entry and of the submodule."""
+def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, value: str | None = None,
+            advice: str = "") -> None:
+    """Raise for the entry `key` of a repo's own config. `at` is the folder of that repo under the project, "" for the
+    project itself. `value` picks the one entry of a key that has several. The message names no path but those of the
+    entry and of that folder."""
     from moshpit.gates.errors import GateError
     file = Path(origin.removeprefix("file:"))
     git = f"git -C {shlex.quote(at)} config" if at else "git config"
@@ -107,7 +139,15 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str) -> 
         note = f" The entry is in `{file.name}`, which an include.path pulls in."
     raise GateError(409, code, (
         f"moshpit does not run git here: the repository's own git config has {why}, `{key}`.{note} To remove it: "
-        f"{git} {where} --unset-all {shlex.quote(key)}"))
+        f"{git} {where} "
+        + (f"--unset-all {shlex.quote(key)}" if value is None
+           else f"--fixed-value --unset-all {shlex.quote(key)} {shlex.quote(value)}") + advice))
+
+
+# Said with a filter or merge driver: taking it out without a new home changes what git stores.
+MOVE_IT = (". To keep using it, first set it in your own git config (`git config --global`), then remove it here. "
+           "Removed without that it is off: files may then be committed as they are (for a filter that encrypts, in "
+           "plain text), or `git add` fails where the filter is required.")
 
 
 def _in_project_files(path: Path, root: Path) -> bool:
@@ -116,35 +156,40 @@ def _in_project_files(path: Path, root: Path) -> bool:
     if not path.is_relative_to(root):
         return False
     parts = path.relative_to(root).parts
-    return parts[:1] != (".git",) or parts[1:2] in (("worktrees",), ("modules",))
+    return parts[:1] != (".git",) or parts[1:2] in (("worktrees",), ("modules",), ("info",))
 
 
 def _check_entry(repo: Path, root: Path, at: str, scope: str, origin: str, key: str, value: str) -> None:
-    refuse = lambda why: _refuse("GIT_CONFIG_REFUSED", why, at, scope, origin, key)  # noqa: E731
+    def refuse(why: str, value: str | None = None, advice: str = "") -> None:
+        _refuse("GIT_CONFIG_REFUSED", why, at, scope, origin, key, value, advice)
+
     if key.startswith("includeif."):
         _refuse("GIT_CONDITIONAL_INCLUDE", "a conditional include, which can give a task worktree other settings than "
                 "the ones moshpit reads first", at, scope, origin, key)
     if key == "include.path":
         # Both as written and with its links followed: a link among the project's files can be pointed elsewhere.
         target = (repo / origin.removeprefix("file:")).parent / os.path.expanduser(value)
+        if value.startswith("%(prefix)"):  # git expands it to its own install folder; moshpit does not
+            refuse("an include that starts with `%(prefix)`", value)
         if any(_in_project_files(Path(p), root) for p in (os.path.normpath(target), os.path.realpath(target))):
-            refuse("an include of a file among the project's files")
+            refuse("an include of a file among the project's files", value)
     kind, _, variable = key.rpartition(".")
     if kind.startswith("filter.") and variable in GIT_LFS and value not in GIT_LFS[variable]:
-        refuse("a filter that is not git-lfs")
+        refuse("a filter that is not git-lfs", advice=MOVE_IT)
     if kind.startswith("merge.") and variable == "driver":
-        refuse("a merge driver")
+        refuse("a merge driver", advice=MOVE_IT)
+    # git-lfs, which moshpit lets run, starts the programs these name.
+    lower = key.lower()
+    if lower.startswith(("lfs.extension.", "lfs.customtransfer.")) or (
+            lower.startswith("lfs.") and variable.lower() == "standalonetransferagent"):
+        refuse("a git-lfs setting that names a program", advice=". To keep using it, set it in your own git config.")
 
 
-def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str = "") -> set[str]:
-    """The names of the hooks in the config of `repo` and of its checked-out submodules. On the way each entry of an own
-    config is checked (`_check_entry`); the user's own config is left alone."""
-    def read(*args: str) -> list[str]:
-        r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, *args], capture_output=True, env=env)
-        return os.fsdecode(r.stdout).split("\0") if r.returncode == 0 else []  # no key, or no repo yet
-
+def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str) -> set[str]:
+    """The names of the hooks in the config of `repo`. On the way each entry of its own config is checked
+    (`_check_entry`); the user's own config is left alone."""
     # Every key is listed and filtered here: a pattern of git can miss a name, by the locale.
-    listed = read("config", "-z", "--list", "--show-scope", "--show-origin")
+    listed = _listed(repo, env, "config", "-z", "--list", "--show-scope", "--show-origin")
     names = set()
     for scope, origin, entry in zip(listed[0::3], listed[1::3], listed[2::3], strict=False):  # the output ends in a NUL
         key, _, value = entry.partition("\n")
@@ -152,14 +197,18 @@ def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str = "") ->
             _check_entry(repo, root, at, scope, origin, key, value)
         if key.startswith("hook.") and key.endswith(".event"):
             names.add(key[len("hook."):-len(".event")])
-    # git runs a second git in a checked-out submodule, without the pins of the call. It is read the same way here, so
-    # that what is checked is what that second git reads.
-    child = {k: v for k, v in env.items() if k not in ("GIT_DIR", "GIT_COMMON_DIR")}
-    for entry in read("ls-files", "-s", "-z"):
-        path = entry.partition("\t")[2]
-        if entry.startswith("160000 ") and (repo / path / ".git").exists():
-            names |= _hook_names(repo / path, child, root, f"{at}/{path}" if at else path)
     return names
+
+
+def check_add(repo: Path | str, env: Mapping[str, str], paths: Sequence[str]) -> None:
+    """Raise GateError 409 when `git add -- <paths>` would take in a submodule: `add` looks into it, and no setting
+    stops that."""
+    listed = _listed(Path(repo), env, "ls-files", "-s", "-z", "--", *paths)
+    taken = [e.partition("\t")[2] for e in listed if e.startswith("160000 ")]
+    if taken:
+        from moshpit.gates.errors import GateError
+        raise GateError(409, "GIT_FAILED", (
+            f"git add failed: `{taken[0]}` is a submodule, and moshpit does not add one. Commit it yourself."))
 
 
 # ---------------------------------------------------------------- the older pinned calls

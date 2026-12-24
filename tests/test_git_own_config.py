@@ -3,13 +3,14 @@ of a file of the project. FAKE programs only: each one writes a marker file."""
 
 import os
 import shlex
+import re
 import shutil
-import subprocess
+from pathlib import Path
 
 import pytest
 
 from moshpit import gitsafe
-from moshpit.flow import gitio, plan
+from moshpit.flow import gitio
 from moshpit.gates.errors import GateError
 from tests.conftest import init_repo, run_git
 from tests.test_git_starts_no_program import every_call, made, plain  # noqa: F401
@@ -110,109 +111,179 @@ def submodule(made, tmp_path):  # noqa: F811
     return repo, marker, prog
 
 
-CALLS = {
+ID = ("-c", "user.name=t", "-c", "user.email=t@t")
+CALLS = {  # the calls that look into a submodule in plain git and have no switch of their own
     "status": ("status", "--porcelain"),
-    "diff": ("diff", "HEAD"),
-    "add": ("add", "-A"),
-    "commit": ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "x"),
-    "merge": ("-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-ff", "-m", "x", "other"),
-    "checkout": ("checkout", "other"),
+    "commit with nothing": (*ID, "commit", "-m", "x"),
+    "merge": (*ID, "merge", "--no-ff", "-m", "x", "other"),
     "worktree add": ("worktree", "add", "-q", "--detach", "../wt", "main"),
 }
+NONE = b"\tignore = none\n"
 
 
-def touch(repo):
+def touch(repo, at="sm"):
     """A file of the submodule with a new time and the same size: git reads it again, through the filter."""
     when = int.from_bytes(os.urandom(3))
-    os.utime(repo / "sm" / "README.md", (when, when))
+    os.utime(repo / at / "README.md", (when, when))
 
 
-@pytest.mark.parametrize("call", CALLS)
-def test_a_submodule_with_a_filter_is_refused_on_each_call(submodule, call):
+def never_entered(repo, marker, prog, calls=CALLS, proof=True):
+    """The submodule's filter is the planted program. Plain git starts it; no call of moshpit's does."""
+    run_git(repo / "sm", "config", "filter.x.clean", str(prog))
+    if proof:
+        touch(repo)
+        plain(repo, "status")
+        assert marker.exists()
+        marker.unlink()
+    for call in calls.values():
+        touch(repo)
+        gitsafe.run(repo, *call)
+        assert not marker.exists(), call
+
+
+def gitmodules(repo, *sections):
+    """Write `.gitmodules` anew: one section per (name, settings), each for the path `sm`."""
+    (repo / ".gitmodules").write_bytes(b"".join(b'[submodule "%s"]\n\tpath = sm\n\turl = x\n%s' % pair
+                                                for pair in sections))
+
+
+NAMES = {"equals and dots": b"a=b.c=d", "spaces and quotes": b"a b \\\"q\\\" 'r'", "not UTF-8": b"\xff\xfe",
+         "tab and backslash": b"a\tb\\\\c"}
+
+
+@pytest.mark.parametrize("name", NAMES.values(), ids=NAMES)
+def test_a_submodule_is_not_entered_whatever_its_name(submodule, name):
+    repo, marker, prog = submodule
+    run_git(repo, "config", "--remove-section", "submodule.sm")
+    gitmodules(repo, (name, NONE))
+    run_git(repo, "commit", "-q", "-am", "name")
+    never_entered(repo, marker, prog)
+
+
+@pytest.mark.parametrize("where", ["config", "worktree file", "index", "HEAD", "user's config", "two names",
+                                   "no .gitmodules line", "work tree elsewhere"])
+def test_a_submodule_is_not_entered_wherever_it_is_named(submodule, tmp_path, monkeypatch, where):
+    repo, marker, prog = submodule
+    if where != "config":
+        run_git(repo, "config", "--remove-section", "submodule.sm")
+    if where == "index":
+        (repo / ".gitmodules").unlink()
+    if where == "HEAD":
+        run_git(repo, "rm", "-q", "--cached", ".gitmodules")
+        (repo / ".gitmodules").unlink()
+    if where in ("user's config", "no .gitmodules line"):
+        run_git(repo, "rm", "-q", "-f", ".gitmodules")
+        run_git(repo, "commit", "-q", "-m", "gone")
+    if where == "user's config":
+        users_config(tmp_path, monkeypatch, '[submodule "sm"]\n\tignore = none\n')
+    if where == "two names":
+        gitmodules(repo, (b"one", NONE), (b"two", NONE))
+        run_git(repo, "commit", "-q", "-am", "two")
+    if where == "work tree elsewhere":
+        shutil.copytree(repo / "sm", tmp_path / "moved", ignore=shutil.ignore_patterns(".git"))
+        run_git(repo / "sm", "config", "core.worktree", str(tmp_path / "moved"))
+    never_entered(repo, marker, prog, proof=where != "work tree elsewhere")
+
+
+def test_a_name_git_cannot_read_starts_nothing(submodule):
     repo, marker, prog = submodule
     run_git(repo / "sm", "config", "filter.x.clean", str(prog))
+    gitmodules(repo, (b"a\nb", NONE))
     touch(repo)
-    plain(repo, "status")
-    assert marker.exists()
-    marker.unlink()
-    touch(repo)
-    with pytest.raises(GateError) as error:
-        gitio.git(repo, *CALLS[call], check=False)
-    assert "git -C sm config" in error.value.message
+    for call in CALLS.values():
+        gitsafe.run(repo, *call)
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("call", CALLS)
-def test_an_fsmonitor_of_a_submodule_is_not_started(submodule, call):
+@pytest.mark.parametrize("merge", ["--no-ff", "--ff-only", "conflict"])
+def test_a_name_that_only_the_merged_branch_has_is_not_entered(submodule, merge):
     repo, marker, prog = submodule
-    run_git(repo / "sm", "config", "core.fsmonitor", str(prog))
-    plain(repo / "sm", "status")
-    assert marker.exists()
-    marker.unlink()
-    touch(repo)
-    gitio.git(repo, *CALLS[call], check=False)
-    assert not marker.exists()
+    run_git(repo, "checkout", "-q", "-b", "renamed", "main")
+    gitmodules(repo, (b"new", NONE))
+    (repo / "README.md").write_text("theirs\n")
+    run_git(repo, "commit", "-q", "-am", "renamed")
+    run_git(repo, "checkout", "-q", "main")
+    if merge == "conflict":
+        (repo / "README.md").write_text("ours\n")
+        run_git(repo, "commit", "-q", "-m", "ours", "--", "README.md")
+    how = "--no-ff" if merge == "conflict" else merge
+    never_entered(repo, marker, prog, {"merge": (*ID, "merge", how, "-m", "x", "renamed"), "status": CALLS["status"],
+                                       "abort": ("merge", "--abort")}, proof=False)
 
 
 @pytest.mark.parametrize("call", [("status", "--porcelain"), ("diff", "HEAD"), ("diff", "--name-only")])
-def test_status_and_diff_do_not_walk_into_a_submodule(submodule, tmp_path, monkeypatch, call):
+def test_status_and_diff_stay_out_even_for_a_name_that_was_not_read(submodule, monkeypatch, call):
     repo, marker, prog = submodule
-    users_config(tmp_path, monkeypatch, f'[filter "x"]\n\tclean = {prog}\n')  # the user's own: moshpit allows it
-    touch(repo)
-    plain(repo, *call)
-    assert marker.exists()
-    marker.unlink()
+    run_git(repo / "sm", "config", "filter.x.clean", str(prog))
+    monkeypatch.setattr(gitsafe, "_ignore_names", lambda *args: set())
     touch(repo)
     gitio.git(repo, *call)
     gitio.git_bytes(repo, *call)
     assert not marker.exists()
-    if call == ("diff", "HEAD"):
-        assert plan.spec_diff(repo, "sm") is not None and not marker.exists()
 
 
-def test_a_submodule_of_a_task_worktree_is_checked_too(submodule, tmp_path):
+def test_a_submodule_of_a_task_worktree_is_not_entered(submodule):
     repo, marker, prog = submodule
-    work = repo / ".worktrees" / "T-1"
-    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(work), "main")
+    work = task_worktree(repo)
     run_git(work, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
     run_git(work / "sm", "config", "filter.x.clean", str(prog))
+    (repo / ".git" / "worktrees" / "T-1" / "modules" / "sm" / "info" / "attributes").write_text("* filter=x\n")
+    touch(work)
+    gitsafe.run(repo, "status", "--porcelain", cwd=work)
+    assert not marker.exists()
+
+
+def test_too_many_submodule_names_are_refused(made, monkeypatch):  # noqa: F811
+    repo = made[0]
+    monkeypatch.setattr(gitsafe, "MAX_SUBMODULE_NAMES", 2)
+    gitmodules(repo, *((b"n%d" % i, NONE) for i in range(3)))
     with pytest.raises(GateError) as error:
-        gitsafe.run(repo, "status", "--porcelain", cwd=work)
-    assert error.value.code == "GIT_CONFIG_REFUSED" and not marker.exists()
+        gitsafe.no_programs(repo)
+    assert error.value.code == "GIT_CONFIG_REFUSED" and "submodule names" in error.value.message
 
 
-def follows_elsewhere(repo, tmp_path):
-    """Give the submodule's git folder a `commondir` that names a copy of it. Returns the copy's config file."""
-    mine = repo / ".git" / "modules" / "sm"
-    other = tmp_path / "copy"
-    shutil.copytree(mine, other)
-    run_git(repo, "config", "--file", str(other / "config"), "--unset", "core.worktree")
-    run_git(repo, "config", "--file", str(other / "config"), "core.bare", "false")
-    (mine / "commondir").write_text(f"{other}\n")
-    return other / "config"
-
-
-@pytest.mark.parametrize("call", ["add", "merge"])  # the calls that have no option to stay out of a submodule
-def test_a_submodule_is_read_as_git_itself_reads_it(submodule, tmp_path, call):
+@pytest.mark.parametrize("path", ["sm", ".", "vendor", "sm/README.md", "-A"])
+def test_an_add_that_would_enter_a_submodule_does_not(submodule, path):
     repo, marker, prog = submodule
-    run_git(repo, "config", "--file", str(follows_elsewhere(repo, tmp_path)), "filter.x.clean", str(prog))
-    touch(repo)
-    plain(repo, "add", "-A")
-    assert marker.exists()  # git's own call in the submodule follows the file
-    marker.unlink()
-    run_git(repo, "reset", "-q")
-    touch(repo)
-    with pytest.raises(GateError) as error:
-        gitio.git(repo, *CALLS[call], check=False)
-    assert error.value.code == "GIT_CONFIG_REFUSED" and not marker.exists()
+    at = "sm"
+    if path == "vendor":  # a folder above the submodule
+        (repo / "vendor").mkdir()
+        run_git(repo, "mv", "sm", "vendor/sm")
+        run_git(repo, "commit", "-q", "-m", "moved")
+        at = "vendor/sm"
+    run_git(repo / at, "config", "filter.x.clean", str(prog))
+    touch(repo, at)
+    with pytest.raises(GateError):
+        gitio.commit_paths(repo, [path], "x")
+    assert not marker.exists()
 
 
-def test_a_hook_of_a_submodule_is_found_where_git_reads_it(submodule, tmp_path):
-    repo, _, prog = submodule
-    other = str(follows_elsewhere(repo, tmp_path))
-    run_git(repo, "config", "--file", other, "hook.fake.command", str(prog))
-    run_git(repo, "config", "--file", other, "hook.fake.event", "post-index-change")
-    assert "--config-env=hook.fake.enabled=MOSHPIT_OFF" in gitsafe.no_programs(repo)
+def test_a_path_next_to_a_submodule_is_added(submodule):
+    repo, marker, prog = submodule
+    run_git(repo / "sm", "config", "filter.x.clean", str(prog))
+    (repo / "dir").mkdir()
+    (repo / "dir" / "f").write_text("f\n")
+    inner = init_repo(repo / "dir" / "own")  # a repo of its own that is not yet listed
+    run_git(inner, "config", "filter.x.clean", str(prog))
+    (inner / ".git" / "info" / "attributes").write_text("* filter=x\n")
+    (inner / "README.md").write_text("changed\n")
+    touch(repo)
+    assert gitio.commit_paths(repo, ["dir"], "add")
+    assert not marker.exists()
+
+
+def test_a_new_commit_of_a_submodule_shows_and_merges(submodule):
+    repo, _, _ = submodule
+    run_git(repo, "checkout", "-q", "-b", "bump", "main")
+    run_git(repo / "sm", "commit", "-q", "--allow-empty", "-m", "newer")
+    newer = run_git(repo / "sm", "rev-parse", "HEAD")
+    assert "sm" in gitio.git(repo, "status", "--porcelain").stdout
+    assert "sm" in gitio.git(repo, "diff", "--name-only").stdout
+    run_git(repo, "commit", "-q", "-m", "bump", "--", "sm")
+    run_git(repo, "checkout", "-q", "main")
+    assert "sm" in gitio.git(repo, "diff", "--name-only", "main...bump").stdout
+    gitio.git(repo, *ID, "merge", "--no-ff", "-m", "x", "bump")
+    assert run_git(repo, "rev-parse", "HEAD:sm") == newer
 
 
 def task_worktree(repo):
@@ -255,3 +326,13 @@ def test_merges_and_an_abort_keep_the_edits_of_a_submodule(submodule, tmp_path, 
     assert (repo / "sm" / "README.md").read_text() == "mine\n"
     gitio.git(repo, "merge", "--abort")
     assert (repo / "sm" / "README.md").read_text() == "mine\n"
+
+
+def test_no_host_call_swaps_the_files_of_the_work_tree():
+    """`checkout` and its like swap `.gitmodules` in, then report local changes under a name that was not read yet, so
+    git would look into the submodule. moshpit has no such call on the host; a new one needs its own answer here."""
+    swap = re.compile(r"""["'](checkout|switch|stash|restore|cherry-pick|rebase|pull|revert|am|apply)["']""")
+    src = Path(gitsafe.__file__).parent
+    found = [path.name for path in src.rglob("*.py")
+             if "workers" not in path.parts and swap.search(path.read_text(encoding="utf-8"))]
+    assert found == []

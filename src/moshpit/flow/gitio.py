@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
-from moshpit.gitsafe import host_env, no_programs
+from moshpit.gitsafe import check_add, host_env, no_programs
 from moshpit.privacy import DIFF_LIKE, PLAIN_DIFF, agent_text, cut_file_quotes, git_identity_args, safe_text, scrub_paths
 from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
@@ -68,6 +68,7 @@ def commit_paths(repo: Path | str, paths: list[str], message: str, *, force: boo
     `force` also stages a path the project's .gitignore covers: for a file the human chose to add."""
     with REPO_LOCK:
         try:
+            check_add(repo, host_env(repo), paths)
             git(repo, "add", *(["-f"] if force else []), "--", *paths)
             if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode == 0:
                 return None

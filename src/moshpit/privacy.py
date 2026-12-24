@@ -387,7 +387,10 @@ NO_PROGRAMS = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", 
                "-c", "maintenance.auto=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false",
                "-c", "log.showSignature=false", "-c", "merge.verifySignatures=false", "-c", "gpg.program=/bin/false",
                "-c", "gpg.ssh.program=/bin/false", "-c", "gpg.x509.program=/bin/false",
-               "-c", "diff.submodule=short"]  # git would diff inside a submodule with a second git, without PLAIN_DIFF
+               "-c", "diff.submodule=short",  # git would diff inside a submodule with a second git, without PLAIN_DIFF
+               # No second git in a submodule, which would read its config, and no merge or checkout changes its files. A
+               # per-name `ignore` beats the first one: `gitsafe.no_programs` gives each of those the same value.
+               "-c", "diff.ignoreSubmodules=dirty", "-c", "submodule.recurse=false"]
 # The git subcommands that print a diff, and the flags that keep a program of the config out of it.
 DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files", "format-patch", "whatchanged"})
 PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")
@@ -409,7 +412,8 @@ def git_env(base: dict | None = None) -> dict:
     # that needs the network sets its own GIT_ALLOW_PROTOCOL.
     env["GIT_NO_LAZY_FETCH"] = "1"
     env["GIT_ALLOW_PROTOCOL"] = ""
-    env["MOSHPIT_OFF"] = "false"  # the value `gitsafe.no_programs` gives a switch with `--config-env`
+    env["MOSHPIT_OFF"] = "false"  # the values `gitsafe.no_programs` gives a switch with `--config-env`
+    env["MOSHPIT_DIRTY"] = "dirty"
     return env
 
 

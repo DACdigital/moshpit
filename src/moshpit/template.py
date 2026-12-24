@@ -8,7 +8,7 @@ from importlib import resources
 from pathlib import Path
 
 from moshpit import branchname
-from moshpit.gitsafe import host_env, no_programs
+from moshpit.gitsafe import check_add, host_env, no_programs
 from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
 from moshpit.project_types import as_list
 from moshpit.safe_read import read_text_safe, write_new_under
@@ -207,6 +207,7 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
         write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
     if commit:
         try:
+            check_add(repo, host_env(repo), [".moshpit", ".gitignore"])
             git(repo, "add", ".moshpit", ".gitignore")
             msg = "Add moshpit project definition"
             git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore")
