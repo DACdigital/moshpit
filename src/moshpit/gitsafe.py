@@ -36,7 +36,7 @@ from pathlib import Path
 
 from moshpit import branchname
 from moshpit import sandbox
-from moshpit.privacy import DIFF_LIKE, NO_PROGRAMS, git_env
+from moshpit.privacy import DIFF_LIKE, GIT_LFS, NO_PROGRAMS, git_env
 from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
 
 
@@ -132,10 +132,8 @@ def _ignore_names(repo: Path, env: Mapping[str, str]) -> set[str]:
     return names
 
 
-# The values of a filter that git-lfs itself writes. Any other filter, and any merge driver, is a program moshpit would
-# start on the host.
-GIT_LFS = {"clean": ("git-lfs clean -- %f",), "smudge": ("git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"),
-           "process": ("git-lfs filter-process", "git-lfs filter-process --skip")}
+# Beside git-lfs's own values (`GIT_LFS`), any filter, and any merge driver, is a program moshpit would start on the
+# host.
 
 
 def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, value: str | None = None,
@@ -164,9 +162,8 @@ def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, val
            else f"--fixed-value --unset-all {shlex.quote(key)} {shlex.quote(value)}") + advice))
 
 
-# Said with a merge driver: how to keep using it.
-MOVE_IT = (". To keep using it, first set it in your own git config (`git config --global`), then remove it here. "
-           "Removed without that it is off, and git uses its normal merge.")
+# Said with a merge driver. There is no other place to keep it: moshpit does not read the user's git config.
+NO_DRIVER = ". Removed, it is off, and git uses its normal merge."
 
 
 def _in_project_files(path: Path, root: Path) -> bool:
@@ -196,12 +193,12 @@ def _check_entry(repo: Path, root: Path, at: str, scope: str, origin: str, key: 
     if kind.startswith("filter.") and variable in GIT_LFS and value not in GIT_LFS[variable]:
         refuse("a filter that is not git-lfs")
     if kind.startswith("merge.") and variable == "driver":
-        refuse("a merge driver", advice=MOVE_IT)
+        refuse("a merge driver", advice=NO_DRIVER)
     # git-lfs, which moshpit lets run, starts the programs these name.
     lower = key.lower()
     if lower.startswith(("lfs.extension.", "lfs.customtransfer.")) or (
             lower.startswith("lfs.") and variable.lower() == "standalonetransferagent"):
-        refuse("a git-lfs setting that names a program", advice=". To keep using it, set it in your own git config.")
+        refuse("a git-lfs setting that names a program")
 
 
 def _hook_names(repo: Path, env: Mapping[str, str], root: Path, at: str) -> set[str]:
