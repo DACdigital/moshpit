@@ -30,6 +30,7 @@ import functools
 import io
 import os
 import secrets
+import shutil
 import stat
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -186,10 +187,10 @@ def _walk(root: Path | str, parts: Sequence[str], *, create: bool = False) -> in
     return fd
 
 
-def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> bytes:
-    """The bytes of the regular file `root/parts.../name`, with no symlink below `root` and the file read through
-    the descriptor that was checked. For a file an agent can place (see the module text on what O_NOFOLLOW does
-    not cover). Raises a ReadError that names the file only."""
+def open_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> tuple[BinaryIO, int]:
+    """An open reader on the regular file `root/parts.../name` and its size, with no symlink below `root`: the
+    descriptor that was checked is the one that is read. For a file an agent can place (see the module text on what
+    O_NOFOLLOW does not cover). The caller closes it. Raises a ReadError that names the file only."""
     cap = DEFAULT_MAX_BYTES if max_bytes is None else max_bytes
     _single(name)
     dfd = _walk(root, parts)
@@ -204,8 +205,16 @@ def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_b
             raise ReadError(f"{name} cannot be read: {_reason(e)}") from None
     finally:
         os.close(dfd)
+    f = _reader_on(fd, name, cap)
+    return f, os.fstat(f.fileno()).st_size
+
+
+def read_bytes_under(root: Path | str, parts: Sequence[str], name: str, *, max_bytes: int | None = None) -> bytes:
+    """The bytes of the regular file `root/parts.../name`, opened with `open_under`. Raises a ReadError that names the
+    file only."""
+    f, _ = open_under(root, parts, name, max_bytes=max_bytes)
     try:
-        with _reader_on(fd, name, cap) as f:
+        with f:
             return f.read()
     except ReadError:
         raise
@@ -322,6 +331,24 @@ def unlink_under(root: Path | str, parts: Sequence[str], name: str) -> None:
             pass
         except OSError as e:
             raise ReadError(f"{name} cannot be removed: {_reason(e)}") from None
+    finally:
+        os.close(dfd)
+
+
+def make_dirs_under(root: Path | str, parts: Sequence[str]) -> None:
+    """Make the folder `root/parts...` and what is missing on the way to it. A folder that is there is fine; a link or
+    a file anywhere below `root` raises ReadError (the name of the failing part only), and nothing is made behind it."""
+    os.close(_walk(root, parts, create=True))
+
+
+def rmtree_under(root: Path | str, parts: Sequence[str], name: str) -> None:
+    """Remove the folder `root/parts.../name` and all in it, as far as that works: what cannot be removed stays, and
+    a missing folder is fine. No link is followed: one in the folder chain raises ReadError, one at `name` stays, and
+    one inside the folder is removed as a name."""
+    _single(name)
+    dfd = _walk(root, parts)
+    try:
+        shutil.rmtree(name, ignore_errors=True, dir_fd=dfd)
     finally:
         os.close(dfd)
 

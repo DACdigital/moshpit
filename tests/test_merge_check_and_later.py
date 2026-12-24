@@ -93,7 +93,7 @@ def test_scratch_worktrees_are_unique_and_stale_ones_are_cleaned(repo, tmp_path,
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-q", "-m", "x")
     run_git(repo, "checkout", "-q", "main")
-    wts = tmp_path / "wts"
+    wts = repo / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
     gate = tmp_path / "let-the-checks-end"  # both test commands run until the test creates this file
@@ -139,7 +139,7 @@ def test_a_stale_test_scratch_worktree_is_cleaned_and_a_young_one_stays(repo, tm
     """A crash during the checks leaves `_test-<id>-<hex>` registered. The next check of the task removes it."""
     import os
     _task_branch(repo)
-    wts = tmp_path / "wts"
+    wts = repo / "wts"
     wts.mkdir()
     stale, young = wts / "_test-T-1-dead", wts / "_test-T-1-live"
     for p in (stale, young):
@@ -159,7 +159,7 @@ def test_the_acceptance_commit_is_the_merge_recorded_before_any_project_command(
     from moshpit import sandbox
     from moshpit.flow import acceptance
     _task_branch(repo)
-    wts = tmp_path / "wts"
+    wts = repo / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
     heads, seen = [], []
@@ -190,7 +190,7 @@ def test_worktree_commands_of_one_repo_never_overlap(repo, tmp_path, monkeypatch
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-q", "-m", "x")
     run_git(repo, "checkout", "-q", "main")
-    wts = tmp_path / "wts"
+    wts = repo / "wts"
     wts.mkdir()
     task = {"id": "T-1", "branch": "task-x", "worktree_path": str(wts / "T-1")}
     project = {"repo_path": str(repo), "main_branch": "main"}

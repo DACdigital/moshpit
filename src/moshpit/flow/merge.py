@@ -106,10 +106,14 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
 
 def _require_checks(conn, project: dict, task: dict, approval: dict, sha: str) -> None:
     """The commands can change while the gate is open. A gate reopened for a new commit says that the checks did not
-    run on it, so there the person decides without results, but not without accepted commands."""
+    run on it, so there the person decides without results, but not without accepted commands. Once the checks ran on
+    that commit, their results count."""
     try:
         checks.commands_for(conn, project["id"], task)
-        ok, why = (True, "") if approval["payload"].get("reopened") else checks.passing(conn, project, task, sha)
+        ran = conn.execute("SELECT 1 FROM test_result WHERE project_id = ? AND task_id = ? AND commit_sha = ? LIMIT 1",
+                           (project["id"], task["id"], sha)).fetchone()
+        unchecked = approval["payload"].get("reopened") and not ran
+        ok, why = (True, "") if unchecked else checks.passing(conn, project, task, sha)
     except GateError as e:
         ok, why = False, e.message
     if not ok:
