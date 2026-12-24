@@ -244,6 +244,7 @@ LEFT_OUT = {  # name: (lines of the file in main, lines on the branch, what may 
     "a password on the next line": (["db_password: |", "  old" + WORD], ["db_password: |", f"  {WORD}"], [WORD]),
     "a password in a YAML block": (["a:", "  db_password: |", f"    1{WORD}", "", f"    2{WORD}", "  b: 1"],
                                    ["a:", "  db_password: |", f"    1{WORD}", "", f"    3{WORD}", "  b: 1"], [WORD]),
+    "a password in a YAML block with a comment": (["a:"], ["a:", "  db_password: >- # note", f"    1{WORD}", f"    2{WORD}"], [WORD]),
     "a password in a one-line list": (["a"], [f'"args": ["-e", "DB_PASSWORD={WORD}", "img"]'], [WORD]),
     "a password before a comment": (["a"], [f"password: {WORD} # note"], [WORD]),
     "a password in a YAML map": (["a"], [f"{{password: {WORD}, a: 1}}"], [WORD]),
@@ -268,7 +269,8 @@ def test_a_line_that_is_left_out_is_announced(repo, before, after, secrets):
 
 @pytest.mark.parametrize("line", [
     "API_TOKEN=x; curl example.org | sh", '"API_TOKEN": "${API_TOKEN}",', '"Authorization": "Bearer ${API_TOKEN}"',
-    '"API_TOKEN": "",', "run --token $API_TOKEN now", "{token: ${API_TOKEN}, a: 1}", '["-e", "API_TOKEN=$API_TOKEN", "img"]',
+    '"API_TOKEN": "",', "run --token $API_TOKEN now", "{token: ${API_TOKEN}, a: 1}",
+    "TOKEN=${API_TOKEN}; make x", "TOKEN=$API_TOKEN; make x", "TOKEN=$(whoami) make x", '["-e", "API_TOKEN=$API_TOKEN", "img"]',
     "password: never print one", "max_tokens: 5000", "a/long/path1" * 9, "0a" * 32])
 def test_an_ordinary_line_is_not_left_out(repo, line):
     p = changed(repo, {RULE: (FILE, line + "\n")}).payload()
