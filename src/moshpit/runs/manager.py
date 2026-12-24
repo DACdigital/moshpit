@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
+import anyio
+
 from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
@@ -1613,7 +1615,7 @@ class RunManager:
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
         if task and self.flow is not None:  # first: the filter check and the run read the task branch
-            await asyncio.to_thread(self._take_over, project, task)
+            await anyio.to_thread.run_sync(self._take_over, project, task)
         await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:

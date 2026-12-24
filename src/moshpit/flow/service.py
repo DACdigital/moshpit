@@ -1251,9 +1251,15 @@ class FlowService:
         def commit() -> str | None:
             with self.conn() as c:
                 p = self.project(c, pid)
-                self._take_over(c, p, tid)  # also when the push is off: later steps read the branch too
-                return task_push.run_commit(c, p, tid, run_id=run_id, is_last=lambda: (
-                    self.get_mgr().task_run.get((pid, tid), run_id) == run_id))
+
+                def is_last() -> bool:
+                    return self.get_mgr().task_run.get((pid, tid), run_id) == run_id
+                try:
+                    self._take_over(c, p, tid)  # also when the push is off: later steps read the branch too
+                except GateError as e:
+                    task_push.not_taken_over(c, p, tid, run_id=run_id, code=e.code, text=e.message, is_last=is_last)
+                    return None
+                return task_push.run_commit(c, p, tid, run_id=run_id, is_last=is_last)
 
         def work() -> dict:
             assert sha
@@ -1273,7 +1279,8 @@ class FlowService:
             publish(self.bus, pid, "push", task_id=tid, outcome=out["outcome"], code=out["code"])
 
     async def stop_pushes(self) -> None:
-        """The server stops: the git call of a push is killed, and the push is stored for the next start."""
+        """The server stops: the git call of a push is killed, and the push is stored for the next start. One whose commit
+        was not read yet is not stored: the next run of the task takes the branch over and pushes."""
         self._stopping.set()
         pushes = [t for t in self.background if getattr(t.get_coro(), "__name__", "") == "_push_task"]
         if pushes:

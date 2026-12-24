@@ -294,6 +294,21 @@ def run_commit(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id:
         return None
 
 
+def not_taken_over(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, code: str, text: str,
+                   is_last: Callable[[], bool]) -> None:
+    """The run `run_id` ended and its commits could not be taken over into the project repo: told as a push that did not
+    happen, when the push is on and no later run of the task started."""
+    pid = project["id"]
+    try:
+        data_dir = config.data_dir_of(conn)
+        if data_dir is None or _settings(data_dir, pid, f"task/{task_id}") is None or not is_last():
+            return
+        end = _Stop("refused", code, text)
+    except Exception as e:
+        end = _end(e)
+    _tell(conn, pid, task_id, run_id, None, end)
+
+
 def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,
                      stopping: threading.Event | None = None) -> dict:
     """Push the commit `sha`, which run `run_id` left (`run_commit`), as the branch of the task. It is imported first

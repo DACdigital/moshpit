@@ -206,7 +206,7 @@ def test_a_take_over_does_not_run_on_the_event_loop(t, monkeypatch, who):
         done = Mcp(t.f).ok("decide", project_id="demo", approval_id=gate["id"], outcome="approve", reason="tests pass")
         assert done["effects"]["merge"]["outcome"] == "merged"
 
-    assert ran_on == ["a thread"]
+    assert ran_on and set(ran_on) == {"a thread"}  # a review start takes over again as the reviewer launches
     t.f.until(lambda: later, "the work started from the thread ran")
 
 

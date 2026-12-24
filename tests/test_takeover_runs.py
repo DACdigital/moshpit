@@ -6,7 +6,8 @@ import pytest
 
 from moshpit import sandbox
 from moshpit.flow import takeover
-from moshpit.integrations import review_post
+from moshpit.integrations import config, review_post, task_push
+from moshpit.runs.manager import RunManager
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.test_flow import manual  # noqa: F401  (fixture)
@@ -80,6 +81,42 @@ def test_a_refused_take_over_keeps_the_start_waiting(t):
 
     assert not started and t.in_project() == was and rows(t)[-1] == "refused"
     assert [r["kind"] for r in t.f.sql("SELECT kind FROM start_queue")] == ["builder_restart"]
+
+
+@pytest.mark.parametrize("push_on", [True, False])
+def test_a_refused_take_over_at_a_run_end_is_told_as_a_push_that_did_not_happen(t, push_on):
+    with t.flow.conn() as c:
+        data_dir = config.data_dir_of(c)
+    (data_dir / "integrations.yaml").write_text(json.dumps({"demo": {"push": {
+        "remote": "git@example.invalid:toy.git", "key": str(data_dir / "key"), "branches": ["task/*"],
+        "task_branches": push_on}}}))
+    lose_the_task_branch(t)
+
+    t.f.c.portal.call(t.flow._push_task, "demo", t.id, "A-05.1")
+
+    with t.flow.conn() as c:
+        told = task_push.not_pushed(c, "demo")
+    assert rows(t) == ["refused"]
+    if push_on:
+        assert [r["id"] for r in told] == [t.id] and "task branch" in told[0]["text"]
+    else:
+        assert told == [] and t.f.sql("SELECT 1 FROM audit_event WHERE action = ?", task_push.ACTION) == []
+
+
+def test_the_take_over_comes_before_the_filter_check_of_a_start(t, monkeypatch):
+    real, seen = RunManager._refuse_filters, []
+
+    def check(project, task):
+        seen.append(t.in_project())
+        real(project, task)
+
+    monkeypatch.setattr(RunManager, "_refuse_filters", staticmethod(check))
+    head = t.commit("more.txt", "more")
+
+    assert send_back(t) == "building"
+
+    t.f.until(lambda: len(seen) > 1, "the launch checked the filters")
+    assert seen[-1] == head  # the launch's check reads the branch with the folder's commits
 
 
 @pytest.mark.parametrize("refused", [False, True])
