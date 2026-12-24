@@ -117,6 +117,14 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
     return ensure_pr(conn, project, task, runner=guarded)
 
 
+def _plain(reason: str) -> str:
+    """A reason for the page. What `gh` printed stays in the audit row: it holds words of the server."""
+    if not reason.startswith("gh "):
+        return reason
+    status = forge.http_status(reason)
+    return f"GitHub did not do it (HTTP {status})" if status else "GitHub did not do it"
+
+
 def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
     """For the project page: the task work that is not on the server, and the pushed tasks with no pull request, each with
     the reason. An entry with no task id says what the setup misses."""
@@ -135,7 +143,7 @@ def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
         if not task["pr_number"]:
             last = conn.execute("SELECT json_extract(detail, '$.reason') FROM audit_event WHERE project_id = ? AND action ="
                                 " 'forge pr' AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
-            why = f": {last[0]}" if last and task["forge_error"] == PR_FAILED else ""
+            why = f": {_plain(last[0])}" if last and task["forge_error"] == PR_FAILED else ""
             out.append({"id": tid, "title": task["title"],
                         "text": f"No pull request yet{why}. The next push of this task tries again."})
     return out
