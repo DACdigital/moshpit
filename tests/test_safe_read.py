@@ -19,7 +19,7 @@ import pytest
 
 from tests.waiting import until
 
-from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, copyfile_under, make_dirs_under, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, rmtree_under, unlink_under, write_bytes_under, write_new_under  # noqa: E501
+from moshpit.safe_read import FileMissing, FileTooLarge, NotARegularFile, ReadError, copyfile_under, make_dirs_under, open_safe, plain_files_under, read_bytes_safe, read_bytes_under, read_text_safe, rename_under, rmtree_under, unlink_under, write_bytes_under, write_new_under  # noqa: E501
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -1281,7 +1281,8 @@ BAD_COMPONENTS = ["..", ".", "", "a/b", "/abs", "../x", "x/..", "a\0b"]
 
 @pytest.mark.parametrize("bad", BAD_COMPONENTS)
 @pytest.mark.parametrize("helper", ["read name", "read part", "write name", "write part", "unlink name",
-                                    "unlink part", "list part", "dirs part", "rmtree name", "rmtree part"])
+                                    "unlink part", "list part", "dirs part", "rmtree name", "rmtree part",
+                                    "rename name", "rename part", "rename to"])
 def test_every_under_helper_refuses_what_is_not_a_single_path_component(tmp_path, helper, bad):
     """`..`, `.`, an empty name, a slash and a NUL in a folder part or in the file name are refused with a
     ReadError, and nothing is read, written or removed outside the root."""
@@ -1295,6 +1296,9 @@ def test_every_under_helper_refuses_what_is_not_a_single_path_component(tmp_path
     calls = {
         "read name": lambda: read_bytes_under(root, ["d"], bad),
         "read part": lambda: read_bytes_under(root, ["d", bad], "f"),
+        "rename name": lambda: rename_under(root, ["d"], bad, []),
+        "rename part": lambda: rename_under(root, ["d", bad], "f", []),
+        "rename to": lambda: rename_under(root, ["d"], "f", [bad]),
         "write name": lambda: write_bytes_under(root, ["d"], bad, b"NEW"),
         "write part": lambda: write_bytes_under(root, ["d", bad], "f", b"NEW"),
         "unlink name": lambda: unlink_under(root, ["d"], bad),
