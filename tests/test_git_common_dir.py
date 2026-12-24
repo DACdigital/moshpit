@@ -77,3 +77,13 @@ def test_no_new_call_takes_the_env_without_the_common_dir():
         if n:
             found[path.relative_to(SRC).as_posix()] = n
     assert found == {"gitsafe.py": 2, "integrations/push.py": 2, "template.py": 1}
+
+
+def test_an_attributes_file_alone_starts_nothing(made):  # noqa: F811
+    """`.git/info/attributes` only picks a filter or a driver by name; the program is named by a config."""
+    repo, marker, _ = made
+    head = run_git(repo, "rev-parse", "HEAD")
+    (repo / ".git" / "info" / "attributes").write_text("* filter=x diff=x merge=x\n")
+    (repo / "README.md").write_text("changed\n")
+    every_call(repo, head)
+    assert not marker.exists()
