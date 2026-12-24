@@ -9,7 +9,7 @@ import pytest
 from moshpit.integrations import push
 from tests.conftest import run_git
 from tests.test_push import Bus, env  # noqa: F401  (fixture)
-from tests.test_push_task import contained, go, sx, task_commit  # noqa: F401  (fixtures and helpers)
+from tests.test_push_repo_checks import sx  # noqa: F401  (fixture)
 
 MISMATCH = "git does not resolve the repo to its own git directory"
 
@@ -23,14 +23,6 @@ def write_alternates(repo, target="/nonexistent/objects"):
     info = repo / ".git" / "objects" / "info"
     info.mkdir(exist_ok=True)
     (info / "alternates").write_text(f"{target}\n")
-
-
-def test_an_alternates_file_is_refused_by_the_task_push(sx):
-    task_commit(sx)
-    write_alternates(sx.repo)
-    out = go(sx)
-    contained(sx, out)
-    assert out["reason"] == MISMATCH
 
 
 def test_an_alternates_file_is_refused_by_the_main_push(sx):
@@ -53,21 +45,6 @@ def test_an_empty_alternates_file_is_refused_too(sx):
     write_alternates(sx.repo, "")
     with pytest.raises(push.PushRefused):
         push._git(sx.repo, "rev-parse", "HEAD")
-
-
-@pytest.mark.parametrize("var", STRIPPED)
-def test_each_variable_is_dropped_from_every_git_call_of_a_task_push(sx, monkeypatch, var):
-    seen, real = [], subprocess.run
-
-    def spy(argv, **kw):
-        seen.append(kw["env"])
-        return real(argv, **kw)
-
-    task_commit(sx)
-    monkeypatch.setattr(push.subprocess, "run", spy)
-    monkeypatch.setenv(var, str(sx.dir / "elsewhere"))
-    go(sx)
-    assert seen and all(var not in e for e in seen)
 
 
 @pytest.mark.parametrize("var", STRIPPED)

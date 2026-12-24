@@ -294,3 +294,25 @@ def test_exception_name_table():
     for name in ("exec", "open", "__import__", "eval", "compile", "print", "len", "int", "object", "type",
                  "__builtins__", "Unknown", "", "x" * 41):
         assert not privacy._exception_name(name), name
+
+
+ESCAPES = ["\\n", "\\t", "\\x0a", "\\303\\266", "%20", "%3D"]
+TOKENS = ["ghp_", "glpat-", "gldt-", "glrt-", "xoxb-", "xapp-", "sk-"]  # FAKE, joined with a rest below
+
+
+@pytest.mark.parametrize("start", TOKENS)
+def test_a_token_right_after_an_escape_is_hidden(start):
+    """The text of an error is often the repr of something: a line break in it is a backslash and an n."""
+    token = start + "a1" * 10
+    assert {e: privacy.safe_text(f"x{e}{token} y") for e in ESCAPES} == {e: f"x{e}<secret> y" for e in ESCAPES}
+
+
+@pytest.mark.parametrize("start", ["AKIA", "AIza", "sk_live_"])
+def test_the_keys_only_a_project_file_holds_are_hidden_after_an_escape_too(start):
+    key = start + {"AKIA": "A1" * 8, "AIza": "a-" * 15}.get(start, "a1" * 10)
+    assert key not in privacy.safe_text(f"x\\n{key} y", secrets=True)
+
+
+def test_words_that_end_like_the_start_of_a_key_stay():
+    text = "task-force-of-nine disk-usage-report risk-assessment sk-learn"
+    assert privacy.safe_text(text) == text

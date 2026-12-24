@@ -56,8 +56,18 @@ def cut_file_quotes(text: str) -> str:
     return _YAML_QUOTE.sub("", _cap(text))
 
 
+# The fixed starts of keys, once for the cleaners here, `key_kinds` and `secret_line`. Each also ends normal words (task-,
+# highs_, disk_live_, wxapp-). So no letter or digit may stand before one, except the last one of an escape: \n, \x0a,
+# \u000a, \303 or %20.
+_EDGE = (r"(?:(?<![A-Za-z0-9])|(?<=\\[abfnrtv0])|(?<=\\[0-7]{3})|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})"
+         r"|(?<=%[0-9A-Fa-f]{2}))")
+_GITHUB, _GITLAB, _SLACK = r"(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)", r"(?:glpat|gldt|glrt)-", r"(?:xox[a-z]?|xapp)-"
+_API, _STRIPE = "sk-", r"(?:sk|rk)_live_"
+_FORGE = rf"{_EDGE}(?:{_GITHUB}|{_GITLAB}|{_SLACK})"
+_AWS, _GOOGLE = r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", r"AIza[\w-]{30,}"
+_PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 # Key shapes. `sk-` needs 8+ token characters, so `sk-learn` stays. Prefixes in any case.
-_TOKEN = re.compile(r"\b(?:sk-[\w-]{8,}|(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[a-z]?-)[\w-]*)", re.IGNORECASE)
+_TOKEN = re.compile(rf"(?:{_EDGE}{_API}[\w-]{{8,}}|{_FORGE}[\w-]*)", re.IGNORECASE)
 _LONG_TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9_-]{20,}(?![\w-])")  # any long run, also before ": "
 # A whole URL, read once. Its query is cut: a key of a package index or a remote sits there.
 _URL = re.compile(r"\b\w+://[^\s\"'`<>]*")
@@ -90,9 +100,8 @@ _SECRET_WORD = (r"[\w-]*(?:token|secret|password|passwd|passphrase|pwd|apikey|se
 # What a listed name gives away is the rest of its line: no form of value is modelled. With nothing there but YAML block
 # marks, the next line that is not empty goes too.
 _REST = r"(?:[ \t\r]*(?:[|>][-+0-9|>]*[ \t\r]*)?\n(?:[ \t\r]*\n)*)?[^\n]+"
-_PEM_MARK = r"[A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
 _PEM = re.compile(rf"-----BEGIN {_PEM_MARK}(?s:.*?)(?:-----END {_PEM_MARK}|\Z)")
-_CLOUD_KEY = re.compile(r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[\w-]{30,}|(?:sk|rk)_live_[\w-]{8,})")
+_CLOUD_KEY = re.compile(rf"{_EDGE}(?:{_AWS}|{_GOOGLE}|{_STRIPE}[\w-]{{8,}})")
 _JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+")
 _CONFIG_SECRETS = (
     (_PEM, "<secret>"),
@@ -107,6 +116,37 @@ _CONFIG_SECRETS = (
     # a long run of letters and digits with no separator; names with - or _ stay readable
     (re.compile(r"(?<![A-Za-z0-9+])(?=[A-Za-z+]*\d)(?=[0-9+]*[A-Za-z])[A-Za-z0-9+]{32,}"), "<secret>"),
 )
+# What is a whole key, not only the start of one: a cleaner may hide too much, a check that refuses may not. Each length
+# is below that of a real key. Every pattern takes the rest of its word, so none reads a character twice: linear.
+_KEY_KINDS = tuple((kind, re.compile(shape)) for kind, shape in (
+    ("private key", rf"-----BEGIN {_PEM_MARK}"),
+    ("GitHub token", rf"{_EDGE}{_GITHUB}\w{{30,}}"),
+    ("GitLab token", rf"{_EDGE}{_GITLAB}[\w-]{{20,}}"),
+    ("Slack token", rf"{_EDGE}{_SLACK}[\w-]{{30,}}"),
+    ("AWS access key", _EDGE + _AWS),
+    ("Google API key", _EDGE + _GOOGLE),
+    ("Stripe live key", rf"{_EDGE}{_STRIPE}\w{{20,}}"),
+))
+_API_WORD = re.compile(rf"{_EDGE}{_API}([\w-]{{20,}})")
+_API_RUN = re.compile(r"\w{20}")  # without a dash: `sk-loading-spinner-container-wide` is a name
+# Whether a text has the start of a key at all: fast, so ordinary lines cost nothing.
+_ANY_KEY = re.compile("|".join(("-----BEGIN ", _GITHUB, _GITLAB, _SLACK, _API, _STRIPE, _AWS, _GOOGLE)))
+
+
+def _whole_keys(text: str) -> list[tuple[str, int]]:
+    """The kind of each whole key in a text, and where the first one of that kind starts."""
+    if not _ANY_KEY.search(text):
+        return []
+    found = [(kind, m.start()) for kind, shape in _KEY_KINDS if (m := shape.search(text))]
+    api = next((word for word in _API_WORD.finditer(text) if _API_RUN.search(word[1])), None)
+    return [*found, ("API key (sk-)", api.start())] if api else found
+
+
+def key_kinds(text: str) -> list[str]:
+    """The kinds of the whole keys in a text, by their fixed shapes. Never the matched text."""
+    return [kind for kind, _ in _whole_keys(text)]
+
+
 _WORD = re.compile(r"\S+")
 # A home folder, wherever it stands: also glued to markdown marks or a shell redirect.
 _HOME_DIR = re.compile(r"""/(?:home|Users)/[^/\s"'`<>:;,]+""")
@@ -128,12 +168,12 @@ def _hide_config_secrets(text: str) -> str:
     return text
 
 
-# What `secret_line` finds, beside the private keys, cloud keys and JWTs above. A key is long and has a digit, so a
+# What `secret_line` finds beside every whole key of `key_kinds`. Here a shorter key counts too when it has a digit, so a
 # word such as `sk-learn-extra`, a bare prefix (`ghp_`) and "Bearer authentication" are none. The look-ahead is bounded:
 # linear. A login is `user:password@` before the first slash of a URL. A placeholder (/home/$USER) names nobody.
 _REAL_SECRETS = (
-    _PEM, _CLOUD_KEY, _JWT,
-    re.compile(r"\b(?:sk-|gh[opusr]_|github_pat_|glpat-|xox[a-z]?-)(?=[\w-]{0,200}\d)[\w-]{16,}", re.IGNORECASE),
+    _CLOUD_KEY, _JWT,
+    re.compile(rf"(?:{_EDGE}{_API}|{_FORGE})(?=[\w-]{{0,200}}\d)[\w-]{{16,}}", re.IGNORECASE),
     re.compile(r"\bBearer[ \t]+(?=[\w.~+/=-]{0,200}\d)[\w.~+/=-]{16,}", re.IGNORECASE),
     re.compile(r"://[^\s/@:]*:[^\s/]+@"),
     re.compile(rf"(?<![A-Za-z0-9])(?!/\w+/[$*{{~]){_HOME_DIR.pattern}"),
@@ -142,9 +182,9 @@ _REAL_SECRETS = (
 
 def secret_line(text: str) -> int | None:
     """The number of the first line that holds a key, a private key, a login in a URL or a home folder, or None. For a
-    refusal. `safe_text` is for a display: it hides far more (every path, NAME=value, "password: ..."), and most of that
-    is ordinary text."""
-    found = [m.start() for p in _REAL_SECRETS if (m := p.search(text))]
+    refusal: a key the push and merge scans stop on must not get into a commit. `safe_text` is for a display: it hides
+    far more (every path, NAME=value, "password: ..."), and most of that is ordinary text."""
+    found = [start for _, start in _whole_keys(text)] + [m.start() for p in _REAL_SECRETS if (m := p.search(text))]
     home = str(Path.home()).rstrip("/")
     if home and (m := re.search(rf"(?<![A-Za-z0-9]){re.escape(home)}(?![\w-])", text)):
         found.append(m.start())
