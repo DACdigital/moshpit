@@ -7,6 +7,7 @@ import getpass
 import logging
 import os
 import re
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -189,6 +190,58 @@ def secret_line(text: str) -> int | None:
     if home and (m := re.search(rf"(?<![A-Za-z0-9]){re.escape(home)}(?![\w-])", text)):
         found.append(m.start())
     return text.count("\n", 0, min(found)) + 1 if found else None
+
+
+# For a person who must read a change: a line that gives a secret away is left out whole, and the reader is told. So the
+# shapes are narrower than _CONFIG_SECRETS: a command after `TOKEN=x;` stays, and so does a reference such as ${TOKEN}.
+_REFERENCE = r"""(?!\\?["'`]?(?:(?:basic|bearer|token)[ \t]+)?(?:\$\{\w+\}|\$(?-i:[A-Z_][A-Z0-9_]*))(?:[\s"'`\\,;\])}]|$))"""
+_NAMED = rf"""(?<![\w-]){_SECRET_WORD}[*_`"'\\]{{0,4}}[ \t]*[:=]"""
+_FLAG = r"""(?<![\w-])--(?:password|passwd|passphrase|pwd|token|secret|api[_-]?key)"""
+# a value without quotes: one word, up to the end of the line, a quote, a comma, a closing bracket or a comment
+_BARE = r"""(?!\$\([^()]*\))[^\s"'`\\|>][^\s"'`,\])}]*(?:[ \t\r]*$|["'`,\])}]|[ \t]+\#)"""
+_GIVEN_AWAY = re.compile(
+    rf"""{_NAMED}[ \t]*{_REFERENCE}(?:\\?(["'`])(?!\\?\1)|(?:basic|bearer|token)[ \t]+\S|{_BARE})"""
+    rf"""|{_FLAG}["']?(?:[ \t]*[,=]|[ \t])[ \t]*{_REFERENCE}["']?[^\s"']"""
+    r"""|(?-i:^[\s"'#>|]*(?=[a-z0-9+/]*[A-Z])(?=[A-Z0-9+/]*[a-z])(?=[A-Za-z+/]*\d)[A-Za-z0-9+/]{40,}={0,2}(?:\\n)?[\s"',]*$)""",
+    re.IGNORECASE)
+_NEXT_LINE = re.compile(rf"""(?:{_NAMED}[ \t]*[|>]?[-+0-9]{{0,2}}|{_FLAG}["']?,?)[ \t\r]*$""", re.IGNORECASE)
+# a YAML block under a secret name: its value is in the lines below
+_BLOCK = re.compile(rf"""{_NAMED}[ \t]*[|>][-+0-9]{{0,2}}(?:[ \t]+\#.*)?[ \t\r]*$""", re.IGNORECASE)
+
+
+def gives_secret_away(line: str, before: str = "") -> bool:
+    """True for a line that holds a key, a login, a home folder, a named password, or only a part of a key. `before` is
+    the line above it, which can hold the name."""
+    return bool(secret_line(line) or _GIVEN_AWAY.search(line) or _NEXT_LINE.search(before[-200:]))
+
+
+def secret_block_lines(text: str) -> set[int]:
+    """The numbers of the lines of each private key, from its first line to its last, and of each YAML block under a
+    secret name: the lines after it that are empty or further in than the name."""
+    out: set[int] = set()
+    line, at = 1, 0
+    for m in _PEM.finditer(text):
+        first = line + text.count("\n", at, m.start())
+        line, at = first + m[0].count("\n"), m.end()
+        out.update(range(first, line + 1))
+    name_at = None  # how far in the name of the block is
+    for n, row in enumerate(text.split("\n"), 1):
+        at = len(row) - len(row.lstrip(" "))
+        if name_at is not None and (at > name_at or not row.strip()):
+            out.add(n)
+        else:
+            name_at = at if _BLOCK.search(row[-200:]) else None
+    return out
+
+
+# drawn as nothing, though their category is a letter or a mark; U+FE0F (a coloured emoji) is harmless and stays
+_BLANK = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x2800, 0x3164, 0xFFA0,
+                             *range(0xFE00, 0xFE0F), *range(0xE0100, 0xE01F0))))
+
+
+def unseen(c: str) -> bool:
+    """A character that a person cannot see on a screen, or that changes the order of the others. A tab is none."""
+    return c in _BLANK or (c != "\t" and unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
 
 
 TEXT_CAP = 20_000  # characters of one input the cleaners take
