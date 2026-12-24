@@ -55,6 +55,8 @@ def test_a_long_value_does_not_hold_up_the_project(nested, repo):  # noqa: F811
 
 
 def test_the_project_still_loads_when_its_config_cannot_be_read(nested, repo):  # noqa: F811
+    run_git(repo, "config", "includeIf.onbranch:x.path", "x.cfg")  # moshpit runs no git in such a repo
+    assert flag(nested) is False
     (repo / ".git" / "config").write_text("[broken")
     assert nested.get("/v1/projects/demo").json()["remote_token"] is False
     (repo / ".git").rename(repo / "moved")
