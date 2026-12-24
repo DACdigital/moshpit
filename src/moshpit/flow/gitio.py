@@ -25,8 +25,11 @@ def _plain(args: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def git(repo: Path | str, *args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True,
-                       env=host_env(repo), timeout=timeout)
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True,
+                           env=host_env(repo), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise GateError(409, "GIT_FAILED", f"git {args[0]} timed out") from None
     if check and r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
     return r

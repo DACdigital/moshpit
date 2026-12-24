@@ -4,6 +4,8 @@ import pytest
 
 from moshpit import db
 from moshpit.flow import team_findings
+from moshpit.flow.gitio import git
+from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 
 LINES = "".join(f"line {n}\n" for n in range(10))
@@ -126,3 +128,8 @@ def test_only_the_newest_matches_are_checked(store):
     for n in range(22):
         add(store, f"T-{n + 100}", "a.py")
     assert len(read(store, ["a.py"])) == 20
+
+
+def test_a_git_call_over_its_time_is_a_git_failure(repo):
+    with pytest.raises(GateError, match="timed out"):
+        git(repo, "log", timeout=1e-9)

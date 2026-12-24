@@ -6,7 +6,6 @@ says `team_findings: {enabled: true}` for the project. Nothing here may block th
 
 import json
 import sqlite3
-import subprocess
 import time
 import unicodedata
 from pathlib import Path
@@ -149,6 +148,6 @@ def matching(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: 
         try:
             if not any(_stale(repo, found["base_commit"], main, f, deadline) for f in found["files"]):
                 fresh.append(found)
-        except (GateError, OSError, subprocess.SubprocessError, ValueError):  # TimeoutError is an OSError
+        except (GateError, OSError, ValueError):  # TimeoutError is an OSError
             continue
     return fresh
