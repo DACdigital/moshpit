@@ -45,9 +45,19 @@ if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo ln -sf /etc/apparmor.
 sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
 ```
 
-The commands load the profile in [packaging/apparmor/moshpit-bwrap](packaging/apparmor/moshpit-bwrap). Where Ubuntu ships a stricter `bwrap` profile (`bwrap-userns-restrict`), they turn that one off. CI runs these commands.
+The commands load the profile in [packaging/apparmor/moshpit-bwrap](packaging/apparmor/moshpit-bwrap). CI runs these commands.
 
-What you allow: every program on the machine that can start `/usr/bin/bwrap` can make user namespaces through it. moshpit never asks for admin rights and changes no system setting.
+If your system already has Ubuntu's `bwrap-userns-restrict` profile (`/etc/apparmor.d/bwrap-userns-restrict`), the second command turns it off: it unloads it and links it into `/etc/apparmor.d/disable/`, so it stays off after a restart. The file itself is not changed.
+
+With this profile any program on the computer can get user namespaces through `bwrap`, which Ubuntu blocks by default. moshpit never asks for admin rights and changes no system setting.
+
+To undo it, which also turns Ubuntu's own profile on again where there is one:
+
+```sh
+sudo apparmor_parser -R /etc/apparmor.d/moshpit-bwrap
+sudo rm /etc/apparmor.d/moshpit-bwrap
+if [ -e /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
+```
 
 ### Sign-in
 

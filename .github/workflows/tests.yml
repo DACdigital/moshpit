@@ -99,11 +99,15 @@ jobs:
         run: uv run lint-imports
 
   apparmor-profile:
-    # The README's setup on the oldest Ubuntu we name there: install the profile, then start a sandbox inside a sandbox
-    # with the restriction still on.
-    name: sandbox profile (Ubuntu 24.04)
-    runs-on: ubuntu-24.04
+    # The README's setup, then its undo, on the oldest Ubuntu we name there and on the one the tests run on: with the
+    # profile a sandbox starts inside a sandbox and the restriction stays on; after the undo it does not.
+    name: sandbox profile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -117,6 +121,12 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
           test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
           bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
+      - name: Undo it, and the nested sandbox is refused again
+        run: |
+          sudo apparmor_parser -R /etc/apparmor.d/moshpit-bwrap
+          sudo rm /etc/apparmor.d/moshpit-bwrap
+          if [ -e /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
+          if bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true; then echo "::error::the nested sandbox still starts after the undo"; exit 1; fi
 
   release-tag:
     # After a green push to main, tag the tested commit with the next patch version (README, "Versions"). It needs every
