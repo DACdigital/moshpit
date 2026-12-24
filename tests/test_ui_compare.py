@@ -181,6 +181,8 @@ def test_role_picker_lists_roles_with_agents_and_switches(browser, base_url):
         assert [page.locator("table.cmp tbody tr").nth(i).locator("td b").text_content()
                 for i in range(2)] == ["Detour Dee", "Second Advisor"]
         assert picker.locator("option").all_text_contents() == everything
+        # neither advisor has any work, so every column ties and nothing is marked
+        assert page.locator("table.cmp td.best").count() == 0
         picker.select_option("agentic-engineer")
         page.wait_for_selector("table.cmp tbody tr td b:text-is('Prompt Injection')")
         assert picker.input_value() == "agentic-engineer"
@@ -263,12 +265,20 @@ def test_one_agent_hint_shows_until_the_role_has_a_second_agent(browser, base_ur
 def test_fits_a_390_px_phone(browser, base_url):
     def page_fits():
         w = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
-        assert w[0] <= w[1], f"the compare page scrolls sideways: {w[0]} > {w[1]}"
+        # a phone widens its layout viewport to fit wide content, so both are held to the screen width
+        assert w[0] <= PHONE["width"] and w[1] == PHONE["width"], f"the compare page scrolls sideways: {w}"
+        # nor may anything but the table scroll or cut its content sideways inside the page
+        clipped = page.evaluate("""() => [...document.querySelectorAll('main, main *:not(table.cmp)')]
+            .filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible')
+            .map(e => e.tagName + '.' + e.className)""")
+        assert clipped == [], f"content is cut or scrolls sideways: {clipped}"
         box = page.locator("table.cmp").bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= PHONE["width"] + 0.5, "the table pushes the page wider than the screen"
 
     def last_column_reachable():
         # the table scrolls inside its own box on a phone: scroll it to the end and the last header is on screen
+        # a script can scroll a hidden overflow too, a finger cannot
+        assert page.locator("table.cmp").evaluate("t => getComputedStyle(t).overflowX") in ("auto", "scroll")
         page.evaluate("() => { const t = document.querySelector('table.cmp'); t.scrollLeft = t.scrollWidth }")
         box = page.locator("table.cmp thead th").last.bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= PHONE["width"] + 0.5, "the last column is out of reach at 390 px"
