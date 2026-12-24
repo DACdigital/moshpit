@@ -84,7 +84,7 @@ def _commit_off(repo, base, name, body):
 
 
 def _project(repo):
-    return {"repo_path": str(repo), "main_branch": "main", "test_command": ""}
+    return {"repo_path": str(repo), "main_branch": "main"}
 
 
 def _task(tmp_path, n):
@@ -97,7 +97,7 @@ def test_the_merge_check_uses_the_main_commit_it_is_given_not_a_tag_named_main(t
     _add(tmp_path / "wt" / "T-1", "a.txt", "one\n")
     head = run_git(repo, "rev-parse", "refs/heads/task/T-1")
     run_git(repo, "tag", "main", _commit_off(repo, main, "a.txt", "two\n"))  # a tag that clashes with the branch
-    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1), main_sha=main, head_sha=head)
+    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1), test=None, main_sha=main, head_sha=head)
     assert out["ok"], out
 
 
@@ -106,7 +106,7 @@ def test_the_merge_check_resolves_main_by_ref_when_a_tag_is_named_main(tmp_path)
     main = run_git(repo, "rev-parse", "refs/heads/main")
     _add(tmp_path / "wt" / "T-1", "a.txt", "one\n")
     run_git(repo, "tag", "main", _commit_off(repo, main, "a.txt", "two\n"))
-    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1))
+    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1), test=None)
     assert out["ok"], out
 
 
@@ -117,7 +117,7 @@ def test_the_merge_check_resolves_the_branch_by_ref_when_a_tag_is_named_like_it(
     run_git(repo, "tag", "task/T-1", _commit_off(repo, old, "README.md", "tag side\n"))
     (repo / "README.md").write_text("main side\n")  # main moves on and now clashes with the tag's commit
     run_git(repo, "commit", "-qam", "main moves", "--allow-empty")
-    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1))
+    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1), test=None)
     assert out["ok"], out
 
 
@@ -127,7 +127,7 @@ def test_the_merge_check_merges_the_extra_branches_by_ref_not_by_a_tag(tmp_path)
     _add(tmp_path / "wt" / "T-1", "a.txt", "one\n")
     _add(tmp_path / "wt" / "T-2", "b.txt", "two\n")
     run_git(repo, "tag", "task/T-2", _commit_off(repo, main, "a.txt", "clash\n"))  # clashes with T-1's a.txt
-    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1), acceptance_spec={"extra": ["task/T-2"]})
+    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1), test=None, acceptance_spec={"extra": ["task/T-2"]})
     assert out["ok"], out
 
 
@@ -139,8 +139,7 @@ def test_the_merge_check_merges_the_pinned_main_not_the_main_of_now(tmp_path):
     (repo / "later.txt").write_text("main moved after the pin\n")  # main moves on after the gate pinned it
     run_git(repo, "add", "later.txt")
     run_git(repo, "commit", "-q", "-m", "later")
-    project = _project(repo) | {"test_command": "test ! -e later.txt"}
-    out = checks.merged_with_main(project, _task(tmp_path, 1), main_sha=main, head_sha=head)
+    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1), test=["test", "!", "-e", "later.txt"], main_sha=main, head_sha=head)
     assert out["ok"], out
 
 
@@ -150,8 +149,8 @@ def test_the_merge_check_merges_the_pinned_branch_head_not_the_branch_of_now(tmp
     _add(tmp_path / "wt" / "T-1", "a.txt", "one\n")
     head = run_git(repo, "rev-parse", "refs/heads/task/T-1")
     _add(tmp_path / "wt" / "T-1", "after.txt", "the agent kept working\n")  # the branch moves after the pin
-    project = _project(repo) | {"test_command": "test -e a.txt && test ! -e after.txt"}
-    out = checks.merged_with_main(project, _task(tmp_path, 1), main_sha=main, head_sha=head)
+    test = ["sh", "-c", "test -e a.txt && test ! -e after.txt"]
+    out = checks.merged_with_main(_project(repo), _task(tmp_path, 1), test=test, main_sha=main, head_sha=head)
     assert out["ok"], out
 
 

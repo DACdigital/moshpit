@@ -4,6 +4,7 @@ import pytest
 
 from moshpit.flow import checks
 from moshpit.privacy import forge_free_env
+from tests.command_store import set_command
 from tests.conftest import run_git
 
 VAR = "MOSHPIT_FORGE_FAKE_X"
@@ -24,9 +25,9 @@ def test_the_test_command_does_not_see_the_forge_token(conn, repo, tmp_path, mon
     monkeypatch.setenv(VAR, "FAKE-secret")
     conn.execute("PRAGMA foreign_keys = OFF")
     conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
-    conn.commit()
+    set_command(conn, "test", "env", pid="p")
     run_git(repo, "branch", "task/T-1")  # the checks pin the task branch's commit
-    project = {"id": "p", "test_command": "env", "repo_path": str(repo)}
+    project = {"id": "p", "repo_path": str(repo)}
     task = {"id": "T-1", "worktree_path": str(repo), "branch": "task/T-1"}
     out = checks.run_checks(conn, None, project, task, tmp_path)
     assert out and out[0]["outcome"] == "pass"

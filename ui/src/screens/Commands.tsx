@@ -20,7 +20,7 @@ function Exact({ text }: { text: string }) {
 
 type Proposal = Commands['proposals'][number]
 
-/** Commands from the repository that wait for the operator, and old values that cannot be one. */
+/** Commands from the repository that wait for the operator, and texts that cannot be one. */
 export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
   const q = useAsync(() => api.commands(pid), [pid], tick)
   const act = useAction()
@@ -47,7 +47,6 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
     <>
       <h2 className="sec">Commands to review <small>{d.proposals.length} proposed</small></h2>
       <section className="card stack cmds" aria-label="Commands to review">
-        {d.proposals.length > 0 && <div className="note">Adopting saves it; setup and tests still use the old value for now</div>}
         {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
         {saved && <div className="note" role="status">Saved {saved.name}.</div>}
@@ -79,7 +78,7 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
           <div key={s.name} role="group" aria-label={`Skipped command ${s.name}`}>
             <h3>Skipped: <Exact text={s.name} /></h3>
             <code className="cmd-line"><Exact text={s.text} /></code>
-            <div className="cmd-meta">This old value cannot be a command: <Exact text={s.reason} /></div>
+            <div className="cmd-meta">This text from the repository cannot be a command: <Exact text={s.reason} /></div>
           </div>
         ))}
       </section>

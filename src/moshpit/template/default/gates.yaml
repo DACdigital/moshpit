@@ -7,7 +7,7 @@ gates:
   merge: { mode: human }
   budget: { mode: human, cap: { usd_per_task: 20, gpu_hours_per_task: 8 } }
   stuck: { mode: human }
-  role: { mode: human }
+  role: { mode: human }       # prompt changes too; auto also applies the lead's for other agents, nobody looks first
   question: { mode: human }   # PO questions; blocking ones always go to the human
   proposal: { mode: human }   # advisor proposals; always the human (the PO)
   risky:

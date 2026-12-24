@@ -45,7 +45,8 @@ export default function Gates() {
                 const g = GATE_INFO[r.gate]
                 return (
                   <tr key={r.uid ?? `${r.gate}-${r.role_id}-${r.action_pattern}-${r.level}`}>
-                    <td><b>{g?.plain ?? r.gate}</b> <span className="plain">{g?.fun}</span></td>
+                    <td><b>{g?.plain ?? r.gate}</b> <span className="plain">{g?.fun}</span>
+                      {r.gate === 'role' && <div>Prompt changes too. Automatic also applies the lead's prompt changes for other agents, with nobody looking first.</div>}</td>
                     <td>{r.role_id || r.action_pattern ? <>{r.role_id && <>role {r.role_id} </>}{r.action_pattern && <code>{r.action_pattern}</code>}</> : 'everything'}</td>
                     <td>{MODE[r.mode] ?? r.mode}{r.reviewer_role ? ` (${r.reviewer_role})` : ''}</td>
                     <td className="num">{r.level}</td>

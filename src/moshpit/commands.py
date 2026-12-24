@@ -4,8 +4,8 @@ A command is a JSON argv list, run without a shell. Only the operator sets one (
 into the store (`adopt`). Text from the repository (project.yaml, roles/*.md) can only become a proposal (`propose`),
 and nothing runs a proposal. `adopt` takes the sha256 of the proposal text the operator saw, and refuses any other.
 
-No caller reads the store yet: setup, checks, acceptance and the mobile check still use their old sources until they
-are switched over. Functions here do not commit; the caller commits. They take the write lock when no transaction is
+Setup, test and eval run from the store only (`runnable`). Acceptance and the mobile check still use their old sources
+until they are switched over. Functions here do not commit; the caller commits. They take the write lock when no transaction is
 open, so a check and the write after it are one step.
 """
 
@@ -31,6 +31,9 @@ _UNUSABLE = re.compile(r"[\0\ud800-\udfff]")  # NUL and lone surrogates: no prog
 # first words that only mean something to a shell
 _BUILTINS = frozenset("! . : alias builtin case cd command eval exec exit export for hash if local read readonly return"
                       " set shift source times trap type ulimit umask unalias unset until wait while {".split())
+
+
+WHERE = "'Commands to review' on the project home page"  # the screen where the operator accepts a command
 
 
 class CommandError(ValueError):
@@ -253,6 +256,77 @@ def propose(conn: sqlite3.Connection, project_id: str, name: str, text: str, sou
     return next(p for p in pending(conn, project_id) if p["name"] == name)
 
 
+def note_repo(conn: sqlite3.Connection, project_id: str, name: str, text: str, source_file: str | None,
+              source_commit: str | None, error: CommandError | None = None) -> None:
+    """Remember that the repository offers this command. `error` says why the text cannot be one."""
+    conn.execute("INSERT INTO repo_command (project_id, name, text, source_file, source_commit, code, reason, created_at)"
+                 " VALUES (?,?,?,?,?,?,?,?)",
+                 (project_id, name, text.encode("utf-8", "backslashreplace").decode("utf-8"),  # a lone surrogate
+                  source_file, source_commit, error and error.code, error and error.message, now()))
+
+
+def skipped(conn: sqlite3.Connection, project_id: str) -> list[dict[str, str]]:
+    """Repository texts that cannot be a command: name, text, and why. A name that has a waiting proposal or an accepted
+    command is left out."""
+    return [dict(r) for r in conn.execute(
+        "SELECT name, text, code, reason FROM repo_command WHERE project_id = :p AND code IS NOT NULL AND name NOT IN"
+        " (SELECT name FROM command_proposal WHERE project_id = :p AND state = 'pending'"
+        " UNION SELECT name FROM project_command WHERE project_id = :p) ORDER BY rowid", {"p": project_id})]
+
+
+def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
+    """The operator's commands. `dropped`: the repository no longer has it, and it stays in force until removed."""
+    rows = conn.execute("SELECT c.name, c.argv, c.set_by, c.set_at, r.name IS NULL AS gone FROM project_command c"
+                        " LEFT JOIN repo_command r ON r.project_id = c.project_id AND r.name = c.name"
+                        " WHERE c.project_id = ? ORDER BY c.name", (project_id,)).fetchall()
+    return [{"name": r["name"], "argv": json.loads(r["argv"]), "set_by": r["set_by"], "set_at": r["set_at"],
+             "dropped": bool(r["gone"]) and r["name"] != "mobile_start"} for r in rows]  # sync does not read that one
+
+
+def _label(name: str) -> str:
+    return f"eval command of the role {name[5:]}" if name.startswith("eval:") else f"{name} command"
+
+
+def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
+    """Why this command cannot run yet, in words for the operator: the repository has one and none is accepted.
+    None when one is accepted, or when there is none at all."""
+    if get(conn, project_id, name) is not None:
+        return None
+    row = conn.execute("SELECT code, reason, source_file FROM repo_command WHERE project_id = ? AND name = ?",
+                       (project_id, name)).fetchone()
+    if any(p["name"] == name for p in pending(conn, project_id)) or (row and row["code"] is None):
+        return f"The {_label(name)} from the repository is not accepted yet. Accept it under {WHERE}."
+    if row:
+        return (f"The {_label(name)} from the repository cannot be used: {row['reason']}. Change it in"
+                f" {row['source_file']}, then accept it under {WHERE}.")
+    return None
+
+
+def runnable(conn: sqlite3.Connection, project_id: str, name: str) -> list[str] | None:
+    """The accepted command, ready to run, or None when the project has none. The one way setup, test and eval
+    commands reach the runner. Refuses a command that is not accepted yet, and one `substitute` refuses."""
+    argv = get(conn, project_id, name)
+    if argv is None:
+        why = waiting(conn, project_id, name)
+        if why:
+            raise CommandError("COMMAND_NOT_ACCEPTED", why)
+        return None
+    try:
+        return substitute(argv, {})  # these commands get no values
+    except CommandError as e:
+        raise CommandError("COMMAND_UNUSABLE", f"The {_label(name)} cannot run: {e.message}. Change it in the repository,"
+                           f" then accept the new one under {WHERE}.", e.hint)
+
+
+def refusal(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
+    """What `runnable` says when it refuses this command, else None."""
+    try:
+        runnable(conn, project_id, name)
+    except CommandError as e:
+        return e.message
+    return None
+
+
 def pending(conn: sqlite3.Connection, project_id: str) -> list[dict]:
     """The proposals waiting for the operator, one per command name. `argv` is what adopt would store, and `shell`
     says it is ["sh", "-c", text] because the text uses shell syntax."""
@@ -288,3 +362,21 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
     audit.record(conn, project_id, "command.adopted", "command", name,
                  {"name": name, "sha256": sha256, "argv": argv, "previous": previous}, actor_type="human", actor_id=by)
     return argv
+
+
+def remove(conn: sqlite3.Connection, project_id: str, name: str, by: str) -> None:
+    """The operator takes an accepted command back. When the repository still offers one, it waits for the operator
+    again, so the command stays required."""
+    by = _actor(by)
+    _lock(conn)
+    argv = get(conn, project_id, name)
+    if argv is None:
+        raise CommandError("NOT_ACCEPTED", "no accepted command has this name", "reload the project commands")
+    conn.execute("DELETE FROM project_command WHERE project_id = ? AND name = ?", (project_id, name))
+    audit.record(conn, project_id, "command.removed", "command", name, {"name": name, "argv": argv},
+                 actor_type="human", actor_id=by)
+    row = conn.execute("SELECT * FROM repo_command WHERE project_id = ? AND name = ? AND code IS NULL",
+                       (project_id, name)).fetchone()
+    if row:
+        propose(conn, project_id, name, row["text"], row["source_file"], row["source_commit"], "from the repository",
+                actor_type="human", actor_id=by)

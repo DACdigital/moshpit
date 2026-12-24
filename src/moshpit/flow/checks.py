@@ -2,11 +2,12 @@
 
 import logging
 import secrets
+import shlex
 import threading
 import time
 from pathlib import Path
 
-from moshpit import audit, db, gitsafe, sandbox
+from moshpit import audit, commands, db, gitsafe, sandbox
 from moshpit.flow import acceptance, mobilecheck
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
@@ -20,12 +21,25 @@ TIMEOUT_S = 900
 LOG_TAIL = 4000
 
 
-def eval_command_for(conn, pid: str, task: dict) -> str | None:
-    """The eval command of the task's role (agentic engineer), if the role sets one."""
-    if not task.get("role_id"):
-        return None
-    row = conn.execute("SELECT eval_command FROM role WHERE project_id = ? AND id = ?", (pid, task["role_id"])).fetchone()
-    return row["eval_command"] if row else None
+def runnable(conn, pid: str, name: str) -> list[str] | None:
+    """commands.runnable, with a refusal as a GateError."""
+    try:
+        return commands.runnable(conn, pid, name)
+    except commands.CommandError as e:
+        raise GateError(409, e.code, e.message)
+
+
+def eval_for(conn, pid: str, task: dict) -> list[str] | None:
+    """The eval command of the task's role (agentic engineer), if it has one."""
+    return runnable(conn, pid, f"eval:{task['role_id']}") if task.get("role_id") else None
+
+
+def commands_for(conn, pid: str, task: dict) -> list[tuple[str, list[str]]]:
+    """(kind, argv) of what the checks of this task run, in order. Refuses when one is missing or not accepted yet."""
+    test, ev = runnable(conn, pid, "test"), eval_for(conn, pid, task)
+    if test is None:
+        raise GateError(422, "NO_TEST_COMMAND", "the project has no test_command in project.yaml")
+    return [("tests", test)] + ([("eval", ev)] if ev else [])
 
 
 def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout: int = TIMEOUT_S) -> list[dict]:
@@ -34,13 +48,7 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     wt = task.get("worktree_path")
     if not wt or not Path(wt).is_dir():
         raise GateError(409, "NO_WORKTREE", f"task {task['id']} has no worktree")
-    cmds = []
-    if not project.get("test_command"):
-        raise GateError(422, "NO_TEST_COMMAND", "the project has no test_command in project.yaml")
-    cmds.append(("tests", project["test_command"]))
-    ev = eval_command_for(conn, pid, task)
-    if ev:
-        cmds.append(("eval", ev))
+    cmds = commands_for(conn, pid, task)
     repo = project["repo_path"]
     # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.
     # Nothing asks git for HEAD afterwards inside a tree the agent can write.
@@ -91,7 +99,7 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
         uid = db.new_uid()
         conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, exit_code,"
                      " log_ref, ran_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                     (pid, uid, task["id"], kind, cmd, commit, outcome, code, str(log), db.now()))
+                     (pid, uid, task["id"], kind, shlex.join(cmd), commit, outcome, code, str(log), db.now()))
         audit.record(conn, pid, f"ran {kind}", "task", task["id"], {"outcome": outcome, "commit": commit},
                      actor_type="moshpit", actor_id="moshpit")
         conn.commit()
@@ -102,11 +110,12 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
     return out
 
 
-def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
+def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
                      data_dir: Path | None = None, mobile_spec: dict | None = None,
                      main_sha: str | None = None, head_sha: str | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
+    `test` is the accepted test command (see `commands_for`); None checks only the merge.
     The scratch worktree sits next to the task worktrees, so a relative test command works the same.
     with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
@@ -144,8 +153,8 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
                 return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
         merged = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # now, before any project command runs in `wt`
         text = ""
-        if project.get("test_command"):
-            t = sandbox.run_project_command(project["test_command"], kind="merge_check", cwd=wt, timeout=timeout,
+        if test:
+            t = sandbox.run_project_command(test, kind="merge_check", cwd=wt, timeout=timeout,
                                             data_dir=data_dir, repo=repo)
             ok, text = t.ok, (t.reason if t.limit else t.output)
             if not ok:
@@ -174,7 +183,7 @@ def merged_with_main(project: dict, task: dict, *, timeout: int = TIMEOUT_S, acc
                         "log_tail": a["log_tail"][-LOG_TAIL:], **extra}
             return {"ok": True, "reason": "acceptance_pass", "scenarios": a["scenarios"], "log_tail": text[-LOG_TAIL:],
                     **extra}
-        if not project.get("test_command"):
+        if not test:
             return {"ok": True, "reason": "merged", **extra}
         return {"ok": True, "reason": "tests_pass", "log_tail": text[-LOG_TAIL:], **extra}
     finally:
@@ -222,13 +231,17 @@ def failed_runs(conn, pid: str, task_id: str) -> int:
                         " AND outcome != 'pass'", (pid, task_id)).fetchone()["n"]
 
 
-def passing(conn, project: dict, task: dict) -> tuple[bool, str]:
-    """True when the latest results pass on the branch's current commit and the eval (if any) passed too."""
+def passing(conn, project: dict, task: dict, head: str | None = None) -> tuple[bool, str]:
+    """True when the latest results pass on the branch's current commit and the eval (if any) passed too, each one from
+    the command that is accepted now. `head` is the commit to judge when the caller has pinned one."""
     pid = project["id"]
     res = latest(conn, pid, task["id"])
-    need = ["tests"] + (["eval"] if eval_command_for(conn, pid, task) else [])
-    cur = branch_sha(project["repo_path"], task["branch"]) if task.get("branch") else None  # main repo's refs
-    for kind in need:
+    try:
+        need = commands_for(conn, pid, task)
+    except GateError as e:
+        return False, e.message
+    cur = head or (branch_sha(project["repo_path"], task["branch"]) if task.get("branch") else None)  # main repo's refs
+    for kind, argv in need:
         r = res.get(kind)
         if not r:
             return False, f"no {kind} result yet"
@@ -236,4 +249,6 @@ def passing(conn, project: dict, task: dict) -> tuple[bool, str]:
             return False, f"the latest {kind} run did not pass"
         if cur and r["commit_sha"] != cur:
             return False, f"the {kind} result is for an older commit; run it again"
+        if r["command"] != shlex.join(argv):
+            return False, f"the {kind} result is from another command; run it again"
     return True, ""

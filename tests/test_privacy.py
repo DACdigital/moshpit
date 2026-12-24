@@ -270,8 +270,8 @@ def test_merge_check_ignores_identity_env(me, tmp_path, monkeypatch):
             seen["env"] = kw.get("env")
         return real_run(cmd, *a, **kw)
     monkeypatch.setattr(gitsafe.subprocess, "run", spy)
-    out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main", "test_command": ""},
-                                  {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)})
+    out = checks.merged_with_main({"repo_path": str(repo), "main_branch": "main"},
+                                  {"id": "T-1", "branch": "task/T-1", "worktree_path": str(wt)}, test=None)
     assert out["ok"], out
     env = seen["env"]
     assert env is not None and not any(k.startswith(("GIT_AUTHOR", "GIT_COMMITTER", "GIT_CONFIG_")) for k in env)
