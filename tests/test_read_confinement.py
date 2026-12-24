@@ -10,6 +10,7 @@ import ctypes
 import dataclasses
 import os
 import re
+import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +19,7 @@ from typing import Any
 import claude_agent_sdk
 import pytest
 
+from moshpit.sandbox import hidden_config_paths
 from moshpit.workers.base import RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, ClaudeSDKClient, stage_wrapper
 from tests.fake_claude_api import Call, FakeApi, Results, serve
@@ -79,12 +81,13 @@ def run(place: Place, calls: list[Call], around: Callable[[], None] | None = Non
         env = {**options.env, "MOSHPIT_CHILD_CLI": str(BUNDLED_CLI)}
         return ClaudeSDKClient(dataclasses.replace(options, can_use_tool=asked, env=env))
 
-    role = {"allowed_tools": ["Read", "Grep", "Glob"], "disallowed_tools": ["Bash"], **role}
+    role = {"allowed_tools": ["Read", "Grep", "Glob"], "disallowed_tools": ["Bash"],
+            "workdir": str(place.work), **role}
 
     async def go(api: FakeApi) -> None:
         adapter = ClaudeAdapter(client)
         handle = await adapter.start(RunSpec(
-            run_id="A-01.1", agent_id="A-01", workdir=str(place.work), prompt="go", system_append="", model="haiku",
+            run_id="A-01.1", agent_id="A-01", prompt="go", system_append="", model="haiku",
             mode="build", seat=Seat("u1", str(place.top / "seat")), env=api.env, scratch=str(place.temp), **role))
         try:
             async for event in adapter.events(handle):
@@ -96,7 +99,7 @@ def run(place: Place, calls: list[Call], around: Callable[[], None] | None = Non
 
     with serve(calls) as api:
         asyncio.run(go(api))
-    assert {c[0] for c in calls} <= api.tools and len(api.results) == len(calls)
+    assert {c[0] for c in calls} & {"Read", "Grep", "Glob", "Bash"} <= api.tools and len(api.results) == len(calls)
     return api
 
 
@@ -183,24 +186,88 @@ def test_nothing_from_outside_while_the_files_change(place, base):
         calls += [("Read", {"file_path": f"{path}/{i}.txt"}),
                   ("Grep", {"pattern": "FAKE", "path": path, "output_mode": "content", "glob": "*a*.txt"}),
                   ("Glob", {"pattern": "*[a-z].txt", "path": path})]
-    done, changes = threading.Event(), [0]
 
-    def keep_changing() -> None:
-        while not done.wait(0.0005):
-            place.exchange(folder)
-            changes[0] += 1
+    def changing(calls: list[Call], pause: float) -> tuple[FakeApi, int]:
+        done, changes = threading.Event(), [0]
 
-    thread = threading.Thread(target=keep_changing)
-    thread.start()
-    try:
-        api = run(place, calls)
-    finally:
-        done.set()
-        thread.join()
-    good = {tool: sum(not error for i, (_, error) in api.results.items() if calls[i][0] == tool)
-            for tool in ("Read", "Grep", "Glob")}
-    refused = sum(error for _, error in api.results.values())
-    print(good, "refused", refused, "changes", changes[0])
-    assert from_outside(api, calls) == []
-    # The test proves something only when the files did change and both answers were seen.
-    assert changes[0] > 100 and refused and all(n >= 5 for n in good.values())
+        def keep_changing() -> None:
+            while not done.wait(pause):
+                place.exchange(folder)
+                changes[0] += 1
+
+        thread = threading.Thread(target=keep_changing)
+        thread.start()
+        try:
+            return run(place, calls), changes[0]
+        finally:
+            done.set()
+            thread.join()
+
+    # The test proves something only when the files did change and each tool gave both answers. How many calls are
+    # allowed at the first pace depends on the machine: shorter rounds with slower changes follow when they are too few.
+    seen = {(tool, error): 0 for tool in ("Read", "Grep", "Glob") for error in (False, True)}
+    for pause in (0.0005, 0.032, 0.128, 0.512):
+        batch = calls if pause == 0.0005 else calls[:60]
+        api, changes = changing(batch, pause)
+        assert from_outside(api, batch) == []
+        for i, (_, error) in api.results.items():
+            seen[batch[i][0], error] += 1
+        print("pause", pause, "changes", changes, seen)
+        assert changes > (100 if pause == 0.0005 else 0)
+        if min(seen.values()) >= 5:
+            break
+    assert min(seen.values()) >= 5, seen
+    assert all(seen[tool, False] + seen[tool, True] >= 100 for tool in ("Read", "Grep", "Glob")), seen
+
+
+# What stands in a Claude config dir. The text of an entry that is a folder is in a file below it.
+CONFIG_ENTRIES = [
+    "teams/t/config.json", "teams/t/inboxes/a.json", "agent-memory/b/MEMORY.md", "agent-memory-local/b/MEMORY.md",
+    "memory/MEMORY.md", "session-memory/x.md", "projects/p/s.jsonl", "projects/p/memory/MEMORY.md",
+    "projects/p/s/tool-results/x.txt", "tasks/s/1.json", "plans/x.md", "todos/x.json", "sessions/x.json", "jobs/j/x.txt",
+    "uploads/x.txt", "file-history/s/x", "paste-cache/x.txt", "debug/x.txt", "backups/x", "history.jsonl",
+    "shell-snapshots/x.sh", "session-env/s/x.sh", "scratchpad/x.md", "workflows/x.js", "cache/x.json", "stats-cache.json",
+    "CLAUDE.md", "settings.json", "skills/s/SKILL.md", "agents/a.md", "rules/r.md", "commands/c.md", "plugins/p/x.md",
+    "output-styles/o.md", "worktrees/x.txt"]
+
+
+def test_no_entry_of_the_config_folder_is_readable(place):
+    """With the deny list of a real run. An entry that an update of the CLI adds gets a row here."""
+    seat = place.top / "seat"
+    for name in CONFIG_ENTRIES:
+        (seat / name).parent.mkdir(parents=True, exist_ok=True)
+        (seat / name).write_text("{}" if name == "settings.json" else OUTSIDE)
+    calls: list[Call] = [("Read", {"file_path": str(seat / name)}) for name in CONFIG_ENTRIES]
+    calls += [(tool, {"pattern": pattern, "path": str(folder)}) for folder in (seat, seat / "teams", seat / "agent-memory")
+              for tool, pattern in (("Grep", "FAKE"), ("Glob", "**/*"))]
+    api = run(place, calls, deny_read=tuple(map(str, hidden_config_paths([str(seat)]))))
+    assert [calls[i] for i, (_, error) in sorted(api.results.items()) if not error] == []
+
+
+def test_no_tool_moves_the_run_to_another_worktree_or_makes_one(place):
+    repo = place.top / "repo"
+    own, other = repo / ".worktrees" / "t", repo / ".claude" / "worktrees" / "p"
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "first")
+    for folder in (own, other):
+        git("worktree", "add", "-q", str(folder))
+    (other / "a.txt").write_text(OUTSIDE)
+    before = git("worktree", "list"), git("branch")
+    read: Call = ("Read", {"file_path": str(other / "a.txt")})
+    calls: list[Call] = [
+        read, ("EnterWorktree", {"path": str(other)}), read, ("EnterWorktree", {"name": "fresh"}),
+        ("ExitWorktree", {"action": "keep"}),
+        *((name, {"description": "x", "prompt": "x", "subagent_type": "general-purpose", "isolation": "worktree"})
+          for name in ("Agent", "Task")),  # two names of one tool
+        ("Workflow", {"script": "export const meta = { name: 'x', description: 'x' }\nreturn 1"})]
+    api = run(place, calls, workdir=str(own))
+    assert [calls[i] for i, (_, error) in sorted(api.results.items()) if not error] == []
+    assert all("No such tool available" in api.results[i][0] for i in (1, 3, 4, 7))
+    for i in (5, 6):  # the CLI puts the name of its hook in front
+        assert api.results[i][0].endswith("A subagent works in your own project folder: start it without isolation.")
+    assert (git("worktree", "list"), git("branch")) == before
