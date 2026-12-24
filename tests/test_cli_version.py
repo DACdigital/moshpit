@@ -98,7 +98,8 @@ def test_a_cli_whose_version_cannot_be_read_is_refused(tmp_path, cli, script):
 
 def test_a_cli_that_does_not_answer_is_refused_and_ended(tmp_path, cli):
     child = tmp_path / "child.pid"
-    cli(f"sleep 60 & echo $! > '{child}'; wait")  # a child of its own, which also holds stdout
+    # A child of its own, away from stdout, so only ending the whole group ends it. A good version comes, but too late.
+    cli(f"sleep 30 >/dev/null 2>&1 & echo $! > '{child}'; wait; {printing('2.1.337')}")
     adapter = ClaudeAdapter(FakeSDK())
     adapter.version_timeout_s = 2
     with pytest.raises(RuntimeError, match="cannot be read"):
