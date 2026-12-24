@@ -1,6 +1,7 @@
 """Run the project's test command (and the role's eval command) in a task worktree and store the results."""
 
 import logging
+import os
 import secrets
 import shlex
 import threading
@@ -62,12 +63,23 @@ def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None
     return {"test": test, "acceptance_spec": acceptance_spec, "mobile_spec": mobile}
 
 
+def require_worktree(project: dict, task: dict, what: str) -> Path:
+    """The task's worktree folder. Without it nothing is checked: refused, with the command that brings it back from the
+    task branch. (A new start cannot: it makes a worktree only for a task that has none, on a new branch.)"""
+    wt = task.get("worktree_path")
+    if wt and Path(wt).is_dir():
+        return Path(wt)
+    said = f"task {task['id']}: {what}, because its worktree folder is gone"
+    if wt and task.get("branch"):
+        said += (". The commits are still on its branch. In the project folder run: git worktree add -f "
+                 + shlex.join([os.path.relpath(wt, project["repo_path"]), task["branch"]]))
+    raise GateError(409, "NO_WORKTREE", said)
+
+
 def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout: int = TIMEOUT_S) -> list[dict]:
     """Run tests, then the eval if the role has one. Blocking: call it from a thread. Returns the stored results."""
     pid = project["id"]
-    wt = task.get("worktree_path")
-    if not wt or not Path(wt).is_dir():
-        raise GateError(409, "NO_WORKTREE", f"task {task['id']} has no worktree")
+    wt = require_worktree(project, task, "the checks did not run")
     cmds = commands_for(conn, pid, task)
     repo = project["repo_path"]
     # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.

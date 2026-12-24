@@ -3,6 +3,7 @@
 import ast
 import copy
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -174,6 +175,24 @@ def test_without_the_worktree_there_is_no_merge_gate_and_nothing_is_called_passe
     code, said = refused(f, tid)
     assert code == "NO_WORKTREE" and f"task {tid}" in said and "merge check" in said
     assert f.approvals("merge") == [] and len(ran) == before
+
+
+def test_the_card_of_a_missing_worktree_gives_a_command_that_brings_the_task_back(f, ran):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    shutil.rmtree(f.repo / ".worktrees" / tid)
+    f.c.portal.call(f.c.app.state.flow._auto_merge_request, "demo", tid)
+    f.wait_task(tid, "stuck")
+    action = f.get("/next").json()["action"]
+    assert action["retry_task"] == tid and "Bring the worktree folder back, then retry the review." in action["detail"]
+    line = re.search(r"run: git (worktree add -f \S+ \S+?)\. ", action["detail"])
+    assert line, action["detail"]
+    f.git(*line[1].split())
+    f.ok(f.post(f"/tasks/{tid}/retry-review"))
+    f.until(lambda: len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 2, "the review after the retry")
+    before = [kind for kind, _ in ran].count("merge_check")
+    assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["gate"] == "merge"
+    assert [kind for kind, _ in ran].count("merge_check") == before + 1
 
 
 def test_an_open_merge_gate_stays_the_answer_when_the_worktree_goes(f, ran):

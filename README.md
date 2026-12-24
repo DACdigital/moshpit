@@ -113,6 +113,8 @@ acceptance: true            # default; false switches the flow off
 acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={results}
 ```
 
+moshpit runs the setup, test, acceptance, mobile start and eval commands only after you accept them under "Commands to review" on the project home page. A changed command runs only after you accept the new one. No shell runs them, unless the accepted line needs one.
+
 Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
 
 ## Mobile by default

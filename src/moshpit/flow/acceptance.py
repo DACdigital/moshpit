@@ -87,7 +87,7 @@ def settings(project: dict) -> dict:
     vps = data.get("acceptance_viewports")
     vps = [v for v in vps if v in VIEWPORT_SIZES] if isinstance(vps, list) else []
     return {"on": on if isinstance(on, bool) else True,
-            "offers_command": isinstance(cmd, str) and bool(cmd.strip()),
+            "offers_command": bool(str(cmd or "").strip()),  # as in mobilecheck.plan
             "viewports": vps or DEFAULT_VIEWPORTS}
 
 
@@ -429,9 +429,11 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
         cmd = commands.substitute(spec["command"], {"item": item, "results": str(results), "evidence": str(out_dir)})
-    except commands.CommandError as e:  # an odd item id or temp folder: nothing the builder can fix
+    except commands.CommandError as e:  # an odd temp folder (an item id is always a plain word): not the builder's to fix
         shutil.rmtree(tmp, ignore_errors=True)
-        raise GateError(409, e.code, f"The acceptance command cannot run: {e.message}.") from None
+        fix = (" Set TMPDIR to a folder with only letters, digits, _ . / and - in its path, then restart moshpit."
+               if e.code == "UNSAFE_VALUE" else "")
+        raise GateError(409, e.code, f"The acceptance command cannot run: {e.message}.{fix}") from None
     vps = spec.get("viewports") or DEFAULT_VIEWPORTS
     env = {"MOSHPIT_ITEM": item, "MOSHPIT_RESULTS": str(results), "MOSHPIT_EVIDENCE_DIR": str(out_dir),
            "MOSHPIT_VIEWPORTS": ",".join(vps),
