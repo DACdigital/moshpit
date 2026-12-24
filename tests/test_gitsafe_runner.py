@@ -228,6 +228,8 @@ def test_every_mode_applies_the_guard_before_starting_anything(args, mirror, scr
     with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_mirror(mirror, *args, scratch=scratch)
     with pytest.raises(gitsafe.ArgRefused):
+        gitsafe.run_objects(mirror, *args)
+    with pytest.raises(gitsafe.ArgRefused):
         gitsafe.run_remote(mirror, *args, key=scratch / "k", known_hosts=scratch / "kh", scratch=scratch)
     for op in gitsafe.OPERATIONS:
         with pytest.raises(gitsafe.ArgRefused):
@@ -518,6 +520,8 @@ def test_a_fake_old_git_stops_every_mode(mirror, scratch, tmp_path, monkeypatch)
     monkeypatch.setattr(sandbox, "run_project_command", lambda *a, **k: pytest.fail("the sandbox was entered"))
     with pytest.raises(gitsafe.GitTooOld):
         gitsafe.run_mirror(mirror, "rev-parse", scratch=scratch)
+    with pytest.raises(gitsafe.GitTooOld):
+        gitsafe.run_objects(mirror, "rev-parse")
     with pytest.raises(gitsafe.GitTooOld):
         gitsafe.run_remote(mirror, "ls-remote", refs=["ssh://git@fake.invalid/x.git"], key=_key(tmp_path),
                            known_hosts=_known_hosts(tmp_path), scratch=scratch)

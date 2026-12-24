@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from moshpit import audit, db
+from moshpit import audit, db, push_scan
 from moshpit.flow import checks, hygiene, po
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, head
@@ -82,6 +82,29 @@ class BranchMoved(GateError):
         super().__init__(409, "BRANCH_MOVED", f"task {tid}: {why}; a new merge gate is needed")
 
 
+class CredentialFound(GateError):
+    """A commit of the branch has a key or a seat credential. The branch can never be merged: the commit stays in it."""
+
+
+def refuse_credentials(repo: str, main_sha: str, sha: str, task: dict) -> None:
+    """Refuse a branch with a credential in any commit main lacks, also one that a later commit removes. Names the
+    pattern and the commit, never the text. The API paths have no leading slash: a stuck cause hides absolute paths."""
+    tid = task["id"]
+    try:
+        hit = push_scan.find_in_clone(repo, main_sha, sha)
+    except push_scan.ScanFailed as e:
+        raise GateError(409, "MERGE_SCAN_FAILED", f"task {tid}: {e.reason}") from None
+    if hit:
+        where = f" of item {task['item_id']}" if task.get("item_id") else ""
+        raise CredentialFound(409, "MERGE_CREDENTIAL", (
+            f"task {tid}: commit {hit.commit[:12]} has a credential ({hit.pattern}). This branch cannot be fixed: the "
+            "commit stays in its history. If it is real, replace it at its provider now. If it is a fake one in a test, "
+            "build it from parts. Then do the task again on a new branch, with two API calls: "
+            f'1. POST tasks/{tid}/transition with {{"to": "cancelled"}}; '
+            f'2. POST planning/start with a "note" that asks for the work of {tid}{where} again, as a new task with a '
+            "new title"))
+
+
 def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     """The commit to merge: the branch head, checked against the approved gate. Under REPO_LOCK, so the commit
     checked is the commit merged (the merge takes this id, not the branch name). The rules are recomputed here, not
@@ -90,6 +113,7 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict) -> str:
     tid, payload = task["id"], approval["payload"]
     sha = branch_sha(repo, task["branch"])
     main_sha = branch_sha(repo, main)  # an id: a tag named like the main branch must not stand in for it
+    refuse_credentials(repo, main_sha, sha, task)  # first: the other refusals can open a new gate
     rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha))
     deps = hygiene.dependency_files(repo, main_sha, sha)
     if (rules or deps) and approval["decider_kind"] != "human":
