@@ -83,32 +83,31 @@ class EngineGate:
             return Decision(False, note or "The approval was withdrawn.")
         return Decision(False, "The approval expired.")
 
+    def _effects(self, conn, out: dict):
+        """The same effects as a human decision (accept design, merge, ...), put in `out`."""
+        def run(a: dict) -> None:
+            if self.flow is not None:
+                out.update(self.flow.after_decision(conn, a) or {})
+        return run
+
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
                      project_id: str) -> dict:
         """The lead agent's decision (moshpit_decide). Only the lead's own session calls this."""
-        conn = self._connect()
+        conn, fx = self._connect(), {}
         try:
             a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
-                                 decider_id=decided_by, note=reason)
-            if self.flow is not None:  # same effects as a human decision: accept design, merge, ...
-                fx = self.flow.after_decision(conn, a)
-                if fx:
-                    a = {**a, "effects": fx}
-            return a
+                                 decider_id=decided_by, note=reason, effects=self._effects(conn, fx))
+            return {**a, "effects": fx} if fx else a
         finally:
             conn.close()
 
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *, project_id: str) -> dict:
         """The lead answers a crew question (moshpit_answer); allowed only when the question is set to the lead."""
-        conn = self._connect()
+        conn, fx = self._connect(), {}
         try:
             a = approvals.decide(conn, self.bus, project_id, approval_id, "answer", decider_kind="lead",
-                                 decider_id=decided_by, note=reason, answer=answer)
-            if self.flow is not None:
-                fx = self.flow.after_decision(conn, a)
-                if fx:
-                    a = {**a, "effects": fx}
-            return a
+                                 decider_id=decided_by, note=reason, answer=answer, effects=self._effects(conn, fx))
+            return {**a, "effects": fx} if fx else a
         finally:
             conn.close()
 

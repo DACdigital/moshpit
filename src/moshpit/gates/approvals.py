@@ -524,8 +524,9 @@ def _check_lead(conn, a: dict, lead_agent_id: str) -> None:
 
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
-           reason: str | None = None) -> dict:
-    """outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
+           reason: str | None = None, effects: Callable[[dict], None] | None = None) -> dict:
+    """`effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
+    reloads on that event reads the result, for example the recorded decisions. outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
     (an outside agent through the control MCP; the caller checks `mcp_can_decide`; `reason` is required)."""
     if outcome not in OUTCOMES:
         raise GateError(422, "UNKNOWN_OUTCOME", f"outcome must be one of {', '.join(OUTCOMES)}")
@@ -584,7 +585,11 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     conn.commit()
     if after:
         after()
-    _publish(bus, "decided", a)
+    try:
+        if effects:
+            effects(a)
+    finally:  # the decision is committed: it is announced also when an effect fails
+        _publish(bus, "decided", a)
     return a
 
 
