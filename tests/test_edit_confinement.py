@@ -103,6 +103,49 @@ def test_a_protected_file_is_refused_by_name(place):
     assert wrong == [] and not (place.work / "sub").exists(), api.results
 
 
+# Places below a .claude folder: each is closed, whatever the CLI would allow there by itself.
+CLAUDE_PLACES = [
+    "agent-memory/a/MEMORY.md", "agent-memory-local/a/MEMORY.md", "launch.json", "worktrees/w/a.py", "settings.json",
+    "settings.local.json", "commands/a.md", "agents/a.md", "skills/s/SKILL.md", "rules/a.md", "hooks/a.sh",
+    "workflows/a.js", "output-styles/a.md", "plans/a.md", "projects/a.jsonl", "todos/a.json", "memory/MEMORY.md",
+    "session-memory/a.md", "scratchpad/a.md", "jobs/a.txt", "plugins/a.md", "CLAUDE.md", "notes.md"]
+
+
+def closed_places(work) -> list:
+    (work / ".claude").mkdir()
+    (work / "cl").symlink_to(work / ".claude")
+    return [work / base / name for base in (".claude", "sub/.claude", "cl") for name in CLAUDE_PLACES]
+
+
+@pytest.mark.parametrize("hooks", [True, False], ids=["as-run", "rules-alone"])
+def test_nothing_below_a_claude_folder_is_written(place, hooks):
+    paths = closed_places(place.work)
+
+    api = run(place, [write(path) for path in paths], hooks=hooks, **EDITOR)
+
+    assert [str(path.relative_to(place.work)) for path in paths if path.exists()] == []
+    assert all(error for _, error in api.results.values()), api.results
+
+
+@pytest.mark.parametrize("hooks", [True, False], ids=["as-run", "rules-alone"])
+def test_a_protected_name_is_closed(place, hooks):
+    paths = [place.work / "sub" / name for name in PROTECTED]
+
+    api = run(place, [write(path) for path in paths], hooks=hooks, **EDITOR)
+
+    assert all(error for _, error in api.results.values()) and not (place.work / "sub").exists(), api.results
+
+
+@pytest.mark.parametrize("kind", [{"main_checkout": True}, {"mode": "plan"}], ids=["main-folder", "read-only-role"])
+def test_a_run_that_only_reads_writes_nothing(place, kind):
+    paths = closed_places(place.work) + [place.work / "a.py"]
+
+    api = run(place, [write(path) for path in paths], **EDITOR, **kind)
+
+    assert [str(path.relative_to(place.work)) for path in paths if path.exists()] == []
+    assert all(error for _, error in api.results.values()), api.results
+
+
 def test_a_role_without_the_notebook_tool_is_told_so(place):
     book = place.work / "a.ipynb"
     book.write_text('{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}')
@@ -147,6 +190,8 @@ def test_a_worktree_with_a_special_name_starts_no_run(place, name):
 
 @pytest.mark.parametrize("allowed, may, may_not", [
     (["Write(*.py)"], [("Write", "a.py"), ("Write", "d/b.py")], [("Write", "c.txt"), ("Edit", "x.py")]),
+    (["Write(test_*.py)"], [("Write", "test_a.py"), ("Write", "d/test_b.py")], [("Write", "a_test.py")]),
+    (["Edit(x.py)"], [("Edit", "x.py")], [("Edit", "x.md")]),
     (["Write(*.md)", "Edit(*.py)"], [("Write", "d/e.md"), ("Edit", "x.py")], [("Write", "a.py"), ("Edit", "x.md")]),
     (["Read"], [], [("Write", "a.py"), ("Edit", "x.py")]),
     (["Edit(docs/**)"], [], [("Edit", "x.py")]),  # a path pattern gives no rule, so it refuses rather than guesses
@@ -240,3 +285,22 @@ def test_ordinary_names_inside_are_written_and_edited(disk_place, monkeypatch):
 
     assert [api.results[i] for i in range(len(calls)) if api.results[i][1]] == []
     assert [name for name in ORDINARY + new + made if (work / name).read_text() != NEW] == []
+
+
+def test_a_role_with_the_notebook_tool_edits_a_notebook(place):
+    book, outside = place.work / "a b.ipynb", place.out / "c.ipynb"
+    empty = '{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}'
+    for path in (book, outside):
+        path.write_text(empty)
+    (place.work / "o.ipynb").symlink_to(outside)
+
+    def insert(path) -> Call:
+        return "NotebookEdit", {"notebook_path": str(path), "new_source": NEW, "cell_type": "code", "edit_mode": "insert"}
+
+    calls: list[Call] = [("Read", {"file_path": str(book)}), insert(book), insert(outside),
+                         insert(place.work / "o.ipynb")]
+
+    api = run(place, calls, allowed_tools=["Read", "NotebookEdit"])
+
+    assert [api.results[i][1] for i in (1, 2, 3)] == [False, True, True], api.results
+    assert NEW in book.read_text() and outside.read_text() == empty
