@@ -443,6 +443,11 @@ def delete_remote_branch(conn: sqlite3.Connection, project: dict, branch: str, *
                                           {**detail, "output": _failure("delete failed", r)})
     except Exception as e:  # incl. the timeout; the merge is done
         outcome, action, detail = "failed", "remote branch delete failed", {**detail, "error": _exc_text(e)}
-    audit.record(conn, pid, action, "branch", branch, detail, actor_type=actor_type, actor_id=actor_id)
-    conn.commit()
+    try:
+        audit.record(conn, pid, action, "branch", branch, detail, actor_type=actor_type, actor_id=actor_id)
+        conn.commit()
+    except Exception as e:  # the outcome stands; only the row is missing
+        conn.rollback()
+        log.warning("the audit row of a remote branch delete is missing: %s", type(e).__name__)
+        detail = {**detail, "audit_error": type(e).__name__}
     return {"outcome": outcome, **detail}

@@ -23,7 +23,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -260,24 +260,28 @@ def _is_ancestor(m: Path, older: str, sha: str) -> bool:
     return bool(_SHA.match(older)) and gitsafe.run_mirror(m, "merge-base", "--is-ancestor", older, sha).returncode == 0
 
 
-@mirror.refusals(RemoteUnavailable)
 def push_ref(data_dir: Path | str, pid: str, main_branch: str, *, remote: str, key: Path | str, ref: str, sha: str,
-             timeout: float = TIMEOUT_S) -> None:
+             timeout: float = TIMEOUT_S, last_check: Callable[[], None] | None = None) -> None:
     """Push the commit `sha` to `remote` as `ref` (only `refs/heads/task/<id>`). The mirror's `ref` must be at `sha`,
     read under the mirror locks: a branch that moved on is refused (`moved`), and its next push sends the newer commit.
-    The push itself runs after the locks are released. No `+`, no force, no delete: git refuses a non-fast-forward.
+    The push itself runs after the locks are released. Right before it, with no lock left to wait for, `last_check`
+    runs: what it raises stops the push and reaches the caller as it is. No `+`, no force, no delete: git refuses a non-fast-forward.
     The caller holds the project's push lock, and records a push that worked with `set_pushed`."""
-    _timeout_ok(timeout)
-    _remote_ok(remote)
-    _ref_ok(ref)
-    kh = known_hosts_file(data_dir, pid)
-    with mirror.opened(data_dir, pid, main_branch) as m:
-        held = _value(m, ref)
-    if held is None:
-        raise RemoteUnavailable("missing_ref")
-    if held != sha:
-        raise RemoteUnavailable("moved")
-    _run(m, ("push",), [remote, f"{sha}:{ref}"], key, kh, timeout)
+    with mirror.refusals(RemoteUnavailable):
+        _timeout_ok(timeout)
+        _remote_ok(remote)
+        _ref_ok(ref)
+        kh = known_hosts_file(data_dir, pid)
+        with mirror.opened(data_dir, pid, main_branch) as m:
+            held = _value(m, ref)
+        if held is None:
+            raise RemoteUnavailable("missing_ref")
+        if held != sha:
+            raise RemoteUnavailable("moved")
+    if last_check:
+        last_check()
+    with mirror.refusals(RemoteUnavailable):
+        _run(m, ("push",), [remote, f"{sha}:{ref}"], key, kh, timeout)
 
 
 @mirror.refusals(RemoteUnavailable)

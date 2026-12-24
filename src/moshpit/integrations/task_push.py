@@ -7,7 +7,8 @@ The source is only ever the mirror, which agents cannot write; nothing here open
 - every commit the server's main does not have is scanned for credentials first. One finding refuses the push.
 
 Lock order: the push lock, then per step the mirror's own locks. Only the push lock is held over the network; no
-repo lock and no DB transaction is. The settings and the person's stops are read again right before the push.
+repo lock and no DB transaction is. The settings and the person's stops are read again right before the push, after
+the last wait for a lock.
 
 Limits: a Kill pressed when the push already runs does not take it back; a branch deleted on the server between the
 last look and the push is made again; after a timeout or a crash of moshpit the server may still take the push, and
@@ -157,10 +158,12 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
         if there and not mirror_remote.contains(*at, sha=sha, older=there):
             raise _Stop("refused", "NOT_FAST_FORWARD", (
                 "the branch on the server has a commit that is not in this one; moshpit never forces a push"))
-        if _settings(data_dir, pid, branch) != settings:
-            raise _Stop("skipped", "SETTINGS_CHANGED", "the push settings changed while this push waited")
-        _task_may_leave(conn, pid, task_id, run_id)
-        mirror_remote.push_ref(*at, **net, ref=ref, sha=sha)
+
+        def last_check() -> None:
+            if _settings(data_dir, pid, branch) != settings:
+                raise _Stop("skipped", "SETTINGS_CHANGED", "the push settings changed while this push waited")
+            _task_may_leave(conn, pid, task_id, run_id)
+        mirror_remote.push_ref(*at, **net, ref=ref, sha=sha, last_check=last_check)
         text = _also_sent(server, ahead)
         try:
             mirror_remote.set_pushed(*at, remote=settings.remote, ref=ref, sha=sha)
@@ -169,9 +172,10 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
     return text
 
 
-def _told_before(conn: sqlite3.Connection, pid: str, task_id: str, code: str) -> bool:
+def _told_before(conn: sqlite3.Connection, pid: str, task_id: str, code: str, text: str) -> bool:
     row = conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?"
-                       " AND json_extract(detail, '$.code') = ? LIMIT 1", (pid, ACTION, task_id, code)).fetchone()
+                       " AND json_extract(detail, '$.code') = ? AND json_extract(detail, '$.text') = ? LIMIT 1",
+                       (pid, ACTION, task_id, code, text)).fetchone()
     return row is not None
 
 
@@ -179,8 +183,8 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, r
     """Push the commit `sha`, which run `run_id` made and moshpit imported, as the branch of the task. Never raises.
 
     Returns {ok, outcome, code, text, first}. `outcome` is ok, skipped, refused, failed or off. `text` is for the person.
-    `first` is False when an earlier push of this task ended with the same `code`: a caller shows such a text
-    once. Every outcome but off writes one audit row. The caller holds no repo lock and no DB transaction: with a
+    `first` is False when an earlier push of this task ended with the same `code` and `text`: a caller shows
+    such a text once. Every outcome but off writes one audit row. The caller holds no repo lock and no DB transaction: with a
     transaction open, nothing is pushed."""
     if conn.in_transaction:  # the audit write needs the lock; a rollback would drop the caller's work
         return {"ok": False, "outcome": "failed", "code": "IN_TRANSACTION", "first": True,
@@ -201,7 +205,7 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, r
     first = True
     if outcome != "off":
         try:
-            first = not _told_before(conn, pid, task_id, code)
+            first = not _told_before(conn, pid, task_id, code, text)
             db.begin_write(conn)
             audit.record(conn, pid, ACTION, "task", task_id,
                          {"task": task_id, "run": run_id, "commit": sha, "outcome": outcome, "code": code, "text": text},
