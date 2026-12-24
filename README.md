@@ -37,7 +37,25 @@ Open http://127.0.0.1:8765 in a browser.
 
 `bwrap` must be allowed to create user namespaces, also inside a sandbox it made: agent commands run in a sandbox inside a sandbox. Ubuntu 24.04 and later restrict this by default (AppArmor), so installing the packages is not enough there, and no agent run starts until an administrator allows it.
 
-Allow it for `bwrap` only. Do not turn the restriction off for the whole system. Restart moshpit afterwards. The commands for Ubuntu will be added here when they are tested.
+Allow it for `bwrap` only. Do not turn the restriction off for the whole system. On Ubuntu 24.04 and later, run this once from the moshpit folder, then restart moshpit.
+
+These commands give up a protection: Ubuntu blocks user namespaces for most programs by default, and afterwards any program on this computer can get them by starting `bwrap`.
+
+```sh
+sudo install -m 644 packaging/apparmor/moshpit-bwrap /etc/apparmor.d/moshpit-bwrap
+if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ && sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+sudo apparmor_parser -r /etc/apparmor.d/moshpit-bwrap
+```
+
+The commands load the profile in [packaging/apparmor/moshpit-bwrap](packaging/apparmor/moshpit-bwrap). CI runs these commands. moshpit never asks for admin rights and changes no system setting.
+
+If your system has Ubuntu's own profile for `bwrap` (`bwrap-userns-restrict`), the commands turn it off, also after a restart. That profile stops programs started through `bwrap` from using user namespaces to gain extra rights. The file itself is not changed. To undo everything (agent runs then stop working):
+
+```sh
+sudo apparmor_parser -R /etc/apparmor.d/moshpit-bwrap
+sudo rm /etc/apparmor.d/moshpit-bwrap
+if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/apparmor.d/disable/bwrap-userns-restrict && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
+```
 
 ### Sign-in
 
