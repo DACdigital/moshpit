@@ -60,10 +60,10 @@ def key(conn: sqlite3.Connection, project_id: str, seat_user_id: str | None) -> 
 
 def mismatch(conn: sqlite3.Connection, project_id: str, agent_id: str) -> str | None:
     """The refusal text when the agent's seat is not the project owner's seat, else None. An agent with no
-    seat of its own uses the owner's seat. While the owner waits for the operator there is nothing to compare with."""
+    seat of its own uses the owner's seat. An offer that nobody accepted changes nothing here."""
     a = conn.execute("SELECT seat_user_id FROM agent WHERE project_id = ? AND id = ?",
                      (project_id, agent_id)).fetchone()
-    if a is None or waiting(conn, project_id):
+    if a is None:
         return None
     own = owner(conn, project_id)
     seat = a[0] or own["id"]

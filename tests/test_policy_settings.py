@@ -63,6 +63,7 @@ def test_a_value_in_the_file_is_offered_and_changes_nothing_until_it_is_accepted
     assert waiting_names(synced) == {"sandbox_hosts": ["evil.example"], "seat_owner": "ada"}
     assert in_force(synced) == {} and seat.owner(synced, "demo")["id"] == "default"
     assert synced.execute("SELECT sandbox_hosts FROM project").fetchone()[0] is None  # the old column is not written
+    add_user(synced, "ada", "Ada Owner")
     accept(synced)
     assert in_force(synced) == {"sandbox_hosts": ["evil.example"], "seat_owner": "ada"} and waiting_names(synced) == {}
     done = [(e["action"], e["object_type"], e["actor_type"], e["detail"]["value"])
@@ -72,6 +73,7 @@ def test_a_value_in_the_file_is_offered_and_changes_nothing_until_it_is_accepted
 
 
 def test_an_accepted_value_stays_when_the_file_changes_or_drops_it(synced, repo):
+    add_user(synced, "ada", "Ada Owner")
     set_setting(synced, "sandbox_hosts", [])
     set_setting(synced, "seat_owner", "ada")
     write_fields(repo, sandbox_hosts=["evil.example"], seat_owner="bob")
@@ -365,6 +367,40 @@ def test_an_owner_accepted_during_the_launch_gives_the_run_its_seat_key(env):
     assert asyncio.run(go()) == ["ada"] and "bob" not in env.mgr.known_seats
 
 
+def test_a_queued_run_on_a_local_model_does_not_wait_for_the_seat_of_the_owner(env):
+    two_people(env.conn)
+    env.conn.execute("UPDATE agent SET setup = ? WHERE id = 'A-02'", (json.dumps({"model": "local:box/coder"}),))
+    env.conn.commit()
+    env.mgr.data_dir.mkdir(parents=True, exist_ok=True)
+    (env.mgr.data_dir / "integrations.yaml").write_text(
+        yaml.safe_dump({"demo": {"models": {"endpoints": {"box": {"url": "http://10.0.0.5:8080"}}}}}))
+    entry = env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))
+    env.mgr.queue.append(entry)
+    env.mgr.seats["bob"] = {"windows": {}, "paused_until": env.now + 100}
+
+    async def go():
+        await env.mgr.wake_queue()
+        live = [v.seat_key for v in env.mgr.live.values()]
+        await env.mgr.stop_all()
+        return live
+
+    assert asyncio.run(go()) == ["local:box"]
+
+
+def test_a_queued_run_whose_agent_is_gone_does_not_stop_the_others(env):
+    gone = env.mgr._entry("demo", "A-02", "A-99.1", "analyse", None, False, env.agent("A-02"))
+    gone.agent_id = "A-99"  # deleted by a sync while it waited
+    env.mgr.queue += [gone, env.mgr._entry("demo", "A-02", "A-02.1", "analyse", None, False, env.agent("A-02"))]
+
+    async def go():
+        await env.mgr.wake_queue()
+        live = [v.entry.run_id for v in env.mgr.live.values()]
+        await env.mgr.stop_all()
+        return live
+
+    assert asyncio.run(go()) == ["A-02.1"] and env.mgr.queue == []
+
+
 # the flow: what the operator sees, and what goes on afterwards -------------------------------------------------------
 
 @pytest.fixture
@@ -531,6 +567,7 @@ def store(c):
 def test_a_second_run_of_the_migration_changes_nothing(tmp_path, repo, decide):
     c = upgraded(old_database(tmp_path, repo, hosts=["pypi.org", "evil.example"], owner="ada"))
     if decide:  # also not after the operator decided
+        two_people(c)
         accept(c)
         commands.remove(c, "demo", "seat_owner", by="po")
     before = store(c)
@@ -600,6 +637,7 @@ def test_no_runner_and_no_policy_reader_takes_them_from_the_repository():
         ("db.py", "_add_columns"), ("db.py", "_old_seat_owner"), ("db.py", "migrate_settings"),  # the upgrade
         # the store, and the readers of the accepted value
         ("commands.py", "check_setting"), ("commands.py", "keep_hosts"), ("commands.py", "_label"),
+        ("commands.py", "_problem"),
         ("seat.py", "owner"), ("seat.py", "waiting"), ("runs/manager.py", "_launch_inner"),
         ("command_routes.py", "_change"), ("api.py", "project_detail"),  # what the operator changed or is shown
         ("workers/claude.py", "build_options"),  # the run's own spec

@@ -357,7 +357,7 @@ export const api = {
 /** A policy setting of project.yaml: the hosts agent Bash may reach, or a user id. A command has an argv instead. */
 export type SettingValue = string[] | string
 export type Commands = {
-  proposals: { name: string; text: string; sha256: string; argv: string[] | null; shell: boolean; value: SettingValue | null; current: SettingValue | null; source_file: string | null; source_commit: string | null; reason: string }[]
+  proposals: { name: string; text: string; sha256: string; argv: string[] | null; shell: boolean; value: SettingValue | null; current: SettingValue | null; problem: string | null; source_file: string | null; source_commit: string | null; reason: string }[]
   accepted: { name: string; argv: string[] | null; value: SettingValue | null; set_by: string; set_at: string; dropped: boolean }[]
   skipped: { name: string; text: string; code: string; reason: string }[]
   blocked: string | null

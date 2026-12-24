@@ -1123,24 +1123,35 @@ class RunManager:
     def _entry(self, pid, agent_id, run_id, prompt, task, lead, agent) -> _Entry:
         with self._db() as c:
             self._check_seat(c, pid, agent_id)
-            seat_key = seat_rule.key(c, pid, agent["seat_user_id"])
+            seat_key = self._seat_key(c, agent)
         self._seq += 1
         with self._db() as c:
             row = c.execute("SELECT created_at, rowid FROM task WHERE project_id = ? AND id = ?",
                             (pid, task["id"] if task else None)).fetchone()
         created = (row["created_at"], row["rowid"]) if row else ("", 0)
-        with self._db() as c:
-            role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
-        loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=stops.decided(self._kills),
                       seq=self._seq, task_id=task["id"] if task else None, manual=stops.asked(),
-                      seat_key=f"local:{loc[0]}" if loc else seat_key)
+                      seat_key=seat_key)
+
+    @staticmethod
+    def _seat_key(c: sqlite3.Connection, agent: dict[str, Any]) -> str:
+        """The seat the agent would use now. A queued run asks again at each try: the owner can change while it waits."""
+        role = c.execute("SELECT * FROM role WHERE project_id = ? AND id = ?",
+                         (agent["project_id"], agent["role_id"])).fetchone()
+        loc = models.parse(resolve_setup(dict(role), agent)["model"]) if role else None
+        return f"local:{loc[0]}" if loc else seat_rule.key(c, agent["project_id"], agent["seat_user_id"])
 
     async def _enqueue(self, entry: _Entry, mode: str) -> dict:
-        self._refuse_stopped(entry)
-        if self._can_start(entry):
-            await self._launch(entry)
-            return self.get_run(entry.project_id, entry.run_id)
+        # The run before this one has ended, and only this entry has its note: a hold keeps it in the queue.
+        keep = entry.handoff_from is not None and entry.predecessor is None
+        try:
+            self._refuse_stopped(entry)
+            if self._can_start(entry):
+                await self._launch(entry)
+                return self.get_run(entry.project_id, entry.run_id)
+        except RunError as ex:
+            if not keep or ex.code != stops.HELD:
+                raise
         self.queue.append(entry)
         if not self._overlaps(entry):
             self._set_agent(entry.project_id, entry.agent_id, status="starting", step="queued")
@@ -1332,6 +1343,9 @@ class RunManager:
         with self._db() as c:
             p = c.execute("SELECT max_parallel_agents, queue_at FROM project WHERE id = ?",
                           (e.project_id,)).fetchone()
+            agent = c.execute("SELECT * FROM agent WHERE project_id = ? AND id = ?", (e.project_id, e.agent_id)).fetchone()
+            if agent:  # else a sync deleted it: the launch says so
+                e.seat_key = self._seat_key(c, dict(agent))
         extra = 1 if self._overlaps(e) else 0  # the successor of a live lead gets one more slot for the overlap
         active = sum(1 for k in self.live if k[0] == e.project_id) + self._launching - extra
         if self.stale_block(e.seat_key):  # unknown usage: ask for a reading, the poll drains the queue
@@ -1368,6 +1382,9 @@ class RunManager:
             except Exception as e:  # a RunError for one agent must not stop the others
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
+                    continue
+                if getattr(e, "code", None) == stops.HELD:  # held since: it waits again
+                    self.queue.append(nxt)
                     continue
                 log.exception("queued run %s of %s could not start", nxt.run_id, nxt.agent_id)
                 try:
@@ -1501,6 +1518,7 @@ class RunManager:
     async def _launch_inner(self, e: _Entry) -> None:
         with self._db() as c:
             project, agent, task, role = self._load(c, e.project_id, e.agent_id, None)
+            e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
             target = local_target(setup["model"], e.project_id, self.data_dir, role["id"])
             seat = self._seat(c, agent) if not target else Seat(

@@ -462,8 +462,8 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                      {"stage_name": stage, "role": body.role, "commit": commit}, actor_id=app.state.actor)
         conn.commit()
         flow = getattr(app.state, "flow", None)
-        if flow:  # a start that waited for an agent of this role can go now
-            flow.kick_start_queue()
+        if flow:  # a start that waited for an agent of this role, or for a seat owner this sync dropped, can go now
+            flow.dispatch_resumed()
         row = conn.execute("SELECT * FROM agent WHERE project_id = ? AND id = ?", (pid, aid)).fetchone()
         return _row(row, ("setup", "avatar"))
 

@@ -395,16 +395,26 @@ def refusal(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
     return None
 
 
+def _problem(conn: sqlite3.Connection, name: str, value: list[str] | str) -> str | None:
+    """Why a valid offer cannot be accepted now. A run for an owner with no user would use the login of the server."""
+    if name != "seat_owner" or conn.execute("SELECT 1 FROM user WHERE id = ?", (value,)).fetchone():
+        return None
+    if value == "default" and not conn.execute("SELECT 1 FROM user").fetchone():
+        return None
+    return "There is no user with this id. Correct seat_owner in .moshpit/project.yaml, then sync the project."
+
+
 def pending(conn: sqlite3.Connection, project_id: str) -> list[dict]:
     """The proposals waiting for the operator, one per command name. `argv` is what adopt would store, and `shell`
     says it is ["sh", "-c", text] because the text uses shell syntax. A setting has `value` instead, and `current`: the
-    value in force until the operator decides, or None."""
+    value in force until the operator decides, or None. `problem` says why it cannot be accepted, or is None."""
     rows = conn.execute("SELECT * FROM command_proposal WHERE project_id = ? AND state = 'pending' ORDER BY name",
                         (project_id,)).fetchall()
     return [{"name": r["name"], "text": r["text"], "sha256": r["sha256"],
              **({"argv": None, "shell": False, "value": json.loads(r["text"]),
                  "current": setting(conn, project_id, r["name"])} if r["name"] in SETTINGS else
                 {"argv": _adoptable(r["text"], r["argv"]), "shell": r["argv"] is None, "value": None, "current": None}),
+             "problem": _problem(conn, r["name"], json.loads(r["text"])) if r["name"] in SETTINGS else None,
              "source_file": r["source_file"], "source_commit": r["source_commit"],
              "reason": r["reason"], "created_at": r["created_at"]} for r in rows]
 
@@ -426,6 +436,8 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
                            "reload the project commands and review the new text")
     argv = (check_setting(name, current["text"]) if name in SETTINGS else
             check_argv(_adoptable(current["text"], current["argv"])))
+    if problem := _problem(conn, name, argv):
+        raise CommandError("UNKNOWN_USER", problem)
     moved = conn.execute("UPDATE command_proposal SET state = 'adopted', updated_at = ? WHERE id = ? AND state = 'pending'",
                          (now(), current["id"])).rowcount
     if moved != 1:  # unreachable under the write lock; fail closed if a caller held a stale read

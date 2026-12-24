@@ -80,6 +80,8 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
             {c.dropped && <div className="note">The repository no longer has it. It stays {c.argv ? 'required' : 'in force'} until you remove it.</div>}
             {asked?.name === c.name && !unchanged &&
               <div className="errbox" role="alert"><Icon name="alert" /><div>This {c.argv ? 'command' : 'setting'} changed since you asked to remove it. It was not removed.</div></div>}
+            {asked && unchanged && c.name === 'sandbox_hosts' &&
+              <div className="note">Without it, agent shell commands may reach the built-in list: PyPI, npm and GitHub.</div>}
             {asked && unchanged
               ? <div className="row wrap cmd-act">
                   <button className="btn btn-go" disabled={act.busy || !!d.blocked} onClick={() => remove(asked)}>Yes, remove {title(c.name)}</button>
@@ -152,7 +154,8 @@ export function CommandsCard({ pid, tick }: { pid: string; tick: number }) {
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
               <Exact text={p.reason} />
             </div>
-            <button className="btn btn-go cmd-act" disabled={act.busy || !!d.blocked || changed} onClick={() => adopt(p)}>
+            {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
+            <button className="btn btn-go cmd-act" disabled={act.busy || !!d.blocked || changed || !!latest.problem} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
             </button>
           </div>
