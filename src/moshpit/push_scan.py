@@ -26,6 +26,7 @@ from moshpit.privacy import key_kinds
 MAX_OUTPUT = 32_000_000  # bytes git may print for one push; more is refused, not cut
 MAX_COMMITS = 2000  # each is read by a git call of its own
 TIME_LIMIT_S = 120  # for all git calls of one scan
+CLONE_TIME_LIMIT_S = 15  # the scan before a merge holds the database lock, and other writers give up after 30 s
 
 _SECTION = re.compile(r"([0-9a-f]{40})((?: [0-9a-f]{40})*) ?")  # `%H %P`: the commit and its parents
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -60,9 +61,9 @@ class _Done(Protocol):
     stdout: str
 
 
-def _git(run: Callable[..., _Done], repo: Path | str) -> _Git:
+def _git(run: Callable[..., _Done], repo: Path | str, limit: float) -> _Git:
     """The git calls of one scan, by a runner that kills git at its limits. All calls share the one time limit."""
-    end = monotonic() + TIME_LIMIT_S
+    end = monotonic() + limit
 
     def call(*args: str, refs: list[str], max_output: int) -> str:
         left = end - monotonic()
@@ -127,13 +128,13 @@ def find_credential(mirror: Path, base: str | None, sha: str, *, max_output: int
                     max_commits: int = MAX_COMMITS) -> Hit | None:
     """The first credential in the commits of `base..sha` (two full shas), or None. Raises ScanFailed, also over a
     limit. What `base` holds is not read, so it must be a commit the server has; None reads the whole history."""
-    return _find(_git(gitsafe.run_mirror, mirror), base, sha, max_output, max_commits)
+    return _find(_git(gitsafe.run_mirror, mirror, TIME_LIMIT_S), base, sha, max_output, max_commits)
 
 
 def find_in_clone(repo: Path | str, base: str, sha: str, *, max_output: int = MAX_OUTPUT,
                   max_commits: int = MAX_COMMITS) -> Hit | None:
     """`find_credential` for a merge: the commits of the task branch that main does not have."""
-    return _find(_git(gitsafe.run_objects, repo), base, sha, max_output, max_commits)
+    return _find(_git(gitsafe.run_objects, repo, CLONE_TIME_LIMIT_S), base, sha, max_output, max_commits)
 
 
 def _find(git: _Git, base: str | None, sha: str, max_output: int, max_commits: int) -> Hit | None:
