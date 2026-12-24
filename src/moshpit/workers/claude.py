@@ -42,7 +42,7 @@ from moshpit import gitsafe
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
-from moshpit.safe_read import write_new_under
+from moshpit.safe_read import read_text_safe, write_new_under
 from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
@@ -466,6 +466,21 @@ _SANDBOX_DOWN = re.compile(r"Sandbox is (?:required|enabled) "
 
 class SandboxUnavailable(RuntimeError):
     pass
+
+
+HEADERS_IGNORED = ("ANTHROPIC_CUSTOM_HEADERS is set in the Claude CLI's own config. Runs in API key mode ignore it.")
+
+
+def sets_custom_headers(seat: Seat | None) -> bool:
+    """True when the config file of the CLI of `seat` sets custom headers. A file that cannot be read sets none: this
+    is for a note only."""
+    env = clean_env(os.environ, seat)
+    folder = env.get("CLAUDE_CONFIG_DIR") or env.get("HOME", "")
+    try:  # the operator's own file, which may be a link
+        doc = json.loads(read_text_safe(Path(folder, ".claude.json"), follow_symlinks=True))
+        return bool(doc["env"]["ANTHROPIC_CUSTOM_HEADERS"])
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return False
 
 
 def sandbox_missing() -> list[str]:
@@ -977,14 +992,14 @@ class ClaudeAdapter:
             settings = json.dumps(merged)
         # The CLI's own config can set env names over ours; `settings` wins over it.
         # A key or a header there would be used instead of the key on the descriptor, so both names are blanked.
-        pinned = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": ""} if "ANTHROPIC_API_KEY" in run_env else {}
+        # With the CLI's env scrubbing on, its sandbox does not apply the file rules above, so it is off in every run.
+        pinned = {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"}
+        if "ANTHROPIC_API_KEY" in run_env:
+            pinned.update({"ANTHROPIC_API_KEY": "", "ANTHROPIC_CUSTOM_HEADERS": ""})
         if _read_only(spec):
             pinned.update({"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
                            "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""})  # only the clean shell sets the marker
-        if pinned:
-            settings = json.dumps({**json.loads(settings or "{}"), "env": pinned})
-        if settings:
-            kw["settings"] = settings
+        kw["settings"] = json.dumps({**json.loads(settings or "{}"), "env": pinned})
         if resume:
             kw["resume"] = resume
         else:
