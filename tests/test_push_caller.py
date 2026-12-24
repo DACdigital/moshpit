@@ -8,7 +8,7 @@ import threading
 import pytest
 import yaml
 
-from moshpit import db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
+from moshpit import cli, db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
 from moshpit.integrations import push, task_push
 from tests.conftest import fake_push_files, run_git
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
@@ -214,9 +214,10 @@ class Forge:
         ssh.chmod(0o755)
         monkeypatch.setattr(gitsafe, "SSH", str(ssh))
         self.key = fake_push_files(folder, data, "demo")
-        m = mirror.create(data, "demo", "main", repo_path=None)
-        run_git(m, "-c", "protocol.file.allow=always", "fetch", "-q", "--no-tags", str(f.repo), "main")
-        run_git(m, "update-ref", "refs/heads/main", run_git(f.repo, "rev-parse", "main"))
+        self.turn(False)
+        assert cli.main(["mirror", "setup", "demo", "--db", str(f.c.app.state.db_path)]) == 0
+        assert run_git(mirror.mirror_path(data, "demo"), "rev-parse", "main") == run_git(f.repo, "rev-parse", "main")
+        (folder / "calls").unlink()  # the calls of a push are counted from 1
         self.turn(True)
 
     def turn(self, on: bool):
@@ -271,6 +272,7 @@ def test_a_run_that_ends_pushes_its_task_branch(forge):
     assert f.get("/next").json()["not_pushed"] == []
 
 
+@needs_sandbox
 def test_only_the_run_that_works_on_the_branch_asks_for_a_push(forge, monkeypatch):
     f, asked, ended = forge.f, [], []
     flow = f.c.app.state.flow
