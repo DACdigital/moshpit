@@ -647,6 +647,7 @@ class RunManager:
                 raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
             setup = resolve_setup(role, agent)
             self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
+            self._refuse_filters(project, task)
             lead = project["lead_role"] == role["id"]
             why = self._blocked(project_id, task_id, agent_id, lead, manual or stops.asked())
             if why:  # before the task moves or a worktree is made
@@ -1608,6 +1609,7 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
+        await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
             denied += await asyncio.to_thread(ignored_env_files, repo)
@@ -1736,6 +1738,15 @@ class RunManager:
                            f"MCP server(s) {shown}{more} are not available: repo-defined MCP servers are disabled;"
                            " operator config comes in a later release")
         return {}
+
+    @staticmethod
+    def _refuse_filters(project, task) -> None:
+        try:
+            gitsafe.check_filters(project["repo_path"], project["main_branch"],
+                                  WorktreeManager.branch_for(task["id"]) if task else None,
+                                  task["worktree_path"] if task else None)
+        except GateError as e:
+            raise RunError(e.status, e.code, e.message) from None
 
     # driver ----------------------------------------------------------------------------------
 
