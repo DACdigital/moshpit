@@ -1,4 +1,4 @@
-"""The operator's routes to review and adopt command proposals and to remove accepted commands. No agent tool or MCP
+"""The operator's routes to review and adopt proposals of commands and settings, and to remove accepted ones. No agent tool or MCP
 tool offers them."""
 
 import contextlib
@@ -68,13 +68,16 @@ def _change(pid: str, name: str, request: Request,
             return _error(_STATUS.get(e.code, 422), e.code, e.message, e.hint)
         conn.commit()
     publish(request.app.state.bus, pid, "commands", name=name)
+    if name == "seat_owner":  # runs may have waited for it
+        request.app.state.flow.dispatch_resumed()
     return out
 
 
 @router.post("/adopt", response_model=None)
 def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
     return _change(pid, body.name, request, lambda conn: {
-        "name": body.name, "argv": commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor)})
+        "name": body.name, "value" if body.name in commands.SETTINGS else "argv":
+        commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor)})
 
 
 @router.post("/remove", response_model=None)
