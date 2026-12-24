@@ -176,3 +176,27 @@ def test_the_memory_watch_keeps_the_exit_code_of_the_tests(tmp_path, code):
 
     assert done.returncode == code, done.stdout + done.stderr
     assert "lowest free memory: " in done.stdout and " kB" in done.stdout
+
+
+def test_the_pytest_parts_install_the_browser_without_a_package_download():
+    run = next(s["run"] for s in JOBS["pytest-part"]["steps"] if "playwright install" in s.get("run", ""))
+    assert run == "uv run playwright install chromium"  # the runner image has the system libraries
+
+
+@pytest.mark.parametrize(("failures", "ok"), [(0, True), (1, True), (2, False)],
+                         ids=["at once", "on the second try", "never"])
+def test_the_sandbox_packages_get_a_time_limit_and_one_more_try(tmp_path, failures, ok):
+    run = next(s["run"] for s in JOBS["pytest-part"]["steps"] if "bubblewrap socat passt" in s.get("run", ""))
+    lines = run.splitlines()
+    first = lines[:next(i for i, line in enumerate(lines) if "packaging/apparmor" in line)]
+    (tmp_path / "sudo").write_text(f'#!/bin/sh\necho "$*" >> log\n'
+                                   f'[ "$(grep -c "apt-get update" log)" -gt {failures} ]\n', encoding="utf-8")
+    (tmp_path / "sudo").chmod(0o755)
+
+    done = subprocess.run(["bash", "-e", "-c", "\n".join(first)], cwd=tmp_path, capture_output=True, text=True,
+                          timeout=60, env={"PATH": f"{tmp_path}:/usr/bin:/bin"})
+
+    calls = (tmp_path / "log").read_text(encoding="utf-8").splitlines()
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    assert all(call.startswith("timeout ") for call in calls)
+    assert len([c for c in calls if "apt-get update" in c]) == min(failures, 1) + 1
