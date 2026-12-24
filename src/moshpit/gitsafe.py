@@ -247,7 +247,7 @@ def _own_attributes(repo: Path, env: Mapping[str, str]) -> Path | None:
 
 
 def _system_attributes(repo: Path, env: Mapping[str, str]) -> Path:
-    """The system's attributes file, as git names it (it depends on how git was built); git before 2.42 cannot."""
+    """The system's attributes file, as git names it (it depends on how git was built); an older git cannot."""
     r = _read(repo, env, "var", "GIT_ATTR_SYSTEM")
     return Path(os.fsdecode(r.stdout.removesuffix(b"\n"))) if r.returncode == 0 else SYSTEM_ATTRIBUTES
 
