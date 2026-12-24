@@ -94,7 +94,7 @@ With the edit tools, agents edit only files inside their task's worktree, and on
 - shell and git files: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`, `.zlogout`, `.envrc`, `.gitconfig`, `.gitmodules`
 - tool settings: `.mcp.json`, `.claude.json`, `.ripgreprc`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnp.cjs`, `.pnp.js`, `.pnp.loader.mjs`, `.pnp.data.json`, `.pnpmfile.cjs`, `bunfig.toml`, `.bunfig.toml`, `.bazelrc`, `.bazelversion`, `.bazeliskrc`, `.pre-commit-config.yaml`, `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `gradle-wrapper.properties`, `maven-wrapper.properties`, `.devcontainer.json`, `pyrightconfig.json`
 
-This list is about the edit tools, not about Bash. No run starts when the path of a worktree has characters other than letters, digits, spaces and `. _ - + @ = , ( ) ~ # & '`, or a folder name that ends in a space or a dot.
+No run starts when the path of a worktree has characters other than letters, digits, spaces and `. _ - + @ = , ( ) ~ # & '`, or a folder name that ends in a space or a dot.
 
 Main settings, all optional:
 
