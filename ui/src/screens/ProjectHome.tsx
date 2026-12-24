@@ -7,7 +7,7 @@ import { Md } from '../lib/md'
 import { useProject } from '../Shell'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
-import { CommandsCard } from './Commands'
+import { CommandsCard, ToCommands } from './Commands'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
@@ -128,6 +128,7 @@ export default function ProjectHome() {
             {act.detail && <p>{act.detail}</p>}
           </div>
           {act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
+          <ToCommands detail={act.detail} />
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
