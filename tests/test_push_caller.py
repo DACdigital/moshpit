@@ -6,15 +6,16 @@ import asyncio
 import fcntl
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from moshpit import cli, db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
+from moshpit import audit, cli, db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.integrations import push, task_push
 from tests.conftest import fake_push_files, run_git
-from tests.flow_env import builder
+from tests.flow_env import builder, commit_in
 from tests.test_flow import GOOD_ADD, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_push import env  # noqa: F401  (fixture)
 from tests.test_push_task import BRANCH, FAKE_SSH, KEY, LS_REMOTE, PUSH, SERVER_MAIN, URL, w  # noqa: F401  (w is a fixture)
@@ -156,6 +157,35 @@ def test_a_commit_the_server_already_has_is_not_shown_as_waiting(w):  # noqa: F8
     stops.lift(w.conn, "p")
     w.conn.commit()
     assert w.push()["code"] == "NO_NEW_COMMITS" and task_push.not_pushed(w.conn, "p") == []
+
+
+def test_a_held_push_and_its_reason_are_stored_together_or_not_at_all(w, monkeypatch):  # noqa: F811
+    w.task()
+    kill(w)
+
+    def boom(*a, **k):
+        raise RuntimeError
+    with monkeypatch.context() as m:
+        m.setattr(audit, "record", boom)
+        w.push()
+    assert held(w.conn) == [] and not w.conn.in_transaction
+    w.push()
+    assert len(held(w.conn)) == 1 and task_push.not_pushed(w.conn, "p")
+
+
+def test_the_list_of_what_waits_takes_the_same_number_of_queries_for_one_task_and_for_many(w):  # noqa: F811
+    def queries() -> int:
+        seen = []
+        w.conn.set_trace_callback(seen.append)
+        task_push.not_pushed(w.conn, "p")
+        w.conn.set_trace_callback(None)
+        return len(seen)
+    w.task()
+    one = queries()
+    for n in range(2, 9):
+        w.sql("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, created_by, created_at)"
+              f" VALUES ('p','T-{n}','u{n}','P-1','t','building','task/T-{n}','po','t')")
+    assert queries() == one
 
 
 # ---------------------------------------------------------------- the server stops
@@ -372,6 +402,119 @@ def test_a_push_held_by_kill_goes_out_when_the_lead_starts_and_does_not_hold_up_
     f.until(lambda: forge.branch(tid) == forge.head(tid), "the held commit is on the server")
     f.until(lambda: [r["code"] for r in forge.rows()] == ["STOPPED", "OK"], "both rows")
     f.until(lambda: f.get("/next").json()["not_pushed"] == [], "nothing is shown any more")
+
+
+@pytest.fixture
+def built(forge):
+    """A finished build that was not pushed: (task id, the commit of its run)."""
+    forge.turn(False)
+    tid = build_one(forge.f)[0]
+    forge.runs_ended()
+    forge.turn(True)
+    return tid, forge.head(tid)
+
+
+def later_run_commits(forge, tid):
+    path = forge.f.sql("SELECT worktree_path FROM task WHERE id = ?", tid)[0]["worktree_path"]
+    commit_in(path, {"later.py": "x = 1\n"})
+    return forge.head(tid)
+
+
+@pytest.fixture
+def busy_mirror(forge):
+    """Another process holds the project's mirror until the test calls the value."""
+    with open(mirror.lock_path(forge.data, "demo"), "rb+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield lambda: fcntl.flock(f, fcntl.LOCK_UN)
+
+
+@needs_sandbox
+@pytest.mark.parametrize("later", ["stopped by a person", "still working"])
+def test_a_push_that_waits_for_the_mirror_never_takes_the_commits_of_a_later_run(forge, built, busy_mirror, monkeypatch, later):
+    (tid, own), waits, real = built, threading.Event(), mirror_import.import_task
+
+    def import_task(*a, **k):
+        waits.set()
+        return real(*a, **k)
+    monkeypatch.setattr(mirror_import, "import_task", import_task)
+    forge.ended_again(tid)
+    assert waits.wait(30)
+    newer = later_run_commits(forge, tid)
+    if later == "stopped by a person":
+        with forge.f.c.app.state.flow.conn() as c:
+            stops.stop_work(c, "demo", tid)
+            c.commit()
+    busy_mirror()
+    forge.f.until(forge.rows, "the push ended")
+    assert newer != own and forge.branch(tid) == own
+
+
+@needs_sandbox
+def test_a_push_queued_behind_another_one_never_takes_the_commits_of_a_later_run(forge, built, monkeypatch):
+    f, (tid, own), read, real = forge.f, built, threading.Event(), gitsafe.run_agent
+    lock = f.c.app.state.flow._push_locks["demo"]
+
+    def run_agent(*a, **k):
+        out = real(*a, **k)
+        if k.get("operation") == "read_head":
+            read.set()
+        return out
+    monkeypatch.setattr(gitsafe, "run_agent", run_agent)
+    f.c.portal.call(lock.acquire)  # the push of another task hangs
+    forge.ended_again(tid)
+    read.wait(5)
+    later_run_commits(forge, tid)
+    f.c.portal.call(lock.release)
+    f.until(forge.rows, "the push ended")
+    assert forge.branch(tid) == own
+
+
+@needs_sandbox
+def test_a_run_that_ends_after_the_next_one_started_leaves_the_push_to_that_one(forge, built, monkeypatch):
+    f, (tid, _own) = forge.f, built
+    monkeypatch.setitem(f.c.app.state.runs.task_run, ("demo", tid), "A-05.99")
+    f.c.portal.call(f.c.app.state.flow._push_task, "demo", tid, forge.run_of(tid))
+    assert forge.rows() == [] and not forge.branch(tid)
+
+
+@needs_sandbox
+def test_a_stop_of_the_server_ends_the_wait_for_the_mirror_and_the_next_start_pushes_the_same_commit(forge, built, busy_mirror):
+    f, flow, (tid, own) = forge.f, forge.f.c.app.state.flow, built
+    waits = threading.Event()
+    real, mirror_import.import_task = mirror_import.import_task, lambda *a, **k: (waits.set(), real(*a, **k))[1]
+    try:
+        forge.ended_again(tid)
+        assert waits.wait(30)
+        f.c.portal.call(flow.stop_pushes)
+    finally:
+        mirror_import.import_task = real
+    assert [json.loads(r["args"]) for r in forge.held()] == [["demo", tid, forge.run_of(tid), own]]
+    assert [x["text"] for x in f.get("/next").json()["not_pushed"]] == [task_push.SERVER_STOPPED]
+    later_run_commits(forge, tid)
+    busy_mirror()
+    flow._stopping.clear()  # the next start
+    f.c.portal.call(flow._push_task, *json.loads(forge.held()[0]["args"]))
+    assert forge.branch(tid) == own and f.get("/next").json()["not_pushed"] == []
+
+
+@pytest.mark.parametrize("role,task,lead,shadow,asks", [
+    ("backend-dev", "T-1", False, False, True),
+    ("reviewer", "T-1", False, False, False),
+    ("lead", "T-1", True, False, False),
+    ("backend-dev", "T-1", False, True, False),
+    ("backend-dev", None, False, False, False),
+])
+def test_which_runs_ask_for_a_push(build_flow, monkeypatch, role, task, lead, shadow, asks):  # noqa: F811
+    runs, asked = build_flow.c.app.state.runs, []
+    monkeypatch.setattr(runs, "flow", SimpleNamespace(on_task_run_ended=lambda *a: asked.append(a),
+                                                      on_review_run_ended=lambda *a: None))
+
+    async def steps(live):
+        pass
+    monkeypatch.setattr(runs, "_finish_steps", steps)
+    build_flow.c.portal.call(runs._finish, SimpleNamespace(
+        project_id="demo", run_id="A-05.1", task_id=task, role_id=role, lead=lead, shadow=shadow, exit_reason=None))
+    assert asked == ([("demo", "T-1", "A-05.1")] if asks else [])
 
 
 @needs_sandbox
