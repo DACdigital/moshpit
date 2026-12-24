@@ -230,6 +230,18 @@ def test_a_push_the_server_stop_ends_is_kept_for_the_next_start(w, call):  # noq
     assert w.push()["outcome"] == "ok" and task_push.not_pushed(w.conn, "p") == []
 
 
+@pytest.mark.parametrize("why", ["the server stops", "a person stopped the run"])
+def test_a_push_that_must_not_go_does_not_even_import_the_commit(w, monkeypatch, why):  # noqa: F811
+    sha, stopping = w.task(), threading.Event()
+    monkeypatch.setattr(mirror_import, "import_task", lambda *a, **k: pytest.fail("imported"))
+    if why == "the server stops":
+        stopping.set()
+    else:
+        w.sql("UPDATE run SET exit_reason = 'stopped'")
+    out = task_push.push_task_branch(w.conn, w.project, "T-1", run_id="R-1", sha=sha, stopping=stopping)
+    assert out["code"] == ("SERVER_STOPPED" if why == "the server stops" else "STOPPED") and w.calls() == []
+
+
 def test_a_stop_just_before_the_push_sends_nothing(w, monkeypatch):  # noqa: F811
     sha, stopping, real = w.task(), threading.Event(), mirror_remote.push_ref
 
@@ -485,6 +497,24 @@ def test_a_run_that_ends_after_the_next_one_started_leaves_the_push_to_that_one(
     monkeypatch.setitem(f.c.app.state.runs.task_run, ("demo", tid), "A-05.99")
     f.c.portal.call(f.c.app.state.flow._push_task, "demo", tid, forge.run_of(tid))
     assert forge.rows() == [] and not forge.branch(tid)
+
+
+def test_the_last_run_of_a_task_is_known_before_its_worker_can_commit_and_is_never_a_reviewer(build_flow):  # noqa: F811
+    f, runs, seen, build = build_flow, build_flow.c.app.state.runs, [], builder({"add.py": GOOD_ADD})
+
+    async def dev(client, text, tools):
+        seen.append(runs.task_run.get(("demo", "T-1")))
+        await build(client, text, tools)
+
+    async def reviewer(client, text, tools):
+        seen.append(runs.task_run.get(("demo", "T-1")))
+        await tools.review_report("approve", "ok", [])
+    f.script.on["backend-dev"], f.script.on["reviewer"] = dev, reviewer
+    tid = f.plan_and_approve_specs()[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    run = f.ok(f.post("/build/dispatch"))["started"][0]["run_id"]
+    f.until(lambda: len(seen) >= 2, "the reviewer works")
+    assert tid == "T-1" and set(seen) == {run}
 
 
 @needs_sandbox
