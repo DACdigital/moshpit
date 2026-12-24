@@ -61,7 +61,7 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, a
         return seen
 
     results: list = []
-    with fake_model.serve(commands, results, keys=keys) as url,tempfile.TemporaryDirectory(dir="/tmp") as short:
+    with fake_model.serve(commands, results, keys=keys) as url, tempfile.TemporaryDirectory(dir="/tmp") as short:
         events = asyncio.run(go(url, short))
     ran = work / "ran"
     return events, ran.read_text().split() if ran.exists() else [], results

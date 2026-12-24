@@ -167,16 +167,27 @@ _CLI_VERSION = re.compile(rb"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[ \r\n]|
 CLI_VERSION_OUTPUT = 65536  # a CLI that writes more than this to `--version` is ended and refused
 
 
-async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float) -> bytes:
-    """What `--version` prints for the CLI a run would start: the same wrapper and env. b"" when there is no answer."""
+async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float,
+                           args: tuple[str, ...] = ("--version",)) -> bytes:
+    """What `--version` (or `args`) prints for the CLI a run would start: the same wrapper and env. b"" when there is
+    no answer."""
     try:
         # The runner ends the whole process group at a limit and does not wait for a child that left the group.
         ran = await asyncio.to_thread(
-            project_sandbox.run_host_group, [cli_path, "--version"], cwd=os.path.dirname(cli_path), env=env,
+            project_sandbox.run_host_group, [cli_path, *args], cwd=os.path.dirname(cli_path), env=env,
             timeout=timeout, max_output=CLI_VERSION_OUTPUT)
     except OSError:
         return b""
     return ran.stdout.encode() if ran.returncode == 0 else b""  # None: ended at a limit
+
+
+# In API key mode the wrapper gives the CLI the key on a file descriptor (cli_env.sh). A CLI that does not read it there
+# goes on with another login if it finds one, so before every such start it has to say that it uses the key. The run
+# itself loads no settings file, so neither does the question.
+_KEY_STATUS = ("--setting-sources=", "auth", "status")
+_KEY_IN_USE = {"loggedIn": True, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}
+KEY_NOT_USED = ("Update the claude CLI (`uv sync` in moshpit, or `claude update`). No run starts in API key mode: this "
+                "CLI does not use the key moshpit gives it.")
 
 
 def _uid() -> int:
@@ -995,6 +1006,7 @@ class ClaudeAdapter:
         sess = _Session(spec, session_id)
         options = self.build_options(sess, resume)
         await self._require_new_cli(options)
+        await self._require_key_in_use(options)
         sess.client = self._factory(options)
         await sess.client.connect()
         self._sessions[spec.run_id] = sess
@@ -1022,6 +1034,17 @@ class ClaudeAdapter:
         have = ".".join(map(str, found)) if found else "one whose version cannot be read"
         raise RuntimeError(f"moshpit needs claude CLI {'.'.join(map(str, MIN_CLI))} or later and would start {have}: "
                            "run `uv sync` in moshpit, or `claude update` for your own CLI")
+
+    async def _require_key_in_use(self, options: ClaudeAgentOptions) -> None:
+        if "ANTHROPIC_API_KEY" not in options.env:
+            return
+        out = await cli_version_line(str(options.cli_path), options.env, self.version_timeout_s, _KEY_STATUS)
+        try:
+            said = json.loads(out)
+        except ValueError:
+            said = None
+        if not isinstance(said, dict) or any(said.get(name) != value for name, value in _KEY_IN_USE.items()):
+            raise RuntimeError(KEY_NOT_USED)
 
     def _active_on_session(self, session_id: str) -> bool:
         return any(s.handle.session_id == session_id and not s.closed for s in self._sessions.values())

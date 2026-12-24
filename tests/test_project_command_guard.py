@@ -33,7 +33,7 @@ RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group",
 RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
-                           # the agent CLI's own `--version`, on the host as the run itself starts it
+                           # the agent CLI's own `--version` and `auth status`, on the host as the run itself starts it
                            ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
