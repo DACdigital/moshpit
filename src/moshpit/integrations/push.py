@@ -392,14 +392,22 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
         env = _env(cfg, config.data_dir_of(conn), pid)
     except PushRefused as e:
         return refuse(str(e))
-    # A push of a project with git-lfs would send pointers without the files.
-    if _pinned_git_dir(repo) and _git(repo, "config", "--local", "--includes", "--get-regexp", r"^filter\.lfs\.",
-                                      env=env).returncode == 0:
+    # A push of a project with git-lfs would send pointers without the files. None: it cannot be told.
+    try:
+        git_dir = _pinned_git_dir(repo)
+        pinned = {**env, "GIT_DIR": git_dir, "GIT_COMMON_DIR": git_dir, "GIT_ALLOW_PROTOCOL": ""}  # as `_git` pins
+        lfs = gitsafe.uses_lfs(repo, branch, commit=merge_commit, env=pinned) if git_dir else False
+    except Exception as e:  # the check of the repo below may name the cause
+        log.warning("git-lfs check of a push: %s", type(e).__name__)
+        lfs = None
+    if lfs:
         return refuse(LFS_PROJECT)
     # The repo config is not trusted: only known keys, and every push URL must be the configured remote.
     bad = _repo_problem(repo, remote, env)
     if bad:
         return refuse(bad)
+    if lfs is None:
+        return refuse("moshpit cannot tell whether this project uses git-lfs")
     try:
         argv = build_argv(branch, "origin", merge_commit)  # the merge commit, not whatever the branch is now
     except PushRefused as e:

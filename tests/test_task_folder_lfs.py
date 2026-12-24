@@ -7,6 +7,7 @@ import shutil
 
 import pytest
 
+from moshpit import gitsafe
 from moshpit.worktree import WorktreeError, WorktreeManager
 from tests.conftest import run_git
 
@@ -14,14 +15,22 @@ pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="bubblewrap is
 
 STAND_IN = """#!/usr/bin/python3
 import os, subprocess, sys
+def read_only(folder):
+    try:
+        open(os.path.join(folder, "written-by-git-lfs"), "x").close()
+    except OSError:
+        return
+    sys.exit("the project can be written: " + folder)
 def git(*args):
     return subprocess.run(["git", *args], capture_output=True, check=True).stdout
 git_dir = git("rev-parse", "--absolute-git-dir").decode().strip()
 top = git("rev-parse", "--show-toplevel").decode().strip()
-project = os.path.dirname(open(os.path.join(git_dir, "objects/info/alternates")).read().strip())
-if os.listdir(os.path.join(project, "lfs")) != ["objects"]:
+objects = open(os.path.join(git_dir, "objects/info/alternates")).read().strip()
+project = os.path.dirname(objects)
+read_only(objects)
+if os.path.isdir(os.path.join(project, "lfs")) and os.listdir(os.path.join(project, "lfs")) != ["objects"]:
     sys.exit("more of the project's LFS folder is shown than its objects")
-for path in git("ls-tree", "-r", "--name-only", "HEAD").decode().splitlines():
+for path in git("ls-tree", "-r", "-z", "--name-only", "HEAD").decode().split("\\0")[:-1]:
     blob = git("cat-file", "blob", "HEAD:" + path)
     if not blob.startswith(b"version https://git-lfs"):
         continue
@@ -29,11 +38,7 @@ for path in git("ls-tree", "-r", "--name-only", "HEAD").decode().splitlines():
     target = os.path.join(top, path)
     source = os.path.join(project, "lfs/objects", oid[:2], oid[2:4], oid)
     if sys.argv[1] == "checkout" and os.path.exists(source):
-        try:
-            open(source, "ab").close()
-            sys.exit("the project's LFS objects can be written")
-        except OSError:
-            pass
+        read_only(os.path.dirname(source))
         with open(source, "rb") as src, open(target, "wb") as dst:
             dst.write(src.read())
     elif sys.argv[1] == "ls-files":
@@ -97,14 +102,30 @@ def test_the_folder_has_the_content_and_names_what_the_project_does_not_have(lfs
     assert {p: p.read_bytes() for p in (lfs_repo / ".git/lfs").rglob("*") if p.is_file()} == before
 
 
-def test_without_the_standard_entries_in_the_project_nothing_is_written(lfs_repo):
-    text = add_lfs_file(lfs_repo, "a.bin", b"real content\n")
+@pytest.mark.parametrize("kept", ["clean", "process"])
+def test_every_setup_that_a_run_starts_with_is_filled(lfs_repo, kept):
+    add_lfs_file(lfs_repo, "a.bin", b"real content\n")
     install(lfs_repo)
-    for key in ("smudge", "process"):  # part of the standard entries (moshpit refuses another program outright)
+    run_git(lfs_repo, "config", "filter.lfs.required", "true")
+    for key in {"clean", "smudge", "process"} - {kept}:
         run_git(lfs_repo, "config", "--unset", f"filter.lfs.{key}")
+    gitsafe.check_filters(lfs_repo, "main")  # a run starts
+    wt = WorktreeManager(lfs_repo).create_own("T-1")
+    assert (wt.path / "a.bin").read_bytes() == b"real content\n" and wt.lfs_missing == ()
+    assert "process = git-lfs filter-process" in (wt.path / ".git/config").read_text()
+
+
+def test_without_git_lfs_in_the_project_nothing_is_written(lfs_repo):
+    text = add_lfs_file(lfs_repo, "a.bin", b"real content\n")
     wt = WorktreeManager(lfs_repo).create_own("T-1")
     assert (wt.path / "a.bin").read_text() == text and wt.lfs_missing == ()
     assert "lfs" not in (wt.path / ".git/config").read_text()
+
+
+def test_a_missing_file_with_a_line_break_in_its_name_is_named_whole(lfs_repo):
+    add_lfs_file(lfs_repo, "y\nfoo -", b"never fetched\n", stored=False)
+    install(lfs_repo)
+    assert WorktreeManager(lfs_repo).create_own("T-1").lfs_missing == ("y\nfoo -",)
 
 
 def test_a_git_lfs_that_fails_leaves_no_task_folder(lfs_repo, tmp_path):

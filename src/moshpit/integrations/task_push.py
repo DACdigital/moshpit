@@ -166,7 +166,7 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
     _task_may_leave(conn, pid, task_id, run_id)  # before the waits: work that a person stopped is not even imported
     if stopping and stopping.is_set():
         raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
-    if gitsafe.lfs_blocks_push(project["repo_path"]):  # the mirror holds pointers, not the files
+    if gitsafe.uses_lfs(project["repo_path"], project["main_branch"], branch, sha):  # the mirror has only pointers
         raise _Stop("refused", "LFS_PROJECT", f"Not pushed: {LFS_PROJECT}.")
     mirror_import.import_task(data_dir, pid, task_id, project["main_branch"], repo_path=project["repo_path"], sha=sha)
     with mirror.push_lock(data_dir, pid):

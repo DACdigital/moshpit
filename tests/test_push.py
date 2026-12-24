@@ -1,6 +1,7 @@
 """Guarded push after a merge. The remote is a local bare repo; nothing touches the network or ssh keys."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 import yaml
@@ -238,11 +239,17 @@ def test_merge_stays_done_when_the_push_fails(build_flow, tmp_path, data_dir):
     assert out["outcome"] == "pushed" and run_git(bare, "rev-parse", "main") == sha
 
 
-def test_the_main_of_a_project_that_uses_git_lfs_is_not_pushed(env):
+@pytest.mark.parametrize("where", ["config", "attributes"])
+def test_the_main_of_a_project_that_uses_git_lfs_is_not_pushed(env, where):
     env.configure()
     before = run_git(env.bare, "rev-parse", "main")
+    repo = Path(env.project["repo_path"])
+    if where == "attributes":
+        (repo / ".gitattributes").write_text("*.bin filter=lfs\n")
+        run_git(repo, "add", ".gitattributes")
     sha = env.commit()
-    run_git(env.project["repo_path"], "config", "filter.lfs.clean", "git-lfs clean -- %f")
+    if where == "config":
+        run_git(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
     out = env.run(sha)
-    assert out["outcome"] == "refused" and "git-lfs" in out["reason"]
+    assert out["outcome"] == "refused" and "uses git-lfs" in out["reason"]
     assert run_git(env.bare, "rev-parse", "main") == before

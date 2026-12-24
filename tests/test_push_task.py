@@ -190,16 +190,40 @@ def test_a_config_that_cannot_be_read_is_failed_and_named(w):
     assert w.calls() == []
 
 
-@pytest.mark.parametrize("config", ["filter.lfs.process", "include.path"])
-def test_a_project_that_uses_git_lfs_is_not_pushed(w, tmp_path, config):
-    w.task()
-    w.project["repo_path"] = str(w.work)
-    if config == "include.path":  # set in a file the project's config pulls in
+def use_lfs(work, tmp_path, monkeypatch, where):
+    """git-lfs in one of the places that count."""
+    if where == "include.path":  # set in a file the project's config pulls in
         (tmp_path / "lfs.cfg").write_text('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n')
-        run_git(w.work, "config", config, str(tmp_path / "lfs.cfg"))
+        run_git(work, "config", where, str(tmp_path / "lfs.cfg"))
+    elif where == "worktree config":
+        run_git(work, "config", "extensions.worktreeConfig", "true")
+        run_git(work, "config", "--worktree", "filter.lfs.clean", "git-lfs clean -- %f")
+    elif where == "info/attributes":
+        (work / ".git/info/attributes").write_text("*.bin filter=lfs\n")
+    elif where == "the task branch":  # only here, not on main
+        (work / "sub").mkdir()
+        (work / "sub/.gitattributes").write_text("*.bin filter=lfs\n")
+        run_git(work, "add", "-A")
+        run_git(work, "commit", "-qm", "attributes")
     else:
-        run_git(w.work, "config", config, "git-lfs filter-process")
-    out = w.push()
+        run_git(work, "config", "filter.lfs.process", "git-lfs filter-process")
+        if where == "inherited GIT_CONFIG":  # it would make git read that file and no other
+            (tmp_path / "empty.cfg").write_text("")
+            monkeypatch.setenv("GIT_CONFIG", str(tmp_path / "empty.cfg"))
+
+
+@pytest.mark.parametrize("where", ["config", "include.path", "worktree config", "inherited GIT_CONFIG",
+                                   "info/attributes", "the task branch"])
+def test_a_project_that_uses_git_lfs_is_not_pushed(w, tmp_path, monkeypatch, where):
+    w.start()
+    w.project["repo_path"] = str(w.work)
+    if where == "the task branch":
+        use_lfs(w.work, tmp_path, monkeypatch, where)
+        sha = w.imported(run_git(w.work, "rev-parse", "HEAD"))
+    else:
+        sha = w.imported(w.commit({"t.txt": "task\n"}))
+        use_lfs(w.work, tmp_path, monkeypatch, where)
+    out = w.push(sha)
     assert (out["outcome"], out["code"]) == ("refused", "LFS_PROJECT") and "git-lfs" in out["text"]
     assert w.calls() == [] and BRANCH not in w.refs()
     assert [t["id"] for t in task_push.not_pushed(w.conn, "p")] == ["T-1"]  # the project page lists it

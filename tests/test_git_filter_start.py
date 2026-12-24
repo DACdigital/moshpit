@@ -344,6 +344,9 @@ def test_the_project_page_says_that_moshpit_does_not_push_git_lfs(env):
     set_up_lfs(env.repo)
 
     assert "moshpit does not push such a project" in project_detail(env.conn, "demo", None)["lfs_note"]
+    run_git(env.repo, "config", "--unset", "filter.lfs.required")
+    (env.repo / ".git/info/attributes").write_text("*.bin filter=lfs\n")  # named is enough: the push is refused too
+    assert "moshpit does not push such a project" in project_detail(env.conn, "demo", None)["lfs_note"]
 
 
 def test_the_system_attributes_file_is_the_one_git_names(env, tmp_path, monkeypatch):

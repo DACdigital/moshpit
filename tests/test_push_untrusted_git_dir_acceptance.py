@@ -55,9 +55,9 @@ def test_a_sha_of_another_repo_with_an_alternate_is_not_pushed(sx):
     never_pushed(sx, go(sx))
 
 
-@xfail
 def test_a_symlinked_objects_dir_does_not_push_another_repo(sx):
-    """No alternates file: refusing objects/info/alternates alone does not stop this."""
+    """No alternates file: refusing objects/info/alternates alone does not stop this. Refused only because the check
+    for git-lfs cannot read the trees there, not by a guard of the objects dir (see the next test)."""
     merged(sx)
     o, _ = other_repo(sx)
     shutil.move(str(sx.repo / ".git" / "objects"), str(sx.dir / "my-objects"))

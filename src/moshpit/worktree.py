@@ -204,7 +204,7 @@ class WorktreeManager:
         mine = [f"create refs/heads/{name} {start}" for name in (self.main_branch, branch)]
         own("update-ref", "--stdin", input="".join(f"{line}\n" for line in [*mine, *shown.splitlines()]))
         own("reset", "--hard", "--quiet", work_tree=path, options=gitsafe.NO_LFS_FILTER)
-        missing = self._fill_lfs(git_dir, path) if gitsafe.lfs_standard(self.repo) else ()
+        missing = self._fill_lfs(git_dir, path) if gitsafe.lfs_set_up(self.repo) else ()
         # The last step: from here on the git dir can be written by a run, and host git does not run on it.
         rename_under(self.repo, parts, ".git", (*self.root.relative_to(self.repo).parts, task_id))
         rmtree_under(self.repo, _BUILD_DIR, task_id)
@@ -225,10 +225,17 @@ class WorktreeManager:
             return r.stdout
 
         lfs("checkout")
-        # One line a file: `<id> * <path>` with content, `<id> - <path>` for a pointer.
-        missing = tuple(line.split(" ", 2)[2] for line in lfs("ls-files").splitlines() if line.split(" ")[1:2] == ["-"])
+        # One line a file: `<id> * <path>` with content, `<id> - <path>` for a pointer. A line of another shape is the
+        # rest of a name that has a line break.
+        files: list[list[str]] = []
+        for line in lfs("ls-files").removesuffix("\n").split("\n"):
+            if found := re.match(r"[0-9a-f]{10} ([*-]) (.*)", line):
+                files.append([found[1], found[2]])
+            elif files:
+                files[-1][1] += f"\n{line}"
+        missing = tuple(name for mark, name in files if mark == "-")
         if missing:
-            log.warning("LFS files with no object in the project stay pointers: %s", ", ".join(missing))
+            log.warning("LFS files with no object in the project stay pointers: %s", ", ".join(map(repr, missing)))
         return missing
 
     def set_base(self, task_id: str, commit: str) -> None:
