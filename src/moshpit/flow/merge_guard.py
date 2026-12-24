@@ -1,8 +1,10 @@
-"""A merge never replaces files that git does not track: the check before `git merge` in the main checkout.
+"""What a merge would change in main: the check before `git merge` that it replaces no file git does not track, and the
+files in it that only a person may approve (`config_changes`).
 
 Git keeps an untracked file, but it treats an ignored one as disposable and replaces it. So moshpit works out what the
 merge would write and looks for itself. Paths are bytes here: git allows any name."""
 
+import hashlib
 import os
 import stat
 import unicodedata
@@ -17,7 +19,14 @@ from moshpit.worktree import DEFAULT_WORKTREE_DIR
 
 SUBMODULE = b"160000"
 ABSENT = b"000000"
+LINK = b"120000"
 DEFINITION = ".moshpit"
+
+# A merge that changes a file in the definition folder needs a person, whatever the approval mode: these files decide what
+# the agents are told and may run, and agents are told to open the folder. There are no exceptions: moshpit commits its
+# own records on main, not on a task branch.
+# tests/test_cli_project_files.py pins what the CLI loads by itself from the rest of the project: nothing.
+CONFIG_NAMES = ("mcp.json", ".mcp.json")  # in any folder
 
 
 @dataclass(frozen=True)
@@ -26,6 +35,7 @@ class Change:
     path: bytes
     old: bytes
     new: bytes
+    content: bytes = b""  # git's ids of the content before and after
 
 
 @dataclass(frozen=True)
@@ -46,8 +56,8 @@ def preview(repo: Path | str, main_sha: str, sha: str) -> Preview:
     fields = diff.split(b"\0")
     changes = []
     for meta, path in zip(fields[::2], fields[1::2], strict=False):  # the list ends with an empty field
-        old, new = meta.lstrip(b":").split()[:2]
-        changes.append(Change(path, old, new))
+        old, new, before, after = meta.lstrip(b":").split()[:4]
+        changes.append(Change(path, old, new, before + b" " + after))
     if code == 0:
         return Preview(changes, False, [], "")
     end = rest.index(b"")  # the files in conflict, an empty field, then the messages
@@ -102,6 +112,45 @@ def moshpit_paths(found: list[Change], worktree_dir: str) -> list[str]:
 def moshpit_paths_message(paths: list[str]) -> str:
     return (f"the branch changes paths that moshpit keeps for itself: {', '.join(display_keys(paths))}; "
             "remove them from the branch and commit")
+
+
+@dataclass(frozen=True)
+class ConfigChange:
+    """The changes of a merge that only a person may approve. `digest` names their exact content."""
+    files: list[str]
+    digest: str
+
+    def payload(self) -> dict:
+        """What the merge gate carries; {} when there is nothing."""
+        return {"config_changed": self.files, "config_digest": self.digest} if self.files else {}
+
+
+def _is_config(path: bytes) -> bool:
+    """True for the definition folder, for mcp.json, and for anything inside them: a folder can take the place of a
+    file."""
+    parts = _plain(path.decode(errors="replace")).split("/")
+    return parts[0] == DEFINITION or any(p in CONFIG_NAMES for p in parts)
+
+
+def config_changes(repo: Path | str, main_sha: str, found: list[Change]) -> ConfigChange:
+    """The changes in `found` (a preview against `main_sha`) that only a person may approve, as names for a card. With a
+    link at a config path, in main or in the merge, any file can be the config, so every change counts. The card names
+    every config file; only the list of the others is cut."""
+    links = [c.path for c in found if c.new == LINK]
+    for line in _read(repo, "ls-tree", "-r", "-z", main_sha)[1].split(b"\0")[:-1]:
+        meta, path = line.split(b"\t", 1)
+        if meta.startswith(LINK):
+            links.append(path)
+    config: list[Change] = []
+    others: list[Change] = []
+    for c in found:
+        (config if _is_config(c.path) else others).append(c)
+    if not any(_is_config(p) for p in links):
+        others = []
+    raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config + others)
+    names, other_names = ([c.path.decode(errors="replace") for c in part] for part in (config, others))
+    shown = [s for n in names for s in display_keys([n])] + display_keys(other_names)
+    return ConfigChange(shown, hashlib.sha256(raw).hexdigest())
 
 
 def in_the_way(repo: Path | str, main_sha: str, found: list[Change]) -> list[str]:
