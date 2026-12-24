@@ -2,6 +2,7 @@
 per state change, and queued runs start by themselves when space comes back. The disk is a fake: no test fills a
 real one."""
 
+import asyncio
 import logging
 import threading
 
@@ -257,6 +258,28 @@ def test_a_live_run_keeps_running_when_the_disk_goes_low(env):
     assert queued["state"] == "queued"  # only new starts wait
 
 
+def test_a_cancelled_run_starts_nothing_and_makes_no_new_disk_timer(env):
+    """A loop that closes cancels its tasks. The end of a cancelled run must not make a new recheck timer: nothing
+    cancels it, and asyncio logs it as destroyed in whatever runs later."""
+    e, disk = env
+    e.sdk.behavior = hang_behavior()
+
+    async def go():
+        r = await e.mgr.start_run("demo", "A-05", e.task())
+        await e.until(lambda: e.run(r["id"])["status"] == "running", what="running")
+        disk.free_gib = 5
+        queued = await e.mgr.start_run("demo", "A-06", e.task("next"))
+        timer, driver = e.mgr._timers["disk"], e.mgr.live[("demo", r["id"])].driver
+        for task in (timer, driver):  # as at the end of asyncio.run, the timer done first: the order that leaked
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return queued, e.mgr._timers.get("disk") is timer, [x.run_id for x in e.mgr.queue]
+
+    queued, same_timer, waiting = run(go())
+    assert same_timer
+    assert waiting == [queued["id"]]
+
+
 # the gate answers first: no seat poll while the disk is low ----------------------------------------------------------------
 
 def test_no_seat_poll_starts_while_the_disk_is_low(env):
@@ -338,7 +361,8 @@ def test_a_failing_reading_never_blocks_and_is_logged_once(env, caplog):
     with caplog.at_level(logging.WARNING):
         out = run(go())
     assert not disk_events(out)  # a failed reading neither blocks a start nor says the disk is low
-    warned = [r for r in caplog.records if "disk" in r.getMessage()]
+    # the manager's records only: other loggers can name it, for example asyncio about a task of an earlier test
+    warned = [r for r in caplog.records if r.name == "moshpit.runs" and "disk" in r.getMessage()]
     assert len(warned) == 1  # logged once per run of failing readings, not once per start
 
 
