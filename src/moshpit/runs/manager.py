@@ -1082,12 +1082,9 @@ class RunManager:
 
     @staticmethod
     def _check_seat(c, pid: str, agent_id: str) -> None:
-        """One project, one owner's seat: an agent set to another person's seat does not start, and one without a seat
-        waits, held like a start in a pause, while the owner is not accepted. Every start path
+        """One project, one owner's seat: an agent set to another person's seat does not start. Every start path
         reaches this through `_load` (before any side effect, and again when a queued entry launches) or
         `_entry` (the handoff continuation)."""
-        if wait := seat_rule.waits(c, pid, agent_id):
-            raise RunError(409, stops.HELD, wait)
         wrong = seat_rule.mismatch(c, pid, agent_id)
         if wrong:
             raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
@@ -1167,6 +1164,7 @@ class RunManager:
             return stops.line(c, pid)
 
     def _blocked(self, pid: str, task_id: str | None, agent_id: str, lead: bool, person: bool, handoff: bool = False):
+        """Also held, like a start in a pause: an agent without a seat of its own, while the seat owner is not accepted."""
         with self._db() as c:
             why = stops.blocked(c, pid, task_id=task_id, agent_id=agent_id, lead=lead, person=person, handoff=handoff)
             wait = None if why else seat_rule.waits(c, pid, agent_id)

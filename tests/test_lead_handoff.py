@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from moshpit import db
+from moshpit import commands, db
 from moshpit.handoff import HandoffConfig, build_handoff, check_trigger, read_config
 from moshpit.integrations.config import ConfigError
 from tests.command_store import set_setting
@@ -1791,7 +1791,8 @@ def test_a_flush_cancelled_during_the_send_puts_the_messages_back_in_order(env, 
     assert seen["texts"] == ["FIRST", "SECOND"]
 
 
-def test_a_seat_mismatch_refuses_the_handoff_through_the_real_switch_and_the_old_lead_keeps_running(env):
+@pytest.mark.parametrize("wrong", ["mismatch", "owner taken back"])
+def test_a_wrong_or_waiting_seat_refuses_the_handoff_through_the_real_switch_and_the_old_lead_keeps_running(env, wrong):
     crew = Crew(env)
     for uid, name in (("ada", "Ada Owner"), ("bob", "Bob Other")):
         env.conn.execute("INSERT INTO user (id, uid, name, claude_config_dir, created_at) VALUES (?, ?, ?, ?, 'now')",
@@ -1806,7 +1807,12 @@ def test_a_seat_mismatch_refuses_the_handoff_through_the_real_switch_and_the_old
         await lead.ensure("demo")
         await env.until(lambda: crew.lead_prompts)
         await queue_texts(env, "A-01.1", ["kept one", "kept two"])
-        env.conn.execute("UPDATE agent SET seat_user_id = 'bob' WHERE id = 'A-01'")  # moved off the owner's seat
+        if wrong == "mismatch":  # moved off the owner's seat
+            env.conn.execute("UPDATE agent SET seat_user_id = 'bob' WHERE id = 'A-01'")
+        else:
+            env.conn.execute("UPDATE agent SET seat_user_id = NULL")
+            env.conn.execute("UPDATE user SET created_at = 'then' WHERE id = 'ada'")  # Bob is the first user
+            commands.remove(env.conn, "demo", "seat_owner", by="po")
         env.conn.commit()
         env.now += 1000
         await merged(lead, 3)
@@ -1822,7 +1828,9 @@ def test_a_seat_mismatch_refuses_the_handoff_through_the_real_switch_and_the_old
     assert seen["live"] == [("demo", "A-01.1")] and seen["switching"] == {} and seen["wanted"] is False
     assert seen["outbox"] == [] and seen["sent"].index("kept one") < seen["sent"].index("kept two")
     failed = env.q("SELECT detail FROM audit_event WHERE action = 'lead handoff failed'")
-    assert len(failed) == 1 and "Ada Owner" in failed[0]["detail"] and "Bob Other" in failed[0]["detail"]
+    assert len(failed) == 1
+    for words in ["Ada Owner", "Bob Other"] if wrong == "mismatch" else ["not accepted yet"]:
+        assert words in failed[0]["detail"]
 
 
 # failure injection: the other transitions of a switch --------------------------------------------------

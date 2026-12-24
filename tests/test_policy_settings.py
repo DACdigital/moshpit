@@ -94,7 +94,7 @@ def test_a_removed_value_waits_for_the_operator_again(synced):
     ("sandbox_hosts", ["*"], False), ("sandbox_hosts", ["pypi.org", "http://x.example"], False),
     ("sandbox_hosts", ["a b"], False), ("sandbox_hosts", ["pypi.org\n"], False), ("sandbox_hosts", [""], False),
     ("sandbox_hosts", ["p\u0443pi.org"], False), ("sandbox_hosts", ["a." * 5000 + "b"], False),
-    ("sandbox_hosts", "pypi.org", False), ("sandbox_hosts", [1], False),
+    ("sandbox_hosts", "abc", False), ("sandbox_hosts", [1], False),
     ("seat_owner", "ada@example", True), ("seat_owner", "a\u202eb", False), ("seat_owner", "a\ud800", False),
     ("seat_owner", "", False), ("seat_owner", "a" * 9000, False), ("seat_owner", ["ada"], False),
 ])
@@ -298,6 +298,12 @@ def send_back(f):
     return tid
 
 
+def long_idle(c):
+    """Every audit row is years old, so a task with nothing on it is past the time after which it counts as stalled."""
+    c.execute("DROP TRIGGER audit_event_no_update")
+    c.execute("UPDATE audit_event SET created_at = '2020-01-01T00:00:00+00:00'")
+
+
 def queued(f):
     return [(r["task_id"], r["kind"], r["failures"]) for r in f.sql("SELECT * FROM start_queue")]
 
@@ -309,6 +315,7 @@ def test_a_start_of_the_flow_waits_in_the_queue_and_goes_when_the_owner_is_accep
         f.c.portal.call(flow.drain_start_queue)
         f.c.portal.call(flow.stalled_pass)
     assert queued(f) == [(tid, "builder_restart", 0)] and f.task(tid)["status"] == "building"
+    with_db(f, long_idle)
     assert f.get("/next").json()["stalled"] == []
     before = len(f.sql("SELECT 1 FROM run"))
     adopt(f)
