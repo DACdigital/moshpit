@@ -55,7 +55,7 @@ def test_an_entry_of_the_own_config_is_refused(made, tmp_path, monkeypatch, key,
     if key == "include.path":
         assert f"--fixed-value --unset-all include.path {shlex.quote(value)}" in message
     elif key.startswith("merge."):
-        assert "git config --global" in message and "normal merge" in message and "encrypt" not in message
+        assert "normal merge" in message and "--global" not in message and "encrypt" not in message
     every_call(repo, head)
     assert not marker.exists()
 
@@ -95,7 +95,8 @@ def users_config(tmp_path, monkeypatch, text):
 def test_the_users_own_config_is_left_alone(made, tmp_path, monkeypatch):  # noqa: F811
     repo, _, prog = made
     users_config(tmp_path, monkeypatch, f'[filter "x"]\n\tclean = {prog}\n[merge "x"]\n\tdriver = {prog}\n')
-    assert "global\tfilter.x.clean=" in gitio.git(repo, "config", "--list", "--show-scope").stdout
+    listed = gitio.git(repo, "config", "--list", "--show-scope").stdout  # neither refused nor read
+    assert "filter.x" not in listed and "merge.x" not in listed
 
 
 @pytest.fixture

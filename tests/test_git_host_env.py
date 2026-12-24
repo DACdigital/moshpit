@@ -2,7 +2,7 @@
 
 from moshpit import cli
 from moshpit.flow import gitio
-from moshpit.privacy import git_env
+from moshpit.gitsafe import host_env
 from tests.conftest import init_repo, run_git
 
 
@@ -36,7 +36,7 @@ def test_of_the_global_config_only_what_a_call_needs_is_read(tmp_path, monkeypat
         '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = sh -c true\n\trequired = true\n')
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    env = git_env()
+    env = host_env(repo)
     assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
     kept = [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))]
     assert kept == [("core.excludesfile", str(home / "ignored")), ("core.autocrlf", "input"),

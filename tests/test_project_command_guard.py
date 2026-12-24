@@ -18,7 +18,7 @@ ASYNC_CALLS = {"create_subprocess_exec", "create_subprocess_shell"}
 # project command. A call in them must name its program as a string literal, or be listed in FIXED_TOOL_CALLS.
 FIXED_TOOL_FILES = {
     "flow/hygiene.py", "flow/codemap.py", "template.py", "flow/gitio.py", "gitsafe.py",
-    "integrations/push.py", "integrations/review_post.py", "privacy.py", "gates/autonomy.py", "gates/approvals.py",
+    "integrations/push.py", "integrations/review_post.py", "gates/autonomy.py", "gates/approvals.py",
 }
 FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a project command
     ("integrations/forge.py", "default_runner"): "argv built by forge.py for gh or glab",
