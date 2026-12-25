@@ -19,10 +19,11 @@ import subprocess
 import tempfile
 import urllib.parse
 from collections.abc import Callable
+from itertools import accumulate, pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from moshpit import audit, privacy
+from moshpit import audit, privacy, push_scan
 from moshpit.flow.hygiene import ATTRIBUTION, HOME
 from moshpit.integrations.config import data_dir_of
 from moshpit.safe_read import read_text_safe, write_bytes_under
@@ -38,6 +39,18 @@ class ForgeError(Exception):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status  # the HTTP status the host answered, when the error text showed one
+
+
+class CredentialFound(ForgeError):
+    """A text to post has a credential. The message names its kind, never the value."""
+
+    def __init__(self, kind: str):
+        super().__init__(f"the text has a credential ({kind})")
+        self.kind = kind
+
+
+class Stopped(Exception):
+    """A person's stop holds: no call was made. Not a ForgeError, so that no host code goes on without the answer."""
 
 
 _STATUS_TEXT = re.compile(r"\bHTTP[ /]?(?:\d(?:\.\d)? )?([1-5]\d\d)\b", re.I)  # "(HTTP 422)", "HTTP 400 Bad Request"
@@ -264,18 +277,29 @@ def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, t
     and runs in a NEUTRAL cwd, an empty 0700 dir of moshpit that is also its HOME and is removed after the call. It
     never runs in a clone: the tool would read the repository and host from the clone's git config.
 
-    Text is posted only as JSON on stdin, where `_quiet` neutralises it; text in the arguments is refused."""
+    Text is posted only as JSON on stdin, where `_quiet` neutralises it; text in the arguments is refused. A credential in
+    it is refused too (CredentialFound)."""
     token = require_token(token)
     if not _no_text_in(argv):
         raise ForgeError("text is posted as JSON input only")
     if stdin is not None:
         try:
-            stdin = json.dumps(_quiet(json.loads(stdin)))
+            payload = json.loads(stdin)
         except ValueError:
             raise ForgeError("the input of a forge call is not JSON")
+        refuse_credential(payload)
+        stdin = json.dumps(_quiet(payload))
     root = _private_dir(Path(data_dir) if data_dir is not None else None)
     with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
         return runner([tool, *argv], stdin=stdin, cwd=home, env=tool_env(tool, token, home, str(root)))
+
+
+def asked_first(runner: Runner, ask: Callable[[], None]) -> Runner:
+    """A runner for `run_tool` that calls `ask` before each start; what `ask` raises stops the call."""
+    def run(argv, **kw):
+        ask()
+        return runner(argv, **kw)
+    return run
 
 
 # The only flags and `-f`/`-F` field names in use. Anything else is refused, in whatever form it is written.
@@ -299,6 +323,30 @@ def _no_text_in(argv: list[str]) -> bool:
 # Keys of a payload that hold a name or a place, not text. Every other string is text, so a new field is covered.
 _NOT_TEXT = {"head", "base", "path", "old_path", "new_path", "side", "event", "position_type", "base_sha",
              "start_sha", "head_sha"}
+
+
+def refuse_credential(value) -> None:
+    """Raises CredentialFound when any string in `value` has one, by the rules of the push. Read as it is written, and
+    without the joiner that `neutralise` can have put into it already (`_joined`)."""
+    if isinstance(value, dict):
+        for v in value.values():
+            refuse_credential(v)
+    elif isinstance(value, list):
+        for v in value:
+            refuse_credential(v)
+    elif isinstance(value, str):
+        for text in dict.fromkeys((value, *_joined(value))):  # each text once: most have no joiner
+            if kind := push_scan.credential_in(text):
+                raise CredentialFound(kind)
+
+
+def _joined(value: str) -> list[str]:
+    """The text without its joiners; then the same with a space where a joiner stood right before the start of a key: a
+    letter in front of the joiner is not a part of that key."""
+    parts = value.split(_ZWJ)
+    text, stood = "".join(parts), set(accumulate(len(p) for p in parts[:-1]))
+    cuts = [0, *(at for at in privacy.key_starts(text) if at in stood), len(text)]
+    return [text, " ".join(text[a:b] for a, b in pairwise(cuts))]
 
 
 def _quiet(value, key: str = ""):
@@ -505,6 +553,9 @@ def safe_reason(text: str | None, token: str | None = None) -> str:
     return _ABS_PATH.sub("<path>", clean(s)).replace("\n", " ")[:300]
 
 
+# How a reason starts that moshpit wrote itself, so a page may show it. Any other can hold words of `gh` or the server.
+CREDENTIAL = "the title or the description of the task has a credential"
+TOKEN_REFUSED = "token file refused: "
 TITLE_MAX = 256
 BODY_MAX = 65_000  # GitHub refuses 65536 and more
 _ZWJ = "\u200d"
@@ -536,7 +587,7 @@ def neutralise(text: str) -> str:
 
 
 def pr_title(task: dict) -> str:
-    return neutralise(clean(f"{task['id']}: {task['title']}").replace("\n", " "))[:TITLE_MAX].rstrip()
+    return neutralise(_ABS_PATH.sub("<path>", clean(f"{task['id']}: {task['title']}")).replace("\n", " "))[:TITLE_MAX].rstrip()
 
 
 def pr_body(task: dict, criteria: list[str] | None = None) -> str:
@@ -633,7 +684,7 @@ def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, ca
         try:
             token = cfg.token()
         except ValueError as e:  # TokenFileError: its text has no path and no token
-            reason = f"token file refused: {e}"
+            reason = f"{TOKEN_REFUSED}{e}"
             _try_audit(conn, project, task, step, "refused", reason)
             return {"ok": False, "kind": "refused", "reason": reason}
         got = call(GitHubPulls(cfg.owner_repo, token, runner, data_dir_of(conn)))
@@ -650,8 +701,13 @@ def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_ru
             criteria: list[str] | None = None, draft: bool = True) -> dict:
     """Find or create the task's pull request (head `task/<id>`, base the project's main branch). Returns
     {ok: True, number, url, created} or {ok: False, kind: unreachable|refused|unsupported|in_transaction, reason}.
-    in_transaction: the caller has a database write open; nothing was called or committed."""
+    in_transaction: the caller has a database write open; nothing was called or committed. A credential in the text
+    is a refusal before any call."""
     def call(gh: GitHubPulls) -> dict:
+        # The text as written: the cleaning only removes and replaces, so it can hide a key from the check, not make one.
+        raw = "\n".join([task["title"], task.get("description") or "", *(criteria or [])])
+        if kind := push_scan.credential_in(raw):
+            raise ForgeError(f"{CREDENTIAL} ({kind})")
         return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], pr_title(task),
                             pr_body(task, criteria), draft)
     return _guarded(conn, project, task, cfg, "create", runner, call,

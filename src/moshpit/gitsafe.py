@@ -34,7 +34,7 @@ import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
-from moshpit import branchname
+from moshpit import branchname, neutral
 from moshpit import sandbox
 from moshpit.privacy import DIFF_LIKE, NO_LFS_DOWNLOAD, NO_PROGRAMS, git_env, scrub_paths
 from moshpit.safe_read import FileMissing, ReadError, make_dirs_under, read_bytes_under, read_text_safe, write_new_under
@@ -1108,8 +1108,11 @@ def no_ssh_env() -> dict[str, str]:
 def _git_version_text() -> str:
     try:
         r = subprocess.run(["git", "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20,
+                           cwd=neutral.folder(),
                            env={"PATH": FIXED_PATH, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
                                 "GIT_CONFIG_GLOBAL": "/dev/null"})
+    except neutral.Refused as e:
+        raise GitTooOld(e.reason) from None
     except (OSError, subprocess.TimeoutExpired):
         return ""  # unreadable: check_git_version refuses it
     return r.stdout

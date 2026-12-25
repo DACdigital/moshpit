@@ -4,6 +4,8 @@ from moshpit.workers.mcp import build_server, build_tools, tool_names
 
 
 class Recorder:
+    lead_findings = True  # the setting is on, so every tool the lead may use is built
+
     def __init__(self):
         self.calls = []
 

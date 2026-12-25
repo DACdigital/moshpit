@@ -35,6 +35,7 @@ def test_the_reason_shows_on_the_project_page_and_goes_away_after_the_next_push(
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         block = page.locator(BLOCK)
         block.get_by_text(KILLED).wait_for()
+        block.get_by_text("Task work that did not reach the server").wait_for()
         assert block.get_by_text(tid, exact=True).evaluate(  # the id stays on one line beside a long title
             "e => { const r = document.createRange(); r.selectNodeContents(e); return r.getClientRects().length }") == 1
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

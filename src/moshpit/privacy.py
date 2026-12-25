@@ -134,6 +134,11 @@ _API_RUN = re.compile(r"\w{20}")  # without a dash: `sk-loading-spinner-containe
 _ANY_KEY = re.compile("|".join(("-----BEGIN ", _GITHUB, _GITLAB, _SLACK, _API, _STRIPE, _AWS, _GOOGLE)))
 
 
+def key_starts(text: str) -> list[int]:
+    """Where the start of a key stands in a text, also inside a word, so also where no key is."""
+    return [m.start() for m in _ANY_KEY.finditer(text)]
+
+
 def _whole_keys(text: str) -> list[tuple[str, int]]:
     """The kind of each whole key in a text, and where the first one of that kind starts."""
     if not _ANY_KEY.search(text):
