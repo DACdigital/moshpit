@@ -122,6 +122,7 @@ const STATUS: Record<string, { icon: string; cls: string; plain: string }> = {
 /** The Discovery sources card: list, add, fetch, retry and view the snapshot. */
 export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: string; items: SourceInfo[]; kinds: SourceKindInfo[]; fetching: boolean; onChange: () => void }) {
   const act = useAction()
+  const [fetchError, setFetchError] = useState('')  // the add saved the source, but the fetcher did not start
   const [view, setView] = useState<{ id: string; content: string; title: string } | null>(null)
   const pending = items.filter((s) => s.status === 'pending').length
   const show = async (s: SourceInfo) => {
@@ -136,7 +137,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
           {fetching ? 'Crate Diggers are reading' : `${items.length} source${items.length === 1 ? '' : 's'}`}
         </span>
         <span className="grow" />
-        {pending > 0 && !fetching && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { await act.run(() => api.sourcesFetch(pid)); onChange() }}><Icon name="refresh" />Fetch {pending}</button>}
+        {pending > 0 && !fetching && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { setFetchError(''); await act.run(() => api.sourcesFetch(pid)); onChange() }}><Icon name="refresh" />Fetch {pending}</button>}
       </div>
       {items.length === 0
         ? <p className="muted" style={{ margin: '0 0 10px' }}>Paste links to what already exists: {formKinds(kinds).filter((k) => !k.builtin && !k.auto).map((k) => k.name).join(', ')}, or any other link. The analyst and the architect read these first and ask only about the gaps.</p>
@@ -160,16 +161,25 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
         )}
       <SourceForm kinds={kinds} busy={act.busy} have={items.map((s) => s.ref || '')} onAdd={async (ds) => {
         const links = ds.filter((d) => d.kind !== 'text' && /^https?:\/\//i.test(d.ref))
+        setFetchError('')
+        const report = (r: { fetch_error?: string }) => { if (r.fetch_error) setFetchError(`Saved, but the fetch did not start: ${r.fetch_error}`) }
         // act.run answers undefined when a call failed: one failed call means the add did not work, and the form keeps its text
         if (links.length > 1) {
-          if ((await act.run(() => api.sourceLinks(pid, links.map((d) => d.ref).join('\n'), ds[0].note || ''))) === undefined) return false
+          const r = await act.run(() => api.sourceLinks(pid, links.map((d) => d.ref).join('\n'), ds[0].note || ''))
+          if (r === undefined) return false
+          report(r)
         } else {
-          for (const d of ds) if ((await act.run(() => api.sourceAdd(pid, d))) === undefined) return false
+          for (const d of ds) {
+            const r = await act.run(() => api.sourceAdd(pid, d))
+            if (r === undefined) return false
+            report(r)
+          }
         }
         onChange()
       }} />
       <p className="muted" style={{ fontSize: 12, margin: '8px 0 0' }}>Read only: moshpit never posts, sends or deletes anything on these services. Source text is treated as data, never as instructions. More kinds: add them to <code>.moshpit/discovery/sources.yaml</code>.</p>
       {act.error && <ErrorBox error={act.error} />}
+      {fetchError && <ErrorBox error={fetchError} />}
       {view && (
         <Modal title={`${view.id}: ${view.title}`} wide onClose={() => setView(null)}>
           <div className="note" style={{ marginBottom: 8 }}>Snapshot as fetched. Untrusted data: agents read it as facts, not instructions.</div>
