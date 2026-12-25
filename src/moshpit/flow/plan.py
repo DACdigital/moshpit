@@ -161,6 +161,8 @@ def _check(plan: dict, roles: dict[str, str]) -> None:
         _check_after(m.get("after"), seen_i, own, f"milestone {m['id']}")
         for it in m.get("items") or []:
             _check_after(it.get("after"), seen_i, {str(it["id"])}, f"item {it['id']}")
+    direct = _direct_waits(ms)
+    _refuse_loop(direct, [(i, x) for i, waits in direct.items() for x in sorted(waits)])
     _check_owners(ms)
 
 
@@ -178,10 +180,35 @@ def overlaps(a: list[str], b: list[str]) -> list[str]:
     return sorted(set(out))
 
 
+def _direct_waits(ms: list[dict]) -> dict[str, set[str]]:
+    """Item -> the items its own and its milestone's after name."""
+    return {str(it["id"]): set(it.get("after") or []) | set(m.get("after") or [])
+            for m in ms for it in m.get("items") or []}
+
+
+def _refuse_loop(direct: dict[str, set[str]], links: list[tuple[str, str]]) -> None:
+    """Refuse when one of the `links` (item, item it waits for) is part of a loop: nothing in a loop can start."""
+    for item, first in links:
+        came_from, todo = {first: item}, [first]
+        for x in todo:  # breadth first, so the message shows a shortest loop
+            for y in sorted(direct.get(x, ())):
+                if y not in came_from:
+                    came_from[y] = x
+                    todo.append(y)
+        if item in came_from:
+            path = [item]
+            x = came_from[item]
+            while x != item:
+                path.append(x)
+                x = came_from[x]
+            path = [item, *reversed(path[1:]), item]
+            raise GateError(422, "AFTER_LOOP", f"after would make a loop: {path[0]} waits for "
+                            f"{', which waits for '.join(path[1:])}. None of them could ever start: remove one of these links")
+
+
 def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
     """Item -> every item it waits for, through its own and its milestone's after, followed to the end."""
-    direct = {str(it["id"]): set(it.get("after") or []) | set(m.get("after") or [])
-              for m in ms for it in m.get("items") or []}
+    direct = _direct_waits(ms)
     out = {}
     for i in direct:
         seen, todo = set(), list(direct[i])
@@ -550,6 +577,22 @@ def read_roadmap(repo: Path) -> str | None:
         raise refused("roadmap.yaml", e, "ROADMAP_WRITE_FAILED") from None
 
 
+def _check_new_after(conn: sqlite3.Connection, pid: str, kind: str, target: str, after: list[str]) -> None:
+    """Refuse a loop through a link this change adds. A loop from before does not block other changes."""
+    ms = {r["id"]: {"after": json.loads(r["after_items"] or "[]"), "items": []}
+          for r in conn.execute("SELECT id, after_items FROM milestone WHERE project_id = ?", (pid,))}
+    nodes = {"milestone": ms, "item": {}}
+    for r in conn.execute("SELECT id, milestone_id, after_items FROM roadmap_item WHERE project_id = ? ORDER BY rowid", (pid,)):
+        node = {"id": r["id"], "after": json.loads(r["after_items"] or "[]")}
+        nodes["item"][r["id"]] = node
+        ms[r["milestone_id"]]["items"].append(node)
+    node = nodes[kind][target]
+    added = [x for x in after if x not in node["after"]]
+    node["after"] = after
+    items = [i["id"] for i in node["items"]] if kind == "milestone" else [target]
+    _refuse_loop(_direct_waits(list(ms.values())), [(i, x) for i in items for x in added])
+
+
 def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, after: list[str], *, actor_id: str,
               guard: Callable[[sqlite3.Connection, set[str]], None] | None = None) -> dict:
     """The human sets what a milestone or an item waits for. Writes the DB and roadmap.yaml, and commits.
@@ -565,6 +608,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     if guard:  # read under the write lock: a state that changes after this point waits for our commit
         guard(conn, {target} if kind == "item" else
               {r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, target))})
+    _check_new_after(conn, pid, kind, target, after)
     conn.execute(f"UPDATE {table} SET after_items = ? WHERE project_id = ? AND id = ?",
                  (json.dumps(after) if after else None, pid, target))
     with REPO_LOCK:  # read, write and commit as one step; the database write lock is already held (lock order)
