@@ -1330,7 +1330,7 @@ class FlowService:
             return False
         with self.conn() as c:
             folder = tasks.get(c, pid, tid).get("worktree_path")
-        return bool(folder) and await held(folder, review_key(folder))
+        return await held(folder, review_key(folder)) if folder else False
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
         if await self._run_left(pid, tid):
