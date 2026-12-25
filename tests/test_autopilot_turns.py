@@ -246,7 +246,8 @@ def test_a_count_that_cannot_be_stored_does_not_stop_the_run_from_ending(auto):
     assert status(f) == "failed" and tries(f) == []
 
 
-def test_a_message_sent_as_the_turn_ends_is_not_cut_by_moshpits_stop(auto):
+@pytest.mark.parametrize("meanwhile", ["a message started a turn", "the run called done"])
+def test_moshpits_stop_leaves_a_run_that_moved_on(auto, meanwhile):
     f = auto
     mgr, flow = f.c.app.state.runs, f.c.app.state.flow
     release, held = threading.Event(), []
@@ -265,12 +266,85 @@ def test_a_message_sent_as_the_turn_ends_is_not_cut_by_moshpits_stop(auto):
     release.clear()
 
     async def both():
-        flow.on_design_turn_end("demo", run)
-        await mgr.send_message("demo", run, "one more thing")
+        flow.on_design_turn_end("demo", run)  # the stop is scheduled, not yet run
+        if meanwhile == "the run called done":
+            mgr.live[("demo", run)].done = True
+        else:
+            await mgr.send_message("demo", run, "one more thing")
         await asyncio.sleep(0.2)
-        return ("demo", run) in mgr.live
+        return mgr.live[("demo", run)].exit_reason
 
     try:
-        assert f.c.portal.call(both)
+        assert f.c.portal.call(both) is None
     finally:
         release.set()
+
+
+def test_an_error_turn_with_a_screen_is_a_try_not_a_finished_version(auto):
+    f = auto
+    script = f.sdk.behavior
+
+    async def ends_in_error(client, text):
+        async for m in script(client, text):
+            if type(m).__name__ == "ResultMessage":
+                m = result_msg(subtype="error_during_execution", is_error=True)
+            yield m
+
+
+    f.sdk.behavior = ends_in_error
+    f.script.on["designer"] = draws
+    advance(f)
+    over(f)
+    assert len(tries(f)) == 1
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'finished design version'") == []
+
+
+def test_another_roles_turn_is_not_the_designers(auto):
+    f = auto
+    mgr = f.c.app.state.runs
+    release = threading.Event()
+
+    async def held(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["designer"] = held
+    advance(f)  # a version without a finished mark exists
+    agent = f.sql("SELECT id FROM agent WHERE role_id = 'architect'")[0]["id"]
+    for (project, run) in [k for k, lv in list(mgr.live.items()) if lv.agent_id == agent]:
+        f.ok(f.post(f"/runs/{run}/stop"), 202)
+        f.until(lambda: (project, run) not in mgr.live, "old run over")
+
+    async def answers(client, text, tools):
+        pass
+
+    f.script.on["architect"] = answers
+    run = f.c.portal.call(mgr.start_phase_run, "demo", agent, "go")["id"]
+    f.until(lambda: f.sql("SELECT status FROM agent WHERE id = ? AND project_id = 'demo'", agent)[0]["status"]
+            == "waiting", "idle")
+    f.c.portal.call(asyncio.sleep, 0.1)
+    assert tries(f) == [] and ("demo", run) in mgr.live
+    release.set()
+
+
+def test_the_queue_goes_on_when_a_count_cannot_be_stored(auto):
+    f = auto
+    mgr = f.c.app.state.runs
+    sql_now(f, "CREATE TRIGGER no_try BEFORE INSERT ON audit_event WHEN NEW.action = 'autopilot try failed'"
+               " BEGIN SELECT RAISE(ABORT, 'boom'); END")
+    release = threading.Event()
+
+    async def fails_when_released(client, text, tools):
+        await hold_open(release)
+        raise RuntimeError("the worker fell over")
+
+    f.script.on["designer"] = fails_when_released
+    agent = f.sql("SELECT id FROM agent WHERE role_id = 'architect'")[0]["id"]
+    for (project, run) in [k for k, lv in list(mgr.live.items()) if lv.agent_id == agent]:
+        f.ok(f.post(f"/runs/{run}/stop"), 202)
+        f.until(lambda: (project, run) not in mgr.live, "old run over")
+    advance(f)
+    mgr.global_cap = len(mgr.live)  # full: the next run waits in the queue
+    f.c.portal.call(mgr.start_phase_run, "demo", agent, "go")
+    assert mgr.queue
+    release.set()
+    f.until(lambda: not mgr.queue, "the queue went on")

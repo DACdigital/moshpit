@@ -2323,7 +2323,7 @@ class RunManager:
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
     def _design_turn_over(self, live: _Live, settled: bool, failed: bool) -> None:
-        if settled and not live.po_wait and live.role_id == "designer" and self.flow:
+        if settled and live.role_id == "designer" and self.flow:
             self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed)
 
     def _count_failed_run(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
