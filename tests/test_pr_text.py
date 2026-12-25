@@ -276,6 +276,27 @@ def test_a_credential_in_a_file_name_is_not_sent(p):
     assert p.gh.calls == []
 
 
+def test_a_credential_a_person_wrote_is_not_sent_again(p):
+    _, body = text(p, p.task({"a.py": "1\n"}))
+    mine = f"{body}\n{FAKE_KEY}"
+    assert later(p, p.gh.prs[0], mine) == mine and written(p) == 0
+    assert "credential" in last_note(p)
+
+
+@pytest.mark.parametrize("where", ["description", "criterion"])
+def test_the_marker_in_the_text_of_a_task_does_not_stop_later_updates(p, where):
+    words = f"See {pr_text.START} and {pr_text.END}."
+    if where == "description":
+        p.sql("UPDATE task SET description = ?", words)
+        _, body = text(p, p.task({"a.py": "1\n"}))
+    else:
+        about = pr_text.part(p.conn, p.project, p.task({"a.py": "1\n"}), None)
+        body = forge.pr_body({"description": "x"}, [words], about)
+        assert pr_text.replaced(body, "new") is not None
+        return
+    assert "- `b.py`" in later(p, p.gh.prs[0], body) and written(p) == 1
+
+
 def test_a_project_repo_that_cannot_be_read_leaves_the_text_of_the_task(w):  # noqa: F811
     w.sql("UPDATE task SET description = 'Adds the total.'")
     p = pushed(w, w.task())
