@@ -19,6 +19,7 @@ the right edge (not inside a clipping or scrolling box or an off-canvas drawer),
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -48,6 +49,7 @@ VIEWPORTS = {"phone": PHONE, "tablet": (820, 1180), "desktop": DESKTOP}
 FRONTEND_ROLES = ("frontend-dev", "designer")
 UI_DIRS = ("ui/", "web/")
 MIN_TARGET, MIN_FONT, MAX_PER_KIND = 44, 12, 8
+MAX_TEXT, MAX_FINDINGS_PER_PAGE = 300, 100  # a page chooses its texts and throws its errors: both are cut
 START_WAIT_S = 60
 STOP_GRACE_S = 5
 LOG_LINES = 40
@@ -165,6 +167,11 @@ def _offsite(url: str, target: str) -> dict:
             "detail": f"the page redirects to another host: {target}"[:300]}
 
 
+def _cut(finding: dict) -> dict:
+    """The known keys only, each one line of at most MAX_TEXT characters."""
+    return {k: " ".join(str(finding.get(k, "")).split())[:MAX_TEXT] for k in ("url", "kind", "where", "detail")}
+
+
 def _off_loopback(navs: list) -> str | None:
     """The first of the page's own navigations that left loopback."""
     return next((r.url for r in navs if urlparse(r.url).hostname not in LOOPBACK), None)
@@ -276,6 +283,7 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                     findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"))
                 finally:
                     page.close()
+                    findings[before:] = [_cut(f) for f in findings[before:][:MAX_FINDINGS_PER_PAGE]]
                     if on_page:
                         on_page(url, findings[before:])
         finally:
@@ -500,8 +508,11 @@ def check_job(job: dict) -> dict:
 
         def done(url: str, found: list[dict], viewport: str = vp) -> None:  # for a check that runs out of time
             line = {"nonce": job["nonce"], "done": url, "findings": [{**f, "viewport": viewport} for f in found]}
-            sys.stderr.write(f"\n{json.dumps(line)}\n")  # on a line of its own, whatever else was written there
-            sys.stderr.flush()
+            with contextlib.suppress(OSError):  # the browser's driver leaves this pipe non-blocking: a long line needs it
+                os.set_blocking(2, True)
+            with contextlib.suppress(OSError):  # progress is a help, and never breaks the check
+                sys.stderr.write(f"\n{json.dumps(line)}\n")  # on a line of its own, whatever else was written there
+                sys.stderr.flush()
 
         res = check_pages(job["urls"], vp, job["chrome"], on_page=done)
         if res.get("skipped"):
