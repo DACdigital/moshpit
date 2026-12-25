@@ -759,7 +759,7 @@ class RunManager:
             _, agent, _, role = self._load(c, project_id, agent_id, None)  # may refuse: before any write
             c.execute("UPDATE agent SET task_id = NULL WHERE project_id = ? AND id = ?", (project_id, agent_id))
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
-            text = prompt or lead_prompt(c, project_id)
+            text = prompt or lead_prompt(c, project_id, data_dir=self.data_dir)
             c.commit()
         orphans = self.lead_orphans.pop(project_id, [])
         if orphans:  # queued for a lead that died: the new lead gets them, in order
@@ -2549,7 +2549,7 @@ class RunManager:
                 prompt = build_prompt(task, note, decisions_block(repo))
         elif live.lead:  # the lead: a fresh digest plus its own note
             with self._db() as c:
-                prompt = lead_prompt(c, live.project_id, note)
+                prompt = lead_prompt(c, live.project_id, note, self.data_dir)
         else:  # analyst, designer, planner: the first prompt again plus the note
             prompt = live.entry.prompt + "\n\nYou continue earlier work of another session. Its handoff note:\n\n" + note
         refs = live.entry.refs + _refs(live.outbox)
@@ -3167,6 +3167,28 @@ class _Tools:
         """Whether this run's moshpit_done takes findings."""
         lv = self.lv
         return bool(lv.task_id) and team_findings.enabled(self.m.data_dir, lv.project_id, lv.role_id)
+
+    @property
+    def lead_findings(self) -> bool:
+        """Whether this run gets the lead's team finding tools."""
+        return self.lv.lead and team_findings.switched_on(self.m.data_dir, self.lv.project_id)
+
+    async def findings_list(self) -> str:
+        self._lead_only()
+        pid = self.lv.project_id
+
+        def read() -> str:  # git takes seconds: off the event loop, with a connection of that thread
+            with self.m._db() as c:
+                p = c.execute("SELECT repo_path, main_branch FROM project WHERE id = ?", (pid,)).fetchone()
+                return team_findings.listing(c, p["repo_path"], p["main_branch"], pid)
+
+        return await asyncio.to_thread(read)
+
+    async def finding_drop(self, finding_id: str, reason: str) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            team_findings.drop(c, self.lv.project_id, finding_id, reason, self.lv.agent_id)
+        return f"ok. {finding_id} is dropped."
 
     def _save_findings(self, c, findings) -> str:
         lv = self.lv
