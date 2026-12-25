@@ -9,7 +9,8 @@ import sqlite3
 
 from moshpit.flow import merge_guard
 
-SAME_WORK = ("retry review", "resume")  # moves by a person that go on with the round and send nothing back
+# moves by a person or the lead that go on with the round and send nothing back
+SAME_WORK = ("retry review", "resume", "task restart")
 
 
 def verdict(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
@@ -19,35 +20,49 @@ def verdict(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
     return row["verdict"] if row else None
 
 
-def _reported(c: sqlite3.Connection, pid: str, tid: str) -> int:
-    return c.execute("SELECT COALESCE(MAX(id), 0) FROM audit_event WHERE project_id = ? AND object_id = ?"
-                     " AND action = 'reported review'", (pid, tid)).fetchone()[0]
+def _round_began(c: sqlite3.Connection, pid: str, tid: str) -> int:
+    """The audit row that ended the round before: the last reject of a merge or send-back by somebody. 0: none."""
+    return c.execute(
+        "SELECT COALESCE(MAX(e.id), 0) FROM audit_event e WHERE e.project_id = ? AND ((e.object_id = ? AND e.action ="
+        " 'changed task status' AND e.actor_type != 'moshpit' AND json_extract(e.detail, '$.from') IN ('review', 'stuck')"
+        " AND json_extract(e.detail, '$.to') IN ('building', 'ready') AND json_extract(e.detail, '$.via') NOT IN (?, ?, ?))"
+        " OR (e.action = 'rejected approval' AND EXISTS (SELECT 1 FROM approval a WHERE a.project_id = e.project_id AND"
+        " a.id = e.object_id AND a.task_id = ? AND a.gate = 'merge')))", (pid, tid, *SAME_WORK, tid)).fetchone()[0]
+
+
+def _started(c: sqlite3.Connection, pid: str, tid: str, run: str) -> tuple[int, str | None]:
+    """The audit row that asked for the review this run reported, and the commit it read; (0, None) when not stored. A run
+    that goes on from another one (a resume, a handoff) has no such row of its own, unless it was asked for a new review."""
+    row = c.execute(
+        "WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT COALESCE(r.resumed_from, r.handoff_from) FROM run r"
+        " JOIN chain ON r.id = chain.id WHERE r.project_id = ?)"
+        " SELECT id, json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ? AND object_id = ?"
+        " AND action = 'started review' AND json_extract(detail, '$.run') IN (SELECT id FROM chain)"
+        " ORDER BY id DESC LIMIT 1", (run, pid, pid, tid)).fetchone()
+    return (row["id"], row["sha"]) if row else (0, None)
+
+
+def _of_round(c: sqlite3.Connection, pid: str, tid: str) -> tuple[str, str | None] | None:
+    """(verdict, commit) of the latest review that was started in the round the task is in, or None. By the order of the
+    rows, not by the time: a review of the round before can report late."""
+    began = _round_began(c, pid, tid)
+    for r in c.execute("SELECT run_id, verdict FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC", (pid, tid)):
+        at, commit = _started(c, pid, tid, r["run_id"])
+        if at >= began:  # 0 >= 0: not stored, and no round ended yet
+            return r["verdict"], commit
+    return None
 
 
 def approved(c: sqlite3.Connection, pid: str, tid: str) -> bool:
-    """The latest review approved, and no new round began after it."""
-    if verdict(c, pid, tid) != "approve":
-        return False
-    return not c.execute(
-        "SELECT 1 FROM audit_event e WHERE e.project_id = ? AND e.id > ? AND ((e.object_id = ? AND e.action ="
-        " 'changed task status' AND e.actor_type != 'moshpit' AND json_extract(e.detail, '$.from') IN ('review', 'stuck')"
-        " AND json_extract(e.detail, '$.to') IN ('building', 'ready') AND json_extract(e.detail, '$.via') NOT IN (?, ?))"
-        " OR (e.action = 'rejected approval' AND EXISTS (SELECT 1 FROM approval a WHERE a.project_id = e.project_id AND"
-        " a.id = e.object_id AND a.task_id = ? AND a.gate = 'merge'))) LIMIT 1",
-        (pid, _reported(c, pid, tid), tid, *SAME_WORK, tid)).fetchone()
+    """The latest review of this round approved, and none has asked for changes since."""
+    got = _of_round(c, pid, tid)
+    return got is not None and got[0] == "approve" and verdict(c, pid, tid) != "changes"
 
 
 def reviewed_commit(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
-    """The commit the task's latest review read, or None when it is not stored. A run that goes on from another one (a
-    resume, a handoff) reads the commit of the first."""
-    row = c.execute(
-        "WITH RECURSIVE chain(id) AS (SELECT * FROM (SELECT run_id FROM review WHERE project_id = ? AND task_id = ?"
-        " ORDER BY rowid DESC LIMIT 1) UNION SELECT COALESCE(r.resumed_from, r.handoff_from) FROM run r"
-        " JOIN chain ON r.id = chain.id WHERE r.project_id = ?)"
-        " SELECT json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ? AND object_id = ?"
-        " AND action = 'started review' AND json_extract(detail, '$.run') IN (SELECT id FROM chain)"
-        " ORDER BY id DESC LIMIT 1", (pid, tid, pid, pid, tid)).fetchone()
-    return row["sha"] if row else None
+    """The commit that the latest review of this round read, or None when it is not stored."""
+    got = _of_round(c, pid, tid)
+    return got[1] if got else None
 
 
 def changes_since(c: sqlite3.Connection, project: dict, tid: str, main_sha: str, head: str) -> dict:
