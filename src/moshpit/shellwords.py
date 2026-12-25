@@ -17,6 +17,7 @@ _KEYWORDS = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "co
 _REDIRECT_OPERATOR = re.compile(r"[<>&|]*[<>][<>&|]*")
 _SHELLS = {"sh", "bash", "zsh", "dash"}
 _NAME = re.compile(r"[A-Za-z0-9_./][A-Za-z0-9_./+-]*")  # a command word that is what it says
+_DURATION = re.compile(r"[0-9]+(?:\.[0-9]+)?[smhd]?")
 _RUNS_ITS_ARGUMENTS = {"eval", "builtin", "trap", "function", "alias", "source", ".", "coproc"}  # or defines a command
 _PUNCTUATION = ";&|()<>\n"
 # The operators inside one run of punctuation: redirections first, so `>&` and `>|` do not split a command.
@@ -429,16 +430,22 @@ def _certain(words: list[str], depth: int) -> bool:
     if "coproc" in dropped or any(w in _WRAPPERS | {"timeout"} and after.startswith("-")
                                   for w, after in zip(dropped, dropped[1:] + rest[:1], strict=False)):
         return False  # it may name the job, or take the next word as the value of an option
+    if any(w in ("timeout", "repeat") and not _DURATION.fullmatch(after) for w, after in zip(dropped, words[1:], strict=False)):
+        return False  # the word taken as its number may be something else
+    if any(_ASSIGN.match(w) and "[" in w.split("=", 1)[0] for w in dropped):
+        return False  # zsh `functions[x]=...` defines a command
     if not rest:
         return True  # assignments and redirections only
     word = rest[0]
     if word in ("[", "[["):
-        return rest[-1] == {"[": "]", "[[": "]]"}[word]  # zsh reads a command after the closing bracket
+        close = {"[": "]", "[[": "]]"}[word]
+        return rest[-1] == close and rest.count(close) == 1  # zsh reads a command after the closing bracket
     name = word.rsplit("/", 1)[-1]
-    if not _NAME.fullmatch(word) or name in _RUNS_ITS_ARGUMENTS | _WRAPPERS:
-        return False
+    if not _NAME.fullmatch(word) or name in _RUNS_ITS_ARGUMENTS | _WRAPPERS or "}" in rest[1:]:
+        return False  # a lone `}`: zsh goes on after it
     if name in _SHELLS:
-        if any(w.startswith(("-", "+")) and w != "-c" for w in rest[1:]):
+        if rest[1:] and rest[1] != "-c" and not _NAME.fullmatch(rest[1]) \
+                or any(w.startswith(("-", "+")) and w != "-c" for w in rest[1:]):
             return False
         if len(rest) >= 3 and rest[1] == "-c":
             return depth < 3 and certain_commands(rest[2], depth + 1)

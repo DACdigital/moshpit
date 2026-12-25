@@ -426,6 +426,8 @@ UNCERTAIN = [
     "bash -lc cat", "sh -ec cat", "sh -c - cat", "sh -c '$x y'", "/usr/bin/env -u X cat y",
     "x=cat; git add \\ #; $x y", "x=cat; git add \\ # > z; $x y", "git add x; git add \\ #; =cat y",
     "if [[ -n x ]] cat y", "[ -n x ] cat y",
+    "sh $u -c cat", "sh $u$u-c cat", "sh {-c,cat}", "timeout $u 5 cat y", "timeout >z 5 cat y", "repeat $u cat y",
+    "if [[ -n x ]] cat ]]", "{ git add x } always { cat y }", "functions[x]=cat; x",
 ]
 COMMON = ["for f in *; do git add $f; done", "[ -f x ] && npm test", "X=1 npm test 2>&1 | tail -5", "./run.sh",
           "! grep -q x f", "git add x && git commit -m 'a # b'", "sh -c 'git add x'", "timeout 5 npm test",
