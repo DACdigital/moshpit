@@ -136,7 +136,7 @@ def _decision_note(note: str, limit: int) -> str:
     return head + sep + cut_words(question, limit) + arrow + answer
 
 
-def _decider(kind: str, by: str | None) -> str:
+def _decider(kind: str | None, by: str | None) -> str:
     """The decider as a digest line names it. A policy with a decision's number is a covered gate."""
     if kind == "policy" and str(by).startswith("D-"):
         return f"moshpit (covered by {by})"
