@@ -172,7 +172,13 @@ export default function Discovery() {
   const sending = useRef(false)
   const items = m.data?.items ?? []
   const own = items.filter((i) => i.from === 'human').length
-  const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own, detail], own)  // detail: the role tags make the rows taller
+  const openAsks = (m.data?.pending_questions ?? []).filter(isOpenQuestion).length  // answered in Open questions, one list
+  // What can make the chat taller: a new last message, the note about your questions, the names and role tags in the
+  // rows, the delivery lines under your messages. By content, not by object: every project event loads the data again,
+  // and a reload that brings nothing new must not move the reader. Not the number of messages: it stops at 200.
+  const grows = JSON.stringify([items[items.length - 1]?.id, openAsks, items.map((i) => i.delivery),
+    detail?.roles, detail?.agents.map((a) => [a.id, a.role_id, a.stage_name])])
+  const stick = useStickToBottom(log, [grows, own], own)
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
@@ -208,7 +214,6 @@ export default function Discovery() {
     const role = detail?.roles.find((r) => r.id === (ag?.role_id ?? msg.role))
     return { ag, role }
   }
-  const openAsks = (m.data?.pending_questions ?? []).filter(isOpenQuestion).length  // answered in Open questions, one list
 
   return (
     <>

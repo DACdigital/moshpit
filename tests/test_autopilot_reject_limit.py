@@ -129,7 +129,7 @@ def test_without_the_flow_every_reject_starts_a_round(flow, monkeypatch, off):
     assert gave_up(f) == []
 
 
-@pytest.mark.parametrize("who,said", [("lead", "The lead"), ("person rejects", "A person"),
+@pytest.mark.parametrize("who,said", [("lead", "The lead agent"), ("person rejects", "A person"),
                                       ("person sends back", "A person")])
 def test_the_crew_is_told_who_sent_discovery_back(crew, who, said):
     f = crew
