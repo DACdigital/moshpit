@@ -2,7 +2,6 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import contextlib
 import json
 import re
 import shutil
@@ -40,19 +39,17 @@ def chat(tmp_path):
                  (DEMO_ID, "R-chat", db.new_uid(), agent, now, now))
     conn.commit()
     app = create_app(path, ui_dist=DIST)
-    stack = contextlib.ExitStack()
-    base = stack.enter_context(serve(app))
+    with serve(app) as base:
 
-    def say(text):
-        append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "assistant", {"text": text})
+        def say(text):
+            append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "assistant", {"text": text})
 
-    def say_as_human(text):
-        append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "system", {"event": "human_message", "text": text, "to": "both"})
+        def say_as_human(text):
+            append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "system", {"event": "human_message", "text": text, "to": "both"})
 
-    for i in range(30):  # enough to scroll
-        say(f"Earlier message {i}")
-    yield base, say, say_as_human
-    stack.close()
+        for i in range(30):  # enough to scroll
+            say(f"Earlier message {i}")
+        yield base, say, say_as_human
     conn.close()
 
 

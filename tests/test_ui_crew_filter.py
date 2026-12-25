@@ -4,7 +4,6 @@ The states are the ones a crew card already shows: an agent that runs is Running
 Waiting, one that never ran is Idle. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and
 installs chromium)."""
 
-import contextlib
 import re
 import shutil
 from pathlib import Path
@@ -64,28 +63,26 @@ def _serve(tmp_path, states, retired=False):
         conn.commit()
     finally:
         conn.close()
-    stack = contextlib.ExitStack()
-    base = stack.enter_context(serve(create_app(path, ui_dist=DIST)))
-    conn = db.connect(path)
-    try:
-        stage = {r["id"]: r["stage_name"] for r in
-                 conn.execute("SELECT id, stage_name FROM agent WHERE project_id = ? AND def_status != 'retired'",
-                              (DEMO_ID,))}
-        for aid in stage:
-            status, step = states.get(aid, ("done", None))
-            conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
-                         (status, step, db.now() if aid in states else None, DEMO_ID, aid))
-        conn.commit()
-    finally:
-        conn.close()
-    expected = {state: [] for state in STATES}
-    expected["All"] = sorted(stage.values())
-    expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in states)
-    for aid, name in stage.items():
-        if aid in states:
-            expected[BUCKET[states[aid][0]]].append(name)
-    yield base, expected
-    stack.close()
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        conn = db.connect(path)
+        try:
+            stage = {r["id"]: r["stage_name"] for r in
+                     conn.execute("SELECT id, stage_name FROM agent WHERE project_id = ? AND def_status != 'retired'",
+                                  (DEMO_ID,))}
+            for aid in stage:
+                status, step = states.get(aid, ("done", None))
+                conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
+                             (status, step, db.now() if aid in states else None, DEMO_ID, aid))
+            conn.commit()
+        finally:
+            conn.close()
+        expected = {state: [] for state in STATES}
+        expected["All"] = sorted(stage.values())
+        expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in states)
+        for aid, name in stage.items():
+            if aid in states:
+                expected[BUCKET[states[aid][0]]].append(name)
+        yield base, expected
 
 
 @pytest.fixture

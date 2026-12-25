@@ -69,3 +69,5 @@ def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) ->
         thread.join(join_timeout)
         if not thread.is_alive():
             sock.close()
+    if raised:
+        raise AssertionError(f"the test server failed: {raised[0]!r}") from raised[0]
