@@ -456,3 +456,20 @@ def test_a_refused_approve_clears_nothing_and_the_lead_is_told_once(auto):
     f.until(lambda: told(f), "lead told")
     assert len(told(f)) == 1
     assert "approve the design or ask for changes" in told(f)[0]
+
+
+@pytest.mark.parametrize("then", ["the gate is open", "the lead rejects"])
+def test_after_a_persons_approve_it_does_not_give_up_again(auto, then):
+    f = auto
+    unfinished_give_up(f)
+    f.until(lambda: told(f), "lead told")
+    f.ok(f.post("/design/approve"), 201)
+    if then == "the lead rejects":
+        with f.c.app.state.flow.conn() as c:
+            aid = c.execute("SELECT id FROM approval WHERE project_id = 'demo' AND status = 'open'").fetchone()["id"]
+            approvals.decide(c, f.c.app.state.bus, "demo", aid, "reject", decider_kind="lead", decider_id=LEAD,
+                             note="tighten the spacing")
+            c.commit()
+    advance(f)
+    assert len(rows(f, "autopilot gave up")) == 1
+    assert len(told(f)) == 1
