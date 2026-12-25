@@ -152,4 +152,5 @@ def test_a_stop_refuses_the_look_and_the_button_does_not_lift_it(n, name):
 
 
 def test_a_project_that_does_not_exist_has_no_look(n):
-    assert n.f.c.post(LOOK.replace("demo", "none"), headers=UI).status_code == 404
+    r = n.f.c.post(LOOK.replace("demo", "none"), headers=UI)
+    assert r.status_code == 404 and r.json()["error"]["code"] == "PROJECT_NOT_FOUND"

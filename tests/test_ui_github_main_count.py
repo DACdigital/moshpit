@@ -72,6 +72,29 @@ def test_a_count_that_failed_is_not_called_a_missing_look(browser, app_url):  # 
         close_page(page)
 
 
+def test_on_another_computer_the_button_is_off_and_says_why(browser, app_url):  # noqa: F811
+    """The page as a phone opens it: by an address in the home network. The server would refuse the button there."""
+    there, here = "http://192.0.2.7", app_url[0]
+    page = browser.new_page(viewport={"width": 390, "height": 900})
+
+    def answer(route):
+        if "/events" in route.request.url:
+            return route.abort()
+        r = route.fetch(url=route.request.url.replace(there, here))
+        if route.request.url.endswith("/next"):
+            return route.fulfill(response=r, body=json.dumps(r.json() | {"github_main": {"ahead": 2, "looked": True}}))
+        return route.fulfill(response=r)
+    page.route("**/*", answer)
+    try:
+        page.goto(f"{there}/#/p/{DEMO_ID}")
+        block = page.locator(BLOCK)
+        block.get_by_text("Only on the computer that runs moshpit").wait_for()
+        assert block.get_by_role("button", name="Look at GitHub now").is_disabled()
+        assert TEXTS[12].replace("12", "2") in block.inner_text()
+    finally:
+        close_page(page)
+
+
 def test_a_project_that_is_not_on_github_shows_nothing(browser, app_url):  # noqa: F811
     page = open_page(browser, app_url[0], 1280, None)
     try:
