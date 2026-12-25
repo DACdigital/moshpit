@@ -3,12 +3,14 @@
 import logging
 import subprocess
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
 from moshpit.gitsafe import check_add, host_env, no_programs
 from moshpit.privacy import DIFF_LIKE, PLAIN_DIFF, agent_text, cut_file_quotes, git_identity_args, safe_text, scrub_paths
-from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
+from moshpit.safe_read import FileMissing, NotARegularFile, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
 
 log = logging.getLogger(__name__)
@@ -211,3 +213,24 @@ def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
     except Exception:
         log.exception("could not put %s back", rel)
         return True
+
+
+@contextmanager
+def restoring(repo: Path | str, rels: list[str]) -> Iterator[None]:
+    """Write several repo files and commit them as one step under the repo lock. When the block fails, each file comes
+    back as it was and the first error stays the one raised; `restore_file` logs what it could not put back."""
+    with REPO_LOCK:
+        old: dict[str, bytes | None] = {}
+        for rel in rels:
+            try:
+                old[rel] = snapshot(repo, rel)
+            except NotARegularFile:  # a link at the name: the write replaces it, and a link is never put back
+                old[rel] = None
+            except ReadError:  # a linked folder above it: nothing is written there, the write refuses in its own words
+                pass
+        try:
+            yield
+        except Exception:
+            for rel, data in old.items():
+                restore_file(repo, rel, data)
+            raise
