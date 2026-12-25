@@ -79,21 +79,59 @@ def test_the_config_of_the_folder_is_not_read(repo, folder, tmp_path):
     check(repo, folder)
 
 
-def test_git_lfs_named_only_in_the_folder_is_refused_also_when_the_project_has_it(repo, folder):
-    lfs_in_project(repo)
-    (folder / ".gitattributes").write_text(LFS)
+def lfs_in_folder(folder):  # as `create_own` leaves it in a project that has git-lfs
+    for key, value in gitsafe.LFS_ENTRIES:
+        run_git(folder, "config", f"filter.lfs.{key}", value)
 
-    refused(repo, folder, "`lfs`, named in `.gitattributes` in the task folder and on no branch")
+
+@pytest.mark.parametrize("project_has_it", [True, False])
+def test_git_lfs_named_only_in_the_folder_goes_by_the_project(repo, folder, project_has_it):
+    (folder / ".gitattributes").write_text(LFS)
+    if not project_has_it:
+        refused(repo, folder, "`lfs`, named in `.gitattributes` in the task folder. The project's own git config")
+        return
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+
+    check(repo, folder)
 
 
 def test_git_lfs_that_main_names_goes_by_the_project(repo, folder):
     lfs_in_project(repo)
+    lfs_in_folder(folder)
     (repo / ".gitattributes").write_text(LFS)
     run_git(repo, "add", ".gitattributes")
     run_git(repo, "commit", "-q", "-m", "lfs")
     (folder / ".gitattributes").write_text(LFS)
 
     check(repo, folder)
+
+
+@pytest.mark.parametrize("named", ["nowhere", "in the folder"])
+def test_a_folder_made_before_the_project_had_git_lfs_is_refused(repo, folder, named):
+    lfs_in_project(repo)
+    if named == "in the folder":
+        (folder / ".gitattributes").write_text(LFS)
+
+    refused(repo, folder, "the task folder has no git-lfs entries")
+
+
+@pytest.mark.parametrize("key, value", [("required", "false"), ("clean", "cat"), ("process", "cat")])
+def test_other_entries_in_the_folder_than_the_git_lfs_ones_are_refused(repo, folder, key, value):
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    run_git(folder, "config", f"filter.lfs.{key}", value)
+
+    refused(repo, folder, "the task folder has no git-lfs entries")
+
+
+def test_a_linked_config_of_the_folder_is_not_followed(repo, folder, tmp_path):
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    (folder / ".git" / "config").rename(tmp_path / "config")
+    (folder / ".git" / "config").symlink_to(tmp_path / "config")
+
+    refused(repo, folder, "cannot read")
 
 
 def test_the_git_dir_of_the_folder_is_not_walked(repo, folder):
