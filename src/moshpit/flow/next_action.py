@@ -11,7 +11,7 @@ from datetime import datetime
 from moshpit import commands, seat
 from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
                           stall)
-from moshpit.gates import routing
+from moshpit.gates import approvals, routing
 from moshpit.integrations import review_post
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
@@ -216,10 +216,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if auto:
             screen = "home" if phase == "build" else phase
             if phase == "build" and not busy and drafts and autopilot.specs_rejected_out(conn, pid):
+                back = approvals.specs_sent_back(conn, pid)
                 a, w = act("stuck", "moshpit stopped trying",
-                           f"The lead rejected specs {autopilot.SPEC_REJECTS} times. A person decides now: approve the"
-                           " spec, send it back, or start planning again.", "spec-review", "Review spec")
-                a["item"] = drafts[0]["item"]
+                           f"The lead sent specs back in {autopilot.SPEC_ROUNDS} rounds (still sent back: "
+                           f"{', '.join(back)}). A person decides now: approve them, send them back, or start planning"
+                           " again.", "spec-review", "Review spec")
+                a["item"] = back[0] if back else drafts[0]["item"]
                 return a, w
             # Build stays after its planning step: once there is work, the card is about the work again
             if (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):

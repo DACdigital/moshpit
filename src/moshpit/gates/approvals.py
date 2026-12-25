@@ -445,6 +445,10 @@ def _approve_spec(conn, pid: str, item: str) -> None:
     repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
     conn.execute("UPDATE spec SET status = 'approved', approved_commit = ? WHERE project_id = ? AND item_id = ?",
                  (_head(repo), pid, item))
+    if not conn.execute("SELECT 1 FROM spec s JOIN roadmap_item i ON i.project_id = s.project_id AND i.id = s.item_id"
+                        " WHERE s.project_id = ? AND s.status != 'approved'", (pid,)).fetchone():
+        audit.record(conn, pid, "approved all specs", "roadmap", "roadmap", {}, actor_type="moshpit",
+                     actor_id="moshpit")  # this planning is over: see lead_spec_rounds
 
 
 def _head(repo: str) -> str | None:
@@ -519,15 +523,13 @@ LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is t
 
 
 def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
-    """How many gates of `phase` the lead rejected since a person last decided one, asked for design changes, sent
-    Discovery back or started the planner, and the note of the newest of them. A person's own reject is never counted.
-    The gates of "build" are the specs; a set of acceptance scenarios is not one."""
+    """How many gates of `phase` the lead rejected since a person last decided one, asked for design changes or sent
+    Discovery back, and the note of the newest of them. A person's own reject is never counted."""
     rows = conn.execute(
         "SELECT e.action, e.actor_type, e.detail FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval'"
         " AND a.project_id = e.project_id AND a.id = e.object_id WHERE e.project_id = ?1 AND"
         " (e.action = CASE ?2 WHEN 'design' THEN 'requested design changes' WHEN 'discovery' THEN 'sent back discovery'"
-        " WHEN 'build' THEN 'started planning' END OR ((a.gate = 'phase' AND json_extract(a.payload, '$.phase_id') = ?2"
-        " OR ?2 = 'build' AND a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios') AND e.action IN"
+        " END OR (a.gate = 'phase' AND json_extract(a.payload, '$.phase_id') = ?2 AND e.action IN"
         " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
         " ORDER BY e.id DESC", (pid, phase))
     notes: list[str | None] = []
@@ -538,6 +540,40 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
         if r["action"] == "rejected approval" and detail.get("decider_kind") == "lead":
             notes.append(detail.get("note"))
     return len(notes), notes[0] if notes else None
+
+
+def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None]:
+    """In how many rounds the lead sent specs back since a person decided a spec or started the planner, or since every
+    spec was approved: a round is what it rejects of one writing of the plan, however many specs that is. Also how many
+    of those rejects are of the writing of the newest one, and its note. A set of acceptance scenarios is not a spec."""
+    rows = conn.execute(
+        "SELECT e.action, e.actor_type, e.detail, (SELECT MAX(w.id) FROM audit_event w WHERE w.project_id = ?1 AND"
+        " w.action = 'wrote plan' AND w.id < (SELECT r.id FROM audit_event r WHERE r.project_id = ?1 AND"
+        " r.object_type = 'approval' AND r.object_id = a.id AND r.action = 'raised approval')) AS writing"
+        " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
+        " AND a.id = e.object_id WHERE e.project_id = ?1 AND (e.action IN ('started planning', 'approved all specs')"
+        " OR (a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
+        " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
+        " ORDER BY e.id DESC", (pid,))
+    writings: list[int | None] = []
+    newest = None
+    for r in rows:
+        if r["actor_type"] == "human" or r["action"] == "approved all specs":
+            break
+        detail = json.loads(r["detail"] or "{}")
+        if r["action"] == "rejected approval" and detail.get("decider_kind") == "lead":
+            newest = newest if writings else detail.get("note")
+            writings.append(r["writing"])
+    return len(set(writings)), writings.count(writings[0]) if writings else 0, newest
+
+
+def specs_sent_back(conn, pid: str) -> list[str]:
+    """The roadmap items whose newest spec gate was rejected."""
+    newest = dict(conn.execute(
+        "SELECT json_extract(payload, '$.item_id'), status FROM approval WHERE project_id = ? AND gate = 'spec' AND"
+        " json_extract(payload, '$.kind') IS NOT 'scenarios' ORDER BY rowid", (pid,)).fetchall())
+    return [r[0] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? ORDER BY rowid", (pid,))
+            if newest.get(r[0]) == "rejected"]
 
 
 def human_only(gate: str, payload: dict) -> bool:

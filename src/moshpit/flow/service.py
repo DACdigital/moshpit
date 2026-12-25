@@ -2762,9 +2762,11 @@ class FlowService:
         if not item:
             return {}
         if autopilot.AUTOPILOT and self.project(c, pid)["autonomy"] == "autonomous" and autopilot.specs_rejected_out(c, pid):
-            count, last = approvals.lead_rejects(c, pid, "build")
-            if count == autopilot.SPEC_REJECTS:  # once, not for each reject that follows
-                self._later(self._stop_spec_rounds, pid, f"the lead rejected specs {count} times (newest: {item}: {last})")
+            rounds, of_newest, last = approvals.lead_spec_rounds(c, pid)
+            if rounds == autopilot.SPEC_ROUNDS and of_newest == 1:  # once: with the first reject of the last round
+                back = ", ".join(approvals.specs_sent_back(c, pid))
+                self._later(self._stop_spec_rounds, pid,
+                            f"the lead sent specs back in {rounds} rounds; still sent back: {back} (newest: {last})")
             return {}
         note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
         text = (f"The PO rejected the spec of {item} ({a['id']}). The note:\n\n{note}\n\nWrite the plan again with "

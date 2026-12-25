@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 from moshpit import audit, stops
 from moshpit.flow import discovery
-from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
 
@@ -21,7 +20,7 @@ if TYPE_CHECKING:
 
 AUTOPILOT = False
 TRIES = 3
-SPEC_REJECTS = 3  # lead rejects of specs since a person decided, after which no planner starts for them
+SPEC_ROUNDS = 3  # rounds of lead rejects of specs, after which no planner starts for them
 DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
@@ -75,7 +74,8 @@ async def _planning(flow: "FlowService", pid: str) -> None:
 
 def specs_rejected_out(c: sqlite3.Connection, pid: str) -> bool:
     """The lead has used up its rejects of specs: a person takes the next step."""
-    return approvals.lead_rejects(c, pid, "build")[0] >= SPEC_REJECTS
+    from moshpit.gates import approvals  # not at import time: the gates import this module
+    return approvals.lead_spec_rounds(c, pid)[0] >= SPEC_ROUNDS
 
 
 def planned(conn: sqlite3.Connection, pid: str) -> bool:
@@ -140,6 +140,7 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
 
 def rejected_out(c: sqlite3.Connection, pid: str) -> bool:
     """The lead has used up its rejects of the Discovery gate: only a person takes the next step."""
+    from moshpit.gates import approvals  # not at import time: the gates import this module
     return approvals.lead_rejects(c, pid, "discovery")[0] >= DISCOVERY_REJECTS
 
 

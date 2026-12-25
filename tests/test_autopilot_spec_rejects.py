@@ -1,12 +1,17 @@
-"""The lead may reject specs three times since a person last decided one. Then moshpit starts no planner again for a
-rejected spec, says why once and waits for a person."""
+"""The lead may send specs back in three rounds; a round is what it rejects of one writing of the plan. Then moshpit
+starts no planner for a rejected spec, says why once and waits for a person. A person's decision, or every spec
+approved, starts the count anew."""
 
 import asyncio
+import re
+import subprocess
+import sys
 from functools import partial
 
 import pytest
 
 from moshpit.gates import approvals
+from tests.flow_env import make_api
 from tests.test_autopilot_advance import advance, auto, flow, rows, told  # noqa: F401
 from tests.test_autopilot_planning import build, card, over, planners  # noqa: F401
 from tests.test_approvals import set_rules
@@ -17,95 +22,139 @@ FOUR = {"milestones": [{"id": "M1", "name": "Core", "items": [
     for n in range(1, 5)]}]}
 
 
+def writer(f, words_only=()):
+    """A planner that writes the four specs, and on a note writes the named ones anew."""
+    written = {}
+
+    async def planner(client, text, tools):
+        named = re.findall(r"rejected the spec of (R-\d)", text)
+        if set(named) & set(words_only):
+            return
+        for n in named:
+            written[n] = written.get(n, 1) + 1
+        items = [{**i, "spec": i["spec"] + f"\n{written[i['id']]}. Again."} if i["id"] in written else i
+                 for i in FOUR["milestones"][0]["items"]]
+        await tools.plan_write({"milestones": [{**FOUR["milestones"][0], "items": items}]})
+    f.script.on["planner"] = planner
+
+
 def planned_project(f):
-    """One planner wrote four specs; the planners after it answer in words only."""
     with f.c.app.state.flow.conn() as c:
         set_rules(c, "demo", ("spec", "lead", None, None), autonomy="autonomous")
-
-    async def writes(client, text, tools):
-        await tools.plan_write(FOUR)
-
-    f.script.on["planner"] = writes
+    writer(f)
     advance(f)
     f.until(lambda: len(f.approvals("spec")) == 4, "spec gates")
     over(f)
-    f.script.on.pop("planner")
-    return [a["id"] for a in f.approvals("spec")]
 
 
-def lead_rejects(f, aid):
+def gate(f, item):
+    """The open spec gate of an item."""
+    return next(a["id"] for a in f.approvals("spec") if a["payload"]["item_id"] == item and a["status"] == "open")
+
+
+def lead_decides(f, aid, decision):
     engine = f.c.app.state.runs.gate
     engine.flow = f.c.app.state.flow  # as the app wires it: a lead decision has the same effects as a person's
     lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
-    f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
+    f.c.portal.call(partial(engine.decide, aid, decision, "Too wide", lead, project_id="demo"))
 
 
-def rejected(f, aid, by_lead=True, ends=True):
-    """Reject, and wait for what follows: the planner of the note, if one starts. `ends`: moshpit stops its run."""
+def rejected(f, item, by_lead=True):
+    """Reject, and wait for what follows: the planner of the note, if one starts."""
     if by_lead:
-        lead_rejects(f, aid)
+        lead_decides(f, gate(f, item), "reject")
     else:
-        f.ok(f.decide(aid, "reject", note="Too wide"))
+        f.ok(f.decide(gate(f, item), "reject", note="Too wide"))
     f.c.portal.call(asyncio.sleep, 0.3)
-    if ends:
-        over(f)
-    else:
-        f.until(lambda: not f.c.app.state.runs.role_busy("demo", "planner"), "turn over")
+    over(f)
 
 
-def count(f):
+def rounds(f):
     with f.c.app.state.flow.conn() as c:
-        return approvals.lead_rejects(c, "demo", "build")[0]
+        return approvals.lead_spec_rounds(c, "demo")[0]
 
 
 def gave_up(f):
     return [(s, d["reason"]) for s, d in rows(f, "autopilot gave up")]
 
 
-def test_the_third_lead_reject_starts_no_planner_and_waits_for_a_person(build):
+def test_the_third_round_starts_no_planner_and_waits_for_a_person(build):
     f = build
-    ids = planned_project(f)
+    planned_project(f)
     for n in (1, 2):
-        rejected(f, ids[n - 1])
-        assert planners(f) == 1 + n and gave_up(f) == []
-    rejected(f, ids[2])
+        rejected(f, "R-1")
+        assert rounds(f) == n and planners(f) == 1 + n and gave_up(f) == []
+    rejected(f, "R-1")
     f.until(lambda: gave_up(f), "gave up")
-    rejected(f, ids[3])
-    assert planners(f) == 3 and count(f) == 4
-    assert len(gave_up(f)) == 1 and gave_up(f)[0][0] == "spec_review"
-    assert "3 times" in gave_up(f)[0][1] and "Too wide" in gave_up(f)[0][1]
+    rejected(f, "R-2")  # of the first writing: no new round, and nothing more is said
+    assert planners(f) == 3 and rounds(f) == 3
+    assert [s for s, _ in gave_up(f)] == ["spec_review"]
+    assert all(x in gave_up(f)[0][1] for x in ("3 rounds", "R-1", "Too wide"))
     f.until(lambda: told(f), "lead told")
     a = card(f)
-    assert a["title"] == "moshpit stopped trying" and "3 times" in a["detail"] and a["item"] == "R-1"
+    assert a["title"] == "moshpit stopped trying" and a["item"] == "R-1"
+    assert "3 rounds" in a["detail"] and "R-1, R-2" in a["detail"]
+
+
+@pytest.mark.parametrize("rewrites", [True, False])
+def test_several_specs_sent_back_in_one_pass_are_one_round(build, rewrites):
+    f = build
+    planned_project(f)
+    if not rewrites:
+        writer(f, words_only=("R-1", "R-2", "R-3"))
+    for item in ("R-1", "R-2", "R-3"):
+        rejected(f, item)
+    assert rounds(f) == 1 and planners(f) > 1 and gave_up(f) == []
+    with f.c.app.state.flow.conn() as c:  # a spec written anew is no longer sent back
+        assert approvals.specs_sent_back(c, "demo") == ([] if rewrites else ["R-1", "R-2", "R-3"])
 
 
 @pytest.mark.parametrize("person", ["rejects", "starts planning"])
 def test_what_a_person_decides_starts_the_count_anew(build, person):
     f = build
-    ids = planned_project(f)
-    rejected(f, ids[0])
-    rejected(f, ids[1])
+    planned_project(f)
+    rejected(f, "R-1")
+    rejected(f, "R-1")
     if person == "rejects":
-        rejected(f, ids[2], by_lead=False)
+        rejected(f, "R-1", by_lead=False)
     else:
         f.ok(f.post("/planning/start"), 201)
         over(f)
     before = planners(f)
-    rejected(f, ids[3])
-    assert count(f) == 1 and planners(f) == before + 1 and gave_up(f) == []
+    rejected(f, "R-2")
+    assert rounds(f) == 1 and planners(f) == before + 1 and gave_up(f) == []
     assert card(f)["title"] != "moshpit stopped trying"
+
+
+def test_when_every_spec_is_approved_the_next_planning_starts_at_zero(build):
+    f = build
+    planned_project(f)
+    rejected(f, "R-1")
+    rejected(f, "R-1")
+    for item in ("R-1", "R-2", "R-3"):
+        lead_decides(f, gate(f, item), "approve")
+    assert rounds(f) == 2  # one spec still waits
+    lead_decides(f, gate(f, "R-4"), "approve")
+    assert rounds(f) == 0
+    f.c.portal.call(f.c.app.state.flow.start_planning, "demo", "rejected the spec of R-3")  # the next planning
+    over(f)
+    rejected(f, "R-3")
+    assert rounds(f) == 1 and gave_up(f) == []
 
 
 @pytest.mark.parametrize("off", ["switch off", "supervised"])
 def test_without_the_autonomous_flow_each_reject_reaches_a_planner(build, monkeypatch, off):
     f = build
-    ids = planned_project(f)
+    planned_project(f)
     if off == "switch off":
         monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
     else:
         f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
-    for aid in ids:
-        rejected(f, aid, ends=False)
+    for _ in range(4):
+        lead_decides(f, gate(f, "R-1"), "reject")
+        f.until(lambda: any(a["payload"]["item_id"] == "R-1" and a["status"] == "open"
+                            for a in f.approvals("spec")), "written again")
+        f.until(lambda: not f.c.app.state.runs.role_busy("demo", "planner"), "turn over")
     assert sum("rejected the spec" in text for role, text in f.script.calls if role == "planner") == 4
     assert gave_up(f) == []
     assert card(f)["title"] != "moshpit stopped trying"
@@ -113,15 +162,42 @@ def test_without_the_autonomous_flow_each_reject_reaches_a_planner(build, monkey
 
 def test_a_note_that_still_waits_starts_no_planner_either(build):
     f = build
-    ids = planned_project(f)
-    for aid in ids[:3]:
-        rejected(f, aid)
+    planned_project(f)
+    for _ in range(3):
+        rejected(f, "R-1")
     with f.c.app.state.flow.conn() as c:
         c.execute("INSERT INTO held_step (project_id, step, args, held_at) VALUES ('demo', 'planner_note',"
                   " '[\"demo\", \"An older note\"]', '2026-01-01')")
         c.commit()
     f.c.portal.call(f.c.app.state.flow.deliver_planner_notes, "demo")
     assert planners(f) == 3
+
+
+def test_the_rounds_survive_a_restart(tmp_path, repo, monkeypatch):
+    async def nobody_calls():
+        pass
+
+    def server(first):
+        client, f = make_api(tmp_path, repo, monkeypatch, existing_project=not first)
+        client.app.state.flow.go_on = nobody_calls
+        return client, f
+
+    client, f = server(True)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.sign_discovery()
+        f.approve_design()
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+        f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "autonomous"}))
+        planned_project(f)
+        rejected(f, "R-1")
+        rejected(f, "R-1")
+    client, f = server(False)
+    with client:
+        writer(f)
+        rejected(f, "R-1")
+        f.until(lambda: gave_up(f), "gave up")
+        assert rounds(f) == 3 and len(gave_up(f)) == 1
 
 
 def test_a_rejected_scenario_set_is_not_a_rejected_spec(build):
@@ -132,4 +208,10 @@ def test_a_rejected_scenario_set_is_not_a_rejected_spec(build):
                                  payload={"kind": "scenarios", "item_id": "R-1"}).approval
         approvals.decide(c, f.c.app.state.flow.bus, "demo", a["id"], "reject", decider_kind="lead", decider_id="A-01",
                          note="Thin")
-    assert count(f) == 0
+    assert rounds(f) == 0
+
+
+@pytest.mark.parametrize("first", ["moshpit.digest", "moshpit.gates.approvals", "moshpit.flow.autopilot"])
+def test_each_of_the_modules_that_import_each_other_can_be_imported_first(first):
+    r = subprocess.run([sys.executable, "-c", f"import {first}"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
