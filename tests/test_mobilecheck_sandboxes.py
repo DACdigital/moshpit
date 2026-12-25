@@ -18,7 +18,7 @@ from tests.waiting import until
 
 # The app writes down what it can see from where it runs, then serves.
 APP = """
-import json, os, socket, sys
+import json, os, sys
 seen = []
 for pid in [p for p in os.listdir("/proc") if p.isdigit()]:
     try:
@@ -32,9 +32,11 @@ for fd in os.listdir("/proc/self/fd"):
     except OSError:
         pass
 status = open("/proc/self/status").read()
+routed = {line.split()[0] for line in open("/proc/net/route").readlines()[1:]}
+routed |= {line.split()[-1] for line in open("/proc/net/ipv6_route")}  # a tunnel module's interface has no route
 with open("seen.json", "w") as f:
     json.dump({"processes": seen, "fds": fds, "caps": status.split("CapEff:")[1].split()[0],
-               "net": sorted(n for _, n in socket.if_nameindex())}, f)
+               "routed": sorted(routed - {"lo"})}, f)
 import http.server
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()
 """
@@ -52,7 +54,7 @@ def test_the_app_sees_only_its_own_processes_and_descriptors(tmp_path, monkeypat
     seen = json.loads((wt / "seen.json").read_text())
     assert not [line for line in seen["processes"] if "mobilecheck" in line]
     assert seen["fds"]["0"] == "/dev/null" and set(seen["fds"]) == {"0", "1", "2"}, seen["fds"]
-    assert seen["net"] == ["lo"] and int(seen["caps"], 16) == 0
+    assert seen["routed"] == [] and int(seen["caps"], 16) == 0
 
 
 @pytest.mark.parametrize("output", [
@@ -224,3 +226,20 @@ def test_only_the_tail_of_the_output_of_the_app_is_kept():
     tail = bytearray()
     mobilecheck.keep_tail(io.BytesIO(b"a" * 1_000_000 + b"the end"), tail)
     assert len(tail) == mobilecheck.LOG_BYTES and tail.endswith(b"the end")
+
+
+def test_the_app_is_stopped_when_the_check_has_ended(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+    app = (f"import os, http.server as h; open({str(tmp_path / 'pid')!r}, 'w').write(str(os.getpid())); "
+           f"h.ThreadingHTTPServer(('127.0.0.1', {port}), h.SimpleHTTPRequestHandler).serve_forever()")
+    mobilecheck.drive({"app": [sys.executable, "-c", app], "check": [sys.executable, "-c", "pass"], "app_fds": [],
+                       "check_fds": [], "base": f"http://127.0.0.1:{port}/", "nonce": "n", "urls": [], "viewports": [],
+                       "chrome": "", "timeout": 30})
+    pid = int((tmp_path / "pid").read_text())
+    try:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, 9)
