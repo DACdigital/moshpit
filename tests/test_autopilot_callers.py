@@ -371,6 +371,7 @@ def test_only_a_person_frees_the_turn_they_cut(goes_on, what):
         f.until(lambda: mgr.outbox("demo", run), "queued")
     f.ok(f.post(f"/runs/{run}/interrupt"), 202)
     release.set()
+    f.until(lambda: not mgr.live[("demo", run)].turn_active, "the cut turn is over")
     settled(f)
     if what == "decision":
         f.c.portal.call(mgr.broadcast, "demo", "New decision D-1: blue.")

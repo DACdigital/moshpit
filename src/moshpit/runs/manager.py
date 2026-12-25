@@ -2275,8 +2275,9 @@ class RunManager:
                 given = _refs(queued)
                 lv.entry.refs = lv.entry.refs + given
                 try:
-                    await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]),
-                                     person=any(m.get("person") for m in queued))
+                    if any(m.get("person") for m in queued):
+                        self._person_wrote(lv)
+                    await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]))
                     if queued:
                         self._event(lv, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in queued]})
                 except Exception as ex:
@@ -2775,8 +2776,10 @@ class RunManager:
         self._set_agent(live.project_id, live.agent_id, status="running", step=None)
         given = _refs(items)
         live.entry.refs = live.entry.refs + given
+        if any(m.get("person") for m in items):
+            self._person_wrote(live)
         try:
-            await self._send(live, "\n\n".join(m["text"] for m in items), person=any(m.get("person") for m in items))
+            await self._send(live, "\n\n".join(m["text"] for m in items))
         except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
             live.outbox = items + live.outbox
             live.entry.refs = [r for r in live.entry.refs if r not in given]
@@ -2813,11 +2816,13 @@ class RunManager:
         except Exception:  # the cut or the message itself matters more
             log.exception("'%s' of run %s could not be stored", action, live.run_id)
 
-    async def _send(self, live: _Live, text: str, *, person: bool = False) -> None:
-        """Start a turn. Only a text a person wrote (`person`) takes back their cut; moshpit's own texts do not."""
-        if live.cut_by_person and person:
+    def _person_wrote(self, live: _Live) -> None:
+        """A person's text goes out now: that takes back their cut. moshpit's own texts do not."""
+        if live.cut_by_person:
             self._note_cut(live, "went on after a cut turn")
             live.cut_by_person = False
+
+    async def _send(self, live: _Live, text: str) -> None:
         live.turn_active = True
         live.wrote_plan = False  # the new turn may change the plan
         try:
@@ -2865,8 +2870,10 @@ class RunManager:
         if lv.turn_active or lv.outbox or self.switching.get(pid) == run_id:  # queued: at turn end, or with the switch
             return self._queue(lv, text, refs, person=person)
         lv.entry.refs = lv.entry.refs + refs
+        if person:
+            self._person_wrote(lv)
         try:
-            await self._send(lv, text, person=person)
+            await self._send(lv, text)
         except BaseException as ex:  # not sent: its refs must not count with a later answer
             lv.entry.refs = [r for r in lv.entry.refs if r not in refs]
             if isinstance(ex, RuntimeError):
