@@ -234,8 +234,16 @@ def _ask_person(conn: sqlite3.Connection, bus: EventBus | None, pid: str, payloa
 
 
 def withdrawn(conn: sqlite3.Connection, card: dict) -> None:
-    """A person closed the card without a decision: the page no longer says to decide it."""
-    _record(conn, card["project_id"], _out("refused", "NEEDS_PERSON", card["payload"]["github_main"], f"a person withdrew {card['id']}"))
+    """A person closed the card without a decision: the page no longer says to decide it, unless a look since then
+    raised the next card and its note."""
+    pid = card["project_id"]
+    db.begin_write(conn)
+    try:
+        if not approvals.github_main_open(conn, pid):
+            _record(conn, pid, _out("refused", "NEEDS_PERSON", card["payload"]["github_main"], f"a person withdrew {card['id']}"))
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
 
 
 _NO_CARD = ("OK", "SAME", "CONFLICT", "MERGE_HYGIENE")  # what these found needs no card; any other look leaves it open

@@ -243,11 +243,16 @@ def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, ra
     return closed
 
 
+def github_main_open(conn, project_id: str) -> list:
+    """The open card of GitHub's main: its row, or none."""
+    return conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND task_id IS NULL AND gate = 'merge' AND status = 'open'"
+        " AND json_extract(payload, '$.github_main') IS NOT NULL ORDER BY rowid", (project_id,)).fetchall()
+
+
 def withdraw_github_main(conn, project_id: str, *, note: str) -> list[dict]:
     """Close the open card of GitHub's main, as `withdraw_merge_gates` does."""
-    return _withdraw(conn, project_id, conn.execute(
-        "SELECT id FROM approval WHERE project_id = ? AND task_id IS NULL AND gate = 'merge' AND status = 'open'"
-        " AND json_extract(payload, '$.github_main') IS NOT NULL ORDER BY rowid", (project_id,)).fetchall(), note)
+    return _withdraw(conn, project_id, github_main_open(conn, project_id), note)
 
 
 def withdraw_merge_gates(conn, project_id: str, task_id: str, *, note: str) -> list[dict]:
