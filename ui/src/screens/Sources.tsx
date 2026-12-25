@@ -153,7 +153,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
                   <span className="t" title={s.ref || ''}>{s.title || s.note || s.ref}</span>
                   <span className="muted" style={{ fontSize: 12 }}>{s.status === 'failed' ? s.error : s.status === 'fetched' ? <>{s.chars} chars, <Time ts={s.fetched_at} /></> : st.plain}</span>
                   {s.status === 'fetched' && <button className="btn btn-line btn-sm" onClick={() => show(s)}>View</button>}
-                  {s.status === 'failed' && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { await act.run(() => api.sourceRetry(pid, s.id)); onChange() }}>Retry</button>}
+                  {s.status === 'failed' && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { setFetchError(''); await act.run(() => api.sourceRetry(pid, s.id)); onChange() }}>Retry</button>}
                 </div>
               )
             })}

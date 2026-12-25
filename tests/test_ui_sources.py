@@ -196,8 +196,17 @@ def test_the_kind_sent_is_the_kind_the_select_shows(browser, base_url, viewport,
 @pytest.mark.parametrize("viewport,mobile,label", VIEWPORTS, ids=[v[2] for v in VIEWPORTS])
 def test_the_hint_is_the_one_of_the_shown_kind(browser, base_url, viewport, mobile, label):
     """The kinds arrive after the first paint: the hint in the field belongs to the kind the select shows."""
-    ctx, page, card, form, posts = open_form(browser, base_url, "Search or id", viewport, mobile=mobile)
+    ctx = browser.new_context(viewport=viewport, is_mobile=mobile, has_touch=mobile)
+    page = ctx.new_page()
     try:
+        reads: list = []
+        page.route(f"**{BASE}/discovery/sources", reads.append)
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        form = page.locator(".src-form")
+        form.get_by_role("tab", name="Search or id").click()
+        until(lambda: reads, "the sources read is held", pump=pump(page))
+        for route in reads:
+            route.continue_()
         _, shown = kinds_of(page, form)
         listed = page.request.get(f"{base_url}{BASE}/discovery/sources").json()["kinds"]
         hint = next(k["hint"] for k in listed if k["id"] == shown)
@@ -223,5 +232,31 @@ def test_a_saved_source_whose_fetch_did_not_start_clears_the_form_and_says_why(b
         alert.wait_for()
         assert "Saved, but the fetch did not start: no free fetcher" in alert.inner_text()
         until(lambda: typed(form) == {}, "the form is cleared", pump=pump(page), observe=lambda: typed(form))
+    finally:
+        close_page(page)
+
+
+def test_a_retry_of_a_source_takes_the_old_fetch_message_away(browser, base_url):
+    ctx = browser.new_context(viewport=DESKTOP)
+    page = ctx.new_page()
+    try:
+        def with_a_failed_row(route):  # the card's rows come with the Discovery read
+            body = route.fetch().json()
+            body["sources"] = [{"id": "S-009", "kind": "text", "status": "failed", "ref": "x", "error": "no"}]
+            route.fulfill(json=body)
+
+        page.route(f"**{BASE}/discovery", with_a_failed_row)
+        page.route(f"**{BASE}/discovery/sources", lambda r: r.continue_() if r.request.method == "GET"
+                   else r.fulfill(status=201, json={**json.loads(SAVED), "fetch_error": "no free fetcher"}))
+        page.route(f"**{BASE}/discovery/sources/S-009/retry", lambda r: r.fulfill(status=202, json={}))
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        card = page.locator("section.card").filter(has=page.locator(".src-form"))
+        card.get_by_role("tab", name="Search or id").click()
+        card.get_by_label("Search or id", exact=True).fill(REF)
+        card.get_by_role("button", name="Add", exact=True).click()
+        alert = card.get_by_role("alert")
+        alert.wait_for()
+        card.get_by_role("button", name="Retry").click()
+        alert.wait_for(state="detached")
     finally:
         close_page(page)

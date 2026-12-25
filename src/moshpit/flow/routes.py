@@ -172,15 +172,6 @@ def get_source(pid: str, sid: str, request: Request, c: sqlite3.Connection = Con
     return {**meta, "content": body}
 
 
-async def _fetch_saved(flow: FlowService, pid: str) -> dict:
-    """Start the fetch of sources that are saved already. A refused start must not fail the add, or the same
-    source would be added again: it is reported as `fetch_error`."""
-    try:
-        return {"fetch": await flow.fetch_sources(pid)}
-    except GateError as e:
-        return {"fetch": None, "fetch_error": e.message}
-
-
 @router.post("/discovery/sources", status_code=201, dependencies=PERSON)
 async def add_source(pid: str, body: NewSource, request: Request):
     """Add one link of a given kind, or free text. Links are fetched by the source fetcher
@@ -189,7 +180,7 @@ async def add_source(pid: str, body: NewSource, request: Request):
     info = flow.add_source(pid, body.kind, body.ref, body.note, body.text if body.kind == "text" else None)
     out = {"source": info, "fetch": None}
     if info["status"] == "pending" and body.fetch:
-        out.update(await _fetch_saved(flow, pid))
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -202,7 +193,7 @@ async def add_links(pid: str, body: PastedLinks, request: Request):
     out = flow.add_links(pid, body.text, body.note)
     out["fetch"] = None
     if out["added"] and body.fetch:
-        out.update(await _fetch_saved(flow, pid))
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
