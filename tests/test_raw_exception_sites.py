@@ -2,6 +2,7 @@
 the text can hold a path or a secret. One table: each site is made to fail with an error whose message holds a marker,
 and the marker must be in no result, message or event. The detail stays in the server log."""
 
+import io
 import json
 import logging
 
@@ -32,6 +33,7 @@ def _acceptance(tmp_path, monkeypatch):
 
 def _mobile_drive(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mobilecheck, "drive", lambda job: (_ for _ in ()).throw(RuntimeError(MARKER)))
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}\n"))  # the driver reads its job's secret part first
     mobilecheck.main(["--drive", "{}"])
     return capsys.readouterr().out
 

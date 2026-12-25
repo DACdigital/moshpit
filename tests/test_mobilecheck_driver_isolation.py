@@ -34,17 +34,17 @@ def test_a_mobilecheck_module_committed_in_the_worktree_is_never_run(tmp_path, m
 def test_the_driver_command_is_isolated_and_names_the_install_not_the_worktree(tmp_path, monkeypatch):
     seen = {}
 
-    def fake_run(cmd, **kw):
-        seen["cmd"], seen["kw"] = cmd, kw
+    def fake_run(app, check, launcher, **kw):
+        seen["check"], seen["cmd"] = check, launcher({"app": [], "check": []})
         from moshpit.sandbox import RunResult
-        return RunResult(0, '{"status": "pass", "message": "", "findings": []}')
+        return RunResult(0, "")
 
-    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", fake_run)
+    monkeypatch.setattr(mobilecheck.sandbox, "run_beside", fake_run)
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: shutil.which("true"))
     spec = {"start": ["true"], "config": {"url": "http://127.0.0.1:{port}/", "paths": ["/"]},
             "viewports": ["phone"]}
     mobilecheck.run_project(spec, tmp_path, timeout=5)
-    cmd = seen["cmd"]
-    assert "-I" in cmd[:3] and "-m" not in cmd
     install = Path(mobilecheck.__file__).resolve().parents[2]
-    assert str(install) in cmd and str(tmp_path) not in cmd[:-1]
+    for cmd in (seen["cmd"], seen["check"]):
+        assert "-I" in cmd[:3] and "-m" not in cmd
+        assert str(install) in cmd and str(tmp_path) not in cmd[:-1]
