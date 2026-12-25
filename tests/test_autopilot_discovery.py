@@ -4,6 +4,7 @@ there, says what is missing while somebody works on it, and stops with a reason 
 import json
 import threading
 from functools import partial
+from importlib import resources
 
 import pytest
 
@@ -23,6 +24,10 @@ def flow(tmp_path, repo, monkeypatch):
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
         f.script.on.update({"analyst": _analyst_script, "architect": _architect_script, "lead": _lead_script})
         yield f
+
+
+def template_role(name):
+    return resources.files("moshpit").joinpath("template", "default", "roles", f"{name}.md").read_text()
 
 
 def autonomous(f):
@@ -600,3 +605,27 @@ def test_a_cut_of_an_idle_run_holds_nothing(ready):
     f.until(lambda: not mgr.role_busy("demo", "analyst"), "idle")
     f.ok(f.post(f"/runs/{run}/interrupt"), 202)
     assert held_by(f) is None and not mgr.live["demo", run].cut_by_person
+
+
+def test_the_lead_rejects_what_the_crew_can_repair(ready):
+    f = ready
+    role = template_role("lead")
+    assert "reject the gate: the reason names each failed check and what to change" in role
+    assert "Escalate only what a person must decide" in role
+    advance(f)
+    turns = {"analyst": [], "architect": []}
+
+    def keep(name):
+        async def turn(client, text, tools):
+            turns[name].append(text)
+
+        return turn
+
+    f.script.on.update({name: keep(name) for name in turns})
+    engine = f.c.app.state.runs.gate
+    engine.flow = f.c.app.state.flow
+    lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+    reason = "task_size failed: T3 is 60 h, split it."
+    f.c.portal.call(partial(engine.decide, f.approvals("phase")[0]["id"], "reject", reason, lead, project_id="demo"))
+    f.until(lambda: all(turns.values()), "both are woken")
+    assert all(reason in got[0] for got in turns.values())
