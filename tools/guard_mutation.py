@@ -20,10 +20,10 @@ How a guard is removed: the `raise` or `assert` statement, or the body statement
 
 Which tests run, nearest first, stopping at the first failure: the test functions the branch adds or changes, then
 tests/test_<module>.py of the guard's file (and tests/test_<module>_*.py), then the other files tools/select_tests.py
-picks (tests that import the guard's file or name it). Of those other files at most FAR_CAP run: the ones that mention
-the guard's function or class most (for a private function, also the functions of its module that call it). When none
-mentions any, all of them run. A guard only a left-out file would catch is reported as surviving, never as caught; the
-report line says how many of the files ran. No test at all: the guard is reported as NO TEST. Every mutant
+picks (tests that import the guard's file or name it). Of those other files FAR_CAP run: first the ones that mention
+the guard's function or class most (for a private function, also the functions of its module that call it), then others
+up to the cap. When none mentions any, all of them run. When files were left out and no test failed, the guard is "not
+checked (files left out)", not surviving: a left-out file may be its test. No test at all: the guard is reported as NO TEST. Every mutant
 runs on its own through scripts/test.sh; the file is restored between mutants. A failed test counts only if it passes
 in the same run on the unchanged copy (same files, same order); if it does not, the guard is "cannot mutate". The
 changed tests run first for every guard, so they may only add a catch: any other end of theirs is left to the later
@@ -292,25 +292,25 @@ def names_near(source: str, line: int) -> set[str]:
 
 
 def narrow(files: list[str], names: set[str], read: Callable[[str], str]) -> list[str]:
-    """At most FAR_CAP of `files`: those that mention the most of `names`, then mention them most often. All of them
-    when they are few, or when none mentions any."""
+    """FAR_CAP of `files`: those that mention the most of `names`, then mention them most often, then the others in
+    their order. All of them when they are few, or when none mentions any."""
     if len(files) <= FAR_CAP or not names:
         return files
     word = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b")
     found = {f: word.findall(read(f)) for f in files}
     ranked = sorted((f for f in files if found[f]), key=lambda f: (-len(set(found[f])), -len(found[f]), f))
-    return ranked[:FAR_CAP] or files
+    return (ranked + [f for f in files if not found[f]])[:FAR_CAP] if ranked else files
 
 
 def stages(path: str, changed: list[str], related: list[str], names: set[str],
            read: Callable[[str], str]) -> tuple[list[list[str]], str]:
-    """(what to run for a guard of `path`, nearest first: the changed tests, the module's own files, the rest; a note
-    when not all of the rest runs)."""
+    """(what to run for a guard of `path`, nearest first: the changed tests, the module's own files, the rest; which
+    part of the rest runs when not all of it does)."""
     stem = Path(path).stem
     own = [f for f in related if Path(f).name == f"test_{stem}.py" or Path(f).name.startswith(f"test_{stem}_")]
     far = [f for f in related if f not in own]
     near = narrow(far, names, read)
-    note = f" ({len(near)} of {len(far)} further test files ran)" if len(near) < len(far) else ""
+    note = f"{len(near)} of the {len(far)} further test files" if len(near) < len(far) else ""
     return [group for group in (changed, own, near) if group], note
 
 
@@ -628,8 +628,12 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                     continue
                 verdict = found
                 break
-            if verdict is None:
-                survived(guard, "SURVIVED", "no related test fails without it" + left_out)
+            if verdict is None and left_out and exemption(body, guard) is None:
+                say("not checked (files left out)", where, guard.text, f"no test fails among {left_out}; add a test in "
+                    "this pull request or an exemption line")
+                incomplete += 1
+            elif verdict is None:
+                survived(guard, "SURVIVED", "no related test fails without it")
             elif verdict[0] == "caught":
                 caught += 1
                 say("caught", where, guard.text)

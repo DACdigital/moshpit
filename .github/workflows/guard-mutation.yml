@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
+      max-parallel: 3  # the required jobs share the runners
       matrix:
         part: ${{ fromJSON(needs.pick.outputs.parts) }}
     steps:
@@ -122,7 +123,16 @@ jobs:
             grep '^guard-mutation' "$RUNNER_TEMP/guard.txt" || echo "no report: see the job log"
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" = 0 ] && ! grep -q '^guard-mutation: PASS' "$RUNNER_TEMP/guard.txt"; then status=1; fi
           exit "$status"
+      - name: Keep this part's report for the result job
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: guard-mutation-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/guard.txt
+          retention-days: 7  # a re-run of one red part, days later, still needs the others' reports
+          overwrite: true  # a re-run of this part replaces it
 
   guard-mutation:
     # Red for a survived or not-checked guard in any part, and for a part or a pick that did not run to its end.
@@ -131,12 +141,33 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.pick.outputs.of != '' && needs.pick.outputs.of != '0'
+        with:
+          pattern: guard-mutation-part-*
+          path: reports
       - name: Every part passed
+        if: always()
         env:
           PICK: ${{ needs.pick.result }}
           COUNT: ${{ needs.pick.outputs.count }}
+          OF: ${{ needs.pick.outputs.of }}
           PARTS: ${{ needs.part.result }}
         run: |
-          echo "pick: $PICK, guards: $COUNT, parts: $PARTS"
+          echo "pick: $PICK, guards: $COUNT, parts: $PARTS" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$PICK" = success
+          bad=0
+          for k in $(seq "$OF"); do
+            report="reports/guard-mutation-part-$k/guard.txt"
+            if [ ! -f "$report" ]; then
+              echo "part $k: no report (cancelled, timed out or stopped before it ran the check)" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif ! grep -q '^guard-mutation: PASS' "$report"; then
+              last="$(grep '^guard-mutation' "$report" | tail -n 1 || true)"
+              echo "part $k: ${last:-no PASS line}" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              continue
+            fi
+            bad=1
+          done
+          test "$bad" = 0
           test "$COUNT" = 0 || test "$PARTS" = success
