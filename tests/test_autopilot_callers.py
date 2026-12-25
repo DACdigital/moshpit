@@ -7,8 +7,8 @@ import pytest
 from moshpit.workers.base import AuthStatus
 from tests.autopilot_world import SWITCH
 from tests.flow_env import make_api
-from tests.test_autopilot_advance import (advance, auto, autonomous, busy_designer, designers, draws, flow,  # noqa: F401
-                                          gates, rows, stop_designer, told)
+from tests.test_autopilot_advance import (advance, autonomous, busy_designer, designers, draws, flow, gates,  # noqa: F401
+                                          goes_on, rows, stop_designer, told)
 from tests.test_autopilot_failed_runs import crashes, gave_up
 from tests.test_autopilot_no_run import sql_now
 from tests.test_autopilot_turns import tries
@@ -50,8 +50,8 @@ def server(tmp_path, repo, monkeypatch):
     return start
 
 
-def test_after_a_run_end_the_next_step_follows(auto):
-    f = auto
+def test_after_a_run_end_the_next_step_follows(goes_on):
+    f = goes_on
     f.script.on["designer"] = draws
     advance(f)
     f.until(lambda: gates(f), "the design gate")
@@ -59,8 +59,8 @@ def test_after_a_run_end_the_next_step_follows(auto):
     assert len(gates(f)) == 1 and designers(f) == 1
 
 
-def test_a_crash_is_tried_again_until_moshpit_gives_up(auto):
-    f = auto
+def test_a_crash_is_tried_again_until_moshpit_gives_up(goes_on):
+    f = goes_on
     f.script.on["designer"] = crashes
     advance(f)
     f.until(lambda: gave_up(f), "gave up")
@@ -69,8 +69,8 @@ def test_a_crash_is_tried_again_until_moshpit_gives_up(auto):
 
 
 @pytest.mark.parametrize("queued", [False, True], ids=["at once", "from the queue"])
-def test_a_start_that_failed_is_tried_again(auto, queued):
-    f = auto
+def test_a_start_that_failed_is_tried_again(goes_on, queued):
+    f = goes_on
     mgr = f.c.app.state.runs
     refuse_starts(f)
     if queued:
@@ -133,6 +133,23 @@ def test_a_tick_that_fails_is_not_the_last(server, caplog):
         release.set()
 
 
+def test_an_autonomous_flow_that_cannot_be_read_does_not_stop_the_dispatcher(server):
+    client, f = server(tick_s=0.02)
+    release = busy_designer(f)
+    flow = client.app.state.flow
+    asked = []
+    with client:
+        async def broken():
+            raise RuntimeError("the database is busy")
+        flow.go_on = broken
+        was = flow.dispatcher.poke
+        flow.dispatcher.poke = lambda pid: asked.append(pid) or was(pid)
+        sql_now(f, "INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, created_by, created_at) SELECT"
+                   " 'demo', 'T-9', 't9', 'build', 'x', 'ready', 'b', 'm', 't'")
+        f.until(lambda: len(asked) > 1, "the dispatcher looks at ready tasks at each tick")
+        release.set()
+
+
 def test_the_error_of_one_project_stops_neither_the_others_nor_the_server_start(server, tmp_path, caplog):
     client, f = server()
     release = busy_designer(f)
@@ -159,6 +176,41 @@ def test_with_the_switch_off_nothing_goes_on(server, monkeypatch):
         assert f.post("/design/start").status_code < 500
         settled(f)
         assert designers(f) == 1 and tries(f) == []
+
+
+@pytest.mark.parametrize("off", ["switch off", "supervised"])
+def test_no_background_step_is_made_where_moshpit_has_no_step(goes_on, monkeypatch, off):
+    f = goes_on
+    flow = f.c.app.state.flow
+    settled(f)
+
+    async def made():
+        before = set(flow.background)
+        await flow.go_on()
+        return len(set(flow.background) - before)
+    if off == "switch off":
+        monkeypatch.setattr(SWITCH, False)
+    else:
+        f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+        settled(f)
+    assert f.c.portal.call(made) == 0
+
+
+def test_no_second_run_starts_while_the_end_of_the_first_is_not_stored(goes_on):
+    f = goes_on
+    mgr = f.c.app.state.runs
+    mgr.db_retry_s = 0.05
+    sql_now(f, "CREATE TRIGGER busy BEFORE UPDATE ON run WHEN NEW.status = 'failed' BEGIN INSERT INTO nowhere VALUES (1); END")
+    f.script.on["designer"] = crashes
+    advance(f)
+    f.until(lambda: not f.c.app.state.flow.live_run("demo", "designer"), "the designer has crashed")
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    advance(f)
+    assert designers(f) == 1
+    sql_now(f, "DROP TRIGGER busy")
+    f.until(lambda: gave_up(f), "gave up")
+    settled(f)
+    assert designers(f) == len(tries(f)) == 3
 
 
 def test_the_whole_way_with_a_restart_ends_in_one_give_up(server):
@@ -206,8 +258,8 @@ def test_the_whole_way_with_a_restart_ends_in_one_give_up(server):
 
 
 @pytest.mark.parametrize("hold", ["killed", "paused", "designer stopped", "turn cut"])
-def test_the_card_does_not_say_moshpit_goes_on_while_nothing_will_start(auto, hold):
-    f = auto
+def test_the_card_does_not_say_moshpit_goes_on_while_nothing_will_start(goes_on, hold):
+    f = goes_on
     assert card(f)[0] == "moshpit goes on"
     if hold == "killed":
         assert f.c.post("/v1/stop-all").status_code == 200

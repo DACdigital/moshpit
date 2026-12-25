@@ -27,10 +27,20 @@ def flow(tmp_path, repo, monkeypatch):
 
 
 @pytest.fixture
-def auto(flow, monkeypatch):
+def goes_on(flow, monkeypatch):
+    """The autonomous flow is on: the next step follows by itself."""
     monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
     autonomous(flow)
     return flow
+
+
+@pytest.fixture
+def auto(goes_on):
+    """The same with its callers off: nothing takes a step but the test, which calls `advance` for each one."""
+    async def nobody_calls():
+        pass
+    goes_on.c.app.state.flow.go_on = nobody_calls
+    return goes_on
 
 
 def autonomous(f):
