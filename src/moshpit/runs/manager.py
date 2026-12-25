@@ -518,6 +518,11 @@ class _Live:
     def agent_id(self) -> str:
         return self.entry.agent_id
 
+    @property
+    def settled(self) -> bool:
+        """The turn ends on its own: no person cut or stopped it, and no question is open."""
+        return not (self.cut_by_person or self.exit_reason or self.asks)
+
 
 
 WINDOW_JITTER_S = 600.0  # resets_at of one window differs by a second or so between polls
@@ -2285,7 +2290,7 @@ class RunManager:
     async def _on_turn_end(self, live: _Live, d: dict) -> None:
         live.turn_active = False
         # Read only here and cleared by the next send: this handler runs again when the database is busy.
-        settled = not (live.cut_by_person or live.exit_reason or live.asks)  # the turn ended on its own, no question
+        settled = live.settled  # read before anything below changes it
         failed = bool(d.get("is_error"))
         ctx = d.get("context")
         if ctx:
@@ -2402,7 +2407,7 @@ class RunManager:
             await asyncio.sleep(self.done_grace)
             if (live.project_id, live.run_id) in self.live and not live.paused:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
-                settled = not (live.cut_by_person or live.exit_reason or live.asks)
+                settled = live.settled
                 await self._complete(live)
                 self._design_turn_over(live, settled, False)  # not even the interrupt may bring a turn end
         t = asyncio.create_task(watch())

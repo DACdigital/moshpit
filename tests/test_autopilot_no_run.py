@@ -182,18 +182,19 @@ def test_a_run_a_person_stopped_in_its_turn_is_not_a_try(auto):
 
 def test_a_done_run_a_person_cut_is_not_judged_when_moshpit_closes_it(auto):
     f = auto
-    f.c.app.state.runs.done_grace = 1.0
+    f.c.app.state.runs.done_grace = 0.2
     release, held = threading.Event(), []
 
     async def hangs(client, text, tools):
         await draws(client, text, tools)
-        await tools.done("drawn", [])
         held.append(text)
+        await until_async(lambda: client.interrupted, "the person cut the turn")
+        await tools.done("drawn", [])  # after the cut: no race with the close
         await hold_open(release)
 
     f.script.on["designer"] = hangs
     advance(f)
-    f.until(lambda: held, "done called")
+    f.until(lambda: held, "drawn")
     try:
         f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/interrupt"), 202)
         over(f)
