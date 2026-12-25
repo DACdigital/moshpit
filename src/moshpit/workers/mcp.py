@@ -8,13 +8,13 @@ from typing import Any, Protocol
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from moshpit.gates.routing import AGENT_KINDS, OWNER_RESERVED
+from moshpit.gates.routing import KINDS_TEXT
 from moshpit.privacy import agent_error
 
-ASKABLE_KINDS = (*sorted(AGENT_KINDS), *sorted(OWNER_RESERVED))
-KIND_HELP = ("Set kind: how (a technical choice), what or why (scope and purpose) if the lead can answer; or outward, "
-             "budget_limits, goal_change, security_exception, legal, irreversible if only the owner may decide. "
-             "Without a kind the question goes to the owner.")
+KIND_HELP = f"Always set kind: {KINDS_TEXT}. A call without a kind is refused."
+# not an enum and not required in the schema: the server would refuse with its own text, again and again, and the
+# question would reach nobody. The handler asks for the kind (gates.questions.needs_kind).
+KIND = {"description": "One of the kinds in the tool text."}
 
 
 class RunTools(Protocol):
@@ -121,7 +121,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
               "question": {"type": "string"},
               "options": {"type": "array", "items": {"type": "string"}},
               "recommendation": {"type": "string"},
-              "kind": {"type": "string", "enum": list(ASKABLE_KINDS)}}, "required": ["question"]})
+              "kind": KIND}, "required": ["question"]})
     async def ask(args):
         return await guarded(tools.ask, args["question"], args.get("options") or [],
                              args.get("recommendation"), args.get("kind"))
@@ -154,7 +154,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
               "question": {"type": "string"}, "context": {"type": "string"},
               "options": {"type": "array", "items": {"type": "string"}},
               "recommendation": {"type": "string"}, "blocking": {"type": "boolean"},
-              "kind": {"type": "string", "enum": list(ASKABLE_KINDS)}},
+              "kind": KIND},
            "required": ["question"]})
     async def ask_po(args):
         return await guarded(tools.ask_po, args["question"], args.get("context") or "", args.get("options") or [],
@@ -506,7 +506,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
                   "type": "object", "properties": {
                       "question": {"type": "string"}, "why": {"type": "string"}, "suggested_answer": {"type": "string"},
                       "options": {"type": "array", "items": {"type": "string"}},
-                      "kind": {"type": "string", "enum": list(ASKABLE_KINDS)}},
+                      "kind": KIND},
                   "required": ["question", "why", "suggested_answer"]}}}, "required": ["questions"]})
         async def ask_batch(args):
             return await guarded(tools.ask_batch, args.get("questions"))

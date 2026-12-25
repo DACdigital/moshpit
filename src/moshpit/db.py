@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -145,6 +145,8 @@ def init_db(path: Path | str) -> None:
                 migrate_repo_commands(conn)
             if current < 33:
                 migrate_settings(conn)
+            if current < 36:
+                migrate_run_tasks(conn)
             _widen_checks(conn, schema)
             conn.executescript(schema)  # indexes and triggers of rebuilt tables
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
@@ -170,7 +172,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v32 adds repo_command (a new table) and fills it (see migrate_repo_commands).
     v33 adds proposals for sandbox_hosts and seat_owner (data only, see migrate_settings).
     v34 adds review.rework.
-    v35 adds team_finding (a new table only)."""
+    v35 adds team_finding (a new table only).
+    v36 adds run.task_id (see migrate_run_tasks)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -197,7 +200,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("task", "forge_error", "TEXT"), ("task", "forge_claimed_at", "TEXT"),
                                 ("discovery", "lead_silent", "INTEGER NOT NULL DEFAULT 0"),
                                 ("approval", "lead_at", "TEXT"),  # v27
-                                ("review", "rework", "INTEGER NOT NULL DEFAULT 0")):  # v34
+                                ("review", "rework", "INTEGER NOT NULL DEFAULT 0"),  # v34
+                                ("run", "task_id", "TEXT")):  # v36
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted
@@ -228,6 +232,19 @@ def migrate_project_types(conn: sqlite3.Connection) -> None:
     from moshpit.project_types import dump_stored, parse_stored
     for pid, value in conn.execute("SELECT project_id, project_type FROM discovery").fetchall():
         conn.execute("UPDATE discovery SET project_type = ? WHERE project_id = ?", (dump_stored(parse_stored(value)), pid))
+
+
+def migrate_run_tasks(conn: sqlite3.Connection) -> None:
+    """v36: link older runs to their task where the reviews and approvals that name the run agree on one task. A lead
+    run stays unlinked: the lead asks about tasks it does not work on."""
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks it
+    lead = "p.lead_role" if "lead_role" in have else "NULL"
+    conn.execute(
+        "UPDATE run SET task_id = (SELECT MIN(task_id) FROM ("
+        "   SELECT project_id, run_id, task_id FROM review UNION SELECT project_id, run_id, task_id FROM approval) x"
+        "  WHERE x.project_id = run.project_id AND x.run_id = run.id HAVING COUNT(DISTINCT x.task_id) = 1)"
+        " WHERE task_id IS NULL AND NOT EXISTS (SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id"
+        f"  WHERE a.project_id = run.project_id AND a.id = run.agent_id AND a.role_id = {lead})")
 
 
 MIGRATED_REASON = "migrated: not approved"

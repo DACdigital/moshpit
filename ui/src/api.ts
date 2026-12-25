@@ -231,7 +231,7 @@ export interface DesignVersion {
   version: number; accepted: boolean; created_at: string; screens: DesignScreen[]; comments_open: number; comments_total: number
   feasibility?: { verdict: string; notes: string } | null
 }
-export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[] }
+export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null }
 export interface DesignComment { uid: string; screen: string; x: number; y: number; text: string; status: string; version: number; author?: string }
 export interface ProjectType { id: string; name: string; description: string }
 export interface CreateProjectBody {

@@ -13,7 +13,7 @@ from tests.test_approvals import LEAD, DEV, set_rules
 
 AGENT_KINDS = ("how", "what", "why")
 RESERVED = ("outward", "budget_limits", "goal_change", "security_exception", "legal", "irreversible")
-NOT_CLASSIFIED = "not classified"
+NOT_CLASSIFIED = "the agent did not say what kind of question this is"
 QUESTION_GATES = ("stuck", "question")
 
 
