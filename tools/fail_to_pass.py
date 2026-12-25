@@ -16,9 +16,12 @@ Run: scripts/fail-to-pass.sh [--base origin/main] [--head HEAD] [--pr N | --pr-b
 
 The report is markdown. It goes to stdout and is appended to --summary (default $GITHUB_STEP_SUMMARY).
 Exit 0: exempt, or every test failed on base (or failed by import) and passes on head. Exit 1: a test passed on
-base without an exemption, or a test fails on head. Exit 2: the tool could not run.
+base without an exemption, or a test is skipped on one side only, or a test fails on head. Exit 2: the tool could not run.
+A skipped test did not run. Skipped on base and on head: listed as "not run here" with the reason, and the check stays
+green. Skipped on one side only: suspect, unless it fails on head. An expected failure (xfail) is not a skip.
 A test file that runs longer than 300 s (env FAIL_TO_PASS_FILE_TIMEOUT) is cut off; its tests get "error (hang)".
-Granularity: a test function, with all its parametrized cases. A test counts as failed on base if any case failed.
+Granularity: a test function, with all its parametrized cases. A test counts as failed on base if any case failed,
+and as skipped only if every case was skipped.
 """
 
 import argparse
@@ -133,7 +136,7 @@ def run_pytest(cwd: Path, ids: list[str], pythonpath: Path | None, temp: Path) -
 
 
 def run_pytest_file(cwd: Path, ids: list[str], pythonpath: Path | None, temp: Path) -> dict[str, tuple[str, str]]:
-    """Run the node ids of one file. Returns id -> (outcome, detail); outcome is passed, failed, import, error or "error (hang)"."""
+    """Run the node ids of one file. Returns id -> (outcome, detail); outcome is passed, failed, skipped, import, error or "error (hang)"."""
     timeout = file_timeout()
     env = dict(os.environ)
     if pythonpath is not None:
@@ -162,29 +165,48 @@ def run_pytest_file(cwd: Path, ids: list[str], pythonpath: Path | None, temp: Pa
         return parse_result(xml, ids)
 
 
+def first_line(text: str) -> str:
+    return text.strip().splitlines()[0][:160] if text.strip() else ""
+
+
+def skip_reason(skip: ET.Element, whole_module: bool) -> str:
+    # for a module that skips as a whole, the reason is only in the text: "('path', line, 'Skipped: reason')"
+    reason = ast.literal_eval(skip.text or "")[2] if whole_module else skip.get("message") or ""
+    return first_line(reason.removeprefix("Skipped: "))
+
+
 def parse_result(xml: Path, ids: list[str]) -> dict[str, tuple[str, str]]:
     out: dict[str, tuple[str, str]] = {}
-    broken_files: dict[str, tuple[str, str]] = {}
+    whole_files: dict[str, tuple[str, str]] = {}  # modules that did not collect, or skipped as a whole
     for case in ET.parse(xml).getroot().iter("testcase"):
         bad = case.find("failure")
         if bad is None:
             bad = case.find("error")
+        skip = case.find("skipped")
+        if skip is not None and skip.get("type") == "pytest.xfail":
+            skip = None  # an expected failure did run
         classname, name = case.get("classname", ""), case.get("name", "")
+        # pytest reports a module with no class name
+        module = name if name.endswith(".py") else name.replace(".", "/") + ".py"
         if bad is None:
+            if skip is not None and not classname:
+                whole_files[module] = ("skipped", skip_reason(skip, True))
+                continue
             nid = case_to_id(classname, name)
-            out.setdefault(nid, ("passed", ""))
+            if skip is not None:
+                out.setdefault(nid, ("skipped", skip_reason(skip, False)))
+            elif out.get(nid, ("skipped", ""))[0] == "skipped":  # a case that ran counts over a skipped one
+                out[nid] = ("passed", "")
             continue
         text = (bad.get("message") or "") + (bad.text or "")
-        if not classname:  # pytest reports a module that did not collect with no class name
-            kind = "import" if IMPORT_RE.search(text) else "error"
-            broken_files[name if name.endswith(".py") else name.replace(".", "/") + ".py"] = (kind, text.strip().splitlines()[0][:160] if text.strip() else "")
+        if not classname:
+            whole_files[module] = ("import" if IMPORT_RE.search(text) else "error", first_line(text))
             continue
-        nid = case_to_id(classname, name)
-        out[nid] = ("failed", text.strip().splitlines()[0][:160] if text.strip() else "")
+        out[case_to_id(classname, name)] = ("failed", first_line(text))
     for i in ids:
         f = i.split("::")[0]
-        if f in broken_files:
-            out[i] = broken_files[f]
+        if f in whole_files:
+            out[i] = whole_files[f]
         elif i not in out:
             out[i] = ("error", "no result (not collected)")
     return out
@@ -216,13 +238,16 @@ def build_report(mb: str, rows: list[dict], exempt: dict[str, str], note: str = 
     lines += ["| Test | On base | On head |", "|---|---|---|"]
     for r in rows:
         base = {"failed": "failed (good)", "passed": "PASSED (suspect)", "import": "fails by import (look)",
-                "error": "error (not a test failure)", HANG: HANG}[r["base"][0]]
+                "error": "error (not a test failure)", "skipped": "skipped", HANG: HANG}[r["base"][0]]
         if r["id"] in exempt:
             base += " - exempt"
         lines.append(f"| `{r['id']}` | {base} | {r['head'][0]} |")
-    bad = [r for r in rows if r["head"][0] != "passed"]
-    suspect = [r for r in rows if r["base"][0] in ("passed", "error", HANG) and r["id"] not in exempt]
-    imports = [r for r in rows if r["base"][0] == "import" and r["id"] not in exempt]
+    bad = [r for r in rows if r["head"][0] not in ("passed", "skipped")]
+    not_run = [r for r in rows if r["base"][0] == r["head"][0] == "skipped"]
+    one_sided = [r for r in rows if r not in bad and (r["base"][0] == "skipped") != (r["head"][0] == "skipped")]
+    suspect = [r for r in rows if (r in one_sided or r["base"][0] in ("passed", "error", HANG))
+               and r["id"] not in exempt]
+    imports = [r for r in rows if r["base"][0] == "import" and r not in one_sided and r["id"] not in exempt]
     used = [r for r in rows if r["id"] in exempt]
     lines.append("")
     for r in used:
@@ -230,16 +255,25 @@ def build_report(mb: str, rows: list[dict], exempt: dict[str, str], note: str = 
     unused = [i for i in exempt if i not in {r["id"] for r in rows}]
     for i in unused:
         lines.append(f"- Exemption not used (no such changed test): `{i}`: {exempt[i]}")
+    for r in not_run:
+        lines.append(f"- Not run here: `{r['id']}`: {r['head'][1]}")
     for r in imports:
         lines.append(f"- Fails by import on base: `{r['id']}` ({r['base'][1]}). The test needs a name that is new in this PR. A reviewer must look.")
     for r in suspect:
-        why = "passes on base: it does not pin the change" if r["base"][0] == "passed" else f"base run broke ({r['base'][0]}): {r['base'][1]}"
+        if r in one_sided:
+            side = "base" if r["base"][0] == "skipped" else "head"
+            why = f"skipped on {side} only ({r[side][1]})"
+        elif r["base"][0] == "passed":
+            why = "passes on base: it does not pin the change"
+        else:
+            why = f"base run broke ({r['base'][0]}): {r['base'][1]}"
         lines.append(f"- **Suspect:** `{r['id']}` {why}. Fix the test, or add a PR body line `fail-to-pass exempt: {r['id']}: <reason>`.")
     for r in bad:
         lines.append(f"- **Fails on head:** `{r['id']}` {r['head'][1]}")
     failed = sum(r["base"][0] == "failed" for r in rows)
     lines += ["", f"Result: {len(rows)} tests; {failed} failed on base; {len(suspect)} suspect; {len(imports)} fail by import; "
-                  f"{len(used)} exempt; {len(bad)} fail on head.", "", LIMITS]
+                  f"{len(used)} exempt; {len(bad)} fail on head; "
+                  f"{len(not_run)} not run here.", "", LIMITS]
     return "\n".join(lines) + "\n", 1 if (suspect or bad) else 0
 
 
