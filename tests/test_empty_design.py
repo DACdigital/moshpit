@@ -99,6 +99,7 @@ def test_no_start_is_offered_while_a_designer_run_is_there(flow, how):
         refused = f.post("/design/start").json()["error"]
         assert (refused["code"], refused["message"]) == ("DESIGN_STARTED", why)
         assert "Runs" in why and "request-changes" not in why
+        assert ("still open" if how == "idle" else "working or waiting") in why
         card = next_action(f)["action"]
         if how == "idle":
             assert card["title"] == "The designer saved no screen"
@@ -132,3 +133,10 @@ def test_a_version_emptied_after_its_gate_was_raised_is_not_approved(flow, who):
         assert approvals.get(c, "demo", aid)["status"] == "open"
         approvals.decide(c, f.c.app.state.bus, "demo", aid, "reject", note="nothing there", **by)
     assert f.sql("SELECT current_phase FROM project")[0]["current_phase"] == "design"
+
+
+def test_a_designer_run_without_a_version_does_not_claim_one(flow):
+    f = flow
+    agent = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'designer'")[0]["id"]
+    f.c.portal.call(f.c.app.state.runs.start_phase_run, "demo", agent, "look around")
+    assert f.get("/design").json()["start_refused"] is None
