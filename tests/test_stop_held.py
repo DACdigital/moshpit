@@ -377,11 +377,16 @@ def test_a_challenge_no_agent_can_take_is_still_a_failed_step(env):  # noqa: F81
         discovery.write_challenge(env.conn, env.bus, project, role, "t", "ok", actor_id="A-01")
     env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND role_id = 'analyst'")
     env.conn.commit()
+    want_a_verdict(env)
 
     async def go():
+        flow = flow_of(env)
+        env.mgr.flow = flow
         with pytest.raises(GateError) as refused:
-            await flow_of(env)._start_verdict("demo")
+            await flow._start_verdict("demo")
         assert refused.value.code == "NO_AGENT"
+        assert runs(env) == [LEAD_RUN]  # the lead is asked all the same, so the stage has someone to wait for
+        await env.mgr.stop_all()
 
     asyncio.run(go())
 
