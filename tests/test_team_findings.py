@@ -259,6 +259,13 @@ def test_a_second_send_keeps_the_good_note_of_the_first_when_it_has_none(flow):
     assert [r["state"] for r in rows(flow)] == ["active"]
 
 
+def test_an_empty_second_list_says_that_nothing_is_new(flow):
+    switch_on(flow)
+    _, answers, _, _ = send(flow, [GOOD, "nice"], [])
+    assert answers[1] == "ok. No new team notes. Stop now."
+    assert [r["state"] for r in rows(flow)] == ["active"]
+
+
 def test_a_done_without_notes_leaves_the_try_open(flow):
     switch_on(flow)
     _, answers, reviews, _ = send(flow, "nice", None, [GOOD])

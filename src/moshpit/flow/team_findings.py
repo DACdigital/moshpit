@@ -131,7 +131,7 @@ def save(conn: sqlite3.Connection, repo: str, task: dict, *, run_id: str, agent_
         status = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()[0]
         if status in CLOSED or not good:
             conn.rollback()
-            return _refusal(["the task is closed"] if status in CLOSED else refused)
+            return _refusal(["the task is closed"] if status in CLOSED else refused) or "No new team notes."
     conn.execute("UPDATE team_finding SET state = 'replaced', state_by = ? WHERE project_id = ? AND task_id = ?"
                  " AND state = 'active' AND base_commit IS NULL", (agent_id, pid, tid))
     count = conn.execute("SELECT COUNT(*) FROM team_finding WHERE project_id = ?", (pid,)).fetchone()[0]
