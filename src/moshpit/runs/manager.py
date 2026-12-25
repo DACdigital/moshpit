@@ -412,6 +412,9 @@ def _env_cap() -> int | None:
 
 
 ANSWERED = ("assistant_text", "tool_call", "question", "permission_request")  # the worker read what it was given
+# Claude's own question tool carries no kind of question, so only a person could answer it
+ASK_WITH_KIND = ("Not asked: this project runs in autonomous mode. Use moshpit_ask with a kind instead, one call for "
+                 "each question.")
 
 
 def _refs(messages: list[dict]) -> list[str]:
@@ -2060,13 +2063,16 @@ class RunManager:
         payload = dict(ev.data)
         if kind == "system":
             payload["event"] = ev.kind
+        refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
+        if refusal:
+            payload["handed_back"] = True
         self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
         self._event(live, None, kind, payload)
         d = ev.data
         if ev.kind == "started":
             self._set_run(live.project_id, live.run_id, worker_version=d.get("version"))
         elif ev.kind in ("permission_request", "question"):
-            t = asyncio.create_task(self._gate_request(live, ev))
+            t = asyncio.create_task(self._gate_request(live, ev, refusal))
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
         elif ev.kind == "usage":
@@ -2083,8 +2089,25 @@ class RunManager:
 
     # gates -----------------------------------------------------------------------------------
 
-    async def _gate_request(self, live: _Live, ev: WorkerEvent) -> None:
+    def _autonomy(self, project_id: str) -> str | None:
+        with self._db() as c:
+            row = c.execute("SELECT autonomy FROM project WHERE id = ?", (project_id,)).fetchone()
+        return row and row[0]
+
+    def _question_refusal(self, project_id: str) -> Decision | None:
+        """The answer to the built-in question tool when no person may be asked. Read now: the mode can change."""
+        try:
+            autonomous = self._autonomy(project_id) == "autonomous"
+        except Exception as ex:  # the call is still answered, or the run would wait for ever
+            return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
+        return Decision(False, ASK_WITH_KIND) if autonomous else None
+
+    async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None) -> None:
         d = ev.data
+        if refusal:
+            with contextlib.suppress(UnknownRequest):
+                await self.adapter.answer(live.run_handle, d["request_id"], refusal)
+            return
         if ev.kind == "question":
             point, action = "stuck", {"questions": d["questions"]}
         elif d["tool"] == "ExitPlanMode":
