@@ -45,19 +45,23 @@ def lead_retries(c: sqlite3.Connection, pid: str, tid: str) -> int:
 
 def changes_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """The "changes" verdicts on this task since the count was last set to zero: by an approve, by the lead's retry,
-    by anything a person did to the task, or by a replan of its item. What moshpit does on its own does not."""
+    by anything a person did to the task, or by the first replan of its item for a proposal (a person approved the
+    proposal; starting its replan again does not count). What moshpit does on its own does not. The reports of one
+    reviewer run are one review."""
     item = c.execute("SELECT item_id FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()["item_id"]
-    n = 0
-    for r in c.execute("SELECT action, actor_type, detail FROM audit_event WHERE project_id = ? AND"
+    first = {r[0] for r in c.execute("SELECT MIN(id) FROM audit_event WHERE project_id = ? AND action = ?"
+                                     " GROUP BY object_id", (pid, replan.ACTION))}
+    runs: set = set()
+    for r in c.execute("SELECT id, action, actor_type, detail FROM audit_event WHERE project_id = ? AND"
                        " ((object_type = 'task' AND object_id = ?) OR action = ?) ORDER BY id DESC",
                        (pid, tid, replan.ACTION)):
         d = json.loads(r["detail"] or "{}")
         if r["action"] == "reported review":
             if d.get("verdict") != "changes":
                 break
-            n += 1
+            runs.add(d.get("run") or r["id"])
         elif r["actor_type"] == "human" or (r["action"] == "review retried" and r["actor_type"] == "agent"):
             break
-        elif r["action"] == replan.ACTION and item in d.get("items", []):
+        elif r["id"] in first and item in d.get("items", []):
             break
-    return n
+    return len(runs)

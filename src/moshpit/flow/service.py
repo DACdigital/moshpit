@@ -23,7 +23,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
+from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
@@ -2009,17 +2009,20 @@ class FlowService:
             c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at,"
                       " rework) VALUES (?,?,?,?,?,?,?,?,?)",
                       (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now(), int(rework)))
-            audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean)},
+            audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean), "run": run_id},
                          actor_type="agent", actor_id=agent_id)
             rounds = retry.changes_in_a_row(c, pid, tid)
             c.commit()
         publish(self.bus, pid, "review", task_id=tid, event="reported", verdict=verdict)
         self.post_held(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean})
         if verdict == "changes" and rounds >= retry.ROUNDS_CAP:
-            last = [f"- {f['severity']}, {f['file']}:{f['line']}: {f['text']}" for f in clean if f["severity"] != "nit"]
+            last = [f"- {f['severity']}, {f['file']}{f':{line}' if (line := f['line']) else ''}: {f['text']}"
+                    for f in clean if f["severity"] != "nit"]
+            # the reviewer's own words go to the lead: tokens, passwords and paths are hidden before the cut
+            said = safe_text("\n".join(["\nLast findings:", *(last or [summary])]), secrets=True)
             self._spawn(self.review_step_failed(  # not sent back again: stuck on the review step, which can be retried
                 pid, tid, "REVIEW_ROUNDS", f"{rounds} reviews in a row asked for changes",
-                notice="\n".join(["\nLast findings:", *(last or [summary])])[:2000]))
+                notice=said if len(said) <= 2000 else said[:2000] + " (cut)"))
             return "ok. Too many reviews in a row asked for changes: the task stops and the lead is told."
         if verdict == "changes":
             self._spawn(self._send_back(pid, tid, f"The review of {tid} asked for changes."))  # the findings: builder_prompt
