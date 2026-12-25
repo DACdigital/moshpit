@@ -136,7 +136,7 @@ def test_done_after_every_save_was_refused_is_a_try_and_the_designer_starts_agai
     over(f)
     assert f.sql("SELECT status FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')"
                  )[0]["status"] == "finished"
-    assert tries(f) == ["the designer's turn ended without a screen"]
+    assert tries(f) == ["the designer's turn ended without a screen. It said: Blocked: no screens saved"]
     assert f.sql("SELECT 1 FROM audit_event WHERE action = 'design version finished'") == []
     advance(f)
     assert designers(f) == 2

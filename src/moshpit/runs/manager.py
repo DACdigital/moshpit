@@ -457,6 +457,7 @@ class _Live:
     handle: RunHandle | None = None
     driver: asyncio.Task | None = None
     done: bool = False
+    said: str = ""  # the summary of its done call: a designer's is the reason of a failed try
     note_path: str | None = None
     team_notes: tuple[str, list[str]] = ("", [])  # the block for the run that takes over, and its ids
     handoff_wanted: bool = False
@@ -2382,7 +2383,7 @@ class RunManager:
 
     def _design_turn_over(self, live: _Live, settled: bool, failed: bool) -> None:
         if settled and live.role_id == "designer" and self.flow:
-            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed)
+            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, said=live.said)
 
     def _count_failed_run(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
         """Tell the flow about a run that crashed or did not start. Never raises: ending the run matters more."""
@@ -3433,7 +3434,7 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "advisor":
             raise ValueError("the advisor ends with moshpit_advisor_report (what you read and the checklist)")
-        lv.done = True
+        lv.done, lv.said = True, summary
         self.m.watch_done(lv)
         self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits})
         if not lv.task_id:

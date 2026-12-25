@@ -27,7 +27,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
 from moshpit.worktree import review_key
-from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
+from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.engine import load_policy
@@ -1071,7 +1071,7 @@ class FlowService:
 
         self._bg(tell(), "autopilot notice", pid)
 
-    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False) -> None:
+    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False, said: str = "") -> None:
         """A designer turn ended on its own. In an autonomous project the latest version, if screens were written
         into it and the turn had no error, is finished. With the autonomous flow on, moshpit then stops the run; a
         version that is not finished is a failed try."""
@@ -1087,6 +1087,8 @@ class FlowService:
                 return
             if not design.finished(c, pid, v):
                 why = "with an error" if failed else "without a screen"
+                if said:  # its own words, such as "Blocked: ...": cleaned like other agent text
+                    why += f". It said: {agent_text(said)}"
                 autopilot.try_failed(c, pid, "design", run_id, f"the designer's turn ended {why}")
                 c.commit()
         self._later(self._stop_designer, pid, run_id)
