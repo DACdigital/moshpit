@@ -1,5 +1,5 @@
-"""Helpers for a page a UI test routes: closing one whose handlers may still be in flight, and pumping the
-browser from a wait."""
+"""Helpers for a page a UI test drives: closing one whose route handlers may still be in flight, pumping the
+browser from a wait, and waiting for the frame around a project screen."""
 
 
 def close_page(page) -> None:
@@ -28,3 +28,11 @@ def pump(page):
     one. `until` sleeps between its polls: without a pump, a request the page sends during that sleep is never
     seen and the wait times out on something the page did send. One call per poll keeps the loop going."""
     return lambda: page.wait_for_timeout(1)
+
+
+def wait_for_frame(page) -> None:
+    """Wait until the frame around a project screen is filled in. The project and the overview can land after the
+    screen's own data: they grow the header, and on a phone that pushes the screen down under a position a test has
+    already read."""
+    page.locator("header.top a.chip").wait_for()
+    page.locator(".side .ver").wait_for(state="attached")  # on a phone the sidebar is a closed drawer
