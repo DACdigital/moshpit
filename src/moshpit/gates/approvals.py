@@ -302,13 +302,17 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     outside = gate == "merge" and bool(payload.get("outside_owns") or payload.get("reopened"))
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
-    if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
+    phase = payload.get("phase_id") if gate == "phase" else None
+    if (autopilot.AUTOPILOT and phase in ("design", "discovery")
             # an auto or deny rule stays as written, and so does a lead rule of a supervised project
             and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
-        count, note = lead_rejects(conn, project_id, "design")
-        payload["round"] = count + 1
-        if count >= LEAD_REJECTIONS:
-            payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected the design {count} times")
+        count, note = lead_rejects(conn, project_id, phase)
+        limit, what = ((LEAD_REJECTIONS, "the design") if phase == "design"
+                       else (autopilot.DISCOVERY_REJECTS, "Discovery"))
+        if phase == "design":
+            payload["round"] = count + 1
+        if count >= limit:
+            payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected {what} {count} times")
     if human_only(gate, payload):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
     if crew_question:
@@ -603,7 +607,7 @@ def sent_back_notes(conn, pid: str) -> list[tuple[str, str]]:
 
 
 def human_only(gate: str, payload: dict) -> bool:
-    """Proposals, new dependencies (D-29), blocking PO questions, a design gate after the lead's rejections, a merge that changes the project's own setup
+    """Proposals, new dependencies (D-29), blocking PO questions, a design or Discovery gate after the lead's rejections, a merge that changes the project's own setup
     (merge_guard.config_changes) and a merge that went through the mobile check always go to the human (the PO),
     whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile check pass comes from code
     the agent wrote and can be forged, so it is never the final approval.)

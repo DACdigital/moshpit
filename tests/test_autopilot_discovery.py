@@ -494,3 +494,139 @@ def test_nothing_is_reported_while_the_gate_is_open(ready):
     estimate_file(f).unlink()
     assert step(f) is None
     assert gave_up(f) == []
+
+
+@pytest.mark.parametrize("role", ["analyst", "architect"])
+def test_a_turn_a_person_cut_stays_held(ready, role):
+    f = ready
+    estimate_file(f).unlink()
+    write(f, "INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id, detail,"
+             " created_at) SELECT 'cut-1', r.project_id, '2026-01-01', 'human', 'local', 'cut a turn', 'run', r.id, '{}',"
+             " '2026-01-01' FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+             f" WHERE a.role_id = '{role}' ORDER BY r.rowid DESC LIMIT 1")
+    assert step(f) is None
+    assert gates(f) == [] and gave_up(f) == []
+
+
+def test_a_message_on_its_way_is_waited_for(ready, monkeypatch):
+    f = ready
+    estimate_file(f).unlink()
+    release, service = threading.Event(), f.c.app.state.flow
+
+    async def slow(*args, **kw):
+        await hold_open(release)
+
+    monkeypatch.setattr(service, "_deliver", slow)
+    f.ok(f.post("/discovery/messages", {"text": "One more thing.", "to": "analyst"}), 202)
+    try:
+        assert "a step is on its way" in step(f)
+        assert gave_up(f) == []
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("who", ["person", "lead"])
+def test_a_rejected_gate_does_not_come_back_before_its_verdict_is_cleared(tmp_path, repo, monkeypatch, who, restart):
+    """The reject is stored first and the ready verdict is cleared after it. Here the second write never happens."""
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.script.on.update({"analyst": _analyst_script, "architect": _architect_script, "lead": _lead_script})
+        talk(f)
+        autonomous(f)
+        switch_on(monkeypatch)
+        monkeypatch.setattr(f.c.app.state.flow, "discovery_rejected", lambda c, a: {})
+        turn_down(f, who)
+        if not restart:
+            assert step(f) is None
+            assert [g["status"] for g in gates(f)] == ["rejected"]
+    if restart:
+        client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
+        with client:
+            assert step(f) is None
+            assert [g["status"] for g in gates(f)] == ["rejected"]
+            f.ok(f.post("/discovery/send-back", {"note": "Too wide"}), 201)  # a person can still go on
+
+
+def held_by(f):
+    with f.c.app.state.flow.conn() as c:
+        return autopilot.held(c, "demo", "discovery_gate")
+
+
+@pytest.mark.parametrize("role", ["analyst", "architect"])
+@pytest.mark.parametrize("way,released", [("chat", True), ("send back", True), ("reject", True), ("lead reject", False),
+                                          ("outside agent", False)])
+def test_a_person_who_goes_on_releases_the_turn_they_cut(ready, role, way, released):
+    f = ready
+    if way.endswith("reject"):
+        advance(f)
+    release, turns = threading.Event(), []
+
+    async def first_held(client, text, tools):
+        turns.append(text)
+        if len(turns) == 1:
+            await hold_open(release)
+
+    f.script.on[role] = first_held
+    f.ok(f.post("/discovery/messages", {"text": "One more thing.", "to": role}), 202)
+    f.until(lambda: turns, "the turn")
+    f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', role)}/interrupt"), 202)
+    release.set()
+    f.until(lambda: not f.c.app.state.runs.role_busy("demo", role), "cut")
+    assert "You cut" in held_by(f)
+    if way == "chat":
+        f.ok(f.post("/discovery/messages", {"text": "Go on.", "to": role}), 202)
+    elif way == "send back":
+        f.ok(f.post("/discovery/send-back", {"note": "Keep it small"}), 201)
+    elif way == "reject":
+        f.ok(f.decide(f.approvals("phase")[0]["id"], "reject", note="Too wide"))
+    elif way == "lead reject":
+        engine = f.c.app.state.runs.gate
+        engine.flow = f.c.app.state.flow
+        lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+        aid = f.approvals("phase")[0]["id"]
+        f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
+    else:
+        f.c.portal.call(f.c.app.state.flow.discovery_message, "demo", "Go on.", role)
+    f.until(lambda: len(turns) > 1, "the text reached the run")
+    nothing_on_its_way(f)
+    assert (held_by(f) is None) == released
+
+
+def test_a_cut_of_an_idle_run_holds_nothing(ready):
+    f = ready
+    mgr, run = f.c.app.state.runs, f.c.app.state.flow.live_run("demo", "analyst")
+    f.until(lambda: not mgr.role_busy("demo", "analyst"), "idle")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    assert held_by(f) is None and not mgr.live["demo", run].cut_by_person
+
+
+def test_a_cut_on_its_way_holds_the_gate(ready, monkeypatch):
+    f = ready
+    mgr, run = f.c.app.state.runs, f.c.app.state.flow.live_run("demo", "analyst")
+    release, turns = threading.Event(), []
+    reached, answer = threading.Event(), threading.Event()
+
+    async def first_held(client, text, tools):
+        turns.append(text)
+        await hold_open(release)
+
+    f.script.on["analyst"] = first_held
+    real = mgr.adapter.interrupt
+
+    async def slow(handle):
+        reached.set()
+        await hold_open(answer)
+        await real(handle)
+
+    f.ok(f.post("/discovery/messages", {"text": "One more thing.", "to": "analyst"}), 202)
+    f.until(lambda: turns, "the turn")
+    monkeypatch.setattr(mgr.adapter, "interrupt", slow)
+    cut = f.c.portal.start_task_soon(mgr.interrupt, "demo", run)
+    assert reached.wait(10)
+    release.set()  # the turn ends before the CLI has answered the cut
+    f.until(lambda: not mgr.role_busy("demo", "analyst"), "the turn is over")
+    assert step(f) is None and gates(f) == []
+    answer.set()
+    cut.result(10)

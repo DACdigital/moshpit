@@ -1,16 +1,20 @@
 """The lead may reject the Discovery gate of an autonomous project three times in a row. Then moshpit starts no new
 round, raises no new gate, says why and waits for a person."""
 
+import subprocess
+import sys
+import threading
 from functools import partial
 
 import pytest
 
-from moshpit.flow import discovery
+from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
 from tests.flow_env import ESTIMATE, _analyst_script, _architect_script
 from tests.test_approvals import set_rules
-from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, quiet, step,  # noqa: F401
-                                            switch_on, talk)
+from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, nothing_on_its_way, quiet,  # noqa: F401
+                                            step, switch_on, talk)
+from tests.waiting import hold_open
 
 
 def again(first):
@@ -70,6 +74,9 @@ def test_the_third_reject_in_a_row_ends_the_rounds(crew):
     f = crew
     limit(f)
     quiet(f)
+    assert "that was the last round. The lead's last words: Too wide" in gave_up(f)[0]
+    card = f.get("/next").json()["action"]
+    assert card["title"] == "moshpit stopped trying" and "last words: Too wide" in card["detail"]
     advance(f)
     assert len(gave_up(f)) == 1 and "3 times" in gave_up(f)[0] and "last round" in gave_up(f)[0]
     assert notes(f) == 2 and len(gates(f)) == 3 and count(f, "design") == 0
@@ -129,8 +136,8 @@ def test_without_the_flow_every_reject_starts_a_round(flow, monkeypatch, off):
     assert gave_up(f) == []
 
 
-@pytest.mark.parametrize("who,said", [("lead", "The lead agent"), ("person rejects", "A person"),
-                                      ("person sends back", "A person")])
+@pytest.mark.parametrize("who,said", [("lead", "The lead agent"), ("person rejects", "The human"),
+                                      ("person sends back", "The human")])
 def test_the_crew_is_told_who_sent_discovery_back(crew, who, said):
     f = crew
     if who == "lead":
@@ -142,3 +149,81 @@ def test_the_crew_is_told_who_sent_discovery_back(crew, who, said):
     f.until(lambda: notes(f) == 1, "the crew got the note")
     text = next(t for r, t in f.script.calls if r == "analyst" and "sent Discovery back" in t)
     assert text.startswith(f"{said} sent Discovery back to fix. Note: Too wide")
+
+
+def test_after_the_limit_a_supervised_project_does_not_say_the_crew_works(crew):
+    f = crew
+    limit(f)
+    quiet(f)
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    card = f.get("/next").json()["action"]
+    assert card["title"] == "moshpit stopped trying" and "3 times" in card["detail"]
+
+
+def test_after_the_limit_a_new_sign_goes_to_the_person(crew):
+    f = crew
+    limit(f)
+    f.ok(f.post("/discovery/messages", {"text": "Keep it small."}), 202)
+    f.until(lambda: f.get("/discovery").json()["stage"] in ("working", "ready"), "crew at work")
+    nothing_on_its_way(f)
+    with f.c.app.state.flow.conn() as c:  # ready again, with a ready verdict
+        flow = f.c.app.state.flow
+        discovery.set_state(c, flow.project(c, "demo"), flow.bus, stage="ready", ba_ready=True, architect_ready=True,
+                            ba_challenged=True, architect_challenged=True, verdict={"best": True, "summary": "ok"})
+    f.ok(f.post("/discovery/sign"), 201)
+    gate = f.approvals("phase")[0]
+    assert gate["mode"] == "human" and "3 times" in gate["payload"]["human_reason"]
+
+
+def test_an_outside_agents_reject_does_not_count_and_is_named(crew):
+    f = crew
+    aid = gate_of_round(f)
+    service = f.c.app.state.flow
+
+    def decide():
+        with service.conn() as c:
+            approvals.decide(c, service.bus, "demo", aid, "reject", decider_kind="mcp", decider_id="helper",
+                             reason="Too wide", effects=partial(service.after_decision, c))
+
+    f.c.portal.call(decide)
+    f.until(lambda: notes(f) == 1, "the crew got the note")
+    assert count(f) == 0
+    assert next(t for r, t in f.script.calls if r == "analyst" and "sent Discovery back" in t).startswith(
+        "Po agent helper sent Discovery back")
+
+
+def test_a_crew_at_work_is_said_to_work_after_the_limit(crew):
+    f = crew
+    limit(f)
+    quiet(f)
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    release = threading.Event()
+
+    async def held(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["analyst"] = held
+    f.ok(f.post("/discovery/messages", {"text": "Keep it small.", "to": "analyst"}), 202)
+    f.until(lambda: f.c.app.state.runs.role_busy("demo", "analyst"), "busy")
+    try:
+        assert f.get("/next").json()["action"]["title"] != "moshpit stopped trying"
+    finally:
+        release.set()
+
+
+def test_another_give_up_is_not_shown_to_a_supervised_project(crew):
+    f = crew
+    quiet(f)
+    for gate in f.approvals("phase"):
+        f.ok(f.decide(gate["id"], "withdraw"))
+    f.c.portal.call(autopilot.give_up, f.c.app.state.flow, "demo", "discovery_gate", "the crew is quiet", 0)
+    with f.c.app.state.flow.conn() as c:
+        discovery.set_state(c, f.c.app.state.flow.project(c, "demo"), f.c.app.state.flow.bus, stage="working")
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    assert f.get("/next").json()["action"]["title"] != "moshpit stopped trying"
+
+
+@pytest.mark.parametrize("first", ["moshpit.digest", "moshpit.gates.approvals", "moshpit.flow.autopilot"])
+def test_each_of_the_modules_that_import_each_other_can_be_imported_first(first):
+    r = subprocess.run([sys.executable, "-c", f"import {first}"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

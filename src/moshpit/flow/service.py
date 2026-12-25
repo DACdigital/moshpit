@@ -58,9 +58,9 @@ KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMA
 PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
-VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 # background steps that bring Discovery something: while one is there, nothing is reported missing
 ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "_reject_notice")
+VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -555,13 +555,13 @@ class FlowService:
             p = self.project(c, pid)
             return self.discovery_prompt(c, p, role) + (f"\n\n{extra}" if extra else "")
 
-    def _chat_send(self, pid: str, role: str, text: str, ref: str) -> None:
+    def _chat_send(self, pid: str, role: str, text: str, ref: str, *, person: bool) -> None:
         """Deliver a chat message in the background. Its ref is held until the manager has it or the send gave up."""
         self._sending.add(ref)
 
         async def send():
             try:
-                await self._deliver(pid, role, text, ref=ref)
+                await self._deliver(pid, role, text, ref=ref, person=person)
             finally:
                 self._sending.discard(ref)
                 if ref not in self.get_mgr().held_refs():  # given up or gone out: the page reads the chat again
@@ -570,7 +570,7 @@ class FlowService:
         self._bg(send(), "send message", pid)
 
     async def _deliver(self, pid: str, role: str, text: str, *, fresh: bool = True,
-                       ref: str | None = None) -> str | None:
+                       ref: str | None = None, person: bool = False) -> str | None:
         """Send text to the live run of a role. The run may be mid-turn: try again shortly. With no live run,
         start one (its first prompt carries the documents) when `fresh` is set. Returns the run id."""
         for _ in range(self.max_tries):
@@ -580,7 +580,7 @@ class FlowService:
                     return None
                 return (await self._start(pid, role, self._fresh_prompt(pid, role, text), ref))["id"]
             try:
-                await self.get_mgr().send_message(pid, run, text, ref=ref)
+                await self.get_mgr().send_message(pid, run, text, ref=ref, person=person)
                 return run
             except RunError as e:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
@@ -589,7 +589,7 @@ class FlowService:
         return None
 
     async def discovery_message(self, pid: str, text: str, to: str | None = None,
-                                replaces: str | None = None) -> dict:
+                                replaces: str | None = None, *, person: bool = False) -> dict:
         """A human chat message for the analyst, the architect or both. The first message starts their runs.
         `replaces` is the chat item this one is sent again for: its "not delivered" marks move here."""
         if to not in (None, "both", *discovery.DOC_OF_ROLE):
@@ -610,7 +610,7 @@ class FlowService:
             running = live[r]
             if running:
                 run_ids[r] = running
-                self._chat_send(pid, r, text, f"{mid}/{r}")
+                self._chat_send(pid, r, text, f"{mid}/{r}", person=person)
                 continue
             try:
                 run_ids[r] = (await self._start(pid, r, prompts[r], f"{mid}/{r}"))["id"]
@@ -1028,19 +1028,18 @@ class FlowService:
             approvals.show_verdict(c, pid, gate["id"], None, "no verdict yet")
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)  # commits all
-        self._later(self._reject_notice, pid, note, "human")
+        self._later(self._reject_notice, pid, note, "The human", True)
         return {"discovery": "back to working"}
 
-    async def _reject_notice(self, pid: str, note: str | None, decider: str | None = None, who: str = "A person") -> None:
-        # who it was, from the stored decider: agents must not take the lead's word for a person's
+    async def _reject_notice(self, pid: str, note: str | None, who: str = "The human", person: bool = False) -> None:
         text = (f"{who} sent Discovery back to fix."
                 + (f" Note: {note}" if note else "") +
                 " Update your document, then call moshpit_discovery_ready again. The challenge round runs again"
                 " when both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        for role in discovery.DOC_OF_ROLE:
-            await self._deliver(pid, role, text)
+        for role in discovery.DOC_OF_ROLE:  # a person's own goes on after a turn they cut, the lead's does not
+            await self._deliver(pid, role, text, person=person)
 
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
@@ -1053,8 +1052,8 @@ class FlowService:
         if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and autopilot.rejected_out(c, p["id"]):
             self._later(self._stop_rounds, p["id"])  # no new round: moshpit says why and waits for a person
         else:
-            who = self._who(a, "A person") or "Somebody"
-            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), a.get("decider_kind"), who)
+            who = self._who(a, "The human")
+            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who, a.get("decider_kind") == "human")
         return {"discovery": "back to working"}
 
     async def _stop_rounds(self, pid: str) -> None:

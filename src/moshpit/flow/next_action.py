@@ -12,6 +12,7 @@ from moshpit import commands, seat
 from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
                           stall)
 from moshpit.gates import approvals, routing
+from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
@@ -232,7 +233,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 a["item"], a["replan"] = item, True
                 return a, w
             # Build stays after its planning step: once there is work, the card is about the work again
-            if (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
+            not_yet = phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False
+            # after a "not yet" the send-back card below says it, in the lead's words
+            if not not_yet and (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
                 return act("stuck", "moshpit stopped trying", why, screen, "Open")
             # a phase gate still open here is the lead's: the person's were handled above
             if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'"
@@ -240,8 +243,17 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 return act("wait", "The lead is deciding", "You will see a card here if it needs you.", screen, "Open",
                            waiting_on="agents")
         if phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False:
+            stopped = also = ""
+            if auto and _gave_up(conn, pid, phase):
+                stopped = "moshpit stopped and waits for you. "
+                try:
+                    gaps = autopilot.lacking(conn, p)
+                except GateError as e:  # a broken estimate file
+                    gaps = [e.message]
+                also = f"Also: {'; '.join(gaps)}. " if gaps else ""
             return act("send_back", "Send Discovery back to fix",
-                       f"The lead says not yet: {st['verdict'].get('summary', '')[:300]} Send it back with a note, or sign anyway.",
+                       f"{stopped}The lead says not yet: {st['verdict'].get('summary', '')[:300]} "
+                       f"{also}Send it back with a note, or sign anyway.",
                        "discovery", "Review", 0)
         if phase == "discovery" and st["stage"] == "ready":
             return act("sign", discovery.GATE_TITLE, "Discovery is ready. Read both documents, then sign.", "discovery", "Sign", 0)
@@ -314,6 +326,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
+            # supervised now, after the lead's last reject: the crew got no note
+            if autopilot.rejected_out(conn, pid) and (why := _gave_up(conn, pid, phase)):
+                return act("stuck", "moshpit stopped trying", why, "discovery", "Open")
             n = discovery_next.for_project(conn, p, mgr)
             if n["actor"] == "human":
                 return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")

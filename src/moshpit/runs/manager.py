@@ -3098,8 +3098,8 @@ class RunManager:
 
     def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False, open_asks: bool = True) -> bool:
         """A run of the role is queued, starting, at work (a turn, a rate limit pause, a question) or ending
-        (`role_ending`). `or_idle`: a live run that only waits counts too. Without `open_asks`, a question whose turn
-        has ended does not count."""
+        (`role_ending`). `or_idle`: a live run that only waits counts too. Without `open_asks`, a question whose turn has
+        ended does not count."""
         with self._db() as c:
             mine = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ?",
                                                (pid, role_id))}
