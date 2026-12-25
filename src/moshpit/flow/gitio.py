@@ -24,8 +24,12 @@ def _plain(args: tuple[str, ...]) -> tuple[str, ...]:
     return (args[0], *PLAIN_DIFF, *args[1:]) if args[0] in DIFF_LIKE else args
 
 
-def git(repo: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True, env=host_env(repo))
+def git(repo: Path | str, *args: str, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *no_programs(repo), *_plain(args)], capture_output=True, text=True,
+                           env=host_env(repo), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise GateError(409, "GIT_FAILED", f"git {args[0]} timed out") from None
     if check and r.returncode != 0:
         raise GateError(409, "GIT_FAILED", f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
     return r
@@ -41,16 +45,16 @@ def head(repo: Path | str, ref: str = "HEAD") -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def branch_sha(repo: Path | str, branch: str) -> str:
+def branch_sha(repo: Path | str, branch: str, *, timeout: float | None = None) -> str:
     """The commit a local branch points at, as a full id. A bare name is never handed to git for a gate decision: git
     resolves `main` to refs/tags/main before refs/heads/main, and an agent can create a tag. `show-ref --verify`
     reads exactly `refs/heads/<name>`: the branch or an error. `rev-parse` would also try the tag
     refs/tags/refs/heads/<name> when the branch is gone."""
     if not branch or branch.startswith("-"):
         raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' is not a branch name")
-    sha = git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}").stdout.strip()
+    sha = git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}", timeout=timeout).stdout.strip()
     # A ref can hold a tag or a tree id: only a commit id is a branch head.
-    if git(repo, "rev-parse", "--verify", f"{sha}^{{commit}}", check=False).stdout.strip() != sha:
+    if git(repo, "rev-parse", "--verify", f"{sha}^{{commit}}", check=False, timeout=timeout).stdout.strip() != sha:
         raise GateError(409, "GIT_FAILED", f"'{branch[:60]}' does not point at a commit")
     return sha
 

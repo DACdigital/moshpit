@@ -38,8 +38,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from moshpit import gitsafe
-from moshpit import netguard
+from moshpit import gitsafe, netguard, neutral
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
@@ -173,9 +172,13 @@ async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float
     """What `--version` (or `args`) prints for the CLI a run would start: the same wrapper and env. b"" when there is
     no answer."""
     try:
+        here = neutral.folder()
+    except neutral.Refused as e:  # as it is: "update the CLI" would be the wrong remedy
+        raise RuntimeError(e.reason) from None
+    try:
         # The runner ends the whole process group at a limit and does not wait for a child that left the group.
         ran = await asyncio.to_thread(
-            project_sandbox.run_host_group, [cli_path, *args], cwd=os.path.dirname(cli_path), env=env,
+            project_sandbox.run_host_group, [cli_path, *args], cwd=here, env=env,
             timeout=timeout, max_output=CLI_VERSION_OUTPUT)
     except OSError:
         return b""
@@ -827,9 +830,13 @@ class ClaudeAdapter:
         if not exe:
             return AuthStatus(False, None, "claude CLI not found")
         env = clean_env(os.environ, seat)
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            return AuthStatus(False, None, e.reason)
         proc = await asyncio.create_subprocess_exec(
-            exe, "auth", "status", env=env, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE)
+            os.path.abspath(exe), "auth", "status", env=env, cwd=here,  # abspath: a relative PATH entry too
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await proc.communicate()
         try:
             data = json.loads(out)
@@ -841,7 +848,12 @@ class ClaudeAdapter:
         """Seat windows without spending tokens: start a bare session and send the CLI's
         `get_usage` control request (not in the SDK's public API). None when it fails."""
         cli_path, cli_env = cli_launch(clean_env(os.environ, seat))
-        opts = ClaudeAgentOptions(cwd=tempfile.gettempdir(), model="haiku", strict_mcp_config=True,
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            log.warning("no usage probe: %s", e)
+            return None
+        opts = ClaudeAgentOptions(cwd=here, model="haiku", strict_mcp_config=True,
                                   setting_sources=[], cli_path=cli_path, env=cli_env, max_turns=1)
         client = self._factory(opts)
         try:
