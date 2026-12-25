@@ -20,7 +20,7 @@ TESTS = [
     "bash scripts/test.sh", "sh -x scripts/prepush.sh", "npm --prefix ui test", "npm run --prefix ui lint",
     "pnpm -C ui test", "pnpm -w test", "yarn --cwd ui test", "yarn workspace ui test", "npm -w ui test",
     "pnpm --filter ui exec vitest run", "uv --directory api run pytest", "python3.12 -m pytest",
-    ".venv/bin/python3.12 -m mypy", "cargo +nightly test", "./ci/unit",
+    ".venv/bin/python3.12 -m mypy", "cargo +nightly test", "./ci/unit", "make -w test",
 ]
 WAITS = [
     "sleep 60", "gh pr checks 12", "gh run watch 5", "gh run view 5 | tail -20", "gh run list", "glab ci status",
