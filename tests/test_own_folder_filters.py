@@ -134,6 +134,47 @@ def test_a_linked_config_of_the_folder_is_not_followed(repo, folder, tmp_path):
     refused(repo, folder, "cannot read")
 
 
+@pytest.mark.parametrize("section", ["include", 'includeIf "gitdir:/"'])
+def test_more_config_that_holds_the_entries_is_refused(repo, folder, tmp_path, section):
+    lfs_in_project(repo)
+    (tmp_path / "more").write_text("".join(f'[filter "lfs"]\n\t{key} = {value}\n' for key, value in gitsafe.LFS_ENTRIES))
+    with (folder / ".git" / "config").open("a") as config:
+        config.write(f"[{section}]\n\tpath = {tmp_path / 'more'}\n")
+
+    refused(repo, folder, "git config points to more config")
+
+
+@pytest.mark.parametrize("more", ["a file", "a pipe"])
+def test_more_config_beside_the_entries_is_refused(repo, folder, tmp_path, monkeypatch, more):
+    monkeypatch.setattr(gitsafe, "FOLDER_CONFIG_TIMEOUT", 5)
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    if more == "a pipe":
+        os.mkfifo(tmp_path / "more")
+    else:
+        (tmp_path / "more").write_text('[filter "lfs"]\n\trequired = false\n')
+    run_git(folder, "config", "include.path", str(tmp_path / "more"))
+
+    refused(repo, folder, "git config points to more config")
+
+
+def test_a_worktree_config_of_the_folder_is_refused(repo, folder):
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    run_git(folder, "config", "extensions.worktreeConfig", "true")
+    run_git(folder, "config", "--worktree", "filter.lfs.required", "false")
+
+    refused(repo, folder, "git config points to more config")
+
+
+def test_a_config_read_that_takes_too_long_is_refused(repo, folder, monkeypatch):
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    monkeypatch.setattr(gitsafe, "FOLDER_CONFIG_TIMEOUT", 0)
+
+    refused(repo, folder, "takes too long")
+
+
 def test_the_git_dir_of_the_folder_is_not_walked(repo, folder):
     (folder / ".git" / ".gitattributes").write_text(FAKE)  # git reads no such file
 
