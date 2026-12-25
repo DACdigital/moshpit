@@ -266,3 +266,10 @@ def test_the_refusal_until_synced_names_the_command(api):  # noqa: F811
     in_repo(api, propose(api)["text"])
     with pytest.raises(GateError, match="`moshpit init <project folder>`"):
         propose(api)
+
+
+def test_a_local_model_with_unreadable_settings_is_refused(api):  # noqa: F811
+    (api.app.state.runs.data_dir).mkdir(parents=True, exist_ok=True)
+    (api.app.state.runs.data_dir / "integrations.yaml").write_text("- not a mapping\n")
+    with pytest.raises(GateError, match="cannot be read"):
+        propose(api, model="local:box/x")
