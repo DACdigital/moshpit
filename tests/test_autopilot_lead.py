@@ -30,7 +30,8 @@ def lead(f):
 
 def end_lead(f):
     f.c.portal.call(lambda: f.c.app.state.runs.stop("demo", lead(f).run_id, by_moshpit=True))
-    f.until(lambda: not f.c.app.state.runs.lead_runs("demo"), "no lead")
+    mgr = f.c.app.state.runs
+    f.until(lambda: not mgr.lead_runs("demo") and not mgr.role_ending("demo", "lead"), "the lead's end is stored")
 
 
 def raised(f, role, gate="question", **payload):
