@@ -145,3 +145,85 @@ def test_unknown_role_and_project(seeded):
     r = seeded.get("/v1/projects/demo/compare?role=nope")
     assert r.status_code == 404 and r.json()["error"]["code"] == "ROLE_NOT_FOUND"
     assert seeded.get("/v1/projects/zzz/compare").status_code == 404
+
+
+def _ins(c, pid, table, **kw):
+    """One row in `table` of project `pid`, like the helper inside _seed."""
+    kw = {"project_id": pid, **kw}
+    c.execute(f"INSERT INTO {table} ({', '.join(kw)}) VALUES ({', '.join('?' * len(kw))})", list(kw.values()))
+
+
+def test_no_build_role_default(seeded):
+    """With no build role left, the default is the role with the most agents."""
+    c = db.connect(seeded.db_path)
+    c.execute("UPDATE role SET mode = 'plan' WHERE project_id = 'demo' AND mode = 'build'")
+    c.commit()
+    c.close()
+    body = seeded.get("/v1/projects/demo/compare").json()
+    assert body["role"] == "backend-dev"  # advisor sorts first by id but has one agent
+    assert [r["agent"]["id"] for r in body["agents"]] == ["A-05", "A-90", "A-91"]
+
+
+def test_only_skipped_results_give_null(seeded):
+    """An agent whose only test results are skipped gets test_fail_rate null, not 0."""
+    c = db.connect(seeded.db_path)
+    now = db.now()
+    _ins(c, "demo", "task", id="T-8", uid=db.new_uid(), phase_id="build", title="T-8", status="done",
+         agent_id="A-91", branch="task/T-8", created_by="test", created_at=now)
+    _ins(c, "demo", "test_result", uid=db.new_uid(), task_id="T-8", kind="tests", command="pytest",
+         outcome="skipped", ran_at=now)
+    c.commit()
+    c.close()
+    a91 = by_id(seeded.get("/v1/projects/demo/compare?role=backend-dev").json())["A-91"]
+    assert a91["test_fail_rate"] is None
+
+
+def test_other_project_not_counted(seeded):
+    """Runs, tasks, reviews and cost of another project stay out, even when ids repeat."""
+    c = db.connect(seeded.db_path)
+    now = db.now()
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES (?, ?, ?, ?, ?)",
+              ("other", db.new_uid(), "Other", "other-repo", now))
+    # task and run ids are numbered per project in real use, so they can repeat across projects
+    _ins(c, "other", "agent", id="A-05", uid=db.new_uid(), role_id="backend-dev", stage_name="Other A-05",
+         def_status="active", created_by="test", created_at=now)
+    _ins(c, "other", "run", id="R-1", uid=db.new_uid(), agent_id="A-05", mode="build", status="finished",
+         started_at=T0 + "08:00:00", ended_at=T0 + "09:00:00", created_at=now)
+    _ins(c, "other", "usage_record", uid=db.new_uid(), run_id="R-1", ts=now, model="m",
+         cost_estimate_usd_micro=9_000_000, created_at=now)
+    _ins(c, "other", "task", id="T-1", uid=db.new_uid(), phase_id="build", title="T-1", status="done",
+         agent_id="A-05", branch="task/T-1", created_by="test", created_at=now)
+    _ins(c, "other", "review", uid=db.new_uid(), task_id="T-1", verdict="changes", created_at=T0 + "09:30:00")
+    c.commit()
+    c.close()
+    a = by_id(seeded.get("/v1/projects/demo/compare?role=backend-dev").json())["A-05"]
+    assert (a["runs"], a["tasks_done"], a["tasks_open"]) == (3, 2, 1)
+    assert a["first_pass"] == pytest.approx(0.5)
+    assert a["cost_usd"] == pytest.approx(2.0)
+    assert a["median_run_min"] == pytest.approx(20.0)
+
+
+def test_role_without_agents(seeded):
+    """A role with no agents answers 200 with an empty agents list."""
+    c = db.connect(seeded.db_path)
+    c.execute("DELETE FROM agent WHERE project_id = 'demo' AND id = 'A-13'")  # the fetcher role's only agent
+    c.commit()
+    c.close()
+    r = seeded.get("/v1/projects/demo/compare?role=fetcher")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["role"] == "fetcher" and body["agents"] == []
+
+
+def test_same_time_reviews_insert_order(seeded):
+    """Two reviews with one timestamp: the one inserted first is the first review."""
+    c = db.connect(seeded.db_path)
+    now = db.now()
+    _ins(c, "demo", "task", id="T-7", uid=db.new_uid(), phase_id="build", title="T-7", status="done",
+         agent_id="A-91", branch="task/T-7", created_by="test", created_at=now)
+    _ins(c, "demo", "review", uid=db.new_uid(), task_id="T-7", verdict="approve", created_at=T0 + "10:00:00")
+    _ins(c, "demo", "review", uid=db.new_uid(), task_id="T-7", verdict="changes", created_at=T0 + "10:00:00")
+    c.commit()
+    c.close()
+    a91 = by_id(seeded.get("/v1/projects/demo/compare?role=backend-dev").json())["A-91"]
+    assert a91["first_pass"] == 1.0
