@@ -117,7 +117,8 @@ def _not_shown(older: int, between: int = 0, earlier_lead: bool = False) -> list
                                      ("what they typed to an earlier lead session", earlier_lead)) if there]
     if not gaps:
         return []
-    return ["", f"Not shown here, of the person: {', '.join(gaps)}. So do not say that there was no decision of a person."]
+    return ["", f"Not shown here, of the person: {', '.join(gaps)}. "
+                "Decide by the brief and the plan all the same; say that you see no such decision here."]
 
 
 def _short(value, limit: int) -> str:

@@ -314,7 +314,7 @@ def test_the_digest_says_which_words_of_the_person_are_not_shown(world):
     whole = digest.build_digest(world.conn, "demo")
 
     assert "Not shown here, of the person: 2 older decisions, 2 Discovery messages in between." in whole
-    assert "do not say that there was no decision" in whole
+    assert "say that you see no such decision here" in whole
     assert "2 older decisions" in digest.approval_message(world.conn, "demo", now)
 
 
@@ -355,3 +355,26 @@ def test_a_queued_message_of_the_person_keeps_the_mark_when_it_moves_to_the_fres
     asyncio.run(RunManager._forward_outbox(mgr, live, "A-01.2"))
 
     assert sent == [f"{PERSON_MARK} hello"]
+
+
+def test_a_later_lead_is_told_that_words_typed_to_an_earlier_one_are_not_shown(build_flow):  # noqa: F811
+    f = build_flow
+    got = []
+
+    async def lead(client, text, tools):
+        got.append(text)
+
+    f.script.on["lead"] = lead
+    mgr = f.c.app.state.runs
+    with mgr._db() as c:
+        c.execute("DELETE FROM run")  # the fixture's project has had a lead already
+        c.commit()
+    run = f.ok(f.post("/lead"), 201)["run_id"]
+    f.until(lambda: got and f.run_idle(run), "the first lead")
+    f.ok(f.post(f"/runs/{run}/stop"), 202)
+    f.until(lambda: not mgr.lead_runs("demo"), "stopped")
+    f.ok(f.post("/lead"), 201)
+    f.until(lambda: len(got) == 2, "the second lead")
+
+    said = "what they typed to an earlier lead session"
+    assert said not in got[0] and said in got[1]
