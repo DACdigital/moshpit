@@ -376,9 +376,6 @@ def project_env(extra: Mapping[str, str] | None, home: str, path: str,
 
 
 _probe: dict[str, str | None] = {}
-# what bwrap says when the system refuses it a user namespace
-_NO_NAMESPACE = re.compile(r"namespace|uid map|RTM_NEWADDR")
-SSH_HELP = "Over SSH, try a desktop terminal or tmux. "  # a plain SSH login on Ubuntu may be refused where they are not
 
 
 def available() -> tuple[bool, str]:
@@ -396,8 +393,8 @@ def available() -> tuple[bool, str]:
                            capture_output=True, text=True, cwd=here,
                            stdin=subprocess.DEVNULL, timeout=20)
         _probe[exe] = None if r.returncode == 0 else (
-            "Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. "
-            f"{SSH_HELP if _NO_NAMESPACE.search(r.stderr) else ''}It cannot start one here: {short_reason(r.stderr)}")
+            "Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. It cannot "
+            f"start one here: {short_reason(r.stderr)}")
         if _probe[exe] is None:  # every source but the system dirs is bound by fd: a bwrap without it runs nothing
             fd = os.open("/usr", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
             try:
