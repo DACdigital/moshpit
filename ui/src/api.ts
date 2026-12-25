@@ -137,7 +137,10 @@ export interface TimeFigures {
 }
 export interface TimeStats {
   running: number; roles: string[]; crew: TimeFigures
-  agents: (TimeFigures & { agent_id: string; name: string | null; role_id: string | null })[]
+  agents: (TimeFigures & {
+    agent_id: string; name: string | null; role_id: string | null; reviewed_tasks: number
+    review_rounds: number | null; first_pass: number | null; tokens_in: number | null; tokens_out: number | null
+  })[]
   previous: { crew: TimeFigures } | null
 }
 export interface Task { id: string; title: string; status: string; agent_id?: string | null; role_id?: string | null; phase_id: string }

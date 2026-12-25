@@ -90,3 +90,21 @@ def test_the_time_screen_shows_the_crew_its_agents_and_the_change(browser, base_
         assert page.locator("table[aria-label='By activity'] th").count() == 2  # "all time" has no change column
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+def test_the_agent_dialog_shows_its_time(browser, base_url, size):  # noqa: F811
+    ctx = browser.new_context(viewport=SIZES[size])
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base_url}#/p/{DEMO_ID}/crew")
+        page.get_by_role("button", name="Garage Gus").click()
+        box = page.get_by_role("dialog").locator("section[aria-label='Time']")
+        box.locator("dt:text-is('Agent hours') + dd:text-is('3 h 0 min')").wait_for()
+        assert box.locator("dt:text-is('Tokens in') + dd").text_content() == "n/a"
+        assert box.locator("dt:text-is('First-review approvals') + dd").text_content() == "n/a (0 tasks)"
+        box.get_by_label("Time period").select_option("24h")
+        box.locator("dt:text-is('Agent hours') + dd:text-is('1 h 0 min')").wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        ctx.close()

@@ -5,23 +5,23 @@ import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { Empty, Guard, PageHead } from '../ui'
 
-const WORK: [string, string][] = [['tests', 'Tests and checks'], ['thinking', 'Thinking and writing'], ['commands', 'Reading and commands']]
-const WAITING: [string, string][] = [
+export const WORK: [string, string][] = [['tests', 'Tests and checks'], ['thinking', 'Thinking and writing'], ['commands', 'Reading and commands']]
+export const WAITING: [string, string][] = [
   ['wait_person', 'Waiting for a person'], ['wait_agent', 'Waiting for the lead or a reviewer'], ['wait_limit', 'Waiting for the limit'],
   ['wait_ci', 'Waiting for CI or a timer'], ['crew_paused', 'Crew paused'], ['server_stopped', 'Server stopped'], ['idle', 'Idle'],
 ]
-const BY_WORK: [string, string][] = [['planning', 'Planning'], ['first_build', 'First build'], ['fixes', 'Fixes after review'], ['review', 'Review'], ['other', 'Other']]
-const PERIODS: [TimePeriod, string][] = [['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['all', 'All time']]
+export const BY_WORK: [string, string][] = [['planning', 'Planning'], ['first_build', 'First build'], ['fixes', 'Fixes after review'], ['review', 'Review'], ['other', 'Other']]
+export const PERIODS: [TimePeriod, string][] = [['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['all', 'All time']]
 
 export function duration(s: number): string {
   if (s < 60) return `${Math.round(s)} s`
   const m = Math.round(s / 60)
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`
 }
-const sum = (kinds: Record<string, number>, keys: [string, string][]) => keys.reduce((n, [k]) => n + (kinds[k] ?? 0), 0)
+export const sum = (kinds: Record<string, number>, keys: [string, string][]) => keys.reduce((n, [k]) => n + (kinds[k] ?? 0), 0)
 /** The change against the period before; "n/a" when nothing was recorded in it. */
 const change = (now: number, before: number | null) => (before === null ? 'n/a' : now === before ? 'same' : `${now > before ? '+' : '−'}${duration(Math.abs(now - before))}`)
-const tasksText = (n: number) => `${n} task${n === 1 ? '' : 's'}`
+export const tasksText = (n: number) => `${n} task${n === 1 ? '' : 's'}`
 
 export default function Time() {
   const { pid, detail, tick } = useProject()
