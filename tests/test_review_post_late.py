@@ -9,7 +9,7 @@ import pytest
 
 from moshpit import audit, db, stops
 from moshpit.integrations import forge, review_post
-from tests.forge_helpers import scoped_github
+from tests.forge_helpers import scoped_github, scoped_gitlab
 from tests.flow_env import commit_in
 from tests.test_flow import GOOD_ADD, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_forge_pr import FakeGh
@@ -94,14 +94,23 @@ def test_a_round_without_a_pull_request_is_posted_once_when_there_is_one(late):
 OLDER = {"no-pr": {"pr": None}, "failed": {"down": answer(502)}, "stopped": {"error": forge.Stopped()}, "cut-off": None}
 
 
-@pytest.mark.parametrize("newer", [{"pr": None}, {"down": answer(502)}, {}], ids=["no-pr", "failed", "posted"])
+@pytest.mark.parametrize("newer", [{"pr": None}, {"down": answer(502)}, None, {}], ids=["no-pr", "failed", "cut-off", "posted"])
 @pytest.mark.parametrize("older", OLDER.values(), ids=OLDER)
 def test_only_the_newest_review_goes_out_and_an_older_one_is_dropped(late, older, newer):
     late.round("u1", CHANGES, Host(**older) if older else "cut off")
-    late.round("u2", APPROVE, Host(**newer))
+    late.round("u2", APPROVE, "cut off" if newer is None else Host(**newer))
     host = Host()
-    assert late.later(host, LATER) == late.later(host, LATER) == (["Good now."] if newer else [])
+    assert late.later(host, LATER) == late.later(host, LATER) == ([] if newer == {} else ["Good now."])
     assert late.ends("u1")[-1:] == ["replaced"] and late.ends("u1").count("replaced") == 1 and late.page() == []
+
+
+def test_a_posted_round_whose_note_was_lost_is_posted_all_the_same(late):
+    late.conn.execute("CREATE TRIGGER no_note BEFORE INSERT ON audit_event WHEN NEW.action = 'posted review'"
+                      " BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    host = Host()
+    assert late.round("u1", CHANGES, host) == "posted"
+    assert late.later(host, LATER) == ["Fix it."] and late.round("u2", APPROVE, host) == "posted"
+    assert late.ends("u1") == []  # not tried again, not dropped
 
 
 GONE = {"cancelled": "UPDATE task SET status = 'cancelled'", "deleted": "DELETE FROM task"}
@@ -426,3 +435,9 @@ def test_the_last_review_whose_post_failed_is_tried_again_with_no_push_or_review
     f.until(lambda: not flow.background, "the steps are over")
     [(_, sent)] = host.posted
     assert sent["summary"] == "last" and len(sent["late"]) == 40 and seen
+
+
+def test_an_empty_answer_of_gitlab_is_not_a_no():
+    host = scoped_gitlab(lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", ""))
+    with pytest.raises(forge.ForgeError):
+        host.find_posted(5, CHANGES, "u1", {})

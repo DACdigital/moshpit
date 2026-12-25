@@ -244,6 +244,9 @@ def test_a_stop_between_the_review_and_its_post_only_delays_it(build_flow, data_
     repo = f.sql("SELECT repo_path FROM project WHERE id = 'demo'")[0]["repo_path"]
     newer = run_git(repo, "commit-tree", f"{reviewed_at}^{{tree}}", "-p", reviewed_at, "-m", "newer")
     run_git(repo, "update-ref", f"refs/heads/task/{tid}", newer)  # the branch moves while the stop holds
+    f.c.portal.call(flow._replay_held)
+    f.until(lambda: not flow.background, "the steps are over")
+    assert n.calls == during and len(f.sql("SELECT 1 FROM held_step WHERE step = 'post_held'")) == 1  # still stopped
     with flow.conn() as c:
         lift(c, "demo", tid)
         c.commit()
@@ -281,6 +284,30 @@ def test_a_reply_that_a_kill_held_goes_out_once_when_the_lead_starts(build_flow,
         f.until(lambda: not flow.background, "the steps are over")
     assert set(asked_for) == {tid}  # the check before each call knows the task
     assert [cid for _, cid, _ in host.replies] == [501] and f.sql("SELECT 1 FROM held_step") == []
+
+
+def test_an_approval_that_a_kill_came_after_resolves_the_earlier_threads_when_the_lead_starts(build_flow, data_dir):  # noqa: F811
+    f = build_flow
+    flow = app(f, data_dir, "/no/such/key", None)
+
+    class Host(FakeForge):
+        def post_review(self, *a, **kw):
+            with flow.conn() as c:
+                review_post._save(c, "demo", f.sql("SELECT id FROM task")[0]["id"], "u0", 5, 70, {0: 501}, [])  # an earlier round
+                stops.stop(c, "demo", stops.PROJECT)
+                c.commit()
+            return super().post_review(*a, **kw)
+    host = Host()
+    flow.forge_for = lambda project, task: host
+    build_one(f)
+    reviewed(f)
+    assert len(host.posted) == 1 and host.resolved == []
+    with flow.conn() as c:
+        stops.lift(c, "demo")
+        c.commit()
+    f.c.portal.call(flow._replay_held)
+    f.until(lambda: not flow.background, "the steps are over")
+    assert len(host.posted) == 1 and host.resolved == [(5, [501])]
 
 
 def test_the_project_page_shows_a_review_that_was_not_posted(build_flow, data_dir):  # noqa: F811
