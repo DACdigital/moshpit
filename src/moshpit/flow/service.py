@@ -20,7 +20,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
@@ -152,6 +152,7 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self.background: set[asyncio.Task] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
         self._merge_lock = threading.Lock()  # makes the check-and-set of self.checking atomic
         self.advisor_auto = True  # start the advisor on triggers (task, test and review events)
@@ -166,7 +167,8 @@ class FlowService:
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
-        self.forge_for: Callable[[dict], forge.Forge | None] = self._default_forge_for
+        self.forge_for: Callable[[dict, str], forge.Forge | None] = self._default_forge_for
+        self.pr_runner = forge.default_runner  # runs `gh` and `glab`; tests inject a fake
         self.checking: dict[tuple[str, str], str] = {}  # (project, task) -> "tests" or "merge check" running
         self._acc_lock = asyncio.Lock()  # one acceptance step at a time
         self._stopping = threading.Event()  # the server stops
@@ -180,11 +182,19 @@ class FlowService:
 
     # helpers ---------------------------------------------------------------------------------
 
-    def _default_forge_for(self, p: dict) -> forge.Forge | None:
-        """The host of a project's pull requests with its own token; None (and one project note) without a token."""
+    def _default_forge_for(self, p: dict, tid: str) -> forge.Forge | None:
+        """The host of a project's pull requests with its own token, for a step of task `tid`; None (and one project note) without a token."""
         with self.conn() as c:
             data_dir = integrations_config.data_dir_of(c)
-            return review_post.host_for(c, p, data_dir) if data_dir else None
+            return review_post.host_for(c, p, data_dir, self._run_unless_stopped(p["id"], tid)) if data_dir else None
+
+    def _run_unless_stopped(self, pid: str, tid: str) -> forge.Runner:
+        """Asked before each call to the host: a stop can come between two of them."""
+        def ask() -> None:
+            with self.conn() as c:
+                if stops.holds_posts(c, pid, tid):
+                    raise forge.Stopped()
+        return forge.asked_first(self.pr_runner, ask)
 
     @contextlib.contextmanager
     def conn(self):
@@ -209,6 +219,7 @@ class FlowService:
     def _spawn(self, coro, step: tuple[str, list] | None = None) -> None:
         # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
+        self._loop = asyncio.get_running_loop()
         t = stops.dated_task(coro, kills)
         self.background.add(t)
         if step:  # first: once `background` is empty, what was refused is stored
@@ -308,7 +319,7 @@ class FlowService:
         self._spawn(run())
 
     def _later(self, coro_fn, *args) -> None:
-        """Run a coroutine in the background from sync code: an HTTP worker thread or the event loop.
+        """Run a coroutine in the background from sync code: the event loop or any thread of the server.
         With a write transaction open on this thread it waits for the commit: the coroutine often needs
         the DB, and the loop would block on our lock while we block on the loop. A rollback drops it."""
         if not db.after_commit(lambda: self._later_now(coro_fn, *args)):
@@ -324,9 +335,25 @@ class FlowService:
             pass
         try:
             asyncio.get_running_loop()
+        except RuntimeError:  # a thread that anyio does not know, such as one of asyncio.to_thread
+            self._spawn_from_thread(coro, step)
+        else:
             self._spawn(coro, step)
-        except RuntimeError:
+
+    def _spawn_from_thread(self, coro, step: tuple[str, list] | None) -> None:
+        if self._loop is None:  # no server, as in a command: there is nothing to run it
             coro.close()
+            return
+        kills = stops.decided(getattr(self.get_mgr(), "kills", 0))  # now: the caller's decision ends before the start
+
+        def start() -> None:
+            with stops.decision(kills):
+                self._spawn(coro, step)
+        try:
+            self._loop.call_soon_threadsafe(start)
+        except RuntimeError:  # the loop is closed
+            coro.close()
+            log.warning("the background step %s was not started: the server has stopped", coro.__name__)
 
     def discovery_prompt(self, c, project: dict, role: str, text: str | None = None) -> str:
         """First prompt of an analyst or architect run: project type, question bank, both documents, material."""
@@ -755,7 +782,7 @@ class FlowService:
             live = mgr.lead_runs(pid)
             if not live:
                 with self.conn() as c:
-                    prompt = lead_prompt(c, pid) + "\n\n" + text
+                    prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + text
                 try:
                     await mgr.start_lead(pid, prompt)
                 except RunError as e:
@@ -935,6 +962,11 @@ class FlowService:
     def designer_prompt(self, c, project: dict, extra: str | None = None, version: int | None = None) -> str:
         parts = [f"Design for project '{project['name']}'. You are the designer. Save every screen with "
                  "moshpit_design_write (one self-contained HTML page per screen; moshpit renders the pictures).",
+                 "If the product has no user interface (a command line tool, a library, a service), save one page per "
+                 "command or interaction instead, as a terminal transcript: the command, its output and its error "
+                 "cases, as text in a <pre> block that wraps (white-space: pre-wrap; overflow-wrap: anywhere). The "
+                 "pictures show the first screen only, so keep each page to one phone screen and split a longer one. "
+                 "Write < in the text as &lt;.",
                  "", "The signed brief and architecture:", discovery.documents_text(c, project)]
         if version:
             screens = ", ".join(s["id"] for s in design.read_screens(project["repo_path"], version)) or "none yet"
@@ -1226,7 +1258,7 @@ class FlowService:
 
     def on_task_review(self, pid: str, tid: str, agent_id: str, run_id: str) -> None:
         """A builder called moshpit_done and the task is in review. Run checks and the reviewer on their own."""
-        self._spawn(self._reply_fixed(pid, tid))
+        self.reply_held(pid, tid)
         if self.auto_review:
             self._spawn(self._after_build(pid, tid, run_id))
 
@@ -1242,7 +1274,10 @@ class FlowService:
 
     def push_held(self, pid: str, tid: str, run_id: str, sha: str) -> None:
         """The held step of a push that Kill the amps held. In the background: the other held steps must not wait for
-        the network. Still stopped: the push stores the step again."""
+        the network. Still stopped: the push stores the step again, or the step stays as it is when only the pull request
+        waits for the task."""
+        with self.conn() as c:
+            self._refuse_held(task_push.waits_for_task(c, pid, tid, sha))
         self._spawn(self._push_task(pid, tid, run_id, sha))
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
@@ -1256,17 +1291,27 @@ class FlowService:
             with self.conn() as c:
                 return task_push.push_task_branch(c, self.project(c, pid), tid, run_id=run_id, sha=sha,
                                                   stopping=self._stopping)
+
+        def open_pr() -> dict | None:
+            assert sha
+            with self.conn() as c:
+                out = forge_flow.open_after_push(c, self.project(c, pid), tid, run_id=run_id, sha=sha,
+                                                 runner=self.pr_runner, stopping=self._stopping)
+                return tasks.get(c, pid, tid) if out else None
         try:
             sha = sha or await _in_daemon_thread(commit)  # before any wait: the branch can get a newer run's commits
             if sha is None:
                 return
             async with self._push_locks[pid]:
                 out = await _in_daemon_thread(work)
+                if out["outcome"] != "off":
+                    publish(self.bus, pid, "push", task_id=tid, outcome=out["outcome"], code=out["code"])
+                task = await _in_daemon_thread(open_pr) if out["code"] in task_push.DONE else None
         except Exception as e:  # noqa: BLE001 - nobody awaits this step; the type only, the text may name a path
             log.warning("the push of a task branch did not run: %s", type(e).__name__)
             return
-        if out["outcome"] != "off":
-            publish(self.bus, pid, "push", task_id=tid, outcome=out["outcome"], code=out["code"])
+        if task:
+            tasks.publish_task(self.bus, pid, task)
 
     async def stop_pushes(self) -> None:
         """The server stops: the git call of a push is killed, and the push is stored for the next start."""
@@ -1288,6 +1333,19 @@ class FlowService:
         except Exception:  # noqa: BLE001 - e.g. the task was deleted: nobody awaits this task, so log it here
             log.exception("review end-of-run check of %s for task %s failed", run_id, tid)
 
+    def reply_held(self, pid: str, tid: str) -> None:
+        """Answer the earlier rounds, in the background. Refused by a stop: a held step, made when the stop is over."""
+        self._spawn(self._reply_fixed(pid, tid), ("reply_held", [pid, tid]))
+
+    def post_held(self, pid: str, tid: str, uid: str, review: dict | None = None) -> None:
+        """The same for the post of round `uid`. Without `review` it is read from its file."""
+        self._spawn(self._post_review(pid, tid, uid, review), ("post_held", [pid, tid, uid]))
+
+    @staticmethod
+    def _refuse_held(held: bool) -> None:
+        if held:
+            raise GateError(409, stops.STOPPED, "a person's stop holds the post")
+
     async def _reply_fixed(self, pid: str, tid: str) -> None:
         """The builder is done again: answer the comments of the earlier review rounds with the fix commit."""
         def work():
@@ -1298,8 +1356,9 @@ class FlowService:
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
                 sha = (git(p["repo_path"], "rev-parse", "--short", f"refs/heads/{t['branch']}", check=False).stdout or "").strip()
                 if sha:
-                    review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p),
-                                            pushed=review_post.sha_on_remote(p["repo_path"], sha))
+                    out = review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p, tid),
+                                                  pushed=review_post.sha_on_remote(p["repo_path"], sha))
+                    self._refuse_held(out.get("held", False))
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)
 
@@ -1508,6 +1567,7 @@ class FlowService:
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
                 if t["status"] not in ("review", "building"):
                     raise GateError(409, "BAD_TASK_STATE", f"task {tid} is {t['status']}; checks run in building or review")
+                self._take_over(c, p, tid)
                 return checks.run_checks(c, self.bus, p, t, mgr.data_dir, timeout=self.check_timeout)
         self.checking[(pid, tid)] = "tests"
         try:
@@ -1809,6 +1869,13 @@ class FlowService:
         """Start the reviewer agent on the task branch (it reads the diff and may run tests)."""
         with self.conn() as c:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
+        if t["status"] == "review" and takeover.has_own_folder(p, tid):
+            def work():
+                with self.conn() as c:
+                    self._take_over(c, p, tid)
+            await anyio.to_thread.run_sync(work)  # an anyio thread: what it starts reaches the loop
+        with self.conn() as c:
+            p, t = self.project(c, pid), tasks.get(c, pid, tid)
             if t["status"] != "review":
                 raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
             reviewer = self.pick_agent(c, pid, "reviewer")
@@ -1910,7 +1977,7 @@ class FlowService:
                          actor_type="agent", actor_id=agent_id)
             c.commit()
         publish(self.bus, pid, "review", task_id=tid, event="reported", verdict=verdict)
-        self._spawn(self._post_review(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean}))
+        self.post_held(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean})
         if verdict == "changes":
             self._spawn(self._send_back(pid, tid, f"The review of {tid} asked for changes."))  # the findings: builder_prompt
             return "ok. The task goes back to the builder."
@@ -1918,14 +1985,16 @@ class FlowService:
             self._spawn(self._auto_merge_request(pid, tid))
         return "ok. The task waits for the merge gate."
 
-    async def _post_review(self, pid: str, tid: str, uid: str, review: dict) -> None:
+    async def _post_review(self, pid: str, tid: str, uid: str, review: dict | None) -> None:
         """Save the round to a file and post it on the task's pull request, when the repo is on a supported host."""
         def work():
             with self.conn() as c:
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
                 data_dir = integrations_config.data_dir_of(c)
                 if data_dir:
-                    review_post.post_round(c, data_dir, pid, tid, uid, review, t["branch"], self.forge_for(p))
+                    text = review or forge.load_review(forge.review_path(data_dir, pid, tid, uid))
+                    out = review_post.post_round(c, data_dir, pid, tid, uid, text, t["branch"], self.forge_for(p, tid))
+                    self._refuse_held(out["outcome"] == "held")
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)
 
@@ -1939,7 +2008,7 @@ class FlowService:
                     return None
                 return self.request_merge(c, pid, tid)
         try:
-            await asyncio.to_thread(work)
+            await anyio.to_thread.run_sync(work)  # a merge it approves starts more work
         except merge.CredentialFound as e:  # not back to the builder: no new commit takes it out of the branch
             await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
         except GateError as e:
@@ -1974,6 +2043,7 @@ class FlowService:
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         if t["status"] != "review":
             raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
+        self._take_over(c, p, tid)
         ok, why = checks.passing(c, p, t)
         if not ok:
             raise GateError(409, "CHECKS_REQUIRED", f"task {tid}: {why}")
@@ -2160,7 +2230,7 @@ class FlowService:
                 return {"gate": self._raise_gate(c, pid, "spec", f"Approve acceptance scenarios {item}",
                                                  agent_id=agent_id, payload=payload),
                         "payload": payload}
-        out = await asyncio.to_thread(work)
+        out = await anyio.to_thread.run_sync(work)  # approved at once, it starts more work
         self._po_restarts.pop((pid, item), None)
         self._po_notes.pop((pid, item), None)
         pl = out["payload"]
@@ -2335,6 +2405,11 @@ class FlowService:
         assert res.approval is not None  # human-only, so never denied
         return res.approval
 
+    def _take_over(self, c, p: dict, tid: str) -> None:
+        """The task's branch in the project repo, up to date, before a step that reads it (`flow/takeover.py`)."""
+        if takeover.has_own_folder(p, tid):
+            takeover.bring_up_to_date(c, self.bus, p, tid, data_dir=self.get_mgr().data_dir)
+
     def ask_merge(self, c, pid: str, tid: str) -> dict:
         """`request_merge` for a person."""
         try:
@@ -2351,6 +2426,13 @@ class FlowService:
         approved = bool(gate and gate["status"] == "approved")
         commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"]) if approved else None
         try:
+            if approved:
+                self._take_over(c, self.project(c, pid), tid)
+                # read again: the card keeps a reason only with the commit the branch is at now
+                commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"])
+                if approvals.get(c, pid, gate["id"])["status"] != "approved":
+                    raise GateError(409, "BRANCH_REWRITTEN", f"task {tid}: the task branch was rewritten, so the "
+                                    "approval is withdrawn; ask for the merge again")
             return self._merge(c, pid, tid)
         except GateError as e:
             if approved:

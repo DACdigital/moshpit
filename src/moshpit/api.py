@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_view, audit, commands, db, gitsafe, models, seat, seats, startup, stops
+from moshpit import agent_view, audit, commands, db, gitsafe, models, neutral, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
@@ -160,6 +160,15 @@ def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | No
 LFS_NOTE = "This project uses git-lfs, and moshpit does not push such a project: push it yourself."
 
 
+def _lfs_note(project: dict) -> str | None:
+    """The note of a project that moshpit does not push for its git-lfs; none when it cannot be told (a push that did
+    not happen has its own reason on the page)."""
+    try:
+        return LFS_NOTE if gitsafe.uses_lfs(project["repo_path"], project["main_branch"]) else None
+    except (OSError, ValueError, subprocess.CalledProcessError, GateError):
+        return None
+
+
 def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
     """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
     p = _row(_project(conn, pid), ("budget_cap",))
@@ -175,7 +184,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["review_note"] = review_post.review_note(conn, pid, data_dir)  # read only: last audit row, and no note without a forge section
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
-    p["lfs_note"] = LFS_NOTE if gitsafe.lfs_set_up(p["repo_path"]) else None
+    p["lfs_note"] = _lfs_note(p)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
@@ -284,6 +293,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     startup.warn_credential_env()
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
+    neutral.use(path.parent)
     stage_wrapper(path.parent)  # a wrapper that cannot be staged or checked stops the server, not a run
     conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
     try:

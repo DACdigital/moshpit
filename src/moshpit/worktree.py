@@ -1,6 +1,7 @@
 """Git worktree manager: one worktree per task, branch task/<T-id>."""
 
 import contextlib
+import logging
 import os
 import re
 import stat
@@ -13,6 +14,8 @@ from moshpit.safe_read import (FileMissing, NotARegularFile, ReadError, make_dir
                                rename_under, rmtree_under, write_bytes_under)
 
 SETUP_TIMEOUT_S = 900
+LFS_TIMEOUT_S = 900
+log = logging.getLogger(__name__)
 
 
 class WorktreeError(Exception):
@@ -30,6 +33,7 @@ class Worktree:
     path: Path
     branch: str | None
     head: str
+    lfs_missing: tuple[str, ...] = ()  # files left as LFS pointers: the project does not have their content
 
 
 def _git(repo: Path, *args: str, cwd: Path | None = None, input: str | None = None) -> str:
@@ -92,6 +96,19 @@ class WorktreeManager:
     def path_for(self, task_id: str) -> Path:
         return self.root / task_id
 
+    def is_own(self, task_id: str) -> bool:
+        """True when the task's folder has its own git dir (`create_own`): the project does not list the folder as a
+        worktree and keeps a base ref for it. Both are read from the project, never from the folder. A link in the
+        folder's place is no listed worktree, also when it leads to one."""
+        path = self.path_for(task_id)
+        if not path.is_symlink():
+            try:
+                gitsafe.registered_gitdir(self.repo, path)
+                return False
+            except ValueError:
+                pass
+        return gitsafe.run(self.repo, "show-ref", "--verify", "--quiet", f"refs/moshpit/base/{task_id}").returncode == 0
+
     def create(self, task_id: str) -> Worktree:
         path = self._new_path(task_id)
         if self.setup and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
@@ -143,7 +160,7 @@ class WorktreeManager:
         try:
             os.mkdir(path)
             made = True
-            self._fill_own(path, task_id, branch, start)
+            missing = self._fill_own(path, task_id, branch, start)
         except BaseException as e:
             try:
                 with contextlib.suppress(FileMissing):
@@ -158,16 +175,18 @@ class WorktreeManager:
                 why = e.strerror if isinstance(e, OSError) else e  # no path in the text
                 raise WorktreeError(f"could not make the task folder: {why}") from None
             raise
-        return Worktree(path, branch, start)
+        return Worktree(path, branch, start, missing)
 
-    def _fill_own(self, path: Path, task_id: str, branch: str, start: str) -> None:
+    def _fill_own(self, path: Path, task_id: str, branch: str, start: str) -> tuple[str, ...]:
+        """Returns the files that stay LFS pointers (`Worktree.lfs_missing`)."""
         parts = (*_BUILD_DIR, task_id)
         common = gitsafe.registered_gitdir(self.repo)
         build = self.repo.joinpath(*parts)
         git_dir = build / ".git"
 
-        def own(*args: str, work_tree: Path | None = None, input: str | None = None) -> None:
-            r = gitsafe.run_new(git_dir, *args, work_tree=work_tree, input=input)
+        def own(*args: str, work_tree: Path | None = None, input: str | None = None,
+                options: tuple[str, ...] = ()) -> None:
+            r = gitsafe.run_new(git_dir, *options, *args, work_tree=work_tree, input=input)
             if r.returncode != 0:
                 raise WorktreeError(f"git {args[0]} failed in the task folder: {r.stderr.strip()}")
 
@@ -197,10 +216,40 @@ class WorktreeManager:
         _git(self.repo, "update-ref", "--no-deref", "--stdin", input="".join(sorted(held)))
         mine = [f"create refs/heads/{name} {start}" for name in (self.main_branch, branch)]
         own("update-ref", "--stdin", input="".join(f"{line}\n" for line in [*mine, *shown.splitlines()]))
-        own("reset", "--hard", "--quiet", work_tree=path)
+        own("reset", "--hard", "--quiet", work_tree=path, options=gitsafe.NO_LFS_FILTER)
+        missing = self._fill_lfs(git_dir, path) if gitsafe.lfs_set_up(self.repo) else ()
         # The last step: from here on the git dir can be written by a run, and host git does not run on it.
         rename_under(self.repo, parts, ".git", (*self.root.relative_to(self.repo).parts, task_id))
         rmtree_under(self.repo, _BUILD_DIR, task_id)
+        return missing
+
+    def _fill_lfs(self, git_dir: Path, path: Path) -> tuple[str, ...]:
+        """Give the folder the project's git-lfs entries and put the content of the LFS files in place, from the
+        project's LFS objects only. A file whose object is not there stays a pointer and is named."""
+        for key, value in gitsafe.LFS_ENTRIES:
+            r = gitsafe.run_new(git_dir, "config", f"filter.lfs.{key}", value)
+            if r.returncode != 0:
+                raise WorktreeError(f"git config failed in the task folder: {r.stderr.strip()}")
+
+        def lfs(*args: str) -> str:
+            r = gitsafe.run_lfs(self.repo, git_dir, path, *args, timeout=LFS_TIMEOUT_S)
+            if r.limit or r.returncode != 0:
+                raise WorktreeError(f"git lfs {args[0]} failed in the task folder: {r.reason or r.stderr.strip()}")
+            return r.stdout
+
+        lfs("checkout")
+        # One line a file: `<id> * <path>` with content, `<id> - <path>` for a pointer. A line of another shape is the
+        # rest of a name that has a line break.
+        files: list[list[str]] = []
+        for line in lfs("ls-files").removesuffix("\n").split("\n"):
+            if found := re.match(r"[0-9a-f]{10} ([*-]) (.*)", line):
+                files.append([found[1], found[2]])
+            elif files:
+                files[-1][1] += f"\n{line}"
+        missing = tuple(name for mark, name in files if mark == "-")
+        if missing:
+            log.warning("LFS files with no object in the project stay pointers: %s", ", ".join(map(repr, missing)))
+        return missing
 
     def set_base(self, task_id: str, commit: str) -> None:
         """Keep in the project what the task folder borrows: `refs/moshpit/base/<id>` names the newest main given to

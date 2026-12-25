@@ -155,9 +155,9 @@ export default function ProjectHome() {
       )}
       {next?.not_pushed && next.not_pushed.length > 0 && (
         <section className="card" aria-label="Not pushed" style={{ marginTop: 14 }}>
-          <div className="eyebrow"><Icon name="alert" />Task work that is not on the server yet</div>
+          <div className="eyebrow"><Icon name="alert" />Task work that did not reach the server</div>
           <div className="stack">{next.not_pushed.map((t) => (
-            <div key={t.id}>
+            <div key={t.id + t.text}>
               <div className="row"><strong style={{ whiteSpace: 'nowrap' }}>{t.id}</strong><span className="plain">{t.title}</span></div>
               <p className="detail">{t.text}</p>
             </div>))}

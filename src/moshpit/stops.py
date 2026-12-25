@@ -105,6 +105,14 @@ def killed(c: sqlite3.Connection, pid: str) -> bool:
     return bool(c.execute("SELECT 1 FROM start_stop WHERE project_id = ? AND scope = ?", (pid, PROJECT)).fetchone())
 
 
+def holds_posts(c: sqlite3.Connection, pid: str, work: str | None = None) -> bool:
+    """Nothing may be posted to a git host now: Kill the amps, a paused project, or a person stopped this task. Each of them
+    runs the held steps when it ends."""
+    return (killed(c, pid) or work_stopped_at(c, pid, work) is not None
+            or c.execute("SELECT 1 FROM dispatch_state WHERE project_id = ? AND paused_at IS NOT NULL", (pid,)).fetchone()
+            is not None)
+
+
 def lift(c: sqlite3.Connection, pid: str) -> None:
     """A person started the lead: the project is not stopped any more."""
     c.execute("DELETE FROM start_stop WHERE project_id = ?", (pid,))

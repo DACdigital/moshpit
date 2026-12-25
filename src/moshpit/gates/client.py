@@ -2,13 +2,16 @@
 
 from pathlib import Path
 
+import anyio
+
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals
+from moshpit.netguard import NETWORK_TOOL
 from moshpit.workers.base import Decision
 
 POINT_TO_GATE = {"spec": "spec", "risky": "risky", "stuck": "stuck", "role": "role"}
-ARG_KEYS = ("command", "file_path", "url", "path", "pattern")
+ARG_KEYS = ("command", "file_path", "url", "path", "pattern", "host")
 
 
 def action_string(action: dict) -> str | None:
@@ -27,7 +30,10 @@ def _title(point: str, action: dict, action_str: str | None) -> str:
     if point == "spec":
         return "Approve the spec (plan)"
     if point == "risky":
-        return f"Allow {action_str or 'a tool call'}"[:200]
+        title = f"Allow {action_str or 'a tool call'}"
+        if action.get("tool") == NETWORK_TOOL and len(title) > 200:  # the end of a host name says who owns it
+            return f"{title[:99]}...{title[-98:]}"
+        return title[:200]
     if point == "role":
         return f"Role proposal: {(action.get('role') or {}).get('id', 'new role')}"
     text = action.get("question") or ((action.get("questions") or [{}])[0].get("text")) or action.get("reason")
@@ -93,14 +99,17 @@ class EngineGate:
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
                      project_id: str) -> dict:
         """The lead agent's decision (moshpit_decide). Only the lead's own session calls this."""
-        conn = self._connect()
-        fx: dict = {}
-        try:
-            a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
-                                 decider_id=decided_by, note=reason, effects=self._effects(conn, fx))
-            return {**a, "effects": fx} if fx else a
-        finally:
-            conn.close()
+        def work() -> dict:
+            conn = self._connect()
+            fx: dict = {}
+            try:
+                a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
+                                     decider_id=decided_by, note=reason, effects=self._effects(conn, fx))
+                return {**a, "effects": fx} if fx else a
+            finally:
+                conn.close()
+        # A merge can wait for minutes. An anyio thread, as for the HTTP route: the flow reaches the loop from it.
+        return await anyio.to_thread.run_sync(work)
 
     async def answer(self, approval_id: str, answer: str, reason: str, decided_by: str, *, project_id: str) -> dict:
         """The lead answers a crew question (moshpit_answer); allowed only when the question is set to the lead."""

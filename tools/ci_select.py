@@ -1,4 +1,4 @@
-"""Which tests the `pytest` job of a pull request whose base is not main runs.
+"""Which tests the `pytest` job of a pull request runs.
 
 Run in CI: python3 -m tools.ci_select --base origin/BASE [--repo DIR]
 

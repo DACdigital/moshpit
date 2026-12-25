@@ -192,10 +192,12 @@ RUNNERS = {"runner", "default_runner", "run"}  # the names a host client keeps i
 TOOLS = {"gh", "glab"}
 
 
-def _round_the_function(source: str) -> list[int]:
-    """Lines that start gh or glab, or build their env, outside `run_tool`."""
+def _round_the_function(source: str, home: bool = False) -> list[int]:
+    """Lines that start gh or glab, or build their env, outside `run_tool`. Only its own module (`home`) has it, and there
+    `asked_first`, which wraps the runner for it, may make that one call."""
     tree = ast.parse(source)
-    inside = {n for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "run_tool" for n in ast.walk(f)}
+    inside = {n for f in ast.walk(tree) if home and isinstance(f, ast.FunctionDef) and f.name in ("run_tool", "asked_first")
+              for n in ast.walk(f) if f.name == "run_tool" or ast.unparse(n) == "runner(argv, **kw)"}
     bad = []
     for node in ast.walk(tree):
         if node in inside or not isinstance(node, ast.Call):
@@ -207,18 +209,27 @@ def _round_the_function(source: str) -> list[int]:
         first = node.args[0] if node.args else None
         literal = (isinstance(first, ast.List) and first.elts and isinstance(first.elts[0], ast.Constant)
                    and first.elts[0].value in TOOLS)
-        if name == "tool_env" or own_runner or literal:
+        wrapped = isinstance(f, ast.Call) and ast.unparse(f.func).split(".")[-1] == "asked_first"
+        if name == "tool_env" or own_runner or literal or wrapped:
             bad.append(node.lineno)
     return bad
 
 
 def test_every_host_call_goes_through_run_tool():
     root = Path(moshpit.__file__).parent
-    found = {str(p): _round_the_function(p.read_text()) for p in sorted(root.rglob("*.py"))}
+    found = {str(p): _round_the_function(p.read_text(), p == root / "integrations" / "forge.py") for p in sorted(root.rglob("*.py"))}
     assert {k: v for k, v in found.items() if v} == {}
 
 
 @pytest.mark.parametrize("source", ["def post(self):\n    self.run(['x'])", "def post(runner):\n    runner(['x'])",
-                                    "subprocess.run(['gh', 'pr', 'comment'])", "env = tool_env('gh', t, h, d)"])
+                                    "subprocess.run(['gh', 'pr', 'comment'])", "env = tool_env('gh', t, h, d)",
+                                    "def asked_first(x):\n    subprocess.run(['gh', 'x'])",
+                                    "forge.asked_first(runner, ask)(['x'], stdin=s)"])
 def test_the_check_sees_a_call_that_goes_round(source):
-    assert _round_the_function(source)
+    assert _round_the_function(source) and _round_the_function(source, home=True)
+
+
+@pytest.mark.parametrize("name", ["run_tool", "asked_first"])
+def test_the_names_are_allowed_in_their_own_module_only(name):
+    source = f"def {name}(runner, argv, **kw):\n    runner(argv, **kw)"
+    assert _round_the_function(source) and not _round_the_function(source, home=True)

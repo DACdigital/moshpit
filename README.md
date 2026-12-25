@@ -218,6 +218,7 @@ my-project:
     task_branches: true                 # push the branch of a task from the moshpit mirror. Default: on in autonomous mode, else off
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
+    # It starts in an empty folder of moshpit: paths in its command, args and env must be absolute.
     server: plane
     project_id: <plane project id>
   review_posting:
@@ -236,14 +237,23 @@ my-project:
   - On GitLab the verdict and summary are one note on the merge request; each finding on a line of the diff is its own discussion thread (position from the latest merge request version). A finding whose line is not in the diff, or whose position GitLab rejects, goes in the note. A fix reply is a reply on the thread; an approving review resolves the open threads of the earlier rounds, not its own.
   - GitLab has no single review call, so the order is: the discussions first, each recorded in the database as soon as it exists, then the note. If a call fails midway, the round is audited as failed; posting the same round again continues with the missing discussions and the note, and never repeats the ones that exist. A round that is already posted is not posted again, also after a database error: the review body (GitHub) or the summary note (GitLab) ends with a hidden line `<!-- review-uid:<id> -->`, and before posting, moshpit looks for that line on the pull request or merge request (all pages; on GitLab also in the discussions). A round found there is recorded from it and not posted again. A fix reply or a resolve skips a round that is not posted completely, with one audit entry.
   - Not run against a real GitLab. The glab calls, the position fields (both `old_line` and `new_line` on an unchanged line), the JSON `Content-Type` header and the reading of glab error text are tested with a fake `glab` only. Run one round (note, discussion on an added line and on an unchanged line, reply, resolve) on a throwaway merge request before relying on it. A person runs `uv run python tools/gitlab_sandbox_check.py --host <gitlab host> --project <group/repo> --mr-iid <iid> [--token-file <file>]` (host, project path and merge request required). The token of the sandbox project comes from the file (mode 0600) or a hidden prompt, goes to `glab` only in the env of each call, and is never printed; the login of `glab` on the machine is not used. It picks one added line and, when the diff has one, one unchanged line of the merge request diff (and prints which kind each is; a new file has no unchanged line, so then only the added line gets a comment; it fails at setup when the diff has no added line), posts a round on them, posts it again (nothing new may appear), replies on each thread, and posts an approving round that resolves the earlier threads, and prints one PASS or FAIL line per step. It writes real notes: use a sandbox merge request. Tests and CI never run it.
+  - A text with a credential in it is not posted. The project page names the task and the kind of credential, and the review stays in moshpit.
+  - After Kill the amps, while the project is paused, or while a person has stopped the task, nothing is posted. The waiting reviews and replies go out once when that ends.
   - The `review_posting` section must be a mapping. The only key is `enabled`, and it must be `true` or `false`; unknown keys are rejected. An empty section counts as missing (on).
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task.
+  - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
+  - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
+  - The title and the description of the task are sent. A credential in them stops the step.
+  - A failure does not undo the push. The project page shows the reason, and the next push of the task tries again.
+  - Once the pull request is open, review rounds are posted on it (`review_posting`, on by default).
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
   - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
+  - A project that uses git-lfs (its own git config sets it up, or an attributes file names `lfs`) is not pushed, task branches neither: push it yourself.
   - It never uses force options.
   - Every attempt is audited.
 - **Plane:** a one-way sync, from moshpit to Plane.
@@ -383,11 +393,11 @@ uv run pre-commit install
 
 `pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet. Do not put tracker ids (`MOSH-n`) in code, comments or tests; a hook and CI fail on them.
 
-GitHub Actions runs the full pytest suite on every push to `main`, on every pull request into `main` and in the merge queue (`.github/workflows/tests.yml`). Each suite runs as three parallel jobs on a push to `main` and in the merge queue; the `pytest` and `git matrix (...)` checks are green only when the parts they stand for succeeded and together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. The `git matrix` checks cover two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. On a push to `main` and in the merge queue each runs the whole suite in three parts. On a pull request, to keep the number of jobs down, git 2.43 runs it in two parts, and `git matrix (latest)` judges the `pytest` parts when the git they ran on has the major.minor of the latest stable (the run's summary says so); otherwise the latest git runs it in two parts of its own (`tools/git_latest.py`). That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The checks also fail on any skipped test outside its short allow list.
+GitHub Actions runs the full pytest suite in the merge queue and on every push to `main` (`.github/workflows/tests.yml`). Each suite runs there as three parallel jobs; the `pytest` and `git matrix (...)` checks are green only when the parts they stand for succeeded and together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. The `git matrix` checks cover two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA, each with the whole suite. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The checks also fail on any skipped test outside its short allow list.
 
-A pull request whose base is not `main` runs less: one `pytest` job with the tests `tools/ci_select.py` picks from the diff (the mapped tests, the guard tests, and every UI test when `ui/` changed), and no git matrix. Its summary says `selected tests only: N of M test files`, or why every test ran: a changed workflow, `.python-version`, `pyproject.toml`, `uv.lock`, `conftest.py`, `scripts/test.sh`, selection tool or helper in `tests/`, a source file no test is mapped to, more than half of the test files chosen, or a choice that could not be made. Its checks have other names than the required ones, so after the base moves to `main` the pull request waits for a new run: push to it, or close and reopen it.
+A pull request runs less: one `pytest` job with the tests `tools/ci_select.py` picks from the diff (the mapped tests, the guard tests, and every UI test when `ui/` changed). Its summary says `selected tests only: N of M test files`, or why every test ran: a changed workflow, `.python-version`, `pyproject.toml`, `uv.lock`, `conftest.py`, `scripts/test.sh`, selection tool or helper in `tests/`, a source file no test is mapped to, more than half of the test files chosen, or a choice that could not be made. The git matrix does not run on a pull request: on one into `main` the `git matrix (...)` checks pass with a note that says so, and the whole suite on both gits runs in the merge queue, before the merge. This needs the merge queue on `main`; without it a pull request merges after the selected tests only. A pull request whose base is not `main` has checks with other names than the required ones, so after the base moves to `main` it waits for a new run: push to it, or close and reopen it.
 
-Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs all three (the full suite when the base is `main`, and the `fail-to-pass` and `guard-mutation` jobs). It installs nothing beyond `uv sync --locked`.
+Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs `fail-to-pass` and `guard-mutation` as jobs and the selected tests; the merge queue runs the full suite. It installs nothing beyond `uv sync --locked`.
 
 What prepush does not cover, and how it tells you:
 
@@ -399,6 +409,7 @@ What prepush does not cover, and how it tells you:
 
 ```
 scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; --full for the long version)
+scripts/prepush.sh --ci-set            # when more than 10 runs wait on GitHub: run here the tests CI would pick
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
 scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI

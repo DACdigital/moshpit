@@ -126,6 +126,7 @@ allow_indirect_imports = true
 # EXCEPTIONS (with a reason each) equal.
 ignored_imports = [
     "moshpit.sandbox -> subprocess",                  # the runner
+    "moshpit.netguard -> ctypes",                     # getifaddrs, to read this machine's addresses
     "moshpit.gitsafe -> subprocess",                  # pinned git calls
     "moshpit.upload_pack_wrapper -> subprocess",      # git starts it for the import: it runs the sandbox command
     "moshpit.flow.gitio -> subprocess",               # git on the main repo

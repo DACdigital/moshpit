@@ -141,10 +141,12 @@ def real_toolchain(monkeypatch):
 def _own_data_dir(tmp_path, monkeypatch):
     """Tests never write the real ~/.moshpit: the data dir (staged CLI wrapper, gh tmp dir) is inside tmp, and no
     wrapper copy of an earlier test is carried over."""
+    from moshpit import neutral
     from moshpit.workers import claude
 
     monkeypatch.setenv("MOSHPIT_DB", str(tmp_path / "data" / "moshpit.db"))
     monkeypatch.setattr(claude, "_staged", None, raising=False)
+    monkeypatch.setattr(neutral, "_data_dir", None)
 
 
 @pytest.fixture(autouse=True)
@@ -361,3 +363,16 @@ def _no_live_sdk(monkeypatch):
         real_init(self, client_factory, *a, **kw)
 
     monkeypatch.setattr(claude.ClaudeAdapter, "__init__", guarded)
+
+
+@pytest.fixture
+def user_config(tmp_path, monkeypatch) -> Path:
+    """A user config of this test's own, for a test that sets one: the session's is shared with every later test.
+    moshpit's git finds it through HOME, the test's git through GIT_CONFIG_GLOBAL."""
+    home = tmp_path / "user-home"
+    home.mkdir()
+    path = home / ".gitconfig"
+    shutil.copy(os.environ["GIT_CONFIG_GLOBAL"], path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(path))
+    return path
