@@ -3,8 +3,6 @@ the filters and the agent rows.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
-import socket
-import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,7 +10,7 @@ import pytest
 from moshpit import db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 NOTE = ("A task counts in the period it was marked done, with all its agent time, for every agent who worked on it, so "
         "the agents' task counts can add up to more than the crew's, which counts each task once.")
@@ -38,24 +36,13 @@ def seed_runs(path):
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("time")
     seed_demo(tmp / "m.db", tmp / "repo")
     seed_runs(tmp / "m.db")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 def texts(page, table, row):
@@ -105,7 +92,7 @@ def test_the_agent_dialog_shows_its_time(browser, base_url, size):  # noqa: F811
         page.get_by_role("button", name="Garage Gus").click()
         box = page.get_by_role("dialog").locator("section[aria-label='Time']")
         box.locator("dt:text-is('Agent hours') + dd:text-is('3 h 0 min')").wait_for()
-        assert box.get_by_text(NOTE).is_visible()
+        assert box.get_by_text("Tasks done and median time per task count every agent who worked on a task.").is_visible()
         assert box.locator("dt:text-is('Tokens in') + dd").text_content() == "n/a"
         assert box.locator("dt:text-is('First-review approvals') + dd").text_content() == "n/a (0 tasks)"
         box.get_by_label("Time period").select_option("24h")

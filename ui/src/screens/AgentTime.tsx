@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { api, type TimePeriod } from '../api'
 import { useAsync } from '../hooks'
 import { ErrorBox, Loading } from '../ui'
-import { BY_WORK, duration, PERIODS, sum, TASK_NOTE, tasksText, WAITING, WORK } from './Time'
+import { BY_WORK, duration, PERIODS, sum, tasksText, WAITING, WORK } from './Time'
 
 const count = (v: number | null) => (v === null ? 'n/a' : v.toLocaleString('en-US'))
 
@@ -36,8 +36,13 @@ export function AgentTime({ pid, aid }: { pid: string; aid: string }) {
       {q.error ? <ErrorBox error={q.error} what="Could not load the time figures." />
         : !q.data ? <Loading />
           : !a ? <p>No time recorded in this period.</p>
-            : <dl>{rows.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}
-      <p className="sub">{TASK_NOTE}</p>
+            : (
+                <>
+                  <dl>{rows.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+                  <p className="sub">Tokens are those of whole runs with time in the period; a run that recorded none adds nothing.</p>
+                </>
+              )}
+      <p className="sub">Tasks done and median time per task count every agent who worked on a task.</p>
     </section>
   )
 }

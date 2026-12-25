@@ -449,7 +449,7 @@ def test_status_ask_handoff_validation_and_decide(env):
         yield init_msg()
         t = tools_of(client)
         results["status"] = await t.status("reading code")
-        results["ask"] = await t.ask("how big?", ["small", "big"], "small")
+        results["ask"] = await t.ask("how big?", ["small", "big"], "small", "legal")
         results["empty"] = None
         try:
             await t.handoff("   ")
@@ -486,6 +486,7 @@ def test_moshpit_ask_sends_its_kind_to_the_gate(env):
         yield init_msg()
         t = tools_of(client)
         results.append(await t.ask("how big?", [], None, "how"))
+        results.append(await t.ask("what colour?", [], None))  # handed back once
         results.append(await t.ask("what colour?", [], None))
         yield result_msg()
 
@@ -495,7 +496,7 @@ def test_moshpit_ask_sends_its_kind_to_the_gate(env):
 
     async def go():
         await env.mgr.start_run("demo", "A-05", tid)
-        await env.until(lambda: len(results) == 2)
+        await env.until(lambda: len(results) == 3)
 
     run(go())
     assert env.gate.calls[0][2]["kind"] == "how" and env.gate.calls[1][2]["kind"] is None
@@ -508,10 +509,10 @@ def test_ask_times_out_then_returns_the_answer(env):
     async def behavior(client, text):
         yield init_msg()
         t = tools_of(client)
-        results.append(await t.ask("why?", [], None))
+        results.append(await t.ask("why?", [], None, "legal"))
         env.gate.hold.set()
         await env.settle()  # the pending request takes its answer: loop turns, not time
-        results.append(await t.ask("why?", [], None))  # same question: same pending request
+        results.append(await t.ask("why?", [], None, "legal"))  # same question: same pending request
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -543,7 +544,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
 
     async def behavior(client, text):
         yield init_msg()
-        results.append(await tools_of(client).ask("which db?", [], None))
+        results.append(await tools_of(client).ask("which db?", [], None, "legal"))
         env.gate.hold.set()
         await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
@@ -578,7 +579,7 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
 
     async def behavior(client, text):
         yield init_msg()
-        results.append(await tools_of(client).ask(long_q, [], None))
+        results.append(await tools_of(client).ask(long_q, [], None, "legal"))
         env.gate.hold.set()
         await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()

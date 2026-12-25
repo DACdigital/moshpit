@@ -99,6 +99,7 @@ export default function Time() {
               <tfoot><tr><td>Crew</td>{cells(d.crew)}</tr></tfoot>
             </table>
             <p className="sub">{TASK_NOTE}</p>
+            <p className="sub">Thinking, commands and tests are worked out from the times of run events, not measured.</p>
           </div>
         )}
       </Guard>
