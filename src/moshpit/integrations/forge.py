@@ -599,6 +599,7 @@ def pr_body(task: dict, criteria: list[str] | None = None, about: str = "") -> s
     if items:
         parts.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in items))
     text = neutralise(_ABS_PATH.sub("<path>", "\n\n".join(p for p in parts if p)))
+    text = text.replace("moshpit:changes", "moshpit\u200d:changes")  # the markers of `about` (flow/pr_text.py) stay the only ones
     return "\n\n".join(p for p in (about, text) if p)[:BODY_MAX]
 
 
