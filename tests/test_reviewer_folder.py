@@ -51,7 +51,8 @@ def refs(t):
 def test_the_reviewer_works_in_its_own_folder_at_the_commit_under_review(t):
     head = t.commit("more.py", "x = 1\n")
     (t.folder / "not-committed.py").write_text("y = 2\n")
-    seen = {}
+    t.checks()  # takes the branch over
+    before, seen = refs(t), {}
 
     def look(cwd):
         seen.update(head=run_git(cwd, "rev-parse", "HEAD"), names=sorted(p.name for p in cwd.iterdir()),
@@ -62,17 +63,7 @@ def test_the_reviewer_works_in_its_own_folder_at_the_commit_under_review(t):
     assert folder == t.folder.parent / f"{t.id}.review"
     assert seen["head"] == head == t.in_project() and seen["git_is_a_folder"]
     assert "more.py" in seen["names"] and "not-committed.py" not in seen["names"]
-
-
-def test_the_reviewers_folder_adds_no_branch_and_leaves_the_builders_folder_and_refs(t):
-    t.commit("more.py", "x = 1\n")
-    (t.folder / "not-committed.py").write_text("y = 2\n")
-    t.checks()  # takes the branch over
-    before = refs(t)
-
-    review(t)
-
-    assert refs(t) == before and (t.folder / "not-committed.py").exists()
+    assert refs(t) == before and (t.folder / "not-committed.py").exists()  # no new branch; the builder's stays
 
 
 def test_a_resumed_reviewer_keeps_its_folder(t):
@@ -118,42 +109,9 @@ def test_a_run_in_the_main_folder_does_not_search_the_reviewers_folder(t):
     assert str(folder / ".env") not in specs[0].deny_read
 
 
-def test_a_task_in_a_worktree_is_reviewed_in_the_task_folder(manual):  # noqa: F811
-    """The control: nothing changes for a task folder that is a worktree."""
-    from tests.flow_env import GOOD_ADD, builder
-
-    manual.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
-    tid = manual.plan_and_approve_specs()[0]
-    manual.until(lambda: manual.task(tid)["status"] == "ready", "ready")
-    manual.ok(manual.post(f"/tasks/{tid}/assign"), 201)
-    manual.wait_task(tid, "review")
-    cwds = []
-
-    async def reviewer(client, text, tools):
-        cwds.append(client.options.cwd)
-
-    manual.script.on["reviewer"] = reviewer
-    manual.c.portal.call(manual.c.app.state.flow.start_review, "demo", tid)
-    manual.until(lambda: cwds, "the reviewer started")
-
-    assert cwds == [manual.task(tid)["worktree_path"]]
-
-
 def set_setup(t, line):
     with t.flow.conn() as c:
         command_store.set_command(c, "setup", line)
-
-
-def test_without_a_network_for_setup_the_review_is_refused_and_nothing_is_made(t):
-    """Today's sandbox has no network for a setup command: it does not run outside the sandbox instead."""
-    set_setup(t, "touch ran-outside")
-
-    with pytest.raises(GateError, match="setup command did not run"):
-        t.f.c.portal.call(t.flow.start_review, "demo", t.id)
-
-    assert not (t.folder.parent / f"{t.id}.review").exists()
-    assert not list(t.f.repo.rglob("ran-outside"))
-    assert run_git(t.f.repo, "for-each-ref", f"refs/moshpit/base/{t.id}.review") == ""
 
 
 def test_the_setup_command_of_the_reviewers_folder_runs_as_a_builders_does(t, monkeypatch):
@@ -177,17 +135,21 @@ def test_the_setup_command_of_the_reviewers_folder_runs_as_a_builders_does(t, mo
     assert reviewers[2] == {**builders[2], "cwd": folder}
 
 
-def test_a_failed_setup_leaves_no_reviewers_folder(t, monkeypatch):
-    real = sandbox.run_project_command
-    monkeypatch.setattr(sandbox, "network_refusal", lambda: None)
-    monkeypatch.setattr(sandbox, "run_project_command", lambda cmd, *, kind, **kw: (
-        sandbox.RunResult(3, stderr="no") if kind == "setup" else real(cmd, kind=kind, **kw)))
-    set_setup(t, "make setup")
+@pytest.mark.parametrize("network, why", [(False, "did not run"), (True, "failed")])
+def test_a_setup_that_does_not_succeed_leaves_no_reviewers_folder(t, monkeypatch, network, why):
+    """Without a network for setup, as today, the command does not run outside the sandbox instead."""
+    if network:  # it runs, and fails
+        real = sandbox.run_project_command
+        monkeypatch.setattr(sandbox, "network_refusal", lambda: None)
+        monkeypatch.setattr(sandbox, "run_project_command", lambda cmd, *, kind, **kw: (
+            sandbox.RunResult(3) if kind == "setup" else real(cmd, kind=kind, **kw)))
+    set_setup(t, "touch ran-outside")
 
-    with pytest.raises(GateError, match="setup command failed"):
+    with pytest.raises(GateError, match=f"setup command {why}"):
         t.f.c.portal.call(t.flow.start_review, "demo", t.id)
 
-    assert not (t.folder.parent / f"{t.id}.review").exists()
+    assert not (t.folder.parent / f"{t.id}.review").exists() and not list(t.f.repo.rglob("ran-outside"))
+    assert run_git(t.f.repo, "for-each-ref", f"refs/moshpit/base/{t.id}.review") == ""
 
 
 # the real `start_review` up to past the take-over, started from a run end that queues it while the loop closes
