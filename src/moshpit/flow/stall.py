@@ -1,6 +1,6 @@
 """Stalled tasks and blocking draft specs, read from the database and the run state. Pure reads.
 
-The invariant: a task in building, or in review with no review of this round, that has no live or queued run, no queued
+The invariant: a task in building, or in review with no review of this round and no approval that counts, that has no live or queued run, no queued
 start, no open gate and no flow step in flight is stalled. The Your move card, the Stalled panel and the stalled pass
 all read `find`, so they cannot disagree.
 """
@@ -8,7 +8,7 @@ all read `find`, so they cannot disagree.
 import json
 import sqlite3
 
-from moshpit.flow import plan
+from moshpit.flow import plan, reviewed
 
 
 RESTARTED = "restarted stalled task"  # the audit action of the one restart a stalled task gets
@@ -75,7 +75,7 @@ def find(c: sqlite3.Connection, pid: str, cov: set[str], *, review: bool = True)
         since = _last_into_review(c, pid, t["id"], t["created_at"])
         done = c.execute("SELECT 1 FROM review WHERE project_id = ? AND task_id = ? AND created_at >= ?",
                          (pid, t["id"], since)).fetchone()
-        if not done:
+        if not done and not reviewed.approved(c, pid, t["id"]):
             out.append({"id": t["id"], "title": t["title"], "status": "review", "kind": "review", "role": "reviewer",
                         "agent_id": None, "hint": "no review is running"})
     return out

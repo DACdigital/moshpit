@@ -298,10 +298,11 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
-    # someone looks at these files, or at a gate raised again: no auto, no cover
-    outside = gate == "merge" and bool(payload.get("outside_owns") or payload.get("reopened"))
+    # someone looks at these files, at a gate raised again, or at changes no reviewer read: no auto, no cover
+    outside = gate == "merge" and ("human" if payload.get("outside_owns") or payload.get("reopened")
+                                   else "lead" if payload.get("since_review") else None)
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
-                           amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
+                           amount=payload.get("requested") if gate == "budget" else None, no_auto=outside or None)
     if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
             # an auto or deny rule stays as written, and so does a lead rule of a supervised project
             and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
