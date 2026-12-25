@@ -51,12 +51,11 @@ def test_an_agent_is_counted_as_its_card_shows_it(env, status, step, expected):
 def test_a_run_that_waits_for_a_message_is_idle_in_the_count_and_in_the_list(env):
     e = env
 
-    async def one_turn_then_quiet(client, text):
+    async def one_turn(client, text):
         yield init_msg()
         yield result_msg()
-        await client._gate.wait()
 
-    e.sdk.behavior = one_turn_then_quiet
+    e.sdk.behavior = one_turn
     tid = e.task()
 
     async def go():

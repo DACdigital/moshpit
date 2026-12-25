@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import db
-from moshpit import seat, stops
+from moshpit import agent_counts, seat, stops
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
@@ -84,6 +84,11 @@ def context_age_s(mgr: RunManager, c, pid: str, run_id: str) -> float | None:
         return None
 
 
+def _listed_state(state: str | None, kind: str | None) -> str | None:
+    """A live run is only "running" while its agent is: else it says what the agent's card says."""
+    return kind if state == "running" and kind in ("waiting", "paused", "idle") else state
+
+
 def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: int = 100) -> dict:
     """Newest first: run id, agent, status and live state. Queued runs come first with status `queued`."""
     queued = [{"id": q["run_id"], "agent_id": q["agent_id"], "status": "queued", "state": "queued",
@@ -101,13 +106,16 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
             " COALESCE(SUM(tokens_out), 0) AS tout, COALESCE(SUM(context_sum), 0) AS csum,"
             " COALESCE(MAX(context_max), 0) AS cmax FROM usage_record WHERE project_id = ? GROUP BY run_id", (pid,))}
         stale = mgr.stale_runs(c, pid)
+        kinds = {a["id"]: agent_counts.kind(a["status"], a["step"]) for a in c.execute(
+            "SELECT id, status, step FROM agent WHERE project_id = ?", (pid,))}
         items = []
         for r in rows:
             u = use.get(r["id"])
             calls = u["calls"] if u else 0
             items.append({**r, "context_label": context_label(r["context_used"], r["context_tokens"], r["context_window"]),
                           "context_age_s": context_age_s(mgr, c, pid, r["id"]),
-                          "state": mgr.run_state(pid, r["id"]) or ("stale" if r["id"] in stale else r["status"]),
+                          "state": _listed_state(mgr.run_state(pid, r["id"]), kinds.get(r["agent_id"]))
+                          or ("stale" if r["id"] in stale else r["status"]),
                           "calls": calls,
                           "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
                           "avg_context": round(u["csum"] / calls) if u and calls else 0,
