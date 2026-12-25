@@ -37,6 +37,7 @@ async def advance(flow: "FlowService", pid: str) -> None:
     if not AUTOPILOT:
         return
     async with lock(flow, pid):
+        flow.store_tries(pid)  # first: a failed try that is not stored would make the tries endless
         with stops.by_moshpit():  # a call made inside a person's request does not pass a stop or a pause
             with flow.conn() as c:
                 discovery_gate(flow, c, pid)

@@ -236,7 +236,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "The analyst and the architect start when you send the first message.", "discovery", "Start")
         if phase == "design" and not busy:
             if auto and _design_is_moshpits(conn, pid, versions):
-                why = autopilot.held(conn, pid, "design")
+                why = autopilot.held(conn, pid, "design") or (mgr and mgr.flow and mgr.flow.step_error.get(pid))
                 if not why and mgr and mgr.role_busy(pid, "designer", or_idle=True) and not mgr.role_busy(pid, "designer"):
                     why = "The designer waits for a message."
                 question = autopilot.open_question(conn, pid, "designer")
