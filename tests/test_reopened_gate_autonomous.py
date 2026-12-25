@@ -35,6 +35,11 @@ def _set(f, query: str, *args) -> None:
 
 def _gate(f, autonomy: str = "autonomous") -> tuple[str, dict]:
     tid, _ = _reviewed(f, "nit")
+
+    async def planner(client, text, tools):  # a plan written after a decision would set the owns back
+        pass
+
+    f.script.on["planner"] = planner
     _set(f, "UPDATE project SET autonomy = ? WHERE id = 'demo'", autonomy)
     return tid, f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
 
