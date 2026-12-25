@@ -5,6 +5,7 @@ The project is a real git repository in a temporary folder."""
 import pytest
 
 from moshpit import db, role_edit
+from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.test_prompt_edit import api  # noqa: F401
 from tests.test_role_edit import FILE, LEAD, code, conn, propose, sql, state
@@ -75,5 +76,28 @@ def test_a_failed_save_leaves_nothing(api):  # noqa: F811
     assert code(lambda: apply(api, p)) == "NOT_ON_MAIN"
     run_git(api.repo, "checkout", "-q", "main")
     sql(api, "DELETE FROM rule_set")
-    named = {**p, "text": p["text"].replace("rule_sets: []", "rule_sets: [process]")}
-    assert code(lambda: apply(api, named)) == "BAD_ROLE" and state(api) == before
+    assert code(lambda: apply(api, p)) == "BAD_ROLE" and state(api) == before
+
+
+def test_a_link_put_in_place_after_the_proposal_is_not_followed(api, tmp_path):  # noqa: F811
+    p, target = propose(api), tmp_path / "elsewhere"
+    target.write_text("keep me\n")
+    (api.repo / FILE).symlink_to(target)
+    assert code(lambda: apply(api, p)) == "ROLE_UNREADABLE" and target.read_text() == "keep me\n"
+
+
+def test_a_commit_that_does_not_hold_the_approved_text_is_refused(api):  # noqa: F811
+    p, old = propose(api, prompt="Write $Id: here $ notes."), synced(api)
+    (api.repo / ".git" / "info" / "attributes").write_text("*.md ident\n")  # git rewrites $Id$ on the way in
+    with pytest.raises(GateError, match="does not hold the approved text"):
+        apply(api, p)
+    assert synced(api) == old and "scribe" not in [r[0] for r in state(api)[0]]
+
+
+def test_a_save_leaves_the_synced_commit_when_the_role_file_was_changed_by_hand(api):  # noqa: F811
+    apply(api, propose(api))
+    old, f = synced(api), api.repo / FILE
+    f.write_text(f.read_text().replace("\nbudget:", "\neval_command: make eval\nbudget:"))
+    run_git(api.repo, "commit", "-q", "-m", "by hand", "--", FILE)
+    apply(api, propose(api, purpose="Other."))
+    assert synced(api) == old

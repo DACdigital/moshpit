@@ -3,6 +3,7 @@
 The project is a real git repository in a temporary folder."""
 
 import contextlib
+import json
 
 import pytest
 
@@ -31,7 +32,7 @@ def sql(api, statement, *args):  # noqa: F811
 
 def propose(api, agent=LEAD, **fields):  # noqa: F811
     with conn(api) as c:
-        return role_edit.proposal(c, "demo", agent, {**ROLE, **fields})
+        return role_edit.proposal(c, "demo", agent, {**ROLE, **fields}, api.app.state.runs.data_dir)
 
 
 def state(api):  # noqa: F811
@@ -54,22 +55,33 @@ def test_a_proposal_writes_nothing_and_shows_the_whole_file(api):  # noqa: F811
     assert "+Write short notes." in p["diff"] and "+  usd_per_task: 10.0" in p["diff"]
 
 
+PROPOSER = "of the proposer"
 MORE = {
-    "tool": {"tools": {"allow": ["Read", "Write"], "deny": ROLE["tools"]["deny"]}},
-    "deny": {"tools": {"allow": ["Read"], "deny": []}},
-    "server": {"mcp_servers": ["mail"]},
-    "mode": {"mode": "build"},
-    "usd": {"budget": {"usd_per_task": 11, "max_turns": 60}},
-    "unlimited": {"budget": {}},
-    "sessions": {"context": {"max_sessions_per_task": 4}},
-    "shipped": {"id": "fetcher"},
-    "rules": {"rule_sets": ["process"]},
+    "tool": ({"tools": {"allow": ["Read", "Write"], "deny": ROLE["tools"]["deny"]}},
+             ["allows tools the proposer does not have: Write"]),
+    "deny": ({"tools": {"allow": ["Read"], "deny": []}},
+             ["drops deny rules of the proposer: Bash(git push*), Bash(rm -rf*)"]),
+    "server": ({"mcp_servers": ["mail"]}, ["adds MCP servers the proposer does not have: mail"]),
+    "mode": ({"mode": "build"}, ["builds, the proposer only plans"]),
+    "usd": ({"budget": {"usd_per_task": 11, "max_turns": 60}}, [f"raises usd_per_task {PROPOSER} from 10 to 11"]),
+    "unlimited": ({"budget": {}}, [f"raises usd_per_task {PROPOSER} from 10 to no limit",
+                                   f"raises max_turns {PROPOSER} from 60 to no limit"]),
+    "sessions": ({"context": {"max_sessions_per_task": 4}}, [f"raises max_sessions_per_task {PROPOSER} from 3 to 4"]),
+    "rules": ({"rule_sets": ["process"]}, ["drops rule sets of the proposer: security"]),
 }
 
 
 @pytest.mark.parametrize("name", MORE)
 def test_more_than_the_proposer_has_needs_a_person(api, name):  # noqa: F811
-    assert propose(api, **MORE[name])["why_person"]
+    fields, why = MORE[name]
+    assert propose(api, **fields)["why_person"] == why
+
+
+@pytest.mark.parametrize("oid", ["fetcher", "reviewer"])
+def test_a_role_id_moshpit_ships_needs_a_person(api, oid):  # noqa: F811
+    with conn(api) as c:
+        p = role_edit.proposal(c, "demo", LEAD, {"id": oid, "purpose": "Other."}, api.app.state.runs.data_dir)
+    assert f"moshpit gives the role id {oid} rights of its own" in p["why_person"]
 
 
 def test_the_lead_role_id_and_a_proposer_with_no_role_need_a_person(api):  # noqa: F811
@@ -78,7 +90,7 @@ def test_the_lead_role_id_and_a_proposer_with_no_role_need_a_person(api):  # noq
     with conn(api) as c:
         role = role_edit.RoleDef(**{**ROLE, "name": "n", "label": "N", "model": "sonnet",
                                     "avatar_family": {"base": "a", "color": "b", "glyph": "c"}})
-        assert role_edit.needs_person(c, "demo", "A-99", role)
+        assert role_edit.needs_person(c, "demo", "A-99", role) == ["the proposing agent has no role to compare with"]
     assert code(lambda: propose(api, agent="A-99")) == "AGENT_NOT_FOUND"
 
 
@@ -100,6 +112,11 @@ BAD = {
     "usd-inf": {"budget": {"usd_per_task": float("inf"), "max_turns": 1}},
     "sessions-below-0": {"context": {"max_sessions_per_task": -1}},
     "handoff-99": {"context": {"handoff_at": 99}},
+    "handoff-0": {"context": {"handoff_at": 0}},
+    "warn-2": {"context": {"warn_at": 2}},
+    "no-model": {"model": " "},
+    "no-endpoint": {"model": "local:nowhere/x"},
+    "half-local": {"model": "local:nowhere"},
 }
 
 
@@ -110,8 +127,8 @@ def test_a_bad_role_is_refused(api, name):  # noqa: F811
 
 def test_a_change_of_a_role_keeps_what_it_does_not_name(api):  # noqa: F811
     with conn(api) as c:
-        p = role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev", "purpose": "Builds the backend."})
-        now = role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev", "model": "opus"})
+        p = role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev", "purpose": "Builds the backend."}, api.app.state.runs.data_dir)
+        now = role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev", "model": "opus"}, api.app.state.runs.data_dir)
     assert p["base"] and "+purpose: Builds the backend." in p["diff"] and "Bash(uv run*)" not in "".join(
         line for line in p["diff"].splitlines() if line.startswith(("+", "-")))
     assert "+model: opus" in now["diff"]
@@ -131,7 +148,7 @@ def test_a_role_file_that_cannot_be_trusted_is_refused(api, tmp_path):  # noqa: 
 
 def test_a_role_that_would_not_change_or_lost_its_file_is_refused(api):  # noqa: F811
     with conn(api) as c:
-        assert code(lambda: role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev"})) == "ROLE_SAME"
+        assert code(lambda: role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev"}, api.app.state.runs.data_dir)) == "ROLE_SAME"
     (api.repo / ".moshpit" / "roles" / "backend-dev.md").unlink()
     assert code(lambda: propose(api, id="backend-dev")) == "ROLE_UNREADABLE"
 
@@ -185,9 +202,9 @@ def test_a_role_file_that_is_not_loaded_yet_is_refused(api):  # noqa: F811
     assert code(lambda: propose(api, purpose="Other.")) == "ROLE_NOT_SYNCED"
 
 
-@pytest.mark.parametrize("text", ["no front matter\n", "x---\nid: scribe\n---\ny\n", "---\nid: scribe\n---\ny\n",
+@pytest.mark.parametrize("text", ["no front matter\n", "x---\nid: scribe\n---\ny\n", "---\nid: scribe\n---\ny\n", "---\nid: scribe\n",
                                   "---\n: [\n---\ny\n", "---\n- a\n---\ny\n", "---\n"],
-                         ids=["none", "not-at-start", "fields", "yaml", "list", "open"])
+                         ids=["none", "not-at-start", "fields", "no-end", "yaml", "list", "open"])
 def test_a_damaged_role_file_is_refused(api, text):  # noqa: F811
     in_repo(api, text)
     assert code(lambda: propose(api)) == "ROLE_UNREADABLE"
@@ -199,3 +216,53 @@ def test_a_whole_role_below_other_text_is_refused(api):  # noqa: F811
     assert api.post("/v1/projects/demo/sync").status_code == 200
     in_repo(api, f"x\n{text}")
     assert code(lambda: propose(api, purpose="Other.")) == "ROLE_UNREADABLE"
+
+
+SETUP = {"tools": {"allow": ["Read"], "deny": [*ROLE["tools"]["deny"], "Read(secret/**)"]},
+         "budget": {"usd_per_task": 1, "max_turns": 3}, "context": {"max_sessions_per_task": 1},
+         "rule_sets": ["process", "security", "mobile"]}
+
+
+def test_the_settings_of_the_agent_count_and_a_new_role_starts_from_them(api):  # noqa: F811
+    sql(api, "UPDATE agent SET setup = ? WHERE id = ?", json.dumps(SETUP), LEAD)
+    assert propose(api, budget={"usd_per_task": 10, "max_turns": 3}, tools=SETUP["tools"], context=SETUP["context"],
+                   rule_sets=SETUP["rule_sets"])["why_person"] == [f"raises usd_per_task {PROPOSER} from 1 to 10"]
+    with conn(api) as c:
+        new = role_edit.proposal(c, "demo", LEAD, {"id": "scribe", "purpose": "p", "prompt": "Write.", "mode": "plan"},
+                                 api.app.state.runs.data_dir)
+    assert new["why_person"] == []
+    for line in ("usd_per_task: 1.0", "max_turns: 3", "max_sessions_per_task: 1", "- Read(secret/**)", "- mobile"):
+        assert line in new["text"], line
+
+
+CHANGED = {
+    "model": ({"model": "haiku"}, "changes the model from sonnet to haiku"),
+    "worker": ({"worker": "local"},
+               "changes the worker type from claude to local: project text then goes to the local model"),
+}
+
+
+@pytest.mark.parametrize("field", CHANGED)
+def test_a_new_model_or_worker_type_of_a_role_needs_a_person(api, field):  # noqa: F811
+    assert propose(api, **CHANGED[field][0])["why_person"] == []  # a new role has no value to change
+    in_repo(api, propose(api)["text"])
+    assert api.post("/v1/projects/demo/sync").status_code == 200
+    assert propose(api, **CHANGED[field][0])["why_person"] == [CHANGED[field][1]]
+
+
+def test_a_deleted_role_file_that_is_still_loaded_is_refused(api):  # noqa: F811
+    run_git(api.repo, "rm", "-q", ".moshpit/roles/backend-dev.md")
+    run_git(api.repo, "commit", "-q", "-m", "by hand")
+    assert code(lambda: propose(api, id="backend-dev")) == "ROLE_NOT_SYNCED"
+
+
+def test_a_role_with_an_eval_command_can_be_changed(api):  # noqa: F811
+    in_repo(api, propose(api)["text"].replace("\nbudget:", "\neval_command: make eval\nbudget:"))
+    assert api.post("/v1/projects/demo/sync").status_code == 200
+    assert "eval_command: make eval" in propose(api, purpose="Other.")["text"]
+
+
+def test_the_refusal_until_synced_names_the_command(api):  # noqa: F811
+    in_repo(api, propose(api)["text"])
+    with pytest.raises(GateError, match="`moshpit init <project folder>`"):
+        propose(api)
