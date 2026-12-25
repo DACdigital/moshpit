@@ -3,7 +3,7 @@
 import asyncio
 import threading
 import pytest
-from tests.test_autopilot_advance import advance, auto, flow  # noqa: F401
+from tests.test_autopilot_advance import advance, auto, designers, flow  # noqa: F401
 from tests.waiting import hold_open
 from tests.test_autopilot_turns import tries
 
@@ -96,3 +96,31 @@ def test_another_roles_turn_is_not_the_designers(auto):
     f.c.portal.call(asyncio.sleep, 0.1)
     assert tries(f) == [] and ("demo", run) in mgr.live
     release.set()
+
+
+def test_no_run_is_started_beside_one_that_is_counted_and_still_ending(auto, monkeypatch):
+    f = auto
+    mgr = f.c.app.state.runs
+    release = threading.Event()
+    real = mgr.adapter.events
+
+    async def late_end(handle):
+        async for ev in real(handle):
+            if ev.kind == "finished" and handle.run_id.startswith("A-03"):  # the designer's
+                await hold_open(release)
+            yield ev
+
+    async def done(client, text, tools):
+        await tools.done("nothing", [])
+
+    monkeypatch.setattr(mgr.adapter, "events", late_end)
+    f.script.on["designer"] = done
+    advance(f)
+    try:
+        f.until(lambda: tries(f), "counted while the run still ends")
+        assert f.sql("SELECT status FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')"
+                     )[0]["status"] == "running"
+        advance(f)
+        assert designers(f) == 1
+    finally:
+        release.set()
