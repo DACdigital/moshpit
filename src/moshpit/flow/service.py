@@ -1055,8 +1055,8 @@ class FlowService:
 
     def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False) -> None:
         """A designer turn ended on its own. In an autonomous project the latest version, if screens were written
-        into it and the turn had no error, is finished; not when the run is done with its question open (`asking`). With the autonomous flow on, moshpit then stops the run; a
-        version that is not finished is a failed try."""
+        into it and the turn had no error, is finished; not when the run is done with its question open (`asking`).
+        With the autonomous flow on, moshpit then stops the run; a version that is not finished is a failed try."""
         with self.conn() as c:
             v = design.current_version(c, pid)
             if not v or self.project(c, pid)["autonomy"] != "autonomous":
