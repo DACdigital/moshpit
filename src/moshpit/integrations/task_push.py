@@ -1,8 +1,10 @@
 """Push one task branch to the server, from the project's mirror, at the end of each run of the task.
 
-The source is only ever the mirror, which agents cannot write. The project's own repo is read by `mirror_import` only. The rules:
+The source is only ever the mirror, which agents cannot write. The project's own repo is read by `mirror_import`, and for
+git-lfs: its config and its attributes files. The rules:
 - it runs with `push.task_branches: true` in integrations.yaml, and in autonomous mode also with no value there, once
   the server is set; `push.branches` must allow the branch too (in autonomous mode no value there allows `task/*`);
+- a project that uses git-lfs is not pushed;
 - it sends the commit the run left on the task branch, noted when the run ended, as `refs/heads/task/<id>`: never what a
   later run added, never forced, never another branch;
 - a person's stop holds it back: a stopped run, Kill the amps, a paused dispatcher, a held task;
@@ -28,7 +30,7 @@ from typing import NamedTuple
 
 from moshpit import audit, db, gitsafe, mirror, mirror_import, mirror_remote, push_scan, sandbox, stops
 from moshpit.integrations import config
-from moshpit.integrations.push import HOST_NOT_CONFIRMED, NEEDS_MIRROR, branch_allowed
+from moshpit.integrations.push import HOST_NOT_CONFIRMED, LFS_PROJECT, NEEDS_MIRROR, branch_allowed
 
 log = logging.getLogger(__name__)
 
@@ -188,6 +190,8 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
     _task_may_leave(conn, pid, task_id, run_id)  # before the waits: work that a person stopped is not even imported
     if stopping and stopping.is_set():
         raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
+    if gitsafe.uses_lfs(project["repo_path"], project["main_branch"], sha):  # the mirror has only pointers
+        raise _Stop("refused", "LFS_PROJECT", f"Not pushed: {LFS_PROJECT}.")
     mirror_import.import_task(data_dir, pid, task_id, project["main_branch"], repo_path=project["repo_path"], sha=sha)
     with mirror.push_lock(data_dir, pid):
         start = _task_may_leave(conn, pid, task_id, run_id)
