@@ -15,6 +15,11 @@ export const GATE_INFO: Record<string, { fun: string; plain: string; cls: string
   spec: { fun: 'Backstage pass', plain: 'Spec approval', cls: 'g-pass', icon: 'scroll' },
 }
 
+/** Where the whole change of a merge card can be read. */
+function whereToRead(p: any): string {
+  return `${p.github_main ? "on GitHub's main" : `on the branch ${p.branch}`} (commit ${String(p.github_main || p.head).slice(0, 12)}) before you approve.`
+}
+
 function summary(a: Approval): string {
   const p = a.payload || {}
   if (a.gate === 'stuck') return String(p.question || '')
@@ -38,6 +43,8 @@ function summary(a: Approval): string {
       p.reopened && p.same_commit ? 'The last approval does not count for this merge.' : '',
       Array.isArray(p.config_changed) && p.config_changed.length
         ? `This change edits files that decide what the agents are told and may run, or that can start programs on your computer: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
+      Array.isArray(p.dependency_files) && p.dependency_files.length
+        ? `This change edits dependency files: ${p.dependency_files.join(', ')}. Read them ${whereToRead(p)}` : '',
       Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
     ].filter(Boolean)
@@ -184,7 +191,7 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 function SetupChange({ p }: { p: any }) {
   const cut: string[] = Array.isArray(p.config_cut) ? p.config_cut : []
   const hidden: string[] = Array.isArray(p.config_hidden) ? p.config_hidden : []
-  const where = `${p.github_main ? "on GitHub's main" : `on the branch ${p.branch}`} (commit ${String(p.github_main || p.head).slice(0, 12)}) before you approve.`
+  const where = whereToRead(p)
   return (
     <div className="promptchange">
       <Diff text={String(p.config_diff)} />
