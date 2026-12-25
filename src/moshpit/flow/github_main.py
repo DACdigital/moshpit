@@ -144,7 +144,7 @@ def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None
     except _Held:
         return dict(_HELD)
     except _Off:
-        return _close(conn, bus, pid, None, "the project is not on GitHub any more")
+        return _close(conn, bus, pid, None, "moshpit does not take GitHub's main at the moment")
     except _NeedsPerson as e:
         return _ask_person(conn, bus, pid, e.payload)
     except GateError as e:
@@ -231,6 +231,11 @@ def _ask_person(conn: sqlite3.Connection, bus: EventBus | None, pid: str, payloa
     for event, raised in events:
         approvals.publish(bus, event, raised)
     return out
+
+
+def withdrawn(conn: sqlite3.Connection, card: dict) -> None:
+    """A person closed the card without a decision: the page no longer says to decide it."""
+    _record(conn, card["project_id"], _out("refused", "NEEDS_PERSON", card["payload"]["github_main"], f"a person withdrew {card['id']}"))
 
 
 _NO_CARD = ("OK", "SAME", "CONFLICT", "MERGE_HYGIENE")  # what these found needs no card; any other look leaves it open

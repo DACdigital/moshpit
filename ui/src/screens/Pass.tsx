@@ -20,9 +20,15 @@ function whereToRead(p: any): string {
   return `${p.github_main ? "on GitHub's main" : `on the branch ${p.branch}`} (commit ${String(p.github_main || p.head).slice(0, 12)}) before you approve.`
 }
 
+/** File names of a task, as the server cleans those of GitHub's main (`hygiene.display_keys`): the payload has them whole. */
+function plainNames(names: unknown[]): string[] {
+  const shown = names.slice(0, 20).map((n) => String(n).replace(/[^\p{L}\p{N}_ .:/~@+-]/gu, '?')).map((n) => (n.length > 80 ? `${n.slice(0, 77)}...` : n))
+  return names.length > 20 ? [...shown, `and ${names.length - 20} more`] : shown
+}
+
 function summary(a: Approval): string {
   const p = a.payload || {}
-  const deps = p.github_main ? p.dependency_files : p.dependencies_shown  // the cleaned names: a task's own list is raw
+  const deps = Array.isArray(p.dependency_files) ? (p.github_main ? p.dependency_files : plainNames(p.dependency_files)) : []
   if (a.gate === 'stuck') return String(p.question || '')
   if (a.gate === 'risky') return [p.tool || p.action, typeof p.input === 'string' ? p.input : p.command].filter(Boolean).join(': ')
   if (a.gate === 'phase' && Array.isArray(p.checks)) {
@@ -44,7 +50,7 @@ function summary(a: Approval): string {
       p.reopened && p.same_commit ? 'The last approval does not count for this merge.' : '',
       Array.isArray(p.config_changed) && p.config_changed.length
         ? `This change edits files that decide what the agents are told and may run, or that can start programs on your computer: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
-      Array.isArray(deps) && deps.length
+      deps.length
         ? `This change edits dependency files: ${deps.join(', ')}. Read them ${whereToRead(p)}` : '',
       Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
