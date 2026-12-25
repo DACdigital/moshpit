@@ -157,3 +157,19 @@ def test_a_task_in_a_worktree_is_reviewed_as_before(manual):  # noqa: F811
 
     assert "Checks: no check results." in prompts[0] and NOT_INSTALLED not in prompts[0]
     assert said[0].startswith("ok")
+
+
+def test_a_reviewer_that_takes_over_by_handoff_is_given_the_results_too(t):
+    head = checked(t, SHOW)
+    prompts = []
+
+    async def reviewer(client, text, tools):
+        prompts.append(text)
+
+    t.f.script.on["reviewer"] = reviewer
+    run = t.f.c.portal.call(t.flow.start_review, "demo", t.id)["id"]
+    t.f.until(lambda: prompts, "the reviewer ran")
+    t.f.c.portal.call(t.flow.get_mgr().handoff_now, "demo", run, lambda: "read half of it")
+    t.f.until(lambda: len(prompts) > 1, "the fresh reviewer ran")
+
+    assert "read half of it" in prompts[-1] and f"Check results for commit {head}" in prompts[-1]
