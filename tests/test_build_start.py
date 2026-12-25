@@ -118,7 +118,7 @@ def one_failure_flow(build_api):
         yield f
 
 
-def test_a_test_command_that_main_has_but_the_branch_lacks_says_to_rebase(one_failure_flow):
+def test_a_test_command_that_main_has_but_the_branch_lacks_says_to_merge_main(one_failure_flow):
     f = one_failure_flow
     f.script.on["backend-dev"] = builder({"add.py": "x = 1\n"})
     tid = f.plan_and_approve_specs(PLAN)[0]
@@ -126,7 +126,7 @@ def test_a_test_command_that_main_has_but_the_branch_lacks_says_to_rebase(one_fa
     f.ok(f.post("/build/dispatch"))
     f.wait_task(tid, "stuck")
     card = f.get("/next").json()["action"]
-    assert card["kind"] == "stuck" and "rebase the task branch on main" in card["detail"]
+    assert card["kind"] == "stuck" and "merge main into the task branch" in card["detail"]
 
 
 def _stuck_with(build_api, command, files=None):
@@ -143,8 +143,8 @@ def _stuck_with(build_api, command, files=None):
         return f.get("/next").json()["action"]["detail"]
 
 
-def test_a_command_that_is_not_found_alone_says_to_rebase(build_api):
-    assert "rebase the task branch on main" in _stuck_with(build_api, "no_such_command_here")
+def test_a_command_that_is_not_found_alone_says_to_merge_main(build_api):
+    assert "merge main into the task branch" in _stuck_with(build_api, "no_such_command_here")
 
 
 def test_an_interpreter_that_links_outside_the_sandbox_does_not_say_to_rebase(build_api):

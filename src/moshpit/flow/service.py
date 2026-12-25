@@ -122,11 +122,11 @@ def exception_kinds(a: dict) -> list[str]:
 def merge_check_message(m: dict, main: str) -> str:
     if m["reason"] == "conflict":
         return (f"the branch conflicts with the current {main} in {', '.join(m.get('files') or []) or 'some files'}. "
-                f"Rebase on the local {main} (`git rebase {main}` in your worktree; never fetch or pull) and fit your change "
-                f"into what is already there.")
+                f"Merge {main} into your branch, do not rebase (`git merge {main}` in your worktree; never fetch or "
+                f"pull), and fit your change into what is already there.")
     if m["reason"] == "tests_fail":
-        return (f"the tests fail when the branch is merged with the current {main}. Rebase on the local {main} "
-                f"(`git rebase {main}` in your worktree; never fetch or pull) and fix them.")
+        return (f"the tests fail when the branch is merged with the current {main}. Merge {main} into your branch, do "
+                f"not rebase (`git merge {main}` in your worktree; never fetch or pull), and fix them.")
     if m["reason"] == "acceptance_missing":
         return (f"the acceptance tests of {m['item']} are not in the merged tree (tests/acceptance/{m['item']}/ is "
                 "missing), although their task is done. Ask for the tests again or waive the acceptance of the item.")
@@ -134,8 +134,8 @@ def merge_check_message(m: dict, main: str) -> str:
         bad = "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in m.get("scenarios") or []
                         if x["outcome"] != "pass")
         return (f"the acceptance scenarios fail when the branch is merged with the current {main} ({bad}). The tests "
-                "are in tests/acceptance/ and you must not change them; fix the feature. Rebase on the local "
-                f"{main} (`git rebase {main}`; never fetch or pull) if main changed.")
+                "are in tests/acceptance/ and you must not change them; fix the feature. If main changed, merge "
+                f"{main} into your branch, do not rebase (`git merge {main}`; never fetch or pull).")
     if m["reason"] == "mobile_fail" and m.get("start_failed"):
         return ("the mobile check could not start the app: " + m.get("message", "") + "\nCheck `mobile_check.start_command` "
                 "in project.yaml and that the app starts in a fresh worktree (dependencies installed). A changed command "
@@ -1645,12 +1645,13 @@ class FlowService:
         if not passed and auto:
             with self.conn() as c:
                 command, wt = commands.get(c, pid, "test") or [], tasks.get(c, pid, tid).get("worktree_path")
+                first = buildstart.merge_first(self.project(c, pid)["main_branch"])
             rebase = buildstart.missing_in_branch(results, command, wt)  # main's command needs a file this branch lacks
             restarted = await self._send_back(pid, tid, ("The test command needs a file this branch does not have: "
-                                                         f"{buildstart.REBASE}, then run the tests again.\n" if rebase else "")
+                                                         f"{first}, then run the tests again.\n" if rebase else "")
                                               + "tests failed:\n" + "\n".join(
                 f"[{r['kind']}] {r['outcome']}\n{r['log_tail']}" for r in results if r["outcome"] != "pass"),
-                                              stuck_note=f"{buildstart.REBASE}: the test command needs a file the branch lacks"
+                                              stuck_note=f"{first}: the test command needs a file the branch lacks"
                                               if rebase else None)
         return {"passed": passed, "results": results, "next": restarted}
 
@@ -2089,8 +2090,7 @@ class FlowService:
         except GateError as e:
             if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
                 await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
-                                      f"({e.code}):\n\n{e.message}\n\nRebase on main or fix it, rerun the tests, and "
-                                      "call moshpit_done again.")
+                                      f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
                 return
             if e.code in MERGE_WAITS:  # nothing failed: a person or another request is on it, or scenarios are pending
                 with self.conn() as c:

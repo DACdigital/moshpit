@@ -71,6 +71,7 @@ class RunSpec:
     closed_roots: tuple[str, ...] = ()
     read_paths: tuple[str, ...] = ()  # what the operator opens to Bash besides: `sandbox.read_paths` of the user config
     repo: str | None = None  # the project's main checkout: no tool inside it is opened to Bash
+    main_branch: str = "main"  # the project's, for texts that name it
     task_root: str = ".worktrees"  # the top folder of the project that holds the task folders
 
 
