@@ -616,8 +616,6 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     _check_open(conn, bus, a)
     if outcome == "answer" and a["gate"] not in ANSWERABLE:
         raise GateError(422, "NOT_A_QUESTION", "only questions (stuck and question gates) can be answered")
-    if outcome != "answer" and a["gate"] == "question" and outcome == "approve":
-        raise GateError(422, "ANSWER_OR_REJECT", "a PO question is answered or rejected, not approved")
     if outcome == "answer" and answer is None:
         raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
     if outcome == "withdraw" and decider_kind == "lead":
@@ -640,6 +638,10 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             over = decide_mode(policy, "budget", amount=a["payload"].get("requested"), autonomy="supervised")
             if over.configured_mode == "lead" and over.mode == "human":
                 raise GateError(403, "OVER_CAP", "the raise is above the budget cap; a human must decide")
+    # after the checks on who may decide: only one who may is told to answer instead
+    if outcome == "approve" and is_crew_question(a["gate"], a["payload"]):
+        raise GateError(422, "ANSWER_OR_REJECT", "This is a question. Answer it with moshpit_answer."
+                        if decider_kind == "lead" else "This is a question: answer it or reject it.")
     if decider_kind == "lead" and outcome == "approve" and a["gate"] == "proposal":
         if inside_scope is None:
             raise GateError(422, "SCOPE_REQUIRED", "say inside_scope: true if this stays inside the agreed scope and "
