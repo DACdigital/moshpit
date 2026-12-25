@@ -39,6 +39,7 @@ class ForgeError(Exception):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status  # the HTTP status the host answered, when the error text showed one
+        self.rate_limited = "rate limit" in message.lower()  # GitHub says so with a 403 too
 
 
 class CredentialFound(ForgeError):

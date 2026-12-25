@@ -254,7 +254,7 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     try:
         _save_twice(conn, pid, tid, uid, pr, posted["review_id"], comments, blocking)
     except Exception as e:  # a retry finds the round by its marker and records it then
-        return _failed(conn, pid, tid, uid, e)
+        return _failed(conn, pid, tid, uid, e, posted=True)
     return _finish(conn, pid, tid, uid, pr, review, branch, host, len(comments), bool(posted.get("unknown_comments")))
 
 
@@ -266,7 +266,7 @@ WAIT_S = (300, 3600)  # after the first and the second failure; a post that was 
 def _can_pass(e: Exception) -> bool:
     """No answer, a server error or a rate limit: a later try can work. Any other answer of the host is a no."""
     status = e.status if isinstance(e, forge.ForgeError) else None
-    return status is None or status >= 500 or status in (408, 429) or (status == 403 and "rate limit" in str(e).lower())
+    return status is None or status >= 500 or status in (408, 429) or bool(getattr(e, "rate_limited", False))
 
 
 @dataclass
@@ -299,10 +299,10 @@ def _tries(conn: sqlite3.Connection, pid: str | None = None, tid: str | None = N
     return out
 
 
-def _failed(conn: sqlite3.Connection, pid: str, tid: str, uid: str, e: Exception) -> dict:
+def _failed(conn: sqlite3.Connection, pid: str, tid: str, uid: str, e: Exception, **more: bool) -> dict:
     """The end of a failed try. `gave_up` says why there is no other one; the project page shows it."""
     t = _tries(conn, pid, tid).get(uid, _Tries())
-    detail = {"error": _err(e)}
+    detail = {"error": _err(e), **more}
     if not _can_pass(e):
         detail["gave_up"] = f"the host refused it (HTTP {getattr(e, 'status', None)})"
     elif t.failed + (not t.open) >= MAX_TRIES:
