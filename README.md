@@ -146,7 +146,7 @@ Main settings, all optional:
 
 `GET /v1/projects/{id}/next` always gives the one next action for a human.
 
-**Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
+**Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. An allow rule (`auto`, or a role's Bash pattern) covers a command of several parts only when every part matches one, and nothing that moshpit cannot read for certain, such as a heredoc or `$(...)`; a rule that names a chain counts only for that exact text, without `*`. Beside a `deny` or `human` Bash rule, a command whose name is not written plainly (built by the shell, run through `eval`, a wrapper with options) is not `auto`. A rule names commands, so it cannot see what a program such as `xargs`, `find -exec` or `python -c`, or a shell builtin such as `hash` or `let`, runs for itself. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
 
 Gate rules on Bash commands match each simple command in the text: `Bash(git push*)` also matches `cd web && git push`. A heredoc body or a quoted argument, such as a commit message, does not count.
 
@@ -244,7 +244,7 @@ my-project:
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
-- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the merge gate of the task opens.
   - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
   - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
   - The title and the description of the task are sent. A credential in them stops the step.
