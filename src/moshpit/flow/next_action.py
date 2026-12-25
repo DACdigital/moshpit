@@ -9,11 +9,13 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry, stall
+from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
+                          stall)
 from moshpit.gates import routing
 from moshpit.integrations import review_post
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
+AUTOPILOT_STEPS = {"discovery": ("discovery_gate",), "design": ("design", "design_gate"), "build": ("planning",)}
 STALL_S = 15 * 60  # a task with no change for this long while no agent works is listed as stalled
 
 
@@ -100,6 +102,26 @@ def _plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
+def _gave_up(conn: sqlite3.Connection, pid: str, phase: str) -> str | None:
+    """The reason moshpit gave up on a step of this phase. Per step the newest of its two audit rows counts."""
+    for step in AUTOPILOT_STEPS.get(phase, ()):
+        r = conn.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_type = 'autopilot'"
+                         " AND object_id = ? AND action IN ('autopilot gave up', 'autopilot give-up cleared')"
+                         " ORDER BY id DESC LIMIT 1", (pid, step)).fetchone()
+        if r and r["action"] == "autopilot gave up":
+            return json.loads(r["detail"])["reason"]
+    return None
+
+
+def _design_is_moshpits(conn: sqlite3.Connection, pid: str, version: int | None) -> bool:
+    """False once the gate of the latest version puts a person in charge: open, approved, rejected by a person,
+    withdrawn or reversed. Without a gate, or after the lead rejected it, the next step is moshpit's."""
+    g = conn.execute("SELECT status, decider_kind FROM approval WHERE project_id = ? AND gate = 'phase' AND"
+                     " json_extract(payload, '$.phase_id') = 'design' AND json_extract(payload, '$.version') = ?"
+                     " ORDER BY rowid DESC LIMIT 1", (pid, version)).fetchone()
+    return not g or (g["status"], g["decider_kind"]) == ("rejected", "lead")
+
+
 def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     p = dict(conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
     pid, phase = project_id, p["current_phase"]
@@ -138,6 +160,16 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             a["count"] = count
         return a, waiting_on
 
+    # the autonomous flow: who has the step, and why when nobody has
+    auto = autopilot.AUTOPILOT and p["autonomy"] == "autonomous"
+
+    def goes_on(screen):
+        return act("wait", "moshpit goes on", "It takes the next step by itself.", screen, "Open", waiting_on="agents")
+
+    def planned():
+        return conn.execute("SELECT 1 FROM roadmap_item WHERE project_id = ? UNION ALL"
+                            " SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid, pid)).fetchone() is not None
+
     def pick():
         if no_seat:  # first: whatever else the person decides, no agent can act on it
             return act("accept_command", "Agents are waiting for you to accept the seat owner", no_seat, "home", "Open")
@@ -169,6 +201,16 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if rest:
             return act("approve", f"Check {_plural(len(rest), 'backstage pass', 'backstage passes')}",
                        "Approvals are waiting for your decision.", "approvals", "Check", len(rest))
+        if auto:
+            screen = "home" if phase == "build" else phase
+            # Build stays after its planning step: once there is work, the card is about the work again
+            if (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
+                return act("stuck", "moshpit stopped trying", why, screen, "Open")
+            # a phase gate still open here is the lead's: the person's were handled above
+            if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'"
+                            " AND json_extract(payload, '$.phase_id') = ?", (pid, phase)).fetchone():
+                return act("wait", "The lead is deciding", "You will see a card here if it needs you.", screen, "Open",
+                           waiting_on="agents")
         if phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False:
             return act("send_back", "Send Discovery back to fix",
                        f"The lead says not yet: {st['verdict'].get('summary', '')[:300]} Send it back with a note, or sign anyway.",
@@ -179,6 +221,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("start", "Tell the analyst what you want to build",
                        "The analyst and the architect start when you send the first message.", "discovery", "Start")
         if phase == "design" and not busy:
+            if auto and _design_is_moshpits(conn, pid, versions):
+                return goes_on("design")
             if not versions:
                 return act("start_design", "Start the design", "The designer makes the first mockups.", "design", "Start")
             if design.read_screens(p["repo_path"], versions):
@@ -187,9 +231,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
             return act("setup", "Build cannot check its work yet", setup, "home", "Open")
-        if phase == "build" and not busy and not conn.execute(
-                "SELECT 1 FROM roadmap_item WHERE project_id = ? LIMIT 1", (pid,)).fetchone() and not conn.execute(
-                "SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
+        if phase == "build" and not busy and not planned():
+            if auto:
+                return goes_on("home")
             return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home", "Plan")
         if drafts:  # a draft spec holds tasks back and nothing asks a person to approve it
             d = max(drafts, key=lambda x: x["blocked"])
