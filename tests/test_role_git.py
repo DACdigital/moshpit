@@ -14,7 +14,7 @@ from moshpit.flow.service import merge_check_message
 from moshpit.runs.manager import bash_hint
 from moshpit.runs.merge_commands import added, merge_commands
 from moshpit.template import write_template
-from moshpit.workers.claude import remote_git_deny, tool_allowed
+from moshpit.workers.claude import remote_git_deny, tool_allowed, without_merge_commands
 from moshpit.workers.readonly import read_only_bash
 from moshpit.worktree import WorktreeManager
 from tests.run_env import Env
@@ -157,6 +157,31 @@ def test_only_the_texts_of_a_role_that_may_commit_name_the_merge_command(env, al
     assert [("git merge" in text) for text in texts] == [COMMIT in allow] * 2
     assert ("git merge" in remote_git_deny("main", COMMIT in allow)) is (COMMIT in allow)
     assert "never fetch or pull" in spec.prompt and "do not rebase" in spec.system_append
+
+
+# what a finding, a spec or a project's own rule may hold
+QUOTES = ("Finding: `for (; i < n; i++)` skips the last item. The docs name the wrong command (`git merge dev`), docs/a.md:3\n"
+          "Run it (`git merge dev` in your worktree; never fetch or pull), then `x(; y)`: run `git merge dev`, then "
+          "`git merge --continue`.")
+
+
+def test_a_text_moshpit_did_not_write_comes_out_unchanged(env):
+    spec = run_of(env, ["Read"], own=True, prompt=QUOTES)
+
+    assert QUOTES in spec.prompt
+
+
+@pytest.mark.parametrize("reason", ["conflict", "tests_fail", "acceptance_fail"])
+def test_each_of_moshpits_sentences_loses_its_command_and_nothing_else(reason):
+    note = merge_check_message({"reason": reason, "item": "R-1"}, "release/2")
+    text = "\n\n".join(["start", merge_main("release/2"), update_hint("release/2"), note])
+
+    got = without_merge_commands(text)
+
+    assert "git merge" not in got
+    assert got == "start\n\n" + without_merge_commands(note)
+    assert note.replace("(`git merge release/2` in your worktree; ", "(").replace("(`git merge release/2`; ", "(") \
+        == without_merge_commands(note)
 
 
 @pytest.mark.parametrize("own", [True, False])
