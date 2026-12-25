@@ -69,7 +69,7 @@ def _context(payload: dict) -> str:
     suggested answer; only the question text is cut. Any other payload keeps the plain cut at a word."""
     if isinstance(p := payload.get("prompt"), dict):  # a proposed prompt text: whole, the lead decides about all of it
         return json.dumps({"reason": p.get("reason"), "difference": p.get("diff")}, ensure_ascii=False)
-    if payload.get("outside_owns"):
+    if isinstance(payload.get("outside_owns"), list) and payload["outside_owns"]:
         return _outside_context(payload)
     questions = payload.get("questions")
     if isinstance(questions, list):

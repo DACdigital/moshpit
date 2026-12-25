@@ -174,3 +174,9 @@ def test_the_merge_step_works_the_outside_list_out_again(build_flow):
 
 async def _approve(client, text, tools):
     await tools.review_report("approve", "ok", [])
+
+
+def test_an_outside_list_that_is_not_a_list_is_shown_as_plain_text(conn, proj):
+    conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    _gate(conn, {"outside_owns": True})
+    assert '"outside_owns": true' in digest.build_digest(conn, "demo")
