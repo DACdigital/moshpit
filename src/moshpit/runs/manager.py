@@ -49,7 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sets_custom_headers
+from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, may_commit, sets_custom_headers, without_merge_commands
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -121,8 +121,9 @@ def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, s
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
     allow = list(setup["tools"].get("allow", []))
     edits = setup["mode"] != "plan" and edit_scopes(allow)
-    return build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
+    text = build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
         + bash_hint(allow) + (EDIT_NOTE if edits else "")
+    return text if may_commit(allow, setup["tools"].get("deny", [])) else without_merge_commands(text)
 
 
 def bash_hint(allow: list[str]) -> str:
@@ -1705,7 +1706,9 @@ class RunManager:
         self._refuse_stopped(e)  # again, after the last await: a stop may have come while this start waited
         programs, programs_problem = load_programs(self.data_dir)
         live.spec = RunSpec(
-            run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
+            run_id=e.run_id, agent_id=e.agent_id,
+            prompt=e.prompt if may_commit(setup["tools"].get("allow", []), setup["tools"].get("deny", []))
+            else without_merge_commands(e.prompt),
             workdir=task["worktree_path"] if task else project["repo_path"],
             system_append=system_append(role, agent, setup, rules),
             model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},

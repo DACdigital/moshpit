@@ -141,7 +141,7 @@ Main settings, all optional:
 
 1. **Discovery.** The analyst and the architect write the brief, the architecture and the estimate, and then challenge each other. A human signs the result at the Discovery gate.
 2. **Design.** The designer saves HTML screens. moshpit renders them, people pin comments, and the designer makes the next version. A human approves one version.
-3. **Build.** The planner writes the roadmap, the specs and the tasks. Each task gets its own branch and worktree. A role that may commit can also run `git merge <main>`, `git merge --continue` and `git merge --abort` there; moshpit adds these at the start of the run, unless the role or a gate rule says otherwise. When the builder is done, moshpit runs the tests, a reviewer reviews the branch, and the merge gate decides the merge.
+3. **Build.** The planner writes the roadmap, the specs and the tasks. Each task gets its own branch and worktree. A role that may commit (its allow list covers `git commit -m x` in a form such as `git commit*` or `git commit *`; the `git commit:*` form is not read there) can also run `git merge <main>`, `git merge --continue` and `git merge --abort` there; moshpit adds these at the start of the run, unless the role or a gate rule says otherwise. When the builder is done, moshpit runs the tests, a reviewer reviews the branch, and the merge gate decides the merge.
 
 `GET /v1/projects/{id}/next` always gives the one next action for a human.
 

@@ -7,8 +7,8 @@ import sqlite3
 
 from moshpit import branchname
 from moshpit.gates.engine import load_policy, match_action
+from moshpit.workers.claude import may_commit
 
-COMMIT = "Bash(git commit*)"
 NEVER = ("lead", "planner", "reviewer")
 
 
@@ -19,18 +19,14 @@ def merge_commands(main: str) -> tuple[str, str, str]:
 def added(conn: sqlite3.Connection, project_id: str, role_id: str, mode: str, tools: dict[str, list[str]],
           main: str) -> list[str]:
     """The allow entries a task run of this role gets on top of `tools`. None unless the role builds and may commit,
-    and main has a plain branch name (so an entry holds no wildcard and no second command). A command that the role's
-    deny list names, or a gate rule other than `auto`, is left out. A rule with no pattern counts only when it is
-    `deny`: any other is the mode of every call that no rule names."""
-    if mode != "build" or role_id in NEVER or COMMIT not in tools.get("allow", []) or branchname.refusal(main):
+    is not the planner, the reviewer or the project's lead, and main has a plain branch name (so an entry holds no
+    wildcard and no second command). A command is left out when the role's deny list or the pattern of a gate rule
+    for risky calls that is not `auto` matches it. A rule without a pattern does not count."""
+    policy = load_policy(conn, project_id)[0]
+    if (mode != "build" or role_id in (*NEVER, policy.lead_role) or branchname.refusal(main)
+            or not may_commit(tools.get("allow", []), tools.get("deny", []))):
         return []
-    rules = [r for r in load_policy(conn, project_id)[0].rules if r.gate == "risky" and r.role_id in (None, role_id)]
-
-    def open_(command: str) -> bool:
-        action = f"Bash({command})"
-        if any(match_action(d, action, whole_text=True, behind_path=True) for d in tools.get("deny", [])):
-            return False
-        return not any(r.mode != "auto" and match_action(r.action_pattern, action, whole_text=True, behind_path=True)
-                       if r.action_pattern else r.mode == "deny" for r in rules)
-
-    return [f"Bash({c})" for c in merge_commands(main) if open_(c)]
+    patterns = [*tools.get("deny", []), *(r.action_pattern for r in policy.rules if r.gate == "risky" and r.mode != "auto"
+                                          and r.action_pattern and r.role_id in (None, role_id))]
+    return [f"Bash({c})" for c in merge_commands(main)
+            if not any(match_action(p, f"Bash({c})", whole_text=True, behind_path=True) for p in patterns)]
