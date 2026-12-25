@@ -1,0 +1,189 @@
+"""`advance` reminds the lead of an autonomous project when it still owes the Discovery verdict and does nothing: at most
+three times per round, never while it works, is held or waits for an answer. Then the give-up."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from moshpit.flow import autopilot, discovery
+from moshpit.gates import approvals
+from tests.flow_env import _lead_script
+from tests.test_autopilot_crew import reminded, silent, step
+from tests.test_autopilot_discovery import (advance, autonomous, flow, gave_up, nothing_on_its_way, switch_on,  # noqa: F401
+                                            talk, turn_down, write)
+
+
+@pytest.fixture
+def quiet_lead(flow, monkeypatch):  # noqa: F811
+    """Autonomous, the flow on: the crew is done, the lead ended its turn without a verdict."""
+    flow.script.on["lead"] = silent
+    autonomous(flow)
+    switch_on(monkeypatch)
+    talk(flow, "verdict")
+    nothing_on_its_way(flow)
+    return flow
+
+
+def lead(f):
+    return next(v for v in f.c.app.state.runs.live.values() if v.lead)
+
+
+def end_lead(f):
+    f.c.portal.call(lambda: f.c.app.state.runs.stop("demo", lead(f).run_id, by_moshpit=True))
+    f.until(lambda: not f.c.app.state.runs.lead_runs("demo"), "no lead")
+
+
+def raised(f, **kw):
+    """An open question that holds nobody by itself (not blocking)."""
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        return approvals.raise_gate(c, flow.bus, "demo", "question", "Which one?",
+                                    payload={"question": "Which one?", "blocking": False}, **kw).approval["id"]
+
+
+def agent(f, role):
+    return f.sql(f"SELECT id FROM agent WHERE role_id = '{role}'")[0]["id"]
+
+
+@pytest.mark.parametrize("lead_silent", [0, 1])
+def test_a_lead_without_a_verdict_is_reminded_three_times_then_one_give_up(quiet_lead, lead_silent):
+    f = quiet_lead
+    write(f, f"UPDATE discovery SET lead_silent = {lead_silent}")  # 1: the asks ended, or the server restarted
+    for n in (1, 2, 3):
+        step(f)
+        assert len(reminded(f, "lead")) == n and gave_up(f) == []
+    assert "moshpit_verdict_write" in reminded(f, "lead")[0]
+    for _ in range(3):
+        step(f)
+    assert len(reminded(f, "lead")) == 3 and len(gave_up(f)) == 1 and "lead" in gave_up(f)[0]
+    assert reminded(f, "analyst") == reminded(f, "architect") == []
+
+
+def test_a_verdict_after_a_reminder_ends_the_reminders(quiet_lead):
+    f = quiet_lead
+    f.script.on["lead"] = _lead_script
+    step(f)
+    f.until(lambda: f.get("/discovery").json()["stage"] == "ready", "ready")
+    nothing_on_its_way(f)
+    step(f)
+    assert len(reminded(f, "lead")) == 1 and gave_up(f) == [] and len(f.approvals("phase")) == 1
+
+
+def test_with_no_lead_run_the_reminder_starts_one(quiet_lead):
+    f = quiet_lead
+    end_lead(f)
+    f.script.on["lead"] = _lead_script
+    advance(f)
+    f.until(lambda: f.get("/discovery").json()["stage"] == "ready", "ready")
+    assert len(reminded(f, "lead")) == 1 and gave_up(f) == []
+
+
+@pytest.mark.parametrize("state", ["turn", "queued", "starting", "handoff wanted", "handoff under way", "restart waits",
+                                   "seat paused"])
+def test_a_lead_that_works_or_comes_back_is_not_reminded(quiet_lead, state):
+    f = quiet_lead
+    mgr, lv = f.c.app.state.runs, lead(f)
+    entry = SimpleNamespace(project_id="demo", agent_id=lv.agent_id, lead=True, refs=[], run_id="lead.99", task_id=None)
+    put, take = {
+        "turn": (lambda: setattr(lv, "turn_active", True), lambda: setattr(lv, "turn_active", False)),
+        "queued": (lambda: mgr.queue.append(entry), lambda: mgr.queue.remove(entry)),
+        "starting": (lambda: mgr._starting.update({1: entry}), lambda: mgr._starting.pop(1)),
+        "handoff wanted": (lambda: setattr(lv, "handoff_wanted", True), lambda: setattr(lv, "handoff_wanted", False)),
+        "handoff under way": (lambda: mgr.switching.update(demo=lv.run_id), lambda: mgr.switching.pop("demo")),
+        "restart waits": (lambda: mgr._restarting.update(x="demo"), lambda: mgr._restarting.pop("x")),
+        "seat paused": (lambda: mgr.seats.setdefault(lv.seat_key, {}).update(paused_until=mgr._clock() + 9999),
+                        lambda: mgr.seats[lv.seat_key].pop("paused_until")),
+    }[state]
+    put()
+    try:
+        for _ in range(4):
+            advance(f)
+        assert f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'") == [] and gave_up(f) == []
+    finally:
+        take()
+    step(f)
+    assert len(reminded(f, "lead")) == 1
+
+
+@pytest.mark.parametrize("hold", ["paused", "stopped", "cut", "asked", "escalated"])
+def test_a_held_lead_is_not_reminded(quiet_lead, hold):
+    f = quiet_lead
+    if hold == "paused":
+        f.ok(f.post("/build/dispatcher/pause", {"reason": "a break"}))
+    elif hold == "stopped":
+        f.ok(f.post(f"/runs/{lead(f).run_id}/stop"), 202)
+        f.until(lambda: not f.c.app.state.runs.lead_runs("demo"), "no lead")
+    elif hold == "cut":
+        write(f, "INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id,"
+                 f" detail, created_at) VALUES ('cut-1', 'demo', '2026-01-01', 'human', 'local', 'cut a turn', 'run',"
+                 f" '{lead(f).run_id}', '{{}}', '2026-01-01')")
+    elif hold == "asked":
+        raised(f, agent_id=agent(f, "lead"))
+    else:
+        aid = raised(f, agent_id=agent(f, "analyst"))
+        write(f, f"UPDATE approval SET mode = 'lead' WHERE id = '{aid}'")
+        flow = f.c.app.state.flow
+        with flow.conn() as c:
+            approvals.escalate(c, flow.bus, "demo", aid, decider_id=agent(f, "lead"), note="A person must say")
+    for _ in range(4):
+        step(f)
+    assert reminded(f, "lead") == [] and gave_up(f) == []
+
+
+def test_a_question_of_the_crew_that_holds_nothing_does_not_hold_the_lead(quiet_lead):
+    f = quiet_lead
+    raised(f, agent_id=agent(f, "analyst"))
+    step(f)
+    assert len(reminded(f, "lead")) == 1
+
+
+def test_an_answered_question_of_the_lead_holds_no_longer(quiet_lead):
+    f = quiet_lead
+    aid = raised(f, agent_id=agent(f, "lead"))
+    step(f)
+    assert reminded(f, "lead") == []
+    write(f, f"UPDATE approval SET status = 'approved' WHERE id = '{aid}'")
+    step(f)
+    assert len(reminded(f, "lead")) == 1
+
+
+def test_while_the_crew_owes_something_only_the_crew_is_reminded(quiet_lead):
+    f = quiet_lead
+    f.script.on["architect"] = silent
+    discovery.estimate_path(f.repo).unlink()
+    step(f)
+    assert len(reminded(f, "architect")) == 1 and reminded(f, "lead") == []
+
+
+def test_a_new_round_starts_the_leads_count_again(flow, monkeypatch):  # noqa: F811
+    f = flow
+    autonomous(f)
+    switch_on(monkeypatch)
+    talk(f)
+    with f.c.app.state.flow.conn() as c:  # three reminders used in the round before
+        for n in range(3):
+            autopilot.try_failed(c, "demo", "discovery_lead", f"old {n}", "reminded")
+        c.commit()
+        assert autopilot.tries(c, "demo", "discovery_lead") == 3
+    turn_down(f, "send back")
+    nothing_on_its_way(f)
+    with f.c.app.state.flow.conn() as c:
+        assert autopilot.tries(c, "demo", "discovery_lead") == 0
+
+
+@pytest.mark.parametrize("how", ["refused", "never taken"])
+def test_a_reminder_the_lead_did_not_get_is_named_at_the_give_up(quiet_lead, how):
+    f = quiet_lead
+    flow = f.c.app.state.flow
+
+    async def ask(pid, text):
+        if how == "refused":
+            raise autopilot.GateError(404, "NO_LEAD_AGENT", "the project has no active lead agent")
+        return True
+
+    flow._ask_lead = ask
+    for _ in range(5):
+        step(f)
+    why = "no active lead agent" if how == "refused" else "did not take the message"
+    assert len(gave_up(f)) == 1 and "the lead could not be reminded: " in gave_up(f)[0] and why in gave_up(f)[0]
+    assert len(f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'")) == 3

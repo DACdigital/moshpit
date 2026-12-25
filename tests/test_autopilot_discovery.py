@@ -290,7 +290,7 @@ def test_moshpit_leaves_the_step_alone(ready, monkeypatch, when):
 
 
 @pytest.mark.parametrize("silent", [False, True])
-def test_the_lead_at_work_on_a_verdict_is_waited_for_unless_it_gave_no_answer(flow, monkeypatch, silent):
+def test_the_lead_at_work_on_a_verdict_is_waited_for(flow, monkeypatch, silent):
     release = threading.Event()
 
     async def held(client, text, tools):
@@ -303,11 +303,11 @@ def test_the_lead_at_work_on_a_verdict_is_waited_for_unless_it_gave_no_answer(fl
                and not mgr.role_busy("demo", "architect"), "only the lead")
     autonomous(flow)
     switch_on(monkeypatch)
-    if silent:  # the asks are used up: whatever the lead does now, the verdict is not coming from them
+    if silent:  # the asks are used up, but the turn may still bring the verdict
         write(flow, "UPDATE discovery SET lead_silent = 1")
     try:
-        assert ("did not answer" if silent else "the lead is working") in step(flow)
-        assert len(gave_up(flow)) == silent
+        assert "the lead is working" in step(flow)
+        assert gave_up(flow) == []
     finally:
         release.set()
 
