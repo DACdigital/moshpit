@@ -1,0 +1,123 @@
+"""The button of the "Your move" card does the thing where the card says so: it starts the planner, sends ready tasks,
+syncs the project or asks for a draft spec's approval. A real server and browser, fake SDK. Skipped when playwright, a
+browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import asyncio
+import json
+import socket
+import threading
+
+import pytest
+
+from tests.command_store import set_command
+from tests.fakes import init_msg
+from tests.run_env import Env
+from tests.test_ui_resume import DESKTOP, DIST, PHONE, browser  # noqa: F401  (browser is a fixture)
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
+
+
+@pytest.fixture
+def base(tmp_path, repo, monkeypatch):
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    e = Env(tmp_path, repo, monkeypatch)
+    set_command(e.conn, "test", "true")
+    e.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    e.conn.commit()
+
+    async def behavior(client, text):
+        yield init_msg()
+        await asyncio.Event().wait()  # the planner stays at work
+
+    e.sdk.behavior = behavior
+    app = create_app(e.db_path, ui_dist=DIST)
+    app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, True  # no real Claude behind the app
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    until(lambda: srv.started, "the test server started", observe=lambda: f"started={srv.started}")
+    yield f"http://127.0.0.1:{port}"
+    srv.should_exit = True
+    t.join(timeout=5)
+    e.close()
+
+
+def open_home(browser, base, viewport=DESKTOP):  # noqa: F811
+    page = browser.new_page(viewport=viewport)
+    page.goto(f"{base}/#/p/demo")
+    return page
+
+
+def move(page):
+    return page.get_by_role("region", name="Your move")
+
+
+@pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_start_planning_starts_the_planner_from_the_home_page(browser, base, viewport):  # noqa: F811
+    page = open_home(browser, base, viewport)
+    held = []
+    page.route("**/planning/start", held.append)
+    button = move(page).get_by_role("button", name="Start planning")
+    button.click()
+    until(lambda: held, "the start was asked", pump=pump(page))
+    assert button.is_disabled()
+    held[0].continue_()
+    move(page).get_by_text("1 agent is on it").wait_for()
+    assert button.count() == 0
+    close_page(page)
+
+
+def test_a_refused_start_is_shown_on_the_card(browser, base):  # noqa: F811
+    page = open_home(browser, base)
+    page.route("**/planning/start", lambda r: r.fulfill(
+        status=409, content_type="application/json",
+        body=json.dumps({"error": {"code": "NO_PLANNER", "message": "no planner can start now"}})))
+    button = move(page).get_by_role("button", name="Start planning")
+    button.click()
+    move(page).get_by_text("no planner can start now").wait_for()
+    assert button.is_enabled()
+    close_page(page)
+
+
+def next_with(page, do, **action):
+    def answer(route):
+        body = route.fetch().json()
+        body["action"] = {"kind": "idle", "title": "T", "screen": None, "primary": "Do it", "do": do, **action}
+        route.fulfill(json=body)
+    page.route("**/next", answer)
+    page.reload()
+
+
+@pytest.mark.parametrize("do,path,reply,said", [
+    ("dispatch", "/build/dispatch", {"started": [], "waiting": [{"task_id": "T-1", "code": "NO_AGENT"}]},
+     "No task started: T-1 NO_AGENT"),
+    ("sync", "/sync", {}, "The project was synced."),
+], ids=["dispatch", "sync"])
+def test_the_other_buttons_call_their_route_and_say_what_came_of_it(browser, base, do, path, reply, said):  # noqa: F811
+    page = open_home(browser, base)
+    asked = []
+    page.route(f"**/demo{path}", lambda r: (asked.append(r.request.method), r.fulfill(json=reply)))
+    next_with(page, do)
+    move(page).get_by_role("button", name="Do it").click()
+    move(page).get_by_text(said).wait_for()
+    assert asked == ["POST"]
+    close_page(page)
+
+
+def test_a_draft_spec_is_asked_for_before_the_review_page_opens(browser, base):  # noqa: F811
+    page = open_home(browser, base)
+    asked = []
+    page.route("**/specs/R-1/ask", lambda r: (asked.append(r.request.method), r.fulfill(status=201, json={})))
+    next_with(page, "spec_gate", screen="spec-review", item="R-1")
+    move(page).get_by_role("button", name="Do it").click()
+    page.wait_for_url("**/#/p/demo/spec-review")
+    assert asked == ["POST"]
+    close_page(page)
