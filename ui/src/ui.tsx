@@ -17,11 +17,11 @@ export function Empty({ icon = 'disc', title, children, action }: { icon?: strin
   )
 }
 
-export function ErrorBox({ error, what }: { error: unknown; what?: string }) {
+export function ErrorBox({ error, what, action }: { error: unknown; what?: string; action?: ReactNode }) {
   return (
     <div className="errbox" role="alert">
       <Icon name="alert" />
-      <div>{what ? <b>{what} </b> : null}{errText(error)}</div>
+      <div>{what ? <b>{what} </b> : null}{errText(error)}{action && <div style={{ marginTop: 8 }}>{action}</div>}</div>
     </div>
   )
 }
