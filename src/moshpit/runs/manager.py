@@ -1236,6 +1236,11 @@ class RunManager:
         lv = self.live.get((pid, run_id))
         return bool(lv and lv.turn_active)
 
+    def going(self, pid: str, run_id: str) -> bool:
+        """The run is ending or is being stopped: what is sent to it now may never be read."""
+        lv = self.live.get((pid, run_id))
+        return bool(lv and (lv.ending or lv.exit_reason))
+
     def busy_agents(self, pid: str) -> set[str]:
         """The agents with a live, queued or still launching run."""
         return {v.agent_id for k, v in self.live.items() if k[0] == pid} | \
@@ -2234,6 +2239,8 @@ class RunManager:
                     lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
                     lv.entry.refs = [r for r in lv.entry.refs if r not in given]
                     self._event(lv, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
+        if self.flow is not None:  # what was kept for a planner while the seat was paused
+            await self.flow.deliver_all_planner_notes()
         await self._drain()
 
     # turn end, context, handoff --------------------------------------------------------------
@@ -2815,6 +2822,7 @@ class RunManager:
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
             if message in lv.outbox:
                 lv.outbox.remove(message)
+                self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             raise
         if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
                 and message in lv.outbox:

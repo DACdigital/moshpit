@@ -170,3 +170,26 @@ def test_a_delivery_that_breaks_keeps_the_note_and_breaks_nothing_else(acc, monk
         c.commit()
     f.c.portal.call(flow.drain_start_queue)  # does not raise
     assert len(kept(f)) == 1 and len(prompts) == 1
+
+
+@pytest.mark.parametrize("asked", ["ask_po", "batch"])
+@pytest.mark.parametrize("way", ["rejected", "the suggestion"])
+def test_an_answer_that_changes_nothing_starts_no_new_planner(acc, way, asked):
+    f = acc
+    prompts = asking_planner(f, asked)
+    q = open_questions(f)[0]["id"]
+    f.ok(f.decide(q, "reject") if way == "rejected" else f.decide(q, "answer", answer="Red"))
+    f.until(lambda: not f.c.app.state.flow.background, "the answer was handled")
+    f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+    assert len(runs_of(f, "planner")) == 1 and kept(f) == [] and len(prompts) == 1
+
+
+@pytest.mark.parametrize("asked", ["ask_po", "batch"])
+@pytest.mark.parametrize("answer, note", [(None, "ask the team"), ("Red", "but only on Mondays")],
+                         ids=["rejected with a note", "the suggestion with a note"])
+def test_a_note_on_an_answer_that_changes_nothing_still_reaches_a_planner(acc, answer, note, asked):
+    f = acc
+    prompts = asking_planner(f, asked)
+    q = open_questions(f)[0]["id"]
+    f.ok(f.decide(q, "answer", answer=answer, note=note) if answer else f.decide(q, "reject", note=note))
+    f.until(lambda: len(prompts) == 2, "a planner was started")

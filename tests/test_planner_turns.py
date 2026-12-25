@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from moshpit import stops
 from tests.test_acceptance import acc  # noqa: F401  (acc is a fixture)
 from tests.flow_env import PLAN
 from tests.test_idle_runs import actions, ended, runs_of
@@ -157,3 +158,81 @@ def test_a_redirect_whose_interrupt_fails_sends_nothing_later(acc, monkeypatch):
     go.set()
     f.until(lambda: not mgr.turn_active("demo", rid), "the turn ended")
     assert len(prompts) == 1
+
+
+@pytest.mark.parametrize("how", ["stop", "kill"])
+def test_a_note_waiting_when_a_person_stops_the_planner_is_kept(acc, how):
+    f = acc
+    prompts, go, mgr, rid = working_planner(f)
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        stops.keep(c, "demo", "planner_note", ["demo", "KEPT-NOTE"])
+        c.commit()
+    f.ok(f.post(f"/runs/{rid}/stop") if how == "stop" else f.c.post("/v1/stop-all"), 202 if how == "stop" else 200)
+    go.set()
+    f.until(ended(f, "planner", 1), "the planner was stopped")
+    f.ok(f.post("/planning/start"), 201)  # the person's own start
+    f.until(lambda: any("KEPT-NOTE" in p for p in prompts) and not kept(f), "the next planner has the note")
+
+
+def test_a_stopping_run_gets_no_kept_note(acc, monkeypatch):
+    f = acc
+    prompts, go, mgr, rid = working_planner(f)
+    lv, flow, sent = mgr.live[("demo", rid)], f.c.app.state.flow, []
+
+    async def send(handle, text):
+        sent.append(text)
+    monkeypatch.setattr(mgr.adapter, "send", send)
+    with flow.conn() as c:
+        stops.keep(c, "demo", "planner_note", ["demo", "KEPT-NOTE"])
+        c.commit()
+    lv.turn_active, lv.exit_reason = False, "stopped"
+    f.c.portal.call(flow.deliver_planner_notes, "demo", rid)
+    assert sent == [] and len(kept(f)) == 1
+    lv.turn_active, lv.exit_reason = True, None
+    go.set()
+
+
+def test_an_answer_given_while_the_seat_is_paused_is_sent_when_it_resumes(acc):
+    f = acc
+    prompts = []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    mgr = f.c.app.state.runs
+    rid = f.until(lambda: runs_of(f, "planner"), "planner started")[0]["id"]
+    f.until(lambda: prompts and not mgr.turn_active("demo", rid), "its turn is over")
+    seat_key = mgr.live[("demo", rid)].seat_key
+    release = asyncio.Event()
+
+    async def wait(seconds):
+        await release.wait()
+
+    async def pause():
+        mgr._sleep = wait
+        await mgr._on_rate_limit(mgr.live[("demo", rid)], {"status": "rejected"})
+    f.c.portal.call(pause)
+    assert mgr.seat_paused(seat_key)
+    f.c.portal.call(f.c.app.state.flow._to_planner, "demo", "KEPT-NOTE")
+    assert len(prompts) == 1 and len(kept(f)) == 1
+
+    async def resume():
+        release.set()
+    f.c.portal.call(resume)
+    f.until(lambda: len(prompts) == 2 and "KEPT-NOTE" in prompts[1] and not kept(f), "sent at the resume")
+
+
+def test_a_redirect_whose_interrupt_fails_says_the_text_was_dropped(acc, monkeypatch):
+    f = acc
+    prompts, go, mgr, rid = working_planner(f)
+
+    async def broken(*a, **k):
+        raise RuntimeError("no interrupt")
+    monkeypatch.setattr(mgr.adapter, "interrupt", broken)
+    with pytest.raises(RuntimeError):
+        f.c.portal.call(mgr.redirect, "demo", rid, "do B instead")
+    rows = f.sql("SELECT payload FROM run_event WHERE run_id = ? AND payload LIKE '%message_withdrawn%'", rid)
+    assert len(rows) == 1 and '"redirect"' in rows[0]["payload"]
+    go.set()

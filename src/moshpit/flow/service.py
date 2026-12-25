@@ -1814,7 +1814,7 @@ class FlowService:
                      actor_type="moshpit", actor_id="moshpit")
         return pid, key, code, why, row["kind"]  # `why` was cleaned where the failure was caught
 
-    async def _deliver_all_notes(self) -> None:
+    async def deliver_all_planner_notes(self) -> None:
         with self.conn() as c:
             pids = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM held_step WHERE step = ?", (PLANNER_NOTE,))]
         for pid in pids:
@@ -1853,7 +1853,7 @@ class FlowService:
                     self._just_failed.add(key)
             for pid in started:
                 self.dispatcher.wake(pid)  # a freed agent may let a ready task go
-        await self._deliver_all_notes()
+        await self.deliver_all_planner_notes()
 
     async def _start_queued(self, row: dict) -> bool:
         """True when the start was made."""
@@ -2456,8 +2456,8 @@ class FlowService:
             text = "\n\n".join(args[1] for args in waiting)
             run = run_id or self.live_run(pid, "planner")
             if run:
-                if mgr.turn_active(pid, run):
-                    return  # its turn end comes back here
+                if mgr.turn_active(pid, run) or mgr.going(pid, run):
+                    return  # its turn end comes back here, or its run end does
                 try:
                     await mgr.send_message(pid, run, text)
                 except RunError:  # paused or ending: tried again later
@@ -2708,11 +2708,13 @@ class FlowService:
                      actor_type="agent" if a["decider_kind"] == "lead" else "human", actor_id=a["decided_by"] or self.actor)
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
+        changes = bool(a["decision_note"]) or \
+            (a["status"] == "answered" and answer.strip() != (pl.get("recommendation") or "").strip())
         for rid in dict.fromkeys([a["run_id"], *pl.get("folded_runs", [])]):
             if rid:
                 self._later(self._tell_asker, p["id"], rid, a["id"],
                             f"The PO answered your question {a['id']} ({d['id']}): {pl.get('question')}\nAnswer: {answer}\n"
-                            "Go on with the task.")
+                            "Go on with the task.", changes)
         return {"decision": d["id"]}
 
     def stuck_answered(self, c, a: dict) -> dict:
@@ -2741,7 +2743,9 @@ class FlowService:
         if pl.get("number") and a["run_id"]:  # one of a batch (moshpit_ask_batch): the run does not wait, tell it
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
                         f"Answer to Q-{pl['number']} ({cut_words(pl['question'], 300, ids[-1])}): "
-                        f"{po.answer_text(a['answer'])}")
+                        f"{po.answer_text(a['answer'])}",
+                        bool(a["decision_note"]) or
+                        po.answer_text(a["answer"]).strip() != str(pl.get("suggested_answer") or "").strip())
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
             text = "\n".join([f"FYI: the PO answered the {role} ({a['id']}). Use it if it touches your document."] +
                               [f"Q: {q}\nA: {ans}" for q, ans in pairs])
@@ -2886,8 +2890,9 @@ class FlowService:
         await self.get_mgr().broadcast(
             pid, f"New decision {did}: {title}. Check whether it changes your task.", skip, skip_runs)
 
-    async def _tell_asker(self, pid: str, run_id: str, aid: str, text: str) -> None:
-        """Send the answer to the asking run if it is still live; it may be mid-turn, so try again shortly."""
+    async def _tell_asker(self, pid: str, run_id: str, aid: str, text: str, changes: bool = True) -> None:
+        """Send the answer to the asking run if it is still live; it may be mid-turn, so try again shortly. An answer
+        that changes nothing (`changes` False) starts no new planner."""
         mgr = self.get_mgr()
         lv = mgr.live.get((pid, run_id))
         if lv:
@@ -2896,6 +2901,8 @@ class FlowService:
             planner = c.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                                 " WHERE r.project_id = ? AND r.id = ? AND a.role_id = 'planner'", (pid, run_id)).fetchone()
         if planner:  # its run may be over: the answer is kept for the next planner
+            if not changes and (not lv or mgr.going(pid, run_id)):
+                return
             await self._to_planner(pid, text)
             return
         if not lv:
@@ -3271,7 +3278,7 @@ class FlowService:
             publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
             self._later(self._tell_asker, a["project_id"], a["run_id"], a["id"],
                         f"Q-{pl['number']} ({cut_words(pl['question'], 300, d['id'])}) is not answered"
-                        + (f": {note}" if note else "") + ". Go with your suggested answer.")
+                        + (f": {note}" if note else "") + ". Go with your suggested answer.", bool(note))
             return {"question": "rejected", "decision": d["id"]}
         if a["status"] == "rejected" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
             return self.discovery_rejected(c, a)  # the note goes to both agents, the stage goes back to working
