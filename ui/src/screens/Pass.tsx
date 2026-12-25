@@ -15,8 +15,20 @@ export const GATE_INFO: Record<string, { fun: string; plain: string; cls: string
   spec: { fun: 'Backstage pass', plain: 'Spec approval', cls: 'g-pass', icon: 'scroll' },
 }
 
+/** Where the whole change of a merge card can be read. */
+function whereToRead(p: any): string {
+  return `${p.github_main ? "on GitHub's main" : `on the branch ${p.branch}`} (commit ${String(p.github_main || p.head).slice(0, 12)}) before you approve.`
+}
+
+/** File names of a task, as the server cleans those of GitHub's main (`hygiene.display_keys`): the payload has them whole. */
+function plainNames(names: unknown[]): string[] {
+  const shown = names.slice(0, 20).map((n) => String(n).replace(/[^\p{L}\p{N}_ .:/~@+-]/gu, '?')).map((n) => (n.length > 80 ? `${n.slice(0, 77)}...` : n))
+  return names.length > 20 ? [...shown, `and ${names.length - 20} more`] : shown
+}
+
 function summary(a: Approval): string {
   const p = a.payload || {}
+  const deps = Array.isArray(p.dependency_files) ? (p.github_main ? p.dependency_files : plainNames(p.dependency_files)) : []
   if (a.gate === 'stuck') return String(p.question || '')
   if (a.gate === 'risky') return [p.tool || p.action, typeof p.input === 'string' ? p.input : p.command].filter(Boolean).join(': ')
   if (a.gate === 'phase' && Array.isArray(p.checks)) {
@@ -38,6 +50,8 @@ function summary(a: Approval): string {
       p.reopened && p.same_commit ? 'The last approval does not count for this merge.' : '',
       Array.isArray(p.config_changed) && p.config_changed.length
         ? `This change edits files that decide what the agents are told and may run, or that can start programs on your computer: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
+      deps.length
+        ? `This change edits dependency files: ${deps.join(', ')}. Read them ${whereToRead(p)}` : '',
       Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
     ].filter(Boolean)
@@ -96,7 +110,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
-              by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}
+              by {coveredBy && a.decided_by === 'lead' ? `moshpit (covered by ${coveredBy})`
+                : <>{a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}</>}
               {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : '. No reason given.'}
             </span>
             {coveredBy && (
@@ -143,7 +158,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         )}
         {act.error && <ErrorBox error={act.error} />}
       </div>
-      {dlg === 'reject' && <NoteDialog title="Reject with a note" text="The agent gets your note and can try again." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
+      {dlg === 'reject' && <NoteDialog title="Reject with a note" text={a.payload?.github_main ? "GitHub's main stays out of the project, and moshpit does not ask again for the same commit. To take it after all, push another commit there or merge it yourself." : 'The agent gets your note and can try again.'} ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
       {dlg === 'withdraw' && <NoteDialog title="Withdraw this gate" text="Use this when the gate should never have been raised. Nothing is sent to any agent and there is no replan." ok="Withdraw" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'withdraw', n)) }} />}
       {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text={prompt ? 'The text from before comes back, unless somebody changed it again. The next run gets it.' : 'The decision is undone and the approval opens again if it is still possible.'} ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
     </article>
@@ -184,7 +199,7 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 function SetupChange({ p }: { p: any }) {
   const cut: string[] = Array.isArray(p.config_cut) ? p.config_cut : []
   const hidden: string[] = Array.isArray(p.config_hidden) ? p.config_hidden : []
-  const where = `on the branch ${p.branch} (commit ${String(p.head).slice(0, 12)}) before you approve.`
+  const where = whereToRead(p)
   return (
     <div className="promptchange">
       <Diff text={String(p.config_diff)} />

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from moshpit.flow.builder_prompt import update_hint
+from moshpit.flow.builder_prompt import BACKGROUND, update_hint
 from moshpit.runs import manager
 from moshpit.runs.manager import HANDOFF_PROMPT, RESUME_PROMPT, RunError
 from moshpit.workers.base import AuthStatus, Decision
@@ -127,6 +127,7 @@ def test_auth_failure_pauses_agent(env):
 
     run(go())
     assert env.run("A-05.1")["status"] == "failed" and env.agent("A-05")["status"] == "paused"
+    assert env.run("A-05.1")["task_id"] == tid  # a failed start is time on its task too
     assert env.events("A-05.1", "error")[0]["kind"] == "auth"
     assert not env.sdk.clients
 
@@ -448,7 +449,7 @@ def test_status_ask_handoff_validation_and_decide(env):
         yield init_msg()
         t = tools_of(client)
         results["status"] = await t.status("reading code")
-        results["ask"] = await t.ask("how big?", ["small", "big"], "small")
+        results["ask"] = await t.ask("how big?", ["small", "big"], "small", "legal")
         results["empty"] = None
         try:
             await t.handoff("   ")
@@ -485,6 +486,7 @@ def test_moshpit_ask_sends_its_kind_to_the_gate(env):
         yield init_msg()
         t = tools_of(client)
         results.append(await t.ask("how big?", [], None, "how"))
+        results.append(await t.ask("what colour?", [], None))  # handed back once
         results.append(await t.ask("what colour?", [], None))
         yield result_msg()
 
@@ -494,7 +496,7 @@ def test_moshpit_ask_sends_its_kind_to_the_gate(env):
 
     async def go():
         await env.mgr.start_run("demo", "A-05", tid)
-        await env.until(lambda: len(results) == 2)
+        await env.until(lambda: len(results) == 3)
 
     run(go())
     assert env.gate.calls[0][2]["kind"] == "how" and env.gate.calls[1][2]["kind"] is None
@@ -507,10 +509,10 @@ def test_ask_times_out_then_returns_the_answer(env):
     async def behavior(client, text):
         yield init_msg()
         t = tools_of(client)
-        results.append(await t.ask("why?", [], None))
+        results.append(await t.ask("why?", [], None, "legal"))
         env.gate.hold.set()
         await env.settle()  # the pending request takes its answer: loop turns, not time
-        results.append(await t.ask("why?", [], None))  # same question: same pending request
+        results.append(await t.ask("why?", [], None, "legal"))  # same question: same pending request
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -542,7 +544,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
 
     async def behavior(client, text):
         yield init_msg()
-        results.append(await tools_of(client).ask("which db?", [], None))
+        results.append(await tools_of(client).ask("which db?", [], None, "legal"))
         env.gate.hold.set()
         await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
@@ -577,7 +579,7 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
 
     async def behavior(client, text):
         yield init_msg()
-        results.append(await tools_of(client).ask(long_q, [], None))
+        results.append(await tools_of(client).ask(long_q, [], None, "legal"))
         env.gate.hold.set()
         await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
@@ -928,7 +930,7 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     r1, r2 = env.run("A-05.1"), env.run("A-05.2")
     assert r1["exit_reason"] == "handoff" and r1["context_used"] == pytest.approx(0.82)
     assert r1["context_peak"] == pytest.approx(0.82)
-    first = f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\ntiny\n\n{update_hint('main')}"
+    first = f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\n{BACKGROUND}\n\ntiny\n\n{update_hint('main')}"
     assert env.client(0).prompts == [first, HANDOFF_PROMPT]
     assert r2["handoff_from"] == "A-05.1" and r2["handoff_note_ref"].endswith("A-05.1.md")
     assert r2["session_id"] != r1["session_id"]

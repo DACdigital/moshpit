@@ -95,10 +95,6 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     return {**out, LINK["id"]: dict(LINK), **BUILTIN}
 
 
-def fetchable(repo: Path | str | None) -> set[str]:
-    return {k for k, v in kinds(repo).items() if not v.get("builtin")}
-
-
 def rules(repo: Path | str | None) -> tuple:
     """Read rules for the fetcher run (workers/connectors.Rule), one per connector kind."""
     return tuple(connectors.rule(k, v["server"], v["read_tools"]) for k, v in kinds(repo).items() if v.get("server"))

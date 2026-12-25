@@ -27,7 +27,19 @@ def flow(tmp_path, repo, monkeypatch):
 
 
 @pytest.fixture
+def goes_on(flow, monkeypatch):
+    """The autonomous flow is on: the next step follows by itself."""
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+    autonomous(flow)
+    return flow
+
+
+@pytest.fixture
 def auto(flow, monkeypatch):
+    """The same with its callers off: nothing takes a step but the test, which calls `advance` for each one."""
+    async def nobody_calls():
+        pass
+    flow.c.app.state.flow.go_on = nobody_calls
     monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
     autonomous(flow)
     return flow
@@ -61,7 +73,20 @@ def rows(f, action):
 
 
 def idle(f):
-    f.until(lambda: f.sql("SELECT status FROM agent WHERE role_id = 'designer'")[0]["status"] == "waiting", "idle")
+    """The designer's turn is over: the run waits, or moshpit has stopped it."""
+    f.until(lambda: f.sql("SELECT status FROM agent WHERE role_id = 'designer'")[0]["status"] in ("waiting", "stopped")
+            and not f.c.app.state.runs.role_busy("demo", "designer"), "idle")
+
+
+def busy_designer(f):
+    """The designer's turns stay open until the returned event is set."""
+    release = threading.Event()
+
+    async def held(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["designer"] = held
+    return release
 
 
 def stop_designer(f):
@@ -83,12 +108,25 @@ def told(f):
 
 def test_it_starts_the_designer_once(auto):
     f = auto
+    release = busy_designer(f)
     advance(f)
+    advance(f)  # the designer is at work: no second run
+    assert designers(f) == 1
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'started design'") == []  # not a person's start
+    release.set()
+
+
+def test_a_run_a_person_cut_is_left_to_them(auto):
+    f = auto
+    release = busy_designer(f)
+    advance(f)
+    run = f.c.app.state.flow.live_run("demo", "designer")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    release.set()
     idle(f)
-    advance(f)  # the live designer waits: no second run, and no failed try
+    advance(f)
     assert designers(f) == 1
     assert rows(f, "autopilot gave up") == []
-    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'started design'") == []  # not a person's start
 
 
 @pytest.mark.parametrize("path", ["design/start", "design/request-changes", "planning/start"])
@@ -137,9 +175,10 @@ def test_nothing_is_started(auto, monkeypatch, hold):
     elif hold == "dispatch paused":
         f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
     elif hold == "designer stopped":
+        busy_designer(f)
         advance(f)
-        idle(f)
         stop_designer(f)
+        idle(f)
     elif hold == "rejected by a person":
         f.script.on["designer"] = draws
         advance(f)
@@ -178,10 +217,12 @@ def test_a_persons_start_counts_the_tries_anew(auto):
     f = auto
     failed_tries(f, 3)
     advance(f)
+    release = busy_designer(f)
     f.ok(f.post("/design/start"), 201)
     assert rows(f, "autopilot give-up cleared") == [("design", {})]
     with f.c.app.state.flow.conn() as c:
         assert autopilot.tries(c, "demo", "design") == 0
+    release.set()
 
 
 def test_a_run_that_fails_to_start_is_a_try(auto):
@@ -270,21 +311,11 @@ def test_a_call_inside_a_persons_request_is_not_the_persons_start(auto):
 
 def test_no_gate_while_the_designer_works_on_a_finished_version(auto):
     f = auto
-    release, turns = threading.Event(), []
-
-    async def twice(client, text, tools):
-        turns.append(text)
-        if len(turns) == 1:
-            await draws(client, text, tools)
-        else:
-            await hold_open(release)
-
-    f.script.on["designer"] = twice
-    advance(f)
-    idle(f)
-    run = f.sql("SELECT id FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')")[0]["id"]
-    f.ok(f.post(f"/runs/{run}/messages", {"text": "bigger"}), 202)
-    f.until(lambda: len(turns) == 2, "second turn")
+    finished(f)
+    f.until(lambda: not f.c.app.state.runs.role_busy("demo", "designer", or_idle=True), "first run over")
+    release = busy_designer(f)
+    agent = f.sql("SELECT id FROM agent WHERE role_id = 'designer'")[0]["id"]
+    f.c.portal.call(f.c.app.state.runs.start_phase_run, "demo", agent, "bigger")
     try:
         advance(f)
         assert gates(f) == []
