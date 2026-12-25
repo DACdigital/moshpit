@@ -673,3 +673,11 @@ def test_a_move_that_never_lands_is_a_finding(slow_moves, monkeypatch, host, kin
     monkeypatch.setattr(mobilecheck, "MOVE_WAIT_MS", 2000)
     res = mobilecheck.check_pages([slow_moves("meta-refresh", host, None)], "phone")
     assert [f["kind"] for f in res["findings"]] == [kind], res
+
+
+def test_a_redirect_to_another_host_that_fails_at_once_is_a_redirect_finding(redirect_sites):
+    if not find_chrome():
+        pytest.skip("no browser")
+    first, _ = redirect_sites
+    res = mobilecheck.check_pages([f"{first}/go/{quote('http://127.0.0.2:1/', safe='')}"], "phone")
+    assert [f["kind"] for f in res["findings"]] == ["offsite-redirect"] and "127.0.0.2:1" in res["findings"][0]["detail"], res
