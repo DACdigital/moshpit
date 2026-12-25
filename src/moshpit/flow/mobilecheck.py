@@ -172,7 +172,8 @@ def _watch(page) -> tuple[list, set]:
     going: set = set()
 
     def asked(request) -> None:
-        if request.is_navigation_request() and request.frame == page.main_frame:
+        web = urlparse(request.url).scheme in ("http", "https")  # a mailto:, tel: or app link leaves the page where it is
+        if web and request.is_navigation_request() and request.frame == page.main_frame:
             navs.append(request)
             going.add(request)
 
@@ -251,7 +252,11 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                         findings.append(_offsite(url, away))
                         continue
                     if going:
-                        findings.append(_load_failure(url, "it moves on to a page that does not answer"))
+                        findings.append(_load_failure(url, "it keeps moving on or does not answer"))
+                        continue
+                    last = navs[-1].response() if navs else None  # of the page it landed on
+                    if last is not None and last.status >= 400:
+                        findings.append(_load_failure(url, f"HTTP {last.status}"))
                         continue
                     for msg in errors:
                         findings.append(_load_failure(url, f"script error: {msg}"))
