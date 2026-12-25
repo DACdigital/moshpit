@@ -73,7 +73,13 @@ def test_a_count_that_failed_is_not_called_a_missing_look(browser, app_url):  # 
 
 
 def test_an_open_page_shows_the_count_of_a_look_that_moshpit_started(browser, app_url):  # noqa: F811
-    page, events, now = browser.new_page(viewport={"width": 390, "height": 900}), [], {"ahead": None, "looked": False}
+    page, now = browser.new_page(viewport={"width": 390, "height": 900}), {"ahead": None, "looked": False}
+    events, asked = [], []
+
+    def second(response):  # the page asks twice when it opens, and then only after an event
+        if response.url.endswith("/next"):
+            asked.append(response)
+        return len(asked) == 2
 
     def answer(route):
         r = route.fetch()
@@ -81,7 +87,7 @@ def test_an_open_page_shows_the_count_of_a_look_that_moshpit_started(browser, ap
     page.route("**/next", answer)
     page.route("**/events*", events.append)  # held until the look is over
     try:
-        with page.expect_request("**/events*"):
+        with page.expect_response(second), page.expect_request("**/events*"):
             page.goto(f"{app_url[0]}/#/p/{DEMO_ID}")
         page.locator(BLOCK).get_by_text(TEXTS[None]).wait_for()
         now = {"ahead": 12, "looked": True}
