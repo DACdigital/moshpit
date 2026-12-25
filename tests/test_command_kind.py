@@ -34,7 +34,7 @@ COMMANDS = [
     # a wait loop's condition outside a loop, a test word that is not the subcommand, filler of a project command
     "sleep 5 && curl -s localhost:1", "deno run test", "echo ok",
     # the setup steps of a project command are not its tests
-    "set -x", "export B=2", "source other.sh", "mkdir d", "make build", "yarn", "bash -x deploy.sh",
+    "set -e", "source env.sh", "mkdir -p out", "make build", "yarn", "bash -x deploy.sh", "bash -c 'ls .venv/bin/pytest'",
     "until gh pr merge 1; do sleep 30; done", "tsc -b", "tsc --build",
 ]
 
