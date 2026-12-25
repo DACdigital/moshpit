@@ -225,13 +225,14 @@ def test_a_private_function_is_named_with_those_that_lead_to_it():
 
 @pytest.mark.parametrize(("names", "expected"), [
     ({"post", "Ledger"}, ["both", "often", "once"]),
-    ({"nowhere"}, ["both", "none", "often", "once", "spare"]),
-    (set(), ["both", "none", "often", "once", "spare"]),
+    ({"nowhere"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (set(), ["both", "none", "often", "once", "spare", "zlate"]),
 ], ids=["ranked and cut", "no file mentions any", "no name"])
 def test_only_a_wide_list_is_cut_to_the_files_that_mention_the_guard_most(monkeypatch, names, expected):
     monkeypatch.setattr(guard_mutation, "FAR_CAP", 3)
     texts = {"both": "Ledger().post(1)", "none": "reposted()", "often": "post(); post()", "once": "post()",
-             "spare": "x"}
+             "spare": "x",
+             "zlate": "post()"}
 
     assert guard_mutation.narrow(sorted(texts), names, texts.__getitem__) == expected
 
