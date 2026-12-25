@@ -1,8 +1,16 @@
 """A design version without screens: the designer's run ended and saved nothing. The card offers a start, not nothing."""
 
+import threading
+
 import pytest
 
-from tests.test_design_finished import autonomous, flow, start, turn_over  # noqa: F401  (flow is a fixture)
+from moshpit.flow import design
+from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
+from tests.fakes import rate_limit_msg
+from tests.test_approvals import LEAD
+from tests.test_design_finished import autonomous, draws, flow, markers, start, stop, turn_ended, turn_over  # noqa: F401  (flow is a fixture)
+from tests.waiting import hold_open
 
 
 def next_action(f):
@@ -45,3 +53,80 @@ def test_an_idle_designer_that_saved_no_screen_is_pointed_at(flow):
     turn_over(f)
     out = next_action(f)["action"]
     assert (out["kind"], out["title"]) == ("idle", "The designer saved no screen")
+
+
+def saves_nothing(f, how):
+    """A designer run that saved no screen and is still there."""
+    release = threading.Event()
+
+    async def works(client, text, tools):
+        if how == "in a turn":
+            await hold_open(release)
+        elif how == "open ask":
+            await tools.ask("Which grid?", ["a", "b"], "a")
+
+    f.script.on["designer"] = works
+    if how == "rate limit pause":
+        script = f.sdk.behavior
+
+        async def limited(client, text):
+            async for m in script(client, text):
+                if type(m).__name__ == "ResultMessage":
+                    yield rate_limit_msg(status="rejected")
+                yield m
+
+        f.sdk.behavior = limited
+    elif how == "open ask":
+        f.c.app.state.runs.ask_wait_s = 0.01
+    run = start(f)
+    if how == "in a turn":
+        f.until(lambda: any(c[0] == "designer" for c in f.script.calls), "asked")
+    elif how == "idle":
+        turn_over(f)
+    else:
+        turn_ended(f, run)
+    return run, release
+
+
+@pytest.mark.parametrize("how", ["in a turn", "rate limit pause", "open ask", "idle"])
+def test_no_start_is_offered_while_a_designer_run_is_there(flow, how):
+    f = flow
+    run, release = saves_nothing(f, how)
+    try:
+        why = f.get("/design").json()["start_refused"]
+        refused = f.post("/design/start").json()["error"]
+        assert (refused["code"], refused["message"]) == ("DESIGN_STARTED", why)
+        assert "Runs" in why and "request-changes" not in why
+        card = next_action(f)["action"]
+        if how == "idle":
+            assert card["title"] == "The designer saved no screen"
+        elif how != "in a turn":
+            assert (card["kind"], card["title"]) == ("wait", "The designer is waiting"), card
+    finally:
+        release.set()
+    stop(f, run)
+    assert f.get("/design").json()["start_refused"] is None
+    start(f)
+
+
+@pytest.mark.parametrize("who", ["the person", "the lead"])
+def test_a_version_emptied_after_its_gate_was_raised_is_not_approved(flow, who):
+    f = flow
+    autonomous(f)
+    f.script.on["designer"] = draws
+    run = start(f)
+    f.until(lambda: markers(f), "marked")
+    stop(f, run)
+    aid = f.ok(f.post("/design/approve"), 201)["approval"]["id"]
+    repo = f.sql("SELECT repo_path FROM project")[0]["repo_path"]
+    (design.vdir(repo, 1) / "screens.yaml").write_text("screens: []\n")
+    with f.c.app.state.flow.conn() as c:
+        by = {"decider_kind": "human", "decider_id": "human"} if who == "the person" else {
+            "decider_kind": "lead", "decider_id": LEAD}
+        with pytest.raises(GateError) as refused:
+            approvals.decide(c, f.c.app.state.bus, "demo", aid, "approve", note="fine", **by)
+        assert refused.value.code == "NO_DESIGN"
+        c.rollback()
+        assert approvals.get(c, "demo", aid)["status"] == "open"
+        approvals.decide(c, f.c.app.state.bus, "demo", aid, "reject", note="nothing there", **by)
+    assert f.sql("SELECT current_phase FROM project")[0]["current_phase"] == "design"

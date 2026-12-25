@@ -8,6 +8,7 @@ import threading
 import pytest
 
 from moshpit import db
+from moshpit.runs.manager import RunManager
 from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import until
@@ -67,4 +68,16 @@ def test_a_start_is_offered_only_for_the_version_the_designer_would_fill(app, br
         page.get_by_role("button", name="Approve v1").wait_for()
     page.get_by_text("Nothing to approve yet").wait_for()
     assert page.get_by_role("button", name="Start the design").count() == 0
+    page.close()
+
+
+@pytest.mark.parametrize("working", [True, False])
+def test_a_live_designer_run_is_named_instead_of_a_start(app, browser, monkeypatch, working):  # noqa: F811
+    monkeypatch.setattr(RunManager, "role_busy", lambda self, pid, role, or_idle=False: working or or_idle)
+    page = browser.new_page()
+    page.goto(f"{app}/#/p/{DEMO_ID}/design")
+    page.get_by_text("Nothing to approve yet").wait_for()
+    page.get_by_text("working or waiting" if working else "run is still open").wait_for()
+    assert page.get_by_role("button", name="Start the design").count() == 0
+    assert page.get_by_role("link", name="Open Runs").is_visible()
     page.close()
