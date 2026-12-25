@@ -193,9 +193,10 @@ def apart(tmp_path, repo, monkeypatch):
 
 def old_cache(env):
     """The cache of a task that does not exist: the next prune removes it."""
+    gone = env.caches / uvcache.name("demo", "gone", uvcache.server_tag(env.mgr.data_dir, env.mgr.run_dir))
     env.caches.mkdir(mode=0o700, exist_ok=True)
-    (env.caches / "task-gone").mkdir(mode=0o700)
-    return env.caches / "task-gone"
+    gone.mkdir(mode=0o700)
+    return gone
 
 
 def test_the_end_of_a_run_removes_its_folder_and_prunes_the_caches_beside_the_run_dir(apart):
@@ -213,6 +214,26 @@ def test_the_end_of_a_run_removes_its_folder_and_prunes_the_caches_beside_the_ru
     (tmp, closed), gone = seen
     assert str(env.caches) in closed
     assert not tmp.exists() and not gone.exists()
+
+
+def test_a_server_with_its_own_database_names_its_caches_and_keeps_those_of_the_default_server(apart):
+    env, seen = apart, []
+    other = env.caches / uvcache.name("demo", "gone")  # the default server's, of a task this database does not know
+    env.caches.mkdir(mode=0o700, exist_ok=True)
+    other.mkdir(mode=0o700)
+
+    async def go():
+        task = env.task()
+        await env.mgr.start_run("demo", "A-05", task)
+        await env.settle()
+        seen.extend((task, Path(lv.spec.uv_cache)) for lv in env.mgr.live.values())
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    task, cache = seen
+    env.mgr.recover()
+    assert cache.name == uvcache.name("demo", task, uvcache.server_tag(env.mgr.data_dir, env.mgr.run_dir))
+    assert cache.name != uvcache.name("demo", task) and cache.exists() and other.exists()
 
 
 def test_a_start_of_the_server_sweeps_the_folders_beside_the_run_dir(apart):
