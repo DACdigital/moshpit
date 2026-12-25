@@ -160,8 +160,8 @@ def test_the_fix_reply_names_the_commit_of_the_task_folder(t, monkeypatch, refus
         c.execute("INSERT INTO review_post (project_id, review_uid, task_id, pr, created_at) VALUES ('demo', 'r1', ?, 1, 'now')", (t.id,))
         c.commit()
     said = []
-    monkeypatch.setattr(t.flow, "forge_for", lambda project: None)
-    monkeypatch.setattr(review_post, "reply_fixed", lambda c, pid, tid, sha, *a, **kw: said.append(sha))
+    monkeypatch.setattr(t.flow, "forge_for", lambda project, task: None)
+    monkeypatch.setattr(review_post, "reply_fixed", lambda c, pid, tid, sha, *a, **kw: said.append(sha) or {})
     head = t.commit("fix.txt", "fix")
     if refused:
         lose_the_task_branch(t)
