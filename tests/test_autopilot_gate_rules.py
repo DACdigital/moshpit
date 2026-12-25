@@ -84,9 +84,11 @@ def test_with_the_switch_off_the_third_design_gate_stays_with_the_lead(conn, rep
 
 def test_the_discovery_gate_of_an_autonomous_project_has_the_same_timeout(conn, repo, on):
     bus = design_project(conn, repo)
+    rejected_twice(conn, bus)  # of the design gate only
     conn.execute("UPDATE phase SET status = 'active' WHERE project_id = 'demo' AND id = 'discovery'")
     conn.commit()
     gate = approvals.raise_gate(conn, bus, "demo", "phase", "Sign Discovery", payload={"phase_id": "discovery"}).approval
+    assert gate["mode"] == "lead"
     at = datetime.fromisoformat(gate["created_at"]).timestamp()
     path = conn.execute("PRAGMA database_list").fetchone()["file"]
     LeadAgent(lambda: None, path, bus, clock=lambda: at + 24 * 3600).escalate_unanswered()
@@ -96,3 +98,12 @@ def test_the_discovery_gate_of_an_autonomous_project_has_the_same_timeout(conn, 
 def test_a_caller_cannot_set_the_count_of_lead_rejections(conn, repo, on):
     gate = design_gate(conn, design_project(conn, repo), 1, lead_rounds=5, lead_note="made up")
     assert gate["mode"] == "lead" and not {"lead_rounds", "lead_note"} & set(gate["payload"])
+
+
+def test_only_a_rejection_of_the_lead_counts(conn, repo, on):
+    bus = design_project(conn, repo)
+    decide(conn, bus, design_gate(conn, bus, 1), "reject")
+    second = design_gate(conn, bus, 2)
+    approvals.decide(conn, bus, "demo", second["id"], "reject", decider_kind="mcp", decider_id="helper",
+                     reason="asked to")
+    assert design_gate(conn, bus, 3)["mode"] == "lead"
