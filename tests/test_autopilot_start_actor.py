@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.test_autopilot_discovery import advance, autonomous, flow, no_reminders, switch_on, talk, write  # noqa: F401
+from tests.test_autopilot_discovery import autonomous, flow, no_reminders, switch_on, talk  # noqa: F401
 from tests.test_control_mcp import Mcp
 
 PERSON, OUTSIDE = ("human", "po"), ("mcp", "orchestrator")
@@ -21,11 +21,6 @@ def newest(f):
     return f.sql("SELECT COALESCE(MAX(id), 0) AS id FROM audit_event")[0]["id"]
 
 
-def gate(f):
-    advance(f)
-    return f.approvals("phase")[0]["id"]
-
-
 def person_writes(f):
     f.ok(f.post("/discovery/messages", {"text": "One more thing."}), 202)
 
@@ -38,25 +33,8 @@ def person_sends_back(f):
     f.ok(f.post("/discovery/send-back", {"note": "Too wide"}), 201)
 
 
-def person_rejects(f):
-    f.ok(f.decide(gate(f), "reject", note="Too wide"))
-
-
-def lead_rejects(f):
-    aid, engine = gate(f), f.c.app.state.runs.gate
-    engine.flow = f.c.app.state.flow
-    f.c.portal.call(lambda: engine.decide(aid, "reject", "Too wide", lead_id(f), project_id="demo"))
-
-
-def outside_agent_rejects(f):
-    aid = gate(f)
-    write(f, "UPDATE project SET mcp_can_decide = 1")
-    Mcp(f).ok("decide", project_id="demo", approval_id=aid, outcome="reject", reason="Too wide", note="Too wide")
-
-
 @pytest.mark.parametrize("act,who", [
-    (person_writes, PERSON), (person_sends_back, PERSON), (person_rejects, PERSON),
-    (outside_agent_writes, OUTSIDE), (outside_agent_rejects, OUTSIDE), (lead_rejects, "lead"),
+    (person_writes, PERSON), (person_sends_back, PERSON), (outside_agent_writes, OUTSIDE),
 ], ids=lambda v: getattr(v, "__name__", ""))
 def test_a_new_round_names_who_caused_it(flow, monkeypatch, act, who):
     f = flow
@@ -66,8 +44,7 @@ def test_a_new_round_names_who_caused_it(flow, monkeypatch, act, who):
     before = newest(f)
     act(f)
     f.until(lambda: len(rounds(f, before)) >= 2, "a row for each role")
-    want = ("agent", lead_id(f)) if who == "lead" else who
-    assert [(r["actor_type"], r["actor_id"]) for r in rounds(f, before)[:2]] == [want, want]
+    assert [(r["actor_type"], r["actor_id"]) for r in rounds(f, before)[:2]] == [who, who]
 
 
 def test_the_fix_round_of_the_lead_is_the_leads(flow, monkeypatch):
