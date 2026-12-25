@@ -380,6 +380,18 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
             "spec_gates": gates, "specs_changed": specs_changed, "cancelled": cancelled, "commit": commit}
 
 
+def ask_for_draft(conn, bus, pid: str, item: str, actor_id: str) -> dict:
+    """A person asks for the approval of a draft spec that no open gate asks about. The gate is the one a changed spec
+    goes to, so its tasks wait for it and approving releases them."""
+    from moshpit.flow import stall  # lazy: stall imports this module
+    row = conn.execute("SELECT status FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
+    if not row:
+        raise GateError(404, "SPEC_NOT_FOUND", f"no spec for item '{item}'")
+    if row["status"] != "draft" or item not in {d["item"] for d in stall.draft_specs(conn, pid)}:
+        raise GateError(409, "SPEC_NOT_WAITING", f"the spec of '{item}' does not wait to be asked for")
+    return _changed_spec_gate(conn, bus, pid, item, None, "human", actor_id)
+
+
 def _open_changed_gate(conn, pid: str, item: str) -> dict | None:
     """The payload of the newest open changed-spec gate of this item, if any."""
     for r in conn.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open'"

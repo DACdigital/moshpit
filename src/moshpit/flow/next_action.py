@@ -152,10 +152,13 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         stuck_or_stalled = [s for s in stuck_or_stalled if s["status"] == "stuck" or s["id"] not in parked]
     drafts = stall.draft_specs(conn, pid)
 
-    def act(kind, title, detail, screen, primary, count=None, waiting_on="you"):
-        if screen == "home":  # the card is shown on home: a button to it goes nowhere, so the card has none
-            screen = primary = None
+    def act(kind, title, detail, screen, primary, count=None, waiting_on="you", do=None):
+        """`do`: what the card's button does itself (the page knows: plan, dispatch, sync, spec_gate)."""
+        if screen == "home":  # the card is shown on home: a button to it goes nowhere, so it has one only to `do`
+            screen, primary = None, primary if do else None
         a = {"kind": kind, "title": title, "detail": detail, "screen": screen, "primary": primary}
+        if do:
+            a["do"] = do
         if count is not None:
             a["count"] = count
         return a, waiting_on
@@ -205,6 +208,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             screen = "home" if phase == "build" else phase
             # Build stays after its planning step: once there is work, the card is about the work again
             if (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
+                if screen == "home":  # the step is the planning: a person can start it
+                    return act("stuck", "moshpit stopped trying", why, screen, "Start planning", do="plan")
                 return act("stuck", "moshpit stopped trying", why, screen, "Open")
             # a phase gate still open here is the lead's: the person's were handled above
             if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'"
@@ -230,17 +235,20 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                            "design", "Review")
         setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
-            return act("setup", "Build cannot check its work yet", setup, "home", "Open")
+            # a command that waits for its acceptance is named in the words, and the page shows it
+            return act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
+                       do=None if commands.WHERE in setup else "sync")
         if phase == "build" and not busy and not planned():
             if auto:
                 return goes_on("home")
-            return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home", "Plan")
+            return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home",
+                       "Start planning", do="plan")
         if drafts:  # a draft spec holds tasks back and nothing asks a person to approve it
             d = max(drafts, key=lambda x: x["blocked"])
             a, w = act("draft_spec", f"Spec {d['item']} is a draft and blocks {_plural(d['blocked'], 'task', 'tasks')}",
                        f"{d['title']}. No approval is open for it. Read it, then approve it or send it back."
                        + (f" {len(drafts) - 1} more draft spec(s) block tasks." if len(drafts) > 1 else ""),
-                       "spec-review", "Review spec", d["blocked"])
+                       "spec-review", "Review spec", d["blocked"], do="spec_gate")
             a["item"] = d["item"]
             return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
@@ -257,7 +265,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("accept_command", title, f"{no_setup}{others}", "home", "Open", held)
         if ready:
             return act("dispatch", f"Send {_plural(ready, 'ready task', 'ready tasks')} to the crew",
-                       "Ready tasks have no agent yet.", "home", "Send", ready)
+                       "Ready tasks have no agent yet.", "home", "Send", ready, do="dispatch")
         human = plan.waiting_for_human(conn, pid)
         if human:  # the next step is a person's (a measurement), and work waits for it
             h = human[0]
@@ -285,8 +293,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")
             return act("wait", n["text"], "You will see a card here when the crew needs you.", "discovery", "Open",
                        waiting_on="agents")
-        return act("idle", "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open.",
-                   "home", "Open")
+        title, detail = "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open."
+        if phase == "build":  # the planner is how work is added
+            return act("idle", title, detail, "home", "Plan more work", do="plan")
+        return act("idle", title, detail, phase if phase in ("discovery", "design") else "roadmap", "Open")
 
     action, waiting_on = pick()
     return {"phase": phase, "phases": phases, "progress": progress, "action": action, "waiting_on": waiting_on,

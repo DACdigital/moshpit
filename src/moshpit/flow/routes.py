@@ -421,6 +421,13 @@ def get_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = C
     return dict(row)
 
 
+@router.post("/specs/{item_id}/ask", status_code=201, dependencies=PERSON)
+def ask_for_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """Put a draft spec that blocks tasks, with no approval open for it, on the Spec review page."""
+    _proj(request, c, pid)
+    return plan.ask_for_draft(c, _flow(request).bus, pid, item_id, request.app.state.actor)
+
+
 @router.post("/build/dispatch", dependencies=PERSON)
 async def dispatch(pid: str, request: Request):
     """Assign every ready task to a free agent of its role."""
