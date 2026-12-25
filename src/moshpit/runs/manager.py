@@ -3050,6 +3050,8 @@ class RunManager:
                 self._note_stop(pid, run_id)
             return
         lv = self.live[(pid, run_id)]
+        if by_moshpit:
+            lv.ending = True  # as at any end by moshpit: a send is refused, not accepted and lost
         try:
             if not by_moshpit:
                 self._note_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
