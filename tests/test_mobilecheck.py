@@ -603,7 +603,9 @@ def test_the_opt_out_decision_must_say_so_in_words(tmp_path, conn):
 @pytest.fixture
 def slow_moves():
     """url(how, host, wait): a page on 127.0.0.1 that moves on by itself (`how`) to a page on `host` that answers
-    after `wait` seconds (None: not before the test ends) and has one small button."""
+    after `wait` seconds (None: not before the test ends) and has one small button. `more` adds to the query of that
+    page: status=500 is its status; onload=1 makes it add the button only once a late image has loaded. `to` names
+    another target."""
     over = threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -612,7 +614,7 @@ def slow_moves():
 
         def do_GET(self):
             q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
-            head, extra, body = "", {}, GOOD
+            head, extra, body, status = "", {}, GOOD, 200
             if to := q.get("to"):
                 if q["how"] == "meta-refresh":
                     head = f'<meta http-equiv="refresh" content="0; url={to}">'
@@ -621,11 +623,15 @@ def slow_moves():
                 else:
                     extra = {"Refresh": f"0; url={to}"}
             else:  # the answer is late on purpose: the check must not look before it is there
-                over.wait(None if q["wait"] == "None" else float(q["wait"]))
-                body = GOOD.replace("<p>Hello there</p>", '<a href="#" style="display:inline-block;width:4px;height:4px">.</a>')
+                over.wait(None if q.get("wait") == "None" else float(q.get("wait", 0)))
+                status = int(q.get("status", 200))
+                button = '<a href="#" style="display:inline-block;width:4px;height:4px">.</a>'
+                if "onload" in q:  # the image is late on purpose: a look before the load sees no button
+                    button = f"<img src='/late?wait=2'><script>onload = () => document.body.innerHTML += `{button}`</script>"
+                body = GOOD.replace("<p>Hello there</p>", button)
             raw = body.replace("</head>", head + "</head>").encode()
             with contextlib.suppress(OSError):
-                self.send_response(200)
+                self.send_response(status)
                 for key, value in {"Content-Type": "text/html; charset=utf-8", **extra}.items():
                     self.send_header(key, value)
                 self.send_header("Content-Length", str(len(raw)))
@@ -637,8 +643,8 @@ def slow_moves():
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     at = {host: f"http://{host}:{srv.server_address[1]}" for host, srv in zip(("127.0.0.1", "127.0.0.2"), servers, strict=True)}
 
-    def url(how: str, host: str, wait: float | None) -> str:
-        to = f"{at[host]}/dest?wait={wait}"
+    def url(how: str, host: str = "127.0.0.1", wait: float | None = 0, more: str = "", to: str = "") -> str:
+        to = to or f"{at[host]}/dest?wait={wait}{more}"
         return f"{at['127.0.0.1']}/start?how={how}&to={quote(to, safe='')}"
 
     yield url
@@ -673,6 +679,8 @@ def test_a_move_that_never_lands_is_a_finding(slow_moves, monkeypatch, host, kin
     monkeypatch.setattr(mobilecheck, "MOVE_WAIT_MS", 2000)
     res = mobilecheck.check_pages([slow_moves("meta-refresh", host, None)], "phone")
     assert [f["kind"] for f in res["findings"]] == [kind], res
+    if kind == "page-load-failed":
+        assert "keeps moving on or does not answer" in res["findings"][0]["detail"], res
 
 
 def test_a_redirect_to_another_host_that_fails_at_once_is_a_redirect_finding(redirect_sites):
@@ -681,3 +689,25 @@ def test_a_redirect_to_another_host_that_fails_at_once_is_a_redirect_finding(red
     first, _ = redirect_sites
     res = mobilecheck.check_pages([f"{first}/go/{quote('http://127.0.0.2:1/', safe='')}"], "phone")
     assert [f["kind"] for f in res["findings"]] == ["offsite-redirect"] and "127.0.0.2:1" in res["findings"][0]["detail"], res
+
+
+@pytest.mark.parametrize("to", ["mailto:a@b.example", "tel:123", "myapp://open"])
+def test_a_link_to_an_app_that_the_page_opens_is_no_redirect(slow_moves, to):
+    if not find_chrome():
+        pytest.skip("no browser")
+    assert mobilecheck.check_pages([slow_moves("script-after-load", to=to)], "phone")["findings"] == []
+
+
+@pytest.mark.parametrize("wait", [0, 7])
+def test_the_status_of_the_page_it_moved_on_to_counts(slow_moves, wait):
+    if not find_chrome():
+        pytest.skip("no browser")
+    res = mobilecheck.check_pages([slow_moves("script-after-load", wait=wait, more="&status=500")], "phone")
+    assert [f["kind"] for f in res["findings"]] == ["page-load-failed"] and "HTTP 500" in res["findings"][0]["detail"], res
+
+
+def test_the_page_it_moved_on_to_is_looked_at_once_it_has_loaded(slow_moves):
+    if not find_chrome():
+        pytest.skip("no browser")
+    res = mobilecheck.check_pages([slow_moves("meta-refresh", wait=7, more="&onload=1")], "phone")
+    assert kinds(res) == {"small-touch-target"}, res
