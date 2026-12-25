@@ -21,7 +21,7 @@ PHONE = {"width": 390, "height": 844}
 DESKTOP = {"width": 1440, "height": 900}
 CREW = f"/p/{DEMO_ID}/crew"
 CARDS = ".crewgrid .card"
-STATES = ("All", "Running", "Waiting", "Paused", "Done", "Failed", "Idle")
+STATES = ("All", "Running", "Waiting", "Queued", "Paused", "Done", "Failed", "Idle")
 
 # Agent -> (status, step) in the database. Every other agent of the template stays idle: status 'done', never started.
 LIVE = {
@@ -33,11 +33,17 @@ LIVE = {
     "A-06": ("done", None),
     "A-07": ("failed", "the run crashed"),
     "A-08": ("stuck", "needs help"),
+    "A-09": ("waiting", "idle"),
 }
 # The filter state each database status belongs to: an agent that is starting is on its way, one that is stopped is
-# paused, and a stuck or a failed run needs help, so both are Failed.
+# paused, and a stuck or a failed run needs help, so both are Failed. An agent that only has a place in the queue is
+# Queued, and one whose run waits for a message is Idle.
 BUCKET = {"running": "Running", "starting": "Running", "waiting": "Waiting", "paused": "Paused", "stopped": "Paused",
           "done": "Done", "failed": "Failed", "stuck": "Failed"}
+OTHER = {("starting", "queued"): "Queued", ("waiting", "idle"): "Idle"}
+# What the header and the home card say for LIVE: the same numbers as the tabs, except that "idle" counts only agents
+# that are in a run.
+WORDS = "1 running, 1 waiting, 2 paused, 1 idle, 1 queued"
 
 
 def _serve(tmp_path, states, retired=False):
@@ -92,7 +98,7 @@ def _serve(tmp_path, states, retired=False):
     expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in states)
     for aid, name in stage.items():
         if aid in states:
-            expected[BUCKET[states[aid][0]]].append(name)
+            expected[OTHER.get(states[aid]) or BUCKET[states[aid][0]]].append(name)
     yield f"http://127.0.0.1:{port}", expected
     server.should_exit = True
     t.join(timeout=5)
@@ -232,5 +238,18 @@ def test_a_state_with_no_agents_says_so(browser, idle_url):
         pick(page, "Running", len(expected["Running"]))
         page.get_by_text("No agents in this state").wait_for()
         assert page.locator(CARDS).count() == 0
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_the_header_and_the_home_card_say_what_the_cards_show(browser, crew_url, viewport):
+    base_url, _ = crew_url
+    page = open_crew(browser, base_url, viewport)
+    try:
+        page.locator(".chip", has_text=WORDS).wait_for()
+        assert page.evaluate("innerWidth") == viewport["width"], "the words made the page wider than the screen"
+        page.goto(f"{base_url}/#/")
+        page.locator(".stats", has_text=WORDS).wait_for()
     finally:
         page.close()

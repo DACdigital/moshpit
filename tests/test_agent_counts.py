@@ -39,9 +39,10 @@ def only(**kinds) -> dict[str, int]:
     ("waiting", "waiting at merge gate", only(waiting=1)),
     ("waiting", "idle", only(idle=1)),
     ("paused", "rate limit", only(paused=1)),
+    ("stopped", None, only(paused=1)),
     ("stuck", "ended without done", only()),
     ("done", None, only()),
-], ids=["running", "starting", "queued", "at-a-gate", "idle", "paused", "stuck", "done"])
+], ids=["running", "starting", "queued", "at-a-gate", "idle", "paused", "stopped", "stuck", "done"])
 def test_an_agent_is_counted_as_its_card_shows_it(env, status, step, expected):
     env.conn.execute("UPDATE agent SET status = ?, step = ? WHERE project_id = 'demo' AND id = 'A-05'", (status, step))
     env.conn.commit()
