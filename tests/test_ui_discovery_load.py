@@ -158,21 +158,27 @@ def test_an_empty_chat_still_says_say_what_you_want_to_build(browser, server, wi
         close_page(page)
 
 
-def test_the_message_box_stays_in_place_when_an_empty_chat_loads_on_a_phone(browser, server):
+@pytest.mark.parametrize("width", [360, 390], ids=["narrow", "phone"])
+def test_the_message_box_stays_in_place_when_an_empty_chat_loads_on_a_phone(browser, server, width):
     base_url, _ = server
-    page = browser.new_page(viewport={"width": 390, "height": 900})
+    page = browser.new_page(viewport={"width": width, "height": 900})
     try:
         held = []
         page.route(MESSAGES, held.append)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         page.locator(CHAT).get_by_role("status").wait_for()
         box = page.get_by_label("Message")
-        before = box.bounding_box()["y"]
+        card = page.locator(CHAT)
+
+        def place():  # inside the chat card: the page above it loads on its own
+            return box.bounding_box()["y"] - card.bounding_box()["y"]
+
+        before = place()
         until(lambda: held, "the chat request is held", pump=pump(page))
         while held:
             held.pop(0).fulfill(json={"items": [], "pending_questions": []})
         page.get_by_text(EMPTY_CHAT).wait_for()
-        assert box.bounding_box()["y"] == before, "the message box moved when the empty chat loaded"
+        assert place() == before, "the message box moved when the empty chat loaded"
     finally:
         close_page(page)
 

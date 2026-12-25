@@ -221,7 +221,7 @@ export default function Discovery() {
           <section className="card chat" aria-label="Discovery chat">
             <div className="log" ref={log} aria-live="polite">
               {!m.data && (m.error
-                ? <ErrorBox error={m.error} what="Could not load the chat." />
+                ? <ErrorBox error={m.error} what="Could not load the chat." action={<button className="btn btn-line btn-sm" onClick={reload}><Icon name="refresh" />Try again</button>} />
                 : m.loading && <Loading />)}
               {m.data && items.length === 0 && m.data.pending_questions.length === 0 && (
                 <Empty icon="msg" title="Say what you want to build">The analyst and the architect answer here and ask you questions. Write a few lines below and press Send. That starts both of them.</Empty>
