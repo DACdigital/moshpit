@@ -2434,7 +2434,7 @@ class FlowService:
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
             if merged.get("mobile_checked"):
-                payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
+                payload["mobile_checked"] = True  # human_only: a person's, or the lead's in an autonomous project
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
@@ -2829,7 +2829,7 @@ class FlowService:
             "ORDER BY rowid DESC LIMIT ?", (pid, tid, REOPEN_LIMIT - 1))]
         # a mobile check or an unchecked commit is not computed again here: the refused gate says whose the merge is
         lead_may = (same and load_policy(c, pid)[1] == "autonomous"
-                    and not approvals.human_only("merge", earlier[0]))
+                    and not approvals.human_only("merge", earlier[0], autonomous=True))
         if lead_may:
             if all(e.get("same_commit") for e in earlier):  # only gates raised again say this
                 self._later(self.review_step_failed, pid, tid, "MERGE_REOPENED", "the merge gate was raised again "
