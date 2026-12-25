@@ -3,10 +3,11 @@
 import asyncio
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 
-from moshpit.flow import team_findings
+from moshpit.flow import start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt
 from moshpit.runs.manager import RunError
 from tests.run_env import Env
@@ -190,6 +191,32 @@ def test_a_kill_during_the_read_stops_the_start(env, monkeypatch):
         read.release.set()
         with pytest.raises(RunError):
             await starting
+
+    asyncio.run(go())
+    assert env.q("SELECT 1 FROM run") == []
+
+
+@pytest.mark.parametrize("change", ["cancelled", "replanned"])
+def test_a_task_that_changes_during_the_read_gets_no_run(env, monkeypatch, change):
+    switch(env)
+    read = Read(monkeypatch, env, hold=True)
+    tid, replan = owned_task(env), []
+    env.conn.execute("UPDATE task SET item_id = 'R-1' WHERE id = ?", (tid,))
+    env.conn.commit()
+    env.mgr.flow = SimpleNamespace(replan_state=lambda c, pid: replan[0] if replan else None)
+
+    async def go():
+        starting = asyncio.create_task(env.mgr.start_run("demo", "A-05", tid))
+        await env.until(read.reached.is_set, what="the read")
+        if change == "replanned":  # the status stays ready
+            replan.append({"items": ["R-1"]})
+        else:
+            env.conn.execute("UPDATE task SET status = ? WHERE id = ?", (change, tid))
+            env.conn.commit()
+        read.release.set()
+        with pytest.raises(RunError) as refused:
+            await starting
+        assert refused.value.code == "TASK_CHANGED" and refused.value.code in start_queue.BUSY_CODES
 
     asyncio.run(go())
     assert env.q("SELECT 1 FROM run") == []

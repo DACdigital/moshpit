@@ -667,18 +667,26 @@ class RunManager:
             with contextlib.suppress(sqlite3.Error):
                 self._event(pid, run_id, "system", {"event": "team_findings_shown", "ids": ids})
 
+    def _start_state(self, c, pid: str, task_id: str) -> tuple[str | None, bool]:
+        """What a caller of `start_run` checked before the start: the task's status, and its item not in a replan."""
+        row = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?", (pid, task_id)).fetchone()
+        read = getattr(self.flow, "replan_state", None)
+        replan = read(c, pid) if read else None
+        return row["status"] if row else None, bool(replan and row and row["item_id"] in replan["items"])
+
     async def start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None = None,
                         actor_id: str = "human", manual: bool = False) -> dict:
         with stops.decision(stops.decided(self._kills)):  # a Kill during the read below still stops this start
             with self._db() as c:
                 asked = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?",
                                   (project_id, agent_id)).fetchone()
+                seen = self._start_state(c, project_id, task_id)
             # read before every check: from the checks to the enqueue nothing may wait, or a second start gets in
             notes = await self._team_notes(project_id, asked["role_id"] if asked else None, task_id)
-            return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes)
+            return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes, seen)
 
     async def _start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None, actor_id: str,
-                         manual: bool, notes: tuple[str, list[str]]) -> dict:
+                         manual: bool, notes: tuple[str, list[str]], seen: tuple[str | None, bool]) -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
@@ -696,6 +704,8 @@ class RunManager:
                     any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
                     (project_id, task_id) in self._launching_tasks:
                 raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
+            if self._start_state(c, project_id, task_id) != seen:  # the findings read took time
+                raise RunError(409, "TASK_CHANGED", f"task {task_id} changed while its start was prepared")
             setup = resolve_setup(role, agent)
             self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
             self._refuse_filters(project, task)
