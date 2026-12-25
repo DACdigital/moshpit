@@ -243,7 +243,8 @@ async def start_lead(pid: str, request: Request):
     says what became of it: a start can also be queued or fail, then with the `reason`."""
     run_id, started = await request.app.state.lead.ensure(pid, manual=True)
     mgr = _mgr(request)
-    state, reason = mgr.get_run(pid, run_id)["state"], None
+    # what became of the start, not what the agent does now: a lead that waits for a message still runs
+    state, reason = mgr.run_state(pid, run_id) or mgr.get_run(pid, run_id)["state"], None
     if state == "failed":
         with closing(db.connect(request.app.state.db_path)) as c:
             row = c.execute("SELECT a.step FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
