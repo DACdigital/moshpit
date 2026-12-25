@@ -805,6 +805,17 @@ class RunManager:
         if self.bus:
             self.bus.publish({"project_id": pid, "run_id": None, "kind": "task", "task_id": task_id, "status": status})
 
+    def _no_review(self, e: _Entry) -> None:
+        """A start was stopped before its run was up. A reviewer's: the task must not wait in review with no one on it,
+        so the review step failed and can be retried, as when a live reviewer is stopped."""
+        if not self.flow or not e.task_id or self._overlaps(e):  # overlaps: the run it replaces still reviews
+            return
+        with self._db() as c:
+            role = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?",
+                             (e.project_id, e.agent_id)).fetchone()
+        if role and role["role_id"] == "reviewer":
+            self.flow.on_review_run_ended(e.project_id, e.task_id, e.run_id, "stopped")
+
     def _ready_again(self, e: _Entry) -> None:
         """A queued start was stopped before its run had a row: a task still building for it is ready again, so a
         person can start it. One set aside as stuck, or in review, stays."""
@@ -1695,6 +1706,10 @@ class RunManager:
             self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
         try:
             await self._launch_inner(e)
+        except RunError:
+            if e.stopped:
+                self._no_review(e)
+            raise
         finally:
             self._launching -= 1
             del self._starting[id(e)]
@@ -2907,6 +2922,7 @@ class RunManager:
                 finally:
                     self._set_agent(pid, q.agent_id, status="paused", step=None)
                     self._ready_again(q)
+                    self._no_review(q)
                     if q.lead:
                         self._lead_gone(pid, stopped=True, dropped=True)
                 return
