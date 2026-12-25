@@ -3230,9 +3230,14 @@ class _Tools:
             except GateError as e:
                 self.m._event(lv, None, "system", {"event": "task_not_moved", "reason": e.message})
                 return "ok. Stop now."
-            note = await self._save_findings(c, findings) if findings is not None and self.team_findings else ""
-        if self.m.flow:
-            self.m.flow.on_task_review(lv.project_id, lv.task_id, lv.agent_id, lv.run_id)
+        note = ""
+        try:
+            if findings is not None and self.team_findings:
+                with self.m._db() as c:
+                    note = await self._save_findings(c, findings)
+        finally:  # the task is in review: its checks start also when this call is cancelled in the wait
+            if self.m.flow:
+                self.m.flow.on_task_review(lv.project_id, lv.task_id, lv.agent_id, lv.run_id)
         return " ".join(filter(None, ["ok. The task is marked ready for review.", note, "Stop now."]))
 
     # project flow tools: the work is in flow/service.py -----------------------------------------

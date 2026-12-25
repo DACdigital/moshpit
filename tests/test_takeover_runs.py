@@ -1,8 +1,10 @@
 """A task whose folder has its own git dir: its branch is taken over at a run start and end, and before the reply."""
 
+import asyncio
 import json
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -191,6 +193,41 @@ def test_a_finding_on_a_file_of_the_task_folder_is_kept_at_done(t, lost):
     assert ("Team findings were not saved." in replies[0]) is lost
     assert "refused" not in replies[0]
     assert len(t.f.sql("SELECT 1 FROM team_finding")) == (0 if lost else 1)
+
+
+def test_a_done_cancelled_during_its_take_over_still_goes_on_to_the_checks(t, monkeypatch):
+    data_dir = t.f.c.app.state.runs.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "integrations.yaml").write_text("demo: {team_findings: {enabled: true}}")
+    real, real_review = RunManager._take_over, t.flow.on_task_review
+    hold, reached, release, went_on, ran = threading.Event(), threading.Event(), threading.Event(), [], []
+
+    def take_over(self, project, task):
+        if hold.is_set():
+            hold.clear()
+            reached.set()
+            release.wait(30)
+        real(self, project, task)
+
+    async def work(client, text, tools):
+        if not ran:
+            ran.append(True)
+            hold.set()
+            done = asyncio.create_task(tools.done("fixed", [], [{"fact": "f", "checked": "c", "files": ["add.py"]}]))
+            while not reached.is_set():
+                await asyncio.sleep(0.01)
+            done.cancel()
+            release.set()
+            await asyncio.wait([done])
+
+    monkeypatch.setattr(RunManager, "_take_over", take_over)
+    monkeypatch.setattr(t.flow, "on_task_review", lambda *a: (went_on.append(a[1]), real_review(*a)))
+    t.f.script.on["backend-dev"] = work
+
+    assert send_back(t) == "building"
+
+    t.f.until(lambda: went_on, "the step after done")
+    assert went_on == [t.id]
 
 
 def test_the_take_over_comes_before_the_filter_check_of_a_start(t, monkeypatch):
