@@ -4,7 +4,6 @@ SDK. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI 
 
 import asyncio
 import re
-import socket
 import threading
 
 import pytest
@@ -16,6 +15,7 @@ from tests.fakes import init_msg
 from tests.run_env import Env
 from tests.test_ui_resume import DIST, browser  # noqa: F401  (browser is a fixture)
 from tests.ui_routes import close_page
+from tests.ui_server import serve
 from tests.waiting import until
 
 BACKOFF_S = 3.0  # longer than it takes to press the button
@@ -26,8 +26,6 @@ STOPPED = "Nothing starts until you start the lead."
 def server(tmp_path, repo, monkeypatch):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     e = Env(tmp_path, repo, monkeypatch)
@@ -50,17 +48,9 @@ def server(tmp_path, repo, monkeypatch):
     e.mgr.adapter.check = check
     app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, True  # no real Claude behind the app
     app.state.lead.restart_base_s = BACKOFF_S
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=srv.run, daemon=True)
-    t.start()
-    until(lambda: srv.started, "the test server started", observe=lambda: f"started={srv.started}")
-    yield f"http://127.0.0.1:{port}", e, crash, logged_out
-    crash.set()
-    srv.should_exit = True
-    t.join(timeout=5)
+    with serve(app) as base:
+        yield base, e, crash, logged_out
+        crash.set()
     e.close()
 
 
@@ -181,5 +171,81 @@ def test_a_stopped_worker_is_started_again_from_its_run_page(browser, server, tm
         until(lambda: [s for _, s in runs()] == ["interrupted", "running"], "the worker runs again", observe=runs)
         page.get_by_role("heading", name=re.compile(f"Run (?!{re.escape(first)}$)A-05")).wait_for()
         page.screenshot(path=str(tmp_path / "worker-resumed-phone.png"))
+    finally:
+        close_page(page)
+
+
+def test_the_run_page_says_a_stop_of_a_starting_run_was_taken(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    tid = e.task("one")
+    up, gate = threading.Event(), threading.Event()
+    real_start = e.mgr.adapter.start
+
+    async def slow_start(spec):  # the process is not up until the test lets it
+        up.set()
+        while not gate.is_set():
+            await asyncio.sleep(0.02)
+        return await real_start(spec)
+
+    e.mgr.adapter.start = slow_start
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+
+    def statuses() -> list[str]:
+        return [r["status"] for r in page.request.get(f"{base}/v1/projects/demo/runs").json()["items"]]
+
+    try:
+        page.goto(f"{base}/#/p/demo")
+        page.evaluate("body => { fetch('/v1/projects/demo/runs', {method: 'POST', body,"  # answers only once it is up
+                      " headers: {'Content-Type': 'application/json'}}) }", f'{{"agent_id": "A-05", "task_id": "{tid}"}}')
+        until(up.is_set, "the start is under way")
+        page.goto(f"{base}/#/p/demo/runs/A-05.1")
+        note = page.get_by_text("Stop taken. The run is ending.")
+        page.route("**/runs/A-05.1/stop", lambda route: route.fulfill(status=500, body="no"))
+        page.get_by_role("button", name="Stop", exact=True).click()
+        with page.expect_response("**/runs/A-05.1/stop"):
+            page.get_by_role("button", name="Stop run").click()
+        page.locator(".card", has=page.get_by_label("Message to the agent")).get_by_role("alert").wait_for()
+        assert note.count() == 0  # a refused stop was not taken
+        page.unroute("**/runs/A-05.1/stop")
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        note.wait_for()
+        page.set_viewport_size({"width": 390, "height": 844})
+        note.scroll_into_view_if_needed()
+        page.screenshot(path=str(tmp_path / "stop-taken-phone.png"))
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.screenshot(path=str(tmp_path / "stop-taken.png"))
+        gate.set()
+        page.get_by_role("button", name="Resume run").wait_for()
+        note.wait_for(state="detached")  # the run has ended: nothing is still ending
+        assert statuses() == ["interrupted"]
+        page.get_by_role("button", name="Resume run").click()
+        page.get_by_role("heading", name=re.compile(r"Run (?!A-05\.1$)A-05")).wait_for()
+        page.get_by_role("button", name="Interrupt").and_(page.locator(":enabled")).wait_for()
+        assert note.count() == 0  # the note belongs to the stopped run, not to the one that goes on from it
+    finally:
+        gate.set()
+        close_page(page)
+
+
+def test_stop_on_the_page_of_a_queued_run_takes_it_out_of_the_queue(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    one, two = e.task("one"), e.task("two")
+    e.conn.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")  # the second run waits
+    e.conn.commit()
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+
+    def listed() -> dict:
+        return {r["id"]: r["state"] for r in page.request.get(f"{base}/v1/projects/demo/runs").json()["items"]}
+
+    try:
+        for agent, tid in (("A-05", one), ("A-06", two)):
+            page.request.post(f"{base}/v1/projects/demo/runs", data={"agent_id": agent, "task_id": tid})
+        assert listed()["A-06.1"] == "queued"
+        page.goto(f"{base}/#/p/demo/runs/A-06.1")
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        page.get_by_text("Stop taken. Run A-06.1 left the queue.").wait_for()
+        assert "A-06.1" not in listed()
     finally:
         close_page(page)

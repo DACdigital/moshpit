@@ -245,7 +245,7 @@ my-project:
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
-- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the merge gate of the task opens.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the merge gate of the task opens. Its text starts with the files the task changed and says what the other commits are when GitHub's main does not have them; each later push writes this part again, between its two markers.
   - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
   - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
   - The title and the description of the task are sent. A credential in them stops the step.
@@ -401,7 +401,7 @@ A pull request runs less: the tests `tools/ci_select.py` picks from the diff (th
 
 A pull request or a merge queue entry that changes only files under `docs/` runs no test: the test jobs are skipped, and the `pytest` and `git matrix (...)` checks pass with a note that says so. Only `.md` files and pictures count: every other type under `docs/`, agent notes (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`), dot folders, links and submodules count as code, as does a list of changed files that cannot be made. The secret scan of `audit.yml` still runs on every pull request, and on a push to `main` it counts as passed like any other queue run. This needs "all entries must pass" (`ALLGREEN`) in the merge queue rule: an entry of docs alone runs no test of the entries it is stacked on, so each of those must pass by itself.
 
-Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs `fail-to-pass` and `guard-mutation` as jobs and the selected tests; the merge queue runs the full suite. It installs nothing beyond `uv sync --locked`.
+Before every push run `scripts/prepush.sh --ci-set [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--ci-set` runs more only while GitHub is full. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs `fail-to-pass` and `guard-mutation` as jobs and the selected tests; the merge queue runs the full suite. It installs nothing beyond `uv sync --locked`.
 
 What prepush does not cover, and how it tells you:
 

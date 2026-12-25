@@ -5,11 +5,10 @@ list and has no second answer box of its own.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import contextlib
 import json
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ import pytest
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals
+from tests import ui_server
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
 from tests.waiting import until
@@ -39,11 +39,10 @@ def serve(tmp_path):
     `raises` is the list of payloads; the default is the one questions-list approval the other tests answer."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     servers: list = []
+    stack = contextlib.ExitStack()
 
     def make(raises=None, role="backend-dev"):
         tmp = tmp_path / f"s{len(servers)}"
@@ -57,20 +56,11 @@ def serve(tmp_path):
         made = [approvals.raise_gate(conn, EventBus(), DEMO_ID, "stuck", "Question: ask", role=role, agent_id=agent,
                                      payload=p).approval for p in (raises if raises is not None else [{"questions": QUESTIONS}])]
         conn.close()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-        servers.append((server, t))
-        return f"http://127.0.0.1:{port}", path, made
+        servers.append(stack.enter_context(ui_server.serve(create_app(path, ui_dist=DIST))))
+        return servers[-1], path, made
 
     yield make
-    for server, t in servers:
-        server.should_exit = True
-        t.join(timeout=5)
+    stack.close()
 
 
 @pytest.fixture(scope="module")
@@ -125,7 +115,7 @@ def test_a_questions_list_approval_is_one_card_answered_with_one_dict_per_questi
         # the options of the first question
         until(lambda: card.get_by_role("button", name="SQLite").count() == 1, "one SQLite option", pump=pump(page))
         until(lambda: card.get_by_role("button", name="Postgres").count() == 1, "one Postgres option", pump=pump(page))
-        assert "Needs you because: not classified" in text  # the same reason line a single question shows
+        assert "Needs you because: the agent did not say what kind of question this is" in text  # the same reason line a single question shows
         boxes = card.get_by_role("textbox")
         until(lambda: boxes.count() == 2, "one answer box per question", pump=pump(page))
         answer = card.get_by_role("button", name="Answer")
