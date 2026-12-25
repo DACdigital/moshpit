@@ -403,3 +403,21 @@ def test_an_approved_spec_does_not_count_as_sent_back(build, monkeypatch):
     over(f)
     with f.c.app.state.flow.conn() as c:
         assert approvals.specs_sent_back(c, "demo") == []
+
+
+def test_one_pass_over_the_tasks_of_one_spec_is_one_round(build, monkeypatch):
+    f = build
+    first = FOUR["milestones"][0]["items"][0]
+    task = first["tasks"][0]
+    monkeypatch.setitem(first, "spec", first["spec"] + "\n2. Part 1 is tested.\n3. Part 1 is described.")
+    monkeypatch.setitem(first, "tasks", [{**task, "title": f"Step {n}", "owns": [f"s{n}.py"], "covers": str(n)}
+                                         for n in (1, 2, 3)])
+    planned_project(f, gates=6)
+    for aid in [r["id"] for r in f.sql("SELECT id FROM approval WHERE gate = 'spec' AND"
+                                       " json_extract(payload, '$.item_id') = 'R-1' ORDER BY rowid")]:
+        lead_decides(f, aid, "reject")
+    f.c.portal.call(asyncio.sleep, 0.3)
+    over(f)
+    assert rounds(f) == 1 and gave_up(f) == []
+    rejected(f, "R-1")  # of the next writing: the second round
+    assert rounds(f) == 2 and gave_up(f) == []
