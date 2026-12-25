@@ -91,6 +91,7 @@ def run_server(tmp_path):
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
+    app.state.runs.stale_runs = lambda c, pid: {}  # the seeded runs stand for runs with a process behind them
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
