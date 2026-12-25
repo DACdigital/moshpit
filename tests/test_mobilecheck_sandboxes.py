@@ -261,3 +261,17 @@ def test_progress_lines_are_not_the_error_of_a_check_that_broke(capsys):
     line = json.dumps({"nonce": "n", "done": "u", "findings": []})
     _drive(f"import sys; sys.stderr.write({line + chr(10)!r}); raise SystemExit(1)")
     assert capsys.readouterr().err.splitlines()[-1] == "exit code 1"
+
+
+def test_the_message_of_a_missing_start_program_is_cut(capsys):
+    _drive("raise SystemExit(9)", app="import sys; sys.stdout.write('bwrap: execvp ' + 'p' * 5000 + ': gone\\n')")
+    res = json.loads(capsys.readouterr().out)
+    assert res["message"].startswith("the program pppp") and len(res["message"]) <= 3000, len(res["message"])
+
+
+def test_an_app_that_still_runs_is_not_called_a_missing_program(capsys, monkeypatch):
+    monkeypatch.setattr(mobilecheck, "START_WAIT_S", 2)
+    _drive("raise SystemExit(9)", app="import time; print('bwrap: execvp p: gone', flush=True); time.sleep(600)")
+    res = json.loads(capsys.readouterr().out)
+    assert res["start_failed"] and "did not answer within 2s" in res["message"], res["message"]
+    assert "bwrap: execvp p: gone" in res["message"] and "could not start" not in res["message"]
