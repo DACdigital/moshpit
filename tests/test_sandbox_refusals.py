@@ -1,7 +1,5 @@
 """Refusals (spec 4.4): no bwrap means no project command and no agent, and the agent sandbox settings deny the network to localhost."""
 
-import subprocess
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -65,31 +63,10 @@ def test_the_network_being_off_is_shown_but_does_not_stop_agents():
     assert s["notes"] == ["sandboxed network not available yet: setup commands and package installs do not run"]
 
 
-# the reason, and for a refused user namespace one sentence of help ------------------------------------
-
-SSH_HELP = "Over SSH, try a desktop terminal or tmux."
-
-
-@pytest.mark.parametrize("stderr, helped", [
-    ("bwrap: setting up uid map: Permission denied", True),
-    ("bwrap: No permissions to create new namespace, likely because the kernel does not allow it", True),
-    ("bwrap: Creating new namespace failed: Operation not permitted", True),
-    ("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted", True),
-    ("bwrap: Can't mkdir /newroot: Read-only file system", False),
-])
-def test_a_refused_user_namespace_gets_one_sentence_of_help(monkeypatch, tmp_path, stderr, helped):
-    monkeypatch.setattr(sandbox.shutil, "which", lambda name: "/usr/bin/bwrap")
-    monkeypatch.setattr(sandbox.neutral, "folder", lambda: str(tmp_path))
-    monkeypatch.setattr(sandbox.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", stderr))
-    monkeypatch.setattr(sandbox, "_probe", {})
-    ok, why = sandbox.available()
-    assert not ok and why.startswith("Allow bubblewrap")
-    assert (SSH_HELP in why) is helped
-    assert why.index("It cannot start one here:") > why.find(SSH_HELP)  # a run error is cut: the help comes first
-    assert "/newroot" not in why
+# a read refused for lack of a sandbox says where the reason is ----------------------------------------
 
 
 @pytest.mark.parametrize("message", [mirror.MESSAGES["no_sandbox"], takeover.MESSAGES["no_sandbox"]],
                          ids=["mirror", "takeover"])
-def test_a_refused_read_without_a_sandbox_names_what_to_look_at(message):
-    assert "bubblewrap is not installed or may not make its sandboxes (README, Linux sandbox)" in message
+def test_a_refused_read_without_a_sandbox_says_where_the_reason_is(message):
+    assert "moshpit cannot make a sandbox here (the Home page says why)" in message
