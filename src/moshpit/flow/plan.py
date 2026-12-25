@@ -23,6 +23,7 @@ CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 DEFAULT_ROLE = "backend-dev"
 NOT_BUILDERS = ("lead", "planner", "analyst", "designer", "reviewer", "po-agent", "test-agent")
 MAX_ITEMS = 100
+NAME_MAX = 30  # a criterion's short name: a label of one box
 ROADMAP_HEADER = "# Generated file: every write replaces roadmap.yaml in full; comments and hand edits are lost.\n"
 
 
@@ -55,6 +56,24 @@ def refused(name: str, e: ReadError, code: str) -> GateError:
 def criteria_numbers(spec: str) -> list[int]:
     """The numbers of the numbered acceptance criteria in a spec, in order."""
     return [int(m.group(1)) for m in CRITERION_RE.finditer(spec or "")]
+
+
+def _criteria_names(iid: str, spec: str, names) -> dict[int, str]:
+    """The optional short names of an item's acceptance criteria, by criterion number."""
+    if names is None:
+        return {}
+    if not isinstance(names, dict):
+        raise GateError(422, "BAD_PLAN", f"criteria_names of {iid} must be an object from criterion number to name")
+    known = {str(n): n for n in criteria_numbers(spec)}
+    out = {}
+    for key, name in names.items():
+        if str(key) not in known:
+            raise GateError(422, "BAD_PLAN", f"criteria_names of {iid} names criterion '{key}', which its spec does not have")
+        short = " ".join(name.split()) if isinstance(name, str) else ""
+        if not 0 < len(short) <= NAME_MAX:
+            raise GateError(422, "BAD_PLAN", f"the name of criterion {key} of {iid} must be 1 to {NAME_MAX} characters")
+        out[known[str(key)]] = short
+    return out
 
 
 def _blank(covers) -> bool:
@@ -142,6 +161,7 @@ def _check(plan: dict, roles: dict[str, str]) -> None:
             if not it.get("tasks"):
                 raise GateError(422, "BAD_PLAN", f"item {iid} needs at least one task")
             _check_cover(iid, str(it["spec"]), it["tasks"])
+            it["criteria_names"] = _criteria_names(iid, str(it["spec"]), it.get("criteria_names"))
             for t in it["tasks"]:
                 role = t.get("role") or DEFAULT_ROLE
                 if not str(t.get("title", "")).strip():
@@ -346,6 +366,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
             items.append({"id": it["id"], "title": it["title"].strip(), "spec": spec_rel,
                           **({"after": it["after"]} if it.get("after") else {}),
                           **({"human_done": True} if it.get("human_done") else {}),
+                          **({"criteria_names": it["criteria_names"]} if it["criteria_names"] else {}),
                           "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]]}
                                     for t in it["tasks"]]})
             for t in it["tasks"]:
