@@ -89,7 +89,8 @@ def test_nothing_is_let_out_when_own_addresses_cannot_be_read(monkeypatch):
 
 
 @pytest.mark.parametrize("entry, host, out", [
-    ("files.example", "FILES.example", True), ("Files.Example", "files.example", True),("files.example:443", "files.example", True),
+    ("files.example", "FILES.example", True), ("Files.Example", "files.example", True),
+    ("files.example:443", "files.example", True),
     ("files.example", "a.files.example", False), ("files.example", "evilfiles.example", False),
     ("files.example", "files.example.evil.test", False), ("files.example:8443", "files.example", False),
     ("*.files.example", "a.files.example", True), ("*.files.example", "a.b.files.example", True),
@@ -108,6 +109,7 @@ def test_a_refusal_names_the_host_and_says_what_can_be_done(on_list, accepted, h
     assert ("resolve" in text) is on_list  # a name that does not resolve ends up here too
 
 
-def test_a_refusal_never_carries_control_characters_of_the_host():
-    text = netpolicy.refusal_text("a\n\x1b[2Jb.example", False, False)
-    assert text.isprintable() and "b.example" in text
+@pytest.mark.parametrize("host", ["a\n\x1b[2Jb.example", "p\u0443pi.b.example"], ids=["control", "lookalike"])
+def test_a_refusal_shows_only_plain_characters_of_the_host(host):
+    text = netpolicy.refusal_text(host, False, False)
+    assert text.isprintable() and text.isascii() and "b.example" in text
