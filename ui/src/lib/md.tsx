@@ -21,7 +21,11 @@ function inline(text: string, key: string): ReactNode[] {
 
 type Block = { kind: 'p' | 'h' | 'ul' | 'ol' | 'code'; lines: string[]; depth?: number[]; start?: number }
 
-const FENCE = /^\s*```/  // a code block opens at a ``` line; the word after it (a language name) is not shown
+// A code block opens at a line that starts with ``` (also after a list marker) and has no further backtick; it
+// closes at a line of backticks alone, at least as many. One word after the opening fence is a language name and
+// is not shown; more text is kept as the first line of the block, so nothing an agent wrote gets lost.
+const OPEN = /^\s*(?:([-*•]|\d+[.)]) +)?(`{3,})([^`]*)$/
+const CLOSE = /^\s*(`{3,})$/
 
 function blocks(src: string): Block[] {
   const out: Block[] = []
@@ -30,10 +34,13 @@ function blocks(src: string): Block[] {
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]
     const line = raw.trimEnd()
-    if (FENCE.test(line)) {
+    const open = OPEN.exec(line)
+    if (open) {
       // every line until the closing fence, kept as written; an unclosed block runs to the end of the text
-      const code: string[] = []
-      for (i += 1; i < lines.length && !FENCE.test(lines[i].trimEnd()); i++) code.push(lines[i])
+      const [, marker, ticks, info] = open
+      if (marker) out.push(/\d/.test(marker) ? { kind: 'ol', lines: [''], depth: [0], start: parseInt(marker, 10) } : { kind: 'ul', lines: [''], depth: [0] })
+      const code: string[] = /\s/.test(info.trim()) ? [info.trim()] : []
+      for (i += 1; i < lines.length && !((CLOSE.exec(lines[i].trimEnd())?.[1].length ?? 0) >= ticks.length); i++) code.push(lines[i])
       out.push({ kind: 'code', lines: code })
       cur = null
       continue
