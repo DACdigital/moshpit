@@ -45,9 +45,9 @@ def lead_retries(c: sqlite3.Connection, pid: str, tid: str) -> int:
 
 def changes_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """The "changes" verdicts on this task since the count was last set to zero: by an approve, by the lead's retry,
-    by anything a person did to the task, or by the first replan of its item for a proposal (a person approved the
-    proposal; starting its replan again does not count). What moshpit does on its own does not. The reports of one
-    reviewer run are one review."""
+    by anything a person did to the task, or by a replan of its item, when that is the first replan of its proposal
+    (a person approved the proposal; starting its replan again does not count). What moshpit does on its own does not.
+    The reports of one reviewer run are one review."""
     item = c.execute("SELECT item_id FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()["item_id"]
     first = {r[0] for r in c.execute("SELECT MIN(id) FROM audit_event WHERE project_id = ? AND action = ?"
                                      " GROUP BY object_id", (pid, replan.ACTION))}
