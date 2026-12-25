@@ -59,7 +59,7 @@ def test_the_leads_own_answer_is_not_told_back_to_it(build):
     with f.c.app.state.flow.conn() as c:
         lead = c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'").fetchone()["id"]
         approvals.decide(c, f.c.app.state.bus, "demo", q["id"], "answer", decider_kind="lead", decider_id=lead,
-                         answer="Port 8080")
+                         answer="Port 8080", note="the port is taken")
         c.commit()
     settled(f)
     assert rows(f, DUE) == []
