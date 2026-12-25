@@ -46,6 +46,8 @@ def _progress(c: sqlite3.Connection, project: dict, phase: str) -> dict:
         n_open = sum(1 for x in comments if x["status"] == "open")
         if not versions:
             return {"done": 0, "total": 1, "label": "no design version yet"}
+        if not design.read_screens(project["repo_path"], design.current_version(c, pid) or 0):
+            return {"done": 0, "total": 1, "label": "no screens in the design yet"}
         total = len(comments) or 1
         done = len(comments) - n_open if comments else 1
         return {"done": done, "total": total, "label": f"{versions} version(s), {n_open} open comment(s)"}
@@ -224,11 +226,17 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if phase == "design" and not busy:
             if auto and _design_is_moshpits(conn, pid, versions):
                 return goes_on("design")
-            if not versions:
-                return act("start_design", "Start the design", "The designer makes the first mockups.", "design", "Start")
-            if design.read_screens(p["repo_path"], versions):
+            if versions and design.read_screens(p["repo_path"], versions):
                 return act("review_design", f"Review design v{versions}", "Pin comments, ask for changes or approve.",
                            "design", "Review")
+            if versions and mgr and mgr.role_busy(pid, "designer"):  # a usage limit or a question: it goes on
+                return act("wait", "The designer is waiting", "It goes on after its usage limit or the answer.",
+                           "runs", "Look", waiting_on="agents")
+            if versions and mgr and mgr.role_busy(pid, "designer", or_idle=True):  # a start would be refused
+                return act("idle", "The designer saved no screen", "Send it a message, or stop its run and start again.",
+                           "runs", "Look")
+            return act("start_design", "Start the design", "The designer's last run saved no screen." if versions
+                       else "The designer makes the first mockups.", "design", "Start")
         setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
             return act("setup", "Build cannot check its work yet", setup, "home", "Open")

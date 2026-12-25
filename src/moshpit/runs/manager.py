@@ -103,7 +103,7 @@ SEAT_CHECK_S = 120  # a seat login check with no answer: the start fails and giv
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
-    "you need a decision, and call moshpit_done with a summary when the task is finished."
+    "you need a decision (always with its kind), and call moshpit_done with a summary when the task is finished."
     "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
     "no reminders, no sign-offs."
 )
@@ -489,6 +489,8 @@ class _Live:
     ending: bool = False  # that end has begun: the run takes no more messages
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
+    kind_asked: set[str] = field(default_factory=set)  # questions handed back once for a kind (questions.needs_kind)
+    filed_batch: dict[str, int] = field(default_factory=dict)  # batch questions filed by this run, never dropped
     cut_by_person: bool = False  # a person interrupted the current turn: its end finishes nothing
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
@@ -1822,9 +1824,10 @@ class RunManager:
             n_def = c.execute("SELECT synced_commit FROM project WHERE id = ?", (e.project_id,)).fetchone()[0]
             c.execute(
                 "INSERT INTO run (project_id, id, uid, agent_id, mode, status, resumed_from, handoff_from,"
-                " handoff_note_ref, definition_commit, model, started_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " handoff_note_ref, definition_commit, model, started_at, created_at, task_id)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (e.project_id, e.run_id, db.new_uid(), e.agent_id, setup["mode"], "running", e.resumed_from,
-                 e.handoff_from, e.handoff_note_ref, n_def, setup["model"], db.now(), db.now()))
+                 e.handoff_from, e.handoff_note_ref, n_def, setup["model"], db.now(), db.now(), e.task_id))
             audit.record(c, e.project_id, "started run", "run", e.run_id,
                          {"agent": e.agent_id, "seat": seat.user_id, "auth_mode": seat.auth, "model": setup["model"]},
                          actor_type="moshpit", actor_id="moshpit")
@@ -1883,9 +1886,9 @@ class RunManager:
             else:
                 c.execute(
                     "INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
-                    " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    " created_at, task_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(),
-                     db.now()))
+                     db.now(), e.task_id))
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
         if e.lead:
@@ -3026,8 +3029,13 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
+        was = lv.cut_by_person
         lv.cut_by_person = lv.turn_active
-        await self.adapter.interrupt(lv.run_handle)
+        try:
+            await self.adapter.interrupt(lv.run_handle)
+        except BaseException:  # nothing was cut
+            lv.cut_by_person = lv.cut_by_person and was
+            raise
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
@@ -3038,11 +3046,12 @@ class RunManager:
             await self.send_message(pid, run_id, text)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
-        lv.cut_by_person = True
+        was, lv.cut_by_person = lv.cut_by_person, True
         message = self._queue(lv, text)  # first: a turn end that comes with the cut must find it
         try:
             await self.adapter.interrupt(lv.run_handle)
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
+            lv.cut_by_person = lv.cut_by_person and was
             if message in lv.outbox:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
@@ -3411,6 +3420,8 @@ class _Tools:
             return reply
         task: Any = lv.asks.get(question)  # moshpit puts bookkeeping attributes on the task
         if task is None:
+            if questions_mod.needs_kind(kind, question, lv.kind_asked):
+                return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
             task = asyncio.create_task(self.m._ask_gate(
                 lv, "stuck", {"question": question, "options": options, "recommendation": recommendation, "kind": kind}))
@@ -3453,6 +3464,8 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the PO")
+        if questions_mod.needs_kind(kind, question, lv.kind_asked):
+            return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
         out = self.m.flow.ask_po(lv.project_id, lv.agent_id, lv.run_id, lv.task_id, lv.role_id, question,
                                  context, options, recommendation, blocking, kind) if self.m.flow else None
         if out is None:
@@ -3478,16 +3491,35 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the human")
-        items = questions_mod.check_batch(questions)
-        with self.m._db() as c:
-            made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, items, role=lv.role_id,
-                                             agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
+        send, back, already, made = [], [], [], []
+        for n, it in enumerate(questions_mod.check_batch(questions), 1):
+            key = questions_mod.question_key(it["question"])
+            if key in lv.filed_batch:  # an agent often sends the whole list again
+                already.append(f"Q-{lv.filed_batch[key]}")
+            elif questions_mod.needs_kind(it["kind"], it["question"], lv.kind_asked):
+                back.append(str(n))
+            else:
+                send.append(it)
+        if send:
+            with self.m._db() as c:
+                made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, send, role=lv.role_id,
+                                                 agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
         nums = [a["payload"]["number"] for a in made]
-        self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,
-                                              "approval_ids": [a["id"] for a in made]})
-        span = f"Q-{nums[0]}" if len(nums) == 1 else f"Q-{nums[0]} to Q-{nums[-1]}"
-        return (f"{len(nums)} question{'s' * (len(nums) != 1)} filed as {span} in Open questions. Go on with your "
-                "suggested answers; each answer comes to you as a message. Do not repeat the questions in the chat.")
+        lv.filed_batch.update({questions_mod.question_key(it["question"]): n for it, n in zip(send, nums, strict=True)})
+        out = []
+        if nums:
+            self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,
+                                                  "approval_ids": [a["id"] for a in made]})
+            span = f"Q-{nums[0]}" if len(nums) == 1 else f"Q-{nums[0]} to Q-{nums[-1]}"
+            out.append(f"{len(nums)} question{'s' * (len(nums) != 1)} filed as {span} in Open questions. Go on with "
+                       "your suggested answers; each answer comes to you as a message. Do not repeat the questions "
+                       "in the chat.")
+        if already:
+            out.append(f"Filed before, not asked again: {', '.join(already)}.")
+        if back:
+            out.append(f"Not filed: question {', '.join(back)} of this call. For each, {questions_mod.KIND_ASK}, and "
+                       "send only those again.")
+        return " ".join(out)
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
                       changes: str, confidence: str) -> str:
