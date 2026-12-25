@@ -72,6 +72,7 @@ def _discovery_step(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tup
         if c.in_transaction:  # a refused sign leaves its write transaction open
             c.rollback()
     if stuck:
+        _mark_silent(flow, c, pid, True)
         give_up(flow, pid, "discovery_gate", stuck, 0)
     return missing, remind
 
@@ -86,13 +87,24 @@ async def _remind(flow: "FlowService", pid: str, remind: dict[str, str]) -> None
         try:
             if role != "lead":
                 await flow._deliver(pid, role, text)
-            elif await flow._ask_lead(pid, text):
-                raise GateError(409, "LEAD_BUSY", "the lead did not take the message")
+            else:
+                with flow.conn() as c:  # first: the text names who acts next
+                    _mark_silent(flow, c, pid, False)
+                    text = f"{text}\n{flow.verdict_prompt(c, flow.project(c, pid))}"
+                if await flow._ask_lead(pid, text):
+                    raise GateError(409, "LEAD_BUSY", "the lead did not take the message")
         except (RunError, GateError) as e:  # the try is used; a later call looks again
             log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
             with flow.conn() as c:
                 _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": _line(e.message)})
                 c.commit()
+
+
+def _mark_silent(flow: "FlowService", c: sqlite3.Connection, pid: str, silent: bool) -> None:
+    """What the page says of the lead while its verdict is missing: "did not answer", or at work on it."""
+    p = flow.project(c, pid)
+    if discovery.state(c, p)["stage"] == "verdict":
+        discovery.set_state(c, p, flow.bus, lead_silent=silent)
 
 
 def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[str | None, str | None, dict[str, str]]:
@@ -126,13 +138,13 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
         return None, None, {}
     if st["stage"] == "verdict" and mgr.lead_working(pid, p["lead_role"]):
         return f"{missing}; the lead is working", None, {}
-    for role in (*CREW, "lead"):  # not complete: an answer may be what it needs
+    for role in (*CREW, p["lead_role"]):  # not complete: an answer may be what it needs
         if question := open_question(c, pid, role):
             return question[1], None, {}
     if flow.step_on_way(pid):
         return f"{missing}; a step is on its way", None, {}
     owed = _owed(flow, c, p, st)
-    if "lead" in owed and (why := _lead_held(c, p)):
+    if "lead" in owed and (why := _lead_held(flow, c, p)):
         return f"{missing}; {why}", None, {}
     left = {role: text for role, text in owed.items() if tries(c, pid, f"discovery_{role}") < TRIES}
     if not left:
@@ -207,27 +219,21 @@ def _owed(flow: "FlowService", c: sqlite3.Connection, p: dict, st: dict) -> dict
         if todo:
             out[role] = "\n".join([REMINDER, *todo])
     if st["stage"] == "verdict" and not out:
-        out["lead"] = f"{REMINDER}\n{flow.verdict_prompt(c, p)}"
+        out["lead"] = REMINDER  # the verdict ask is added when it goes out
     return out
 
 
-def _lead_held(c: sqlite3.Connection, p: dict) -> str | None:
-    """Why the lead is not reminded of the verdict for now, else None: a stop, a pause, a cut, or something it asked
-    or escalated that is still open."""
+def _lead_held(flow: "FlowService", c: sqlite3.Connection, p: dict) -> str | None:
+    """Why the lead is not reminded of the verdict for now, else None: a stop, a pause or a cut."""
     pid = p["id"]
-    agents = [r["id"] for r in c.execute(
-        "SELECT id FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' ORDER BY id",
-        (pid, p["lead_role"]))]
-    if why := stops.blocked(c, pid, task_id=None, agent_id=agents[0] if agents else "", lead=True, person=False,
+    agent = c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' ORDER BY id",
+                      (pid, p["lead_role"])).fetchone()
+    if why := stops.blocked(c, pid, task_id=None, agent_id=agent["id"] if agent else "", lead=True, person=False,
                             handoff=False):
         return why[1]
-    if cut(c, pid, p["lead_role"]):
+    mgr = flow.get_mgr()
+    if cut(c, pid, p["lead_role"]) or any(mgr.live[k].cut_by_person for k in mgr.lead_runs(pid)):
         return "You cut the lead's turn. Send it a message."
-    if c.execute("SELECT 1 FROM approval q WHERE q.project_id = ?1 AND q.status = 'open' AND (q.gate IN ('question',"
-                 " 'stuck') AND q.agent_id IN (SELECT value FROM json_each(?2)) OR EXISTS (SELECT 1 FROM audit_event e"
-                 " WHERE e.project_id = ?1 AND e.action = 'escalated approval' AND e.object_id = q.id AND e.actor_id IN"
-                 " (SELECT value FROM json_each(?2))))", (pid, json.dumps(agents))).fetchone():
-        return "the lead waits for your answer"
     return None
 
 
