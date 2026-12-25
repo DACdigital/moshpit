@@ -5,6 +5,7 @@ import { useAsync } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
 import { useProject } from '../Shell'
+import { waitLine } from '../lib/waits'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
 import { CommandsCard, ToCommands } from './Commands'
@@ -90,6 +91,7 @@ export default function ProjectHome() {
   const [listed, setListed] = useState(false)  // the command cards below are on the page
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
   const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
+  const inbox = useAsync(() => api.inbox(pid!), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
 
   // /next may not exist yet: use the overview card as a fallback.
@@ -101,6 +103,11 @@ export default function ProjectHome() {
   if (!detail) return <Loading />
   const asks = (appr.data?.items ?? []).filter(isOpenQuestion)  // answered in Open questions, one list
   const passes = (appr.data?.items ?? []).filter((a) => a.merge_retry || (a.status === 'open' && a.mode === 'human' && !isOpenQuestion(a)))
+  // one line for each way the work goes while questions wait, with the screen where they are answered
+  const held = new Map([
+    ...(inbox.data?.questions ?? []).map((a) => [waitLine(a, detail), 'inbox'] as const),
+    ...asks.map((a) => [waitLine(a, detail), 'questions'] as const),
+  ])
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
@@ -139,6 +146,9 @@ export default function ProjectHome() {
           <ToCommands detail={act.detail} listed={listed} />
         </section>
       )}
+      {[...held].map(([line, screen]) => line && (
+        <p key={line} className="note" role="note"><Link to={`/p/${pid}/${screen}`}>{line}</Link></p>
+      ))}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
       {next?.stalled && next.stalled.length > 0 && (
