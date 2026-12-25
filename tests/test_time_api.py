@@ -165,3 +165,51 @@ def test_an_agent_has_its_review_rounds_first_approvals_and_tokens(client):
     assert (mine["tokens_in"], mine["tokens_out"]) == (107, 23)
     theirs = agents["A-07"]  # a reviewer builds nothing, and nothing recorded its tokens
     assert (theirs["reviewed_tasks"], theirs["review_rounds"], theirs["first_pass"], theirs["tokens_in"]) == (0, None, None, None)
+
+
+def segments(c, rid, *parts):
+    at_second = int(T0.timestamp())
+    for seconds, kind in parts:
+        add(c, "run_time", run_id=rid, started=at_second, ended=at_second + seconds, kind=kind)
+        at_second += seconds
+
+
+def test_agent_time_leaves_out_waiting_and_idle_time_of_agents_at_work_together(client):
+    for tid, agent, rid in (("T-1", "A-05", "A-05.1"), ("T-2", "A-07", "A-07.1")):
+        task(client, tid)
+        run(client, rid, agent, 0, 100, tid)
+    segments(client, "A-05.1", (40, "thinking"), (50, "wait_person"), (10, "idle"))
+    segments(client, "A-07.1", (30, "tests"), (60, "wait_agent"), (10, "unknown"))
+    body, agents, tasks = get(client)
+    assert (agents["A-05"]["agent_seconds"], agents["A-05"]["run_seconds"]) == (40, 100)
+    assert (agents["A-07"]["agent_seconds"], agents["A-07"]["run_seconds"]) == (30, 100)
+    assert (body["crew"]["agent_seconds"], body["crew"]["run_seconds"]) == (70, 200)
+    assert (tasks["T-1"]["agent_seconds"], tasks["T-1"]["run_seconds"]) == (40, 100)
+    assert agents["A-05"]["by_work"] == {"first_build": 40}
+    assert agents["A-07"]["by_work"] == {"review": 30}
+    assert body["crew"]["by_work"] == {"first_build": 40, "review": 30}
+    assert [agents[a]["median_task_seconds"] for a in ("A-05", "A-07")] == [40, 30]
+    assert body["crew"]["median_task_seconds"] == 35
+
+
+def test_a_task_marked_done_again_counts_in_the_period_of_the_last_mark(client):
+    task(client, "T-1")
+    recent(client, "A-05.1", "A-05", 50, 100, task_id="T-1")
+    for uid, hours in (("first", 36), ("again", 2)):
+        add(client, "audit_event", uid=uid, ts=(datetime.now(UTC) - timedelta(hours=hours)).isoformat(),
+            actor_type="human", actor_id="h", action="changed task status", object_type="task", object_id="T-1",
+            detail='{"to": "done"}', created_at="t")
+    body = client.get("/v1/projects/demo/time?period=24h").json()
+    assert (body["crew"]["tasks_done"], body["previous"]["crew"]["tasks_done"]) == (1, 0)
+
+
+def test_review_figures_and_tokens_are_those_of_the_period(client):
+    for tid, hours, spent in (("T-1", 48, 1000), ("T-2", 2, 7)):
+        task(client, tid)
+        recent(client, f"A-05.{tid}", "A-05", hours, 100, task_id=tid)
+        client.db.execute("UPDATE run SET tokens_in = ?, tokens_out = 3 WHERE id = ?", (spent, f"A-05.{tid}"))
+        add(client, "review", uid=tid, task_id=tid, verdict="approve" if tid == "T-2" else "changes",
+            created_at=(datetime.now(UTC) - timedelta(hours=hours - 1)).isoformat())
+    mine = client.get("/v1/projects/demo/time?period=24h").json()["agents"][0]
+    assert (mine["reviewed_tasks"], mine["review_rounds"], mine["first_pass"]) == (1, 1, 1)
+    assert (mine["tokens_in"], mine["tokens_out"]) == (7, 3)

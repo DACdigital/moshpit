@@ -36,7 +36,12 @@ export function AgentTime({ pid, aid }: { pid: string; aid: string }) {
       {q.error ? <ErrorBox error={q.error} what="Could not load the time figures." />
         : !q.data ? <Loading />
           : !a ? <p>No time recorded in this period.</p>
-            : <dl>{rows.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}
+            : (
+                <>
+                  <dl>{rows.map(([name, value]) => <div key={name} style={{ display: 'contents' }}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+                  <p className="sub">Tokens are those of whole runs with time in the period; a run that recorded none adds nothing.</p>
+                </>
+              )}
     </section>
   )
 }
