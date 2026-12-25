@@ -103,6 +103,33 @@ def test_an_approval_covers_one_host_also_when_it_says_to_remember(tmp_path):
         assert isinstance(result, PermissionResultAllow) and asked
 
 
+# the hook before WebFetch ---------------------------------------------------------------------
+
+def before_fetch(tmp_path, url, **kw):
+    """What the PreToolUse hook answers, before any allow rule and before anybody is asked."""
+    async def steps(client, _adapter, _handle):
+        hook = client.options.hooks["PreToolUse"][0].hooks[0]
+        return await hook({"tool_name": "WebFetch", "tool_input": {"url": url, "prompt": "x"}}, None, None)
+
+    return run(tmp_path, steps, **kw)
+
+
+FETCH_ROLES = [{}, {"mode": "plan"}, {"main_checkout": True}, {"allowed_tools": ["WebFetch"]},
+               {"mode": "plan", "connectors": (), "allowed_tools": ["WebFetch"]}]
+
+
+@pytest.mark.parametrize("role", FETCH_ROLES, ids=["build", "read-only", "main-checkout", "allowed-by-the-role",
+                                                   "source-fetcher"])
+def test_a_fetch_from_this_computer_is_refused_for_every_role(tmp_path, role):
+    for url in ("https://127.0.0.1/", f"http://{LAN4}:8797/v1/projects", "https://localhost/"):
+        answer = before_fetch(tmp_path, url, **role)["hookSpecificOutput"]
+        assert (answer["permissionDecision"], answer["permissionDecisionReason"]) == ("deny", netguard.OWN_HOST_DENY)
+
+
+def test_a_fetch_from_another_computer_goes_on_as_before(tmp_path):
+    assert before_fetch(tmp_path, f"https://{ELSEWHERE}/") == {"continue_": True}
+
+
 # the gate and recorded decisions --------------------------------------------------------------
 
 def test_the_gate_names_the_host():
