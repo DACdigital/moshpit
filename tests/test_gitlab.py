@@ -89,7 +89,7 @@ class FakeGlab:
                                                               "resolvable": True, "resolved": False}]})
             return {"id": f"d{self.n}", "notes": [{"id": 1000 + self.n}]}
         if p.endswith("/notes") and "/discussions/" not in p and method == "GET":
-            return "" if self.hide_notes_list else json.dumps(self.note_list)
+            return "[]" if self.hide_notes_list else json.dumps(self.note_list)
         if p.endswith("/notes") and "/discussions/" not in p:
             self.n += 1
             self.notes.append(body)

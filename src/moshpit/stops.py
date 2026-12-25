@@ -13,6 +13,7 @@ import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from datetime import datetime
+from typing import Any, Mapping
 
 from moshpit import db
 
@@ -35,6 +36,16 @@ def by_person():
         yield
     finally:
         mark[0] = False
+        _person.reset(token)
+
+
+@contextmanager
+def by_moshpit():
+    """Starts made inside are moshpit's own, also when a person's request is what led here."""
+    token = _person.set(None)
+    try:
+        yield
+    finally:
         _person.reset(token)
 
 
@@ -83,7 +94,7 @@ def kept(c: sqlite3.Connection) -> list[sqlite3.Row]:
     return c.execute("SELECT project_id, step, args FROM held_step ORDER BY held_at, rowid").fetchall()
 
 
-def done(c: sqlite3.Connection, row: sqlite3.Row) -> None:
+def done(c: sqlite3.Connection, row: sqlite3.Row | Mapping[str, Any]) -> None:
     c.execute("DELETE FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
               (row["project_id"], row["step"], row["args"]))
 
