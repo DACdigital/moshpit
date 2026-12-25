@@ -286,6 +286,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
+            # supervised now, after the lead's last reject: the crew got no note
+            if not busy and autopilot.rejected_out(conn, pid) and (why := _gave_up(conn, pid, phase)):
+                return act("stuck", "moshpit stopped trying", why, "discovery", "Open")
             n = discovery_next.for_project(conn, p, mgr)
             if n["actor"] == "human":
                 return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")

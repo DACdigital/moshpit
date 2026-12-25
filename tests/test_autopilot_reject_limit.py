@@ -1,16 +1,18 @@
 """The lead may reject the Discovery gate of an autonomous project three times in a row. Then moshpit starts no new
 round, raises no new gate, says why and waits for a person."""
 
+import threading
 from functools import partial
 
 import pytest
 
-from moshpit.flow import discovery
+from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
 from tests.flow_env import ESTIMATE, _analyst_script, _architect_script
 from tests.test_approvals import set_rules
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, nothing_on_its_way, quiet,  # noqa: F401
                                             step, switch_on, talk)
+from tests.waiting import hold_open
 
 
 def again(first):
@@ -183,3 +185,32 @@ def test_an_outside_agents_reject_does_not_count_and_is_named(crew):
     assert count(f) == 0
     assert next(t for r, t in f.script.calls if r == "analyst" and "sent Discovery back" in t).startswith(
         "An outside agent sent Discovery back")
+
+
+def test_a_crew_at_work_is_said_to_work_after_the_limit(crew):
+    f = crew
+    limit(f)
+    quiet(f)
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    release = threading.Event()
+
+    async def held(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["analyst"] = held
+    f.ok(f.post("/discovery/messages", {"text": "Keep it small.", "to": "analyst"}), 202)
+    f.until(lambda: f.c.app.state.runs.role_busy("demo", "analyst"), "busy")
+    try:
+        assert f.get("/next").json()["action"]["title"] != "moshpit stopped trying"
+    finally:
+        release.set()
+
+
+def test_another_give_up_is_not_shown_to_a_supervised_project(crew):
+    f = crew
+    quiet(f)
+    f.c.portal.call(autopilot.give_up, f.c.app.state.flow, "demo", "discovery_gate", "the crew is quiet", 0)
+    with f.c.app.state.flow.conn() as c:
+        discovery.set_state(c, f.c.app.state.flow.project(c, "demo"), f.c.app.state.flow.bus, stage="working")
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    assert f.get("/next").json()["action"]["title"] != "moshpit stopped trying"
