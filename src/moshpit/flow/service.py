@@ -634,7 +634,8 @@ class FlowService:
             audit.record(c, pid, "sent discovery message", "run", first,
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
             self._new_crew_round(c, p)
-            if autopilot.AUTOPILOT and p["autonomy"] == "autonomous":
+            # after the lead's last reject the reason stands, and the lead was told once
+            if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and not autopilot.rejected_out(c, pid):
                 autopilot.clear(c, pid, "discovery_gate")
             c.commit()
         return {"started": started, "run_ids": run_ids,

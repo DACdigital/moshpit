@@ -10,6 +10,7 @@ from moshpit.flow import autopilot
 from tests.flow_env import ARCH, _analyst_script, _lead_script
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, nothing_on_its_way,  # noqa: F401
                                             question, quiet, switch_on, talk, turn_down, write)
+from tests.test_autopilot_reject_limit import crew, limit  # noqa: F401
 from tests.waiting import hold_open
 
 
@@ -40,6 +41,10 @@ def analyst_runs(f):
 
 def reminded(f, role="analyst"):
     return [t for r, t in f.script.calls if r == role and autopilot.REMINDER in t]
+
+
+def told(f):
+    return sum(1 for r, t in f.script.calls if r == "lead" and "moshpit stopped trying" in t)
 
 
 def step(f):
@@ -306,3 +311,44 @@ def test_an_open_ask_of_a_role_means_no_reminder(slow_analyst):
         assert f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'") == [] and gave_up(f) == []
     finally:
         live.asks.clear()
+
+
+def test_after_the_last_reject_a_message_does_not_lift_the_give_up(crew):  # noqa: F811
+    f = crew
+    limit(f)
+    quiet(f)
+    f.until(lambda: told(f), "lead told")
+    for n in range(3):
+        f.ok(f.post("/discovery/messages", {"text": f"Go on {n}."}), 202)
+        step(f)
+    assert len(gave_up(f)) == 1 and told(f) == 1
+
+
+def test_a_new_run_gets_what_is_left_with_the_persons_message(slow_analyst):
+    f = slow_analyst
+    for _ in range(4):
+        step(f)
+    assert len(gave_up(f)) == 1
+    run = f.c.app.state.flow.live_run("demo", "analyst")
+    f.c.portal.call(lambda: f.c.app.state.runs.stop("demo", run, by_moshpit=True))
+    f.until(lambda: not f.c.app.state.flow.live_run("demo", "analyst"), "no run")
+    f.ok(f.post("/discovery/messages", {"text": "Go on."}), 202)
+    nothing_on_its_way(f)
+    mine = [t for r, t in f.script.calls if r == "analyst" and "Go on." in t]
+    assert len(mine) == 1 and mine[0].startswith("Discovery for project") and autopilot.REMINDER in mine[0]
+
+
+def test_a_reminder_that_cannot_start_a_run_says_why_at_the_give_up(slow_analyst):
+    f = slow_analyst
+    flow = f.c.app.state.flow
+    run = flow.live_run("demo", "analyst")
+    f.c.portal.call(lambda: f.c.app.state.runs.stop("demo", run, by_moshpit=True))
+    f.until(lambda: not flow.live_run("demo", "analyst"), "no run")
+
+    async def no_start(*args, **kw):
+        raise autopilot.GateError(500, "NO_AGENT", "no agent for the analyst")
+
+    flow._start = no_start
+    for _ in range(5):
+        step(f)
+    assert len(gave_up(f)) == 1 and "no agent for the analyst" in gave_up(f)[0]

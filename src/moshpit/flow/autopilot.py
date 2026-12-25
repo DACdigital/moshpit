@@ -84,8 +84,11 @@ async def _remind(flow: "FlowService", pid: str, remind: dict[str, str]) -> None
         flow.store_tries(pid)  # raises when it cannot: then nothing goes out
         try:
             await flow._deliver(pid, role, text)
-        except (RunError, GateError):  # the try is used; a later call looks again
+        except (RunError, GateError) as e:  # the try is used; a later call looks again
             log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
+            with flow.conn() as c:
+                _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": _line(e.message)})
+                c.commit()
 
 
 def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[str | None, str | None, dict[str, str]]:
@@ -123,7 +126,8 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
         return f"{missing}; a step is on its way", None, {}
     left = {role: text for role, text in _owed(flow, c, p, st).items() if tries(c, pid, f"discovery_{role}") < TRIES}
     if not left:
-        return missing, missing, {}
+        why = "; ".join([missing, *_not_delivered(c, pid)])
+        return missing, why, {}
     return missing, None, {r: text for r, text in left.items() if not mgr.role_busy(pid, r)}  # an open ask waits
 
 
@@ -146,6 +150,18 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
             "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
         }.get(st["stage"], "the lead's last verdict is not yet"))
     return "; ".join(out) or None
+
+
+def _not_delivered(c: sqlite3.Connection, pid: str) -> list[str]:
+    """Why a role's last reminder did not reach it, for each role where it did not."""
+    out = []
+    for role in discovery.DOC_OF_ROLE:
+        r = c.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_type = 'autopilot' AND"
+                      " object_id = ? AND action IN ('autopilot try failed', 'autopilot reminder failed')"
+                      " ORDER BY id DESC LIMIT 1", (pid, f"discovery_{role}")).fetchone()
+        if r and r["action"] == "autopilot reminder failed":
+            out.append(f"the {role} could not be reminded: {json.loads(r['detail'])['reason']}")
+    return out
 
 
 def _owed(flow: "FlowService", c: sqlite3.Connection, p: dict, st: dict) -> dict[str, str]:
