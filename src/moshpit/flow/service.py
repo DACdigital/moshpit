@@ -1358,14 +1358,16 @@ class FlowService:
         return await held(folder, review_key(folder)) if folder else False
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
-        if await self._run_left(pid, tid):
-            return  # nothing is taken from a folder a process can still write to
         def commit() -> str | None:
             with self.conn() as c:
                 p = self.project(c, pid)
 
                 def is_last() -> bool:
                     return self.get_mgr().task_run.get((pid, tid), run_id) == run_id
+                if left:  # nothing is taken from a folder a process can still write to
+                    task_push.not_taken_over(c, p, tid, run_id=run_id, code="RUN_NOT_ENDED", text=runspace.NOT_ENDED,
+                                             is_last=is_last)
+                    return None
                 try:
                     self._take_over(c, p, tid)  # also when the push is off: later steps read the branch too
                 except GateError as e:
@@ -1386,6 +1388,7 @@ class FlowService:
                                                  runner=self.pr_runner, stopping=self._stopping)
                 return tasks.get(c, pid, tid) if out else None
         try:
+            left = not sha and await self._run_left(pid, tid)  # a held push has its commit: no folder is read
             sha = sha or await _in_daemon_thread(commit)  # before any wait: the branch can get a newer run's commits
             if sha is None:
                 return
