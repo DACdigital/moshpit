@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { api, isMissing, type AdvisorReport, type Next } from '../api'
+import { api, isMissing, type AdvisorReport, type Next, type NextAction } from '../api'
 import { useAsync } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
@@ -135,7 +135,8 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.do && <MoveButton key={act.do} pid={pid} act={act} onDone={nextQ.reload} />}
+          {!act.do && act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
           <ToCommands detail={act.detail} listed={listed} />
         </section>
       )}
@@ -193,6 +194,38 @@ export default function ProjectHome() {
   )
 }
 
+
+/** The card's button when it does the thing itself. What came of it stays on the card until the card changes. */
+function MoveButton({ pid, act, onDone }: { pid: string; act: NextAction; onDone: () => void }) {
+  const nav = useNavigate()
+  const run = useAction()
+  const [said, setSaid] = useState('')
+  const go = async () => {
+    setSaid('')
+    const done = await run.run(async () => {
+      if (act.do === 'plan') await api.planningStart(pid)
+      if (act.do === 'sync') { await api.syncProject(pid); setSaid('The project was synced.') }
+      if (act.do === 'dispatch') {
+        const r = await api.dispatch(pid)
+        if (!r.started.length && r.waiting.length) setSaid(`No task started: ${r.waiting.map((w) => `${w.task_id} ${w.code}`).join(', ')}`)
+      }
+      if (act.do === 'spec_gate') { await api.askForSpec(pid, act.item!); nav(screenPath(pid, 'spec-review')) }
+      return true
+    })
+    if (done) onDone()
+  }
+  return (
+    <>
+      <button className="btn btn-go btn-big" disabled={run.busy} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+      {(said || run.error) && (
+        <div style={{ gridColumn: '1 / -1' }}>
+          {said && <p role="status">{said}</p>}
+          {run.error && <ErrorBox error={run.error} />}
+        </div>
+      )}
+    </>
+  )
+}
 
 /** A task whose review step failed goes through the step again. The server refuses anything else and says why. */
 function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone: () => void }) {
