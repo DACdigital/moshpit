@@ -219,6 +219,7 @@ my-project:
     task_branches: true                 # push the branch of a task from the moshpit mirror. Default: on in autonomous mode, else off
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
+    # It starts in an empty folder of moshpit: paths in its command, args and env must be absolute.
     server: plane
     project_id: <plane project id>
   review_posting:
@@ -237,10 +238,18 @@ my-project:
   - On GitLab the verdict and summary are one note on the merge request; each finding on a line of the diff is its own discussion thread (position from the latest merge request version). A finding whose line is not in the diff, or whose position GitLab rejects, goes in the note. A fix reply is a reply on the thread; an approving review resolves the open threads of the earlier rounds, not its own.
   - GitLab has no single review call, so the order is: the discussions first, each recorded in the database as soon as it exists, then the note. If a call fails midway, the round is audited as failed; posting the same round again continues with the missing discussions and the note, and never repeats the ones that exist. A round that is already posted is not posted again, also after a database error: the review body (GitHub) or the summary note (GitLab) ends with a hidden line `<!-- review-uid:<id> -->`, and before posting, moshpit looks for that line on the pull request or merge request (all pages; on GitLab also in the discussions). A round found there is recorded from it and not posted again. A fix reply or a resolve skips a round that is not posted completely, with one audit entry.
   - Not run against a real GitLab. The glab calls, the position fields (both `old_line` and `new_line` on an unchanged line), the JSON `Content-Type` header and the reading of glab error text are tested with a fake `glab` only. Run one round (note, discussion on an added line and on an unchanged line, reply, resolve) on a throwaway merge request before relying on it. A person runs `uv run python tools/gitlab_sandbox_check.py --host <gitlab host> --project <group/repo> --mr-iid <iid> [--token-file <file>]` (host, project path and merge request required). The token of the sandbox project comes from the file (mode 0600) or a hidden prompt, goes to `glab` only in the env of each call, and is never printed; the login of `glab` on the machine is not used. It picks one added line and, when the diff has one, one unchanged line of the merge request diff (and prints which kind each is; a new file has no unchanged line, so then only the added line gets a comment; it fails at setup when the diff has no added line), posts a round on them, posts it again (nothing new may appear), replies on each thread, and posts an approving round that resolves the earlier threads, and prints one PASS or FAIL line per step. It writes real notes: use a sandbox merge request. Tests and CI never run it.
+  - A text with a credential in it is not posted. The project page names the task and the kind of credential, and the review stays in moshpit.
+  - After Kill the amps, while the project is paused, or while a person has stopped the task, nothing is posted. The waiting reviews and replies go out once when that ends.
   - The `review_posting` section must be a mapping. The only key is `enabled`, and it must be `true` or `false`; unknown keys are rejected. An empty section counts as missing (on).
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task.
+  - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
+  - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
+  - The title and the description of the task are sent. A credential in them stops the step.
+  - A failure does not undo the push. The project page shows the reason, and the next push of the task tries again.
+  - Once the pull request is open, review rounds are posted on it (`review_posting`, on by default).
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).

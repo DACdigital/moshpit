@@ -147,6 +147,20 @@ def test_the_full_detail_opens_on_tap_or_enter(browser, server, viewport, open_w
         ctx.close()
 
 
+def test_the_cut_detail_keeps_its_cap_when_the_column_has_room(browser, server):
+    """The browser does not hold a table cell to its max-width: spare table width goes into the column too. A wide
+    window always has some; a narrower one has it while the other columns are short (the agent names not yet loaded)."""
+    ctx, page = open_audit(browser, server, {"width": 1920, "height": 900})
+    try:
+        column = page.locator("table.t th", has_text="Detail").evaluate("el => el.getBoundingClientRect().width")
+        assert column > 360, f"the column has no spare room ({column} px), so this proves nothing"
+        width = detail_button(page).evaluate("el => el.clientWidth")
+        assert width <= 360, f"the cut detail grew past its cap: {width} px"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_the_dialog_closes_and_gives_the_focus_back(browser, server, viewport):
     ctx, page = open_audit(browser, server, viewport)
