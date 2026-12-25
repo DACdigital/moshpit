@@ -64,7 +64,7 @@ def test_at_an_open_gate_the_words_name_the_approval_first(flow, repo):
     path = stopped_version(f, repo)
     f.ok(f.post("/design/approve"), 201)
     path.write_text("screens: [\n")
-    assert "reject that approval" in refused(f.post("/design/start"))
+    assert "reject the design approval in Approvals" in refused(f.post("/design/start"))
 
 
 def test_a_change_request_is_refused_and_makes_no_new_version(flow, repo):
