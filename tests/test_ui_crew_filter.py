@@ -4,6 +4,7 @@ The states are the ones a crew card already shows: an agent that runs is Running
 Waiting, one that never ran is Idle. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and
 installs chromium)."""
 
+import json
 import re
 import shutil
 import socket
@@ -256,23 +257,50 @@ def test_the_header_and_the_home_card_say_what_the_cards_show(browser, crew_url,
         page.close()
 
 
+APPROVAL = ("spec", "human", {})
+ASKED = ("stuck", "human", {"question": "Which database?"})  # listed in Open questions, not on Approvals
+ASKED_PO = ("question", "human", {"question": "Who signs?"})  # listed in the PO inbox
+PROPOSAL = ("proposal", "human", {"title": "Drop the export"})
+WAITING = [
+    ((APPROVAL,), "1 approval waits for you"),
+    ((ASKED,), "1 question waits for you"),
+    ((PROPOSAL,), "1 proposal waits for you"),
+    ((APPROVAL, APPROVAL, ASKED), "2 approvals and 1 question wait for you"),
+    ((APPROVAL, ASKED, ASKED_PO, PROPOSAL), "1 approval, 2 questions and 1 proposal wait for you"),
+    ((("spec", "lead", {}),), "nothing waits for you"),
+]
+
+
+def _set_waiting(path, waiting):
+    """Leave exactly these approvals open."""
+    conn = db.connect(path)
+    try:
+        conn.execute("UPDATE approval SET status = 'withdrawn'")
+        rows = [r[0] for r in conn.execute("SELECT rowid FROM approval ORDER BY rowid LIMIT ?", (len(waiting),))]
+        assert len(rows) == len(waiting), "the demo has too few approvals for this case"
+        for rowid, (gate, mode, payload) in zip(rows, waiting, strict=True):
+            conn.execute("UPDATE approval SET status = 'open', gate = ?, mode = ?, payload = ?, task_id = NULL"
+                         " WHERE rowid = ?", (gate, mode, json.dumps(payload), rowid))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
-def test_the_home_card_says_that_approvals_wait_not_agents(browser, crew_url, tmp_path, viewport):
+def test_the_home_card_names_what_waits_for_you(browser, crew_url, tmp_path, viewport):
     base_url, _ = crew_url
     page = browser.new_page(viewport=viewport)
     try:
         page.goto(f"{base_url}/#/")
-        page.locator(".stats", has_text="3 approvals wait for you").wait_for()
-        conn = db.connect(tmp_path / "m.db")
-        try:
-            conn.execute("UPDATE approval SET status = 'withdrawn' WHERE rowid NOT IN"
-                         " (SELECT rowid FROM approval WHERE status = 'open' AND mode = 'human' LIMIT 1)")
-            conn.commit()
-        finally:
-            conn.close()
-        page.reload()
-        page.locator(".stats", has_text="1 approval waits for you").wait_for()
-        assert page.evaluate("innerWidth") == viewport["width"], "the words made the page wider than the screen"
+        for waiting, words in WAITING:
+            _set_waiting(tmp_path / "m.db", waiting)
+            page.reload()
+            page.locator(".stats").get_by_text(re.compile(f"^\\s*{words}\\s*$", re.IGNORECASE)).wait_for()
+            assert page.evaluate("innerWidth") == viewport["width"], "the words made the page wider than the screen"
+        _set_waiting(tmp_path / "m.db", (APPROVAL, APPROVAL, ASKED))
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
+        page.get_by_role("heading", name=re.compile(r"^Waiting for you\s*2$", re.IGNORECASE)).wait_for()
+        page.get_by_role("link", name=re.compile("^1 agent question waits")).wait_for()
     finally:
         page.close()
 
