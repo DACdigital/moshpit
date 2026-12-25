@@ -1414,6 +1414,7 @@ class FlowService:
             tasks.publish_task(self.bus, pid, task)
         if out["code"] in task_push.DONE:  # the merge gate can be open already
             self.ready_held(pid, tid)
+            self._spawn(self._post_late(pid, tid))  # the pull request can be new
             self._look_at_github(pid)
 
     def ready_held(self, pid: str, tid: str) -> None:
@@ -2102,7 +2103,7 @@ class FlowService:
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
         with self.conn() as c:
-            audit.record(c, pid, "started review", "task", tid, {"reviewer": reviewer, "run": run["id"]},
+            audit.record(c, pid, "started review", "task", tid, {"reviewer": reviewer, "run": run["id"], "commit": head_sha},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
         publish(self.bus, pid, "review", task_id=tid, event="started", run_id=run["id"])
@@ -2174,9 +2175,22 @@ class FlowService:
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
                 data_dir = integrations_config.data_dir_of(c)
                 if data_dir:
+                    self._post_waiting(c, data_dir, p, t)  # in front of this round
                     text = review or forge.load_review(forge.review_path(data_dir, pid, tid, uid))
                     out = review_post.post_round(c, data_dir, pid, tid, uid, text, t["branch"], self.forge_for(p, tid))
                     self._refuse_held(out["outcome"] == "held")
+        async with self._post_lock(pid, tid):
+            await asyncio.to_thread(work)
+
+    def _post_waiting(self, c, data_dir, p: dict, t: dict) -> None:
+        review_post.post_late(c, data_dir, p["id"], t["id"], t["branch"], lambda: self.forge_for(p, t["id"]))
+
+    async def _post_late(self, pid: str, tid: str) -> None:
+        """Post the rounds that found no pull request, or whose post failed. A stop drops the step: the next push asks again."""
+        def work() -> None:
+            with self.conn() as c:
+                if data_dir := integrations_config.data_dir_of(c):
+                    self._post_waiting(c, data_dir, self.project(c, pid), tasks.get(c, pid, tid))
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)
 

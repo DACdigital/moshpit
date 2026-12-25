@@ -68,8 +68,8 @@ def test_rounds_without_a_pull_request_are_posted_once_in_order_when_there_is_on
 
 
 @pytest.mark.parametrize(("error", "again"), [
-    (refused(403), True), (refused(422), True), (refused(502), False), (forge.ForgeError("no status"), False),
-    (subprocess.TimeoutExpired("gh", 60), False)], ids=["403", "422", "502", "no-status", "timeout"])
+    (refused(403), True), (refused(422), True), (refused(502), False), (refused(408), False), (forge.ForgeError("no status"), False),
+    (subprocess.TimeoutExpired("gh", 60), False)], ids=["403", "422", "502", "408", "no-status", "timeout"])
 @pytest.mark.parametrize("when", ["first", "late"])
 def test_only_a_post_the_host_refused_is_tried_again(late, error, again, when):
     host = Host(error=error)
@@ -101,7 +101,7 @@ def test_a_late_post_that_the_server_did_not_survive_is_not_repeated(late):
     assert late.later(Host()) == []
 
 
-def test_a_round_that_was_posted_but_not_stored_is_not_posted_again(late, monkeypatch):
+def test_a_round_that_was_posted_but_not_stored_is_not_posted_again(late):
     late.conn.execute("CREATE TRIGGER no_row BEFORE INSERT ON review_post BEGIN SELECT RAISE(ABORT, 'disk'); END")
     assert late.round("u1", CHANGES, Host()) == "failed"
     late.conn.execute("DROP TRIGGER no_row")
@@ -128,18 +128,18 @@ STOPS = {"kill": lambda c: stops.stop(c, "p", stops.PROJECT), "task": lambda c: 
 
 
 @pytest.mark.parametrize("why", STOPS)
-def test_nothing_is_tried_while_posting_is_off_or_stopped(late, why, data_dir):
+def test_nothing_is_tried_while_posting_is_off_or_stopped(late, why):
     late.round("u1", CHANGES, Host(pr=None))
     host = None if why == "no-host" else Host()
     if why == "off":
-        (data_dir / "integrations.yaml").write_text("p: {review_posting: {enabled: false}}\n")
+        (late.data / "integrations.yaml").write_text("p: {review_posting: {enabled: false}}\n")
     elif STOPS[why]:
         STOPS[why](late.conn)
         late.conn.commit()
     rows = late.conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0]
     assert not late.later(host) and not (host and host.tries)
     assert late.conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == rows
-    (data_dir / "integrations.yaml").unlink(missing_ok=True)
+    (late.data / "integrations.yaml").unlink(missing_ok=True)
     stops.lift(late.conn, "p")
     stops.lift_work(late.conn, "p", "T-1")
     assert late.later(Host()) == ["Fix it."]
@@ -155,8 +155,7 @@ def test_github_gets_the_reviewed_commit_and_a_text_that_covers_no_newer_one(lat
     approve = {**APPROVE, "findings": [{"severity": "nit", "file": "a.py", "line": 2, "text": "Rename it."}]}
     late.round("u1", approve, Host(pr=None))
     gh = StatefulGh()
-    late.later_host = scoped_github(gh)
-    review_post.post_late(late.conn, late.data, "p", "T-1", "feat", lambda: late.later_host)
+    review_post.post_late(late.conn, late.data, "p", "T-1", "feat", lambda: scoped_github(gh))
     [sent] = gh.reviews
     assert sent["commit_id"] == SHA  # without it GitHub shows the review on the newest commit
     first, second = sent["body"].splitlines()[:2]

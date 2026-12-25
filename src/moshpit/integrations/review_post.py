@@ -9,6 +9,7 @@ import json
 import logging
 import sqlite3
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from moshpit import audit, db, stops
@@ -178,7 +179,8 @@ def _finish(conn, pid, tid, uid, pr, review: dict, branch: str, host: forge.Forg
     rounds' threads. The two do not depend on each other, and both can run again on a later call."""
     _audit_posted(conn, pid, tid, uid, pr, comments, unknown)
     out = {"outcome": "posted", "pr": pr}
-    if review.get("verdict") == "approve":  # earlier rounds only: this approval's own comments stay open
+    if review.get("verdict") == "approve" and not review.get("late"):  # a late one says nothing of the rounds after it
+        # earlier rounds only: this approval's own comments stay open
         done = resolve_on_approve(conn, pid, tid, branch, host, exclude_uid=uid)
         if done.get("held"):  # a later call for this round finds it posted and resolves
             return {"outcome": "held"}
@@ -206,7 +208,8 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     A round is posted once: its text ends with a hidden marker, and before posting, the pull request is searched for
     that marker. A round found there is recorded from it, not posted again (also after a database error). While a person's
     stop holds, the outcome is `held`: the caller calls again with the saved review when it is over. A credential anywhere in
-    the review: no part of it is posted."""
+    the review: no part of it is posted. `maybe_posted` in a failure: the host can have taken the post all the same."""
+    sending = False
     try:
         if not config.review_posting_enabled(data_dir, pid):
             return _skip(conn, pid, tid, uid, "disabled", {})
@@ -239,13 +242,15 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
 
         posted = host.find_posted(pr, forge.load_review(path), uid, known)  # on the PR already? adopt it
         if posted is None:
+            sending = True
             posted = host.post_review(pr, forge.load_review(path), uid, done=dict(known), on_comment=record)
     except forge.Stopped:
         return {"outcome": "held"}
     except forge.CredentialFound as e:
         return _skip(conn, pid, tid, uid, "credential", {"kind": e.kind})
     except Exception as e:
-        return _skip(conn, pid, tid, uid, "failed", {"error": _err(e)})
+        maybe = {"maybe_posted": True} if sending and not _refused(e) else {}
+        return _skip(conn, pid, tid, uid, "failed", {"error": _err(e), **maybe})
     # The review is on the PR now: whatever happens next, the round counts as posted and is never posted twice.
     comments = {str(k): v for k, v in posted["comments"].items()}
     findings = review.get("findings") or []
@@ -255,6 +260,62 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     except Exception as e:  # a retry finds the round by its marker and records it then
         return _skip(conn, pid, tid, uid, "failed", {"error": _err(e), "posted": True})
     return _finish(conn, pid, tid, uid, pr, review, branch, host, len(comments), bool(posted.get("unknown_comments")))
+
+
+def _refused(e: Exception) -> bool:
+    """The host answered no (HTTP 4xx), so nothing was posted. No answer, or a server error, does not say that."""
+    return isinstance(e, forge.ForgeError) and e.status is not None and 400 <= e.status < 500 and e.status != 408
+
+
+LATE_ACTION = "posting review later"  # written before a late post: one that never ended is not tried again
+
+
+def _waiting(conn: sqlite3.Connection, pid: str, tid: str) -> list[tuple[str, dict]]:
+    """The task's rounds that a later call may post, oldest first: their last try found no pull request, was stopped, or
+    failed with nothing posted for sure. The commit that was reviewed must be known."""
+    rows = conn.execute(
+        "SELECT r.uid, r.verdict, r.summary, r.findings, (SELECT json_extract(s.detail, '$.commit') FROM audit_event s"
+        " WHERE s.project_id = r.project_id AND s.action = 'started review' AND s.object_id = r.task_id"
+        " AND json_extract(s.detail, '$.run') = r.run_id ORDER BY s.id DESC LIMIT 1) AS sha,"
+        " (SELECT a.id FROM audit_event a WHERE a.project_id = r.project_id AND a.object_id = r.task_id"
+        " AND a.action IN ('review not posted', 'posted review', ?) AND json_extract(a.detail, '$.review') = r.uid"
+        " ORDER BY a.id DESC LIMIT 1) AS last FROM review r WHERE r.project_id = ? AND r.task_id = ? AND NOT EXISTS"
+        " (SELECT 1 FROM review_post p WHERE p.review_uid = r.uid AND p.github_review_id IS NOT NULL) ORDER BY r.rowid",
+        (LATE_ACTION, pid, tid)).fetchall()
+    out = []
+    for r in rows:
+        if not r["sha"] or not r["last"]:
+            continue
+        last = json.loads(conn.execute("SELECT detail FROM audit_event WHERE id = ?", (r["last"],)).fetchone()["detail"])
+        if last.get("outcome") in ("no_pr", "held", "failed") and not (last.get("maybe_posted") or last.get("posted")):
+            out.append((r["uid"], {"verdict": r["verdict"], "summary": r["summary"], "findings": json.loads(r["findings"]),
+                                   "late": r["sha"]}))
+    return out
+
+
+def post_late(conn: sqlite3.Connection, data_dir, pid: str, tid: str, branch: str,
+              host_of: Callable[[], forge.Forge | None]) -> None:
+    """Post the rounds of the task that could not be posted when their review ended (`_waiting`), now that it may work.
+    Each says which commit it is for. Nothing is tried or written while posting is off, there is no host or a person's
+    stop holds. The caller holds the task's post lock."""
+    try:
+        rounds = _waiting(conn, pid, tid)
+        if not rounds or not config.review_posting_enabled(data_dir, pid) or stops.holds_posts(conn, pid, tid):
+            return
+        host = host_of()
+        if host is None:
+            return
+        for uid, review in rounds:
+            audit.record(conn, pid, LATE_ACTION, "task", tid, {"review": uid, "commit": review["late"]},
+                         actor_type="moshpit", actor_id="moshpit")
+            conn.commit()
+            outcome = post_round(conn, data_dir, pid, tid, uid, review, branch, host)["outcome"]
+            if outcome == "held":  # nothing was posted: the round waits for the next call
+                _skip(conn, pid, tid, uid, "held", {})
+            if outcome in ("held", "no_pr"):
+                return
+    except Exception:
+        log.exception("late post of the review rounds failed")
 
 
 def _posting_on(conn: sqlite3.Connection, pid: str, tid: str) -> bool:

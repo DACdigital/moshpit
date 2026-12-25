@@ -161,7 +161,9 @@ def split_findings(review: dict, root: str | Path | None = None,
                    diff: dict[str, set[int]] | None = None) -> tuple[list[dict], list[dict]]:
     """(inline comments, findings for the body). A finding is inline when it has a repo path and a line, and, when
     `diff` is known, that line is in the PR diff (GitHub rejects the whole review otherwise). `index` is the
-    finding's place in the review."""
+    finding's place in the review. A late round has no inline comments: the lines can be others by now."""
+    if review.get("late"):
+        return [], list(review.get("findings") or [])
     inline, rest = [], []
     for i, f in enumerate(review.get("findings") or []):
         path = repo_path(f.get("file"), root)
@@ -176,10 +178,13 @@ def split_findings(review: dict, root: str | Path | None = None,
 def review_body(review: dict, rest: list[dict] | None = None, root: str | Path | None = None,
                 uid: str | None = None) -> str:
     """The verdict, the summary and the findings that are not inline comments. With `uid` the body ends with the
-    round's hidden marker."""
+    round's hidden marker. A late round (`late`: the reviewed commit) says that it covers no newer commit."""
     if rest is None:
         rest = split_findings(review, root)[1]
-    out = [f"Verdict: {VERDICTS.get(review.get('verdict', ''), 'comment')}", "", clean(review.get("summary"))]
+    verdict, late = VERDICTS.get(review.get("verdict", ""), "comment"), review.get("late")
+    out = [f"Verdict: {verdict}", "", clean(review.get("summary"))]
+    if late:
+        out[0] = f"Verdict for commit {late[:12]} only: {verdict}\nThis review was posted later. It does not cover any newer commit."
     if rest:
         lines = []
         for f in rest:
@@ -321,7 +326,7 @@ def _no_text_in(argv: list[str]) -> bool:
 
 
 # Keys of a payload that hold a name or a place, not text. Every other string is text, so a new field is covered.
-_NOT_TEXT = {"head", "base", "path", "old_path", "new_path", "side", "event", "position_type", "base_sha",
+_NOT_TEXT = {"commit_id", "head", "base", "path", "old_path", "new_path", "side", "event", "position_type", "base_sha",
              "start_sha", "head_sha"}
 
 
@@ -403,6 +408,8 @@ class GitHub:
         cs, rest = split_findings(review, self.cwd, diff)
         payload = {"event": "COMMENT", "body": review_body(review, rest, self.cwd, uid),
                    "comments": [{k: c[k] for k in ("path", "line", "side", "body")} for c in cs]}
+        if review.get("late"):  # without it GitHub shows the review on the newest commit
+            payload["commit_id"] = review["late"]
         rid = self._gh("api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", "--method", "POST", "--input", "-",
                        stdin=json.dumps(payload))["id"]
         return rid, cs
