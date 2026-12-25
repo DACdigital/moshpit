@@ -48,3 +48,23 @@ def test_a_version_without_screens_offers_no_approve_but_a_start(app, browser): 
     assert page.get_by_text("Nothing to approve yet").is_visible()
     assert page.get_by_role("button", name="Start the design").is_enabled()
     page.close()
+
+
+@pytest.mark.parametrize("case", ["an older version", "after the design phase"])
+def test_a_start_is_offered_only_for_the_version_the_designer_would_fill(app, browser, tmp_path, case):  # noqa: F811
+    conn = db.connect(tmp_path / "m.db")
+    if case == "an older version":
+        conn.execute("INSERT INTO design_version (project_id, version, accepted, created_at) VALUES (?, 2, 0, ?)",
+                     (DEMO_ID, db.now()))
+    else:
+        conn.execute("UPDATE project SET current_phase = 'build' WHERE id = ?", (DEMO_ID,))
+    conn.commit()
+    conn.close()
+    page = browser.new_page()
+    page.goto(f"{app}/#/p/{DEMO_ID}/design")
+    if case == "an older version":
+        page.get_by_role("button", name="v1", exact=True).click()
+        page.get_by_role("button", name="Approve v1").wait_for()
+    page.get_by_text("Nothing to approve yet").wait_for()
+    assert page.get_by_role("button", name="Start the design").count() == 0
+    page.close()
