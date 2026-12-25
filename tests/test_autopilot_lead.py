@@ -479,9 +479,10 @@ def test_a_persons_start_that_has_to_wait_ends_the_give_up_and_the_kept_proposal
     kept = "SELECT 1 FROM held_step WHERE step = '_tell_lead_proposal'"
     f.until(lambda: f.sql(kept), "the step is kept")
     write(f, "UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # no free slot
+    assert f.get("").json()["stopped"] == SILENT_GAVE_UP
     f.ok(f.post("/lead"))
     assert mgr.lead_coming("demo") and mgr.lead_runs("demo") == []
-    assert card(f)[1] != SILENT_GAVE_UP and f.sql(kept)
+    assert f.get("").json()["stopped"] != SILENT_GAVE_UP and f.sql(kept)  # a lead is coming
 
     async def free_a_slot():
         with flow.conn() as c:
