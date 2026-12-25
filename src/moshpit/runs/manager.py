@@ -98,7 +98,7 @@ MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then on
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
-    "you need a decision, and call moshpit_done with a summary when the task is finished."
+    "you need a decision (always with its kind), and call moshpit_done with a summary when the task is finished."
     "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
     "no reminders, no sign-offs."
 )
@@ -491,6 +491,8 @@ class _Live:
     ending: bool = False  # that end has begun: the run takes no more messages
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
+    kind_asked: set[str] = field(default_factory=set)  # questions handed back once for a kind (questions.needs_kind)
+    filed_beside: dict[str, int] = field(default_factory=dict)  # filed from a batch that was partly handed back
     cut_by_person: bool = False  # a person interrupted the current turn: its end finishes nothing
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
@@ -3195,6 +3197,8 @@ class _Tools:
             return reply
         task: Any = lv.asks.get(question)  # moshpit puts bookkeeping attributes on the task
         if task is None:
+            if questions_mod.needs_kind(kind, question, lv.kind_asked):
+                return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
             task = asyncio.create_task(self.m._ask_gate(
                 lv, "stuck", {"question": question, "options": options, "recommendation": recommendation, "kind": kind}))
@@ -3237,6 +3241,8 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the PO")
+        if questions_mod.needs_kind(kind, question, lv.kind_asked):
+            return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
         out = self.m.flow.ask_po(lv.project_id, lv.agent_id, lv.run_id, lv.task_id, lv.role_id, question,
                                  context, options, recommendation, blocking, kind) if self.m.flow else None
         if out is None:
@@ -3262,16 +3268,37 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the human")
-        items = questions_mod.check_batch(questions)
-        with self.m._db() as c:
-            made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, items, role=lv.role_id,
-                                             agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
+        send, back, already, made = [], [], [], []
+        for n, it in enumerate(questions_mod.check_batch(questions), 1):
+            if it["question"] in lv.filed_beside:  # sent again with the one that was handed back
+                already.append(f"Q-{lv.filed_beside.pop(it['question'])}")
+            elif questions_mod.needs_kind(it["kind"], it["question"], lv.kind_asked):
+                back.append(str(n))
+            else:
+                send.append(it)
+        if send:
+            with self.m._db() as c:
+                made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, send, role=lv.role_id,
+                                                 agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
         nums = [a["payload"]["number"] for a in made]
-        self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,
-                                              "approval_ids": [a["id"] for a in made]})
-        span = f"Q-{nums[0]}" if len(nums) == 1 else f"Q-{nums[0]} to Q-{nums[-1]}"
-        return (f"{len(nums)} question{'s' * (len(nums) != 1)} filed as {span} in Open questions. Go on with your "
-                "suggested answers; each answer comes to you as a message. Do not repeat the questions in the chat.")
+        if back:
+            lv.filed_beside.update({it["question"]: n for it, n in zip(send, nums, strict=True)})
+        else:
+            lv.filed_beside.clear()
+        out = []
+        if nums:
+            self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,
+                                                  "approval_ids": [a["id"] for a in made]})
+            span = f"Q-{nums[0]}" if len(nums) == 1 else f"Q-{nums[0]} to Q-{nums[-1]}"
+            out.append(f"{len(nums)} question{'s' * (len(nums) != 1)} filed as {span} in Open questions. Go on with "
+                       "your suggested answers; each answer comes to you as a message. Do not repeat the questions "
+                       "in the chat.")
+        if already:
+            out.append(f"Filed before, not asked again: {', '.join(already)}.")
+        if back:
+            out.append(f"Not filed: question {', '.join(back)} of this call. For each, {questions_mod.KIND_ASK}, and "
+                       "send only those again.")
+        return " ".join(out)
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
                       changes: str, confidence: str) -> str:

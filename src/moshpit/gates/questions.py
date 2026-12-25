@@ -9,12 +9,14 @@ import sqlite3
 
 from moshpit import db
 from moshpit.gates import approvals
-from moshpit.gates.routing import known_kind
+from moshpit.gates.routing import KINDS_TEXT, known_kind
 
 MAX_ITEMS = 10
 MAX_QUESTION, MAX_WHY, MAX_SUGGESTED, MAX_OPTION, MAX_OPTIONS = 500, 300, 300, 100, 10
 FIELDS = ("question", "why", "suggested_answer", "options", "kind")
 TEXT_LIMITS = (("question", MAX_QUESTION), ("why", MAX_WHY), ("suggested_answer", MAX_SUGGESTED))
+KIND_ASK = f"set kind to {KINDS_TEXT}"
+MAX_KIND_ASKS = 10  # per run: rewording a question cannot keep it going round for ever
 
 
 class QuestionError(ValueError):
@@ -83,6 +85,16 @@ def check_batch(raw: object) -> list[dict]:
         seen[key] = n
         items.append(item)
     return items
+
+
+def needs_kind(kind: object, question: str, asked: set[str]) -> bool:
+    """Whether to hand the question back to the agent for its kind. Once per question: sent again without one, it is
+    taken and goes to the human, never to the lead. `asked` belongs to the run."""
+    key = _norm(question).rstrip(" ?.!")
+    if known_kind(kind) or key in asked or len(asked) >= MAX_KIND_ASKS:
+        return False
+    asked.add(key)
+    return True
 
 
 def next_number(conn: sqlite3.Connection, project_id: str) -> int:
