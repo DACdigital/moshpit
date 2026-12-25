@@ -25,7 +25,8 @@ class RunTools(Protocol):
                      blocking: bool, kind: str | None = None) -> str: ...
     async def answer(self, approval_id: str, answer: str, reason: str) -> str: ...
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
-                      changes: str, confidence: str) -> str: ...
+                      changes: str, confidence: str,
+                      cost_change: str | None = None, touches: list | None = None) -> str: ...
     async def advisor_report(self, read: dict, checklist: dict, summary: str) -> str: ...
     async def brief_amend(self, proposal_id: str, section: str, text: str) -> str: ...
     async def replan(self, proposal_id: str, note: str) -> str: ...
@@ -451,17 +452,23 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_propose",
               "Advisor only: propose a change for the PO to decide. kind is change, add, cut or pivot. why says what you "
               "saw, with numbers. effect_goal, effect_cost and effect_risk give the expected effect on each. changes "
-              "says what would change in the brief and the plan. confidence is low, medium or high. At most 3 per run.",
+              "says what would change in the brief and the plan. cost_change says whether the cost is less, the same or "
+              "more; touches lists what of role, model, worker_type, prompt and brief it changes, [] for none. "
+              "confidence is low, medium or high. At most 3 per run.",
               {"type": "object", "properties": {
                   "kind": {"type": "string", "enum": ["change", "add", "cut", "pivot"]}, "title": {"type": "string"},
                   "why": {"type": "string"}, "effect_goal": {"type": "string"}, "effect_cost": {"type": "string"},
                   "effect_risk": {"type": "string"}, "changes": {"type": "string"},
-                  "confidence": {"type": "string", "enum": ["low", "medium", "high"]}},
+                  "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+                  "cost_change": {"type": "string", "enum": ["less", "same", "more"]},
+                  "touches": {"type": "array", "items": {"type": "string",
+                                                         "enum": ["role", "model", "worker_type", "prompt", "brief"]}}},
                "required": ["kind", "title", "why", "effect_goal", "effect_cost", "effect_risk", "changes",
-                            "confidence"]})
+                            "confidence", "cost_change", "touches"]})
         async def propose(args):
             return await guarded(tools.propose, args["kind"], args["title"], args["why"], args["effect_goal"],
-                                 args["effect_cost"], args["effect_risk"], args["changes"], args.get("confidence", ""))
+                                 args["effect_cost"], args["effect_risk"], args["changes"], args.get("confidence", ""),
+                                 args.get("cost_change"), args.get("touches"))
         all_tools.append(propose)
 
     if "advisor_report" in wanted:

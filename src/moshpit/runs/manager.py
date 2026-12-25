@@ -3295,11 +3295,12 @@ class _Tools:
                 "suggested answers; each answer comes to you as a message. Do not repeat the questions in the chat.")
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
-                      changes: str, confidence: str) -> str:
+                      changes: str, confidence: str, cost_change: str | None = None,
+                      touches: list | None = None) -> str:
         if self.lv.role_id != "advisor":
             raise PermissionError("only the advisor proposes")
         a = self._flow().propose(self.lv.project_id, self.lv.agent_id, self.lv.run_id, kind, title, why, effect_goal,
-                                 effect_cost, effect_risk, changes, confidence)
+                                 effect_cost, effect_risk, changes, confidence, cost_change, touches)
         if "known" in a:
             d = a["known"]
             return (f"Not recorded: already decided in {d['id']} ({d['kind']}): {d['answer']}. "

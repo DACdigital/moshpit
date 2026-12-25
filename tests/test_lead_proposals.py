@@ -16,7 +16,8 @@ from tests.test_lead import Crew, env, lead_agent  # noqa: F401
 
 LEAD = "A-01"
 PLAIN = {"kind": "change", "title": "Sort the list by date", "why": "It is easier to read.", "effect_goal": "better",
-         "effect_cost": "the same", "effect_risk": "low", "changes": "Sort by date in the list.", "confidence": "high"}
+         "effect_cost": "the same", "effect_risk": "low", "changes": "Sort by date in the list.", "confidence": "high",
+         "cost_change": "same", "touches": []}
 
 
 def autonomous(env):
@@ -87,12 +88,25 @@ def test_accepting_without_saying_inside_scope_is_refused(env):
     ({"effect_cost": "+500EUR"}, True, "budget or money"),
     ({"effect_cost": "about 60 h more"}, True, "costs more"),
     ({"effect_cost": "+2 days"}, True, "costs more"),
+    ({"effect_cost": "twice the hours"}, True, "costs more"),
+    ({"cost_change": "more"}, True, "costs more"),
+    ({"cost_change": None}, True, "does not say whether the cost"),
+    ({"cost_change": "about the same"}, True, "does not say whether the cost"),
+    ({"touches": None}, True, "does not say whether it changes"),
+    ({"touches": "none"}, True, "does not say whether it changes"),
+    ({"touches": ["model"]}, True, "it changes: model"),
+    ({"touches": ["worker_type", "brief"]}, True, "it changes: worker_type, brief"),
+    ({"touches": ["something else"]}, True, "it changes: something else"),
+    ({"changes": "Run the builders on Haiku."}, True, "it names a role"),
+    ({"title": "Let Codex do the reviews"}, True, "it names a role"),
     ({"changes": "Run the builders on a cheaper model."}, True, "it names a role"),
     ({"title": "Change the worker type of the reviewer"}, True, "it names a role"),
     ({"changes": "Give the reviewer role a new prompt."}, True, "it names a role"),
     ({"changes": "Reword the brief."}, True, "the brief"),
     ({"title": "Drop D-3"}, True, "an earlier decision"),
-], ids=["said-outside", "add", "cut", "pivot", "money", "euros", "eur", "hours-more", "days-plus", "model",
+], ids=["said-outside", "add", "cut", "pivot", "money", "euros", "eur", "hours-more", "days-plus", "twice", "field-more",
+        "no-cost-field", "odd-cost-field", "no-list", "not-a-list", "list-model", "list-two", "list-unknown", "haiku",
+        "codex", "model",
         "worker-type", "prompt", "brief", "decision"])
 def test_the_lead_is_told_first_and_only_the_second_call_passes_it_on(env, over, inside, signal):
     autonomous(env)
@@ -137,6 +151,35 @@ def test_two_proposals_at_once_are_decided_one_by_one(env):
 def test_a_cost_that_is_not_higher_stays_with_the_lead(env, cost):
     autonomous(env)
     assert lead(env, raised(env, effect_cost=cost)["id"], inside_scope=True)["status"] == "approved"
+
+
+@pytest.mark.parametrize("field", ["cost_change", "touches"])
+def test_a_proposal_without_a_fixed_field_goes_to_a_person(env, field):
+    autonomous(env)
+    payload = {k: v for k, v in PLAIN.items() if k != field}  # one raised before the fields existed
+    a = approvals.raise_gate(env.conn, env.bus, "demo", "proposal", "Change: sort", role="advisor",
+                             payload=payload).approval
+    with pytest.raises(GateError) as e:
+        lead(env, a["id"], inside_scope=True)
+    assert e.value.code == "GOES_TO_A_PERSON"
+
+
+@pytest.mark.parametrize("stated", [{"cost_change": "less", "touches": []}, {}], ids=["stated", "not-stated"])
+def test_the_advisors_fields_reach_the_gate(build, stated):
+    f = build
+    flow, gate = f.c.app.state.flow, f.c.app.state.gate_client
+    with flow.conn() as c:
+        set_autonomy(c, flow.bus, "demo", "autonomous", actor_id="alex")
+    args = [PLAIN[k] for k in ("kind", "title", "why", "effect_goal", "effect_cost", "effect_risk", "changes",
+                               "confidence")]
+    a = flow.propose("demo", "A-09", "R-9", *args, **stated)  # not the lead: it cannot decide its own
+    decide = lambda: gate.decide(a["id"], "approve", "it fits", LEAD, project_id="demo", inside_scope=True)  # noqa: E731
+    if stated:
+        assert f.c.portal.call(decide)["status"] == "approved"
+    else:
+        with pytest.raises(GateError) as e:
+            f.c.portal.call(decide)
+        assert e.value.code == "GOES_TO_A_PERSON"
 
 
 def test_supervised_mode_asks_the_person_and_the_lead_cannot_decide(env):
