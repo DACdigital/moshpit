@@ -647,7 +647,7 @@ class RunManager:
                 return "", []
             with self._db() as c:
                 row = c.execute("SELECT p.repo_path, p.main_branch, t.owns FROM task t JOIN project p ON p.id ="
-                                " t.project_id WHERE p.id = ? AND t.id = ? AND t.status IN ('ready', 'building')",
+                                " t.project_id WHERE p.id = ? AND t.id = ?",
                                 (pid, task_id)).fetchone()
             if not row or not (owns := json.loads(row["owns"] or "[]")):
                 return "", []
@@ -2613,8 +2613,7 @@ class RunManager:
             e.predecessor = live.run_id
         self._event(live, None, "system", {"event": "handoff", "to": e.run_id, "note": live.note_path})
         await self._enqueue(e, live.setup["mode"])
-        if task and task["status"] in ("ready", "building"):
-            self._log_shown(live.project_id, e.run_id, live.team_notes[1])
+        self._log_shown(live.project_id, e.run_id, live.team_notes[1])
         return e.run_id
 
     async def _flush_outbox(self, live: _Live) -> None:
@@ -3205,8 +3204,7 @@ class _Tools:
         path = self.m.data_dir / "handoff" / (self.lv.task_id or f"lead-{self.lv.project_id}") / f"{self.lv.run_id}.md"
         self.m._write_note(path, note)
         # read now, while this run is live and holds its task and agent: the switch itself must not wait on git
-        if self.lv.task_id:
-            self.lv.team_notes = await self.m._team_notes(self.lv.project_id, self.lv.role_id, self.lv.task_id)
+        self.lv.team_notes = await self.m._team_notes(self.lv.project_id, self.lv.role_id, self.lv.task_id or "")
         self.lv.note_path = str(path)
         self.m._event(self.lv, None, "system", {"event": "handoff_note", "path": str(path), "words": words})
         return "saved"

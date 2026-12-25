@@ -145,8 +145,11 @@ def test_off_or_not_a_builder_adds_nothing_and_reads_nothing(env, monkeypatch, v
     assert FRAME not in prompt and read.on_loop == []
 
 
-def test_a_failing_read_does_not_block_the_start(env, monkeypatch):
+def test_a_failing_log_or_read_does_not_block_the_start(env, monkeypatch):
     switch(env)
+    env.conn.execute("CREATE TRIGGER no_log BEFORE INSERT ON run_event WHEN NEW.payload LIKE '%findings_shown%'"
+                     " BEGIN SELECT RAISE(ABORT, 'full'); END")
+    assert FRAME in start(env, "A-05", owned_task(env))[1]
     called = []
 
     def broken(*args, **kw):
@@ -154,8 +157,9 @@ def test_a_failing_read_does_not_block_the_start(env, monkeypatch):
         raise RuntimeError("broken")
 
     monkeypatch.setattr(team_findings, "matching", broken)
-    _, prompt = start(env, "A-05", owned_task(env))
+    rid, prompt = start(env, "A-05", owned_task(env))
     assert called and FRAME not in prompt
+    assert not [e for e in env.events(rid, "system") if e.get("event") == "team_findings_shown"]
 
 
 def test_a_second_start_during_the_read_gives_one_run(env, monkeypatch):
@@ -207,3 +211,4 @@ def test_a_handoff_gets_the_block_and_reads_while_the_old_run_still_holds_the_ta
     asyncio.run(go())
     assert FRAME in env.client(1).prompts[0]
     assert read.on_loop == [False, False] and read.live == [[], ["A-05.1"]]
+    assert [e["ids"] for e in env.events("A-05.2", "system") if e.get("event") == "team_findings_shown"] == [["F-1"]]
