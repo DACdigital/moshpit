@@ -55,7 +55,6 @@ async def _design(flow: "FlowService", pid: str) -> None:
                 return
             try:
                 refused = flow.approve_design(c, pid, version)["outcome"] == "denied"
-                c.commit()
             except GateError as e:
                 c.rollback()
                 if e.code not in WAIT_CODES:

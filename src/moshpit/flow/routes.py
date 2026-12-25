@@ -359,8 +359,10 @@ async def request_changes(pid: str, request: Request, body: ChangeRequest | None
 def approve_design(pid: str, request: Request, body: ApproveDesign | None = None, c: sqlite3.Connection = Conn):
     """Raise the phase exit gate of Design for a version (default: the latest)."""
     out = _flow(request).approve_design(c, pid, body.version if body else None)
-    autopilot.clear(c, pid, "design_gate")
-    c.commit()
+    if out["outcome"] != "denied":  # a gate is raised: both design steps are answered
+        autopilot.clear(c, pid, "design")
+        autopilot.clear(c, pid, "design_gate")
+        c.commit()
     return out
 
 

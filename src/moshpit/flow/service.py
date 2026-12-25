@@ -1010,9 +1010,17 @@ class FlowService:
 
     def tell_lead_gave_up(self, pid: str, step: str, reason: str) -> None:
         """The one notice to the lead that moshpit stopped trying a step of the autonomous flow."""
-        what = {"design": "the design", "design_gate": "the design gate"}.get(step, step)
-        self._bg(self._ask_lead(pid, f"moshpit stopped trying {what}: {reason}. It waits for the person's start."),
-                 "autopilot notice", pid)
+        what, waits = {
+            "design": ("the design", "It waits for the person's start."),
+            "design_gate": ("the design gate", "It waits for the person to approve the design or ask for changes; a"
+                                               " gate rule that refuses it must change first."),
+        }[step]
+
+        async def tell() -> None:
+            if await self._ask_lead(pid, f"moshpit stopped trying {what}: {reason}. {waits}"):
+                raise GateError(409, "LEAD_BUSY", "the lead did not take the message")
+
+        self._bg(tell(), "autopilot notice", pid)
 
     def on_design_turn_end(self, pid: str, run_id: str) -> None:
         """A designer turn ended on its own: in an autonomous project the latest version, if screens were written
