@@ -1761,9 +1761,11 @@ class RunManager:
     @staticmethod
     def _refuse_filters(project, task) -> None:
         try:
+            own = bool(task) and WorktreeManager(project["repo_path"], project["worktree_dir"],
+                                                 project["main_branch"]).is_own(task["id"])
             gitsafe.check_filters(project["repo_path"], project["main_branch"],
                                   WorktreeManager.branch_for(task["id"]) if task else None,
-                                  task["worktree_path"] if task else None)
+                                  task["worktree_path"] if task else None, own=own)
         except GateError as e:
             raise RunError(e.status, e.code, e.message) from None
 
