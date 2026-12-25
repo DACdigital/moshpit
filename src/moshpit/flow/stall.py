@@ -1,7 +1,8 @@
 """Stalled tasks and blocking draft specs, read from the database and the run state. Pure reads.
 
 The invariant: a task in building, or in review with no review of this round and no approval that counts, that has no live or queued run, no queued
-start, no open gate and no flow step in flight is stalled. The Your move card, the Stalled panel and the stalled pass
+start, no open gate and no flow step in flight is stalled. So is one that a rejected merge or a review sends back and that
+is still in review. The Your move card, the Stalled panel and the stalled pass
 all read `find`, so they cannot disagree.
 """
 
@@ -12,6 +13,7 @@ from moshpit.flow import plan, reviewed
 
 
 RESTARTED = "restarted stalled task"  # the audit action of the one restart a stalled task gets
+SEND_BACK = "send_back"  # the kind of a stalled task whose move back to its builder is still to be made
 STALLED_AGAIN = "STALLED_AGAIN"  # the code of the failed-step notice when the restart did not help
 
 
@@ -28,17 +30,6 @@ def covered(c: sqlite3.Connection, pid: str, mgr, flow) -> set[str]:
     ids |= {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND task_id IS NOT NULL",
                                     (pid,))}
     return ids
-
-
-def _last_into_review(c: sqlite3.Connection, pid: str, tid: str, created_at: str) -> str:
-    for r in c.execute("SELECT detail, created_at FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
-                       " AND action = 'changed task status' ORDER BY rowid DESC", (pid, tid)):
-        try:
-            if json.loads(r["detail"] or "{}").get("to") == "review":
-                return r["created_at"]
-        except ValueError:
-            continue
-    return created_at
 
 
 def restarts_in_phase(c: sqlite3.Connection, pid: str, tid: str, status: str) -> int:
@@ -70,11 +61,14 @@ def find(c: sqlite3.Connection, pid: str, cov: set[str], *, review: bool = True)
                         "role": t["role_id"] or plan.DEFAULT_ROLE, "agent_id": t["agent_id"],
                         "hint": "no builder is running"})
             continue
+        if t["agent_id"] and reviewed.send_back_left(c, pid, t["id"]):
+            out.append({"id": t["id"], "title": t["title"], "status": "review", "kind": SEND_BACK,
+                        "role": t["role_id"] or plan.DEFAULT_ROLE, "agent_id": t["agent_id"],
+                        "hint": "it has not gone back to its builder"})
+            continue
         if not review:
             continue
-        since = _last_into_review(c, pid, t["id"], t["created_at"])
-        done = c.execute("SELECT 1 FROM review WHERE project_id = ? AND task_id = ? AND created_at >= ?",
-                         (pid, t["id"], since)).fetchone()
+        done = reviewed.started_after(c, pid, t["id"], reviewed.into_review(c, pid, t["id"]))
         if not done and not reviewed.approved(c, pid, t["id"]):
             out.append({"id": t["id"], "title": t["title"], "status": "review", "kind": "review", "role": "reviewer",
                         "agent_id": None, "hint": "no review is running"})

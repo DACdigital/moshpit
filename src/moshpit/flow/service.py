@@ -2068,11 +2068,27 @@ class FlowService:
                 except Exception:  # noqa: BLE001 - one task must not stop the others
                     log.exception("stalled pass: %s failed", s["id"])
 
+    async def _finish_send_back(self, pid: str, tid: str) -> None:
+        """Make the move that a rejected merge or a review with changes asked for. Nothing when it was made meanwhile."""
+        with self.conn() as c:
+            left = reviewed.send_back_left(c, pid, tid) or {}
+            gate = approvals.get(c, pid, left["gate"]) if left.get("gate") else None
+            rounds = retry.changes_in_a_row(c, pid, tid)
+        if gate:
+            await self._send_back(pid, tid, self._reject_text(gate))
+        elif left and rounds >= retry.ROUNDS_CAP:
+            await self.review_step_failed(pid, tid, "REVIEW_ROUNDS", f"{rounds} reviews in a row asked for changes")
+        elif left:
+            await self._send_back(pid, tid, f"The review of {tid} asked for changes.")  # the findings: builder_prompt
+
     async def _restart_stalled(self, pid: str, s: dict) -> None:
         """The first stall of a task in its current phase: queue a start for it. A stall again: the one failed-step helper
         (stuck with the cause, the lead told, published). A stalled review keeps the review-step marking, so retry
         review applies to it; a stalled builder is marked as a builder that could not be restarted, which it does not."""
         tid = s["id"]
+        if s["kind"] == stall.SEND_BACK:
+            await self._finish_send_back(pid, tid)
+            return
         with self.conn() as c:
             again = stall.restarts_in_phase(c, pid, tid, s["status"])
         if again:
@@ -2895,6 +2911,12 @@ class FlowService:
                     stops.keep(c, pid, PLANNER_NOTE, [*args, run_id])
             c.commit()
 
+    @staticmethod
+    def _reject_text(a: dict) -> str:
+        note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
+        return (f"The merge was rejected ({a['id']}). The note:\n\n{note}\n\n"
+                "Change only what the note asks for, and rerun the tests.")
+
     def merge_rejected(self, c, a: dict) -> dict:
         """A rejected merge goes back to the agent that built it, with the human's note as its prompt."""
         pid, tid = a["project_id"], a["task_id"]
@@ -2902,9 +2924,7 @@ class FlowService:
         aside = t["status"] == "stuck" and retry.stuck_via(c, pid, tid) == stops.VIA
         if (t["status"] != "review" and not aside) or not t["agent_id"]:
             return {}
-        note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
-        text = (f"The merge was rejected ({a['id']}). The note:\n\n{note}\n\n"
-                "Change only what the note asks for, and rerun the tests.")
+        text = self._reject_text(a)
         if aside:  # nothing starts now; it comes back to its builder, not to the review
             c.execute("INSERT OR REPLACE INTO builder_note (project_id, task_id, note) VALUES (?,?,?)", (pid, tid, text))
             c.execute("UPDATE task SET status_before_stuck = 'building' WHERE project_id = ? AND id = ?", (pid, tid))
