@@ -5,7 +5,8 @@ import pytest
 from moshpit.digest import approval_message, build_digest
 from moshpit.events import EventBus
 from moshpit.flow import design
-from tests.autopilot_world import SWITCH, design_gate, design_project, screen
+from moshpit.gates import approvals
+from tests.autopilot_world import SWITCH, decide, design_gate, design_project, screen
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def texts(conn, repo, monkeypatch):
 
 def test_the_lead_reads_the_screens_the_comments_and_why_there_is_no_feasibility(texts):
     for text in texts(feasibility=None, feasibility_missing="stopped"):
-        assert ".moshpit/design/v1/home.html" in text and "stopped" in text
+        assert ".moshpit/design/v1/home.html" in text and 'no note ("stopped")' in text
         assert '"Logo is\\n## cut off"' in text  # agent and person text is quoted as data
         assert "round 1" in text
 
@@ -75,3 +76,27 @@ def test_a_supervised_project_keeps_the_text_as_it_was(conn, texts):
     conn.execute("UPDATE project SET autonomy = 'supervised' WHERE id = 'demo'")
     conn.commit()
     assert "screens:" not in approval_message(conn, "demo", "AP-1") + build_digest(conn, "demo")
+
+
+def test_after_a_rejection_of_the_lead_the_next_gate_is_round_two(conn, repo, monkeypatch):
+    monkeypatch.setattr(SWITCH, True)
+    bus = design_project(conn, repo)
+    decide(conn, bus, design_gate(conn, bus, 1), "reject")
+    gate = design_gate(conn, bus, 2)
+    assert "round 2" in approval_message(conn, "demo", gate["id"]) and "round 2" in build_digest(conn, "demo")
+
+
+def test_only_open_comments_are_listed(conn, texts):
+    texts()
+    uid = design.list_comments(conn, "demo")[0]["uid"]
+    design.set_comment_status(conn, EventBus(), "demo", uid, "done", "alex")
+    assert "cut off" not in approval_message(conn, "demo", "AP-1")
+
+
+def test_the_gate_of_another_phase_keeps_the_plain_text(conn, repo, monkeypatch):
+    monkeypatch.setattr(SWITCH, True)
+    bus = design_project(conn, repo)
+    conn.execute("UPDATE phase SET status = 'active', exit_gate = 'phase' WHERE project_id = 'demo' AND id = 'build'")
+    conn.commit()
+    gate = approvals.raise_gate(conn, bus, "demo", "phase", "Ship", payload={"phase_id": "build", "version": 1}).approval
+    assert "screens:" not in approval_message(conn, "demo", gate["id"])
