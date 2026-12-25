@@ -640,9 +640,9 @@ def test_a_switch_that_fails_in_the_adapter_resets_the_agent_and_writes_one_erro
 ANTHROPIC_FAKE = "sk-ant-FAKEabcdefghijklmnopqrstu"
 GH_FAKE = "ghp_FAKEabcdefghijklmnopqrstuvwx"
 LEAKY = f"cannot open /tmp/x/y with {ANTHROPIC_FAKE} and {GH_FAKE}"
-# The note's path and the two fake tokens whole: only the whole tokens are searched for, a random temp path can hold a
-# short prefix of one.
-LEAKED = ("/tmp/x", ANTHROPIC_FAKE, GH_FAKE)
+# The note's path and the starts of the two fake tokens: a random temp path cannot hold these either, and a clipped
+# or half-redacted token is caught.
+LEAKED = ("/tmp/x", "sk-ant-FAKE", "ghp_FAKE")
 
 
 def assert_no_raw_text(name, text):
