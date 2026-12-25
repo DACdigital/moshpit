@@ -249,6 +249,8 @@ def apply(conn: sqlite3.Connection, a: dict[str, Any], *, actor_type: str, actor
     with REPO_LOCK:
         prompt_edit._on_main(project)
         old = _committed(repo, oid)
+        synced = project["synced_commit"]  # it moves only when nothing under .moshpit waits for a sync
+        idle = synced and git(repo, "diff", "--quiet", synced, "HEAD", "--", ".moshpit", check=False).returncode == 0
         if old != p["text"]:  # equal: an earlier save reached git and not the database
             if (None if old is None else hashlib.sha256(old.encode()).hexdigest()) != p["base"]:
                 raise GateError(409, "ROLE_CHANGED", "The role file changed since the proposal, so it was not saved. "
@@ -257,15 +259,14 @@ def apply(conn: sqlite3.Connection, a: dict[str, Any], *, actor_type: str, actor
                 write_bytes_under(repo, FOLDER, f"{oid}.md", p["text"].encode())
                 if commit_paths(repo, [rel], f"Save role {oid}") is None:
                     raise GateError(409, "NOTHING_COMMITTED", "git saw no change")
+                if head_blob(repo, rel) != p["text"].encode():  # written over, or changed by git on the way in
+                    raise GateError(409, "NOT_AS_APPROVED", f"the commit does not hold the approved text; look at {rel}")
             except Exception as e:
                 restore_file(repo, rel, None if old is None else old.encode())  # never raises
                 raise GateError(409, "ROLE_NOT_SAVED", f"Saving failed: {clean_error(e, repo)}") from None
         commit = branch_sha(repo, project["main_branch"])
-        synced = project["synced_commit"]
-        if synced:  # move it only when this file is all that changed in the definition
-            r = git(repo, "diff", "--name-only", "--no-renames", synced, commit, "--", ".moshpit", check=False)
-            if r.returncode == 0 and set(r.stdout.splitlines()) <= {rel}:
-                conn.execute("UPDATE project SET synced_commit = ? WHERE id = ?", (commit, pid))
+        if idle:
+            conn.execute("UPDATE project SET synced_commit = ? WHERE id = ?", (commit, pid))
         conn.execute("DELETE FROM role WHERE project_id = ? AND id = ?", (pid, oid))
         add_role_row(conn, pid, role, db.now())
     audit.record(conn, pid, "saved role", "role", oid,
