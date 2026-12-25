@@ -574,6 +574,23 @@ def test_a_persons_merge_of_the_same_commit_is_not_undone(g, monkeypatch):  # no
     assert run_git(g.work, "rev-parse", "MERGE_HEAD") == sha and (g.work / "a.txt").read_text() == "a\n"
 
 
+def test_a_persons_merge_that_starts_during_the_call_is_not_undone(g, monkeypatch):  # noqa: F811
+    """moshpit's merge could not write, and by the time it looks the merge state is that of a person's other merge."""
+    g.commit({"plan.md": "plan\n"})
+    g.on_github({"a.txt": "a\n"})
+    lock, real, file = g.work / ".git" / "index.lock", merge.git_bytes, g.work / ".git" / "MERGE_HEAD"
+    lock.touch()
+
+    def git(where, *args):
+        out = real(where, *args)
+        if "merge" in args and lock.exists():
+            lock.unlink()
+            file.write_text(f"{g.first}\n")
+        return out
+    monkeypatch.setattr(merge, "git_bytes", git)
+    assert g.take()["code"] == "MERGE_FAILED" and file.read_text() == f"{g.first}\n"
+
+
 def test_a_merge_that_changed_files_and_cannot_be_undone_stays_visible(g, monkeypatch):  # noqa: F811
     """Without its merge state the half merged files would look like a person's own work."""
     g.commit({"README.md": "here\n"})
