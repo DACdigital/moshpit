@@ -638,6 +638,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             raise GateError(403, "NOT_READY", "Discovery has no ready verdict; only a human can sign it")
         if gap and decider_kind == "human" and not a["payload"].get("override"):  # a gate left from before
             show_verdict(conn, project_id, approval_id, a["payload"].get("verdict"), gap)
+    if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "design":
+        _check_design_screens(conn, project_id, a["payload"].get("version"))
     status = OUTCOMES[outcome]
     was = {"status": "open", "mode": "lead"} if decider_kind == "lead" else {"status": "open"}
     if not _update_if(conn, project_id, approval_id, was, status=status, decided_by=decider_id, decider_kind=decider_kind,
@@ -658,6 +660,16 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         after()
     _announce_decided(conn, bus, a, effects)
     return a
+
+
+def _check_design_screens(conn, pid: str, version: int | None) -> None:
+    """A gate outlives a change of its files: what is approved must still have screens."""
+    from moshpit.flow import design  # not at import time: it imports the gates
+
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
+    v = version or design.current_version(conn, pid) or 0
+    if not design.read_screens(repo, v):
+        raise GateError(409, "NO_DESIGN", f"design v{v} has no screens now: nothing to approve. Reject or withdraw it.")
 
 
 # ---- reverse, take over, escalate, expire ----
