@@ -251,13 +251,14 @@ def test_nothing_about_passes_shows_before_the_list_is_in(browser, served, size)
     url, _ = served
     page = browser.new_page(viewport=SIZES[size])
     try:
-        held = []
-        page.route("**/approvals?waiting*", held.append)
+        held, released = [], []  # once released, a later request goes on at once: none is left waiting
+        page.route("**/approvals?waiting*", lambda r: r.continue_() if released else held.append(r))
         page.goto(f"{url}/#/p/{DEMO_ID}")
         page.locator('section[aria-label="Your move"]').wait_for()
         _wait_until(page, lambda: held)
         _drawn(page)
         assert page.get_by_role("heading", name=re.compile("Backstage passes")).count() == 0
+        released.append(True)
         for route in held:
             route.continue_()
         _approve(page).wait_for()
