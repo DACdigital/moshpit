@@ -244,3 +244,22 @@ def test_a_half_written_note_stays_while_the_next_step_cannot_be_loaded(browser,
         assert note.count() == 1 and note.input_value() == "Half a note"
     finally:
         close_page(page)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_nothing_about_passes_shows_before_the_list_is_in(browser, served, size):  # noqa: F811
+    url, _ = served
+    page = browser.new_page(viewport=SIZES[size])
+    try:
+        held = []
+        page.route("**/approvals?waiting*", held.append)
+        page.goto(f"{url}/#/p/{DEMO_ID}")
+        page.locator('section[aria-label="Your move"]').wait_for()
+        _wait_until(page, lambda: held)
+        _drawn(page)
+        assert page.get_by_role("heading", name=re.compile("Backstage passes")).count() == 0
+        for route in held:
+            route.continue_()
+        _approve(page).wait_for()
+    finally:
+        close_page(page)
