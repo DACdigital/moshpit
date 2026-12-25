@@ -27,12 +27,13 @@ function AllItems({ pid, tick }: { pid: string; tick: number }) {
       <Guard loading={q.loading} error={q.error} what="outcomes">
         {q.data && !q.data.enabled && <div className="note">Acceptance scenarios are off for this project (acceptance: false).</div>}
         {items.length === 0
-          ? <Empty icon="play" title="No scenarios yet">When a spec is approved, the PO agent writes scenarios for it. You approve them, the test agent turns them into tests, and every build shows its result here.</Empty>
+          ? (q.data && !q.data.enabled ? null
+            : <Empty icon="play" title="No scenarios yet">When a spec is approved, the PO agent writes scenarios for it. You approve them, the test agent turns them into tests, and every build shows its result here.</Empty>)
           : <div className="stack">{items.map((it) => (
             <Link key={it.item_id} to={`/p/${pid}/outcomes/${encodeURIComponent(it.item_id)}`} className="card outcome-row">
               <span className="t">{it.item_id}</span>
               <Totals it={it} />
-              <span className="detail">{statusText(it)}</span>
+              <span className="detail">{it.warning || statusText(it)}</span>
             </Link>
           ))}</div>}
       </Guard>
