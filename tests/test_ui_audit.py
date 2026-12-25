@@ -306,10 +306,11 @@ def event_row(page, eid: int):
 
 
 def open_live(page, server, firsts: list, older, hold_older: bool = False):
-    """Open the audit page with its pages served by the test. `firsts` holds the first-page answers, one per fetch (the
-    last one repeats); `older` maps a cursor to (items, next cursor). Returns the cursors asked for, the held "Load
+    """Open the audit page with its pages served by the test. `firsts` holds the first-page answers: the first one until
+    a live event is sent, then the next one (the last one repeats). Not one per request: the page asks twice while it
+    opens. `older` maps a cursor to (items, next cursor). Returns the cursors asked for, the held "Load
     older" requests and a function that sends one live event."""
-    asked, held, stream, fetched = [], [], [], {"first": 0}
+    asked, held, stream, sent = [], [], [], {"live": 0}
 
     def audit(route):
         url = route.request.url
@@ -317,8 +318,7 @@ def open_live(page, server, firsts: list, older, hold_older: bool = False):
             _serve_json(route, OTHER_ROWS, None)
             return
         if "cursor=" not in url:
-            items = firsts[min(fetched["first"], len(firsts) - 1)]
-            fetched["first"] += 1
+            items = firsts[min(sent["live"], len(firsts) - 1)]
             _serve_json(route, items, items[-1]["id"])
             return
         cursor = int(url.split("cursor=")[1].split("&")[0])
@@ -335,6 +335,7 @@ def open_live(page, server, firsts: list, older, hold_older: bool = False):
 
     def live():
         until(lambda: stream, "the live stream was held", observe=lambda: len(stream), pump=pump(page))
+        sent["live"] += 1
         stream.pop(0).fulfill(status=200, content_type="text/event-stream", body=_live_frame())
 
     return asked, held, live
