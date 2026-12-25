@@ -54,7 +54,8 @@ def test_a_name_is_looked_up_once():
     assert reached(resolve=changes) == [PUBLIC] and looked == ["pypi.org"]
 
 
-@pytest.mark.parametrize("host", ["localhost", "api.localhost", "127.0.0.1", "127.1", "[::1]", LAN4])
+@pytest.mark.parametrize("host", ["localhost", "api.localhost", "127.0.0.1", "127.1", "[::1]", LAN4],
+                         ids=["localhost", "subdomain", "loopback", "short", "loopback-v6", "network"])
 def test_this_computer_as_written_is_refused_whatever_the_lookup_says(host):
     assert reached(host) == []
 
