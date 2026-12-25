@@ -92,6 +92,13 @@ def _context_text(f: Path, fallback: str) -> str:
         return fallback
 
 
+# What a reviewer does with a file outside the task's owns. A change that belongs cannot be taken out, so asking
+# for changes would send the builder round for ever. A project's own copy of the reviewer role may be older.
+OUTSIDE_RULE = ("A change that belongs in this task: nit, the lead decides it at the merge gate; one that does not "
+                "belong: blocking; a real defect in that file is a separate finding with its own severity. This "
+                "replaces older role text.")
+
+
 def _severity(raw: Any) -> str:
     """A finding's severity: blocking, should-fix, nit, or the older advisory (counts as a nit). Spelling variants
     ("should fix", "Should-fix") are accepted. Anything else fails closed: it counts as blocking."""
@@ -1943,8 +1950,8 @@ class FlowService:
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
                   + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
-                      "give one finding with that file and a one-line verdict: does the change belong in this task "
-                      "(should-fix) or not (blocking)? A report without them is refused.\n") if outside else "")
+                      f"give one finding with that file and a one-line verdict. {OUTSIDE_RULE} "
+                      "A report without them is refused.\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
                   + (f"AI attribution in commit messages (`git log {main_sha}..{head_sha}`: Co-Authored-By, "
@@ -2001,8 +2008,7 @@ class FlowService:
             missing = [x for x in outside if x not in named]
             if missing:
                 raise ValueError("give one finding for each file outside the task's owns, with the file and a "
-                                 "one-line verdict (belongs in this task: should-fix; does not: blocking): "
-                                 + ", ".join(missing))
+                                 f"one-line verdict. {OUTSIDE_RULE} Missing: " + ", ".join(missing))
         uid = db.new_uid()
         with self.conn() as c:
             c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at,"
