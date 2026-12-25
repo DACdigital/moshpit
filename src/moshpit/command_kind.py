@@ -26,7 +26,7 @@ _CI = {("gh", "pr", "checks"), ("gh", "run", "watch"), ("gh", "run", "view"), ("
 _SETUP = {"set", "export", "source", ".", "mkdir", "rm", "pushd", "popd", "exit"}
 _BUILD_TOOLS = _PACKAGE_MANAGERS | {"uv", "pip", "pip3", "poetry", "bundle", "composer", "cargo", "go", "make", "mvn",
                                     "gradle", "gradlew", "dotnet"}
-_BUILD_WORDS = {"install", "i", "ci", "sync", "add", "build", "download", "fetch", "restore", "compile", "package"}
+_BUILD_WORDS = set("install i ci sync add build download fetch restore compile package".split())  # arguments, no call
 # May stand beside a wait without making it work; the second set may also be what a wait loop looks at.
 _FILLER = {"cd", "echo", "true", "done", "fi", "break", "date", "tail", "head", "grep", "jq"}
 _CONDITIONS = {"[", "test", "curl", "ls", "cat", "pgrep"}
@@ -129,6 +129,6 @@ def command_kind(command: str, project_commands: Sequence[list[str]] = ()) -> st
     loop = any(p[0] in ("while", "until") for p in parts if p)
     waits = any(_is_wait(p) for p in programs)
     idle = _FILLER | (_CONDITIONS if loop else set())
-    if waits and all(not p or _is_wait(p) or p[0] in idle or loop and p[:3] == ["gh", "pr", "view"] for p in programs):
+    if waits and all(not p or _is_wait(p) or p[0] in idle or loop and tuple(p[:3]) == ("gh", "pr", "view") for p in programs):
         return "wait_ci"
     return "commands"
