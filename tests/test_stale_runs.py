@@ -1,6 +1,7 @@
 """A run the database calls running while no process is behind it is shown as stale, never as working: the runs
 API, the project's agents and the home card. Nothing is written; a stop ends it."""
 
+from types import SimpleNamespace
 
 import pytest
 
@@ -59,14 +60,14 @@ def test_a_live_run_is_not_stale_and_its_agent_is_not_either(env):
         await e.mgr.start_run("demo", "A-05", tid)
         await e.until(lambda: e.agent("A-05")["status"] == "running", what="the run is up")
         dead_run(e, "demo", "A-05.9", "A-05")  # an old dead row beside the live one
-        seen = states(e), shown(e)
+        seen = states(e), shown(e), e.mgr.stale_runs(e.conn, "demo")
         await e.mgr.stop("demo", "A-05.1")
         await e.until(lambda: not e.mgr.live, what="the run ends")
         return seen
 
-    listed, agent = run(go())
+    listed, agent, runs_held = run(go())
     assert listed == {"A-05.1": "running", "A-05.9": "stale"}
-    assert agent == "running"
+    assert agent == "running" and runs_held == {"A-05.9": "A-05"}
 
 
 def test_a_finishing_run_is_not_stale(env):
@@ -74,6 +75,27 @@ def test_a_finishing_run_is_not_stale(env):
     ghost(e)
     e.mgr._finishing.add(("demo", "A-05.1"))  # it left live; its row is not written yet
     assert states(e) == {"A-05.1": "running"} and shown(e) == "running"
+
+
+@pytest.mark.parametrize("where", ["starting", "queued"])
+def test_an_agent_with_another_run_about_to_start_is_not_stale(env, where):
+    e = env
+    ghost(e)
+    entry = SimpleNamespace(project_id="demo", agent_id="A-05", run_id="A-05.2")
+    if where == "starting":
+        e.mgr._starting[("demo", "A-05.2")] = entry
+    else:
+        e.mgr.queue.append(entry)
+    assert shown(e) == "running" and states(e)["A-05.1"] == "stale"
+    e.mgr._starting.clear()
+    e.mgr.queue.clear()
+
+
+def test_with_no_open_work_a_stale_agent_does_not_make_the_home_card_wait(env):
+    e = env
+    idle = next_action.compute(e.conn, "demo", e.mgr)["action"]
+    ghost(e)
+    assert next_action.compute(e.conn, "demo", e.mgr)["action"] == idle
 
 
 def test_the_home_card_does_not_count_a_stale_agent_as_working(env):
