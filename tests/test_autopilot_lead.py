@@ -7,8 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from moshpit import audit
 from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
+from moshpit.lead import SILENT_GAVE_UP
 from moshpit.runs.manager import RunError
 from tests.flow_env import _lead_script
 from tests.test_autopilot_crew import decide, reminded, silent, slow_analyst, step, then, tries_stored  # noqa: F401
@@ -52,6 +54,21 @@ def lead_escalates(f, aid):
     flow = f.c.app.state.flow
     with flow.conn() as c:
         approvals.escalate(c, flow.bus, "demo", aid, decider_id=agent(f, "lead"), note="A person must say")
+
+
+def lead_gives_up(f):
+    """The lead's run is over and moshpit gave up on the lead: it went silent too often."""
+    run_id = lead(f).run_id
+    end_lead(f)
+    with f.c.app.state.flow.conn() as c:
+        audit.record(c, "demo", "gave up restarting lead", "run", run_id, {"reason": "silent", "restarts": 3},
+                     actor_type="moshpit", actor_id="moshpit")
+        c.commit()
+
+
+def card(f):
+    a = f.get("/next").json()["action"]
+    return a["title"], a["detail"]
 
 
 def silent_mark(f):
@@ -192,6 +209,19 @@ def test_a_held_lead_is_not_reminded(quiet_lead, hold):
     for _ in range(4):
         step(f)
     assert reminded(f, "lead") == [] and gave_up(f) == []
+
+
+def test_a_lead_moshpit_gave_up_on_is_not_reminded_until_a_person_starts_it(quiet_lead):
+    f, shown = quiet_lead, ("The lead stopped. Start the lead.", SILENT_GAVE_UP)
+    lead_gives_up(f)
+    for _ in range(4):
+        step(f)
+    assert reminded(f, "lead") == [] and gave_up(f) == [] and f.c.app.state.runs.lead_runs("demo") == []
+    assert card(f) == shown
+    f.ok(f.post("/lead"))  # a person's start clears the give-up
+    nothing_on_its_way(f)
+    step(f)
+    assert len(reminded(f, "lead")) == 1 and card(f) != shown
 
 
 @pytest.mark.parametrize("asker", ["lead", "analyst", "analyst, escalated by the lead"])
