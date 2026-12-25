@@ -555,6 +555,7 @@ def test_no_card_while_an_approval_for_the_spec_is_open(flow):
               " created_at) VALUES ('demo', ?, ?, 'spec', 'Approve spec', ?, 'open', 'human', 'human', ?,"
               " '2026-01-01T00:00:00Z')")
     with f.c.app.state.flow.conn() as c:
+        from moshpit.flow import stall
         assert {d["item"] for d in stall.draft_specs(c, "demo")} == {"R-1", "R-2"}  # both are drafts that block
         write(f, insert, "AP-S1", "us1", None, '{"item_id": "R-1"}')  # the first names its item and no task
         assert {d["item"] for d in stall.draft_specs(c, "demo")} == {"R-2"}
