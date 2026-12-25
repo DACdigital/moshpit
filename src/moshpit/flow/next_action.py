@@ -46,7 +46,7 @@ def _progress(c: sqlite3.Connection, project: dict, phase: str) -> dict:
         n_open = sum(1 for x in comments if x["status"] == "open")
         if not versions:
             return {"done": 0, "total": 1, "label": "no design version yet"}
-        if not design.read_screens(project["repo_path"], design.current_version(c, pid)):
+        if not design.read_screens(project["repo_path"], design.current_version(c, pid) or 0):
             return {"done": 0, "total": 1, "label": "no screens in the design yet"}
         total = len(comments) or 1
         done = len(comments) - n_open if comments else 1
