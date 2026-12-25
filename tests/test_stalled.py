@@ -575,7 +575,11 @@ def test_a_planner_that_waits_for_an_answer_has_the_spec_and_takes_no_new_start(
     assert len(planner_turns(f)) == turns and f.sql(OPEN_SPEC) == []
 
 
-def test_a_message_the_open_planner_run_refuses_is_said(flow):
+@pytest.mark.parametrize("state,code", [
+    ({"paused": True}, "SEAT_PAUSED"),  # as the rate limit pause leaves it
+    ({"asks": {"Which?": None}}, "PLANNER_ASKS"),  # a moshpit_ask nobody has answered yet
+], ids=["paused", "asks"])
+def test_an_open_planner_run_that_can_take_no_message_is_said(flow, state, code):
     f = flow
     draft_with_no_gate(f)
     planner_answers_in_words(f)
@@ -584,9 +588,9 @@ def test_a_message_the_open_planner_run_refuses_is_said(flow):
     turns = len(planner_turns(f))
     for run in f.c.app.state.runs.live.values():
         if run.role_id == "planner":
-            run.paused = True  # as the rate limit pause leaves it
+            vars(run).update(state)
     r = f.post("/planning/start")
-    assert (r.status_code, r.json()["error"]["code"]) == (409, "SEAT_PAUSED"), r.text
+    assert (r.status_code, r.json()["error"]["code"]) == (409, code), r.text
     assert len(planner_turns(f)) == turns
 
 

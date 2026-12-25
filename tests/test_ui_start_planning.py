@@ -83,7 +83,7 @@ def test_a_refused_start_is_shown_on_the_card(browser, base):  # noqa: F811
     button = move(page).get_by_role("button", name="Start planning")
     button.click()
     move(page).get_by_text("no planner can start now").wait_for()
-    assert button.is_enabled()
+    assert button.is_enabled() and move(page).get_by_role("link", name="See what it asks").count() == 0
     close_page(page)
 
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { api, isMissing, type AdvisorReport, type Next, type NextAction } from '../api'
+import { ApiError, api, isMissing, type AdvisorReport, type Next, type NextAction } from '../api'
 import { useAsync } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
@@ -207,10 +207,11 @@ export default function ProjectHome() {
 function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string, left?: number) => void }) {
   const nav = useNavigate()
   const run = useAction()
+  const [asks, setAsks] = useState(false)  // the planner was not started: it waits for an answer
   const go = async () => {
-    onSaid('')
+    onSaid(''); setAsks(false)
     const done = await run.run(async () => {
-      if (act.do === 'plan') await api.planningStart(pid)
+      if (act.do === 'plan') await api.planningStart(pid).catch((e) => { setAsks(e instanceof ApiError && e.code === 'PLANNER_ASKS'); throw e })
       if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
       if (act.do === 'dispatch') {
         const r = await api.dispatch(pid)
@@ -230,6 +231,7 @@ function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction
     <>
       <button className="btn btn-go btn-big" disabled={run.busy} onClick={go}>{act.primary}<Icon name="chevron" /></button>
       {run.error && <div style={{ gridColumn: '1 / -1' }}><ErrorBox error={run.error} /></div>}
+      {asks && <p style={{ gridColumn: '1 / -1' }}><Link to={`/p/${pid}/approvals`}>See what it asks</Link></p>}
     </>
   )
 }

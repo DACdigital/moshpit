@@ -85,11 +85,12 @@ PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, te
 
 
 def working(mgr, pid: str) -> set[str]:
-    """The agents with a turn in work or a run that still has to start. A run that stays open after its turn is not
-    at work: nothing comes of it until somebody writes to it."""
+    """The agents with a turn in work, an open question or a run that still has to start. A run that stays open after
+    its turn without any of these is not at work: nothing comes of it until somebody writes to it."""
     pending = mgr.pending_runs(pid)
     between = {v.agent_id for (p, rid), v in mgr.live.items()
-               if p == pid and rid not in pending and not (mgr.turn_active(pid, rid) or v.paused or v.outbox)}
+               if p == pid and rid not in pending
+               and not (mgr.turn_active(pid, rid) or v.paused or v.outbox or v.po_wait or v.asks)}
     return mgr.busy_agents(pid) - between
 
 
