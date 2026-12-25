@@ -209,6 +209,8 @@ def test_a_crew_at_work_is_said_to_work_after_the_limit(crew):
 def test_another_give_up_is_not_shown_to_a_supervised_project(crew):
     f = crew
     quiet(f)
+    for gate in f.approvals("phase"):
+        f.ok(f.decide(gate["id"], "withdraw"))
     f.c.portal.call(autopilot.give_up, f.c.app.state.flow, "demo", "discovery_gate", "the crew is quiet", 0)
     with f.c.app.state.flow.conn() as c:
         discovery.set_state(c, f.c.app.state.flow.project(c, "demo"), f.c.app.state.flow.bus, stage="working")
