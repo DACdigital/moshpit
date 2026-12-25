@@ -2171,22 +2171,28 @@ class FlowService:
         return "ok. The task waits for the merge gate."
 
     async def _post_review(self, pid: str, tid: str, uid: str, review: dict | None) -> None:
-        """Save the round to a file and post it on the task's pull request, when the repo is on a supported host."""
+        """Save the round to a file and post it on the task's pull request, when the repo is on a supported host. Without
+        `review` a stop held it, and it goes out as a late one: things can have changed."""
         def work():
             with self.conn() as c:
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
                 data_dir = integrations_config.data_dir_of(c)
-                if data_dir:
-                    self._post_waiting(c, data_dir, p, t)  # in front of this round
-                    text = review or {**forge.load_review(forge.review_path(data_dir, pid, tid, uid)),  # a stop held it
-                                      "late": review_post.reviewed_commit(c, uid)}
-                    out = review_post.post_round(c, data_dir, pid, tid, uid, text, t["branch"], self.forge_for(p, tid))
-                    self._refuse_held(out["outcome"] == "held")
+                if not data_dir:
+                    return
+                if not review and not review_post.is_posted(c, uid):
+                    self._late_round(c, p, tid)
+                    self._refuse_held(stops.holds_posts(c, pid, tid))
+                    return
+                review_post.drop_replaced(c, pid, tid)
+                text = review or forge.load_review(forge.review_path(data_dir, pid, tid, uid))
+                out = review_post.post_round(c, data_dir, pid, tid, uid, text, t["branch"], self.forge_for(p, tid))
+                self._refuse_held(out["outcome"] == "held")
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)
 
-    def _post_waiting(self, c, data_dir, p: dict, t: dict, now: datetime | None = None) -> None:
-        review_post.post_late(c, data_dir, p["id"], t["id"], t["branch"], lambda: self.forge_for(p, t["id"]), now)
+    def _late_round(self, c, p: dict, tid: str, now: datetime | None = None) -> None:
+        if data_dir := integrations_config.data_dir_of(c):
+            review_post.post_late(c, data_dir, p["id"], tid, lambda: self.forge_for(p, tid), now)
 
     async def retry_posts(self, now: datetime | None = None) -> None:
         """Try the failed posts that are due again: at server start and at each tick of the dispatcher."""
@@ -2197,11 +2203,10 @@ class FlowService:
             self._spawn(self._post_late(pid, tid, now))
 
     async def _post_late(self, pid: str, tid: str, now: datetime | None = None) -> None:
-        """Post the rounds that found no pull request, or whose post failed. A stop drops the step: the next push asks again."""
+        """Post the newest round if it found no pull request or its post failed. A stop drops the step: a later one asks again."""
         def work() -> None:
             with self.conn() as c:
-                if data_dir := integrations_config.data_dir_of(c):
-                    self._post_waiting(c, data_dir, self.project(c, pid), tasks.get(c, pid, tid), now)
+                self._late_round(c, self.project(c, pid), tid, now)
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)
 

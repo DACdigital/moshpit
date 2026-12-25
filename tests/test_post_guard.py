@@ -9,6 +9,7 @@ import pytest
 
 from moshpit import stops
 from moshpit.integrations import forge, review_post
+from tests.conftest import run_git
 from tests.forge_helpers import scoped_github, scoped_gitlab, write_token
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_gitlab import FakeGlab
@@ -239,6 +240,10 @@ def test_a_stop_between_the_review_and_its_post_only_delays_it(build_flow, data_
     assert len(f.sql("SELECT 1 FROM held_step WHERE step = 'post_held'")) == 1
     assert n.calls == n.at_stop == during  # no call after the stop
     assert len(gh.reviews) == (1 if during == 4 else 0)
+    reviewed_at = json.loads(f.sql("SELECT detail FROM audit_event WHERE action = 'started review'")[0]["detail"])["commit"]
+    repo = f.sql("SELECT repo_path FROM project WHERE id = 'demo'")[0]["repo_path"]
+    newer = run_git(repo, "commit-tree", f"{reviewed_at}^{{tree}}", "-p", reviewed_at, "-m", "newer")
+    run_git(repo, "update-ref", f"refs/heads/task/{tid}", newer)  # the branch moves while the stop holds
     with flow.conn() as c:
         lift(c, "demo", tid)
         c.commit()
@@ -247,9 +252,10 @@ def test_a_stop_between_the_review_and_its_post_only_delays_it(build_flow, data_
         f.until(lambda: not flow.background, "the steps are over")
     [sent] = gh.reviews
     assert f.sql("SELECT 1 FROM held_step") == []
-    if during < 4:  # the branch can have a newer commit by now: the review names the one it is for
-        head = json.loads(f.sql("SELECT detail FROM audit_event WHERE action = 'started review'")[0]["detail"])["commit"]
-        assert sent["commit_id"] == head and sent["body"].startswith(f"Verdict for commit {head[:12]} only: approved\n")
+    if during < 4:  # a comment on the commit that was reviewed, not an approval of the newer one
+        assert sent["commit_id"] == reviewed_at and newer[:12] not in sent["body"]
+        assert sent["body"].startswith(f"Verdict for commit {reviewed_at[:12]} only: approved\nThis review was posted later. "
+                                       "It does not cover any newer commit.")
 
 
 def test_a_reply_that_a_kill_held_goes_out_once_when_the_lead_starts(build_flow, data_dir):  # noqa: F811

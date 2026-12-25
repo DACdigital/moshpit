@@ -1,4 +1,4 @@
-"""A review round that could not be posted when the review ended is posted once later, and says which commit it is for.
+"""The newest review round of a task that could not be posted when the review ended is posted once later, and says which commit it is for.
 Fake hosts only: nothing reaches a real one."""
 
 import json
@@ -58,19 +58,25 @@ def late(proj, tmp_path):  # noqa: F811
             proj.commit()
             if host == "cut off":  # moshpit ended before it noted anything of the post
                 return None
+            review_post.drop_replaced(proj, "p", "T-1")
             return review_post.post_round(proj, self.data, "p", "T-1", uid, review, "feat", host)["outcome"]
 
         def later(self, host, after=0):
             """The late step, `after` seconds from now."""
             now = datetime.fromisoformat(db.now()) + timedelta(seconds=after)
-            review_post.post_late(proj, self.data, "p", "T-1", "feat", lambda: host, now)
+            review_post.post_late(proj, self.data, "p", "T-1", lambda: host, now)
             return [r["summary"] for _, r in getattr(host, "posted", [])]
 
         def page(self):
             return [n["text"] for n in review_post.not_posted(proj, "p")]
 
+        def ends(self, uid):
+            """How each try of the round ended."""
+            return [d["outcome"] for r in proj.execute("SELECT detail FROM audit_event WHERE action = 'review not posted' ORDER BY id")
+                    if (d := json.loads(r["detail"]))["review"] == uid]
+
         def not_posted(self):
-            return proj.execute("SELECT COUNT(*) FROM audit_event WHERE action = 'review not posted'").fetchone()[0]
+            return len(self.ends("u1"))
     return Late()
 
 
@@ -78,11 +84,51 @@ def answer(status, text=""):
     return forge.ForgeError(f"gh api failed: {text} (HTTP {status})", status)
 
 
-def test_rounds_without_a_pull_request_are_posted_once_in_order_when_there_is_one(late):
-    assert late.round("u1", CHANGES, Host(pr=None)) == late.round("u2", APPROVE, Host(pr=None)) == "no_pr"
+def test_a_round_without_a_pull_request_is_posted_once_when_there_is_one(late):
+    assert late.round("u1", CHANGES, Host(pr=None)) == "no_pr"
     host = Host()
-    assert late.later(Host(pr=None)) == [] and late.not_posted() == 3  # one search is enough
-    assert late.later(host) == late.later(host, LATER) == ["Fix it.", "Good now."]  # once
+    assert late.later(Host(pr=None)) == [] and late.not_posted() == 2
+    assert late.later(host) == late.later(host, LATER) == ["Fix it."]  # once
+
+
+OLDER = {"no-pr": {"pr": None}, "failed": {"down": answer(502)}, "stopped": {"error": forge.Stopped()}, "cut-off": None}
+
+
+@pytest.mark.parametrize("newer", [{"pr": None}, {"down": answer(502)}, {}], ids=["no-pr", "failed", "posted"])
+@pytest.mark.parametrize("older", OLDER.values(), ids=OLDER)
+def test_only_the_newest_review_goes_out_and_an_older_one_is_dropped(late, older, newer):
+    late.round("u1", CHANGES, Host(**older) if older else "cut off")
+    late.round("u2", APPROVE, Host(**newer))
+    host = Host()
+    assert late.later(host, LATER) == late.later(host, LATER) == (["Good now."] if newer else [])
+    assert late.ends("u1")[-1:] == ["replaced"] and late.ends("u1").count("replaced") == 1 and late.page() == []
+
+
+GONE = {"cancelled": "UPDATE task SET status = 'cancelled'", "deleted": "DELETE FROM task"}
+
+
+@pytest.mark.parametrize("sql", GONE.values(), ids=GONE)
+def test_a_task_that_is_cancelled_or_gone_gets_no_late_post(late, sql):
+    late.round("u1", CHANGES, Host(error=answer(502)))
+    late.conn.execute(sql)
+    host = Host()
+    assert late.later(host, LATER) == [] and late.not_posted() == 1
+
+
+def test_a_task_that_is_done_still_gets_its_last_review(late):
+    late.round("u1", APPROVE, Host(error=answer(502)))
+    late.conn.execute("UPDATE task SET status = 'done'")
+    assert review_post.to_retry(late.conn, datetime.fromisoformat(db.now()) + timedelta(seconds=LATER)) == [("p", "T-1")]
+    assert late.later(Host(), LATER) == ["Good now."]
+
+
+def test_a_stop_uses_up_no_try(late):
+    assert late.round("u1", CHANGES, Host(error=forge.Stopped())) == "held"
+    for _ in range(4):
+        late.later(Host(error=forge.Stopped()), LATER)
+    late.later(Host(down=answer(502)), LATER)
+    late.later(Host(down=answer(502)), LATER)
+    assert late.page() == [] and late.later(Host(), LATER) == ["Fix it."]  # the third try
 
 
 PASSES = {"502": answer(502), "408": answer(408), "429": answer(429), "rate-limit": answer(403, "secondary rate limit"),
@@ -190,7 +236,7 @@ def test_a_first_post_that_the_server_did_not_survive_is_looked_for_and_posted(l
     down = Host(down=answer(502))
     for _ in range(4):
         late.later(down, LATER)
-    assert late.not_posted() == 4 and "it failed 3 times" in late.page()[0]  # one for u1, and the cut-off one counts
+    assert late.ends("u2") == ["failed"] * 3 and "it failed 3 times" in late.page()[0]  # the cut-off one counts
 
 
 def test_a_late_round_makes_no_call_it_does_not_need(late):
@@ -206,9 +252,10 @@ def test_a_late_round_makes_no_call_it_does_not_need(late):
 
 
 def test_the_page_speaks_of_the_newest_round(late):
-    late.round("u1", CHANGES, Host(pr=None))
+    late.round("u1", CHANGES, "cut off")
     late.round("u2", {**APPROVE, "summary": "gh" + "p_" + "Fake0" * 8}, Host())
-    assert late.later(Host()) == ["Fix it."] and "has a credential" in late.page()[0]
+    review_post.drop_replaced(late.conn, "p", "T-1")
+    assert late.later(Host(), LATER) == [] and "has a credential" in late.page()[0]
 
 
 def test_moshpit_that_ends_in_each_try_stops_after_three(late):
@@ -232,15 +279,18 @@ def test_no_other_round_is_ever_posted_later(late):
     late.data.mkdir()
     cfg = late.data / "integrations.yaml"
     secret = {**CHANGES, "summary": "gh" + "p_" + "Fake0" * 8}
-    assert late.round("no-host", CHANGES, None) == "no_forge"
-    assert late.round("secret", secret, Host()) == "credential"
-    assert late.round("commit-not-known", CHANGES, Host(pr=None), commit=None) == "no_pr"
+    host = Host()
+    assert late.round("no-host", CHANGES, None) == "no_forge" and late.later(host, LATER) == []
+    assert late.round("secret", secret, Host()) == "credential" and late.later(host, LATER) == []
+    assert late.round("commit-not-known", CHANGES, Host(pr=None), commit=None) == "no_pr" and late.later(host, LATER) == []
     cfg.write_text("p: {review_posting: {enabled: false}}\n")
     assert late.round("off", CHANGES, Host()) == "disabled"
+    cfg.unlink()
+    assert late.later(host, LATER) == []
     cfg.write_text("p: {review_posting: {enabled: maybe}}\n")
     assert late.round("bad-config", CHANGES, Host()) == "invalid_config"
     cfg.unlink()
-    assert late.later(Host(), LATER) == []
+    assert late.later(host, LATER) == []
 
 
 STOPS = {"kill": lambda c: stops.stop(c, "p", stops.PROJECT), "task": lambda c: stops.stop_work(c, "p", "T-1"),
@@ -289,16 +339,14 @@ def test_github_gets_the_reviewed_commit_and_a_text_that_covers_no_newer_one(lat
     assert sent["comments"] == [] and "`a.py:2` Rename it." in sent["body"]  # its line can be another one by now
 
 
-def test_a_late_approval_resolves_the_threads_of_older_rounds_only(late):
+def test_a_late_approval_resolves_the_threads_of_the_rounds_before_it(late):
     host = Host()
     late.round("u0", CHANGES, host)
     late.round("u1", APPROVE, Host(pr=None))
-    late.round("u2", CHANGES, host)
-    assert late.later(host) == ["Fix it.", "Fix it.", "Good now."] and host.resolved == [(5, [501])]
+    assert late.later(host) == ["Fix it.", "Good now."] and host.resolved == [(5, [501])]
 
 
-def test_a_new_round_takes_the_waiting_one_along_and_in_front(build_flow):  # noqa: F811
-    """Also where a person pushes and opens the pull request: moshpit does not see that, the next review does."""
+def test_a_new_round_goes_out_and_the_waiting_one_before_it_is_dropped(build_flow):  # noqa: F811
     f, host, rounds = build_flow, Host(pr=None), []
     f.c.app.state.flow.forge_for = lambda project, task: host
 
@@ -319,10 +367,12 @@ def test_a_new_round_takes_the_waiting_one_along_and_in_front(build_flow):  # no
     ids = f.plan_and_approve_specs()
     f.until(lambda: f.task(ids[0])["status"] == "ready", "ready")
     f.ok(f.post("/build/dispatch"))
-    f.until(lambda: len(host.posted) == 2, "both rounds are posted")
-    [(_, one), (_, two)] = host.posted
-    assert (one["summary"], two["summary"]) == ("one", "two") and "late" not in two
-    assert f"Commit {one['late']} " in rounds[0]  # the commit that the reviewer was told to read
+    f.until(lambda: host.posted, "round two is posted")
+    f.until(lambda: not f.c.app.state.flow.background, "the steps are over")
+    [(_, two)] = host.posted
+    assert two["summary"] == "two" and "late" not in two
+    ends = [json.loads(r["detail"])["outcome"] for r in f.sql("SELECT detail FROM audit_event WHERE action = 'review not posted' ORDER BY id")]
+    assert ends == ["no_pr", "replaced"]
 
 
 @needs_sandbox
