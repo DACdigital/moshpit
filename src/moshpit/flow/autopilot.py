@@ -51,7 +51,7 @@ async def _design(flow: "FlowService", pid: str) -> None:
             return
         version = design.current_version(c, pid)
         g = _gate(c, pid, version) if version else None
-        rejected = bool(g) and g["status"] == "rejected" and g["decider_kind"] == "lead"  # the next version is due
+        rejected = g is not None and g["status"] == "rejected" and g["decider_kind"] == "lead"  # the next version is due
         step = "design_gate" if version and not rejected and design.finished(c, pid, version) else "design"
         if held(c, pid, step) or gave_up(c, pid, step) or mgr.role_busy(pid, "designer", or_idle=rejected):
             return
