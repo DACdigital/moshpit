@@ -35,6 +35,7 @@ export function CrewCard({ a, d, onOpen }: { a: Agent; d: ProjectDetail; onOpen?
   const role = d.roles.find((r) => r.id === a.role_id)
   const st = stateOf(a.status, a.started_at, a.step)
   const info = st ? STATE_INFO[st] : undefined
+  const stale = a.status === 'stale'
   return (
     <div className={`card m ${st === 'stuck' ? 'stuck' : ''} ${role?.id === 'agentic-engineer' ? 'se' : ''}`} tabIndex={onOpen ? undefined : 0}
       title={`${a.stage_name}: ${role?.name ?? a.role_id}${role?.band_name ? ` (${role.band_name})` : ''}`}>
@@ -48,13 +49,14 @@ export function CrewCard({ a, d, onOpen }: { a: Agent; d: ProjectDetail; onOpen?
         </div>
         <div className="sub">
           <span>{a.id}</span>
-          <span title={info ? `${info.name}: ${info.plain}` : 'Off stage: idle, no run yet'}>{info ? info.plain : 'idle'}</span>
+          <span title={info ? `${info.name}: ${info.plain}` : 'Off stage: idle, no run yet'}>{stale ? 'stale' : info ? info.plain : 'idle'}</span>
           {a.task_id && <span>on {a.task_id}</span>}
         </div>
         <div className="sub" title="The model this agent runs on">
           <span>{a.runs_on?.startsWith('local:') ? `local: ${a.runs_on.slice(6)}/${localModel(a.model ?? role?.model)}` : 'Claude seat'}</span>
         </div>
-        {a.step && a.step !== 'idle' && st && <div className="ln">{a.step}</div>}
+        {stale && <div className="ln">No process is behind its run. Stop the run to clear this.</div>}
+        {!stale && a.step && a.step !== 'idle' && st && <div className="ln">{a.step}</div>}
         {a.status === 'paused' && (a.step ?? '').startsWith(RESTART_STEP) && <ResumeButton a={a} pid={d.id} />}
       </div>
     </div>

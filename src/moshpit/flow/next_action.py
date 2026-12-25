@@ -133,8 +133,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     open_ap = [dict(r) | {"payload": json.loads(r["payload"] or "{}")} for r in conn.execute(
         "SELECT * FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'human' ORDER BY rowid", (pid,))]
     role_of = {r["id"]: r["role_id"] for r in conn.execute("SELECT id, role_id FROM agent WHERE project_id = ?", (pid,))}
-    running = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND status IN ('starting', 'running')",
-                           (pid,)).fetchone()[0]
+    stale = mgr.stale_agents(conn, pid) if mgr is not None else set()
+    running = sum(r["id"] not in stale for r in conn.execute(
+        "SELECT id FROM agent WHERE project_id = ? AND status IN ('starting', 'running')", (pid,)))
     queued = sum(1 for e in mgr.queue if e.project_id == pid) if mgr is not None else 0
     flow = getattr(mgr, "flow", None) if mgr is not None else None
     checking = sorted((t, k) for (p_, t), k in dict(getattr(flow, "checking", None) or {}).items() if p_ == pid)
