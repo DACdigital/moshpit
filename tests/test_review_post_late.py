@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from moshpit import audit, db, stops
-from moshpit.integrations import forge, review_post
+from moshpit.integrations import config, forge, review_post
 from tests.forge_helpers import scoped_github, scoped_gitlab
 from tests.flow_env import commit_in
 from tests.test_flow import GOOD_ADD, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
@@ -67,8 +67,9 @@ def late(proj, tmp_path):  # noqa: F811
             review_post.post_late(proj, self.data, "p", "T-1", lambda: host, now)
             return [r["summary"] for _, r in getattr(host, "posted", [])]
 
-        def page(self):
-            return [n["text"] for n in review_post.not_posted(proj, "p")]
+        def page(self, days=0):
+            now = datetime.fromisoformat(db.now()) + timedelta(days=days)
+            return [n["text"] for n in review_post.not_posted(proj, "p", now)]
 
         def ends(self, uid):
             """How each try of the round ended."""
@@ -78,6 +79,19 @@ def late(proj, tmp_path):  # noqa: F811
         def not_posted(self):
             return len(self.ends("u1"))
     return Late()
+
+
+def copy_row(conn, table, **new):
+    """One more row like the first one of the table, with `new` in it."""
+    row = {**dict(conn.execute(f"SELECT * FROM {table} LIMIT 1").fetchone()), **new}
+    conn.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+
+
+def copy_project(conn, pid):
+    """Project `pid` with the first task and the first review."""
+    copy_row(conn, "project", id=pid, uid=f"{pid}-uid")
+    copy_row(conn, "task", project_id=pid, uid=f"{pid}-task")
+    copy_row(conn, "review", project_id=pid, uid=f"{pid}-review")
 
 
 def answer(status, text=""):
@@ -258,6 +272,65 @@ def test_a_late_round_makes_no_call_it_does_not_need(late):
         return no if stdin else subprocess.CompletedProcess(argv, 0, '[{"number": 5}]' if argv[1] == "pr" else "[[]]", "")
     late.later(scoped_github(gh))
     assert calls == ["list", "reviews", "reviews POST"]  # no list of files, and the same text is not sent twice
+
+
+@pytest.mark.parametrize("wrong", ["false", "off", "[]", "{enabled: 1}", "{enable: false}"])
+def test_a_wrong_form_of_the_switch_stops_nothing_once_it_is_repaired(late, wrong):
+    late.round("u1", CHANGES, Host())
+    cfg = config.data_dir_of(late.conn) / "integrations.yaml"
+    cfg.write_text(f"p: {{review_posting: {wrong}}}\n")
+    assert review_post.reply_fixed(late.conn, "p", "T-1", SHA, "feat", Host()) == {"replied": 0}
+    [row] = late.conn.execute("SELECT detail FROM audit_event WHERE action = 'review not posted'")
+    assert json.loads(row["detail"]).keys() == {"outcome", "error"}  # the row names no review
+    assert late.page() == []
+    cfg.unlink()
+    assert late.round("u2", APPROVE, Host(error=answer(502))) == "failed"
+    assert review_post.to_retry(late.conn, datetime.fromisoformat(db.now()) + timedelta(seconds=LATER)) == [("p", "T-1")]
+    assert late.later(Host(), LATER) == ["Good now."] and late.page() == []
+
+
+def test_a_project_whose_audit_log_cannot_be_read_does_not_stop_the_retries_of_another(late):
+    late.round("u1", CHANGES, Host(error=answer(502)))
+    copy_project(late.conn, "a")
+    late.conn.execute("INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id, detail, created_at)"
+                      " VALUES ('bad', 'a', ?, 'moshpit', 'moshpit', 'review not posted', 'task', 'T-1', '{', ?)", (db.now(), db.now()))
+    assert review_post.to_retry(late.conn, datetime.fromisoformat(db.now()) + timedelta(seconds=LATER)) == [("p", "T-1")]
+
+
+@pytest.mark.parametrize("why", ["refused", "three times", "credential"])
+def test_the_page_tells_of_a_done_task_too_but_not_for_ever(late, why):
+    if why == "credential":
+        late.round("u1", {**APPROVE, "summary": "gh" + "p_" + "Fake0" * 8}, Host())
+    else:
+        late.round("u1", APPROVE, Host(error=answer(403 if why == "refused" else 502)))
+    late.conn.execute("UPDATE task SET status = 'done'")
+    if why == "three times":
+        assert late.page() == []
+        for _ in range(2):
+            late.later(Host(error=answer(502)), LATER)
+    assert len(late.page()) == len(late.page(days=6)) == 1 and late.page(days=8) == []
+    late.conn.execute("UPDATE task SET status = 'review'")
+    assert len(late.page(days=8)) == 1  # work goes on: it stays
+    late.conn.execute("UPDATE task SET status = 'cancelled'")
+    assert late.page() == []
+
+
+def test_a_stop_after_the_post_leaves_no_note_that_it_was_not_posted(late):
+    late.round("u1", CHANGES, Host())
+    stops.stop(late.conn, "p", stops.PROJECT)
+    late.conn.commit()
+    assert review_post.post_round(late.conn, late.data, "p", "T-1", "u1", CHANGES, "feat", Host()) == {"outcome": "held"}
+    assert late.ends("u1") == []
+
+
+def test_the_page_reads_the_audit_log_once_however_many_tasks_there_are(late):
+    late.round("u1", CHANGES, Host(error=answer(403)))
+    for i in range(2, 6):
+        copy_row(late.conn, "task", id=f"T-{i}", uid=f"t{i}", branch=f"b{i}")
+    late.conn.commit()
+    reads = []
+    late.conn.set_trace_callback(lambda sql: reads.append(sql) if "FROM audit_event" in sql else None)
+    assert len(late.page()) == 1 and len(reads) == 1
 
 
 def test_the_page_speaks_of_the_newest_round(late):
