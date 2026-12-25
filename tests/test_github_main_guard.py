@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -291,11 +292,11 @@ def test_names_from_outside_are_cleaned_and_few(g, folder):  # noqa: F811
 
 def test_a_path_in_an_error_is_not_on_the_page(g, monkeypatch):  # noqa: F811
     def broken(*args):
-        raise GateError(409, "MERGE_CHECK_ERROR", f"git cannot read {g.work}/x and /home/fake/y")
+        raise GateError(409, "MERGE_CHECK_ERROR", f"git cannot read {g.work}/x and {Path.home()}/y")
     monkeypatch.setattr(merge_guard, "preview", broken)
     g.on_github({"a.txt": "a\n"})
     assert g.take()["code"] == "MERGE_CHECK_ERROR" and "git cannot read" in g.note() and str(g.work) not in g.note()
-    assert "/home/fake" not in g.note()
+    assert str(Path.home()) not in g.note()
 
 
 # ---------------------------------------------------------------- dependency files: as in a local merge, once per content
