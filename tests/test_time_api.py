@@ -201,3 +201,15 @@ def test_a_task_marked_done_again_counts_in_the_period_of_the_last_mark(client):
             detail='{"to": "done"}', created_at="t")
     body = client.get("/v1/projects/demo/time?period=24h").json()
     assert (body["crew"]["tasks_done"], body["previous"]["crew"]["tasks_done"]) == (1, 0)
+
+
+def test_review_figures_and_tokens_are_those_of_the_period(client):
+    for tid, hours, spent in (("T-1", 48, 1000), ("T-2", 2, 7)):
+        task(client, tid)
+        recent(client, f"A-05.{tid}", "A-05", hours, 100, task_id=tid)
+        client.db.execute("UPDATE run SET tokens_in = ?, tokens_out = 3 WHERE id = ?", (spent, f"A-05.{tid}"))
+        add(client, "review", uid=tid, task_id=tid, verdict="approve" if tid == "T-2" else "changes",
+            created_at=(datetime.now(UTC) - timedelta(hours=hours - 1)).isoformat())
+    mine = client.get("/v1/projects/demo/time?period=24h").json()["agents"][0]
+    assert (mine["reviewed_tasks"], mine["review_rounds"], mine["first_pass"]) == (1, 1, 1)
+    assert (mine["tokens_in"], mine["tokens_out"]) == (7, 3)
