@@ -1,10 +1,10 @@
 """How a run's records split its time: each second has one kind, and nothing is guessed."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from moshpit.run_time import Wait, split
 
-T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+T0 = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def at(s):

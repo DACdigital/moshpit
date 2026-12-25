@@ -101,7 +101,7 @@ def _flatten(start: int, end: int, intervals: list) -> list[tuple[int, int, str]
     active: list[tuple[int, int, str]] = []  # (rank, end, kind)
     out: list[tuple[int, int, str]] = []
     n = 0
-    for a, b in zip(points, points[1:]):
+    for a, b in zip(points, points[1:], strict=False):
         while n < len(intervals) and intervals[n][0] <= a:
             heapq.heappush(active, (intervals[n][2], intervals[n][1], intervals[n][3]))
             n += 1
