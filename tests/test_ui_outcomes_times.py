@@ -21,7 +21,8 @@ DESKTOP = {"width": 1280, "height": 900}
 
 def open_page_tz(browser, base_url, path, viewport, tz=TZ):
     """open_page of test_ui_mobile with a fixed browser time zone, which that helper cannot set."""
-    ctx = browser.new_context(viewport=viewport, is_mobile=True, has_touch=True, timezone_id=tz)
+    mobile = viewport == PHONE
+    ctx = browser.new_context(viewport=viewport, is_mobile=mobile, has_touch=mobile, timezone_id=tz)
     page = ctx.new_page()
     page.goto(f"{base_url}/#{path}")
     page.wait_for_selector("main.content *")
