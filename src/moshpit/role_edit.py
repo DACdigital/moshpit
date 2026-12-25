@@ -1,6 +1,7 @@
 """An agent proposes a new role, or a new definition of one. The `role` gate decides.
 
-`proposal` checks the definition and writes nothing. A role with more tools or budget than the proposing agent's own role
+`proposal` checks the definition and writes nothing. `apply` writes the file and commits it, in the transaction of the
+decision, the way `prompt_edit` saves a text. A role with more tools or budget than the proposing agent's own role
 needs a person, whatever the gate rules and the autonomy mode say."""
 
 import hashlib
@@ -14,11 +15,13 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from moshpit import prompt_edit
-from moshpit.flow.gitio import REPO_LOCK, GitReadError, head_blob
+from moshpit import audit, db, prompt_edit
+from moshpit.flow.gitio import (REPO_LOCK, GitReadError, branch_sha, clean_error, commit_paths, git, head_blob,
+                                 restore_file)
 from moshpit.gates.errors import GateError
 from moshpit.loader import RoleDef
-from moshpit.safe_read import ReadError, read_bytes_under
+from moshpit.safe_read import ReadError, read_bytes_under, write_bytes_under
+from moshpit.sync import add_role_row
 
 FOLDER = (".moshpit", "roles")
 KEPT = ("eval_command", "gates")  # a command to run and gate rules: a person writes those in the file
@@ -157,3 +160,39 @@ def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str
         raise GateError(409, "ROLE_SAME", "The role is already like this.")
     return {"id": oid, "text": text, "base": None if old is None else hashlib.sha256(old.encode()).hexdigest(),
             "diff": prompt_edit.difference(shown, text), "why_person": needs_person(conn, pid, agent_id, role)}
+
+
+def apply(conn: sqlite3.Connection, a: dict[str, Any], *, actor_type: str, actor_id: str) -> None:
+    """Write, commit and load the role of an approved proposal, in the transaction of the decision."""
+    p, pid = a["payload"]["new_role"], a["project_id"]
+    oid, rel = p["id"], _rel(p["id"])
+    project = prompt_edit._project(conn, pid)
+    repo, role = Path(project["repo_path"]), _parse(p["text"])
+    if actor_type != "human" and (why := needs_person(conn, pid, a["agent_id"], role)):  # checked again: rights move
+        raise GateError(403, "HUMAN_ONLY", f"only a person can approve this role: {'; '.join(why)}")
+    _rule_sets_exist(conn, pid, role)
+    with REPO_LOCK:
+        prompt_edit._on_main(project)
+        old = _committed(repo, oid)
+        if old != p["text"]:  # equal: an earlier save reached git and not the database
+            if (None if old is None else hashlib.sha256(old.encode()).hexdigest()) != p["base"]:
+                raise GateError(409, "ROLE_CHANGED", "The role file changed since the proposal, so it was not saved. "
+                                                     "Reject it: the agent can propose again.")
+            try:
+                write_bytes_under(repo, FOLDER, f"{oid}.md", p["text"].encode())
+                if commit_paths(repo, [rel], f"Save role {oid}") is None:
+                    raise GateError(409, "NOTHING_COMMITTED", "git saw no change")
+            except Exception as e:
+                restore_file(repo, rel, None if old is None else old.encode())  # never raises
+                raise GateError(409, "ROLE_NOT_SAVED", f"Saving failed: {clean_error(e, repo)}") from None
+        commit = branch_sha(repo, project["main_branch"])
+        synced = project["synced_commit"]
+        if synced:  # move it only when this file is all that changed in the definition
+            r = git(repo, "diff", "--name-only", "--no-renames", synced, commit, "--", ".moshpit", check=False)
+            if r.returncode == 0 and set(r.stdout.splitlines()) <= {rel}:
+                conn.execute("UPDATE project SET synced_commit = ? WHERE id = ?", (commit, pid))
+        conn.execute("DELETE FROM role WHERE project_id = ? AND id = ?", (pid, oid))
+        add_role_row(conn, pid, role, db.now())
+    audit.record(conn, pid, "saved role", "role", oid,
+                 {"file": rel, "commit": commit, "approval": a["id"], "proposed_by": a["agent_id"]},
+                 actor_type=actor_type, actor_id=actor_id)

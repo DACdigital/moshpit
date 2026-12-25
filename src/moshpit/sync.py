@@ -8,7 +8,7 @@ from pathlib import Path
 from moshpit import audit, commands, db
 from moshpit.db import dumps, new_uid, now
 from moshpit.flow.gitio import REPO_LOCK, git
-from moshpit.loader import Definition, LoadError, load_definition
+from moshpit.loader import Definition, LoadError, RoleDef, load_definition
 from moshpit.project_types import dump_stored
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.template import head_commit
@@ -235,16 +235,20 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
     pid = d.project.id
     conn.execute("DELETE FROM role WHERE project_id = ?", (pid,))
     for r in d.roles.values():
-        conn.execute(
-            "INSERT INTO role (project_id, id, uid, name, label, band_name, status, created_by,"
-            " avatar_family, worker, model, purpose, mode, tools, mcp_servers, budget, rule_sets,"
-            " context, gates, prompt, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (pid, r.id, new_uid(), r.name, r.label, r.band_name, r.status, r.created_by,
-             dumps(r.avatar_family.model_dump(exclude_none=True)), r.worker, r.model, r.purpose, r.mode,
-             dumps(r.tools.model_dump()), dumps(r.mcp_servers), dumps(r.budget.model_dump(exclude_none=True)),
-             dumps(r.rule_sets), dumps(r.context.model_dump()),
-             dumps({k: v.model_dump(exclude_none=True) for k, v in r.gates.items()}), r.prompt, ts),
-        )
+        add_role_row(conn, pid, r, ts)
+
+
+def add_role_row(conn, pid: str, r: RoleDef, ts: str) -> None:
+    conn.execute(
+        "INSERT INTO role (project_id, id, uid, name, label, band_name, status, created_by,"
+        " avatar_family, worker, model, purpose, mode, tools, mcp_servers, budget, rule_sets,"
+        " context, gates, prompt, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, r.id, new_uid(), r.name, r.label, r.band_name, r.status, r.created_by,
+         dumps(r.avatar_family.model_dump(exclude_none=True)), r.worker, r.model, r.purpose, r.mode,
+         dumps(r.tools.model_dump()), dumps(r.mcp_servers), dumps(r.budget.model_dump(exclude_none=True)),
+         dumps(r.rule_sets), dumps(r.context.model_dump()),
+         dumps({k: v.model_dump(exclude_none=True) for k, v in r.gates.items()}), r.prompt, ts),
+    )
 
 
 def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None, committed_files: set[str]) -> None:
