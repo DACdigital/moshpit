@@ -1058,8 +1058,7 @@ class FlowService:
         mgr = self.get_mgr()
         live = mgr.live.get((pid, run_id))
         if live and not live.turn_active and not live.done:  # a message may have started a turn meanwhile
-            with contextlib.suppress(RunError):
-                await mgr.stop(pid, run_id, by_moshpit=True)
+            await mgr.stop(pid, run_id, by_moshpit=True)
 
     def on_run_failed(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
         """A run crashed or did not start: in the autonomous flow a designer's is a failed try."""

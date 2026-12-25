@@ -2402,7 +2402,9 @@ class RunManager:
             await asyncio.sleep(self.done_grace)
             if (live.project_id, live.run_id) in self.live and not live.paused:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
+                settled = not (live.cut_by_person or live.exit_reason or live.asks)
                 await self._complete(live)
+                self._design_turn_over(live, settled, False)  # not even the interrupt may bring a turn end
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)
