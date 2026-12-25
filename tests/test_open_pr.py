@@ -24,10 +24,12 @@ FORGE = {"kind": "github", "host": "github.com", "token": "acme", "approved": {"
 FAKE_KEY = "gh" + "p_" + "Fake0" * 8
 
 
-def configure(data, pid, key, forge=FORGE, **push):  # noqa: F811
+def configure(data, pid, key, forge=FORGE, review_posting=True, **push):  # noqa: F811
     (data / "known_hosts" / pid).write_text(f"github.com ssh-ed25519 {BLOB}\n")
     write_token(data)
     section = {"push": {"remote": REMOTE, "key": key, **push}, **({"forge": forge} if forge else {})}
+    if not review_posting:
+        section["review_posting"] = {"enabled": False}
     (data / "integrations.yaml").write_text(yaml.safe_dump({pid: section}))
 
 
@@ -254,7 +256,8 @@ def test_a_run_that_ends_opens_the_pull_request_and_a_kill_only_delays_it(forge,
                 c.commit()
         return gh(argv, **k)
     flow.pr_runner = runner
-    configure(forge.data, "demo", forge.key)
+    # The review is posted beside the push, with the same `gh`: it could make the first call and stop the project.
+    configure(forge.data, "demo", forge.key, review_posting=False)
     f.ok(f.c.put("/v1/projects/demo/autonomy", json={"autonomy": "autonomous"}))
     tid = build_one(f)[0]
     f.until(lambda: forge.held(), "the step waits")

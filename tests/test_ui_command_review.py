@@ -17,7 +17,6 @@ from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 CHANGED = "This proposal changed since you opened it"
-BLOCKED = "Agents run without the sandbox, so commands cannot be accepted. Start moshpit with the sandbox on."
 
 
 @pytest.fixture(scope="module")
@@ -249,15 +248,6 @@ def test_repository_texts_that_cannot_be_a_command_are_named_as_skipped(server, 
     assert card.get_by_role("button").count() == 0
 
 
-def test_with_the_sandbox_off_the_card_says_why_and_cannot_adopt(server, open_home, monkeypatch):
-    change(server[1], propose=[("setup", "uv sync")])
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    _, card = open_home()
-    card.get_by_text(BLOCKED).wait_for()
-    assert card.get_by_role("button", name="Adopt setup").is_disabled()
-    assert card.locator(".cmd-line").inner_text() == "uv sync"
-
-
 def test_a_list_that_cannot_be_loaded_is_said_not_hidden(server, open_home):
     change(server[1], propose=[("setup", "uv sync")])
     page, _ = open_home()
@@ -337,16 +327,6 @@ def test_a_removal_that_is_refused_is_said(server, open_home):
     card.get_by_role("button", name="Remove test").click()
     card.get_by_role("button", name="Yes, remove test").click()
     page.get_by_role("alert").filter(has_text="Not removed. no accepted command has this name").wait_for()
-
-
-def test_with_the_sandbox_off_nothing_can_be_removed_and_the_card_says_why(server, open_home, monkeypatch):
-    change(server[1])
-    accept(server[1], "setup", "uv", "sync")
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    page, _ = open_home()
-    card = page.get_by_role("region", name="Accepted commands")
-    card.get_by_text(BLOCKED).wait_for()
-    assert card.get_by_role("button", name="Remove setup").is_disabled()
 
 
 def test_a_change_made_in_another_window_shows_at_once(server, open_home):

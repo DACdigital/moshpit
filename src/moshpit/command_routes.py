@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from moshpit import commands, db
 from moshpit.flow.discovery import publish
-from moshpit.fs_routes import refuse_unless_operator_ui, sandbox_off_message
+from moshpit.fs_routes import refuse_unless_operator_ui
 
 router = APIRouter(prefix="/v1/projects/{pid}/commands")
 
@@ -42,20 +42,20 @@ def _missing(conn: sqlite3.Connection, pid: str) -> JSONResponse | None:
 @router.get("", response_model=None)
 def list_commands(pid: str, request: Request) -> dict | JSONResponse:
     """`proposals` wait for the operator; `accepted` are in force (`dropped`: the repository no longer has it);
-    `skipped` are repository texts that cannot be a command; `blocked` says why nothing can be changed now, or is null."""
-    refused = refuse_unless_operator_ui(request, writes_commands=False)
+    `skipped` are repository texts that cannot be a command."""
+    refused = refuse_unless_operator_ui(request)
     if refused:
         return refused
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
         return _missing(conn, pid) or {"proposals": commands.pending(conn, pid),
                                        "accepted": commands.accepted(conn, pid),
-                                       "skipped": commands.skipped(conn, pid), "blocked": sandbox_off_message()}
+                                       "skipped": commands.skipped(conn, pid)}
 
 
 def _change(pid: str, name: str, request: Request,
             change: Callable[[sqlite3.Connection], dict]) -> dict | JSONResponse:
     """Guard, change, commit, and tell the open screens and the dispatcher."""
-    refused = refuse_unless_operator_ui(request, writes_commands=True)
+    refused = refuse_unless_operator_ui(request)
     if refused:
         return refused
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:

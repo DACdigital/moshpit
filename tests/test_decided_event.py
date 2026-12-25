@@ -6,6 +6,7 @@ import pytest
 
 from moshpit.flow import po
 from tests.test_control_mcp import Mcp
+from tests.raised_gates import open_gate
 
 QUESTIONS = [{"text": "Which database should we use?"}, {"text": "Which port does it listen on?"}]
 ANSWERS = {"Which database should we use?": "SQLite", "Which port does it listen on?": "9090"}
@@ -33,8 +34,8 @@ def decisions_at_the_event(f, monkeypatch) -> list[list[str]]:
 
 
 def ask(f, payload=None) -> str:
-    r = f.post("/approvals", {"gate": "stuck", "title": "Question: ask", "payload": payload or {"questions": QUESTIONS, "kind": "how"}})
-    return f.ok(r, 201)["id"]
+    payload = payload or {"questions": QUESTIONS, "kind": "how"}
+    return open_gate(f.c.app, "stuck", "Question: ask", payload=payload)["id"]
 
 
 def by_human(f, aid):
@@ -63,7 +64,7 @@ def test_every_decision_is_recorded_when_the_decided_event_is_sent(flow_api, mon
 
 def test_a_remembered_approval_is_recorded_when_the_decided_event_is_sent(flow_api, monkeypatch):
     f = flow_api
-    aid = f.ok(f.post("/approvals", {"gate": "spec", "title": "A spec", "action": "x"}), 201)["id"]
+    aid = open_gate(f.c.app, gate="spec", title="A spec", action="x")["id"]
     seen = decisions_at_the_event(f, monkeypatch)
     out = f.ok(f.decide(aid, "approve", note="fine", covers="spec T-1"))
     assert out["effects"]["decision"]["covers"]

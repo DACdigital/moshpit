@@ -336,7 +336,7 @@ def _project(conn: sqlite3.Connection, pid: str) -> sqlite3.Row:
 
 @router.get("", response_model=None)
 def get_prompt(pid: str, kind: Kind, oid: str, request: Request) -> dict[str, Any] | JSONResponse:
-    if refused := refuse_unless_operator_ui(request, writes_commands=False):
+    if refused := refuse_unless_operator_ui(request):
         return refused
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
         return view(conn, _project(conn, pid), kind, oid)
@@ -345,7 +345,7 @@ def get_prompt(pid: str, kind: Kind, oid: str, request: Request) -> dict[str, An
 @router.post("/preview", response_model=None)
 def preview(pid: str, kind: Kind, oid: str, body: Preview, request: Request) -> dict[str, Any] | JSONResponse:
     """The difference a save of this text would make. Writes nothing."""
-    if refused := refuse_unless_operator_ui(request, writes_commands=False):
+    if refused := refuse_unless_operator_ui(request):
         return refused
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
         project = _project(conn, pid)
@@ -359,7 +359,7 @@ def preview(pid: str, kind: Kind, oid: str, body: Preview, request: Request) -> 
 @router.put("", response_model=None)
 def put_prompt(pid: str, kind: Kind, oid: str, body: Save, request: Request) -> dict[str, Any] | JSONResponse:
     """Save the text. Answers with the new view."""
-    if refused := refuse_unless_operator_ui(request, writes_commands=False):
+    if refused := refuse_unless_operator_ui(request):
         return refused
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
         project = _project(conn, pid)

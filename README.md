@@ -18,7 +18,7 @@ You need:
 - git 2.43 or newer (the range CI tests).
 - Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
 - [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below). Runs use the CLI that `uv sync` installs, or the `claude` on your `PATH` if there is none. It must be 2.1.299 or newer: no run starts on an older one.
-- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
+- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. moshpit checks the sandbox tools at start: while one is missing, no run starts, and the log and a banner on every page say so. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
 
 macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
 
@@ -78,9 +78,9 @@ The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
 Each agent run gets its own temporary folder (`TMPDIR`) under `<data dir>-scratch` (by default `~/.moshpit-scratch`). moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep the data dir near the top of your home.
 
-The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; with the Bash sandbox on, another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
+The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
 
-With the Bash sandbox on, agent Bash reads only:
+Agent Bash reads only:
 
 - the system folders: `/usr`, `/opt`, `/etc`, `/bin`, `/sbin` and `/lib*`
 - the run's worktree and the repo's `.git`, or the main checkout for a run without a task
@@ -130,7 +130,6 @@ Main settings, all optional:
 | `MOSHPIT_CONFIG` | User config file outside any repo (default `~/.moshpit/config.yaml`). `hygiene: {no_ai_attribution: true}` makes the merge check and the reviewer block AI attribution in commit messages. Off by default. A project can set the same key in `.moshpit/project.yaml`, and the project value wins. Build output, home paths and OS user names are always blocked |
 | `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
 | `MOSHPIT_EXTRA_PATH` | Extra folders to search for tools the Bash sandbox needs (bwrap, socat), split by `:` |
-| `MOSHPIT_BASH_SANDBOX` | `0` runs agent Bash without the sandbox. moshpit checks the sandbox tools at start: if one is missing or the sandbox is off, the log and a banner on every page say so. While a tool is missing, no run starts |
 
 ## Main concepts
 
@@ -146,11 +145,11 @@ Main settings, all optional:
 
 `GET /v1/projects/{id}/next` always gives the one next action for a human.
 
-**Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
+**Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. An allow rule (`auto`, or a role's Bash pattern) covers a command of several parts only when every part matches one, and nothing that moshpit cannot read for certain, such as a heredoc or `$(...)`; a rule that names a chain counts only for that exact text, without `*`. Beside a `deny` or `human` Bash rule, a command whose name is not written plainly (built by the shell, run through `eval`, a wrapper with options) is not `auto`. A rule names commands, so it cannot see what a program such as `xargs`, `find -exec` or `python -c`, or a shell builtin such as `hash` or `let`, runs for itself. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
 
 Gate rules on Bash commands match each simple command in the text: `Bash(git push*)` also matches `cd web && git push`. A heredoc body or a quoted argument, such as a commit message, does not count.
 
-When you approve a risky call, a spec, a merge or a budget gate, you can tick "Remember". This writes a decision with a `Covers:` line, for example `risky Bash(npm install*)` or `spec T-35`. From then on, a gate it covers is approved at once, and the approval says "Answered by D-n". To stop that, replace the decision in the inbox. A cover must be narrow: one command (with its subcommand) or one task or spec, never a wider wildcard. Decisions made by the lead agent never cover gates, and gates that are always the human's (proposals, new dependencies, blocking questions) are never covered. When several specs wait, "Review specs" shows all of them with their diffs on one page.
+When you approve a risky call, a spec or a merge, you can tick "Remember". This writes a decision with a `Covers:` line, for example `risky Bash(npm install*)` or `spec T-35`. From then on, a gate it covers is approved at once, and the approval says "Answered by D-n". To stop that, replace the decision in the inbox. A cover must be narrow: one command (with its subcommand) or one task or spec, never a wider wildcard. Decisions made by the lead agent never cover gates, and gates that are always the human's (proposals, new dependencies, blocking questions) are never covered. When several specs wait, "Review specs" shows all of them with their diffs on one page.
 
 An approval with an exception is a decision too. A merge that touches files outside the owns of its task, or a note with `exception: scope`, `exception: spec` or `exception: hours`, writes a decision of the kind `exception`. It names the approval, the kinds, who decided and under which authority (product owner, `mcp_can_decide`, lead mode, gate policy, or the decision that covers it). Gates approved at once by gate policy get an entry too. A reject gets nothing, and deciding the same approval twice does not write a second entry.
 
@@ -244,7 +243,7 @@ my-project:
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
-- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the merge gate of the task opens.
   - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
   - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
   - The title and the description of the task are sent. A credential in them stops the step.

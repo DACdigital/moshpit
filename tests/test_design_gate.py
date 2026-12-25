@@ -195,20 +195,6 @@ def test_the_plan_is_not_written_outside_build(flow):
     assert not f.sql("SELECT 1 FROM roadmap_item") and not (f.repo / ".moshpit/roadmap.yaml").exists()
 
 
-@pytest.mark.parametrize("payload", [{}, {"phase_id": "design"}, {"version": 1}, {"version": "1"}])
-def test_the_design_gate_has_one_way_in(flow, payload):
-    f = flow
-    r = f.post("/approvals", {"gate": "phase", "title": "t", "payload": payload})
-    assert r.status_code == 409 and r.json()["error"]["code"] == "USE_DESIGN_APPROVE", r.text
-    assert f.phase()["design"] == "active"
-    assert [a["payload"]["phase_id"] for a in f.approvals("phase")] == []
-
-
-def test_another_phase_gate_is_not_refused_as_the_design_gate(flow):
-    r = flow.post("/approvals", {"gate": "phase", "title": "t", "payload": {"phase_id": "discovery"}})
-    assert r.json()["error"]["code"] == "PHASE_NOT_ACTIVE", r.text
-
-
 def test_two_screens_saved_at_once_are_both_listed(flow, monkeypatch):
     f = flow
     both = threading.Barrier(2, timeout=WAIT_S)
@@ -285,6 +271,7 @@ def test_a_planner_not_yet_up_does_not_survive_the_reverse(flow, at):
         t.join(WAIT_S)
     if at == "queued":
         assert not mgr.queued(PID)
+        assert [r["status"] for r in f.sql("SELECT status FROM agent WHERE role_id = 'planner'")] == ["stopped"]
         mgr.global_cap = None
     else:
         f.until(lambda: f.get(f"/runs/{started[0]['id']}").json()["status"] == "interrupted", "planner stopped")
@@ -305,7 +292,8 @@ def test_reversing_another_approval_leaves_the_planner(flow):
     f.script.on["planner"] = planner
     f.ok(f.post("/planning/start"), 201)
     try:
-        spec = f.ok(f.post("/approvals", {"gate": "spec", "title": "t"}), 201)["id"]
+        with service(f).conn() as c:
+            spec = approvals.raise_gate(c, service(f).bus, PID, "spec", "t").approval["id"]
         approve_as_agent(f, spec)
         reverse(f, spec)
         f.get("/design")  # the loop has turned: a stop would have run

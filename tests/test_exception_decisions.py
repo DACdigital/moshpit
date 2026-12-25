@@ -15,6 +15,7 @@ from moshpit.flow import po
 from tests.conftest import run_git
 from tests.flow_env import make_api
 from tests.test_control_mcp import Mcp
+from tests.raised_gates import open_gate
 
 SEED = """# Decisions
 
@@ -47,7 +48,7 @@ def env(tmp_path, repo, monkeypatch):
 
 
 def raise_gate(f, gate, title, payload=None):
-    a = f.ok(f.post("/approvals", {"gate": gate, "title": title, "payload": payload or {}}), 201)
+    a = open_gate(f.c.app, gate=gate, title=title, payload=payload or {})
     assert a["status"] == "open", a
     return a
 

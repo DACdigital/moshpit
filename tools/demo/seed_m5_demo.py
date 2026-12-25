@@ -1,15 +1,18 @@
 """Seed a running moshpit with M5 demo data: questions, a proposal, a decision, advisor triggers. Invented content.
 
 Run: uv run python tools/demo/seed_m5_demo.py <base url> <repo dir> <db file>
-No model calls: it only uses the HTTP API and one insert for advisor triggers.
+No model calls: it uses the HTTP API, raises the gates in the database file (the API has no route for that)
+and inserts the advisor triggers.
 """
 
 import json
-import sqlite3
 import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+
+from moshpit import db as database
+from moshpit.gates import approvals
 
 
 def call(base: str, method: str, path: str, body: dict | None = None):
@@ -24,9 +27,10 @@ def main(base: str, repo: str, db: str) -> None:
     subprocess.run(["git", "init", "-q", repo], check=True)
     call(base, "POST", "/v1/projects", {"name": "Rowing log", "repo_path": repo, "id": "rowing", "create_repo": True})
     pp = "/v1/projects/rowing"
+    c = database.connect(db)
 
     def q(title: str, **p):
-        return call(base, "POST", pp + "/approvals", {"gate": "question", "title": title, "payload": p})
+        return approvals.raise_gate(c, None, "rowing", "question", title, payload=p).approval
 
     q("PO: Can a member cancel a booking after the slot starts?", question="Can a member cancel a booking after the slot starts?",
       context="The cancel flow of the invented rowing log. Late cancels leave a boat idle.", options=["Yes, at once", "No", "Only the captain"],
@@ -36,11 +40,10 @@ def main(base: str, repo: str, db: str) -> None:
     done = q("PO: Do we show boat names or numbers?", question="Do we show boat names or numbers?", context="Display only.",
              options=["Names", "Numbers"], recommendation="Names", blocking=False)
     call(base, "POST", f"{pp}/approvals/{done['id']}/decide", {"outcome": "answer", "answer": "Names", "note": ""})
-    call(base, "POST", pp + "/approvals", {"gate": "proposal", "title": "Cut: payments from phase 1", "payload": {
+    approvals.raise_gate(c, None, "rowing", "proposal", "Cut: payments from phase 1", payload={
         "kind": "cut", "title": "Drop payments from phase 1", "why": "Nobody asked for payments in Discovery and it doubles the setlist.",
         "effect_goal": "Phase 1 reaches the double-booking goal sooner.", "effect_cost": "About 18 hours less work.",
-        "effect_risk": "Members may ask for payments later.", "changes": ["Remove epic E-4 Payments", "Move FR-09 to the backlog"]}})
-    c = sqlite3.connect(db)
+        "effect_risk": "Members may ask for payments later.", "changes": ["Remove epic E-4 Payments", "Move FR-09 to the backlog"]})
     c.executemany("INSERT OR IGNORE INTO advisor_trigger (project_id, key, kind, reason, run_id, fired_at) VALUES ('rowing',?,?,?,NULL,?)", [
         ("t1", "phase", "Discovery was signed off", "2026-12-08T09:00:00+00:00"),
         ("t2", "cost", "Spend passed half of the budget", "2026-12-08T09:30:00+00:00"),

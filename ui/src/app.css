@@ -40,7 +40,6 @@
 .chip.danger { color: var(--danger); }
 .chip.warn { color: var(--amber); }
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
-.sandbox-warn.off { color: var(--amber); border-color: var(--amber); }
 .top.warn { flex-wrap: wrap; }
 .chip .hc { top: 36px; left: 0; width: 240px; }
 .chip:hover .hc, .chip:focus .hc { opacity: 1; transform: none; }

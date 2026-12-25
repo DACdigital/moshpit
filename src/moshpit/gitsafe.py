@@ -37,7 +37,7 @@ from pathlib import Path
 from moshpit import branchname, neutral
 from moshpit import sandbox
 from moshpit.privacy import DIFF_LIKE, NO_LFS_DOWNLOAD, NO_PROGRAMS, git_env, scrub_paths
-from moshpit.safe_read import make_dirs_under, read_text_safe, write_new_under
+from moshpit.safe_read import FileMissing, ReadError, make_dirs_under, read_bytes_under, read_text_safe, write_new_under
 
 
 # ---------------------------------------------------------------- the options of a call on a repo
@@ -169,6 +169,7 @@ def _ignore_names(repo: Path, env: Mapping[str, str]) -> set[str]:
 # start on the host.
 GIT_LFS = {"clean": ("git-lfs clean -- %f",), "smudge": ("git-lfs smudge -- %f", "git-lfs smudge --skip -- %f"),
            "process": ("git-lfs filter-process", "git-lfs filter-process --skip")}
+FOLDER_CONFIG_TIMEOUT = 20  # seconds to parse the config of an own task folder
 
 
 def _refuse(code: str, why: str, at: str, scope: str, origin: str, key: str, value: str | None = None,
@@ -344,17 +345,22 @@ def uses_lfs(repo: Path | str, main_branch: str, commit: str | None = None,
     return any("lfs" in _filters(text) for _, text, _, _ in sources)
 
 
-def _tree_files(repo: Path, branch: str, env: Mapping[str, str]) -> Iterator[tuple[str, str]]:
+def _tree_files(repo: Path, branch: str, env: Mapping[str, str], *, shown: str | None = None, links: bool = False,
+                limits: tuple[float, int] | None = None) -> Iterator[tuple[str, str]]:
     """(how to name it, text) of every `.gitattributes` committed on `branch`, which may be a full commit id; none
-    when there is no such branch."""
+    when there is no such branch. With `shown`, `branch` is a full ref and `shown` names it. `links`: of a linked one
+    too, its target the text, as git reads it once only the index holds it. `limits`: (seconds, bytes) for each git
+    call that reads the tree."""
     def out(*args: str) -> bytes:  # plumbing that reads: no hook, filter or driver runs
+        if limits:
+            return run_bounded(repo, *args, timeout=limits[0], max_output=limits[1])
         r = _read(repo, env, *args)
         r.check_returncode()
         return r.stdout
 
     ref = branch
     if not _SHA_RE.fullmatch(branch):
-        ref = f"refs/heads/{branch}"
+        ref = branch if shown else f"refs/heads/{branch}"
         found = _read(repo, env, "show-ref", "--verify", "-q", ref)
         common = _common_dir(repo)
         if found.returncode == 1 and not (common and os.path.lexists(common / ref)):
@@ -363,9 +369,61 @@ def _tree_files(repo: Path, branch: str, env: Mapping[str, str]) -> Iterator[tup
     for entry in out("ls-tree", "-r", "-z", "--full-tree", ref).split(b"\0"):
         meta, _, path = entry.partition(b"\t")
         # git reads no `.gitattributes` that is a link in the tree (mode 120000)
-        if path.rpartition(b"/")[2] == b".gitattributes" and meta.startswith(b"100"):
-            yield (f"`{os.fsdecode(path)}` on `{branch}`",
+        if path.rpartition(b"/")[2] == b".gitattributes" and meta.startswith((b"100", b"120") if links else b"100"):
+            yield (f"`{os.fsdecode(path)}` on `{shown or branch}`",
                    os.fsdecode(out("cat-file", "blob", os.fsdecode(meta.split()[2]))))
+
+
+def _own_folder_files(top: Path) -> Iterator[tuple[str, str]]:
+    """(how to name it, text) of every `.gitattributes` of the task folder `top` that has its own git dir, and of its
+    `.git/info/attributes`. An agent can write that git dir, so no git runs in the folder: these are plain file reads
+    that follow no link; a linked `.gitattributes` gives its target as the text, which git takes once it is staged. What
+    only the folder's index holds is not seen here: the take-over checks the commit made from it. A repository inside
+    the folder is read too."""
+    if top.is_symlink():
+        raise ReadError("the task folder is a link")
+
+    def read(parts: Sequence[str], name: str) -> str:
+        return read_bytes_under(top, parts, name, max_bytes=1_000_000).decode(errors="replace")
+
+    def fail(error: OSError) -> None:  # without it `walk` passes over a folder it cannot list
+        raise error
+
+    for folder, dirs, files in os.walk(top, onerror=fail):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        parts = Path(folder).relative_to(top).parts
+        path = os.path.join(folder, ".gitattributes")
+        shown = f"`{'/'.join((*parts, '.gitattributes'))}` in the task folder"
+        if os.path.islink(path):  # one to a folder is listed in `dirs`
+            yield shown, os.readlink(path)
+        elif ".gitattributes" in files:
+            yield shown, read(parts, ".gitattributes")
+    with contextlib.suppress(FileMissing):
+        yield "`.git/info/attributes` of the task folder", read((".git", "info"), "attributes")
+
+
+def _folder_lfs_problem(repo: Path, top: Path) -> str | None:
+    """Why the config of the task folder `top`, which has its own git dir, does not pass as holding the git-lfs entries
+    of `LFS_ENTRIES`; None when it does. git gets the bytes of that one file, read following no link, and reads no other
+    for it: a config that points to more config is refused."""
+    data = read_bytes_under(top, (".git",), "config", max_bytes=1_000_000)
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, "config", "--file", "-", "--no-includes", "-z",
+                            "--list"], input=data, capture_output=True, env=host_env(repo), check=True,
+                           timeout=FOLDER_CONFIG_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "where reading the task folder's git config takes too long."
+    have = dict(entry.partition("\n")[::2] for entry in os.fsdecode(r.stdout).split("\0"))
+    if any(key.startswith(("include.", "includeif.")) or key == "extensions.worktreeconfig" for key in have):
+        return ("where the task folder's git config points to more config (`include`, `includeIf` or "
+                "`extensions.worktreeConfig`), which moshpit does not read. The folder may hold work that is not yet in "
+                "the project.")
+    if (have.get("filter.lfs.required") == "true"
+            and all(have.get(f"filter.lfs.{key}") in values for key, values in GIT_LFS.items())):
+        return None
+    return ("where the task folder has no git-lfs entries: agents would store large files without git-lfs and say "
+            "nothing. It may have been made before the project set up git-lfs. The folder may hold work that is not "
+            "yet in the project.")
 
 
 def _is_repository(top: Path, env: Mapping[str, str], folder: str) -> bool:
@@ -423,12 +481,20 @@ def _outside_file(path: Path) -> str:
 
 
 def _attribute_sources(repo: Path, folder: Path, env: Mapping[str, str], main_branch: str, branch: str | None = None,
-                       commit: str | None = None) -> Iterator[tuple[str, str, bool, str]]:
+                       commit: str | None = None, *, own_folder: Path | None = None,
+                       incoming: tuple[str, str] | None = None,
+                       limits: tuple[float, int] | None = None) -> Iterator[tuple[str, str, bool, str | None]]:
     """Every attributes file that counts for git in `folder` (the project `repo`, or a task folder of it): (how to name
-    it, text, whether it is a file of this project, its folder when in the task folder)."""
-    for one in (main_branch, branch, commit):
-        if one:
-            yield from ((name, text, True, "") for name, text in _tree_files(repo, one, env))
+    it, text, whether it is a file of this project, its folder when in the task folder, None for a file of an own task
+    folder). `own_folder`: a task folder with its own git dir. `incoming`: (ref, shown name) of one more ref to read."""
+    refs: list[tuple[str, str | None]] = [(one, None) for one in (main_branch, branch, commit) if one]
+    if incoming:
+        refs.append(incoming)
+    for one, shown in refs:
+        for name, text in _tree_files(repo, one, env, shown=shown, links=shown is not None, limits=limits):
+            yield name, text, True, ""
+    if own_folder:
+        yield from ((name, text, True, None) for name, text in _own_folder_files(own_folder))
     if folder != repo:
         yield from ((name, text, True, sub) for name, text, sub in _folder_files(folder, env))
     common = _common_dir(repo)
@@ -445,21 +511,26 @@ def _attribute_sources(repo: Path, folder: Path, env: Mapping[str, str], main_br
 
 
 def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
-                  worktree: Path | str | None = None) -> None:
+                  worktree: Path | str | None = None, *, own: bool = False,
+                  incoming: tuple[str, str] | None = None, limits: tuple[float, int] | None = None) -> None:
     """Raise GateError 409 when an attributes file names a filter that an agent's git would skip without an error.
     The sandbox of agent Bash hides the user's config, and moshpit refuses a filter of the repo's own config other than
     git-lfs (`_check_entry`): so only git-lfs set up in the repo's own config is left. Read are `main_branch`, the
-    task's `branch` and the files of its `worktree`, and what the config of the folder the agent works in adds."""
+    task's `branch` and the files of its `worktree`, and what the config of the folder the agent works in adds.
+    `own`: the worktree has its own git dir, which is not read with git (`_own_folder_files`); config is the project's,
+    and in a project that sets up git-lfs the folder must have the entries too (`_folder_lfs_problem`).
+    `incoming` is (ref, name) of commits not yet on a branch of the project. `limits` as in `_tree_files`."""
     from moshpit.gates.errors import GateError
 
     def refuse(why: str) -> None:
+        why = why.encode(errors="replace").decode()  # a name or a text of the repo need not be UTF-8: the db needs it
         raise GateError(409, "GIT_FILTER_REFUSED", f"moshpit does not start in a project {why}")
 
     repo = Path(repo)
     try:
         folder, env = repo, host_env(repo)
         no_programs(repo, env)  # first: it refuses a config entry that moshpit does not run with
-        if worktree and os.path.isdir(worktree):
+        if not own and worktree and os.path.isdir(worktree):
             folder, env = Path(worktree), pinned(repo, worktree)[1]
         r = _read(folder, env, "config", "-z", "--show-scope", "--get-all", "attr.tree")
         if r.returncode != 1:  # 1: not set
@@ -469,11 +540,13 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
                        "does not check. Remove `attr.tree` from the project's git config.")
 
         lfs_ready = _lfs_in_own_config(folder, env)
-        for file, text, of_project, inside in _attribute_sources(repo, folder, env, main_branch, branch):
+        for file, text, of_project, inside in _attribute_sources(
+                repo, folder, env, main_branch, branch, incoming=incoming, limits=limits,
+                own_folder=Path(worktree) if own and worktree and os.path.lexists(worktree) else None):
             for name in dict.fromkeys(_filters(text)):  # once each: a check may run git
                 if name == "lfs":
                     # git-lfs only: a dependency in an ignored folder often ships such a file
-                    if not lfs_ready and not _never_added(folder, env, inside):
+                    if not lfs_ready and not _never_added(folder, env, inside or ""):
                         refuse(f"with a git filter it cannot run: `lfs`, named in {file}. The project's own git "
                                "config does not set up git-lfs, so agents would store these files without it and say "
                                "nothing. Run `git lfs install --local` in the project.")
@@ -484,6 +557,11 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
                            f"git would skip it without an error. Only if the filter does not protect secrets{scope}: "
                            f"take `filter={name}` out of that file, then remove its entry from the project's own git "
                            "config, if there is one. Leave your user git config as it is. Only git-lfs works.")
+        # whatever is named now: a run can add `lfs` attributes, and the folder would store those files as they are
+        if own and lfs_ready and worktree and os.path.lexists(worktree):
+            why = _folder_lfs_problem(repo, Path(worktree))
+            if why:
+                refuse(why)
     except (OSError, ValueError, subprocess.CalledProcessError):  # ValueError: a ReadError too
         refuse("whose git attributes it cannot read. Check the project's attributes files and `git fsck`.")
 
