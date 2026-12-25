@@ -2,6 +2,7 @@
 project repo and the database are real. Keys and tokens are FAKE."""
 
 import os
+import subprocess
 import threading
 
 import pytest
@@ -176,6 +177,27 @@ def test_what_a_person_must_decide_changes_nothing_and_is_on_the_page(g, make, c
     assert not (g.work / ".git" / "MERGE_HEAD").exists()
 
 
+def test_a_rewritten_main_that_a_person_merged_is_settled(g):
+    rewritten(g)
+    assert g.take()["code"] == "REWRITTEN"
+    run_git(g.work, "pull", "-q", "--no-rebase", "--no-edit", str(g.server), "main")  # the person does what the page says
+    assert g.take()["outcome"] == "same" and g.note() == ""
+    sha = g.on_github({"c.txt": "c\n"})  # and from here it goes on by itself
+    assert g.take()["outcome"] == "taken" and sha in run_git(g.work, "rev-list", "main").split()
+
+
+def test_a_merge_that_git_refuses_leaves_main_and_is_on_the_page(g):
+    g.commit({"plan.md": "plan\n"})
+    g.on_github({"a.txt": "a\n"})
+    before = g.state()
+    lock = g.work / ".git" / "index.lock"  # another git works in the checkout
+    lock.touch()
+    out = g.take()
+    lock.unlink()
+    assert (out["outcome"], out["code"]) == ("refused", "MERGE_FAILED") and g.state() == before and "git status" in g.note()
+    assert g.take()["outcome"] == "taken"
+
+
 def test_the_note_goes_away_once_the_step_works(g):
     dirty(g)
     g.take()
@@ -196,6 +218,26 @@ def test_a_server_that_cannot_be_read_changes_nothing(g, broken):
     before = g.state()
     assert g.take()["outcome"] == "failed" and g.state() == before
     assert g.note() and str(g.dir) not in g.note() and str(g.data) not in g.note()
+
+
+def test_a_copy_that_fails_changes_nothing(g, monkeypatch):
+    g.on_github({"a.txt": "a\n"})
+    monkeypatch.setattr(gitsafe, "fetch_to_project", lambda *a, **k: subprocess.CompletedProcess([], 128, "", "FAKE words"))
+    before, out = g.state(), g.take()
+    assert (out["outcome"], out["code"]) == ("failed", "GIT_FAILED") and g.state() == before and "FAKE" not in g.note()
+
+
+def test_push_settings_that_go_away_during_the_look_end_it(g, monkeypatch):
+    g.on_github({"a.txt": "a\n"})
+    monkeypatch.setattr(github_main, "settings", lambda *a: None)
+    assert g.take()["code"] == "SETTINGS_CHANGED" and g.calls() == [] and g.main() == g.first
+
+
+def test_the_copy_goes_only_into_a_main_checkout(g):
+    plain = g.dir / "plain"
+    plain.mkdir()
+    with pytest.raises(gitsafe.AgentRepoRefused):
+        gitsafe.fetch_to_project(g.mirror, plain, g.first)
 
 
 @pytest.mark.parametrize("good", [True, False])
@@ -385,3 +427,9 @@ def test_a_stop_keeps_the_step_and_it_runs_when_the_stop_ends(a, name):
     a.f.until(lambda: a.has(sha), "the commit is in the project's main")
     a.idle()
     assert a.steps() == []
+
+
+def test_a_project_that_is_not_on_github_is_passed_over(forge):  # noqa: F811
+    f = forge.f
+    f.c.portal.call(f.c.app.state.flow._take_github_main, "demo")
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'github main'") == [] and not (forge.dir / "calls").exists()
