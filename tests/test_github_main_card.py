@@ -213,6 +213,20 @@ def test_a_withdrawn_card_comes_back_at_the_next_look_and_not_before(k):
     assert k.card()["id"] != old["id"]
 
 
+def test_a_look_between_a_withdraw_and_its_note_keeps_the_note_of_the_new_card(k, monkeypatch):
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    old, note = k.card(), github_main.withdrawn
+
+    def late(*args):
+        monkeypatch.setattr(github_main, "withdrawn", note)
+        k.look()
+        note(*args)
+    monkeypatch.setattr(github_main, "withdrawn", late)
+    k.decide(old, "withdraw")
+    assert k.card()["id"] != old["id"] and f"Decide {k.card()['id']}." in one(k.page())
+
+
 def by_hand(k, payload, **kw):
     with k.flow.conn() as c:
         return approvals.raise_gate(c, None, "demo", "merge", "Harmless", payload=payload, **kw).approval
