@@ -610,9 +610,12 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
 # A first check, like bash_reads_denied: the sandbox network allowlist is what really holds an agent offline.
-REMOTE_GIT_DENY = ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and "
-                   "current; to bring your branch up to date, rebase it on the project's main branch in your worktree "
-                   "(usually `git rebase main`).")
+def remote_git_deny(main: str) -> str:
+    return ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and current; "
+            f"to bring your branch up to date, merge {main} into your branch, do not rebase (`git merge {main}` in "
+            "your worktree).")
+
+
 _GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 
 
@@ -908,7 +911,7 @@ class ClaudeAdapter:
                                                    "permissionDecisionReason": COMMAND_TOO_LONG_DENY}}
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": REMOTE_GIT_DENY}}
+                                                   "permissionDecisionReason": remote_git_deny(spec.main_branch)}}
                 if spec.mode == "plan" and not read_only_bash(command, spec.workdir):
                     # What the guard accepts never moves the shell (`grep -rn cd src` is a read). The rest is denied
                     # when it names cd, can build a word out of pieces, or has a command word that is not a listed

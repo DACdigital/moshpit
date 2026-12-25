@@ -30,6 +30,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 # (file relative to src, module-level name): the one-line reason this state is allowed to exist.
 ALLOWED = {
+    ("moshpit/worktree.py", "_review_locks"): "one lock per project and reviewer's folder, so two starts do not remake it at once",
     ("moshpit/db.py", "_live"): "connections of this process, so a write can find the one a thread owns",
     ("moshpit/db.py", "_stamp"): "counter stamped on each connection's last use, to order them by recency",
     ("moshpit/flow/checks.py", "_repo_locks"): "one lock per repo path, for the git commands that change its worktree list",
