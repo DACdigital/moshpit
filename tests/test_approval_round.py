@@ -156,6 +156,29 @@ def test_a_merge_waits_for_the_review_of_its_round(build_flow, round_no, mode, b
     assert len(r.reviews()) == round_no
 
 
+@pytest.mark.parametrize("ends", ["rejected", "sent back"])
+def test_an_approval_that_comes_after_its_round_has_ended_does_not_count_for_the_next(build_flow, ends):  # noqa: F811
+    r = Round(build_flow, "human")
+    gate = r.gate()
+    go, seen, hold = holding()
+    r.on_review = hold
+    r.f.ok(r.f.post(f"/tasks/{r.tid}/review/start"), 201)
+    r.f.until(lambda: seen, "the second reviewer reads")
+    if ends == "rejected":
+        r.f.ok(r.f.decide(gate["id"], "reject", note="name it better"))
+    else:
+        r.f.ok(r.f.decide(gate["id"], "withdraw"))
+        r.f.ok(r.f.post(f"/tasks/{r.tid}/transition", {"to": "building", "note": "name it better"}))
+    r.on_review = None
+    go.append(1)  # it approves what it read: the round before
+    if ends == "sent back":
+        r.f.until(lambda: len(r.reviews()) == 2, "the late approval")
+        r.idle()
+        r.f.c.portal.call(r.f.c.app.state.flow.stalled_pass)
+    new = r.open_gate()
+    assert r.built == 2 and len(r.reviews()) == 3 and new["payload"]["head"] == r.head()
+
+
 @pytest.mark.parametrize("by", ["human", "lead"])
 def test_a_yes_from_before_a_new_round_merges_nothing(build_flow, by):  # noqa: F811
     r = Round(build_flow, by)
@@ -271,7 +294,6 @@ def test_a_review_step_that_goes_on_after_an_approval_asks_for_the_merge(build_f
     else:
         flow.queue_start("demo", r.tid, "review", "reviewer")
     r.open_gate()
-    r.idle()
     assert len(r.reviews()) == 1 and len(r.prompts) == 1
 
 
@@ -396,6 +418,7 @@ AFTER = {  # what happens after the approval -> whether it still counts
     "a person starts the build that moshpit sent back": (lambda c: moved(c, "ready", "building", "human"), True),
     "it is stuck": (lambda c: moved(c, "review", "stuck", "human", "stop"), True),
     "a person retries the step": (lambda c: moved(c, "stuck", "building", "human", "retry review"), True),
+    "the lead starts a stopped task again": (lambda c: moved(c, "stuck", "ready", "agent", "task restart"), True),
     "a person resumes a stopped run": (lambda c: moved(c, "stuck", "building", "human", "resume"), True),
     "the merge is approved": (lambda c: decided(c, "approved"), True),
     "another gate is rejected": (lambda c: decided(c, "rejected", gate="dependency"), True),
@@ -409,6 +432,37 @@ AFTER = {  # what happens after the approval -> whether it still counts
 }
 
 
+ROUNDS = {  # what happens in this order -> whether there is an approval that counts, and of which commit
+    "it began before the reject": ("start r1 A, reject, report r1", None),
+    "it was cut off and goes on after the reject": ("start r1 A, reject, resume r2 r1, report r2", None),
+    "it was cut off and goes on in its round": ("reject, start r1 A, resume r2 r1, report r2", A),
+    "the same reviewer is asked again": ("start r1 A, reject, resume r2 r1, start r2 B, report r2", B),
+    "the next round has not reported": ("start r1 A, report r1, reject, start r2 B", None),
+    "the late one comes after the next round": ("start r1 A, reject, start r2 B, report r2, report r1", B),
+    "the late one comes before the next round": ("start r1 A, reject, start r2 B, report r1, report r2", B),
+    "its start is not stored": ("report r1", "not known"),
+    "its start is not stored, and a reject before": ("reject, report r1", None),
+}
+
+
+@pytest.mark.parametrize("events, commit", ROUNDS.values(), ids=ROUNDS)
+def test_an_approval_belongs_to_the_round_its_review_was_started_in(one, events, commit):
+    for what, *args in (e.split() for e in events.split(", ")):
+        if what == "reject":
+            decided(one, "rejected")
+        elif what == "report":
+            report(one, *args)
+        elif what == "resume":
+            started(one, args[0], None, resumed_from=args[1])
+        elif args[0] == "r2" and one.execute("SELECT 1 FROM run WHERE id = 'r2'").fetchone():
+            audit.record(one, "p", "started review", "task", "T-1", {"run": "r2", "commit": B})
+        else:
+            started(one, args[0], {"A": A, "B": B}[args[1]])
+    assert reviewed.approved(one, "p", "T-1") is bool(commit)
+    if commit in (A, B):
+        assert reviewed.reviewed_commit(one, "p", "T-1") == commit
+
+
 @pytest.mark.parametrize("event, counts", AFTER.values(), ids=AFTER)
 def test_when_an_approval_counts(one, event, counts):
     assert reviewed.approved(one, "p", "T-1") is False  # no review yet
@@ -418,6 +472,7 @@ def test_when_an_approval_counts(one, event, counts):
     report(one, "r1")
     event(one)
     assert reviewed.approved(one, "p", "T-1") is counts
+    started(one, "r3", B)
     report(one, "r3")
     assert reviewed.approved(one, "p", "T-1") is True  # the next round ended with an approval
 
@@ -479,6 +534,40 @@ def test_a_merge_that_is_not_gits_own_is_shown(branch, extra):
     assert got["files"] == ["a.py"] and "+solved" in got["diff"]
 
 
+SIDES = {  # (the file before, on the branch, on main, as solved); None: no such file
+    "deleted on main, kept": (b"a\n", b"b\n", None, b"b\n"),
+    "deleted on main, deleted": (b"a\n", b"b\n", None, None),
+    "deleted on the branch, taken from main": (b"a\n", None, b"m\n", b"m\n"),
+    "binary, taken from main": (b"\0a", b"\0b", b"\0m", b"\0m"),
+    "binary, kept": (b"\0a", b"\0b", b"\0m", b"\0b"),
+    "text, kept": (b"a\n", b"b\n", b"m\n", b"b\n"),
+    "text, another text": (b"a\n", b"b\n", b"m\n", b"both\n"),
+}
+
+
+@pytest.mark.parametrize("before, ours, main, solved", SIDES.values(), ids=SIDES)
+def test_every_conflict_that_was_solved_by_hand_is_shown(tmp_path, before, ours, main, solved):
+    repo = tmp_path / "r"
+    run_git(tmp_path, "init", "-q", "-b", "main", str(repo))
+
+    def commit(content):
+        (repo / "x").write_bytes(content) if content is not None else (repo / "x").unlink(missing_ok=True)
+        run_git(repo, "add", "-A")
+        run_git(repo, "commit", "-q", "--allow-empty", "-m", "c")
+
+    commit(before)
+    run_git(repo, "checkout", "-q", "-b", "task")
+    commit(ours)
+    sha = run_git(repo, "rev-parse", "HEAD")
+    run_git(repo, "checkout", "-q", "main")
+    commit(main)
+    run_git(repo, "checkout", "-q", "task")
+    with pytest.raises(subprocess.CalledProcessError):
+        run_git(repo, "merge", "-q", "main")
+    commit(solved)
+    assert since(repo, sha)["files"] == ["x"]
+
+
 @pytest.mark.parametrize("sha", [None, "c" * 40], ids=["not stored", "gone"])
 def test_what_cannot_be_compared_is_said(branch, sha):
     assert since(branch[0], sha) == {"unknown": True, "reviewed": sha}
@@ -514,3 +603,7 @@ def test_the_lead_reads_the_changes_as_quoted_text(one):
     assert json.dumps(SINCE["diff"]) in shown and '["c.py", "d.py"]' in shown and f"git diff {A} {B}" in shown
     assert "could not be worked out" in unknown and f"git diff {A} {B}" in unknown
     assert "since the review" not in none
+    fresh = digest.build_digest(one, "p")  # a lead that was not running gets this instead
+    lines = {n: next(x for x in fresh.split("\n") if x.startswith(f"- AP-{n} ")) for n in (1, 2, 3)}
+    assert f"git diff {A} {B}" in lines[1] and "b.py" in lines[1] and f"git diff {A} {B}" in lines[2] and "not known" in lines[2]
+    assert "git diff" not in lines[3]
