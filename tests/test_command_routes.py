@@ -4,19 +4,16 @@ import contextlib
 import hashlib
 import json
 import re
-import socket
 import sqlite3
 import subprocess
-import threading
 from pathlib import Path
 
 import pytest
-import uvicorn
 from fastapi.testclient import TestClient
 
 from moshpit import audit, commands, db, sandbox
 from moshpit.api import create_app
-from tests.waiting import until
+from tests.ui_server import serve
 
 LOCAL = "http://127.0.0.1:8787"
 OWN = {"origin": LOCAL, "sec-fetch-site": "same-origin"}
@@ -258,26 +255,16 @@ except OSError as e:
 
 
 def test_a_sandboxed_project_command_cannot_reach_the_adopt_route(path, tmp_path, real_home):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path), host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    try:
-        until(lambda: server.started, "the server to start")
+    with serve(create_app(path), join_timeout=30) as base:
         with database(path) as conn:
             add_project(conn)
             in_repo(conn, "setup", TEXT)
             commands.propose(conn, "p", "setup", TEXT, None, None, "r")
         work = tmp_path / "work"
         work.mkdir()
-        argv = ["python3", "-c", FORGED, f"http://127.0.0.1:{port}", SHA]
+        argv = ["python3", "-c", FORGED, base, SHA]
         inside = sandbox.run_project_command(argv, kind="test", cwd=work, timeout=60)
         assert inside.returncode == 0 and "NOT REACHED" in inside.stdout, (inside.stdout, inside.stderr, inside.reason)
         assert stored(path) is None
         outside = subprocess.run(argv, capture_output=True, text=True, timeout=60)
         assert outside.stdout.startswith("REACHED 200"), outside.stdout  # the same request does work from the host
-    finally:
-        server.should_exit = True
-        thread.join(30)

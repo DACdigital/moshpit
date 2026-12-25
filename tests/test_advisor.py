@@ -128,10 +128,10 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
 
     flow = f.c.app.state.flow
     with pytest.raises(GateError) as e:                                     # not approved yet
-        asyncio.run(flow.brief_amend("demo", "A-01", cut, "scope", "x"))
+        f.c.portal.call(flow.brief_amend, "demo", "A-01", cut, "scope", "x")
     assert e.value.code == "PROPOSAL_NOT_APPROVED"
     with pytest.raises(GateError) as e:                                     # no replan open
-        asyncio.run(flow.task_cancel("demo", "A-04", listing, "cut"))
+        f.c.portal.call(flow.task_cancel, "demo", "A-04", listing, "cut")
     assert e.value.code == "NO_REPLAN"
 
     async def lead(client, text, tools):
@@ -156,9 +156,9 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
     from moshpit.flow import discovery
     assert "cancel only" in discovery.read_sections(f.repo, "brief")["scope"]
     assert f.task(cancel)["status"] != "cancelled"
-    assert asyncio.run(flow.proposal_applied("demo", "A-01", cut, "brief and plan changed")).endswith("applied.")
+    assert f.c.portal.call(flow.proposal_applied, "demo", "A-01", cut, "brief and plan changed").endswith("applied.")
     with pytest.raises(GateError) as e:
-        asyncio.run(flow.brief_amend("demo", "A-01", cut, "scope", "again"))
+        f.c.portal.call(flow.brief_amend, "demo", "A-01", cut, "scope", "again")
     assert e.value.code == "PROPOSAL_APPLIED"
     assert next(p for p in f.get("/advisor").json()["proposals"] if p["id"] == cut)["applied"] is True
 

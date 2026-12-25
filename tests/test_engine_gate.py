@@ -135,9 +135,8 @@ def test_exit_plan_mode_raises_a_spec_gate_and_approval_moves_the_task(api):
 
 def test_gate_error_refuses_instead_of_hanging(api):
     gate = api.app.state.gate_client
-    import asyncio
 
-    d = asyncio.run(gate.request_decision("nope", "backend-dev", {}, {"project_id": "demo"}))
+    d = api.portal.call(gate.request_decision, "nope", "backend-dev", {}, {"project_id": "demo"})
     assert d.allow is False and "unknown gate point" in d.message
 
 

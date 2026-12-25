@@ -2,8 +2,6 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -13,6 +11,7 @@ from tests.command_store import offer_setting, set_setting
 from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -23,24 +22,14 @@ CHANGED = "This proposal changed since you opened it"
 def server(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("command-review")
     path = tmp / "m.db"
     seed_demo(path, tmp / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
     app = create_app(path, ui_dist=DIST)
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=srv.run, daemon=True)
-    t.start()
-    until(lambda: srv.started, "the test server started")
-    yield f"http://127.0.0.1:{port}", path, app
-    srv.should_exit = True
-    t.join(timeout=5)
+    with serve(app) as base:
+        yield base, path, app
 
 
 def change(path, *statements, propose=()):

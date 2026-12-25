@@ -10,6 +10,8 @@ import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 CHECKOUT = re.compile(r"actions/checkout@[0-9a-f]{40}( |$)")
+TEST_JOBS = ("pytest-part", "pytest", "git-matrix-part", "git-matrix")
+CACHE_JOBS = ("save-caches", "save-caches-git-matrix")
 NOT_ON_PUSH = ("github.event_name == 'pull_request'",
                "github.event_name == 'pull_request' || github.event_name == 'merge_group'")
 
@@ -42,8 +44,9 @@ def test_no_separate_workflow_reads_the_result_of_another(wf):
 
 def test_the_job_runs_on_a_push_to_main_only(job):
     cond = " ".join(str(job["if"]).split())
-    assert cond.startswith("!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && ")
-    assert "||" not in cond
+    head = "!cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (("
+    assert cond.startswith(head) and cond.endswith("))")  # the one `||` is inside, so it cannot widen these three
+    assert cond.count("||") == 1
 
 
 def test_the_workflow_triggers_still_include_pull_requests_but_the_job_is_not_one_of_them(wf, job):
@@ -60,11 +63,55 @@ def test_the_job_waits_for_every_job_that_runs_on_a_push(wf, job):
     assert on_push and needs == on_push
 
 
-def test_the_job_does_not_run_when_a_needed_job_failed(job):
-    # `!cancelled()` replaces the default success(), so the condition has to ask for each need's success itself
-    cond = " ".join(str(job["if"]).split())
-    assert "always()" not in cond and "||" not in cond
-    assert set(cond.split(" && ")[3:]) == {f"needs.{name}.result == 'success'" for name in job["needs"]}
+def tagged(job, results, green="", cancelled=False, event="push", ref="refs/heads/main"):
+    """Whether the job's `if` lets it run. GitHub's && binds tighter than ||, as Python's `and` and `or` do."""
+    values = {"github.event_name": event, "github.ref": ref, "needs.queue-run.outputs.green": green,
+              **{f"needs.{name}.result": results[name] for name in job["needs"]}}
+    body = " ".join(job["if"].split()).replace("!cancelled()", str(not cancelled))
+    for name in sorted(values, key=len, reverse=True):
+        body = body.replace(name, repr(values[name]))
+    return eval(body.replace("&&", " and ").replace("||", " or "))  # noqa: S307  (our own file)
+
+
+def results_of(tests, caches, **other):
+    return {"queue-run": "success", **dict.fromkeys(TEST_JOBS, tests), **dict.fromkeys(CACHE_JOBS, caches), **other}
+
+
+def test_a_push_that_ran_every_test_green_is_tagged(job):
+    assert tagged(job, results_of("success", "skipped"))
+
+
+def test_a_push_the_queue_already_passed_is_tagged_with_every_test_job_skipped(job):
+    assert tagged(job, results_of("skipped", "success"), green="true")
+
+
+def test_skipped_tests_without_a_green_queue_run_are_not_tagged(job):
+    for green in ("", "false"):
+        assert not tagged(job, results_of("skipped", "success"), green=green)
+
+
+@pytest.mark.parametrize("bad", ["failure", "cancelled", "skipped"])
+@pytest.mark.parametrize("name", TEST_JOBS)
+def test_a_test_job_that_did_not_succeed_means_no_tag(job, name, bad):
+    assert not tagged(job, results_of("success", "skipped", **{name: bad}))
+
+
+@pytest.mark.parametrize("bad", ["failure", "cancelled"])
+@pytest.mark.parametrize("name", TEST_JOBS + CACHE_JOBS)
+def test_a_red_or_cancelled_job_on_an_already_passed_commit_means_no_tag(job, name, bad):
+    assert not tagged(job, results_of("skipped", "success", **{name: bad}), green="true")
+
+
+@pytest.mark.parametrize("name", CACHE_JOBS)
+def test_a_cache_job_that_did_not_run_means_no_tag(job, name):
+    assert not tagged(job, results_of("skipped", "success", **{name: "skipped"}), green="true")
+
+
+@pytest.mark.parametrize("change", [{"cancelled": True}, {"event": "merge_group"}, {"event": "pull_request"},
+                                    {"ref": "refs/heads/other"}], ids=["cancelled", "queue", "pr", "branch"])
+def test_nothing_else_is_tagged(job, change):
+    for results, green in ((results_of("success", "skipped"), ""), (results_of("skipped", "success"), "true")):
+        assert not tagged(job, results, green=green, **change)
 
 
 def test_the_workflow_can_only_read_and_the_tag_job_alone_can_write(wf, job):

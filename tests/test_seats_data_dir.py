@@ -102,7 +102,7 @@ def test_serve_with_another_db_folder_uses_one_file_for_the_detail_and_a_start(t
         p = c.get("/v1/projects/demo").json()
         assert p["config_error"] and "demo.seats.po" in p["config_error"]
         with pytest.raises(RunError) as e:
-            asyncio.run(app.state.runs.start_phase_run("demo", "A-02", "analyse"))
+            c.portal.call(app.state.runs.start_phase_run, "demo", "A-02", "analyse")
         assert e.value.code == "AUTH_CONFIG" and "demo.seats.po" in e.value.message
         put(app.state.runs.data_dir, GOOD)
         p = c.get("/v1/projects/demo").json()

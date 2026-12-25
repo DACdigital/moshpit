@@ -1,5 +1,6 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+from functools import partial
 import contextlib
 import json
 import os
@@ -801,14 +802,13 @@ def test_step7_8_a_committed_note_is_not_restored_when_the_audit_row_or_the_db_c
 
 
 def test_lead_decide_reports_an_unreadable_accepted_file_without_failing_the_decision(design_flow):
-    import asyncio
     f = design_flow
     with f.c.app.state.flow.conn() as c:
         c.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
         c.commit()
     a = _design_gate_with_unreadable_accepted(f)
     gate = f.c.app.state.gate_client
-    done = asyncio.run(gate.decide(a["id"], "approve", "Go with the blue header.", "A-01", project_id="demo"))
+    done = f.c.portal.call(partial(gate.decide, a["id"], "approve", "Go with the blue header.", "A-01", project_id="demo"))
     assert done["status"] == "approved"
     assert "accepted cannot be read" in done["effects"]["accepted_error"]
     assert done["effects"]["decision"]
@@ -1257,7 +1257,6 @@ def test_merge_gate_then_local_merge(build_flow):
 
 def test_lead_merge_decision_merges_too(build_flow):
     """In autonomous mode the lead approves merges; that must merge like a human approval."""
-    import asyncio
 
     from moshpit import db
 
@@ -1276,8 +1275,7 @@ def test_lead_merge_decision_merges_too(build_flow):
     conn.execute("UPDATE approval SET mode = 'lead' WHERE project_id = 'demo' AND id = ?", (aid,))
     conn.commit()
     conn.close()
-    a = asyncio.run(app.state.gate_client.decide(aid, "approve", "tests and review pass", "A-01",
-                                                 project_id="demo"))
+    a = f.c.portal.call(partial(app.state.gate_client.decide, aid, "approve", "tests and review pass", "A-01", project_id="demo"))
     assert a["decider_kind"] == "lead"
     assert a["effects"]["merge"]["outcome"] == "merged"
     assert f.task(tid)["status"] == "done"

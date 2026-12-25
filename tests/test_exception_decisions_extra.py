@@ -3,8 +3,8 @@
 Each test checks the text of the decisions.md entry. The audit row is checked where the actor matters.
 """
 
-import asyncio
 import sqlite3
+from functools import partial
 
 import pytest
 
@@ -37,7 +37,7 @@ def test_lead_path_is_written_as_the_lead_by_gate_policy(env):
     set_policy(f, autonomy="autonomous")
     a = raise_gate(f, "merge", "Merge feat/widget: list widgets", OUTSIDE)
     gate = f.c.app.state.gate_client
-    done = asyncio.run(gate.decide(a["id"], "approve", "small and safe", "A-01", project_id="demo"))
+    done = f.c.portal.call(partial(gate.decide, a["id"], "approve", "small and safe", "A-01", project_id="demo"))
     assert done["status"] == "approved" and done["decider_kind"] == "lead"
     did = done["effects"]["exception_decision"]
     assert did == "D-3"

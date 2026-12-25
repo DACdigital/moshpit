@@ -168,8 +168,15 @@ def test_a_lead_that_crashes_during_a_pause_comes_back_after_it(env):  # noqa: F
     asyncio.run(go())
 
 
+def want_a_verdict(env):  # noqa: F811
+    """As the flow leaves it when it asks: the lead is asked only in this stage."""
+    project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    discovery.set_state(env.conn, project, stage="verdict")
+
+
 def test_a_verdict_asked_during_a_pause_waits_for_the_human(env):  # noqa: F811
     hang(env)
+    want_a_verdict(env)
 
     async def go():
         flow = flow_of(env)
@@ -348,6 +355,7 @@ def test_a_verdict_with_a_challenge_and_no_live_analyst_waits_for_the_human(env,
     project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
     for role, _ in discovery.CHALLENGES.values():
         discovery.write_challenge(env.conn, env.bus, project, role, "t", "ok", actor_id="A-01")
+    want_a_verdict(env)
 
     async def go():
         flow = flow_of(env)
@@ -369,11 +377,16 @@ def test_a_challenge_no_agent_can_take_is_still_a_failed_step(env):  # noqa: F81
         discovery.write_challenge(env.conn, env.bus, project, role, "t", "ok", actor_id="A-01")
     env.conn.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND role_id = 'analyst'")
     env.conn.commit()
+    want_a_verdict(env)
 
     async def go():
+        flow = flow_of(env)
+        env.mgr.flow = flow
         with pytest.raises(GateError) as refused:
-            await flow_of(env)._start_verdict("demo")
+            await flow._start_verdict("demo")
         assert refused.value.code == "NO_AGENT"
+        assert LEAD_RUN in runs(env)  # the lead is asked all the same, so the stage has someone to wait for
+        await env.mgr.stop_all()
 
     asyncio.run(go())
 
