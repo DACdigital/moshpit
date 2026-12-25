@@ -114,6 +114,16 @@ def test_a_request_that_never_ends_is_given_up(net, sent, half_closed, answer):
         assert c.recv(100)[:12] == answer
 
 
+def test_only_a_host_a_person_wrote_on_the_list_may_lead_to_a_private_address(net):
+    private = answers("10.99.99.99")
+    with proxy(net, hosts=None, resolve=private) as path:
+        assert status(path, "pypi.org:443") == "403"
+    with proxy(net, hosts=("mirror.example",), resolve=private) as path:  # pypi.org is not on it
+        assert [status(path, f"{h}:443") for h in ("mirror.example", "pypi.org")] == ["200", "403"]
+    with proxy(net, hosts=("mirror.example", "pypi.org"), resolve=private) as path:
+        assert status(path, "pypi.org:443") == "200"
+
+
 def test_the_next_address_is_tried_when_one_cannot_be_reached(net):
     net.dead = (FIRST,)
     with proxy(net, resolve=answers(FIRST, SECOND)) as path:
