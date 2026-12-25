@@ -55,6 +55,7 @@ def test_the_lead_merges_in_an_autonomous_project(build_flow, fake, rule):
     f = build_flow
     tid, a = _gate(f, "autonomous", rule)
     assert (a["mode"], a["status"]) == ("lead", "open"), a
+    assert "Look at the pages yourself." in a["payload"]["note"]
     _lead_approves(f, a)
     f.wait_task(tid, "done")
 
@@ -105,6 +106,7 @@ def test_a_gate_raised_again_for_it_is_the_leads_too(build_flow, fake):
     new = f.until(lambda: [g for g in f.approvals("merge") if g["id"] != a["id"] and g["status"] == "open"],
                   "the gate raised again")[0]
     assert new["mode"] == "lead" and new["payload"]["lead_may"] is True
+    assert "Look at the pages yourself." in new["payload"]["note"]
     _sql(f, "UPDATE project SET autonomy = 'supervised' WHERE id = 'demo'")  # as a sync of the project files does
     with pytest.raises(GateError) as refused:
         _lead_approves(f, new)

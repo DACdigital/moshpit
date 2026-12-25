@@ -156,7 +156,9 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
         rows = conn.execute(
             "SELECT a.id FROM approval a LEFT JOIN agent g ON g.project_id = a.project_id AND g.id = a.agent_id"
             " WHERE a.project_id = ? AND a.status = 'open' AND a.mode = 'human'"
-            " AND (g.role_id IS NULL OR g.role_id != ?)", (project_id, lead_role)).fetchall()
+            " AND (g.role_id IS NULL OR g.role_id != ?) AND NOT (a.gate = 'merge' AND EXISTS (SELECT 1 FROM task t"
+            " WHERE t.project_id = a.project_id AND t.id = a.task_id AND t.role_id = ?))",
+            (project_id, lead_role, lead_role)).fetchall()
         moved = [r["id"] for r in rows
                  if not approvals.human_only(*_gate_payload(conn, project_id, r["id"]), autonomous=True)]
         for aid in moved:

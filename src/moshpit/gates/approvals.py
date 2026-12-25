@@ -302,6 +302,9 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     outside = gate == "merge" and any(payload.get(k) for k in ("outside_owns", "reopened", *LEAD_WHEN_AUTONOMOUS))
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
+    if gate == "merge" and decision.refused:  # the lead's own task: denied, nobody at all could merge it
+        decision = Decision(decision.configured_mode, "human", decision.level, reason="the lead cannot decide its own")
+        outside = True  # and no recorded decision answers it as the lead
     if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
             # an auto or deny rule stays as written, and so does a lead rule of a supervised project
             and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
@@ -574,7 +577,9 @@ def _check_lead(conn, a: dict, lead_agent_id: str) -> None:
     policy, _ = load_policy(conn, pid)
     if _agent_role(conn, pid, lead_agent_id) != policy.lead_role:
         raise GateError(403, "NOT_LEAD", f"agent '{lead_agent_id}' is not the lead agent")
-    if a["agent_id"] == lead_agent_id or _agent_role(conn, pid, a["agent_id"]) == policy.lead_role:
+    task_role = conn.execute("SELECT role_id FROM task WHERE project_id = ? AND id = ?", (pid, a["task_id"])).fetchone()
+    if (a["agent_id"] == lead_agent_id or _agent_role(conn, pid, a["agent_id"]) == policy.lead_role
+            or a["gate"] == "merge" and task_role and task_role[0] == policy.lead_role):  # moshpit asks for a merge
         raise GateError(403, "SELF_APPROVAL", "the lead agent cannot decide its own request")
     if a["mode"] != "lead":
         why = _payload(a).get("human_reason")
