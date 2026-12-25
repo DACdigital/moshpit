@@ -3,7 +3,7 @@ import { api, type AcceptanceItem, type ScenarioView } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
-import { Empty, Guard, PageHead, useAction } from '../ui'
+import { Empty, Guard, PageHead, Time, useAction } from '../ui'
 
 /** Outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
  * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
@@ -116,7 +116,7 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
           </>}
       <div className="row wrap">
         {s.evidence.trace.map((t) => <a key={t} className="btn btn-line btn-sm" href={t} download><Icon name="folder" />Trace</a>)}
-        {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran {s.ran_at.replace('T', ' ').slice(0, 16)}{s.task_id ? ` for ${s.task_id}` : ''}</span>}
+        {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran <Time ts={s.ran_at} />{s.task_id ? ` for ${s.task_id}` : ''}</span>}
       </div>
     </article>
   )
