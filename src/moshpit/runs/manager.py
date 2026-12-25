@@ -1749,7 +1749,8 @@ class RunManager:
     @staticmethod
     def _named_servers(names: list[str]) -> dict:
         """Extra MCP servers of a role or agent. None: the repo is agent-writable, so no repo file defines one,
-        and a named server refuses the start. The seat's account connectors do not come through here."""
+        and a named server refuses the start. The seat's account connectors do not come through here.
+        Whoever adds operator-defined servers: start them in `neutral.folder()`, as npx reads settings where it starts."""
         if names:
             shown = [str(n)[:NAME_CHARS] for n in names[:NAMES_SHOWN]]
             more = f" and {len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else ""
