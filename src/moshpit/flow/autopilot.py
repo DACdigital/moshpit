@@ -103,9 +103,13 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     if rejected_out(c, pid) and not c.execute(  # an open gate here is one a person raised
             "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase' AND"
             " json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
-        said = " ".join((approvals.lead_rejects(c, pid, "discovery")[1] or "").split())[:300].rstrip(".")
-        why = (f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
-               + (f". The lead's last words: {said}" if said else ""))
+        why = f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
+        said = " ".join(scrub_paths(approvals.lead_rejects(c, pid, "discovery")[1] or "").split()).rstrip(".")
+        if said:  # cut here, between words: the whole line has room for 300 characters
+            from moshpit.digest import cut_words  # not at import time: the digest imports this module
+
+            why += ". The lead's last words: "
+            why += cut_words(said, 300 - len(why))
         return why, why, {}
     st = discovery.state(c, p)
     if st["stage"] == "not_started" or _cutting(flow, pid) or _gate_stands(c, pid, st):
