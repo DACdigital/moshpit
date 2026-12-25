@@ -93,3 +93,13 @@ def test_autopilot_gives_up_at_once_with_the_reason(auto, repo):
     (step, why), = rows(f, "autopilot gave up")
     assert (step, why["tries"]) == ("design", 0) and "screens.yaml" in why["reason"], why
     assert designers(f) == 1
+
+
+def test_an_open_designer_run_is_named_before_the_file(flow, repo):
+    f = flow
+    start(f)
+    turn_over(f)
+    (repo / LIST).write_text("screens: [\n")
+    r = f.post("/design/start")
+    assert r.status_code == 409 and "run is still open" in r.json()["error"]["message"], r.text
+    assert "run is still open" in f.get("/design").json()["start_refused"]
