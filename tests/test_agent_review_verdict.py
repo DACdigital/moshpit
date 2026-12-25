@@ -833,6 +833,7 @@ PUSH_CASES = [
     ("approve, then changes requested", [_old(1, OK, T1), _old(2, NO2, T2)], PENDING),
     ("changes requested, then approve", [_old(1, NO, T1), _old(2, OK2, T2)], EARLIER),
     ("newest is chosen by time, not by place", [_old(2, NO2, T2), _old(1, OK, T1)], PENDING),
+    ("drafted first, submitted last", [_old(1, NO2, T2), _old(2, OK, T1)], PENDING),
     ("a reply after the approval", [_old(1, OK, T1), _old(2, "thanks", T2)], EARLIER),
     ("only approval dismissed", [_old(1, OK, T1, **GONE)], PENDING),
     ("dismissed approval, older valid one", [_old(1, OK, T1), _old(2, OK2, T2, **GONE)], EARLIER),
