@@ -18,7 +18,7 @@ You need:
 - git 2.43 or newer (the range CI tests).
 - Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
 - [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below). Runs use the CLI that `uv sync` installs, or the `claude` on your `PATH` if there is none. It must be 2.1.299 or newer: no run starts on an older one.
-- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. If one is missing, moshpit shows a banner on every page and no agent run starts. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
+- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. moshpit checks the sandbox tools at start: while one is missing, no run starts, and the log and a banner on every page say so. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
 
 macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
 
@@ -33,7 +33,7 @@ Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
 
-moshpit does not run git in a repository whose own git config has one of these: a conditional include (`includeIf`), a plain include of a file among the project's files, a filter other than the standard git-lfs commands, a merge driver, or a git-lfs setting that names a program (`lfs.extension.*`, `lfs.customtransfer.*`, `lfs.standalonetransferagent`). The error names the entry and the folder, and, except for a filter, the command that removes it. Your user and system git config are not affected.
+moshpit does not run git in a repository whose own git config has one of these: a conditional include (`includeIf`), a plain include of a file among the project's files, a filter other than the standard git-lfs commands, a merge driver, or a git-lfs setting that names a program (`lfs.extension.*`, `lfs.customtransfer.*`, `lfs.standalonetransferagent`). The error names the entry and the folder, and, except for a filter, the command that removes it. Your user and system git config are not checked.
 
 moshpit asks git not to look inside submodules: one with only local edits does not show as a change, and a changed submodule commit does. moshpit does not add a path that holds a submodule.
 
@@ -41,7 +41,9 @@ moshpit does not support a project with its own filter (other than git-lfs) and 
 
 git-lfs works when the project's own config sets it up: run `git lfs install --local` in the project (a global `git lfs install` is not enough, and moshpit does not start without it). One exception: `filter=lfs` in an ignored folder of a task folder that holds nothing tracked (a dependency under `node_modules`) does not stop a task, because git adds nothing from it unless forced. `git-lfs` must be installed where agents can run it (under `/usr` or `/opt`); if they cannot, their `git add` and `git commit` fail. Two limits: git-lfs installs hooks in the project, and agents' git runs them inside the sandbox; and moshpit does not push such a project (its push refuses the git-lfs entries in the config and uploads no LFS objects), so push it yourself. Once task folders have their own git folder, new LFS files made by an agent will be refused when the work is taken over.
 
-A project with its own merge driver is refused too: to keep it, first set it in your user git config (`git config --global`), then remove the entry with `git config --local --unset-all merge.<name>.driver`.
+A project with its own merge driver is refused too: remove the entry with `git config --local --unset-all merge.<name>.driver`, and git uses its normal merge.
+
+moshpit's git calls do not read your user git config, except `safe.directory`, `core.excludesFile`, `core.attributesFile`, the line ending settings (`core.autocrlf`, `core.eol`, `core.safecrlf`) and the standard git-lfs filter. What a project sets itself wins over them.
 
 ### Linux sandbox
 
@@ -76,9 +78,9 @@ The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
 
 Each agent run gets its own temporary folder (`TMPDIR`) under `<data dir>-scratch` (by default `~/.moshpit-scratch`). moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep the data dir near the top of your home.
 
-The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; with the Bash sandbox on, another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
+The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
 
-With the Bash sandbox on, agent Bash reads only:
+Agent Bash reads only:
 
 - the system folders: `/usr`, `/opt`, `/etc`, `/bin`, `/sbin` and `/lib*`
 - the run's worktree and the repo's `.git`, or the main checkout for a run without a task
@@ -128,7 +130,6 @@ Main settings, all optional:
 | `MOSHPIT_CONFIG` | User config file outside any repo (default `~/.moshpit/config.yaml`). `hygiene: {no_ai_attribution: true}` makes the merge check and the reviewer block AI attribution in commit messages. Off by default. A project can set the same key in `.moshpit/project.yaml`, and the project value wins. Build output, home paths and OS user names are always blocked |
 | `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
 | `MOSHPIT_EXTRA_PATH` | Extra folders to search for tools the Bash sandbox needs (bwrap, socat), split by `:` |
-| `MOSHPIT_BASH_SANDBOX` | `0` runs agent Bash without the sandbox. moshpit checks the sandbox tools at start: if one is missing or the sandbox is off, the log and a banner on every page say so. While a tool is missing, no run starts |
 
 ## Main concepts
 
@@ -144,7 +145,7 @@ Main settings, all optional:
 
 `GET /v1/projects/{id}/next` always gives the one next action for a human.
 
-**Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
+**Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. An allow rule (`auto`, or a role's Bash pattern) covers a command of several parts only when every part matches one, and nothing that moshpit cannot read for certain, such as a heredoc or `$(...)`; a rule that names a chain counts only for that exact text, without `*`. Beside a `deny` or `human` Bash rule, a command whose name is not written plainly (built by the shell, run through `eval`, a wrapper with options) is not `auto`. A rule names commands, so it cannot see what a program such as `xargs`, `find -exec` or `python -c`, or a shell builtin such as `hash` or `let`, runs for itself. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
 
 Gate rules on Bash commands match each simple command in the text: `Bash(git push*)` also matches `cd web && git push`. A heredoc body or a quoted argument, such as a commit message, does not count.
 
@@ -217,6 +218,7 @@ my-project:
     task_branches: true                 # push the branch of a task from the moshpit mirror. Default: on in autonomous mode, else off
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
+    # It starts in an empty folder of moshpit: paths in its command, args and env must be absolute.
     server: plane
     project_id: <plane project id>
   review_posting:
@@ -235,14 +237,23 @@ my-project:
   - On GitLab the verdict and summary are one note on the merge request; each finding on a line of the diff is its own discussion thread (position from the latest merge request version). A finding whose line is not in the diff, or whose position GitLab rejects, goes in the note. A fix reply is a reply on the thread; an approving review resolves the open threads of the earlier rounds, not its own.
   - GitLab has no single review call, so the order is: the discussions first, each recorded in the database as soon as it exists, then the note. If a call fails midway, the round is audited as failed; posting the same round again continues with the missing discussions and the note, and never repeats the ones that exist. A round that is already posted is not posted again, also after a database error: the review body (GitHub) or the summary note (GitLab) ends with a hidden line `<!-- review-uid:<id> -->`, and before posting, moshpit looks for that line on the pull request or merge request (all pages; on GitLab also in the discussions). A round found there is recorded from it and not posted again. A fix reply or a resolve skips a round that is not posted completely, with one audit entry.
   - Not run against a real GitLab. The glab calls, the position fields (both `old_line` and `new_line` on an unchanged line), the JSON `Content-Type` header and the reading of glab error text are tested with a fake `glab` only. Run one round (note, discussion on an added line and on an unchanged line, reply, resolve) on a throwaway merge request before relying on it. A person runs `uv run python tools/gitlab_sandbox_check.py --host <gitlab host> --project <group/repo> --mr-iid <iid> [--token-file <file>]` (host, project path and merge request required). The token of the sandbox project comes from the file (mode 0600) or a hidden prompt, goes to `glab` only in the env of each call, and is never printed; the login of `glab` on the machine is not used. It picks one added line and, when the diff has one, one unchanged line of the merge request diff (and prints which kind each is; a new file has no unchanged line, so then only the added line gets a comment; it fails at setup when the diff has no added line), posts a round on them, posts it again (nothing new may appear), replies on each thread, and posts an approving round that resolves the earlier threads, and prints one PASS or FAIL line per step. It writes real notes: use a sandbox merge request. Tests and CI never run it.
+  - A text with a credential in it is not posted. The project page names the task and the kind of credential, and the review stays in moshpit.
+  - After Kill the amps, while the project is paused, or while a person has stopped the task, nothing is posted. The waiting reviews and replies go out once when that ends.
   - The `review_posting` section must be a mapping. The only key is `enabled`, and it must be `true` or `false`; unknown keys are rejected. An empty section counts as missing (on).
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the merge gate of the task opens.
+  - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
+  - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
+  - The title and the description of the task are sent. A credential in them stops the step.
+  - A failure does not undo the push. The project page shows the reason, and the next push of the task tries again.
+  - Once the pull request is open, review rounds are posted on it (`review_posting`, on by default).
 - **Push:** runs after a merge.
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
   - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
+  - A project that uses git-lfs (its own git config sets it up, or an attributes file names `lfs`) is not pushed, task branches neither: push it yourself.
   - It never uses force options.
   - Every attempt is audited.
 - **Plane:** a one-way sync, from moshpit to Plane.
@@ -382,11 +393,11 @@ uv run pre-commit install
 
 `pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet. Do not put tracker ids (`MOSH-n`) in code, comments or tests; a hook and CI fail on them.
 
-GitHub Actions runs the full pytest suite on every push to `main` and on every pull request into `main` (`.github/workflows/tests.yml`). Each suite runs as three parallel jobs on a push to `main`; the `pytest` and `git matrix (...)` checks are green only when the parts they stand for succeeded and together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. The `git matrix` checks cover two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. On a push to `main` each runs the whole suite in three parts. On a pull request, to keep the number of jobs down, git 2.43 runs it in two parts, and `git matrix (latest)` judges the `pytest` parts when the git they ran on has the major.minor of the latest stable (the run's summary says so); otherwise the latest git runs it in two parts of its own (`tools/git_latest.py`). That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The checks also fail on any skipped test outside its short allow list.
+GitHub Actions runs the full pytest suite in the merge queue and on every push to `main` (`.github/workflows/tests.yml`). Each suite runs there as three parallel jobs; the `pytest` and `git matrix (...)` checks are green only when the parts they stand for succeeded and together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. The `git matrix` checks cover two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA, each with the whole suite. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The checks also fail on any skipped test outside its short allow list.
 
-A pull request whose base is not `main` runs less: one `pytest` job with the tests `tools/ci_select.py` picks from the diff (the mapped tests, the guard tests, and every UI test when `ui/` changed), and no git matrix. Its summary says `selected tests only: N of M test files`, or why every test ran: a changed workflow, `.python-version`, `pyproject.toml`, `uv.lock`, `conftest.py`, `scripts/test.sh`, selection tool or helper in `tests/`, a source file no test is mapped to, more than half of the test files chosen, or a choice that could not be made. Its checks have other names than the required ones, so after the base moves to `main` the pull request waits for a new run: push to it, or close and reopen it.
+A pull request runs less: one `pytest` job with the tests `tools/ci_select.py` picks from the diff (the mapped tests, the guard tests, and every UI test when `ui/` changed). Its summary says `selected tests only: N of M test files`, or why every test ran: a changed workflow, `.python-version`, `pyproject.toml`, `uv.lock`, `conftest.py`, `scripts/test.sh`, selection tool or helper in `tests/`, a source file no test is mapped to, more than half of the test files chosen, or a choice that could not be made. The git matrix does not run on a pull request: on one into `main` the `git matrix (...)` checks pass with a note that says so, and the whole suite on both gits runs in the merge queue, before the merge. This needs the merge queue on `main`; without it a pull request merges after the selected tests only. A pull request whose base is not `main` has checks with other names than the required ones, so after the base moves to `main` it waits for a new run: push to it, or close and reopen it.
 
-Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs all three (the full suite when the base is `main`, and the `fail-to-pass` and `guard-mutation` jobs). It installs nothing beyond `uv sync --locked`.
+Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs `fail-to-pass` and `guard-mutation` as jobs and the selected tests; the merge queue runs the full suite. It installs nothing beyond `uv sync --locked`.
 
 What prepush does not cover, and how it tells you:
 
@@ -398,6 +409,7 @@ What prepush does not cover, and how it tells you:
 
 ```
 scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; --full for the long version)
+scripts/prepush.sh --ci-set            # when more than 10 runs wait on GitHub: run here the tests CI would pick
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
 scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI

@@ -79,21 +79,100 @@ def test_the_config_of_the_folder_is_not_read(repo, folder, tmp_path):
     check(repo, folder)
 
 
-def test_git_lfs_named_only_in_the_folder_is_refused_also_when_the_project_has_it(repo, folder):
-    lfs_in_project(repo)
-    (folder / ".gitattributes").write_text(LFS)
+def lfs_in_folder(folder):  # as `create_own` leaves it in a project that has git-lfs
+    for key, value in gitsafe.LFS_ENTRIES:
+        run_git(folder, "config", f"filter.lfs.{key}", value)
 
-    refused(repo, folder, "`lfs`, named in `.gitattributes` in the task folder and on no branch")
+
+@pytest.mark.parametrize("project_has_it", [True, False])
+def test_git_lfs_named_only_in_the_folder_goes_by_the_project(repo, folder, project_has_it):
+    (folder / ".gitattributes").write_text(LFS)
+    if not project_has_it:
+        refused(repo, folder, "`lfs`, named in `.gitattributes` in the task folder. The project's own git config")
+        return
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+
+    check(repo, folder)
 
 
 def test_git_lfs_that_main_names_goes_by_the_project(repo, folder):
     lfs_in_project(repo)
+    lfs_in_folder(folder)
     (repo / ".gitattributes").write_text(LFS)
     run_git(repo, "add", ".gitattributes")
     run_git(repo, "commit", "-q", "-m", "lfs")
     (folder / ".gitattributes").write_text(LFS)
 
     check(repo, folder)
+
+
+@pytest.mark.parametrize("named", ["nowhere", "in the folder"])
+def test_a_folder_made_before_the_project_had_git_lfs_is_refused(repo, folder, named):
+    lfs_in_project(repo)
+    if named == "in the folder":
+        (folder / ".gitattributes").write_text(LFS)
+
+    refused(repo, folder, "the task folder has no git-lfs entries")
+
+
+@pytest.mark.parametrize("key, value", [("required", "false"), ("clean", "cat"), ("process", "cat")])
+def test_other_entries_in_the_folder_than_the_git_lfs_ones_are_refused(repo, folder, key, value):
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    run_git(folder, "config", f"filter.lfs.{key}", value)
+
+    refused(repo, folder, "the task folder has no git-lfs entries")
+
+
+def test_a_linked_config_of_the_folder_is_not_followed(repo, folder, tmp_path):
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    (folder / ".git" / "config").rename(tmp_path / "config")
+    (folder / ".git" / "config").symlink_to(tmp_path / "config")
+
+    refused(repo, folder, "cannot read")
+
+
+@pytest.mark.parametrize("section", ["include", 'includeIf "gitdir:/"'])
+def test_more_config_that_holds_the_entries_is_refused(repo, folder, tmp_path, section):
+    lfs_in_project(repo)
+    (tmp_path / "more").write_text("".join(f'[filter "lfs"]\n\t{key} = {value}\n' for key, value in gitsafe.LFS_ENTRIES))
+    with (folder / ".git" / "config").open("a") as config:
+        config.write(f"[{section}]\n\tpath = {tmp_path / 'more'}\n")
+
+    refused(repo, folder, "git config points to more config")
+
+
+@pytest.mark.parametrize("more", ["a file", "a pipe"])
+def test_more_config_beside_the_entries_is_refused(repo, folder, tmp_path, monkeypatch, more):
+    monkeypatch.setattr(gitsafe, "FOLDER_CONFIG_TIMEOUT", 5)
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    if more == "a pipe":
+        os.mkfifo(tmp_path / "more")
+    else:
+        (tmp_path / "more").write_text('[filter "lfs"]\n\trequired = false\n')
+    run_git(folder, "config", "include.path", str(tmp_path / "more"))
+
+    refused(repo, folder, "git config points to more config")
+
+
+def test_a_worktree_config_of_the_folder_is_refused(repo, folder):
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    run_git(folder, "config", "extensions.worktreeConfig", "true")
+    run_git(folder, "config", "--worktree", "filter.lfs.required", "false")
+
+    refused(repo, folder, "git config points to more config")
+
+
+def test_a_config_read_that_takes_too_long_is_refused(repo, folder, monkeypatch):
+    lfs_in_project(repo)
+    lfs_in_folder(folder)
+    monkeypatch.setattr(gitsafe, "FOLDER_CONFIG_TIMEOUT", 0)
+
+    refused(repo, folder, "takes too long")
 
 
 def test_the_git_dir_of_the_folder_is_not_walked(repo, folder):
@@ -191,15 +270,21 @@ def test_a_name_that_is_not_utf_8_is_refused_and_the_restart_waits(manual, layou
 
 @pytest.mark.parametrize("odd", ["too large", "a pipe", "a folder that cannot be listed", "a linked git dir info",
                                  "a link in place of the folder"])
-def test_what_cannot_be_read_is_refused(repo, folder, tmp_path, odd):
+def test_what_cannot_be_read_is_refused(repo, folder, tmp_path, monkeypatch, odd):
     if odd == "too large":
         (folder / ".gitattributes").write_text("#" * 1_000_001)
     elif odd == "a pipe":
         os.mkfifo(folder / ".gitattributes")
     elif odd == "a folder that cannot be listed":
-        if os.geteuid() == 0:
-            pytest.skip("root reads every folder")
-        (folder / "closed").mkdir(mode=0)
+        (folder / "closed").mkdir()
+        scandir = os.scandir
+
+        def closed(path):  # injected, not by permissions: root lists every folder
+            if str(path) == str(folder / "closed"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", closed)
     elif odd == "a linked git dir info":
         (tmp_path / "info").mkdir()
         (folder / ".git" / "info").rename(tmp_path / "was")

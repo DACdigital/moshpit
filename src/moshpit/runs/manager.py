@@ -27,7 +27,7 @@ from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops,
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
-from moshpit.flow import retry, start_queue
+from moshpit.flow import retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
@@ -38,7 +38,7 @@ from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.template import give_identity
-from moshpit.worktree import WorktreeError, WorktreeManager
+from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager
 from moshpit.workers.base import (
     Budget,
     Decision,
@@ -51,7 +51,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sandbox_enabled, sets_custom_headers
+from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sets_custom_headers
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -133,10 +133,9 @@ def bash_hint(allow: list[str]) -> str:
     cmds = [p[5:-1] for p in allow if p.startswith("Bash(") and p.endswith(")")]
     line = ("\n\nYour working directory is already set. Use Read to look at a file, and `grep` and `find` "
             "in Bash to search (no pwd, ls or cat).")
-    if sandbox_enabled():
-        line += (" Bash sees only this directory, the system folders and git, python, uv and node: the home folder is "
-                 "hidden. Read a file of the main branch with `git show`. If a tool is missing, say so: a person can "
-                 "add its path.")
+    line += (" Bash sees only this directory, the system folders and git, python, uv and node: the home folder is "
+             "hidden. Read a file of the main branch with `git show`. If a tool is missing, say so: a person can "
+             "add its path.")
     if "Bash" in allow:
         return line
     if cmds:
@@ -299,6 +298,14 @@ def _deploy_keys(c, data_dir) -> list[Path]:
         except Exception:  # a broken file must not stop a run from starting: the data dir entry still holds
             continue
     return out
+
+
+def _task_root(project: dict) -> str:
+    """The top folder of the project that holds its task folders."""
+    mgr = WorktreeManager(project["repo_path"], project["worktree_dir"])
+    if mgr.dir_error == WORKTREE_DIR_LINK:  # plain names with a link on the way: the run is refused for a linked top
+        return project["worktree_dir"].split("/")[0]
+    return mgr.root.relative_to(mgr.repo).parts[0]
 
 
 def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
@@ -753,7 +760,7 @@ class RunManager:
             _, agent, _, role = self._load(c, project_id, agent_id, None)  # may refuse: before any write
             c.execute("UPDATE agent SET task_id = NULL WHERE project_id = ? AND id = ?", (project_id, agent_id))
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
-            text = prompt or lead_prompt(c, project_id)
+            text = prompt or lead_prompt(c, project_id, data_dir=self.data_dir)
             c.commit()
         orphans = self.lead_orphans.pop(project_id, [])
         if orphans:  # queued for a lead that died: the new lead gets them, in order
@@ -1600,7 +1607,7 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
-            read_paths = extra_read_paths(c, self.data_dir) if sandbox_enabled() else ()
+            read_paths = extra_read_paths(c, self.data_dir)
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
             task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
                                                     "worktree_path IS NOT NULL", (e.project_id,))]
@@ -1648,7 +1655,8 @@ class RunManager:
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
-            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths)
+            main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
+            task_root=_task_root(project))
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
@@ -1744,7 +1752,8 @@ class RunManager:
     @staticmethod
     def _named_servers(names: list[str]) -> dict:
         """Extra MCP servers of a role or agent. None: the repo is agent-writable, so no repo file defines one,
-        and a named server refuses the start. The seat's account connectors do not come through here."""
+        and a named server refuses the start. The seat's account connectors do not come through here.
+        Whoever adds operator-defined servers: start them in `neutral.folder()`, as npx reads settings where it starts."""
         if names:
             shown = [str(n)[:NAME_CHARS] for n in names[:NAMES_SHOWN]]
             more = f" and {len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else ""
@@ -2552,7 +2561,7 @@ class RunManager:
                 prompt = build_prompt(task, note, decisions_block(repo))
         elif live.lead:  # the lead: a fresh digest plus its own note
             with self._db() as c:
-                prompt = lead_prompt(c, live.project_id, note)
+                prompt = lead_prompt(c, live.project_id, note, self.data_dir)
         else:  # analyst, designer, planner: the first prompt again plus the note
             prompt = live.entry.prompt + "\n\nYou continue earlier work of another session. Its handoff note:\n\n" + note
         refs = live.entry.refs + _refs(live.outbox)
@@ -3165,7 +3174,47 @@ class _Tools:
         self.m._event(self.lv, None, "system", {"event": "handoff_note", "path": str(path), "words": words})
         return "saved"
 
-    async def done(self, summary: str, commits: list[str]) -> str:
+    @property
+    def team_findings(self) -> bool:
+        """Whether this run's moshpit_done takes findings."""
+        lv = self.lv
+        return bool(lv.task_id) and team_findings.enabled(self.m.data_dir, lv.project_id, lv.role_id)
+
+    @property
+    def lead_findings(self) -> bool:
+        """Whether this run gets the lead's team finding tools."""
+        return self.lv.lead and team_findings.switched_on(self.m.data_dir, self.lv.project_id)
+
+    async def findings_list(self) -> str:
+        self._lead_only()
+        pid = self.lv.project_id
+
+        def read() -> str:  # git takes seconds: off the event loop, with a connection of that thread
+            with self.m._db() as c:
+                p = c.execute("SELECT repo_path, main_branch FROM project WHERE id = ?", (pid,)).fetchone()
+                return team_findings.listing(c, p["repo_path"], p["main_branch"], pid)
+
+        return await asyncio.to_thread(read)
+
+    async def finding_drop(self, finding_id: str, reason: str) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            team_findings.drop(c, self.lv.project_id, finding_id, reason, self.lv.agent_id)
+        return f"ok. {finding_id} is dropped."
+
+    def _save_findings(self, c, findings) -> str:
+        lv = self.lv
+        try:
+            task = gate_tasks.get(c, lv.project_id, lv.task_id or "")
+            repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (lv.project_id,)).fetchone()["repo_path"]
+            return team_findings.save(c, repo, task, run_id=lv.run_id, agent_id=lv.agent_id, findings=findings)
+        except Exception as e:  # findings never block the report
+            c.rollback()
+            with contextlib.suppress(Exception):  # the log writes the database too, which may be why the save failed
+                self.m._event(lv, None, "system", {"event": "findings_not_saved", "reason": agent_error(e)})
+            return "Team findings were not saved."
+
+    async def done(self, summary: str, commits: list[str], findings: object = None) -> str:
         lv = self.lv
         if lv.role_id == "advisor":
             raise ValueError("the advisor ends with moshpit_advisor_report (what you read and the checklist)")
@@ -3181,9 +3230,10 @@ class _Tools:
             except GateError as e:
                 self.m._event(lv, None, "system", {"event": "task_not_moved", "reason": e.message})
                 return "ok. Stop now."
+            note = self._save_findings(c, findings) if findings is not None and self.team_findings else ""
         if self.m.flow:
             self.m.flow.on_task_review(lv.project_id, lv.task_id, lv.agent_id, lv.run_id)
-        return "ok. The task is marked ready for review. Stop now."
+        return " ".join(filter(None, ["ok. The task is marked ready for review.", note, "Stop now."]))
 
     # project flow tools: the work is in flow/service.py -----------------------------------------
 

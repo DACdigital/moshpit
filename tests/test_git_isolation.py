@@ -113,9 +113,8 @@ def test_ensure_identity_returns_false_for_a_linked_worktree_and_leaves_the_comm
     assert (main / ".git" / "config").read_bytes() == before
 
 
-def test_git_env_sees_the_fake_global_identity_and_writes_nowhere_real():
-    from moshpit import privacy
-    env = privacy.git_env()
+def test_git_sees_the_fake_global_identity_and_writes_nowhere_real():
+    env = os.environ.copy()
     r = subprocess.run(["git", "config", "--global", "--get", "user.email"], capture_output=True, text=True, env=env)
     assert r.stdout.strip() == "tests@example.invalid"
     where = subprocess.run(["git", "config", "--global", "--show-origin", "--get", "user.email"],

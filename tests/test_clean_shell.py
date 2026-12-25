@@ -20,6 +20,7 @@ from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec
 from moshpit.workers.claude import ClaudeAdapter  # names new here go through `claude.`: a test must run on main
 from tests.fakes import FakeSDK
+from tests.sandbox_seam import without_bash_sandbox
 
 POISON = ("alias ls='echo ALIAS-RAN'\n"
           "cat() { echo FUNCTION-RAN; }\n"
@@ -105,7 +106,7 @@ def run_cli(tmp_path, monkeypatch, model_api, commands, *, config_env=None, befo
     monkeypatch.setattr(claude, "resolve_cli", lambda: str(bundled))  # conftest names a fake one
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("SHELL", "/bin/bash")
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")  # CI has no bubblewrap; the shell is the same in the sandbox
+    without_bash_sandbox(monkeypatch)  # the shell is the same in the sandbox
     model_api.commands = commands
     env = {"ANTHROPIC_API_KEY": "sk-ant-fake", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{model_api.server_port}",
            "CLAUDE_CONFIG_DIR": str(home / ".claude"), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
@@ -246,13 +247,7 @@ def test_the_clean_shell_loads_nothing_without_dash_c_either(tmp_path, args):
     assert out.stdout == "ran\n"
 
 
-def test_without_the_sandbox_a_denied_path_does_not_stop_the_run(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")  # no sandbox: nothing keeps the run from reading the shell
-    assert claude.clean_shell((str(tmp_path),))
-
-
 def test_a_clean_shell_the_sandbox_cannot_read_stops_the_run(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "1")
     with pytest.raises(RuntimeError, match="cannot read"):
         claude.clean_shell((str(tmp_path),))
 

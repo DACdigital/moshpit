@@ -1,8 +1,10 @@
 """scripts/prepush.sh on a throw-away repo with fake uv, gh and check scripts: paths, scope, temp base, result line."""
 
+import fcntl
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -65,7 +67,9 @@ def _run(repo: Path, tmp_path: Path, *, cwd: str = ".", script: str = "scripts/p
          args: tuple[str, ...] = ()):
     plain = tmp_path / "plain-cgroup"
     plain.write_text("0::/user.slice/app.slice/term.service\n", encoding="utf-8")
-    drop = ("TEST_SH_IN_SCOPE", "PREPUSH_WRAPPED", "PR_BODY_FILE", "PREPUSH_BASE", "TMPDIR")
+    drop = ("TEST_SH_IN_SCOPE", "PREPUSH_WRAPPED", "PR_BODY_FILE", "PREPUSH_BASE", "TMPDIR",
+            "TEST_SH_WORKERS", "TEST_SH_TIMEOUT", "PYTEST_ADDOPTS",  # an outer run (CI, --ci-set) sets these
+            "PYTHONPATH")  # CI sets it to the checkout, and then `-m tools.ci_select` finds that tools/, not the stub
     base = {k: v for k, v in os.environ.items() if k not in drop}
     base.update({"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FAKE_LOG": str(tmp_path / "log"),
                  "TEST_SH_CGROUP_FILE": str(plain), **(env or {})})
@@ -315,3 +319,143 @@ def test_an_unknown_flag_stops_the_run(fake, tmp_path):
     proc, log = _run(fake, tmp_path, args=("--ful",))
     assert proc.returncode == 1 and "unknown option --ful" in proc.stderr
     assert "uv " not in log
+
+
+def _ci_set(fake: Path, tmp_path: Path, waiting: str, *, picked: str = "tests/test_a.py", held: int = 0,
+            chooser: str = "", folder: bool = False, full: bool = False, extra: tuple[str, ...] = (),
+            wait: str = "0", uncommitted: str = ""):
+    """prepush --ci-set with `waiting` as gh's answer, a stub choice of tests, and `held` of the 2 slots taken.
+    The uv stub logs for each slot whether it can be locked while the tests run."""
+    (fake / "tools" / "ci_select.py").write_text(
+        chooser or f"import os\nopen(os.environ['GITHUB_OUTPUT'], 'a').write('files={picked}\\npicked=x\\n')\n",
+        encoding="utf-8")
+    for rel in ("tests/test_b.py", *extra):
+        _commit(fake, rel)
+    if uncommitted:
+        (fake / uncommitted).write_text("def test_c():\n    pass\n", encoding="utf-8")
+    _exe(tmp_path / "bin" / "gh", f'case "$*" in "run list"*) echo "gh $*" >> "$FAKE_LOG"; {waiting} ;; *) exit 1 ;; esac')
+    _exe(tmp_path / "bin" / "uv",
+         'echo "uv $* workers=${TEST_SH_WORKERS:-} limit=${TEST_SH_TIMEOUT:-}" >> "$FAKE_LOG"\n'
+         'case "$*" in "run pytest"*) for n in 1 2; do f="$XDG_RUNTIME_DIR/moshpit-ci-set-$n.lock"\n'
+         '  flock -n "$f" true 2>/dev/null && echo "slot $n free" >> "$FAKE_LOG" || echo "slot $n held" >> "$FAKE_LOG"\n'
+         'done ;; esac')
+    slots = tmp_path / "run"
+    slots.mkdir(exist_ok=True)
+    if folder:
+        (slots / "moshpit-ci-set-1.lock").mkdir()
+    taken = [(slots / f"moshpit-ci-set-{n}.lock").open("a") for n in range(1, held + 1)]
+    try:
+        for f in taken:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        args = ("--full", "--ci-set") if full else ("--ci-set",)
+        proc, log = _run(fake, tmp_path, args=args,
+                         env={"XDG_RUNTIME_DIR": str(slots), "PREPUSH_SLOT_WAIT": wait, "PR_BODY_FILE": "body"})
+    finally:
+        for f in taken:
+            f.close()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (tmp_path / "slot-log").write_text("".join(f"{x}\n" for x in log.splitlines() if x.startswith("slot ")))
+    return proc.stdout, next(line for line in log.splitlines() if line.startswith("uv run pytest"))
+
+
+@pytest.mark.parametrize(("waiting", "held", "runs", "said"), [
+    ("echo 11", 0, True, "step tests (CI set)"),
+    ("echo 11", 1, True, "step tests (CI set)"),
+    ("echo 11", 2, False, "no free slot"),
+    ("echo 10", 0, False, "10 runs wait on GitHub (10 or fewer)"),
+    ("echo 0", 0, False, "0 runs wait on GitHub"),
+    ("exit 1", 0, False, "gh cannot say"),
+    ("echo busy", 0, False, "gh cannot say"),
+], ids=["full", "one slot taken", "both slots taken", "ten", "none", "gh fails", "gh says no number"])
+def test_the_ci_set_runs_only_when_github_is_full_and_a_slot_is_free(fake, tmp_path, waiting, held, runs, said):
+    out, pytest_line = _ci_set(fake, tmp_path, waiting, held=held)
+
+    assert said in out
+    assert ("workers=4" in pytest_line) is runs
+    assert ("tests/test_a.py" in pytest_line) is runs  # the stub's choice; the change itself is tests/test_b.py
+    assert ("tests/test_b.py" in pytest_line) is not runs
+    assert "limit=3600" in pytest_line
+    assert out.splitlines()[-1].startswith("prepush: PASS (CI set:" if runs else "prepush: PASS (short:")
+
+
+def test_the_ci_set_is_the_whole_suite_when_ci_would_run_it(fake, tmp_path):
+    _, pytest_line = _ci_set(fake, tmp_path, "echo 50", picked="")
+    assert "tests/test_" not in pytest_line and "workers=4" in pytest_line
+
+
+def _slots_during_the_tests(tmp_path: Path) -> list[str]:
+    return (tmp_path / "slot-log").read_text().splitlines()
+
+
+def test_a_ci_set_run_keeps_its_slot_while_its_tests_run_and_frees_it_after(fake, tmp_path):
+    _ci_set(fake, tmp_path, "echo 11")
+
+    assert _slots_during_the_tests(tmp_path) == ["slot 1 held", "slot 2 free"]
+    with (tmp_path / "run" / "moshpit-ci-set-1.lock").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_a_process_left_by_the_tests_does_not_keep_the_slot(fake, tmp_path):
+    # with a --basetemp of the caller's, scripts/test.sh stops no leftover process
+    left = tmp_path / "left.pid"
+    body = f'case "$*" in "run pytest"*) setsid sleep 30 >/dev/null 2>&1 & echo $! > "{left}" ;; esac'
+    (fake / "tools" / "ci_select.py").write_text("", encoding="utf-8")
+    _commit(fake, "tests/test_b.py")
+    _exe(tmp_path / "bin" / "gh", 'case "$*" in "run list"*) echo 11 ;; *) exit 1 ;; esac')
+    _exe(tmp_path / "bin" / "uv", body)
+    (tmp_path / "run").mkdir()
+    try:
+        proc, _ = _run(fake, tmp_path, args=("--ci-set",), env={"XDG_RUNTIME_DIR": str(tmp_path / "run"),
+                                                          "PYTEST_ADDOPTS": f"--basetemp={tmp_path / 'bt'}"})
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        os.kill(int(left.read_text()), 0)  # it is still there
+        with (tmp_path / "run" / "moshpit-ci-set-1.lock").open("a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        if left.exists():
+            os.kill(int(left.read_text()), signal.SIGKILL)
+
+
+def test_a_slot_that_gets_free_during_the_wait_is_taken(fake, tmp_path):
+    # both slots are busy at the first look (two refused calls), then free; the pause between is a stub
+    calls = tmp_path / "flock-calls"
+    _exe(tmp_path / "bin" / "flock",
+         f'case "$1" in -n) [ $# -eq 2 ] && {{ echo x >> "{calls}"; [ "$(wc -l < "{calls}")" -gt 2 ] || exit 1; }} ;; esac\n'
+         'exec /usr/bin/flock "$@"')
+    _exe(tmp_path / "bin" / "sleep", 'echo "sleep $*" >> "$FAKE_LOG"')
+
+    out, pytest_line = _ci_set(fake, tmp_path, "echo 11", wait="300")
+
+    assert "step tests (CI set)" in out and "workers=4" in pytest_line
+    assert "sleep 5" in (tmp_path / "log").read_text().splitlines()
+
+
+def test_a_lock_file_that_cannot_be_opened_means_no_slot(fake, tmp_path):
+    out, pytest_line = _ci_set(fake, tmp_path, "echo 11", folder=True)
+
+    assert "no free slot" in out and "workers=4" not in pytest_line
+
+
+def test_a_choice_that_fails_runs_every_test(fake, tmp_path):
+    out, pytest_line = _ci_set(fake, tmp_path, "echo 11", chooser="raise SystemExit(1)\n")
+
+    assert "tests/test_" not in pytest_line and "workers=4" in pytest_line
+    assert out.splitlines()[-1].startswith("prepush: PASS (CI set:")
+
+
+@pytest.mark.parametrize("full", [False, True], ids=["short", "full"])
+def test_a_ci_set_run_names_and_counts_what_it_did_not_cover(fake, tmp_path, full):
+    out, pytest_line = _ci_set(fake, tmp_path, "echo 11", full=full, extra=("tools/odd.txt",), uncommitted="tests/test_c.py")
+
+    assert "tests/test_c.py" not in pytest_line
+    assert "prepush: unmapped: tools/odd.txt" in out.splitlines()
+    assert "prepush: uncommitted changes NOT in the CI set (1 files): tests/test_c.py" in out.splitlines()
+    last = out.splitlines()[-1]
+    assert "not tested: 1 uncommitted file" in last and "unmapped: 2 files" in last
+
+
+def test_uncommitted_files_are_tested_when_the_ci_set_is_the_whole_suite(fake, tmp_path):
+    out, _ = _ci_set(fake, tmp_path, "echo 11", picked="", uncommitted="tests/test_c.py")
+
+    assert "uncommitted changes included (1 files): tests/test_c.py" in out
+    assert "not tested" not in out.splitlines()[-1]

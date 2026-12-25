@@ -24,6 +24,7 @@ from moshpit.workers.base import RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, ClaudeSDKClient, stage_wrapper
 from tests.fake_claude_api import Call, FakeApi, Results, serve
 from tests.waiting import until
+from tests.sandbox_seam import without_bash_sandbox
 
 INSIDE, OUTSIDE = "FAKE-inside", "FAKE-outside"
 RENAME_EXCHANGE = 2
@@ -56,12 +57,17 @@ class Place:
 
 
 @pytest.fixture
-def place(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+def bare_place(tmp_path, monkeypatch):
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     stage_wrapper(tmp_path / "data")
     return Place(tmp_path)
+
+
+@pytest.fixture
+def place(bare_place, monkeypatch):
+    without_bash_sandbox(monkeypatch)
+    return bare_place
 
 
 def run(place: Place, calls: list[Call], around: Callable[[], None] | None = None, hooks: bool = True,

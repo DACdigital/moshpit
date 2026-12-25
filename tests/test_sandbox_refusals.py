@@ -1,5 +1,4 @@
-"""Refusals (spec 4.4): no bwrap means no project command and no agent, the Bash sandbox switch refuses forge mode, and
-the agent sandbox settings deny the network to localhost."""
+"""Refusals (spec 4.4): no bwrap means no project command and no agent, and the agent sandbox settings deny the network to localhost."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,8 +9,7 @@ from moshpit.workers import claude
 
 
 @pytest.fixture(autouse=True)
-def _sandbox_on(monkeypatch):
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
+def _sandbox_tools_present(monkeypatch):
     monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
 
 
@@ -62,28 +60,3 @@ def test_the_network_being_off_is_shown_but_does_not_stop_agents():
     s = claude.sandbox_status()
     assert s["ok"] is True  # agents and project tests still run
     assert s["notes"] == ["sandboxed network not available yet: setup commands and package installs do not run"]
-
-
-# the switch is dev-only: it refuses forge mode ----------------------------------------------------------
-
-def test_forge_mode_is_allowed_with_the_sandbox_on():
-    assert claude.forge_mode_refusal() is None
-
-
-def test_forge_mode_is_refused_when_the_sandbox_is_off(monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    why = claude.forge_mode_refusal()
-    assert why and "forge mode" in why.lower() and "MOSHPIT_BASH_SANDBOX=0" in why
-
-
-def test_every_project_shows_a_blocking_warning_when_the_sandbox_is_off(tmp_path, monkeypatch, repo):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    with TestClient(create_app(tmp_path / "m.db")) as c:
-        pid = c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).json()["id"]
-        detail = c.get(f"/v1/projects/{pid}").json()
-        assert any("forge mode" in w.lower() for w in detail["blocking_warnings"])
-        row = next(p for p in c.get("/v1/overview").json()["projects"] if p["id"] == pid)
-        assert row["blocking_warnings"] == detail["blocking_warnings"]
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX")
-    with TestClient(create_app(tmp_path / "m.db")) as c:
-        assert c.get(f"/v1/projects/{pid}").json()["blocking_warnings"] == []

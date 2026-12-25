@@ -676,7 +676,7 @@ def rule_pattern_match(pattern: str, text: str) -> bool:
         return False
     prefix = pattern[:-1]
     if pattern.endswith("*") and prefix and not prefix[-1].isspace() and not any(c in prefix for c in "*?["):
-        return len(text) == len(prefix) or text[len(prefix)].isspace()
+        return len(text) == len(prefix) or text[len(prefix)] in " \t\n"
     return True
 
 

@@ -33,7 +33,6 @@ def env(tmp_path, repo, monkeypatch):
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
     """Make `script` (the body of a shell script) the CLI that moshpit finds."""
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
 
     def install(script: str) -> str:
         path = tmp_path / "fake-claude"
@@ -162,7 +161,6 @@ def test_a_cli_that_does_not_finish_is_refused_in_time_and_ended(tmp_path, cli, 
 ])
 def test_an_update_of_the_cli_is_seen_without_a_restart(tmp_path, monkeypatch, to, removed, expected):
     """The usual layout of an own CLI: the name is a link to one file per version."""
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
     link = tmp_path / "claude"
 
     def version(number: str) -> Path:
@@ -206,7 +204,6 @@ def test_the_version_is_read_again_at_every_start(tmp_path, cli):
 
 
 def test_the_bundled_cli_is_new_enough(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
     monkeypatch.setattr(claude, "resolve_cli", lambda: str(BUNDLED_CLI))
     sdk = FakeSDK()
     start(tmp_path, ClaudeAdapter(sdk))

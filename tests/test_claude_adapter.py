@@ -7,9 +7,12 @@ from pathlib import Path
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from moshpit.workers.base import Decision, RunSpec, Seat, SessionRef, UnknownRequest
-from moshpit.workers.claude import ClaudeAdapter, clean_env, rate_limit_data, tool_allowed
+from moshpit.workers.claude import ClaudeAdapter, SandboxUnavailable, clean_env, rate_limit_data, tool_allowed
+from moshpit.worktree import WorktreeManager
+from tests.conftest import init_repo
 from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg, tool_msg,
                          tool_result_msg)
+from tests.sandbox_seam import without_bash_sandbox
 
 
 # What the hook answers for a Bash call it does not deny in a read-only run: on to the permission callback.
@@ -103,7 +106,7 @@ def test_options_are_isolated(tmp_path, monkeypatch):
     assert o.system_prompt["append"] == "be good"
     assert "mcp__moshpit__status" in o.allowed_tools and "Read" not in o.allowed_tools  # held to the workdir
     assert o.sandbox["enabled"] is True and o.sandbox["autoAllowBashIfSandboxed"] is False
-    assert o.sandbox["allowUnsandboxedCommands"] is False
+    assert o.sandbox["allowUnsandboxedCommands"] is False and o.sandbox["failIfUnavailable"] is True
     assert o.hooks["PreToolUse"]
     # the CLI is started by the env -i wrapper with an allow list: the secret names are not on it, and our own
     # environment was never changed
@@ -411,7 +414,7 @@ def test_a_read_that_the_cli_asks_about_is_refused_in_one_plain_line(tmp_path, t
 
 
 def test_the_run_may_read_its_own_temporary_folder_and_no_rule_is_added_without_one(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+    without_bash_sandbox(monkeypatch)
 
     def permissions(**kw):
         sdk = FakeSDK()
@@ -476,9 +479,6 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     assert bash_reads_denied("cat ~/.moshpit/moshpit.db", (data,)) == OUTSIDE_DENY
     assert bash_reads_denied("ls $HOME/.moshpit", (data,)) == OUTSIDE_DENY
     assert bash_reads_denied("ls ~/work", (data,)) is None
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    from moshpit.workers.claude import sandbox_settings
-    assert sandbox_settings(())[0] is None
 
 
 def test_no_run_starts_when_the_bash_sandbox_cannot_run(tmp_path, monkeypatch):
@@ -488,8 +488,6 @@ def test_no_run_starts_when_the_bash_sandbox_cannot_run(tmp_path, monkeypatch):
     a = ClaudeAdapter(FakeSDK())
     with pytest.raises(cl.SandboxUnavailable, match="socat"):
         asyncio.run(a.start(spec(tmp_path, allowed_tools=["Bash(pytest*)"])))
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    assert cl.sandbox_settings(())[0] is None  # an explicit opt out still works
 
 
 def test_extra_path_goes_in_front_of_path(monkeypatch):
@@ -504,7 +502,6 @@ def test_sandbox_hosts_come_from_the_project(monkeypatch):
     """D-29: a project can give agent Bash no network at all; None keeps the moshpit default hosts."""
     from moshpit.workers import claude as cl
     monkeypatch.setattr(cl, "sandbox_missing", lambda: [])
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
     assert cl.sandbox_settings(())[0]["network"]["allowedDomains"] == cl.SANDBOX_DOMAINS
     assert cl.sandbox_settings((), ())[0]["network"]["allowedDomains"] == []
     assert cl.sandbox_settings((), ("pypi.org",))[0]["network"]["allowedDomains"] == ["pypi.org"]
@@ -548,7 +545,68 @@ def test_only_a_main_checkout_run_has_its_own_folders_closed(tmp_path, main, the
     link.symlink_to(tmp_path)
     asyncio.run(go())
     denied = sdk.clients[0].options.sandbox["filesystem"].get("denyWrite", [])
-    assert denied == [str(tmp_path.resolve() / name) for name in closed]
+    assert denied == [str(tmp_path.resolve() / name) for name in (*closed, *((".worktrees",) if main else ()))]
+
+
+def test_a_main_checkout_run_closes_the_top_folder_of_the_task_folders_and_makes_it(tmp_path):
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, main_checkout=True, task_root="build")))
+
+    asyncio.run(go())
+    denied = sdk.clients[0].options.sandbox["filesystem"]["denyWrite"]
+    assert denied == [str(tmp_path.resolve() / name) for name in (".worktrees", "build")]
+    assert (tmp_path / ".worktrees").is_dir() and (tmp_path / "build").is_dir()
+
+
+def test_a_main_checkout_run_is_refused_when_the_task_folders_cannot_be_made(tmp_path):
+    (tmp_path / "build").write_text("x")
+
+    with pytest.raises(SandboxUnavailable, match="cannot be made"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True, task_root="build")))
+
+
+@pytest.mark.parametrize("name", [".git", ".moshpit", ".worktrees"])
+def test_a_main_checkout_run_is_refused_when_its_own_folder_is_a_link(tmp_path, name):
+    (tmp_path / "real").mkdir()
+    (tmp_path / name).symlink_to(tmp_path / "real")
+
+    with pytest.raises(SandboxUnavailable, match=f"`{name}` in the project folder is a link"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, main_checkout=True)))
+
+
+@pytest.mark.parametrize("with_lfs", [False, True])
+def test_a_task_run_with_its_own_git_folder_borrows_only_the_projects_objects(tmp_path, with_lfs):
+    repo = init_repo(tmp_path / "repo")
+    if with_lfs:
+        (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    folder = WorktreeManager(repo).create_own("T-1").path
+    sdk = FakeSDK()
+    a = ClaudeAdapter(sdk)
+
+    async def go():
+        await a.stop(await a.start(spec(tmp_path, workdir=str(folder), repo=str(repo))))
+
+    asyncio.run(go())
+    files = sdk.clients[0].options.sandbox["filesystem"]
+    assert str(repo / ".git" / "objects") in files["allowRead"] and str(repo / ".git") not in files["allowRead"]
+    assert (str(repo / ".git" / "lfs" / "objects") in files["allowRead"]) is with_lfs
+    assert files["denyWrite"] == [str(repo / ".git"), *(str(folder / ".git" / name)
+                                                        for name in ("config", "objects/info/alternates"))]  # no `hooks`: missing
+
+
+@pytest.mark.parametrize("linked", ["objects", "lfs/objects"])
+def test_a_task_run_is_refused_when_what_it_borrows_is_a_link(tmp_path, linked):
+    repo = init_repo(tmp_path / "repo")
+    folder = WorktreeManager(repo).create_own("T-1").path
+    (repo / ".git" / "lfs" / "objects").mkdir(parents=True)
+    (repo / ".git" / linked).rename(tmp_path / "elsewhere")
+    (repo / ".git" / linked).symlink_to(tmp_path / "elsewhere")
+
+    with pytest.raises(SandboxUnavailable, match="reached through a link"):
+        asyncio.run(ClaudeAdapter(FakeSDK()).start(spec(tmp_path, workdir=str(folder), repo=str(repo))))
 
 
 @pytest.mark.parametrize("cmd,hit", [

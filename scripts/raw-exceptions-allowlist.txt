@@ -37,8 +37,9 @@ src/moshpit/gates/routes.py :: raise GateError(422, "COVERS_TOO_WIDE", str(e)) :
 src/moshpit/gates/tasks.py :: raise GateError(422, "INVALID_OWNS", str(e)) :: response
 src/moshpit/integrations/config.py :: raise ConfigError(str(e)) from None :: response
 src/moshpit/integrations/forge.py :: raise ForgeError(f"gh {argv[0]} gave no JSON: {e}") :: response
-src/moshpit/integrations/forge.py :: reason = f"token file refused: {e}" :: stored field
+src/moshpit/integrations/forge.py :: reason = f"{TOKEN_REFUSED}{e}" :: stored field
 src/moshpit/integrations/forge.py :: reason = safe_reason(str(e) if isinstance(e, ForgeError) else f"{type(e).__name__}: {e}", token) :: stored field
+src/moshpit/integrations/forge.py :: if _NOT_OPEN.search(str(e)): :: comparison
 src/moshpit/integrations/forge_config.py :: return None, False, f"{where}.token: {e}" :: response
 src/moshpit/integrations/forge_config.py :: return ForgeMode(False, "invalid", str(e)) :: response
 src/moshpit/integrations/gitlab.py :: raise ForgeError(f"glab api gave no JSON: {e}") :: response

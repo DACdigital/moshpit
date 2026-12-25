@@ -328,14 +328,6 @@ def test_an_old_git_shows_on_the_sandbox_status_and_no_agent_starts(monkeypatch)
         claude.sandbox_settings(())
 
 
-def test_an_old_git_stops_an_agent_even_when_the_bash_sandbox_is_off(monkeypatch):
-    monkeypatch.setattr(gitsafe, "_git_version_text", lambda: "git version 2.42.0")
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    assert claude.sandbox_status()["ok"] is False
-    with pytest.raises(claude.SandboxUnavailable, match=r"2\.43"):
-        claude.sandbox_settings(())
-
-
 def test_a_new_enough_git_leaves_the_status_alone(monkeypatch):
     monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
     monkeypatch.setattr(claude.project_sandbox, "available", lambda: (True, ""))

@@ -52,10 +52,11 @@ def test_an_entry_of_the_own_config_is_refused(made, tmp_path, monkeypatch, key,
     value = (value or str(prog)).replace("{repo}", str(repo)).replace("{tmp}", str(tmp_path))
     run_git(repo, "config", key, value)
     message = refused(repo, key)
+    assert "your own git config" not in message  # moshpit does not read it, so that is no place to keep a setting
     if key == "include.path":
         assert f"--fixed-value --unset-all include.path {shlex.quote(value)}" in message
     elif key.startswith("merge."):
-        assert "git config --global" in message and "normal merge" in message and "encrypt" not in message
+        assert "normal merge" in message and "--global" not in message and "encrypt" not in message
     every_call(repo, head)
     assert not marker.exists()
 
@@ -95,7 +96,8 @@ def users_config(tmp_path, monkeypatch, text):
 def test_the_users_own_config_is_left_alone(made, tmp_path, monkeypatch):  # noqa: F811
     repo, _, prog = made
     users_config(tmp_path, monkeypatch, f'[filter "x"]\n\tclean = {prog}\n[merge "x"]\n\tdriver = {prog}\n')
-    assert "global\tfilter.x.clean=" in gitio.git(repo, "config", "--list", "--show-scope").stdout
+    listed = gitio.git(repo, "config", "--list", "--show-scope").stdout  # neither refused nor read
+    assert "filter.x" not in listed and "merge.x" not in listed
 
 
 @pytest.fixture
@@ -380,9 +382,11 @@ def test_merges_and_an_abort_keep_the_edits_of_a_submodule(submodule, tmp_path, 
 
 def test_no_host_call_swaps_the_files_of_the_work_tree():
     """moshpit has no host call that swaps the files of a work tree, `.gitmodules` among them. A new one needs its own
-    check of what it does with submodules."""
+    check of what it does with submodules. `git lfs checkout` writes only the files whose blob is an LFS pointer, never
+    a submodule, and runs in the sandbox."""
     swap = re.compile(r"""["'](checkout|switch|stash|restore|cherry-pick|rebase|pull|revert|am|apply)["']""")
     src = Path(gitsafe.__file__).parent
     found = [path.name for path in src.rglob("*.py")
-             if "workers" not in path.parts and swap.search(path.read_text(encoding="utf-8"))]
+             if "workers" not in path.parts
+             and swap.search(path.read_text(encoding="utf-8").replace('lfs("checkout")', ""))]
     assert found == []

@@ -279,6 +279,17 @@ def test_an_empty_filter_name_is_refused_when_a_filter_has_it(env):
         gitsafe.check_filters(env.repo, "main")
 
 
+def test_an_empty_filter_name_that_only_your_config_has_is_refused(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".gitconfig").write_text(f'[filter ""]\n\tclean = {tmp_path / "fake-filter"}\n\trequired = true\n')
+    put(env.repo, ".gitattributes", "*.cfg filter=\n")
+
+    with pytest.raises(GateError, match="``, named in `.gitattributes`"):
+        gitsafe.check_filters(env.repo, "main")
+
+    assert not env.marker.exists()
+
+
 def test_a_main_branch_git_cannot_read_stops_the_start(env):
     (env.repo / ".git" / "refs" / "heads" / "main").write_text("broken\n")
 
@@ -344,6 +355,23 @@ def test_the_project_page_says_that_moshpit_does_not_push_git_lfs(env):
     set_up_lfs(env.repo)
 
     assert "moshpit does not push such a project" in project_detail(env.conn, "demo", None)["lfs_note"]
+    run_git(env.repo, "config", "--remove-section", "filter.lfs")
+    (env.repo / ".git/info/attributes").write_text("*.bin filter=lfs\n")  # named is enough: the push is refused too
+    assert "moshpit does not push such a project" in project_detail(env.conn, "demo", None)["lfs_note"]
+    (env.repo / ".git/config").write_text("[broken\n")  # it cannot be told: the page loads, without the note
+    assert project_detail(env.conn, "demo", None)["lfs_note"] is None
+
+
+def test_a_config_entry_moshpit_does_not_run_with_stops_the_check_itself(env):
+    run_git(env.repo, "config", "includeIf.onbranch:x.path", "other")
+    with pytest.raises(GateError, match="conditional include"):
+        gitsafe.check_filters(env.repo, "main")
+
+
+def test_a_config_git_cannot_read_is_not_taken_as_no_git_lfs(env):
+    (env.repo / ".git/config").write_text("[broken\n")
+    with pytest.raises(ValueError, match="git config cannot be read"):
+        gitsafe.lfs_set_up(env.repo)
 
 
 def test_the_system_attributes_file_is_the_one_git_names(env, tmp_path, monkeypatch):
@@ -512,3 +540,12 @@ def test_an_ignored_folder_is_asked_about_once_for_each_file(env, monkeypatch):
 
     assert sum("check-ignore" in args for args in asked) == 1
     assert not any("--resolve-git-dir" in args for args in asked)  # no folder here holds a `.git`
+
+
+def test_the_users_own_git_lfs_setup_is_not_the_projects(env, user_config):
+    for key, value in gitsafe.LFS_ENTRIES:
+        run_git(env.repo, "config", "--global", f"filter.lfs.{key}", value)
+
+    assert not gitsafe.lfs_set_up(env.repo)
+    assert not gitsafe.uses_lfs(env.repo, "main")
+    assert project_detail(env.conn, "demo", None)["lfs_note"] is None

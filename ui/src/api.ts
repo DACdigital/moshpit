@@ -82,7 +82,7 @@ export interface OverviewProject {
 }
 export interface MeterWindow { utilization?: number; resets_at?: number | string | null; [k: string]: unknown }
 export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | null; seven_day?: MeterWindow | number | null; paused_until?: number | null; updated_at?: number | string | null; source?: string; age_s?: number | null; stale?: boolean; restored?: boolean; metering?: boolean; polled_at?: number | null; poll_error?: string | null; stale_after_s?: number }
-export interface SandboxStatus { ok: boolean; enabled: boolean; missing: string[]; notes?: string[]; message: string | null }
+export interface SandboxStatus { ok: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
   projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus; version?: string
 }
@@ -354,14 +354,13 @@ export const api = {
 }
 
 /** Command proposals from the repository, the accepted commands (`dropped`: the repository no longer has it),
- *  repository texts that cannot be one, and why nothing can be changed now. */
+ *  repository texts that cannot be one. */
 /** A policy setting of project.yaml: the hosts agent Bash may reach, or a user id. A command has an argv instead. */
 export type SettingValue = string[] | string
 export type Commands = {
   proposals: { name: string; text: string; sha256: string; argv: string[] | null; shell: boolean; value: SettingValue | null; current: SettingValue | null; problem: string | null; source_file: string | null; source_commit: string | null; reason: string }[]
   accepted: { name: string; argv: string[] | null; value: SettingValue | null; set_by: string; set_at: string; dropped: boolean }[]
   skipped: { name: string; text: string; code: string; reason: string }[]
-  blocked: string | null
 }
 
 /** The self-dispatcher's view of the ready tasks. */

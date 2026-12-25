@@ -560,3 +560,14 @@ def test_only_the_moshpit_ui_reaches_the_prompts(api, headers, code):
     refused(api.post(f"{ROLE}/preview", json={"text": "x"}, headers=headers), 403, code)
     refused(api.put(ROLE, json={"text": "x", "base": "0" * 64, "reason": "why"}, headers=headers), 403, code)
     assert run_git(api.repo, "rev-parse", "HEAD") == head
+
+
+def test_a_program_that_sends_no_browser_headers_does_not_reach_the_prompts(api):
+    body = {"text": "x", "base": view(api)["base"], "reason": "why"}
+    head = run_git(api.repo, "rev-parse", "HEAD")
+    for name in OWN:
+        del api.headers[name]
+    refused(api.get(ROLE), 403, "FOREIGN_ORIGIN")
+    refused(api.post(f"{ROLE}/preview", json={"text": "x"}), 403, "FOREIGN_ORIGIN")
+    refused(api.put(ROLE, json=body), 403, "FOREIGN_ORIGIN")
+    assert run_git(api.repo, "rev-parse", "HEAD") == head

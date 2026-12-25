@@ -187,7 +187,7 @@ def test_tools_behind_a_link_run_and_the_network_helper_works(place, monkeypatch
     place.plant("home/opt/beside", "home/bin/beside")
     commands = ["uv --version", "node --version"]
     if mode == "build":  # a read-only role may run neither of these
-        commands += ["curl -sS -m 5 -w 'answer %{http_code}' -o /dev/null http://not-allowed.invalid",
+        commands += ["curl -sS -m 5 -w 'answer %{http_code}' -o /dev/null http://allowed.invalid",
                      "cat ~/opt/be''side ~/bin/be''side"]
     said = place.run(*commands, mode=mode, sandbox_hosts=("allowed.invalid",))
     assert "uv 0." in said and own in said and ("answer 5" in said) is (mode == "build")  # the proxy: no such host
@@ -379,8 +379,6 @@ def test_every_claude_on_path_is_denied_with_its_package(env, monkeypatch, tmp_p
     assert {str(one / "claude"), str(two / "claude"), str(package)} <= set(deny_read(env.conn, project, tmp_path / "data"))
 
 
-def test_the_prompt_says_what_bash_sees_only_when_the_sandbox_is_on(monkeypatch):
+def test_the_prompt_says_what_bash_sees():
     assert "Grep" not in bash_hint(["Bash"]) and "Glob" not in bash_hint(["Bash"])  # the CLI has no such tools
     assert "home folder is hidden" in bash_hint(["Bash"]) and "a person can add" in bash_hint(["Read"])
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    assert "hidden" not in bash_hint(["Bash"])

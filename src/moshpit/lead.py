@@ -109,7 +109,7 @@ class LeadAgent:
     def digest(self, project_id: str) -> str:
         conn = db.connect(self.db_path)
         try:
-            return build_digest(conn, project_id)
+            return build_digest(conn, project_id, self.get_mgr().data_dir)
         finally:
             conn.close()
 

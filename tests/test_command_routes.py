@@ -233,25 +233,6 @@ def test_only_the_local_ui_may_call(api, path, proposed, method, url, headers, c
     assert stored(path) is None and stored(path, "test") == ["make"]
 
 
-BLOCKED = ("Agents run without the sandbox, so commands cannot be accepted. "
-           "Start moshpit with the sandbox on.")
-
-
-def test_without_the_bash_sandbox_nothing_is_adopted_and_the_list_says_why(api, path, proposed, monkeypatch):
-    assert api.get(LIST, headers=OWN).json()["blocked"] is None
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    r = api.post(ADOPT, json={"name": "setup", "sha256": SHA}, headers=OWN)
-    assert (r.status_code, r.json()["error"]["code"], r.json()["error"]["message"]) == (403, "SANDBOX_OFF", BLOCKED)
-    assert stored(path) is None
-    body = api.get(LIST, headers=OWN).json()
-    assert body["blocked"] == BLOCKED
-    assert [p["text"] for p in body["proposals"]] == [TEXT]
-    with database(path) as conn:
-        commands.set(conn, "p", "test", ["make"], by="po")
-    r = remove(api, "test")
-    assert (r.status_code, r.json()["error"]["code"]) == (403, "SANDBOX_OFF") and stored(path, "test") == ["make"]
-
-
 def test_only_the_operator_routes_adopt_set_or_remove_a_command():
     """Neither the control MCP nor the worker MCP has a way in: no other module calls the store writers."""
     src = Path(commands.__file__).parent

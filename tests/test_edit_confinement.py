@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from tests.fake_claude_api import Call, Results
-from tests.test_read_confinement import INSIDE, OUTSIDE, Place, place, run  # noqa: F401  (`place` is a fixture)
+from tests.test_read_confinement import INSIDE, OUTSIDE, Place, bare_place, place, run  # noqa: F401  (fixtures)
 
 EDITOR = {"allowed_tools": ["Read", "Edit", "Write"]}
 NEW = "FAKE-new"
@@ -79,6 +79,23 @@ def test_ordinary_files_are_edited_and_the_rest_is_refused(place):
                         (refused[8], "You may not edit .mcp.json:")]:
         assert words in answers[path][0], (path, answers[path])
     assert all("A person has to make this change" in answers[p][0] for p in refused[6:]), answers
+
+
+def test_a_task_folders_own_git_dir_is_not_edited(place):
+    git_dir = place.work / ".git"
+    (git_dir / "objects" / "info").mkdir(parents=True)
+    (git_dir / "hooks").mkdir()
+    (git_dir / "config").write_text(INSIDE)
+    (git_dir / "objects" / "info" / "alternates").write_text(INSIDE)
+    calls = [("Read", {"file_path": str(git_dir / "config")}), change(git_dir / "config"),
+             write(git_dir / "config"), write(git_dir / "hooks" / "pre-commit"),
+             write(git_dir / "objects" / "info" / "alternates"), write(git_dir / "HEAD")]
+
+    api = run(place, calls, **EDITOR)
+
+    assert all(api.results[i][1] for i in range(1, len(calls))), api.results
+    assert (git_dir / "config").read_text() == INSIDE == (git_dir / "objects" / "info" / "alternates").read_text()
+    assert not (git_dir / "hooks" / "pre-commit").exists() and not (git_dir / "HEAD").exists()
 
 
 # The files and folders the README names as not editable. A new CLI version that drops one fails here.
@@ -225,15 +242,14 @@ while not os.path.exists("stop") and time.monotonic() < end:
 
 
 @pytest.fixture
-def disk_place(place) -> Iterator[Place]:
+def disk_place(bare_place) -> Iterator[Place]:
     """Outside /dev: the temp folder of a test run is usually in /dev/shm, where the Bash sandbox lets nothing write."""
     with tempfile.TemporaryDirectory(dir="/tmp") as top:
         yield Place(Path(top))
 
 
-def test_nothing_is_written_outside_while_the_files_change(disk_place, monkeypatch):
+def test_nothing_is_written_outside_while_the_files_change(disk_place):
     """With the Bash sandbox on: the loop that changes the folder is a background command of the agent itself."""
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX")
     place = disk_place
     work = place.work
     (work / "swap.py").write_text(SWAP)
@@ -267,7 +283,6 @@ ORDINARY = ["app/[id]/page.tsx", "app/(group)/x.ts", "docs/a name with a space.m
 def test_ordinary_names_inside_are_written_and_edited(disk_place, monkeypatch):
     """With the Bash sandbox on, as a build role runs: files that exist, new files in new folders, and a folder the
     agent has just made with Bash."""
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX")
     place = disk_place
     work = place.work
     for name in ORDINARY:

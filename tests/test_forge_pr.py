@@ -48,6 +48,9 @@ class FakeGh:
             self.prs.append({**pr, "sent": body})
             return subprocess.CompletedProcess(argv, 0, json.dumps(pr), "")
         for p in self.prs:  # ready
+            if str(p["number"]) == argv[3] and p["state"] != "open":  # as gh 2.102 says it, also for a merged one
+                return subprocess.CompletedProcess(argv, 1, "", f"X Pull request acme/repo#{p['number']} is closed. Only draft "
+                                                   'pull requests can be marked as "ready for review"')
             p["draft"] = False
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 
@@ -100,6 +103,12 @@ def test_the_body_is_scrubbed_of_home_paths_and_attribution(env):
     open_pr(env, criteria=["Co-Authored-By: Claude <a@b.c>", "real"])
     body = env.gh.prs[0]["sent"]["body"]
     assert "/home/zed" not in body and "Claude" not in body and "real" in body
+
+
+def test_a_path_in_the_title_is_hidden_as_in_the_body(env):
+    env.task["title"] = env.task["description"] = "Read /srv/client/x.py"
+    open_pr(env)
+    assert (env.gh.prs[0]["sent"]["title"], env.gh.prs[0]["sent"]["body"]) == ("T-1: Read <path>", "Read <path>")
 
 
 def test_the_pull_request_is_a_draft_by_default_and_can_be_ready(env):

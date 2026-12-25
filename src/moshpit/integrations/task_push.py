@@ -1,8 +1,10 @@
 """Push one task branch to the server, from the project's mirror, at the end of each run of the task.
 
-The source is only ever the mirror, which agents cannot write. The project's own repo is read by `mirror_import` only. The rules:
+The source is only ever the mirror, which agents cannot write. The project's own repo is read by `mirror_import`, and for
+git-lfs: its config and its attributes files. The rules:
 - it runs with `push.task_branches: true` in integrations.yaml, and in autonomous mode also with no value there, once
   the server is set; `push.branches` must allow the branch too (in autonomous mode no value there allows `task/*`);
+- a project that uses git-lfs is not pushed;
 - it sends the commit the run left on the task branch, noted when the run ended, as `refs/heads/task/<id>`: never what a
   later run added, never forced, never another branch;
 - a person's stop holds it back: a stopped run, Kill the amps, a paused dispatcher, a held task;
@@ -28,13 +30,14 @@ from typing import NamedTuple
 
 from moshpit import audit, db, gitsafe, mirror, mirror_import, mirror_remote, push_scan, sandbox, stops
 from moshpit.integrations import config
-from moshpit.integrations.push import HOST_NOT_CONFIRMED, NEEDS_MIRROR, branch_allowed
+from moshpit.integrations.push import HOST_NOT_CONFIRMED, LFS_PROJECT, NEEDS_MIRROR, branch_allowed
 
 log = logging.getLogger(__name__)
 
 ACTION = "forge push"  # the audit action of every attempt
 KILLED = "Not pushed: the project is stopped. Start the lead to push again."
 HELD_STEP = "push_held"  # the held step of a push that Kill the amps held: a method of the flow service
+TASK_STOPPED = "a person stopped this task. moshpit opens the pull request when a person starts it again."
 SERVER_STOPPED = "Not pushed: moshpit was stopped during the push. It tries again when it starts."
 QUIET = ("MOVED", "TASK_STATUS")  # a skip that says nothing about the work that waits
 DONE = ("OK", "NO_NEW_COMMITS")  # the server has the commit
@@ -188,6 +191,8 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
     _task_may_leave(conn, pid, task_id, run_id)  # before the waits: work that a person stopped is not even imported
     if stopping and stopping.is_set():
         raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
+    if gitsafe.uses_lfs(project["repo_path"], project["main_branch"], sha):  # the mirror has only pointers
+        raise _Stop("refused", "LFS_PROJECT", f"Not pushed: {LFS_PROJECT}.")
     mirror_import.import_task(data_dir, pid, task_id, project["main_branch"], repo_path=project["repo_path"], sha=sha)
     with mirror.push_lock(data_dir, pid):
         start = _task_may_leave(conn, pid, task_id, run_id)
@@ -293,16 +298,14 @@ def _refusal(check: Callable[[], object]) -> str:
 
 def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     """What an autonomous project still needs before a task branch can be pushed. Empty in another mode, and when the
-    person switched the push off. No network call and no wait for a lock: the project page asks this at each load."""
+    person switched the push off. Raises ConfigError. No network call and no wait for a lock: the project
+    page asks this at each load."""
     if not _autonomous(conn, pid):
         return []
-    try:
-        cfg = config.section(data_dir, pid, "push") or {}
-        if cfg.get("task_branches") is False:
-            return []
-        _check_keys(cfg, pid)
-    except config.ConfigError as e:
-        return [_end(e).text]
+    cfg = config.section(data_dir, pid, "push") or {}
+    if cfg.get("task_branches") is False:
+        return []
+    _check_keys(cfg, pid)
     out, remote = [], str(cfg.get("remote") or "")
     no_remote = _refusal(lambda: mirror_remote.remote_host(remote))
     if no_remote:
@@ -324,26 +327,86 @@ def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     return out
 
 
+def is_on(conn: sqlite3.Connection, pid: str) -> bool:
+    """The project is in autonomous mode and its settings let task branches out."""
+    try:
+        return _autonomous(conn, pid) and _settings(conn, config.data_dir_of(conn), pid, "task/any") is not None
+    except (_Stop, config.ConfigError):
+        return False
+
+
+def why_not(conn: sqlite3.Connection, pid: str, task_id: str, run_id: str, sha: str,
+            stopping: threading.Event | None) -> str:
+    """Why the next step after the push of `sha` may not run now, or "". Kill the amps, a stop of the task and a stop of the
+    server store the push again, so that the step is tried when they are over."""
+    try:
+        if stopping and stopping.is_set():
+            raise _Stop("skipped", "SERVER_STOPPED", SERVER_STOPPED)
+        _task_may_leave(conn, pid, task_id, run_id)
+        if stops.holds_posts(conn, pid, task_id):  # Kill and a pause are refused above: a person stopped this task
+            raise _Stop("skipped", "STOPPED", TASK_STOPPED)
+    except _Stop as e:
+        if e.text in (KILLED, SERVER_STOPPED, TASK_STOPPED):
+            with conn:
+                _keep(conn, pid, task_id, run_id, sha)
+        return e.text.removeprefix("Not pushed: ")
+    return "" if is_on(conn, pid) else "the push of task branches was switched off. The next push of this task tries again."
+
+
+def adds_nothing(conn: sqlite3.Connection, project: dict, task: dict, sha: str, stopping: threading.Event | None) -> bool:
+    """The pushed `sha` has no commit of the task itself. False when that cannot be told."""
+    pid, data_dir = project["id"], config.data_dir_of(conn)
+    try:
+        settings = _settings(conn, data_dir, pid, f"task/{task['id']}")
+        if settings is None or data_dir is None:
+            return False
+        with sandbox.stoppable(stopping or threading.Event()):
+            return mirror_remote.adds_nothing(data_dir, pid, project["main_branch"], remote=settings.remote,
+                                              start=task["base_commit"], sha=sha)
+    except (_Stop, config.ConfigError, mirror.MirrorUnavailable):
+        return False
+
+
 def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
     """The tasks under work whose last push did not happen, with the reason for the person. None while it is off. In
     autonomous mode, while the push is not set up: one entry with no task, which says what is missing."""
     try:
         data_dir = config.data_dir_of(conn)
-        if data_dir and (missing := _missing(conn, data_dir, pid)):
-            text = f"Missing: {'; '.join(missing)}. To work without it, set push.task_branches to false in {config.FILE}."
+        try:
+            missing = _missing(conn, data_dir, pid) if data_dir else []
+            why = f"Missing: {'; '.join(missing)}" if missing else ""
+        except config.ConfigError as e:
+            why = _end(e).text
+        if why:
+            text = f"{why}. To work without it, set push.task_branches to false in {config.FILE}."
             return [{"id": "", "title": "Task branches are not pushed yet", "text": text}]
         if data_dir is None or _settings(conn, data_dir, pid, "task/any") is None:
             return []
     except (_Stop, config.ConfigError):
         pass  # wanted, but the settings are wrong: that is a reason too
+    return [{"id": r["id"], "title": r["title"], "text": r["text"]} for r in _last_pushes(conn, pid)
+            if r["code"] not in DONE]
+
+
+def _last_pushes(conn: sqlite3.Connection, pid: str) -> list[sqlite3.Row]:
+    """The last push of each task under work: id, title, code, text, sha."""
     marks, quiet = ",".join("?" * len(PUSHABLE)), ",".join("?" * len(QUIET))
-    rows = conn.execute(
-        "SELECT t.id, t.title, json_extract(a.detail, '$.code') AS code, json_extract(a.detail, '$.text') AS text"
-        " FROM (SELECT object_id, MAX(id) AS id FROM audit_event WHERE project_id = ? AND action = ?"
+    return conn.execute(
+        "SELECT t.id, t.title, json_extract(a.detail, '$.code') AS code, json_extract(a.detail, '$.text') AS text,"
+        " json_extract(a.detail, '$.commit') AS sha FROM (SELECT object_id, MAX(id) AS id FROM audit_event WHERE project_id = ? AND action = ?"
         f" AND json_extract(detail, '$.code') NOT IN ({quiet}) GROUP BY object_id) last"
         " JOIN audit_event a ON a.id = last.id JOIN task t ON t.project_id = ? AND t.id = last.object_id"
-        f" WHERE t.status IN ({marks}) ORDER BY t.rowid", (pid, ACTION, *QUIET, pid, *PUSHABLE))
-    return [{"id": r["id"], "title": r["title"], "text": r["text"]} for r in rows if r["code"] not in DONE]
+        f" WHERE t.status IN ({marks}) ORDER BY t.rowid", (pid, ACTION, *QUIET, pid, *PUSHABLE)).fetchall()
+
+
+def pushed(conn: sqlite3.Connection, pid: str) -> list[tuple[str, str]]:
+    """The tasks under work whose last push left their commit on the server, with that commit."""
+    return [(r["id"], r["sha"]) for r in _last_pushes(conn, pid) if r["code"] in DONE]
+
+
+def waits_for_task(conn: sqlite3.Connection, pid: str, task_id: str, sha: str) -> bool:
+    """A person stopped the task, and the server has `sha`: the next step waits, and there is nothing to push."""
+    return stops.work_stopped_at(conn, pid, task_id) is not None and (task_id, sha) in pushed(conn, pid)
 
 
 def run_commit(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str,

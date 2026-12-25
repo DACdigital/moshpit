@@ -139,6 +139,11 @@ def test_the_approval_must_come_from_the_ui(api):  # noqa: F811
     foreign = {"origin": "http://evil.example", "sec-fetch-site": "cross-site"}
     refused(decide(api, a, headers=foreign), 403, "FOREIGN_ORIGIN")
     assert status(api, a) == "open" and view(api)["text"] == old
+    own = dict(api.headers)
+    del api.headers["origin"], api.headers["sec-fetch-site"]  # a program that is no browser
+    refused(decide(api, a), 403, "FOREIGN_ORIGIN")
+    assert status(api, a) == "open"
+    api.headers.update(own)
     set_gate(api, "auto")
     b = propose(api, LEAD, "agent", WORKER, "Use tabs.")
     refused(api.post(f"{P}/approvals/{b['id']}/reverse", json={}, headers=foreign), 403, "FOREIGN_ORIGIN")
