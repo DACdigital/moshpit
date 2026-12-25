@@ -179,8 +179,8 @@ def test_the_words_of_a_button_do_not_stay_under_a_later_card(browser, base, do,
     move(page).get_by_role("heading", name="second").wait_for()
     assert said.count() == (1 if stays else 0)  # what was done is read under the card that came of it
     card["title"] = "third"  # a change that nothing on the page asked for: the words are not about that card
-    page.evaluate("fetch('/v1/projects/demo/build/dispatcher/pause', {method: 'POST', headers: {'content-type':"
-                  " 'application/json'}, body: JSON.stringify({reason: 'look'})})")
+    page.get_by_role("button", name="Kill the amps").click()  # a reload of the project that is not the card's
+    page.get_by_role("button", name="Stop all runs").click()
     move(page).get_by_role("heading", name="third").wait_for()
     said.wait_for(state="detached")
     close_page(page)

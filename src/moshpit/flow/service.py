@@ -1286,7 +1286,7 @@ class FlowService:
         finally:
             self._build_notices.discard(key)
 
-    async def start_planning(self, pid: str, note: str | None = None) -> dict:
+    async def start_planning(self, pid: str, note: str | None = None, *, to_open: bool = False) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
         task. A replan the PO asks for passes its note: every planner start goes through here."""
         with self.conn() as c:
@@ -1328,6 +1328,14 @@ class FlowService:
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
+        run = self.live_run(pid, "planner") if to_open else None
+        mgr = self.get_mgr()
+        if run and not mgr.turn_active(pid, run):  # a person's start: its run is still open
+            try:
+                await mgr.send_message(pid, run, "\n".join(prompt))
+            except RunError as e:
+                raise GateError(e.status, e.code, e.message)
+            return {"id": run}
         return await self._start(pid, "planner", "\n".join(prompt))
 
     def replan_state(self, c, pid: str) -> dict | None:

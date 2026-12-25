@@ -130,6 +130,7 @@ h2.sec small { font: 700 12px/1 var(--cond); letter-spacing: .14em; text-transfo
 [data-theme="neon"] .move .bulb { box-shadow: 0 0 22px rgba(232,184,74,.5); }
 .move.quiet .bulb { background: var(--panel-hi); color: var(--text-2); box-shadow: none; }
 .move .bulb .i { width: 26px; height: 26px; }
+.move > .btn ~ .btn { grid-column: 3; }
 
 /* crew */
 .crewgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
@@ -441,6 +442,7 @@ pre.diff .del { color: var(--danger); }
 
   /* layout that needs one column */
   .disc, .disc[style], .grid[style], .switch2, .move { grid-template-columns: minmax(0, 1fr) !important; }
+  .move > .btn ~ .btn { grid-column: auto; }
   .disc > *, .grid > * { min-width: 0; }
   .move { gap: 12px; padding: 16px; }
   .move h2 { font-size: 26px; }

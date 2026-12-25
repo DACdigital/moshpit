@@ -154,8 +154,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     drafts = [] if planner else stall.draft_specs(conn, pid)
     leads = {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM agent WHERE project_id = ? AND role_id = ?",
                                                         (pid, p["lead_role"]))}
-    lead_on = (len(set(leads) & mgr.busy_agents(pid)) if mgr is not None
-               else sum(s in ("starting", "running") for s in leads.values()))
+    if mgr is None:
+        lead_on = sum(s in ("starting", "running") for s in leads.values())
+    else:
+        busy_leads = set(leads) & mgr.busy_agents(pid)
+        lead_on = len(busy_leads & stall.working(mgr, pid)) if busy_leads else 0
 
     def act(kind, title, detail, screen, primary, count=None, waiting_on="you", do=None):
         """`do`: what the card's button does itself (the page knows: plan, dispatch, sync, spec_gate)."""
@@ -243,7 +246,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             # a command that waits for its acceptance is named in the words, and the page shows it
             a, w = act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
                        do=None if commands.WHERE in setup else "sync")
-            if phase == "build" and not busy and not auto and not planned():  # the planner needs no test command
+            if not busy and not auto and not planned():  # the planner needs no test command
                 a["also"] = {"do": "plan", "primary": "Start planning"}
             return a, w
         if phase == "build" and not busy and not planned():
@@ -300,7 +303,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 return act("wait", "The lead is deciding", "You will see a card here if it needs you.", "approvals",
                            "Open", waiting, "agents")
             return act("lead_waits", f"{_plural(waiting, 'approval waits', 'approvals wait')} for the lead",
-                       "The lead is not running now. Take a pass over in Approvals to decide it yourself.", "approvals",
+                       "The lead is not working on it now. Take a pass over in Approvals to decide it yourself.", "approvals",
                        "Open", waiting)
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)

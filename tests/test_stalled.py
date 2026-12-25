@@ -482,6 +482,8 @@ def test_a_rejected_spec_is_not_asked_for_again_while_the_planner_has_it(flow):
     assert draft_card(f) is None
     r = f.post("/specs/R-1/ask")
     assert (r.status_code, r.json()["error"]["code"]) == (409, "SPEC_WITH_PLANNER")
+    busy = f.post("/planning/start")  # its turn is in work: nothing is pushed into it
+    assert (busy.status_code, busy.json()["error"]["code"]) == (409, "AGENT_BUSY")
     assert f.sql(OPEN_SPEC) == []
     release.set()
 
@@ -555,6 +557,41 @@ def test_asking_tells_the_open_pages(flow):
     with flow.c.app.state.flow.conn() as c:
         out = plan.ask_for_draft(c, bus, "demo", "R-1", "po")
     assert [(e["kind"], e["event"], e["approval_id"]) for e in told] == [("approval", "created", out["approval_id"])]
+
+
+@pytest.mark.parametrize("turn,paused,outbox,starting,at_work", [
+    (True, False, [], False, True), (False, False, [], False, False), (False, True, [], False, True),
+    (False, False, ["more"], False, True), (False, False, [], True, True),
+], ids=["in a turn", "between turns", "cut by a rate limit", "a message still to send", "still starting"])
+def test_which_open_runs_are_at_work(turn, paused, outbox, starting, at_work):
+    run = type("Live", (), {"agent_id": "A-1", "turn_active": turn, "paused": paused, "outbox": outbox})()
+
+    class Mgr:
+        live = {("demo", "RUN-1"): run}
+
+        def pending_runs(self, pid):
+            return {"RUN-1"} if starting else set()
+
+        def busy_agents(self, pid):
+            return {"A-1"}
+
+        def turn_active(self, pid, run_id):
+            return turn
+
+    assert stall.working(Mgr(), "demo") == ({"A-1"} if at_work else set())
+
+
+def test_a_lead_between_turns_is_not_said_to_be_deciding(flow):
+    f = flow
+    ready_task(f)
+    stop_live_runs(f)
+    write(f, "UPDATE task SET status = 'done' WHERE project_id = 'demo'")
+    write(f, "INSERT INTO approval (project_id, id, uid, gate, title, status, configured_mode, mode, payload, created_at)"
+             " VALUES ('demo', 'AP-L1', 'ul1', 'spec', 'Approve spec', 'open', 'lead', 'lead', '{}', '2026-01-01T00:00:00Z')")
+    f.post("/lead")
+    f.until(lambda: f.get("/next").json()["action"]["kind"] == "lead_waits", "the lead's turn is over")
+    assert f.sql("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                 " WHERE a.role_id = 'lead' AND r.status = 'running'")  # its run is open all the same
 
 
 def test_starting_the_planner_after_a_give_up_ends_the_give_up(flow):
