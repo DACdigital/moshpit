@@ -49,21 +49,18 @@ def test_lead_path_is_written_as_the_lead_by_gate_policy(env):
     assert audit_actor(f, did) == "agent"
 
 
-def test_gate_approved_at_once_by_policy_is_written_as_moshpit(env):
+def test_policy_auto_does_not_approve_files_outside_owns_so_the_record_names_who_did(env):
     f = env
     set_policy(f, merge_mode="auto")
     flow = f.c.app.state.flow
     with flow.conn() as c:  # the way the flow raises its merge gate (request_merge)
         r = flow._raise_gate(c, "demo", "merge", "Merge feat/widget: list widgets", payload=OUTSIDE)
     a = r["approval"]
-    assert a["status"] == "approved" and a["decider_kind"] == "auto"
-    did = r["effects"]["exception_decision"]
-    assert did == "D-3"
+    assert a["status"] == "open" and a["mode"] == "human" and not citing(f, a["id"])
+    did = f.ok(f.decide(a["id"]))["effects"]["exception_decision"]
     e = entry(f, did)
-    assert field(e, "Answered by").startswith("moshpit (automatic by gate policy), ")
-    assert field(e, "Authority") == "gate policy"
-    assert "lead" not in field(e, "Answered by")
-    assert audit_actor(f, did) == "moshpit"
+    assert field(e, "Answered by").startswith("human, ") and field(e, "Authority") == "product owner"
+    assert audit_actor(f, did) == "human"
 
 
 def decided_events(f, monkeypatch) -> list[tuple[int, str | None]]:
@@ -86,9 +83,17 @@ def test_a_gate_approved_at_once_is_announced_after_its_effects(env, monkeypatch
     set_policy(f, merge_mode="auto")
     seen = decided_events(f, monkeypatch)
     flow = f.c.app.state.flow
-    with flow.conn() as c:
-        flow._raise_gate(c, "demo", "merge", "Merge feat/widget: list widgets", payload=OUTSIDE)
-    assert seen == [(1, None)]
+    effects = flow.after_decision
+
+    def noted(*args):
+        seen.append("effects")
+        return effects(*args)
+
+    monkeypatch.setattr(flow, "after_decision", noted)
+    with flow.conn() as c:  # no files outside owns: `auto` approves at once, as before
+        r = flow._raise_gate(c, "demo", "merge", "Merge feat/widget: list widgets", payload={"branch": "feat/widget"})
+    assert r["approval"]["decider_kind"] == "auto"
+    assert seen == ["effects", (0, None)]
 
 
 @pytest.mark.parametrize("readable", [True, False])

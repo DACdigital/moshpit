@@ -7,6 +7,7 @@ from tests.conftest import run_git
 from tests.test_prompt_proposal_tool import caller
 from tests.test_ui_prompt_edit import ROLE_FILE, browser, page, site  # noqa: F401
 from tests.waiting import until
+from tests.raised_gates import open_gate
 
 PROMPT = "/v1/projects/demo/prompts/role/backend-dev"
 WORKER = "A-05"
@@ -117,9 +118,7 @@ def test_where_reverse_is_offered(site, page):  # noqa: F811
     url, propose = "/v1/projects/demo/approvals", tool(site)
 
     def new_role(name):
-        r = site.http.post(url, json={"gate": "role", "title": name, "agent_id": WORKER, "payload": {"role": {"id": "x"}}})
-        assert r.status_code == 201, r.text
-        return r.json()["id"]
+        return open_gate(site.app, "role", name, agent_id=WORKER, payload={"role": {"id": "x"}})["id"]
 
     def lead(aid, outcome):
         with db.connect(site.app.state.db_path) as c:

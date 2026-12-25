@@ -282,6 +282,9 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
              if r["status"] == "active"}
     _check(plan, roles)
     db.begin_write(conn)  # from here the checks, the cancels and the writes are one step (then REPO_LOCK, in commit_paths)
+    phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
+    if phase != "build":  # a design approval a person reversed: the plan would be for a design they refused
+        raise GateError(409, "WRONG_PHASE", f"the project is in phase '{phase}', not 'build': the plan is not written")
     _check_drops(conn, pid, plan)
     replaced = _check_replaces(conn, pid, plan)
     doc: dict = {"milestones": []}

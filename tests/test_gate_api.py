@@ -6,6 +6,7 @@ from moshpit.api import create_app
 from moshpit.gates import approvals
 
 from .conftest import run_git
+from tests.raised_gates import open_gate
 
 LEAD, DEV = "A-01", "A-05"
 
@@ -28,9 +29,14 @@ def project(client, repo):
 
 
 def raise_gate(client, base, gate="spec", **kw):
-    r = client.post(f"{base}/approvals", json={"gate": gate, "title": "t", **kw})
-    assert r.status_code == 201, r.text
-    return r.json()
+    return open_gate(client.app, gate, **{"title": "t", **kw})
+
+
+def test_no_request_can_raise_a_gate(client, project):
+    """Only moshpit's own code raises a gate; the API lists, reads and decides them."""
+    r = client.post(f"{project}/approvals", json={"gate": "merge", "title": "Merge feat/x", "payload": {"branch": "feat/x"}})
+    assert r.status_code == 405, r.text
+    assert client.get(f"{project}/approvals").json()["items"] == []
 
 
 def test_raise_get_and_list(client, project):
@@ -43,10 +49,7 @@ def test_raise_get_and_list(client, project):
     assert client.get(f"{project}/approvals/AP-99").status_code == 404
 
 
-def test_template_deny_rule_through_api(client, project):
-    r = client.post(f"{project}/approvals", json={"gate": "risky", "title": "t", "agent_id": DEV,
-                                                  "action": "Bash(rm -rf /tmp/x)"})
-    assert r.status_code == 403 and r.json()["error"]["code"] == "GATE_DENIED" and r.json()["error"]["message"]
+def test_template_rule_approves_web_fetch(client, project):
     out = raise_gate(client, project, "risky", agent_id=DEV, action="WebFetch(https://x.y)")
     assert out["status"] == "approved" and out["decider_kind"] == "auto"
 

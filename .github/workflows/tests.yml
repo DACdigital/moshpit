@@ -31,25 +31,49 @@ jobs:
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: python3 tools/check_schema_versions.py --base "origin/$BASE_REF"
-  pytest-part:
-    # One part of the suite (tests/ci_part.py). The required check is the `pytest` job below.
-    # A pull request gets one job with the tests tools/ci_select.py picks, and no git matrix: the whole suite runs in
-    # the merge queue and on a push to main.
-    name: pytest part ${{ matrix.part }}
+  pick-tests:
+    # A pull request: choose the tests once, so that every part gets the same files and the number of parts can follow
+    # their number. No result here (a red or missing job) means three parts and every test.
+    name: pick tests
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
-    timeout-minutes: 60  # a pull request that runs every test does it in this one job (38 minutes seen)
-    env:
-      PARTS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
+    timeout-minutes: 5
     outputs:
+      files: ${{ steps.pick.outputs.files }}
       picked: ${{ steps.pick.outputs.picked }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3]') }}
+      one_job: ${{ steps.pick.outputs.one_job }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # on a pull request the choice of tests reads the diff with the base; in the merge queue the schema check reads HEAD^1
+          fetch-depth: 0  # the choice reads the diff with the base
+          persist-credentials: false
+      - name: Pick the tests
+        id: pick
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # a failure leaves the outputs empty, and then every test runs
+        run: |
+          python3 -m tools.ci_select --base "origin/$BASE_REF" \
+            || echo "all tests: the choice did not run" >> "$GITHUB_STEP_SUMMARY"
+  pytest-part:
+    # One part of the suite (tests/ci_part.py). The required check is the `pytest` job below.
+    # A pull request runs the tests tools/ci_select.py picks, in one job when they are few and in the three parts
+    # otherwise, and no git matrix: the whole suite runs in the merge queue and on a push to main.
+    needs: [pick-tests]
+    if: ${{ !cancelled() }}  # pick-tests is skipped off a pull request, and its failure must not skip the tests
+    name: pytest part ${{ matrix.part }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      PARTS: ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || '3' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.pick-tests.outputs.one_job == 'true' && '[1]' || '[1, 2, 3]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # a pull request has the whole history; in the merge queue the schema check reads HEAD^1
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || github.event_name == 'merge_group' && '2' || '1' }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -128,18 +152,9 @@ jobs:
           git config --global user.name "moshpit ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
-      - name: Pick the tests (a pull request)
-        id: pick
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        # a failure leaves `files` empty, and then every test runs
-        run: |
-          python3 -m tools.ci_select --base "origin/$BASE_REF" \
-            || echo "all tests: the choice did not run" >> "$GITHUB_STEP_SUMMARY"
       - name: Run tests
         env:
-          FILES: ${{ steps.pick.outputs.files }}  # empty: every test
+          FILES: ${{ needs.pick-tests.outputs.files }}  # empty: every test
           TEST_SH_WORKERS: "4"  # the runner has 4 vCPUs; locally scripts/test.sh runs one process
           TEST_SH_TIMEOUT: "3300"  # above test.sh's own 30 minutes, below the job's 60
           PART: ${{ matrix.part }}
@@ -167,9 +182,9 @@ jobs:
     # Off main it has another name, so a pull request moved to main waits for a run of its own.
     name: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && 'pytest (not into main)' || 'pytest' }}
     env:
-      PARTS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
+      PARTS: ${{ needs.pick-tests.outputs.one_job == 'true' && '1' || '3' }}
     # The required check: every part succeeded, and together they ran each collected test once.
-    needs: [pytest-part]
+    needs: [pick-tests, pytest-part]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -194,7 +209,7 @@ jobs:
           python3 -m tools.check_parts --parts "$PARTS" "${files[@]}"
       - name: Say which tests this was
         env:
-          PICKED: ${{ needs.pytest-part.outputs.picked }}
+          PICKED: ${{ needs.pick-tests.outputs.picked }}
         run: echo "${PICKED:-all tests}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   release-tag:

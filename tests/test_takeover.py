@@ -414,3 +414,30 @@ def test_a_project_setting_that_git_switches_off_does_not_stop_a_take_over(tmp_p
         f.write(text)
     assert w.take() == head and w.ref("refs/heads/task/t1") == head
     assert not marker.exists()
+
+
+def task(w: World, status: str) -> None:
+    w.conn.execute("PRAGMA foreign_keys=OFF")
+    w.conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, branch, created_by, created_at)"
+                   " VALUES ('toy', 't1', 't1', 'build', 't', ?, 'task/t1', 'po', '')", (status,))
+    w.conn.commit()
+
+
+@pytest.mark.parametrize("status", ["done", "cancelled"])
+def test_the_branch_of_a_task_that_is_over_is_not_moved(w, status):
+    w.commit("a.txt")
+    head = w.take()
+    w.commit("b.txt")
+    task(w, status)
+
+    w.take()
+
+    assert w.ref("refs/heads/task/t1") == head
+
+
+def test_a_task_cancelled_between_the_two_steps_keeps_its_branch_and_no_old_tip(w):
+    old = rewritten(w)
+
+    w.take(bus=Bus(lambda: task(w, "cancelled")))
+
+    assert w.ref("refs/heads/task/t1") == old and w.ref(f"refs/moshpit/replaced/t1/{old}") == ""

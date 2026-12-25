@@ -1572,6 +1572,8 @@ def plan_db(repo, conn):
     from moshpit.template import write_template
     write_template(repo, "Demo", "demo")
     sync_project(conn, repo)
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")  # a plan is written only in Build
+    conn.commit()
     return conn, {"id": "demo", "repo_path": str(repo)}
 
 

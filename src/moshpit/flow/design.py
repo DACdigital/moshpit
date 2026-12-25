@@ -4,12 +4,13 @@ Files: .moshpit/design/v<n>/<screen>.html, <screen>.png (desktop), <screen>.phon
 Pins are stored as fractions 0 to 1 (design_comment); the API speaks percent 0 to 100.
 """
 
+import contextlib
 import json
 import re
 import sqlite3
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import unquote
 
 import yaml
@@ -341,15 +342,55 @@ def check_html(html: str) -> None:
         raise _refuse("the markup cannot be parsed") from None
 
 
+def gated(conn: sqlite3.Connection, pid: str, version: int) -> bool:
+    """The version has an open or approved gate."""
+    return bool(conn.execute(
+        "SELECT 1 FROM approval WHERE project_id = ? AND gate = 'phase' AND status IN ('open', 'approved')"
+        " AND json_extract(payload, '$.phase_id') = 'design' AND json_extract(payload, '$.version') = ?",
+        (pid, version)).fetchone())
+
+
+FINISHED = "design version finished"
+
+
+def finished(conn: sqlite3.Connection, pid: str, version: int) -> bool:
+    return bool(conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?",
+                             (pid, FINISHED, f"v{version}")).fetchone())
+
+
+def record_finished(conn: sqlite3.Connection, pid: str, version: int, run_id: str) -> None:
+    """Once per version. Commits."""
+    db.begin_write(conn)  # the turn end and the autonomy switch cannot both write it
+    if not finished(conn, pid, version):
+        audit.record(conn, pid, FINISHED, "design", f"v{version}", {"run": run_id}, actor_type="moshpit",
+                     actor_id="moshpit")
+    conn.commit()
+
+
+def _refuse_closed(conn: sqlite3.Connection, pid: str, version: int) -> None:
+    """Screens change only in Design, and only while the version has no open or approved gate: what is approved
+    is what was shown."""
+    phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
+    if phase != "design":
+        raise GateError(409, "WRONG_PHASE", f"the project is in phase '{phase}', not 'design': screens cannot change")
+    if gated(conn, pid, version):
+        raise GateError(409, "DESIGN_GATE", f"design v{version} is waiting for approval or approved: screens cannot "
+                        "change until a change request starts the next version")
+
+
 def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html: str, title: str | None = None, *,
-                 actor_type: str, actor_id: str) -> dict:
-    """Save one screen into the working (latest) version, render it, commit. Render failures are reported, not raised."""
+                 actor_type: str, actor_id: str, saved: Callable[[], None] = lambda: None) -> dict:
+    """Save one screen into the working (latest) version, render it, commit. Render failures are reported, not raised.
+    `saved` is called under the write lock, just before the screen is listed: whoever takes the lock next finds the
+    version complete."""
     if not SCREEN_RE.fullmatch(screen or ""):
         raise GateError(422, "BAD_SCREEN", "screen id: lowercase letters, digits, - and _, at most 40 characters")
     html = scrub_paths(_lf(html))  # the text that is checked is the text that is written
     check_html(html)
     pid, repo = project["id"], Path(project["repo_path"])
+    db.begin_write(conn)  # the check below and a gate being raised cannot pass each other
     version = current_version(conn, pid) or 1
+    _refuse_closed(conn, pid, version)
     _ensure_row(conn, pid, version)
     conn.commit()  # never hold the write lock while rendering and committing to git
     unsafe = GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
@@ -368,15 +409,21 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
         render.render_png(repo, vparts(version), f"{screen}.html", f"{screen}.phone.png", render.PHONE)
     except render.RenderError as e:
         warning = agent_error(e)
-    screens = [s for s in known if s["id"] != screen]
-    prev = next((s for s in known if s["id"] == screen), {})
-    screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",
-                    "png": f"{screen}.png", "phone_png": f"{screen}.phone.png"})
-    screens.sort(key=lambda s: s["id"])
+    db.begin_write(conn)
+    saved()
     try:
+        with contextlib.suppress(ReadError):  # a list spoiled during the render is replaced, as before
+            known = read_screens_strict(repo, version)  # again: another save may have listed its screen meanwhile
+        screens = [s for s in known if s["id"] != screen]
+        prev = next((s for s in known if s["id"] == screen), {})
+        screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",
+                        "png": f"{screen}.png", "phone_png": f"{screen}.phone.png"})
+        screens.sort(key=lambda s: s["id"])
         write_bytes_under(repo, vparts(version), "screens.yaml", yaml.safe_dump({"screens": screens}, sort_keys=False).encode())
     except (ReadError, OSError):
+        conn.rollback()
         raise unsafe from None
+    conn.commit()
     commit = commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: {screen}")
     audit.record(conn, pid, "wrote mockup", "design", f"v{version}/{screen}",
                  {"rendered": warning is None, "commit": commit}, actor_type=actor_type, actor_id=actor_id)
