@@ -104,12 +104,7 @@ def test_the_third_time_in_a_row_the_task_stops_and_the_lead_is_told(build_flow)
     _lead_approves(f, seen[-1])
     f.wait_task(tid, "stuck")
     assert not _open_merge_gates(f)
-    try:
-        f.until(lambda: [t for role, t in f.script.calls if role == "lead" and STOPPED in t], "the message to the lead")
-    finally:
-        for r in f.sql("select ts, action, detail from audit_event order by rowid desc limit 10"):
-            print("AUD", r["ts"], r["action"], r["detail"][:60])
-        print("LEADS", [("raised again" in t, t[-200:]) for role, t in f.script.calls if role == "lead"])
+    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and STOPPED in t], "the message to the lead")
 
 
 def test_an_auto_rule_does_not_approve_a_gate_raised_again(build_flow):
