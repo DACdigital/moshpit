@@ -47,6 +47,7 @@ function summary(a: Approval): string {
   if (a.gate === 'merge') {
     const parts = [
       p.since_review?.unknown ? `What changed since the review could not be worked out. Read the branch ${whereToRead(p)}` : '',
+      p.since_review?.solved?.length ? `A conflict with main was solved by hand: ${p.since_review.solved.join(', ')}.` : '',
       p.since_review?.files ? `Changed since the review: ${p.since_review.files.join(', ')}. No reviewer read these changes.` : '',
       p.reopened ? 'The last approval does not count for this merge.' : '',
       Array.isArray(p.config_changed) && p.config_changed.length

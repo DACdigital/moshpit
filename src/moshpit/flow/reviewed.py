@@ -31,15 +31,15 @@ def _round_began(c: sqlite3.Connection, pid: str, tid: str) -> int:
 
 
 def _started(c: sqlite3.Connection, pid: str, tid: str, run: str) -> tuple[int, str | None]:
-    """The audit row that asked for the review this run reported, and the commit it read; (0, None) when not stored. A run
+    """The last audit row before the commit of this run's review was read, and that commit; (0, None) when not stored. A run
     that goes on from another one (a resume, a handoff) has no such row of its own, unless it was asked for a new review."""
     row = c.execute(
         "WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT COALESCE(r.resumed_from, r.handoff_from) FROM run r"
         " JOIN chain ON r.id = chain.id WHERE r.project_id = ?)"
-        " SELECT id, json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ? AND object_id = ?"
+        " SELECT COALESCE(json_extract(detail, '$.after'), id) AS began, json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ? AND object_id = ?"
         " AND action = 'started review' AND json_extract(detail, '$.run') IN (SELECT id FROM chain)"
         " ORDER BY id DESC LIMIT 1", (run, pid, pid, tid)).fetchone()
-    return (row["id"], row["sha"]) if row else (0, None)
+    return (row["began"], row["sha"]) if row else (0, None)
 
 
 def _of_round(c: sqlite3.Connection, pid: str, tid: str) -> tuple[str, str | None] | None:

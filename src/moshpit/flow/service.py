@@ -2215,6 +2215,8 @@ class FlowService:
             res = checks.latest(c, pid, tid)
             summary = ", ".join(f"{k}: {v['outcome']}" for k, v in res.items()) or "no check results"
             # Ids, not names: a tag an agent makes can shadow a bare branch name. The prompt names the same ids.
+            # what is stored from here on, such as a reject while the agent starts, came after the commit it reads
+            after = c.execute("SELECT COALESCE(MAX(id), 0) FROM audit_event").fetchone()[0]
             main_sha, head_sha = branch_sha(p["repo_path"], p["main_branch"]), branch_sha(p["repo_path"], t["branch"])
             spec = f"Spec: .moshpit/specs/{t['item_id']}.md\n" if t["item_id"] else ""
             if t["item_id"]:  # the spec as approved on main now; the branch may hold an older copy
@@ -2262,7 +2264,8 @@ class FlowService:
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
         with self.conn() as c:
-            audit.record(c, pid, "started review", "task", tid, {"reviewer": reviewer, "run": run["id"], "commit": head_sha},
+            audit.record(c, pid, "started review", "task", tid, {"reviewer": reviewer, "run": run["id"], "commit": head_sha,
+                                                                   "after": after},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
         publish(self.bus, pid, "review", task_id=tid, event="started", run_id=run["id"])
