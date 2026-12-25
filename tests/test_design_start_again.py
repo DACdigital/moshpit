@@ -5,6 +5,7 @@ import threading
 import pytest
 
 from tests.fakes import rate_limit_msg
+from tests.test_design_gate import feasibility_asked
 from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop, turn_ended  # noqa: F401  (flow is a fixture)
 from tests.waiting import WAIT_S, hold_open
 
@@ -12,7 +13,10 @@ from tests.waiting import WAIT_S, hold_open
 def test_start_is_refused_while_a_designer_is_still_starting(flow):
     f = flow
     mgr = f.c.app.state.runs
-    stop(f, start(f))
+    run = start(f)
+    turn_over(f)
+    stop(f, run)
+    feasibility_asked(f)  # the saved screen asks the architect in the background: its run must not take the hold
     release, reached, out = threading.Event(), threading.Event(), []
     real = mgr.adapter.check
 
