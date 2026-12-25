@@ -78,7 +78,7 @@ The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`. 
 
 Each agent run gets its own temporary folder (`TMPDIR`) under `~/.moshpit-scratch`, wherever the database is. moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep your home folder's path short. The shell of a read-only role is kept in `~/.moshpit-shell`, which stays.
 
-The runs of one task share one uv cache under `~/.moshpit-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
+The runs of one task share one uv cache under `~/.moshpit-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first. A server whose database is not in `~/.moshpit` marks its caches with a tag of its data folder; each server removes and counts only its own, so the two limits hold per server.
 
 Agent Bash reads only:
 
