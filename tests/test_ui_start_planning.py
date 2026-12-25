@@ -87,8 +87,11 @@ def test_a_refused_start_is_shown_on_the_card(browser, base):  # noqa: F811
     close_page(page)
 
 
-def next_with(page, do, **action):
+def next_with(page, do, until_=lambda: False, **action):
+    """The home card as `do` would draw it, until `until_` is true: from then on the server's own."""
     def answer(route):
+        if until_():
+            return route.continue_()
         body = route.fetch().json()
         body["action"] = {"kind": "idle", "title": "T", "screen": None, "primary": "Do it", "do": do, **action}
         route.fulfill(json=body)
@@ -128,10 +131,10 @@ def test_a_draft_spec_is_asked_for_before_the_review_page_opens(browser, base): 
                                           ("denied", "denies spec approvals")])
 def test_a_spec_rule_that_opens_no_approval_is_said_on_the_card(browser, base, outcome, said):  # noqa: F811
     page = open_home(browser, base)
-    page.route("**/specs/R-1/ask", lambda r: r.fulfill(status=201, json={"outcome": outcome}))
-    next_with(page, "spec_gate", screen="spec-review", item="R-1")
-    move(page).get_by_role("button", name="Do it").wait_for()
-    page.unroute("**/next")  # the card reloads to what the server has now: the words must outlive it
+    asked = []
+    page.route("**/specs/R-1/ask", lambda r: (asked.append(True), r.fulfill(status=201, json={"outcome": outcome})))
+    # after the answer the card is another one: the words must outlive it
+    next_with(page, "spec_gate", until_=lambda: bool(asked), screen="spec-review", item="R-1")
     move(page).get_by_role("button", name="Do it").click()
     move(page).get_by_text(said).wait_for()
     assert page.url.endswith("#/p/demo")
