@@ -172,3 +172,114 @@ def test_a_failing_log_does_not_block_the_review(flow):
         c.commit()
     tid, replies, _ = build(flow, [[GOOD]])
     assert "were not saved" in replies[0] and flow.task(tid)["status"] == "review"
+
+
+def test_the_tool_shows_the_form_and_calls_it_notes(flow):
+    switch_on(flow)
+    seen = []
+
+    async def backend(client, text, tools):
+        seen.append(next(t for t in build_tools(tools, role_id="backend-dev") if t.name == "moshpit_done"))
+
+    start(flow, backend)
+    flow.until(lambda: seen, "offered")
+    shown = seen[0].input_schema["properties"]["findings"]["anyOf"][0]
+    assert shown["type"] == "array" and shown["items"]["required"] == ["fact", "checked", "files"]
+    assert set(shown["items"]["properties"]) == {"fact", "checked", "files"}
+    assert "notes" in seen[0].description and team_findings.EXAMPLE in seen[0].description
+
+
+def start(f, backend):
+    f.script.on["backend-dev"] = backend
+    tid = f.plan_and_approve_specs()[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    return tid
+
+
+def send(f, *sends, between=None):
+    """One builder run that reports done with each of `sends` through the tool server. Returns (task, answers,
+    review starts, takes of the task branch), the last two counted from the run's start."""
+    answers, reviews, takes, done = [], [], [], []
+    service = f.c.app.state.flow
+
+    async def backend(client, text, tools):
+        commit_in(client.options.cwd, {"add.py": GOOD_ADD})
+        service.on_task_review = lambda *a: reviews.append(a)
+        take = tools.m._take_over
+        tools.m._take_over = lambda *a: (takes.append(a), take(*a))
+        for n, findings in enumerate(sends):
+            if n and between:
+                between()
+            args = {"summary": "implemented"} | ({} if findings is None else {"findings": findings})
+            out = await done_through_the_server(tools, args)
+            assert not out.is_error
+            answers.append(out.content[0].text)
+        done.append(len(takes))  # here: after the turn the run's end may read the branch too
+
+    tid = start(f, backend)
+    f.until(lambda: done, "sent")
+    return tid, answers, len(reviews), done[0]
+
+
+@pytest.mark.parametrize("wrong, why", [
+    ("add() takes ints only, checked with check.py", "not a list"),
+    ('{"fact": "f"}', "not a list"),
+    (["a string"], "#1: not an object"),
+    ([{"fact": "f", "files": ["add.py"]}], "checked is missing or not a string"),
+    ([{**GOOD, "files": "add.py"}], "files is missing or not a list of strings"),
+], ids=["string", "json-object", "entry-string", "no-checked", "files-string"])
+def test_a_wrong_form_gets_one_more_try(flow, wrong, why):
+    switch_on(flow)
+    tid, answers, reviews, takes = send(flow, wrong, [GOOD], [GOOD])
+    assert why in answers[0] and team_findings.EXAMPLE in answers[0] and "once more" in answers[0]
+    assert "ready for review" in answers[0] and "Stop now." not in answers[0]
+    assert answers[1] == "ok. Team notes saved. Stop now." and answers[2] == "ok. Stop now."
+    assert [(r["fact"], r["state"]) for r in rows(flow)] == [(GOOD["fact"], "active")]
+    assert (reviews, takes) == (1, 1) and flow.task(tid)["status"] == "review"
+
+
+def test_a_list_written_as_json_in_a_string_is_read(flow):
+    switch_on(flow)
+    _, answers, _, _ = send(flow, json.dumps([GOOD]))
+    assert answers == ["ok. The task is marked ready for review. Stop now."]
+    assert [r["fact"] for r in rows(flow)] == [GOOD["fact"]]
+
+
+def test_a_second_wrong_form_ends_it(flow):
+    switch_on(flow)
+    _, answers, reviews, _ = send(flow, "nice", ["still nice"], [GOOD])
+    assert "not an object" in answers[1] and "once more" not in answers[1] and answers[1].endswith("Stop now.")
+    assert answers[2] == "ok. Stop now." and rows(flow) == [] and reviews == 1
+
+
+def test_a_second_send_keeps_the_good_note_of_the_first_when_it_has_none(flow):
+    switch_on(flow)
+    send(flow, [GOOD, "nice"], ["nice"])
+    assert [r["state"] for r in rows(flow)] == ["active"]
+
+
+def test_a_done_without_notes_leaves_the_try_open(flow):
+    switch_on(flow)
+    _, answers, reviews, _ = send(flow, "nice", None, [GOOD])
+    assert answers[1] == "ok. Stop now." and len(rows(flow)) == 1 and reviews == 1
+
+
+@pytest.mark.parametrize("status", ["done", "cancelled"])
+def test_no_second_send_for_a_closed_task(flow, status):
+    switch_on(flow)
+
+    def close():
+        with flow.c.app.state.flow.conn() as c:
+            c.execute("UPDATE task SET status = ?", (status,))
+            c.commit()
+
+    _, answers, _, _ = send(flow, "nice", [GOOD], between=close)
+    assert "the task is closed" in answers[1] and rows(flow) == []
+
+
+def test_refused_content_shows_the_form_and_offers_no_try(flow):
+    switch_on(flow)
+    _, answers, _, _ = send(flow, [{**GOOD, "files": ["gone.py"]}], [GOOD])
+    assert team_findings.EXAMPLE in answers[0] and "once more" not in answers[0]
+    assert answers[1] == "ok. Stop now." and rows(flow) == []
