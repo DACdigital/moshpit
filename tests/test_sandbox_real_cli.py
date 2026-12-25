@@ -20,12 +20,13 @@ import pytest
 from claude_agent_sdk import ClaudeSDKClient, PermissionResultAllow
 
 from moshpit import netguard
+from moshpit.runs.merge_commands import merge_commands
 from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, extra_path, resolve_cli, stage_wrapper
 from moshpit.worktree import WorktreeManager
 from tests import fake_model
-from tests.conftest import init_repo
+from tests.conftest import init_repo, run_git
 
 IN_SANDBOX = "grep -c '^Seccomp:.2' /proc/self/status >> ran"
 
@@ -44,7 +45,8 @@ def disk():
 
 
 def drive(folder, commands, path_front=None, client=None, main_checkout=False, api_key="fake-key", keys=None,
-          mode="build", work=None, repo=None, sandbox_hosts=None, network=False, more_env=None):
+          mode="build", work=None, repo=None, sandbox_hosts=None, network=False, more_env=None, allow=("Bash",),
+          asked=None):
     """One run of the real CLI in `folder/work` (or `work`): the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
     work, config = work or folder / "work", folder / "config"
@@ -63,7 +65,7 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, a
         adapter = ClaudeAdapter(client or (lambda options: ClaudeSDKClient(options)))
         handle = await adapter.start(RunSpec(
             run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode=mode, prompt="go",
-            allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env, main_checkout=main_checkout,
+            allowed_tools=list(allow), seat=Seat("test", str(config)), env=env, main_checkout=main_checkout,
             repo=str(repo) if repo else None, sandbox_hosts=sandbox_hosts,
             scratch=short if network else None))  # without it the sandbox's proxy is dead
         seen = []
@@ -71,6 +73,8 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, a
             async for event in adapter.events(handle):
                 seen.append(event)
                 if event.kind == "permission_request":
+                    if asked is not None:
+                        asked.append(str(event.data))
                     await adapter.answer(handle, event.data["request_id"], Decision(True))
                 if event.kind == "turn_end":
                     await adapter.stop(handle)
@@ -327,6 +331,31 @@ def test_the_sandbox_alone_holds_when_every_request_is_allowed(disk, listener, s
 
     assert ran == ["done"] * len(commands), full
     assert listener.peers == [] and ("SandboxNetworkAccess", ELSEWHERE) in asked, full
+
+
+def test_a_task_run_finishes_a_conflicted_merge_without_an_editor(disk, monkeypatch):
+    """The texts and the added allow entries name `git merge --continue`: it must not wait for an editor."""
+    for name in ("GIT_EDITOR", "VISUAL", "EDITOR"):
+        monkeypatch.delenv(name, raising=False)
+    repo = init_repo(disk / "project")
+    for key, value in (("user.name", "a"), ("user.email", "a@localhost")):  # as moshpit sets them in a project
+        run_git(repo, "config", key, value)
+    folder = WorktreeManager(repo).create("T-1").path
+    for at, text in ((repo, "main\n"), (folder, "task\n")):
+        (at / "file").write_text(text)
+        run_git(at, "add", "file")
+        run_git(at, "commit", "-q", "-m", text.strip())
+    allow = [f"Bash({c})" for c in merge_commands("main")]  # what moshpit adds, and what the role itself has
+    commands = ["git merge main", "git merge --abort", "git merge main", "git add file",
+                "git merge --continue", "git merge nothing"]
+    asked: list[str] = []
+
+    _, _, full = drive(disk, commands, work=folder, repo=repo, asked=asked,
+                       allow=[*allow, "Bash(git add*)"])
+
+    # only the control, a command with no entry, was asked about: the three entries answer for the merge commands
+    assert len(asked) == 1 and "git merge nothing" in asked[0], (asked, full)
+    assert len(run_git(folder, "rev-list", "--parents", "-1", "HEAD").split()) == 3, full
 
 
 @pytest.fixture

@@ -170,7 +170,11 @@ def get_autonomy(pid: str, conn: sqlite3.Connection = Conn):
 
 @router.put("/autonomy")
 def put_autonomy(pid: str, body: SetAutonomy, request: Request, conn: sqlite3.Connection = Conn):
-    return set_autonomy(conn, request.app.state.bus, pid, body.autonomy, actor_id=request.app.state.actor)
+    res = set_autonomy(conn, request.app.state.bus, pid, body.autonomy, actor_id=request.app.state.actor)
+    flow = getattr(request.app.state, "flow", None)
+    if flow and res["changed"] and body.autonomy == "autonomous":
+        flow.autonomy_switched(pid)
+    return res
 
 
 @router.get("/mcp-can-decide")

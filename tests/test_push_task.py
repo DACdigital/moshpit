@@ -779,3 +779,15 @@ def test_an_open_transaction_of_the_caller_is_kept_and_nothing_is_pushed(w):
     assert (out["outcome"], out["code"]) == ("failed", "IN_TRANSACTION")
     assert w.conn.in_transaction and w.calls() == []
     w.conn.rollback()
+
+
+def test_a_rewritten_branch_says_why_it_is_not_pushed(w):
+    w.task()
+    assert w.push()["code"] == "OK"
+    pushed = w.refs()[BRANCH]
+    w.project["repo_path"] = str(w.work)
+    run_git(w.work, "commit", "-q", "--amend", "-m", "rewritten")
+    out = w.push(run_git(w.work, "rev-parse", "HEAD"))
+    assert (out["outcome"], out["code"]) == ("refused", "NOT_FAST_FORWARD"), out
+    assert "rewritten" in out["text"] and "is not replaced" in out["text"] and w.refs()[BRANCH] == pushed
+    assert [t["text"] for t in task_push.not_pushed(w.conn, "p")] == [out["text"]]  # the project page lists it

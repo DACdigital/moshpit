@@ -33,10 +33,10 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
-from moshpit.runs import scratch, transcript, uvcache
+from moshpit.runs import merge_commands, scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.template import give_identity
-from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager
+from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager, review_key
 from moshpit.workers.base import (
     Budget,
     Decision,
@@ -49,7 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sets_custom_headers
+from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, may_commit, sets_custom_headers, without_merge_commands
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -121,8 +121,9 @@ def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, s
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
     allow = list(setup["tools"].get("allow", []))
     edits = setup["mode"] != "plan" and edit_scopes(allow)
-    return build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
+    text = build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
         + bash_hint(allow) + (EDIT_NOTE if edits else "")
+    return text if may_commit(allow, setup["tools"].get("deny", [])) else without_merge_commands(text)
 
 
 def bash_hint(allow: list[str]) -> str:
@@ -482,6 +483,7 @@ class _Live:
     idle_nudges: int = 0  # turns ended without moshpit_done
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
+    cut_by_person: bool = False  # a person interrupted the current turn: its end finishes nothing
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
@@ -1663,10 +1665,16 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
+            merging: list[str] = []
+            folder = task.get("worktree_path") if task else None
+            if folder and Path(folder).resolve() != Path(project["repo_path"]).resolve():  # never the main folder
+                merging = merge_commands.added(c, e.project_id, role["id"], setup["mode"], setup["tools"],
+                                               project["main_branch"])
             read_paths = extra_read_paths(c, self.data_dir)
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
             task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
                                                     "worktree_path IS NOT NULL", (e.project_id,))]
+            task_folders += [review_key(folder) for folder in task_folders]  # the reviewers' folders beside them
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
             with self._db() as c:  # read again at launch: a queued entry may wait while the file changes
@@ -1688,6 +1696,9 @@ class RunManager:
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
             denied += await asyncio.to_thread(ignored_env_files, repo, project["worktree_dir"], task_folders)
+        workdir = task["worktree_path"] if task else project["repo_path"]
+        if task and role["id"] == "reviewer":  # after the take-over: its folder is made at the task branch
+            workdir = await asyncio.to_thread(self._reviewer_workdir, project, task)
         extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
@@ -1701,18 +1712,20 @@ class RunManager:
         self._refuse_stopped(e)  # again, after the last await: a stop may have come while this start waited
         programs, programs_problem = load_programs(self.data_dir)
         live.spec = RunSpec(
-            run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
-            workdir=task["worktree_path"] if task else project["repo_path"],
+            run_id=e.run_id, agent_id=e.agent_id,
+            prompt=e.prompt if may_commit(setup["tools"].get("allow", []), setup["tools"].get("deny", []))
+            else without_merge_commands(e.prompt),
+            workdir=workdir,
             system_append=system_append(role, agent, setup, rules),
             model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},
-            allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
+            allowed_tools=[*setup["tools"].get("allow", []), *merging], disallowed_tools=list(setup["tools"].get("deny", [])),
             max_turns=budget.get("max_turns"), budget=Budget(max_usd=budget.get("usd_per_task")),
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
             main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
-            task_root=_task_root(project))
+            task_root=_task_root(project), main_branch=project["main_branch"])
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
@@ -1826,6 +1839,16 @@ class RunManager:
                 self.flow._take_over(c, dict(project), task["id"])
         except GateError as e:  # as a refused filter check: a start that waits is kept, with this reason
             raise RunError(e.status, e.code, e.message) from None
+
+    def _reviewer_workdir(self, project, task) -> str:
+        """A task with its own folder is reviewed in a second one, never the builder's."""
+        mgr = WorktreeManager(project["repo_path"], project["worktree_dir"], project["main_branch"])
+        if not mgr.is_own(task["id"]):
+            return task["worktree_path"]
+        try:
+            return str(mgr.review_folder(task["id"]))
+        except WorktreeError as e:  # it can carry git's own words, with a path
+            raise RunError(409, "WORKTREE_FAILED", _short_reason(str(e))) from None
 
     @staticmethod
     def _refuse_filters(project, task) -> None:
@@ -2224,6 +2247,8 @@ class RunManager:
 
     async def _on_turn_end(self, live: _Live, d: dict) -> None:
         live.turn_active = False
+        # Read only here and cleared by the next send: this handler runs again when the database is busy.
+        finishes = not (live.cut_by_person or live.exit_reason or live.asks or d.get("is_error"))
         ctx = d.get("context")
         if ctx:
             live.context_fraction = ctx["fraction"]
@@ -2248,6 +2273,7 @@ class RunManager:
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
             await self.adapter.stop(live.run_handle, "completed")
+            self._design_turn_over(live, finishes)
             return
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
@@ -2285,8 +2311,13 @@ class RunManager:
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
             return
+        self._design_turn_over(live, finishes)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
+
+    def _design_turn_over(self, live: _Live, finishes: bool) -> None:
+        if finishes and live.role_id == "designer" and self.flow:
+            self.flow.on_design_turn_end(live.project_id, live.run_id)
 
     def watch_done(self, live: _Live) -> None:
         """After done the run ends at its turn end. If no turn end comes (the CLI kept a run "running" for
@@ -2678,7 +2709,7 @@ class RunManager:
         return m
 
     async def _send(self, live: _Live, text: str) -> None:
-        live.turn_active = True
+        live.turn_active, live.cut_by_person = True, False
         try:
             await self.adapter.send(live.run_handle, text)
         except Exception:
@@ -2750,6 +2781,7 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
+        lv.cut_by_person = lv.turn_active
         await self.adapter.interrupt(lv.run_handle)
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
@@ -2761,6 +2793,7 @@ class RunManager:
             await self.send_message(pid, run_id, text)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
+        lv.cut_by_person = True
         await self.adapter.interrupt(lv.run_handle)
         # The interrupt is done. If the turn end is not handled yet, the queue goes out there; else send now.
         if lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active:
@@ -2814,6 +2847,17 @@ class RunManager:
             if lv.handle:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
+
+    def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False) -> bool:
+        """A run of the role is queued, starting or at work (a turn, a rate limit pause, a question). `or_idle`: a
+        live run that only waits counts too."""
+        with self._db() as c:
+            mine = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ?",
+                                               (pid, role_id))}
+        if any(e.project_id == pid and e.agent_id in mine for e in [*self.queue, *self._starting.values()]):
+            return True
+        return any(lv.project_id == pid and lv.agent_id in mine and
+                   (or_idle or lv.turn_active or lv.paused or lv.po_wait or lv.asks) for lv in list(self.live.values()))
 
     async def stop_all(self) -> None:
         self._closing = True

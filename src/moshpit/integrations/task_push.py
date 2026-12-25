@@ -123,6 +123,9 @@ def _task_may_leave(conn: sqlite3.Connection, pid: str, task_id: str, run_id: st
 
 # What a refusal of the mirror or its network side means for the push. Any other category: MIRROR_UNAVAILABLE.
 _MIRROR = {
+    "not_fast_forward": ("refused", "NOT_FAST_FORWARD", (
+        "the task branch was rewritten: it does not contain the commit moshpit holds for the push, and that one is "
+        "not replaced")),
     "missing": ("refused", "NEEDS_MIRROR", NEEDS_MIRROR),
     "no_main": ("refused", "MIRROR_MAIN_UNCONFIRMED", "a person must confirm the main branch of the mirror first"),
     "main_pending": ("refused", "MIRROR_MAIN_UNCONFIRMED", "a person must confirm the main branch of the mirror first"),

@@ -16,6 +16,7 @@ from datetime import datetime, UTC
 from typing import Any, Callable
 
 from moshpit import audit, db, gitsafe, prompt_edit
+from moshpit.flow import autopilot
 from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
@@ -284,6 +285,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     payload = dict(payload or {})
     payload.pop("human_reason", None)  # only moshpit says why the human is needed: never a caller
     payload.pop("prompt", None)
+    payload.pop("lead_rounds", None)  # moshpit's count, see _lead_rounds
+    payload.pop("lead_note", None)
     crew_question = is_crew_question(gate, payload)
     if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
         payload["kind"] = known_kind(payload.get("kind"))
@@ -292,6 +295,12 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     outside = gate == "merge" and bool(payload.get("outside_owns"))  # someone looks at these files: no auto, no cover
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
+    if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
+            # an auto or deny rule stays as written, and so does a lead rule of a supervised project
+            and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
+        count, note = _lead_rounds(conn, project_id)
+        if count >= LEAD_REJECTIONS:
+            payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected the design {count} times")
     if human_only(gate, payload):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
     if crew_question:
@@ -498,10 +507,31 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 
 # What a merge gate can carry that only a person may decide
 MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "reopened", "mobile_checked", "github_main")
+LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
+
+
+def _lead_rounds(conn, pid: str) -> tuple[int, str | None]:
+    """How many design gates the lead rejected since a person last decided one or asked for design changes, and the
+    note of the newest of them."""
+    rows = conn.execute(
+        "SELECT e.action, e.actor_type, e.detail FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval'"
+        " AND a.project_id = e.project_id AND a.id = e.object_id WHERE e.project_id = ? AND"
+        " (e.action = 'requested design changes' OR (a.gate = 'phase' AND"
+        " json_extract(a.payload, '$.phase_id') = 'design' AND e.action IN"
+        " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
+        " ORDER BY e.id DESC", (pid,))
+    notes: list[str | None] = []
+    for r in rows:
+        if r["actor_type"] == "human":
+            break
+        detail = json.loads(r["detail"] or "{}")
+        if r["action"] == "rejected approval" and detail.get("decider_kind") == "lead":
+            notes.append(detail.get("note"))
+    return len(notes), notes[0] if notes else None
 
 
 def human_only(gate: str, payload: dict) -> bool:
-    """Proposals, new dependencies (D-29), blocking PO questions, a merge that changes the project's own setup
+    """Proposals, new dependencies (D-29), blocking PO questions, a design gate after the lead's rejections, a merge that changes the project's own setup
     (merge_guard.config_changes) and a merge that went through the mobile check always go to the human (the PO),
     whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile check pass comes from code
     the agent wrote and can be forged, so it is never the final approval.)
@@ -515,7 +545,7 @@ def human_only(gate: str, payload: dict) -> bool:
     if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt)
         return bool((payload.get("prompt") or {}).get("human"))
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
-            or (gate == "phase" and bool(payload.get("override")))
+            or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
             or (gate == "merge" and any(payload.get(k) for k in MERGE_HUMAN_KEYS)))
 
 
