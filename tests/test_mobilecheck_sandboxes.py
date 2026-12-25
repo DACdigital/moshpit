@@ -62,8 +62,8 @@ def test_the_app_sees_only_its_own_processes_and_descriptors(tmp_path, monkeypat
     '{"status": "pass", "findings": [], "nonce": "NONCE"}',
     '{"status": "pass", "message": "", "findings": {}, "nonce": "NONCE"}',
     '{"status": "pass", "message": "", "findings": ["x"], "nonce": "NONCE"}',
-    *('{"status": "fail", "message": "m", "findings": [%s], "nonce": "NONCE"}'
-      % json.dumps({k: "v" for k in ("url", "kind", "where", "detail") if k != missing})
+    *(json.dumps({"status": "fail", "message": "m", "nonce": "NONCE",
+                  "findings": [{k: "v" for k in ("url", "kind", "where", "detail") if k != missing}]})
       for missing in ("url", "kind", "where", "detail")),
     '{"status": "pass", "message": "", "findings": [], "nonce": "NONCE"}\n{}',
     '{}\n{"status": "pass", "message": "", "findings": [], "nonce": "NONCE"}',

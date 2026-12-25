@@ -27,7 +27,7 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -40,7 +40,7 @@ from moshpit import audit, commands, sandbox
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
 from moshpit.privacy import agent_text, short_reason
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +51,7 @@ MIN_TARGET, MIN_FONT, MAX_PER_KIND = 44, 12, 8
 START_WAIT_S = 60
 STOP_GRACE_S = 5
 LOG_LINES = 40
+LOG_BYTES = 16_384  # of the app's output: all that is ever held of it
 OPT_OUT_WORDS = ("not required", "desktop only", "desktop-only", "opt out", "opt-out")
 LOOPBACK = ("127.0.0.1", "localhost")
 
@@ -365,11 +366,11 @@ def _stop(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def _tail(path: Path) -> str:
-    try:
-        return "\n".join(read_text_safe(path, errors="replace").splitlines()[-LOG_LINES:])[-3000:]
-    except ReadError:
-        return ""
+def keep_tail(stream, tail: bytearray) -> None:
+    """Read `stream` to its end, holding only its last LOG_BYTES bytes in `tail`."""
+    while chunk := stream.read1(65536):
+        tail += chunk
+        del tail[:-LOG_BYTES]
 
 
 def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = None, timeout: int = 300) -> dict:
@@ -425,7 +426,8 @@ def _result(output: str, nonce: str) -> dict | None:
     if res.get("status") not in ("pass", "fail", "skipped") or not isinstance(res.get("message"), str):
         return None
     findings = res.get("findings")
-    if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
+    if not isinstance(findings, list) or not all(
+            isinstance(f, dict) and {"url", "kind", "where", "detail"} <= f.keys() for f in findings):
         return None
     return res
 
@@ -446,27 +448,36 @@ def check_job(job: dict) -> dict:
 
 def drive(job: dict) -> int:
     """Runs outside both sandboxes: start the app's, wait for the app, run the checker's, stop the app. It prints the
-    checker's own output, or a failure of its own."""
-    with tempfile.TemporaryDirectory(prefix="moshpit-mobile-") as tmp:
-        log = Path(tmp) / "app.log"
-        with log.open("wb") as out:
-            proc = sandbox.spawn_group(job["app"], cwd=os.getcwd(), stdout=out, pass_fds=job["app_fds"])
-        try:
-            if not _wait_for(job["base"], proc, START_WAIT_S):
-                why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
-                message = f"the app {why} at {job['base']}. Last output of the start command:\n{_tail(log)}"
-                print(json.dumps({"status": "fail", "start_failed": True, "findings": [], "message": message,
-                                  "nonce": job["nonce"]}))
-                return 0
-            asked = {k: job[k] for k in ("nonce", "urls", "viewports", "chrome")}
-            r = sandbox.run_host_group(job["check"], cwd=os.getcwd(), env=dict(os.environ), timeout=job["timeout"],
-                                       max_output=sandbox.DEFAULT_MAX_OUTPUT, pass_fds=job["check_fds"],
-                                       input_data=(json.dumps(asked) + "\n").encode())
+    output of a check that ended by itself, or a failure of its own."""
+    def fail(message: str, **more) -> None:
+        print(json.dumps({"status": "fail", "findings": [], "message": message, "nonce": job["nonce"], **more}))
+
+    proc = sandbox.spawn_group(job["app"], cwd=os.getcwd(), stdout=subprocess.PIPE, pass_fds=job["app_fds"])
+    tail = bytearray()
+    reader = threading.Thread(target=keep_tail, args=(proc.stdout, tail), daemon=True)
+    reader.start()
+    try:
+        if not _wait_for(job["base"], proc, START_WAIT_S):
+            why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
+            _stop(proc)
+            reader.join(2)
+            last = "\n".join(bytes(tail).decode(errors="replace").splitlines()[-LOG_LINES:])[-3000:]
+            fail(f"the app {why} at {job['base']}. Last output of the start command:\n{last}", start_failed=True)
+            return 0
+        asked = {k: job[k] for k in ("nonce", "urls", "viewports", "chrome")}
+        r = sandbox.run_host_group(job["check"], cwd=os.getcwd(), env=dict(os.environ), timeout=job["timeout"],
+                                   max_output=sandbox.DEFAULT_MAX_OUTPUT, pass_fds=job["check_fds"],
+                                   input_data=(json.dumps(asked) + "\n").encode())
+        if r.limit == "timeout":
+            fail(f"the mobile check timed out after {job['timeout']}s")
+        elif r.limit or r.returncode:  # a line it may have printed does not count
+            sys.stderr.write(r.reason if r.limit else r.stderr.strip() or f"exit code {r.returncode}")
+        else:
             sys.stdout.write(r.stdout)
             sys.stderr.write(r.stderr)
-            return 0
-        finally:
-            _stop(proc)
+        return 0
+    finally:
+        _stop(proc)
 
 
 def summary(findings: list[dict], limit: int = 6) -> str:
