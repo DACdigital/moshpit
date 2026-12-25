@@ -30,12 +30,18 @@ CLONE_TIME_LIMIT_S = 15  # the scan before a merge holds the database lock, and 
 
 _SECTION = re.compile(r"([0-9a-f]{40})((?: [0-9a-f]{40})*) ?")  # `%H %P`: the commit and its parents
 _SHA = re.compile(r"[0-9a-f]{40}")
-_Found = set[tuple[str, str]]  # (pattern, the name or line it is in)
 
 
 class Hit(NamedTuple):
     pattern: str  # the name of the pattern, never the text it matched
     commit: str
+
+
+class Finding(NamedTuple):
+    pattern: str
+    commit: str
+    file: str  # as git writes the name; "" when it is in the commit itself: its message or a name in it
+    in_name: bool = False  # the name of the file has it
 
 
 class ScanFailed(Exception):
@@ -94,23 +100,29 @@ def credential_in(text: str) -> str | None:
     return next(iter(_hits(text)), None)
 
 
-def _new_text(diff: list[str]) -> Iterator[str]:
-    """The names of the files a diff adds or changes, and its added lines. Without context lines, every line of a hunk
+def _new_text(diff: list[str]) -> Iterator[tuple[str, str]]:
+    """(header, text) for the names of the files a diff adds or changes, which are the header, and for its added lines. Without context lines, every line of a hunk
     starts with `+`, `-` or a backslash, so file content cannot pass for a header."""
-    name = ""
+    name = head = ""
     in_hunk = False
     for line in diff:
         if line.startswith("diff --git "):
-            yield name
-            name, in_hunk = line, False
+            yield name, name
+            name, head, in_hunk = line, line, False
         elif line.startswith("@@ "):  # its tail quotes an unchanged line
             in_hunk = True
         elif in_hunk:
             if line.startswith("+"):
-                yield line[1:]
+                yield head, line[1:]
         elif line.startswith("deleted file mode "):
             name = ""
-    yield name
+    yield name, name
+
+
+def _file(header: str) -> str:
+    """The name in `diff --git a/<name> b/<name>`. Renames are off, so it is there twice."""
+    names = header.removeprefix("diff --git ")
+    return names[:len(names) // 2].strip('"').removeprefix("a/")
 
 
 def _sections(log: str) -> Iterator[tuple[str, int, list[str]]]:
@@ -142,7 +154,18 @@ def find_in_clone(repo: Path | str, base: str, sha: str, *, max_output: int = MA
     return _find(_git(gitsafe.run_objects, repo, CLONE_TIME_LIMIT_S), base, sha, max_output, max_commits)
 
 
+def credentials_in_clone(repo: Path | str, base: str, sha: str, *, max_output: int = MAX_OUTPUT,
+                         max_commits: int = MAX_COMMITS) -> Iterator[Finding]:
+    """Every credential that `find_in_clone` looks for, for a warning. Raises ScanFailed when it is read."""
+    return _findings(_git(gitsafe.run_objects, repo, CLONE_TIME_LIMIT_S), base, sha, max_output, max_commits)
+
+
 def _find(git: _Git, base: str | None, sha: str, max_output: int, max_commits: int) -> Hit | None:
+    first = next(_findings(git, base, sha, max_output, max_commits), None)
+    return Hit(first.pattern, first.commit) if first else None
+
+
+def _findings(git: _Git, base: str | None, sha: str, max_output: int, max_commits: int) -> Iterator[Finding]:
     for given in (sha,) if base is None else (sha, base):  # a name can move, a range or a tree reads less: "no hit"
         if not _SHA.fullmatch(given) or git("cat-file", "-t", refs=[given], max_output=max_output) != "commit\n":
             raise ScanFailed(ScanFailed.TEXT)
@@ -150,10 +173,14 @@ def _find(git: _Git, base: str | None, sha: str, max_output: int, max_commits: i
     log = git("log", "-p", "-m", "--text", "--no-renames", "-U0", "--no-color", "--format=%H %P",
                refs=[sha if base is None else f"{base}..{sha}"], max_output=max_output)
     parents: dict[str, int] = {}
-    found: dict[str, list[_Found]] = {}
+    found: dict[str, list[dict[tuple[str, str], list[str]]]] = {}  # per parent: (pattern, the name or line) and its files
     for commit, count, diff in _sections(log):
         parents[commit] = count
-        found.setdefault(commit, []).append({(p, text) for text in _new_text(diff) for p in _hits(text)})
+        new: dict[tuple[str, str], list[str]] = {}
+        for head, text in _new_text(diff):
+            for p in _hits(text):
+                new.setdefault((p, text), []).append(head)
+        found.setdefault(commit, []).append(new)
     if log.strip() and not parents:  # an output of another form is no "nothing found"
         raise ScanFailed(ScanFailed.TEXT)
     if len(parents) > max_commits:
@@ -164,9 +191,9 @@ def _find(git: _Git, base: str | None, sha: str, max_output: int, max_commits: i
         stored = git("cat-file", "-p", refs=[commit], max_output=max(left, 1))
         left -= len(stored)
         for pattern in _hits(stored):
-            return Hit(pattern, commit)
+            yield Finding(pattern, commit, "")
         if len(found[commit]) < count:
             continue  # the merge equals one of its parents: git prints no diff against that one
-        for pattern, _ in sorted(set.intersection(*found[commit])):
-            return Hit(pattern, commit)
-    return None
+        for pattern, text in sorted(set.intersection(*(set(new) for new in found[commit]))):
+            for head in dict.fromkeys(found[commit][0][pattern, text]):
+                yield Finding(pattern, commit, _file(head), text == head)

@@ -388,7 +388,7 @@ def test_the_fetch_itself_refuses_a_repo_that_the_sandbox_will_not_bind(made, cl
 
 FETCH_WORDS = {"fetch", "pull", "clone"}
 FETCH_PAIRS = {("remote", "update"), ("submodule", "update")}
-FETCHERS = {("gitsafe.py", "fetch_import"), ("mirror_remote.py", "fetch_main")}
+FETCHERS = {("gitsafe.py", "fetch_import"), ("gitsafe.py", "fetch_to_project"), ("mirror_remote.py", "fetch_main")}
 
 
 def _words(elements: list[ast.expr]) -> list[object]:
@@ -405,12 +405,12 @@ def _words(elements: list[ast.expr]) -> list[object]:
 def fetches(source: str, name: str) -> list[str]:
     """Every place in `source` (a file called `name`) that can make git fetch: the word as a positional argument of any
     call or the first word of a tuple passed to one, an argv that starts with it or names git, the two-word forms, and --upload-pack. Nothing inside
-    `gitsafe.fetch_import` or `mirror_remote.fetch_main` counts. Known limit: an argv computed at run time (a variable, a join) is not seen."""
+    the functions of FETCHERS counts. Known limit: an argv computed at run time (a variable, a join) is not seen."""
     tree = ast.parse(source)
-    allowed = range(0)
+    allowed: set[int] = set()
     for n in ast.walk(tree):
         if isinstance(n, ast.FunctionDef) and (name, n.name) in FETCHERS:
-            allowed = range(n.lineno, (n.end_lineno or n.lineno) + 1)
+            allowed |= set(range(n.lineno, (n.end_lineno or n.lineno) + 1))
     found: list[tuple[int, str]] = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith("--upload-pack"):
@@ -450,8 +450,9 @@ def test_the_fetch_detector_leaves_other_code_alone(source):
     assert not fetches(source, "new.py")
 
 
-def test_no_code_but_the_sandboxed_import_and_the_forge_fetch_fetches():
-    """`fetch_import` reads the agent repo; `mirror_remote.fetch_main` reads the forge, over `run_remote`."""
+def test_no_code_but_the_listed_functions_fetches():
+    """`fetch_import` reads the agent repo; `mirror_remote.fetch_main` reads the forge, over `run_remote`; `fetch_to_project`
+    reads the mirror, where no agent writes."""
     found = [hit for path in sorted(SRC.rglob("*.py")) for hit in fetches(path.read_text(), path.name)]
     assert found == []
     assert fetches((SRC / "mirror_remote.py").read_text(), "elsewhere.py")  # the forge's is seen, allowed by name
