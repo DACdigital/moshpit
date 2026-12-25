@@ -58,14 +58,17 @@ def test_three_asks_then_it_waits_for_the_person_and_says_so(flow, monkeypatch):
     assert audits(flow, "lead did not answer") == [("discovery", {"tries": 3, "asks": 3})]
 
 
-@pytest.mark.parametrize("moved", ["sent back", "a new fix round", "verdict written"])
+@pytest.mark.parametrize("moved", ["sent back", "a new fix round", "verdict written", "signed"])
 @pytest.mark.parametrize("when", [3, 9])
 def test_a_round_that_is_over_is_not_asked_again(flow, monkeypatch, moved, when):
     s = flow.c.app.state.flow
 
     def move():
         with s.conn() as c:
-            if moved == "a new fix round":
+            if moved == "signed":  # signing moves the phase and leaves the stage
+                c.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (PID,))
+                c.commit()
+            elif moved == "a new fix round":
                 audit.record(c, PID, "opened fix round", "discovery", "fix", {}, actor_type="moshpit", actor_id="moshpit")
                 c.commit()
             else:
@@ -191,19 +194,6 @@ def test_a_verdict_a_lead_cannot_start_for_waits_for_the_person_at_once(flow, mo
     assert nxt(flow)["text"] == "Lead did not answer. Waiting for you: Send back or Sign"
     assert audits(flow, "lead did not answer") == [("discovery", {"tries": s.max_tries, "asks": 1})]
     assert len(lead_runs_written(flow)) == (1 if how == "the run fails" else 0)
-
-
-def test_no_ask_after_the_discovery_was_signed(flow, monkeypatch):
-    s = flow.c.app.state.flow
-
-    def sign():
-        with s.conn() as c:
-            c.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (PID,))
-            c.commit()
-
-    sends = lead_that_answers_after(flow, monkeypatch, 100, sign)
-    ask_verdict(flow)
-    assert len(sends) == 3 and audits(flow, "lead did not answer") == []
 
 
 @pytest.mark.parametrize("moved", ["sent back", "signed"])

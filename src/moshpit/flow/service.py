@@ -818,7 +818,9 @@ class FlowService:
                 with self.conn() as c:
                     prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + text
                 try:
-                    await mgr.start_lead(pid, prompt)
+                    run = await mgr.start_lead(pid, prompt)
+                    if run["status"] == "failed":  # such as an expired login: written as a run, nothing is raised
+                        raise GateError(409, "LEAD_FAILED", "the lead run did not start")
                     return False
                 except RunError as e:
                     if e.code != "AGENT_BUSY":  # busy: the lead run is still starting, so wait and message it
@@ -838,7 +840,9 @@ class FlowService:
         """The fix round a verdict is wanted in, or None when none is (or no longer the round `fix_round`)."""
         with self.conn() as c:
             n = discovery.fix_rounds(c, pid)
-            if discovery.state(c, self.project(c, pid))["stage"] != "verdict" or fix_round not in (None, n):
+            p = self.project(c, pid)
+            over = p["current_phase"] != "discovery" or discovery.state(c, p)["stage"] != "verdict"
+            if over or fix_round not in (None, n):
                 return None
             return n
 
@@ -863,22 +867,31 @@ class FlowService:
                         raise
                     # its agent may not start now: the lead is still asked, and says if it cannot be
         fix_round = self._verdict_round(pid)
-        asks = 0
+        if fix_round is None:
+            return  # sent back or signed while the challenges went out
+        asks, refused = 0, None
         while asks < VERDICT_ASKS:
             asks += 1
             try:
                 if not await self._ask_lead(pid, lead_text):
                     return
             except GateError as e:
-                if e.code not in stops.CODES:
-                    raise
-                break  # a stop or a pause holds the lead: the person decides, as when it does not answer
+                refused = None if e.code in stops.CODES else e
+                break  # the lead may not or cannot start: the person decides, as when it does not answer
             if self._verdict_round(pid, fix_round) is None:
                 return  # the person or a verdict moved Discovery on: nobody waits for this ask
         with self.conn() as c:  # gave up: the stage line says so and the human decides
             discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
             audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries, "asks": asks},
                          actor_id=self.actor)
+            c.commit()
+        if refused:  # no stop: the failure also goes to the log
+            raise refused
+
+    async def mark_lead_silent_at_boot(self) -> None:
+        """A verdict ask ends with the server and nobody asks again, so the person is told to act."""
+        with self.conn() as c:
+            c.execute("UPDATE discovery SET lead_silent = 1 WHERE stage = 'verdict'")
             c.commit()
 
     async def verdict_write(self, pid: str, agent_id: str, best: bool, summary: str, tradeoffs: list[str]) -> str:
@@ -3337,7 +3350,14 @@ class FlowService:
 
     async def _tell_lead_proposal(self, pid: str, approval_id: str, text: str) -> None:
         """Give the lead an accepted proposal. A stop's refusal goes through, so the step is kept and run later."""
-        if await self._ask_lead(pid, text):
+        try:
+            gave_up = await self._ask_lead(pid, text)
+        except Exception as e:  # noqa: BLE001 - whatever else refuses, the proposal did not arrive
+            if getattr(e, "code", None) in stops.CODES:
+                raise
+            log.warning("the lead was not told of an accepted proposal", exc_info=True)
+            gave_up = True
+        if gave_up:
             with self.conn() as c:
                 audit.record(c, pid, "could not tell the lead", "approval", approval_id, {"code": "PROPOSAL"},
                              actor_type="moshpit", actor_id="moshpit")
