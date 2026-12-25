@@ -4,12 +4,11 @@ Phone width must fit.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import contextlib
 import datetime
 import json
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ import pytest
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import wait_for_frame
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -84,20 +84,13 @@ def run_server(tmp_path):
     """The app on a local port with the seeded runs. Demo data goes into tmp_path, a scratch directory."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    stack = contextlib.ExitStack()
+    base = stack.enter_context(serve(app))
     # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
     conn = db.connect(path)
     try:
@@ -107,9 +100,8 @@ def run_server(tmp_path):
         conn.commit()
     finally:
         conn.close()
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    yield base
+    stack.close()
 
 
 @pytest.fixture(scope="module")

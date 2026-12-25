@@ -2,9 +2,8 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import contextlib
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -12,7 +11,7 @@ import pytest
 from moshpit import db
 from moshpit.flow import discovery
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 LINE = "[aria-label='Who acts next']"
@@ -23,29 +22,21 @@ def app_url(tmp_path):
     """(base_url, set_state): set_state(**fields) changes the Discovery state of the demo project in the database."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    stack = contextlib.ExitStack()
+    base = stack.enter_context(serve(app))
     conn = db.connect(path)
 
     def set_state(**fields):
         project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
         discovery.set_state(conn, project, app.state.bus, **fields)
 
-    yield f"http://127.0.0.1:{port}", set_state
-    server.should_exit = True
-    t.join(timeout=5)
+    yield base, set_state
+    stack.close()
     conn.close()
 
 

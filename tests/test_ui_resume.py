@@ -5,10 +5,9 @@ interrupted run the user stopped (exit_reason "stopped") shows "This agent has n
 does one with nothing interrupted, and a refused resume shows its error on the card. Skipped when playwright, a browser
 or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import contextlib
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -16,6 +15,7 @@ import pytest
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -75,8 +75,6 @@ def crew_url(tmp_path):
     that was running back and ends its leftover runs: no run of a previous process is alive."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
@@ -89,14 +87,8 @@ def crew_url(tmp_path):
         conn.commit()
     finally:
         conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    stack = contextlib.ExitStack()
+    base = stack.enter_context(serve(create_app(path, ui_dist=DIST)))
     conn = db.connect(path)
     try:
         ids = [r["id"] for r in conn.execute("SELECT id FROM agent WHERE project_id = ?", (DEMO_ID,))]
@@ -124,9 +116,8 @@ def crew_url(tmp_path):
         conn.commit()
     finally:
         conn.close()
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    yield base
+    stack.close()
 
 
 def open_crew(browser, base_url, viewport=DESKTOP):
