@@ -1,12 +1,19 @@
-"""In autonomous mode a merge gate that is raised again must not wait for a person, or an unattended run stops."""
+"""In autonomous mode a merge gate that is raised again for the same commit, because it showed wrong facts, goes to the
+lead: a person would stop an unattended run. A new commit, and what only a person may approve, still go to a person."""
 
-import copy
+import asyncio
+import contextlib
+import json
 
 import pytest
 
 from moshpit import db
-from tests.flow_env import PLAN, commit_in
+from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
+from tests.flow_env import commit_in
 from tests.test_review_outside_owns import _reviewed
+
+STOPPED = "raised again 3 times in a row"
 
 
 @pytest.fixture
@@ -20,42 +27,86 @@ def _open_merge_gates(f) -> list[dict]:
     return [a for a in f.get("/approvals", params={"status": "open"}).json()["items"] if a["gate"] == "merge"]
 
 
-def _gate_in_autonomous_mode(f) -> tuple[str, dict]:
-    tid, _ = _reviewed(f, "nit")
+def _set(f, query: str, *args) -> None:
     with db.connect(f.c.app.state.db_path) as c:
-        c.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+        c.execute(query, args)
         c.commit()
-    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
-    assert a["mode"] == "lead"
-    return tid, a
 
 
-def _reopened(f, first: dict) -> dict:
-    return f.until(lambda: [g for g in _open_merge_gates(f) if g["id"] != first["id"]], "the reopened gate")[0]
+def _gate(f, autonomy: str = "autonomous") -> tuple[str, dict]:
+    tid, _ = _reviewed(f, "nit")
+    _set(f, "UPDATE project SET autonomy = ? WHERE id = 'demo'", autonomy)
+    return tid, f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
 
 
-def test_a_replan_that_changes_owns_while_the_gate_is_open(build_flow):
+def _owns(f, tid: str, *owns: str) -> None:
+    """The plan changes what the task owns while its gate is open: the gate then shows the wrong files."""
+    _set(f, "UPDATE task SET owns = ? WHERE project_id = 'demo' AND id = ?", json.dumps(list(owns)), tid)
+
+
+def _lead_approves(f, a: dict) -> None:
+    with contextlib.suppress(GateError):  # the merge that follows may be refused: the gate is raised again
+        asyncio.run(f.c.app.state.gate_client.decide(a["id"], "approve", "fine", "A-01", project_id="demo"))
+
+
+def _reopened(f, *seen: dict) -> dict:
+    old = {a["id"] for a in seen}
+    return f.until(lambda: [g for g in _open_merge_gates(f) if g["id"] not in old], "the reopened gate")[0]
+
+
+def test_wrong_facts_on_the_same_commit_go_to_the_lead_who_can_merge(build_flow):
     f = build_flow
-    tid, a = _gate_in_autonomous_mode(f)
-    narrowed = copy.deepcopy(PLAN)
-    narrowed["milestones"][0]["items"][0]["tasks"][0]["owns"] = ["other.py"]
-
-    planner = next(x["id"] for x in f.get("/agents").json()["items"] if x["role_id"] == "planner")
-    f.c.portal.call(lambda: f.c.app.state.flow.plan_write("demo", planner, narrowed))  # the planner tool of a replan
-    f.until(lambda: "other.py" in str(f.task(tid)["owns"]), "the new owns")
-    f.decide(a["id"])
+    tid, a = _gate(f)
+    _owns(f, tid, "other.py")
+    _lead_approves(f, a)
     new = _reopened(f, a)
-    assert new["payload"]["same_commit"] is True
-    assert new["mode"] == "lead"
+    assert new["mode"] == "lead" and new["payload"]["same_commit"] is True
+    assert new["payload"]["outside_owns"] == ["add.py", "extra.py"]
+    _lead_approves(f, new)
+    f.wait_task(tid, "done")
 
 
-def test_a_commit_in_the_task_folder_after_the_builder_run_ended(build_flow):
+@pytest.mark.parametrize("autonomy, late_commit", [("supervised", False), ("autonomous", True)])
+def test_a_person_still_decides(build_flow, autonomy, late_commit):
     f = build_flow
-    tid, a = _gate_in_autonomous_mode(f)
-    f.until(lambda: not f.sql("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
-                              " WHERE a.role_id = 'backend-dev' AND r.status = 'running'"), "the builder run is over")
-    commit_in(f.task(tid)["worktree_path"], {"late.py": "Y = 2\n"})  # by hand: no step of moshpit does this
+    tid, a = _gate(f, autonomy)
+    if late_commit:
+        commit_in(f.task(tid)["worktree_path"], {"late.py": "Y = 2\n"})
+    else:
+        _owns(f, tid, "other.py")
     f.decide(a["id"])
-    new = _reopened(f, a)
-    assert new["payload"]["same_commit"] is False
-    assert new["mode"] == "lead"
+    assert _reopened(f, a)["mode"] == "human"
+
+
+def test_a_deny_rule_added_meanwhile_stops_the_new_gate(build_flow):
+    f = build_flow
+    tid, a = _gate(f)
+    _owns(f, tid, "other.py")
+    _set(f, "UPDATE gate_rule SET mode = 'deny' WHERE project_id = 'demo' AND gate = 'merge'")
+    _lead_approves(f, a)
+    assert not _open_merge_gates(f) and f.task(tid)["status"] == "review"
+
+
+def test_the_third_time_in_a_row_the_task_stops_and_the_lead_is_told(build_flow):
+    f = build_flow
+    tid, a = _gate(f)
+    seen = [a]
+    for owns in ("other.py", "add.py"):
+        _owns(f, tid, owns)
+        _lead_approves(f, seen[-1])
+        seen.append(_reopened(f, *seen))
+    _owns(f, tid, "other.py")
+    _lead_approves(f, seen[-1])
+    f.wait_task(tid, "stuck")
+    assert not _open_merge_gates(f)
+    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and STOPPED in t], "the message to the lead")
+
+
+@pytest.mark.parametrize("fact", ["dependency_files", "gates_changed", "config_changed", "mobile_checked"])
+def test_what_only_a_person_approves_stays_so_on_a_gate_raised_again(fact):
+    assert approvals.human_only("merge", {"reopened": True, "lead_may": True, fact: ["x"]})
+
+
+def test_a_gate_raised_again_is_for_the_lead_only_when_marked():
+    assert approvals.human_only("merge", {"reopened": True})
+    assert not approvals.human_only("merge", {"reopened": True, "lead_may": True})
