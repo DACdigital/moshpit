@@ -41,6 +41,10 @@
 .chip.warn { color: var(--amber); }
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
 .top.warn { flex-wrap: wrap; }
+@media (min-width: 901px) {  /* the meter has its own row, after the buttons: a late reading rewraps nothing */
+  .top.warn > .meter { order: 1; flex: 1 0 100%; justify-content: flex-end; }
+  .top.warn > .sandbox-warn { order: 2; }
+}
 .chip .hc { top: 36px; left: 0; width: 240px; }
 .chip:hover .hc, .chip:focus .hc { opacity: 1; transform: none; }
 .chip .hc.seats { width: 280px; text-transform: none; letter-spacing: 0; white-space: normal; }
