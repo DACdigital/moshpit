@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
@@ -80,9 +80,11 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   // with it the card is usable again, also when nothing changed (a merge that has to be retried once more).
   const [sentFor, setSentFor] = useState<Approval | null>(null)
   const busy = act.busy || sentFor === a
+  const latest = useRef(a)  // the list may reload while a call runs: what is marked is the newest `a`
+  latest.current = a
   const open = a.status === 'open'
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
-  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSentFor(a) }); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSentFor(latest.current) }); onDone() }
   // From the approval itself, so it shows after a reload, in another tab and for another person.
   const notices = open || !a.decision_warning ? [] : [a.decision_warning]
   const waitingLead = open && a.mode !== 'human'
