@@ -130,6 +130,10 @@ class Dispatcher:
                 await self.flow.go_on()  # the safety net of the autonomous flow: no event may have told of a change
             except Exception:
                 log.exception("dispatcher: the autonomous flow could not go on")
+            try:
+                await self.flow.retry_posts()
+            except Exception:  # one bad tick must not stop the ticker
+                log.exception("dispatcher: the retry of failed review posts did not run")
 
     def state(self, pid: str) -> _State:
         return self._state.setdefault(pid, _State())
