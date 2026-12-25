@@ -1,6 +1,7 @@
 """A task whose folder has its own git dir: what a person is told when the folder is gone, and what a merge or a cancel
 leaves behind."""
 
+import json
 import shutil
 
 import pytest
@@ -21,6 +22,12 @@ def t(manual) -> Task:  # noqa: F811
 def kept(t, kind: str = "replaced") -> str:
     """The names of the project's refs of one kind for this task."""
     return run_git(t.f.repo, "for-each-ref", "--format=%(refname)", f"refs/moshpit/{kind}/{t.id}")
+
+
+def said_gone(t) -> list[str]:
+    """The notes of the audit rows that say the task folder was gone at a step."""
+    rows = t.f.sql("SELECT detail FROM audit_event WHERE action = 'task branch taken over' ORDER BY rowid")
+    return [d["note"] for d in (json.loads(r["detail"]) for r in rows) if d["outcome"] == "folder gone"]
 
 
 def rewrite(t) -> None:
@@ -56,6 +63,9 @@ def test_a_start_on_a_gone_folder_starts_no_run(t):
 
     cause = t.f.sql("SELECT detail FROM audit_event WHERE action = 'gave up queued start'")
     assert not started and len(cause) == 1 and "TASK_FOLDER_GONE" in cause[0]["detail"]
+    t.f.until(lambda: t.f.task(t.id)["status"] == "stuck", "the task is stuck")
+    told = " ".join(r["detail"] for r in t.f.sql("SELECT detail FROM audit_event"))
+    assert "Then try the step again" in told and "retry the review" not in told
 
 
 def test_an_approved_commit_is_merged_when_the_folder_is_gone_since(t):
@@ -67,6 +77,15 @@ def test_an_approved_commit_is_merged_when_the_folder_is_gone_since(t):
 
     assert done["effects"]["merge"]["outcome"] == "merged", done["effects"]["merge"]
     run_git(t.f.repo, "merge-base", "--is-ancestor", head, "main")
+    assert len(said_gone(t)) == 1 and "may be lost" in said_gone(t)[0]
+
+
+def test_a_run_end_on_a_gone_folder_is_recorded_also_with_the_push_off(t):
+    shutil.rmtree(t.folder)
+
+    t.f.c.portal.call(t.flow._push_task, "demo", t.id, "A-05.1")
+
+    assert len(said_gone(t)) == 1
 
 
 def test_a_merge_removes_the_task_folder_and_the_refs_kept_for_it(t):

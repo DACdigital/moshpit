@@ -247,7 +247,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     removed = True
     try:
         folders = WorktreeManager(repo, project["worktree_dir"], main)
-        if folders.is_own(tid):  # git lists no worktree there; its branch was taken over before the merge
+        if folders.is_own(tid):  # git lists no worktree there; the approved commit is in the project
             folders.remove_own(tid)
         else:
             folders.remove(tid, force=True)

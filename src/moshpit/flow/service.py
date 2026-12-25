@@ -41,7 +41,7 @@ ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
 REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the review",
-                "TASK_FOLDER_GONE": "Then retry the review",  # the refusal itself says what can be done
+                "TASK_FOLDER_GONE": "Then try the step again",  # for a review and a builder restart; the refusal says the rest
                 "NO_AGENT": "Add an active reviewer agent to the crew",
                 "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
                 "COMMAND_UNUSABLE": "Then retry the review",
@@ -2453,7 +2453,9 @@ class FlowService:
         folder = takeover.folder_of(p, tid)
         if folder.is_dir():
             takeover.bring_up_to_date(c, self.bus, p, tid, data_dir=self.get_mgr().data_dir)
-        elif not gone_ok:
+            return
+        takeover.folder_gone(c, p["id"], tid)
+        if not gone_ok:
             raise GateError(409, "TASK_FOLDER_GONE", f"task {tid}: its task folder "
                             f"{os.path.relpath(folder, p['repo_path'])} is gone. Commits made there after the last "
                             f"take-over are lost with it; the earlier ones are on branch task/{tid}. Put the folder "

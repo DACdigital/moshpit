@@ -241,6 +241,13 @@ def bring_up_to_date(conn: sqlite3.Connection, bus: Any, project: dict, task_id:
         raise GateError(409, "TAKEOVER_REFUSED", f"task {task_id}: {e.message}") from None
 
 
+def folder_gone(conn: sqlite3.Connection, pid: str, task_id: str) -> None:
+    """Record that a step found the task folder gone. Commits."""
+    _audit(conn, pid, task_id, {"outcome": "folder gone", "note": "the task folder is gone: commits made there after "
+                                "the last take-over may be lost"})
+    conn.commit()
+
+
 def drop_replaced(repo: Path | str, task_id: str) -> None:
     """Delete the kept old tips of a task, for its merge or cancel."""
     with REPO_LOCK:
