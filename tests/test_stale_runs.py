@@ -77,18 +77,28 @@ def test_a_finishing_run_is_not_stale(env):
     assert states(e) == {"A-05.1": "running"} and shown(e) == "running"
 
 
-@pytest.mark.parametrize("where", ["starting", "queued"])
-def test_an_agent_with_another_run_about_to_start_is_not_stale(env, where):
+def test_an_agent_with_another_run_that_is_starting_is_not_stale(env):
     e = env
     ghost(e)
-    entry = SimpleNamespace(project_id="demo", agent_id="A-05", run_id="A-05.2")
-    if where == "starting":
-        e.mgr._starting[("demo", "A-05.2")] = entry
-    else:
-        e.mgr.queue.append(entry)
-    assert shown(e) == "running" and states(e)["A-05.1"] == "stale"
+    e.mgr._starting[("demo", "A-05.2")] = SimpleNamespace(project_id="demo", agent_id="A-05", run_id="A-05.2")
+    assert set(e.mgr.stale_runs(e.conn, "demo")) == {"A-05.1"} and e.mgr.stale_agents(e.conn, "demo") == set()
     e.mgr._starting.clear()
-    e.mgr.queue.clear()
+
+
+def test_an_agent_with_another_run_in_the_queue_is_not_stale(env):
+    e = env
+    e.sdk.behavior = hang_behavior()
+    tid = e.task()
+    e.mgr.seats["default"] = {"windows": {}, "paused_until": e.now + 9999}
+
+    async def go():
+        assert (await e.mgr.start_run("demo", "A-05", tid))["status"] == "queued"
+        dead_run(e, "demo", "A-05.9", "A-05")
+        seen = e.mgr.stale_agents(e.conn, "demo")
+        await e.mgr.stop_all()
+        return seen
+
+    assert run(go()) == set()
 
 
 def test_with_no_open_work_a_stale_agent_does_not_make_the_home_card_wait(env):
