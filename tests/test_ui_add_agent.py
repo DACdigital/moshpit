@@ -5,15 +5,13 @@ dialog fits a 390 px phone.
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
 
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -33,8 +31,6 @@ def crew(tmp_path):
     work the server takes up again at boot and starts a run for, and no test here wants a run to interfere."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path, repo = tmp_path / "m.db", tmp_path / "repo"
@@ -47,17 +43,8 @@ def crew(tmp_path):
         conn.commit()
     finally:
         conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}", taken
-    server.should_exit = True
-    t.join(timeout=10)
+    with serve(create_app(path, ui_dist=DIST), join_timeout=10) as base:
+        yield base, taken
 
 
 @pytest.fixture(scope="module")
