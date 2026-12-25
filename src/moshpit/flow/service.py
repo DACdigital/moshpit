@@ -152,7 +152,10 @@ def merge_check_message(m: dict, main: str) -> str:
                 "in project.yaml and that the app starts in a fresh worktree (dependencies installed). A changed command "
                 f"runs only after the operator accepted it under {commands.WHERE}.")
     if m["reason"] == "mobile_fail":
-        return ("the mobile check fails: " + (mobilecheck.summary(m.get("findings") or []) or m.get("message", ""))
+        found, message = mobilecheck.summary(m.get("findings") or []), m.get("message", "")
+        if found and message.startswith("the mobile check timed out"):
+            found = f"{message}. {found}"  # or the worker does not learn that pages were never looked at
+        return ("the mobile check fails: " + (found or message)
                 + ". The app must work on a phone (390x844): no sideways scroll, nothing cut off, touch targets of "
                 "44px or more, text of 12px or more, a meta viewport. Fix the layout.")
     return f"the merge check with {main} could not run"
