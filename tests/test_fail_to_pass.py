@@ -434,6 +434,16 @@ def test_a_failed_case_stays_failed_when_a_later_case_passes(repo, capsys):
     assert "Some cases not run here" not in out
 
 
+def test_a_case_skipped_on_base_only_ran_on_head_so_it_is_not_named(repo, capsys):
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [2, 0], ids=['two', 'zero'])\n"
+            "def test_cases(b):\n    if b == 0 and add(1, 2) != 3:\n        pytest.skip('old sum')\n"
+            "    assert add(1, b) == 1 + b\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "Some cases not run here" not in out
+
+
 def test_a_case_that_failed_on_base_and_is_skipped_on_head_is_named(repo, capsys):
     test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [2, 0], ids=['two', 'zero'])\n"
             "def test_cases(b):\n    if add(1, b) == 3:\n        pytest.skip('needs a browser')\n"

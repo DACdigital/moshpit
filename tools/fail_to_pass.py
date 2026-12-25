@@ -263,9 +263,8 @@ def build_report(mb: str, rows: list[dict], exempt: dict[str, str], note: str = 
     for r in not_run:
         lines.append(f"- Not run here: `{r['id']}`: {r['head'][1]} (check that it ran in the tests job)")
     for r in rows:
-        reasons = [r[side][2] for side in ("head", "base") if len(r[side]) > 2]
-        if reasons:
-            lines.append(f"- Some cases not run here: `{r['id']}`: {reasons[0]} (check that they ran in the tests job)")
+        if len(r["head"]) > 2:  # only the head: a case that ran on the PR side was run here
+            lines.append(f"- Some cases not run here: `{r['id']}`: {r['head'][2]} (check that they ran in the tests job)")
     for r in imports:
         lines.append(f"- Fails by import on base: `{r['id']}` ({r['base'][1]}). The test needs a name that is new in this PR. A reviewer must look.")
     for r in suspect:
