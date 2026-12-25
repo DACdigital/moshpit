@@ -342,15 +342,38 @@ def check_html(html: str) -> None:
         raise _refuse("the markup cannot be parsed") from None
 
 
+def gated(conn: sqlite3.Connection, pid: str, version: int) -> bool:
+    """The version has an open or approved gate."""
+    return bool(conn.execute(
+        "SELECT 1 FROM approval WHERE project_id = ? AND gate = 'phase' AND status IN ('open', 'approved')"
+        " AND json_extract(payload, '$.phase_id') = 'design' AND json_extract(payload, '$.version') = ?",
+        (pid, version)).fetchone())
+
+
+FINISHED = "design version finished"
+
+
+def finished(conn: sqlite3.Connection, pid: str, version: int) -> bool:
+    return bool(conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?",
+                             (pid, FINISHED, f"v{version}")).fetchone())
+
+
+def record_finished(conn: sqlite3.Connection, pid: str, version: int, run_id: str) -> None:
+    """Once per version. Commits."""
+    db.begin_write(conn)  # the turn end and the autonomy switch cannot both write it
+    if not finished(conn, pid, version):
+        audit.record(conn, pid, FINISHED, "design", f"v{version}", {"run": run_id}, actor_type="moshpit",
+                     actor_id="moshpit")
+    conn.commit()
+
+
 def _refuse_closed(conn: sqlite3.Connection, pid: str, version: int) -> None:
     """Screens change only in Design, and only while the version has no open or approved gate: what is approved
     is what was shown."""
     phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
     if phase != "design":
         raise GateError(409, "WRONG_PHASE", f"the project is in phase '{phase}', not 'design': screens cannot change")
-    if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND gate = 'phase' AND status IN ('open', 'approved')"
-                    " AND json_extract(payload, '$.phase_id') = 'design' AND json_extract(payload, '$.version') = ?",
-                    (pid, version)).fetchone():
+    if gated(conn, pid, version):
         raise GateError(409, "DESIGN_GATE", f"design v{version} is waiting for approval or approved: screens cannot "
                         "change until a change request starts the next version")
 

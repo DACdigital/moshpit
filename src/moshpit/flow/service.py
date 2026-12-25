@@ -989,12 +989,37 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "design")
-            if design.current_version(c, pid):
+            v = design.current_version(c, pid)
+            if v and (design.finished(c, pid, v) or design.gated(c, pid, v)
+                      or self.get_mgr().role_busy(pid, "designer", or_idle=True)):
                 raise GateError(409, "DESIGN_STARTED", "the design already has a version; use request-changes for the next one")
-            design._ensure_row(c, pid, 1)
+            design._ensure_row(c, pid, v or 1)
             c.commit()
-            prompt = self.designer_prompt(c, p, version=1)
+            prompt = self.designer_prompt(c, p, version=v or 1)
         return await self._start(pid, "designer", prompt)
+
+    def on_design_turn_end(self, pid: str, run_id: str) -> None:
+        """A designer turn ended on its own: in an autonomous project the latest version, if screens were written
+        into it, is finished."""
+        with self.conn() as c:
+            v = design.current_version(c, pid)
+            if v and self.project(c, pid)["autonomy"] == "autonomous" and c.execute(
+                    "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
+                    (pid, f"v{v}/%")).fetchone():
+                design.record_finished(c, pid, v, run_id)
+
+    def autonomy_switched(self, pid: str) -> None:
+        """A person made the project autonomous: screens nobody is working on count as finished."""
+        with self.conn() as c:
+            p = self.project(c, pid)
+            v = design.current_version(c, pid)
+            if p["current_phase"] != "design" or not v or not design.read_screens(p["repo_path"], v):
+                return
+            if not self.get_mgr().role_busy(pid, "designer"):
+                run = c.execute("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                                " WHERE r.project_id = ? AND a.role_id = 'designer' ORDER BY r.created_at DESC, r.rowid DESC"
+                                " LIMIT 1", (pid,)).fetchone()
+                design.record_finished(c, pid, v, run["id"] if run else "")
 
     async def design_write(self, pid: str, agent_id: str, screen: str, html: str, title: str | None) -> str:
         def work() -> dict:

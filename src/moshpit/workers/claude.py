@@ -41,6 +41,7 @@ from claude_agent_sdk import (
 from moshpit import gitsafe, netguard, neutral
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
+from moshpit.gates.engine import match_action
 from moshpit.privacy import minimal_env, short_reason
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
 from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
@@ -398,6 +399,34 @@ def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
     return False
 
 
+def may_commit(allow: list[str], deny: list[str]) -> bool:
+    """May the role commit? Its allow list covers a plain commit and no deny entry does."""
+    call = "git commit -m x"
+    return tool_allowed(allow, "Bash", {"command": call}) and not any(
+        match_action(d, f"Bash({call})", whole_text=True, behind_path=True) for d in deny)
+
+
+# moshpit's own sentences that tell an agent to run a merge, each whole and with what is left of it, so that no
+# other text of a prompt changes. The branch name is the group.
+_MERGE_SENTENCES = (
+    (r"\n\nBefore you work: merge (\S+) into your branch, do not rebase: run `git merge \1`, fix any conflicts, "
+     r"then go on\. Your branch may be behind \1\.", ""),
+    (r"\n\nTo bring your branch up to date, merge (\S+) into your branch, do not rebase: `git merge \1`\. "
+     r"This holds over an older rule that says otherwise\.", ""),
+    (r"(merge (\S+) into your branch, do not rebase): run `git merge \2` in your worktree\. After a conflict, "
+     r"fix the files, `git add` them and run `git merge --continue`\.", r"\1."),
+    (r"([Mm]erge (\S+) into your branch, do not rebase \()`git merge \2`(?: in your worktree)?; "
+     r"(?=never fetch or pull\))", r"\1"),
+)
+
+
+def without_merge_commands(text: str) -> str:
+    """For a role that may not commit: it cannot merge, and a command named to it would only wait for a person."""
+    for sentence, left in _MERGE_SENTENCES:
+        text = re.sub(sentence, left, text)
+    return text
+
+
 def inside(workdir: str, path: str) -> bool:
     root = Path(workdir).resolve()
     p = (root / Path(path).expanduser()).resolve()
@@ -613,10 +642,10 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
 # A first check, like bash_reads_denied: the sandbox network allowlist is what really holds an agent offline.
-def remote_git_deny(main: str) -> str:
+def remote_git_deny(main: str, commits: bool = True) -> str:
+    how = f" (`git merge {main}` in your worktree)" if commits else ""
     return ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and current; "
-            f"to bring your branch up to date, merge {main} into your branch, do not rebase (`git merge {main}` in "
-            "your worktree).")
+            f"to bring your branch up to date, merge {main} into your branch, do not rebase{how}.")
 
 
 _GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
@@ -914,7 +943,9 @@ class ClaudeAdapter:
                                                    "permissionDecisionReason": COMMAND_TOO_LONG_DENY}}
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": remote_git_deny(spec.main_branch)}}
+                                                   "permissionDecisionReason": remote_git_deny(
+                                                       spec.main_branch,
+                                                       may_commit(spec.allowed_tools, spec.disallowed_tools))}}
                 if spec.mode == "plan" and not read_only_bash(command, spec.workdir):
                     # What the guard accepts never moves the shell (`grep -rn cd src` is a read). The rest is denied
                     # when it names cd, can build a word out of pieces, or has a command word that is not a listed
