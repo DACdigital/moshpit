@@ -527,6 +527,8 @@ def _plan_with(spec):
 def _replan(conn, bus, pid, repo, spec):
     from moshpit.flow import plan
     project = {"id": pid, "repo_path": str(repo)}
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = ?", (pid,))  # a plan is written only in Build
+    conn.commit()
     return plan.write_plan(conn, bus, project, _plan_with(spec), agent_id=None, actor_id="planner")
 
 

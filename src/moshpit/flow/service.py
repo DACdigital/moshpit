@@ -177,6 +177,7 @@ class FlowService:
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
+        self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
@@ -988,9 +989,19 @@ class FlowService:
 
     async def design_write(self, pid: str, agent_id: str, screen: str, html: str, title: str | None) -> str:
         def work() -> dict:
-            with self.conn() as c:
-                return design.write_mockup(c, self.bus, self.project(c, pid), screen, html, title,
-                                           actor_type="agent", actor_id=agent_id)
+            mine = [pid]
+
+            def saved() -> None:
+                if mine:
+                    self._saving.remove(mine.pop())
+
+            self._saving.append(pid)  # before the write check: a gate raised after it sees the save
+            try:
+                with self.conn() as c:
+                    return design.write_mockup(c, self.bus, self.project(c, pid), screen, html, title,
+                                               actor_type="agent", actor_id=agent_id, saved=saved)
+            finally:
+                saved()  # a save that failed before the list was written
         res = await asyncio.to_thread(work)
         note = f" Warning: {res['warning']}" if res["warning"] else " Rendered desktop and phone pictures."
         self._schedule_feasibility(pid, res["version"])
@@ -1098,8 +1109,11 @@ class FlowService:
             return design.next_version(c, self.bus, self.project(c, pid), actor_id=self.actor)
 
     def approve_design(self, c, pid: str, version: int | None) -> dict:
+        db.begin_write(c)  # two callers cannot raise two gates, and a screen write sees this one or is seen here
         p = self.project(c, pid)
         self.require_phase(p, "design")
+        if pid in self._saving:  # the pictures and the screen list are written outside the write lock
+            raise GateError(409, "DESIGN_SAVING", "the designer is saving a screen; try again in a moment")
         version = version or design.current_version(c, pid)
         if not version or not design.read_screens(p["repo_path"], version):
             raise GateError(409, "NO_DESIGN", "there is no design version with screens to approve")
@@ -1107,6 +1121,13 @@ class FlowService:
         return self._raise_gate(c, pid, "phase", f"Approve design v{version}",
                                 payload={"phase_id": "design", "version": version, "open_comments": n_open,
                                          "feasibility": design.get_feasibility(c, pid, version)})
+
+    def design_reversed(self, pid: str) -> None:
+        """A person reversed the design approval: a planner at work plans a design they refused."""
+        self._later(self._stop_planners, pid)
+
+    async def _stop_planners(self, pid: str) -> None:
+        await self.get_mgr().stop_role(pid, "planner")
 
     # Build -----------------------------------------------------------------------------------
 

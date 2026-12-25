@@ -125,8 +125,12 @@ def reverse(pid: str, aid: str, body: Note, request: Request, conn: sqlite3.Conn
     _check_project(conn, pid)
     if refused := _refuse_prompt_change(conn, pid, aid, request):
         return refused
-    return approvals.reverse(conn, request.app.state.bus, pid, aid, decider_id=request.app.state.actor,
-                             note=body.note)
+    a = approvals.reverse(conn, request.app.state.bus, pid, aid, decider_id=request.app.state.actor,
+                          note=body.note)
+    flow = getattr(request.app.state, "flow", None)
+    if flow and a["gate"] == "phase" and a["payload"].get("phase_id") == "design":
+        flow.design_reversed(pid)
+    return a
 
 
 @router.post("/approvals/{aid}/take-over")
