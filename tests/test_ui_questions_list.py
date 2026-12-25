@@ -115,7 +115,7 @@ def test_a_questions_list_approval_is_one_card_answered_with_one_dict_per_questi
         # the options of the first question
         until(lambda: card.get_by_role("button", name="SQLite").count() == 1, "one SQLite option", pump=pump(page))
         until(lambda: card.get_by_role("button", name="Postgres").count() == 1, "one Postgres option", pump=pump(page))
-        assert "Needs you because: not classified" in text  # the same reason line a single question shows
+        assert "Needs you because: the agent did not say what kind of question this is" in text  # the same reason line a single question shows
         boxes = card.get_by_role("textbox")
         until(lambda: boxes.count() == 2, "one answer box per question", pump=pump(page))
         answer = card.get_by_role("button", name="Answer")
