@@ -1,4 +1,4 @@
-"""The buttons of a card on the Approvals screen stay where they first show, on a phone, a tablet and a desktop.
+"""The buttons of a card on the Approvals screen stay where they first show, on a phone, a tablet, a narrow laptop window and a desktop.
 Answers that can arrive after the list of approvals make the area above the card taller: the project and the overview
 (a sandbox warning), which the screen waits for, and the usage meter, which it does not wait for.
 
@@ -17,7 +17,7 @@ LATE = {"project": re.compile(rf"/v1/projects/{DEMO_ID}$"), "overview": re.compi
         "meter": re.compile(r"/v1/usage/meter$")}
 DRAWN = {"project": "header.top a.chip", "overview": ".sandbox-warn"}
 SIZES = {"phone": {"width": 390, "height": 844}, "tablet": {"width": 768, "height": 1024},
-         "desktop": {"width": 1280, "height": 800}}
+         "laptop": {"width": 1041, "height": 800}, "desktop": {"width": 1280, "height": 800}}
 NORMAL = {"seat": "default", "five_hour": 0.91, "seven_day": 0.4, "age_s": 30}
 READINGS = {"normal": NORMAL, "stale": NORMAL | {"stale": True, "age_s": 4000, "poll_error": "no answer"},
             "missing": None}
