@@ -50,6 +50,7 @@ MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # 
 KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
 PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
+PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
 EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
@@ -268,7 +269,7 @@ class FlowService:
                                           " ORDER BY id", (pid, role))]
         if not ids:
             raise GateError(409, "NO_AGENT", f"the project has no active agent with role '{role}'")
-        busy = {v.agent_id for (p, _), v in mgr.live.items() if p == pid} | {e.agent_id for e in mgr.queue if e.project_id == pid}
+        busy = mgr.busy_agents(pid)
         free = [i for i in ids if i not in busy]
         if not free:
             raise GateError(409, "AGENT_BUSY", f"all agents with role '{role}' are busy")
@@ -2192,30 +2193,49 @@ class FlowService:
                     continue
                 if not acceptance.claim(c, pid, item):
                     continue
-            if not await self._start_po(pid, item):
-                return  # busy or paused: the next pass tries again
+            if await self._start_po(pid, item) not in (None, PO_SKIPPED):
+                return  # refused or stopped: a later pass tries again
         for item in stalled:
             n = self._po_restarts.get((pid, item), 0)
-            if n >= PO_RESTARTS:
-                continue
+            with self.conn() as c:
+                if self._po_held(c, pid, item) or n >= PO_RESTARTS:
+                    continue
+            code = await self._start_po(pid, item)
+            if code:
+                return
             self._po_restarts[(pid, item)] = n + 1
             with self.conn() as c:
                 audit.record(c, pid, "restarted po-agent", "scenarios", item, {"try": n + 1}, actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
-            if not await self._start_po(pid, item):
-                self._po_restarts[(pid, item)] = n
-                return
+
+    def _po_held(self, c, pid: str, item: str) -> bool:
+        """A person's stop holds the po-agent a restart would use. Said once per stop, not on every pass."""
+        try:
+            agent = self.pick_agent(c, pid, "po-agent")
+        except GateError:
+            return False  # none to hold: the start says why
+        why = stops.blocked(c, pid, task_id=None, agent_id=agent, lead=False, person=False, handoff=True)
+        if not why or why[0] != stops.STOPPED:
+            return False
+        detail = {"agent": agent, "since": stops.work_stopped_at(c, pid, agent) or stops.stopped_at(c, pid)}
+        if not c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ? AND detail = ?",
+                         (pid, acceptance.PO_WAITS, item, db.dumps(detail))).fetchone():
+            audit.record(c, pid, acceptance.PO_WAITS, "scenarios", item, detail, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+        return True
 
     def _po_busy(self, c, pid: str) -> bool:
         """A po-agent run is live or queued."""
         mgr = self.get_mgr()
         ids = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'po-agent'", (pid,))}
-        return any(v.agent_id in ids for (p, _), v in mgr.live.items() if p == pid) or \
-            any(e.agent_id in ids and e.project_id == pid for e in mgr.queue)
+        return bool(ids & mgr.busy_agents(pid))
 
-    async def _start_po(self, pid: str, item: str) -> bool:
-        """Start the po-agent on an item. False when it could not start now (the caller stops and retries later)."""
+    async def _start_po(self, pid: str, item: str) -> str | None:
+        """Start the po-agent on an item. None when the start is made or queued, PO_SKIPPED when the item is skipped
+        instead; else the code that refused it, and the caller stops. A refusal that is not a stop counts against
+        PO_RESTARTS."""
         with self.conn() as c:
             p = self.project(c, pid)
             f = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
@@ -2224,24 +2244,27 @@ class FlowService:
         text = self._po_text(pid, item, note)
         try:
             await self._start(pid, "po-agent", text)
-            return True
+            return None
         except GateError as e:
             if e.code == stops.STOPPED:
-                return False  # not a try: the claim stays, and a pass after the lift starts it
+                return e.code  # not a try: the claim stays, and a pass after the lift starts it
             if e.code in ("AGENT_BUSY", "TASK_BUSY", stops.HELD):  # the claim stays; it starts when a run ends
                 self.park_start(pid, start_queue.item_key(item), "scenarios", "po-agent", {"item": item, "note": note}, e)
-                return True
+                return None
             with self.conn() as c:
                 if e.code == "NO_AGENT":
                     acceptance.release(c, pid, item)
                     self._skip_acceptance(c, pid, item, e.message)
-                    return True
-                if (acceptance.get_set(c, pid, item) or {}).get("status") == "writing" and not prev:
+                    return PO_SKIPPED
+                n = self._po_restarts[(pid, item)] = self._po_restarts.get((pid, item), 0) + 1
+                gave_up = n >= PO_RESTARTS  # the set then stays in writing, and the item says why
+                if not gave_up and (acceptance.get_set(c, pid, item) or {}).get("status") == "writing" and not prev:
                     acceptance.release(c, pid, item)  # never started: claim again on the next pass
-                audit.record(c, pid, "scenarios not started", "scenarios", item, {"code": e.code},
+                audit.record(c, pid, "scenarios not started", "scenarios", item,
+                             {"code": e.code, **({"gave_up": True} if gave_up else {})},
                              actor_type="moshpit", actor_id="moshpit")
                 c.commit()
-            return False
+            return e.code
 
     def _po_text(self, pid: str, item: str, note: str | None) -> str:
         """The scenario writer's prompt. A restart after a reject keeps the PO's note and the file to revise."""
@@ -2372,8 +2395,14 @@ class FlowService:
         for _ in range(self.max_tries):
             run = self.live_run(pid, "planner")
             if not run:
-                await self.start_planning(pid, note=text)  # the full context, not only the note
-                return
+                try:
+                    await self.start_planning(pid, note=text)  # the full context, not only the note
+                    return
+                except GateError as e:
+                    if e.code != "AGENT_BUSY":  # busy: a planner is launching, the note goes to it once it is up
+                        raise
+                    await asyncio.sleep(self.poll_s)
+                    continue
             try:
                 await self.get_mgr().send_message(pid, run, text)
                 return

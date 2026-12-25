@@ -1790,7 +1790,7 @@ def test_a_rejected_changed_spec_goes_to_the_planner_and_its_resubmit_releases_t
     go, notes = threading.Event(), []
 
     async def planner(client, text, tools):
-        if text.startswith("The PO rejected"):
+        if "The PO rejected" in text:  # its run ended with the plan: a new one gets the note with the full context
             notes.append(text)
             await tools.plan_write(fixed)
             return

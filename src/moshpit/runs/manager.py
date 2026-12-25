@@ -88,6 +88,8 @@ def source_rules(repo) -> tuple:
 RESUME_PROMPT = "The rate limit has reset. Continue where you left off."
 IDLE_PROMPT = ("You ended your turn without calling moshpit_done. If the task is finished, call moshpit_done "
                "now. If you are blocked, call moshpit_ask with your question. Do not stop without one of them.")
+PO_IDLE_PROMPT = ("You ended your turn without saved scenarios. Call moshpit_scenarios_write now (fix what it refused, "
+                  "if it did). If you are blocked, call moshpit_ask with your question.")
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
@@ -479,6 +481,8 @@ class _Live:
     context_tokens: int | None = None  # context size at the last turn end
     waiting: int = 0  # open gate requests
     idle_nudges: int = 0  # turns ended without moshpit_done
+    wrote_plan: bool = False  # the planner's plan is saved: its run ends at the turn end
+    ending: bool = False  # that end has begun: the run takes no more messages
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
@@ -1221,9 +1225,13 @@ class RunManager:
         if wrong:
             raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
 
+    def busy_agents(self, pid: str) -> set[str]:
+        """The agents with a live, queued or still launching run."""
+        return {v.agent_id for k, v in self.live.items() if k[0] == pid} | \
+            {e.agent_id for e in [*self.queue, *self._starting.values()] if e.project_id == pid}
+
     def _check_free(self, pid: str, agent_id: str) -> None:
-        if any(k[0] == pid and v.agent_id == agent_id for k, v in self.live.items()) or \
-                any(e.project_id == pid and e.agent_id == agent_id for e in self.queue):
+        if agent_id in self.busy_agents(pid):
             raise RunError(409, "AGENT_BUSY", f"agent '{agent_id}' already has an active or queued run")
 
     def _make_worktree(self, c, project: dict, task: dict, actor_id: str) -> dict:
@@ -2263,6 +2271,11 @@ class RunManager:
                 live.handoff_wanted = False
                 self._event(live, None, "error", {"kind": "handoff", "message": "no handoff note written"})
             return
+        answer_due = bool(live.waiting or live.asks or live.po_wait)  # a person owes this run an answer
+        if live.wrote_plan and not answer_due:
+            live.ending = True
+            await self.adapter.stop(live.run_handle, "completed")
+            return
         if ctx and ctx["fraction"] >= live.setup["context"]["handoff_at"] and not d.get("is_error"):
             live.handoff_wanted, live.handoff_attempts = True, 1
             self._event(live, None, "system", {"event": "handoff_requested", "context": ctx["fraction"]})
@@ -2272,11 +2285,15 @@ class RunManager:
             self._set_agent(live.project_id, live.agent_id, status="paused",
                             step="waiting for the PO: " + ", ".join(sorted(live.po_wait)))
             return
-        if self.idle_nudge and live.task_id and not live.lead and not live.waiting and not live.asks:
-            # A task run that stops talking without moshpit_done would hold its slot forever.
+        po = live.role_id == "po-agent"
+        if self.idle_nudge and (live.task_id or po) and not live.lead and not answer_due:
+            # A task run that stops talking without moshpit_done, or a po-agent without its write, holds its slot.
             if live.idle_nudges < 1:
                 live.idle_nudges += 1
-                await self._send(live, IDLE_PROMPT)
+                await self._send(live, IDLE_PROMPT if live.task_id else PO_IDLE_PROMPT)
+                return
+            if not live.task_id:
+                await self.adapter.stop(live.run_handle, "completed")
                 return
             t = asyncio.create_task(self._idle_stuck(live, str(d.get("result") or "")[:500]))
             live.gate_tasks.add(t)
@@ -2709,6 +2726,8 @@ class RunManager:
         queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
         refs = [ref] if ref else []
+        if lv.ending:
+            raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
         if lv.paused or self.seat_paused(lv.seat_key):
             if refs:
                 return self._queue(lv, text, refs)
@@ -3363,7 +3382,9 @@ class _Tools:
         return await self._flow().design_write(self.lv.project_id, self.lv.agent_id, screen, html, title)
 
     async def plan_write(self, plan: dict) -> str:
-        return await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan)
+        out = await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan)
+        self.lv.wrote_plan = True
+        return out
 
     async def scenarios_write(self, item_id: str, scenarios: list[dict], note: str | None) -> str:
         if self.lv.role_id != "po-agent":

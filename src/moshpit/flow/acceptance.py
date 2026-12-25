@@ -37,7 +37,7 @@ from urllib.parse import quote
 
 import yaml
 
-from moshpit import audit, commands, db, gitsafe, sandbox
+from moshpit import audit, commands, db, gitsafe, sandbox, stops
 from moshpit.flow.gitio import commit_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import (
@@ -58,6 +58,7 @@ MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the b
 DEFAULT_COMMAND = ["python3", "-m", "pytest", "tests/acceptance/{item}", "-q", "--junitxml={results}"]
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
+PO_WAITS = "po-agent waits for a person"  # the audit action
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
 CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 KINDS = {"screenshot": (".png", ".jpg", ".jpeg"), "video": (".webm", ".mp4")}
@@ -612,6 +613,17 @@ def scenario_view(data_dir, pid: str, item: str, scenario: dict, task_id: str | 
             "task_id": last["task_id"] if last else None, "evidence": ev, "by_viewport": by_vp}
 
 
+def _not_written_why(conn, pid: str, item: str) -> str | None:
+    """Why nothing restarts the po-agent of an item in writing: a person's stop, or a start given up."""
+    row = conn.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_type = 'scenarios'"
+                       " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, item)).fetchone()
+    d = json.loads(row["detail"] or "{}") if row else {}
+    if row and row["action"] == PO_WAITS:
+        why = stops.blocked(conn, pid, task_id=None, agent_id=d["agent"], lead=False, person=False, handoff=True)
+        return f"The PO agent waits until a person starts it. {why[1]}" if why else None
+    return f"The PO agent could not be started ({d['code']})." if d.get("gave_up") else None
+
+
 def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:
     s = get_set(conn, pid, item)
     if not s:
@@ -622,7 +634,7 @@ def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, s["test_task_id"])).fetchone()
         ts = row["status"] if row else None
     views = [scenario_view(data_dir, pid, item, sc, task_id) for sc in s["scenarios"]]
-    warning = None
+    warning = _not_written_why(conn, pid, item) if s["status"] == "writing" else None
     if s["status"] == "approved" and s["test_task_id"] and views and all(v["status"] == "not-run" for v in views) and \
             not conn.execute(OPEN_BUILDER, (pid, item)).fetchone() and ts == "done" and \
             conn.execute("SELECT 1 FROM task WHERE project_id = ? AND item_id = ? AND status = 'done' AND"

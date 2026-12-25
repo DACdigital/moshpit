@@ -177,7 +177,7 @@ export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: nu
 
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
-  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null
+  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null; warning?: string | null
   totals: { pass: number; fail: number; not_run: number }; scenarios?: ScenarioView[]
 }
 export interface SpecReviewItem {

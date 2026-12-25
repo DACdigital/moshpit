@@ -4,8 +4,11 @@ stopped or that cannot start is not restarted on every dispatcher pass."""
 import asyncio
 import threading
 
+import pytest
+
 from moshpit.runs.manager import RunError
 from tests.test_acceptance import acc, po_run_ids, scenario_gates  # noqa: F401  (acc is a fixture)
+from tests.flow_env import PLAN
 from tests.test_advisor import PLAN2, build, plan, proposing  # noqa: F401  (build is a fixture)
 from tests.waiting import hold_open
 
@@ -69,6 +72,7 @@ def test_a_replan_ends_when_its_planner_wrote_the_plan(build):
 
 def test_a_po_agent_that_wrote_nothing_is_nudged_once_and_then_its_run_ends(acc):
     f, prompts = acc, []
+    f.c.app.state.runs.idle_nudge = True  # the test server starts with nudges off
 
     async def po(client, text, tools):
         prompts.append(text)
@@ -80,6 +84,7 @@ def test_a_po_agent_that_wrote_nothing_is_nudged_once_and_then_its_run_ends(acc)
 
 def test_a_po_agent_that_writes_after_the_nudge_gets_its_gate(acc):
     f, prompts = acc, []
+    f.c.app.state.runs.idle_nudge = True  # the test server starts with nudges off
 
     async def po(client, text, tools):
         prompts.append(text)
@@ -93,6 +98,7 @@ def test_a_po_agent_that_writes_after_the_nudge_gets_its_gate(acc):
 
 def test_the_restart_limit_counts_po_agent_runs_that_ended_with_nothing_written(acc):
     f = acc
+    f.c.app.state.runs.idle_nudge = True  # the test server starts with nudges off
 
     async def po(client, text, tools):
         return None
@@ -103,6 +109,77 @@ def test_the_restart_limit_counts_po_agent_runs_that_ended_with_nothing_written(
         pass_over(f)
     pass_over(f)
     assert len(runs_of(f, "po-agent")) == 4 and len(actions(f, "restarted po-agent")) == 3
+
+
+@pytest.mark.parametrize("role", ["planner", "po-agent"])
+def test_a_run_that_waits_for_an_answer_from_a_person_stays(acc, role):
+    f, asked = acc, []
+    f.c.app.state.runs.idle_nudge = True
+
+    async def ask(client, text, tools):
+        if not asked:
+            if role == "planner":
+                await tools.plan_write(PLAN)
+            asked.append(await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", True))
+    f.script.on[role] = ask
+    if role == "planner":
+        f.ok(f.post("/planning/start"), 201)
+    else:
+        f.plan_and_approve_specs()
+    f.until(lambda: asked and f.sql("SELECT 1 FROM agent WHERE role_id = ? AND status = 'paused'", role), "waits")
+    assert [r["status"] for r in runs_of(f, role)] == ["running"]
+
+
+def test_a_note_sent_while_the_planner_run_is_closing_reaches_the_next_planner(acc):
+    f, release, closing, prompts = acc, threading.Event(), [], []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        if len(prompts) == 1:
+            disconnect = client.disconnect
+
+            async def slow():
+                closing.append(True)
+                await hold_open(release)
+                await disconnect()
+            client.disconnect = slow
+        await tools.plan_write(PLAN)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: closing, "the planner run is closing")
+    gate = f.until(lambda: f.approvals("spec"), "spec gate")[0]
+    rid = runs_of(f, "planner")[0]["id"]
+    assert f.post(f"/runs/{rid}/messages", {"text": "too late"}).status_code == 409
+    f.ok(f.decide(gate["id"], "reject", note="say what x is"))
+    release.set()
+    f.until(lambda: len(prompts) == 2, "the next planner")
+    assert "say what x is" in prompts[1]
+
+
+def test_a_note_for_a_planner_that_is_still_waiting_to_start_is_not_lost(acc):
+    f, release, prompts, holding = acc, threading.Event(), [], []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        await tools.plan_write(PLAN)
+
+    async def holder(client, text, tools):
+        holding.append(True)
+        await hold_open(release)
+    f.script.on.update({"planner": planner, "advisor": holder})
+    f.ok(f.post("/planning/start"), 201)
+    gate = f.until(lambda: f.approvals("spec"), "spec gate")[0]
+    f.until(ended(f, "planner", 1), "planner run ended")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")
+        c.commit()
+    f.ok(f.post("/advisor", {}), 201)
+    f.until(lambda: holding, "the only slot is taken")
+    f.ok(f.post("/planning/start"), 201)  # queued
+    f.ok(f.decide(gate["id"], "reject", note="say what x is"))
+    release.set()
+    f.ok(f.post(f"/runs/{runs_of(f, 'advisor')[0]['id']}/stop"), 202)  # the slot is free again
+    f.until(lambda: any("say what x is" in p for p in prompts), "the note reached a planner")
 
 
 # a run that is still launching is busy --------------------------------------------------------------
@@ -168,6 +245,32 @@ def test_a_po_agent_a_person_stopped_waits_and_says_so_once(acc):
     assert item["status"] == "writing" and "waits until a person starts it" in item["warning"]
     assert len(runs_of(f, "po-agent")) == 1
     release.set()
+    f.ok(f.post(f"/runs/{rid}/resume", {}))
+    f.until(lambda: f.get("/acceptance/items/R-1").json()["warning"] is None, "no warning once a person started it")
+
+
+def test_a_stalled_item_with_no_po_agent_left_is_skipped(acc):
+    from moshpit.flow import acceptance
+    f = acc
+    with f.c.app.state.flow.conn() as c:
+        acceptance.claim(c, "demo", "R-1")
+        c.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND role_id = 'po-agent'")
+        c.commit()
+    pass_over(f)
+    assert f.get("/acceptance/items/R-1").json()["status"] == "skipped"
+    assert actions(f, "restarted po-agent") == []
+
+
+def test_one_refusal_below_the_limit_is_not_shown_as_given_up(acc):
+    from moshpit import audit
+    from moshpit.flow import acceptance
+    f = acc
+    with f.c.app.state.flow.conn() as c:
+        acceptance.claim(c, "demo", "R-1")
+        audit.record(c, "demo", "scenarios not started", "scenarios", "R-1", {"code": "BROKEN"}, actor_type="moshpit",
+                     actor_id="moshpit")
+        c.commit()
+    assert f.get("/acceptance/items/R-1").json()["warning"] is None
 
 
 def refuse_po_starts(f):
@@ -185,6 +288,8 @@ def test_a_first_start_that_is_always_refused_is_given_up_after_the_limit(acc):
         pass_over(f)
     assert len(actions(f, "scenarios not started")) == 3
     assert actions(f, "restarted po-agent") == [] and runs_of(f, "po-agent") == []
+    item = f.get("/acceptance/items/R-1").json()
+    assert item["status"] == "writing" and "UNKNOWN_MCP_SERVER" in item["warning"]
 
 
 def test_a_restart_that_is_refused_is_not_written_as_restarted_and_reaches_the_limit(acc):

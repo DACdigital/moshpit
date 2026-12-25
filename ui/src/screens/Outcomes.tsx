@@ -73,6 +73,7 @@ function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
   return (
     <div className="stack">
       <div className="row wrap"><Totals it={it} /><span className="detail" style={{ margin: 0 }}>{statusText(it)}</span></div>
+      {it.warning && <div className="note warn-note">{it.warning}</div>}
       {it.uncovered.length > 0 && <div className="note warn-note">No scenario covers criteria {it.uncovered.join(', ')} of the spec.</div>}
       {it.no_criteria && <div className="note warn-note">The spec has no acceptance criteria, so there are no scenarios. {it.note}</div>}
       {it.approval_id && it.status === 'review' && <Link className="btn btn-go" to={`/p/${pid}/approvals`}><Icon name="ticket" />Review the scenarios ({it.approval_id})</Link>}
@@ -129,7 +130,7 @@ function Totals({ it }: { it: AcceptanceItem }) {
 
 function statusText(it: AcceptanceItem): string {
   switch (it.status) {
-    case 'writing': return 'The PO agent is writing the scenarios.'
+    case 'writing': return it.warning ? 'The scenarios are not written yet.' : 'The PO agent is writing the scenarios.'
     case 'review': return 'The scenarios wait for your approval.'
     case 'approved': return it.test_task_status === 'done' ? 'Tests written; each build runs them.' : `Approved; the test agent writes the tests${it.test_task_id ? ` (${it.test_task_id})` : ''}.`
     case 'skipped': return 'Skipped: this project has no PO agent or test agent.'
