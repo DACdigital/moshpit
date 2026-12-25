@@ -237,12 +237,14 @@ def migrate_project_types(conn: sqlite3.Connection) -> None:
 def migrate_run_tasks(conn: sqlite3.Connection) -> None:
     """v36: link older runs to their task where the reviews and approvals that name the run agree on one task. A lead
     run stays unlinked: the lead asks about tasks it does not work on."""
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(project)")}  # a very old project table lacks it
+    lead = "p.lead_role" if "lead_role" in have else "NULL"
     conn.execute(
         "UPDATE run SET task_id = (SELECT MIN(task_id) FROM ("
         "   SELECT project_id, run_id, task_id FROM review UNION SELECT project_id, run_id, task_id FROM approval) x"
         "  WHERE x.project_id = run.project_id AND x.run_id = run.id HAVING COUNT(DISTINCT x.task_id) = 1)"
         " WHERE task_id IS NULL AND NOT EXISTS (SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id"
-        "  WHERE a.project_id = run.project_id AND a.id = run.agent_id AND a.role_id = p.lead_role)")
+        f"  WHERE a.project_id = run.project_id AND a.id = run.agent_id AND a.role_id = {lead})")
 
 
 MIGRATED_REASON = "migrated: not approved"
