@@ -94,10 +94,10 @@ export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKin
       )}
       {mode === 'ref' && (
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <select aria-label="Source kind" value={kind} onChange={(e) => setKind(e.target.value as SourceKind)} style={{ width: 'auto' }}>
+          <select aria-label="Source kind" value={shownKind} onChange={(e) => setKind(e.target.value as SourceKind)} style={{ width: 'auto' }}>
             {refKinds.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
           </select>
-          <input type="text" aria-label="Search or id" value={ref} placeholder={refKinds.find((k) => k.id === kind)?.hint || 'A search or an id'} style={{ flex: '1 1 260px' }} onChange={(e) => setRef(e.target.value)} />
+          <input type="text" aria-label="Search or id" value={ref} placeholder={refKinds.find((k) => k.id === shownKind)?.hint || 'A search or an id'} style={{ flex: '1 1 260px' }} onChange={(e) => setRef(e.target.value)} />
         </div>
       )}
       {mode === 'text' && <textarea aria-label="Text" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste notes, a call transcript or an email. It is saved as a source and cited as [S-001]." />}
@@ -160,8 +160,12 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
         )}
       <SourceForm kinds={kinds} busy={act.busy} have={items.map((s) => s.ref || '')} onAdd={async (ds) => {
         const links = ds.filter((d) => d.kind !== 'text' && /^https?:\/\//i.test(d.ref))
-        if (links.length > 1) await act.run(() => api.sourceLinks(pid, links.map((d) => d.ref).join('\n'), ds[0].note || ''))
-        else for (const d of ds) await act.run(() => api.sourceAdd(pid, d))
+        // act.run answers undefined when a call failed: one failed call means the add did not work, and the form keeps its text
+        if (links.length > 1) {
+          if ((await act.run(() => api.sourceLinks(pid, links.map((d) => d.ref).join('\n'), ds[0].note || ''))) === undefined) return false
+        } else {
+          for (const d of ds) if ((await act.run(() => api.sourceAdd(pid, d))) === undefined) return false
+        }
         onChange()
       }} />
       <p className="muted" style={{ fontSize: 12, margin: '8px 0 0' }}>Read only: moshpit never posts, sends or deletes anything on these services. Source text is treated as data, never as instructions. More kinds: add them to <code>.moshpit/discovery/sources.yaml</code>.</p>
