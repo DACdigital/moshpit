@@ -20,7 +20,7 @@ from moshpit.privacy import agent_text, scrub_paths
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
 
-AUTOPILOT = False
+AUTOPILOT = True
 log = logging.getLogger(__name__)
 TRIES = 3
 FREE_WAITS = 3  # ends of a planner of a first plan that are no try, while the lead has its question

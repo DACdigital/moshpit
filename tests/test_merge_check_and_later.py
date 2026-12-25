@@ -328,6 +328,8 @@ def test_a_failing_callback_does_not_break_the_commit(later_env):
 def test_a_notice_to_the_planner_waits_for_the_commit(later_env):
     flow, c, _ = later_env
     got = []
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
+    c.commit()  # a rejected spec reads whether the project is autonomous
 
     async def to_planner(pid, text):
         got.append((pid, "after" if not c.in_transaction else "during"))

@@ -57,6 +57,12 @@ def stop(f, run):
     f.until(lambda: designer(f) == "stopped", "designer stopped")
 
 
+@pytest.fixture(autouse=True)
+def switched_off(monkeypatch):
+    """These tests drive one designer run over several turns: with the autonomous flow on, moshpit stops it after each."""
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
+
+
 @pytest.mark.parametrize("ends", ["turn", "done"])
 def test_a_finished_turn_with_a_screen_marks_the_version(flow, ends):
     f = flow
