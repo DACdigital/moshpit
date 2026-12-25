@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from tests.fakes import result_msg
 from tests.test_autopilot_advance import MOCKUP, advance, auto, designers, draws, flow  # noqa: F401
-from tests.waiting import hold_open
+from tests.waiting import hold_open, until_async
 from tests.test_autopilot_failed_runs import crashes
 from tests.test_autopilot_turns import status, tries
 
@@ -166,21 +166,18 @@ def test_done_with_a_turn_that_never_ends_is_judged_when_moshpit_closes_the_run(
 
 def test_a_run_a_person_stopped_in_its_turn_is_not_a_try(auto):
     f = auto
-    release, held = threading.Event(), []
+    held = []
 
     async def works(client, text, tools):
         held.append(text)
-        await hold_open(release)
+        await until_async(lambda: client.interrupted, "the stop interrupts the turn")  # then the turn ends
 
     f.script.on["designer"] = works
     advance(f)
     f.until(lambda: held, "turn")
-    try:
-        f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/stop"), 202)
-        over(f)
-        assert tries(f) == []
-    finally:
-        release.set()
+    f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/stop"), 202)
+    over(f)
+    assert tries(f) == []
 
 
 def test_a_done_run_a_person_cut_is_not_judged_when_moshpit_closes_it(auto):
