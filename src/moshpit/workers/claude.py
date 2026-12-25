@@ -43,7 +43,8 @@ from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
-from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
+from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
+                                simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
 from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
@@ -373,7 +374,15 @@ def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
 # Allow list ----------------------------------------------------------------------------------
 
 def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
-    """Does the role's allow list cover this call? `Read`, or `Bash(pytest*)` style patterns."""
+    """Does the role's allow list cover this call? `Read`, or `Bash(pytest*)` style patterns. A compound command is
+    covered only when every part of it matches one of the Bash patterns."""
+    command = str(tool_input.get("command") or "")
+    if tool == "Bash" and "Bash" not in patterns and "Bash(*)" not in patterns:
+        globs = [p[5:-1] for p in patterns if p.startswith("Bash(") and p.endswith(")")]
+        if any("*" not in g and g == command for g in globs):
+            return True
+        parts = covered_parts(command)
+        return bool(parts) and all(any(rule_pattern_match(g, part) for g in globs) for part in parts or [])
     for p in patterns:
         if "(" in p and p.endswith(")"):
             name, _, arg = p[:-1].partition("(")
@@ -548,6 +557,9 @@ def sandbox_status() -> dict:
 
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
+COMPOUND_DENY = ("Your role's allow list does not cover this command. Run simple commands one by one, without pipes, "
+                 "$(...), heredocs, redirections to a file or a line that ends in a backslash (for a long commit message use git commit -F <file>). A "
+                 "rule that names a chain counts only for that exact text, without *.")
 CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
 
 
@@ -915,6 +927,13 @@ class ClaudeAdapter:
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": hit}}
+                # The CLI approves the role's Bash patterns by itself, so a compound command is checked here, before
+                # them. Refused, not gated: the agent can run the parts one by one and nothing waits.
+                if (spec.mode != "plan" and not spec.main_checkout and "Bash" not in sess.always_allow
+                        and is_compound(command) and not tool_allowed(spec.allowed_tools, "Bash", {"command": command})
+                        and not read_only_bash(command, spec.workdir)):
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": COMPOUND_DENY}}
                 if _read_only(spec):  # the CLI would allow a plain read by itself: every command goes to the callback
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask"}}
             return {"continue_": True}
