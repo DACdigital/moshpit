@@ -273,7 +273,7 @@ def test_the_card_forgets_an_error_that_is_over(goes_on):
     sql_now(f, "DROP TRIGGER no_row")
     go_on(f)  # the try is stored now; the pause holds the start
     assert len(tries(f)) == 1 and "dispatch is paused" in card(f)[1]
-    f.ok(f.post("/build/dispatcher/resume", {}))
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go"}))
     assert card(f)[0] == "moshpit goes on"
     sql_now(f, "ALTER TABLE phase RENAME TO phase_away")
     go_on(f)
