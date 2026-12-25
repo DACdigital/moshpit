@@ -5,7 +5,7 @@ import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { Avatar, Icon, RoleTag, specFor } from '../lib/avatar'
 import { Empty, Guard, PageHead } from '../ui'
-import { duration, tasksText } from './Time'
+import { duration, TASK_NOTE, tasksText } from './Time'
 
 const pct = (v: number | null) => (v === null ? 'n/a' : `${Math.round(v * 100)}%`)
 const usd = (v: number | null) => (v === null ? 'n/a' : `$${v.toFixed(2)}`)
@@ -111,6 +111,7 @@ export default function Compare() {
                 ))}
               </tbody>
             </table>
+            <p className="sub">{TASK_NOTE}</p>
           </>
         )}
       </Guard>

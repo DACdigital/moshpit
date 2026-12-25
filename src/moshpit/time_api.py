@@ -7,7 +7,9 @@ Definitions:
   first_build, planning or other.
 - median_task_seconds: median agent time per done task (not start to merge), over `tasks_done` tasks.
 - A period cuts runs at its edges; `previous` is the period of the same length before it (none for "all"). A done
-  task belongs to the period in which it was marked done, with all its agent time.
+  task belongs to the period in which it was marked done, with all its agent time, and is in the row of every agent
+  who worked on it, also before the period: the rows' task counts can add up to more than the crew's. Hours do not:
+  each second is one agent's.
 - The role and model filters take whole runs, so they apply to every figure.
 - Reviews of an agent: of the tasks it built whose first review is in the period. review_rounds is reviews per such
   task, first_pass the share whose first review approved. Tokens are those of the agent's runs with time in the
@@ -133,6 +135,9 @@ def _summary(pieces: list[Piece], done: dict[str, int], since: int, until: int |
         if p.kind in WORK_KINDS:
             works[p.agent][p.work] += seconds
     crew: Counter = sum(agents.values(), Counter())
+    for by_agent in effort.values():
+        for a in by_agent:
+            agents[a]  # a row also without time in the period
     return {
         "crew": {**_sums(crew), "by_work": dict(sum(works.values(), Counter())),
                  **_per_task([sum(e.values()) for e in effort.values()])},

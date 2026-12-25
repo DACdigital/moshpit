@@ -13,6 +13,9 @@ export const WAITING: [string, string][] = [
 export const BY_WORK: [string, string][] = [['planning', 'Planning'], ['first_build', 'First build'], ['fixes', 'Fixes after review'], ['review', 'Review'], ['other', 'Other']]
 export const PERIODS: [TimePeriod, string][] = [['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['all', 'All time']]
 
+export const TASK_NOTE = 'A task counts in the period it was marked done, with all its agent time, for every agent who worked on it, so '
+  + "the agents' task counts can add up to more than the crew's, which counts each task once."
+
 export function duration(s: number): string {
   if (s < 60) return `${Math.round(s)} s`
   const m = Math.round(s / 60)
@@ -95,6 +98,7 @@ export default function Time() {
               <tbody>{d.agents.map((a) => <tr key={a.agent_id}><td><b>{a.name ?? a.agent_id}</b></td>{cells(a)}</tr>)}</tbody>
               <tfoot><tr><td>Crew</td>{cells(d.crew)}</tr></tfoot>
             </table>
+            <p className="sub">{TASK_NOTE}</p>
           </div>
         )}
       </Guard>
