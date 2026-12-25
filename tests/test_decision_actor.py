@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from moshpit import audit, db, digest
+from moshpit import audit, db, digest, handoff
 from moshpit.flow import advisor, po, retry
 from moshpit.gates import approvals
 from tests.conftest import run_git
@@ -349,7 +349,8 @@ def test_the_decision_lists_for_agents_name_who_made_each_decision(manual_flow):
         assert "by the PO" not in text and "PO decisions and" not in text and "## PO decisions" not in text, name
         for by, said in SAID.items():
             (line,) = [x for x in text.splitlines() if x.startswith(f"- {ids[by]} (")]
-            assert line.endswith(f"-> Yes [by: {said}]" if said else "-> Yes"), (name, line)
+            tag = f", by {said}" if said else ""  # before the text, so that an answer cannot pass for it
+            assert line.startswith(f"- {ids[by]} (question{tag}): Question ") and line.endswith("-> Yes"), (name, line)
 
 
 @pytest.mark.parametrize("who", ["person", "lead", "po_agent"])
@@ -436,3 +437,41 @@ def test_the_digests_audit_lines_say_who_a_step_was_decided_by(manual_flow):
     assert [x.split(" step task ")[1] for x in reversed(lines)] == [
         "T-0 decided by person po", f"T-1 decided by lead {LEAD}", "T-2 decided by moshpit (covered by D-1)",
         "T-3 decided by policy moshpit", "T-4"]
+
+
+def test_the_next_write_gives_an_old_decisions_file_the_neutral_header(manual_flow):
+    f = manual_flow
+    old = po.path(f.repo)
+    old.parent.mkdir(exist_ok=True)
+    old.write_text("# Decisions\n\nAnswers of the product owner. Newest first.\n\n### D-1: Old?\n- Answer: Yes\n")
+    with connection(f) as conn:
+        po.add(conn, dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()), "New?", "No", by="human")
+        conn.commit()
+    head = old.read_text().split("###")[0]
+    assert "Decisions of this project, each with who made it." in head and "product owner" not in head
+    assert [d["question"] for d in po.list_decisions(f.repo)] == ["New?", "Old?"]
+
+
+def test_a_question_an_agent_rejects_without_a_note_is_not_left_by_the_po(manual_flow):
+    f = manual_flow
+    a = open_gate(f.c.app, gate="question", title="Question", agent_id="A-05", run_id="A-05.9",
+                  payload={"question": "Which list first?", "kind": "how"})
+    decide(f, a["id"], "po_agent", "reject", note="")
+    assert po.list_decisions(f.repo)[0]["answer"] == "Not answered: it is left to you"
+
+
+def test_the_handoff_note_does_not_call_a_covered_gate_the_leads(manual_flow):
+    f = manual_flow
+    did = covering(f, "risky Bash(npm install*)")
+    a = open_gate(f.c.app, gate="risky", title="Allow npm install", role="frontend-dev",
+                  action="Bash(npm install left-pad)")
+    with connection(f) as conn:
+        text = handoff.build_handoff(conn, "demo", reason="test")
+    assert f"{a['id']} (approved, moshpit (covered by {did}))" in text
+
+
+def test_only_the_gate_moshpit_answered_from_a_decision_is_the_policys():
+    """moshpit stores a covered gate as decided by "lead"; a lead agent has its own id and stays the decider."""
+    gate = {"decider_kind": "lead", "payload": '{"covered_by": "D-1"}'}
+    assert audit.decider_of({**gate, "decided_by": "lead"}) == ("auto", "D-1")
+    assert audit.decider_of({**gate, "decided_by": LEAD}) == ("lead", LEAD)

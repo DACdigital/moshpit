@@ -28,7 +28,7 @@ from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 log = logging.getLogger(__name__)
 
 FILE = ".moshpit/decisions.md"
-HEAD = "# Decisions\n\nAnswers of the product owner. Newest first. Agents: do not ask these again.\n"
+HEAD = "# Decisions\n\nDecisions of this project, each with who made it. Newest first. Agents: do not ask these again.\n"
 KINDS = ("question", "proposal accepted", "proposal rejected", "gate", "exception", "reorder")
 ENTRY_RE = re.compile(r"^### (D-\d+): (.*)$", re.M)
 FIELDS = {"Answer": "answer", "Kind": "kind", "Asked by": "asked_by", "Answered by": "by", "Approval": "approval_id",
@@ -211,9 +211,11 @@ def live_decision(repo: Path | str, did: str, pattern: str, also: tuple[str, ...
 
 
 def prompt_line(d: dict) -> str:
-    """A decision as the lists for agents show it: who made it is the "Answered by" line without its time."""
+    """A decision as the lists for agents show it: who made it is the "Answered by" line without its time, before the
+    text, so that an answer cannot pass for it."""
     who = d["by"].rsplit(", ", 1)[0]
-    return f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}" + (f" [by: {who}]" if who else "")
+    by = f", by {who}" if who else ""
+    return f"- {d['id']} ({d['kind']}{by}): {d['question']} -> {d['answer']}"
 
 
 def prompt_block(repo: Path | str, limit: int = MAX_PROMPT) -> str:
