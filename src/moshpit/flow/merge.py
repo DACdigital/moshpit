@@ -127,8 +127,9 @@ def refuse_credentials(repo: str, main_sha: str, sha: str, task: dict) -> None:
 def only_a_person(repo: str, main_sha: str, sha: str, seen: merge_guard.Preview, worktree_dir: str,
                   approved: frozenset[bytes] = frozenset()) -> dict:
     """What of this merge only a person may take, as the payload of a gate; {} when there is nothing. One list for a
-    merge of a task and for GitHub's main. The rules read the whole change; the files in `approved` leave only the result. No merge follows a conflict or a change of moshpit's own paths: those say
-    what is wrong, a gate would not, so the project setup is not read then."""
+    merge of a task and for GitHub's main. The rules read the whole change; the files in `approved` leave only the
+    result. No merge follows a conflict or a change of moshpit's own paths: those say what is wrong, a gate would not, so
+    the project setup is not read then."""
     refused = seen.conflict or merge_guard.moshpit_paths(seen.changes, worktree_dir)
     found = {"gates_changed": hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha)),
              "dependency_files": hygiene.dependency_files(repo, main_sha, sha),
