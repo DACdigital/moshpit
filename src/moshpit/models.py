@@ -27,7 +27,6 @@ log = logging.getLogger("moshpit.models")
 
 PREFIX = "local:"
 OVERHEAD = 16_000  # Claude Code's own prompt and tools use this much of the context window
-CLAUDE_WINDOW = 400_000  # the window of the dogfood runs: every turn_end of those runs reports max_tokens 400000
 # Measured peak context per role, in tokens (docs/m5/context-use.md: peak as a share of the window). The study names
 # four peaks (0.22 to 0.24); the other roles averaged 0.09 to 0.22, so 0.22 is used as their upper bound. The
 # designer has no data. The study gives no better rule (no per-role peaks beyond those four), so the bound is kept.
