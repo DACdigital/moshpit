@@ -314,3 +314,14 @@ def test_the_guard_lets_the_allowed_ones_through():
     assert violations(hints, "x.py") == []  # a type hint starts nothing
     own = "def _run_group(c): ...\n_run_group(1)\n"
     assert violations(own, "flow/acceptance.py") == []  # a function of the file itself, not the runner's
+
+
+def test_only_run_beside_leaves_a_sandbox_in_the_network_it_was_started_in():
+    found = []
+    for p in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(p.read_text())
+        parents = _parents(tree)
+        found += [(p.relative_to(SRC).as_posix(), _enclosing(n, parents)) for n in ast.walk(tree)
+                  if isinstance(n, ast.keyword) and n.arg == "own_network"
+                  and isinstance(n.value, ast.Constant) and n.value.value is False]
+    assert set(found) == {(RUNNER, "run_beside")}

@@ -3,10 +3,13 @@
 import contextlib
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 
-from moshpit import sandbox
+import pytest
+
+from moshpit import neutral, sandbox
 from tests.waiting import until
 
 # Stands for moshpit's launcher: it starts the app's sandbox, then the check's, and stops the app.
@@ -62,3 +65,42 @@ def test_nothing_is_left_of_the_two_sandboxes_at_the_time_limit(tmp_path, real_h
     r = _beside(["sh", "-c", "setsid sleep 600 & exec sleep 600"], ["sleep", "600"], tmp_path, timeout=3)
     assert r.limit == "timeout"
     until(lambda: not _processes_in(tmp_path.resolve()), "every process of the two sandboxes to end")
+
+
+LOOK = "import socket; print(sorted(n for _, n in socket.if_nameindex()), socket.socket().connect_ex(('127.0.0.1', %d)) != 0)"
+
+
+def test_both_sandboxes_are_off_the_host_network(tmp_path, real_home):
+    with socket.create_server(("127.0.0.1", 0)) as host:
+        look = LOOK % host.getsockname()[1]
+        check = f"import os, time\nwhile not os.path.exists('seen'): time.sleep(0.05)\nprint(open('seen').read(), end='')\n{look}"
+        r = _beside(["sh", "-c", 'python3 -c "$0" > part; mv part seen', look], ["python3", "-c", check], tmp_path)
+    assert r.stdout.split("\n")[:2] == ["['lo'] True"] * 2, r
+
+
+@pytest.mark.parametrize("why", ["kind", "no sandbox", "bind", "neutral folder"])
+def test_what_is_refused_starts_nothing_and_leaves_nothing_open(tmp_path, monkeypatch, real_home, why):
+    assert sandbox.available() == (True, "")  # probed once, before anything here is broken
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (tmp_path / "link").symlink_to(wt)
+    started = []
+    kw = {"kind": "mobile", "cwd": wt, "timeout": 30}
+    if why == "kind":
+        kw["kind"] = "nothing"
+    elif why == "no sandbox":
+        monkeypatch.setattr(sandbox, "available", lambda: (False, "no sandbox here"))
+    elif why == "bind":
+        kw["ro"] = [tmp_path / "link"]
+    else:
+        monkeypatch.setattr(neutral, "_data_dir", tmp_path / "link" / "data")
+        (tmp_path / "link" / "data").mkdir()
+        (tmp_path / "link" / "data" / "neutral").write_text("")  # a file where the folder should be
+    before = len(os.listdir("/proc/self/fd"))
+    try:
+        r = sandbox.run_beside(["true"], ["true"], started.append, **kw)
+    except ValueError as e:
+        assert why == "kind" and "unknown project command kind" in str(e)
+    else:
+        assert why != "kind" and r.limit == "unavailable" and r.reason, r
+    assert not started and len(os.listdir("/proc/self/fd")) == before
