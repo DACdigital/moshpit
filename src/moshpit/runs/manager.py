@@ -2865,8 +2865,13 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
+        was = lv.cut_by_person
         lv.cut_by_person = lv.turn_active
-        await self.adapter.interrupt(lv.run_handle)
+        try:
+            await self.adapter.interrupt(lv.run_handle)
+        except BaseException:  # nothing was cut
+            lv.cut_by_person = lv.cut_by_person and was
+            raise
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
@@ -2877,11 +2882,12 @@ class RunManager:
             await self.send_message(pid, run_id, text)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
-        lv.cut_by_person = True
+        was, lv.cut_by_person = lv.cut_by_person, True
         message = self._queue(lv, text)  # first: a turn end that comes with the cut must find it
         try:
             await self.adapter.interrupt(lv.run_handle)
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
+            lv.cut_by_person = lv.cut_by_person and was
             if message in lv.outbox:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
