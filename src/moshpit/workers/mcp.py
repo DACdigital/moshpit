@@ -185,7 +185,9 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
               "Lead only: propose a new role, or new fields of an existing one. Nothing changes until the role gate "
               "approves. role has id, purpose and prompt (the text of the role), and as needed name, label, model, mode "
               "(plan or build), tools {allow, deny}, mcp_servers, budget {usd_per_task, max_turns}, rule_sets, context. "
-              "A role with more tools or budget than yours waits for a person.",
+              "A role waits for a person when it gets more than yours or than it has now (a tool, an MCP server, build "
+              "mode, a higher or missing limit, a dropped deny rule or rule set) or has the id of the lead role or of a "
+              "role moshpit ships.",
               {"type": "object", "properties": {"role": {"type": "object"}}, "required": ["role"]})
         async def propose_role(args):
             return await guarded(tools.propose_role, args["role"])
