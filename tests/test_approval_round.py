@@ -422,6 +422,39 @@ def test_when_an_approval_counts(one, event, counts):
     assert reviewed.approved(one, "p", "T-1") is True  # the next round ended with an approval
 
 
+@pytest.mark.parametrize("said, back, gate, left", [
+    ("approve", False, None, True),
+    ("changes", False, None, False),
+    ("approve", False, ("open", A), False),
+    ("approve", False, ("open", B), True),
+    ("approve", False, ("withdrawn", B), False),
+    ("approve", False, ("approved", A), True),
+    ("approve", False, ("refused", A), False),
+    ("approve", False, ("refused", B), True),
+    ("approve", False, ("other step", A), True),
+    ("approve", False, ("approved", B), True),
+    ("approve", True, ("refused", A), True),  # the fix of that merge came after it
+])
+def test_when_a_merge_is_left_after_an_approval(one, said, back, gate, left):
+    def raised(aid, status, head):
+        one.execute("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode, status, created_at)"
+                    " VALUES ('p', ?, ?, 'merge', 'm', 'T-1', ?, 'human', 'human', ?, 't')",
+                    (aid, aid, json.dumps({"head": head}), status))
+        audit.record(one, "p", "raised approval", "approval", aid, {})
+    raised("A-1", "open", A)  # from before the review: it does not count
+    started(one, "r1", A)
+    report(one, "r1", said)
+    if gate:
+        step = {"refused": approvals.MERGE_STEP, "other step": "decision"}.get(gate[0])
+        raised("A-2", "approved" if step else gate[0], gate[1])
+        if step:  # a refused merge has its reason and its retry on the card
+            audit.record(one, "p", approvals.STEP_FAILED, "approval", "A-2", {"step": step})
+    if back:
+        moved(one, "review", "building", "moshpit", "checks")
+        moved(one, "building", "review", "agent")
+    assert reviewed.merge_left(one, "p", "T-1", A) is left
+
+
 # the changes since the review -------------------------------------------------------------------
 
 @pytest.fixture

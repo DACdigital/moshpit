@@ -2029,6 +2029,24 @@ class FlowService:
         await self._replay_held()
         await self.drain_start_queue()
         await self.stalled_pass()
+        self._ask_left_merges()
+
+    def _ask_left_merges(self) -> None:
+        """The merge request that follows an approval is a background step with the merge check in it: the end of the
+        server can cut it off before its gate is there. Ask again for each task that was left so."""
+        if not self.auto_merge_request:
+            return
+        with self.conn() as c:
+            for t in c.execute("SELECT * FROM task WHERE status = 'review' ORDER BY rowid").fetchall():
+                pid, tid = t["project_id"], t["id"]
+                try:
+                    p = self.project(c, pid)
+                    if (not stops.killed(c, pid) and not stops.work_stopped_at(c, pid, tid)
+                            and reviewed.merge_left(c, pid, tid, branch_sha(p["repo_path"], t["branch"]))
+                            and not acceptance.merge_wait(c, p, dict(t))):  # that one is asked for when the wait is over
+                        self._spawn(self._auto_merge_request(pid, tid))
+                except Exception:  # noqa: BLE001 - one task must not stop the others
+                    log.exception("the merge of %s was not asked for again", tid)
 
     async def stalled_pass(self) -> None:
         """Tasks that break the stalled invariant (stall.find): the first time one is queued for a restart through the start
