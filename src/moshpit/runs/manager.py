@@ -3467,7 +3467,8 @@ class _Tools:
             except GateError as e:
                 self.m._event(lv, None, "system", {"event": "task_not_moved", "reason": e.message})
                 return "ok. Stop now."
-        note, again = "", False
+        note: str | None = ""
+        again = False
         try:
             if findings is not None and self.team_findings:
                 with self.m._db() as c:

@@ -9,6 +9,7 @@ import sqlite3
 import time
 import unicodedata
 from pathlib import Path
+from typing import TypeGuard
 
 from moshpit import audit, db
 from moshpit.flow.gitio import branch_sha, git
@@ -62,7 +63,7 @@ def as_list(findings: object) -> object:
     return findings
 
 
-def _strings(value: object) -> bool:
+def _strings(value: object) -> TypeGuard[list[str]]:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 

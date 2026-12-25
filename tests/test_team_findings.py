@@ -283,3 +283,13 @@ def test_refused_content_shows_the_form_and_offers_no_try(flow):
     _, answers, _, _ = send(flow, [{**GOOD, "files": ["gone.py"]}], [GOOD])
     assert team_findings.EXAMPLE in answers[0] and "once more" not in answers[0]
     assert answers[1] == "ok. Stop now." and rows(flow) == []
+
+
+def test_no_second_send_after_the_setting_is_switched_off(flow):
+    switch_on(flow)
+    _, answers, _, _ = send(flow, "nice", [GOOD], between=lambda: switch_on(flow, "false"))
+    assert answers[1] == "ok. Stop now." and rows(flow) == []
+
+
+def test_a_deeply_nested_string_is_not_a_list():
+    assert team_findings.wrong_form("[" * 100_000)
