@@ -9,8 +9,8 @@ from moshpit.flow import discovery
 from moshpit.gates import approvals
 from tests.flow_env import ESTIMATE, _analyst_script, _architect_script
 from tests.test_approvals import set_rules
-from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, quiet, step,  # noqa: F401
-                                            switch_on, talk)
+from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, nothing_on_its_way, quiet,  # noqa: F401
+                                            step, switch_on, talk)
 
 
 def again(first):
@@ -142,3 +142,44 @@ def test_the_crew_is_told_who_sent_discovery_back(crew, who, said):
     f.until(lambda: notes(f) == 1, "the crew got the note")
     text = next(t for r, t in f.script.calls if r == "analyst" and "sent Discovery back" in t)
     assert text.startswith(f"{said} sent Discovery back to fix. Note: Too wide")
+
+
+def test_after_the_limit_a_supervised_project_does_not_say_the_crew_works(crew):
+    f = crew
+    limit(f)
+    quiet(f)
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    card = f.get("/next").json()["action"]
+    assert card["title"] == "moshpit stopped trying" and "3 times" in card["detail"]
+
+
+def test_after_the_limit_a_new_sign_goes_to_the_person(crew):
+    f = crew
+    limit(f)
+    f.ok(f.post("/discovery/messages", {"text": "Keep it small."}), 202)
+    f.until(lambda: f.get("/discovery").json()["stage"] in ("working", "ready"), "crew at work")
+    nothing_on_its_way(f)
+    with f.c.app.state.flow.conn() as c:  # ready again, with a ready verdict
+        flow = f.c.app.state.flow
+        discovery.set_state(c, flow.project(c, "demo"), flow.bus, stage="ready", ba_ready=True, architect_ready=True,
+                            ba_challenged=True, architect_challenged=True, verdict={"best": True, "summary": "ok"})
+    f.ok(f.post("/discovery/sign"), 201)
+    gate = f.approvals("phase")[0]
+    assert gate["mode"] == "human" and "3 times" in gate["payload"]["human_reason"]
+
+
+def test_an_outside_agents_reject_does_not_count_and_is_named(crew):
+    f = crew
+    aid = gate_of_round(f)
+    service = f.c.app.state.flow
+
+    def decide():
+        with service.conn() as c:
+            approvals.decide(c, service.bus, "demo", aid, "reject", decider_kind="mcp", decider_id="helper",
+                             reason="Too wide", effects=partial(service.after_decision, c))
+
+    f.c.portal.call(decide)
+    f.until(lambda: notes(f) == 1, "the crew got the note")
+    assert count(f) == 0
+    assert next(t for r, t in f.script.calls if r == "analyst" and "sent Discovery back" in t).startswith(
+        "An outside agent sent Discovery back")
