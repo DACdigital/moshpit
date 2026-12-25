@@ -1,6 +1,7 @@
 """A scenarios write and its commit are one step (as for the discovery sources): when the commit fails, the scenario
 file comes back as it was and nothing is left behind. The commit fails for real: a pre-commit hook that exits 1."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -93,16 +94,22 @@ def test_a_failed_commit_over_a_linked_file_leaves_no_file_and_the_target_alone(
     assert not path.exists() and not path.is_symlink()
 
 
-def test_an_unreadable_earlier_file_stops_the_write_and_stays(repo, conn):
+def test_an_unreadable_earlier_file_stops_the_write_and_stays(repo, conn, monkeypatch):
     """What cannot be read cannot be put back, so nothing is written over it."""
     _prepare(conn, repo)
     path = repo / ".moshpit" / "scenarios" / "R-1.md"
     path.parent.mkdir(parents=True)
     path.write_text("# the earlier scenarios\n")
-    path.chmod(0)
-    with pytest.raises(ReadError, match="R-1.md cannot be read"):
+    real = os.open
+
+    def denied(name, *args, **kwargs):  # the call refuses: a chmod would not stop root
+        if name == "R-1.md":
+            raise PermissionError(13, "Permission denied")
+        return real(name, *args, **kwargs)
+
+    with monkeypatch.context() as m, pytest.raises(ReadError, match="R-1.md cannot be read"):
+        m.setattr(os, "open", denied)
         _write(repo, conn)
-    path.chmod(0o644)
     assert path.read_text() == "# the earlier scenarios\n"
     assert _status(conn) == "writing"
 
