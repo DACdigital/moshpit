@@ -94,7 +94,7 @@ def test_the_caller_name_is_cleaned_in_every_row(mc):  # noqa: F811
     before = newest(f)
     Mcp(f, caller="bot\t" + "x" * 500).ok("add_sources", project_id="demo", text_sources=["one"])
     names = {r["actor_id"] for r in rows(f, before) if r["actor_type"] == "mcp"}
-    assert len(names) == 1 and (name := names.pop()).startswith("bot x") and len(name) <= 100
+    assert len(names) == 1 and (name := names.pop()).startswith("bot x") and len(name) == 80
 
 
 def test_a_persons_own_call_stays_a_persons(mc):  # noqa: F811
@@ -144,3 +144,15 @@ def test_work_that_outlives_the_call_drops_the_mark(mc):  # noqa: F811
         kept.run(audit.record, c, "demo", "a later step", "project", "demo")
         c.commit()
     assert [r["actor_type"] for r in rows(f, before)] == ["human"]
+
+
+def test_a_step_that_goes_on_after_the_call_is_still_the_callers(mc, tmp_path):  # noqa: F811
+    """With a link to fetch first, the first message is sent after the call has answered."""
+    f = mc[0]
+    f.c.app.state.flow.fetch_wait_s = 0.1  # the fake fetcher never ends its turn
+    before = newest(f)
+    out = Mcp(f).ok("create_project", **create_project(f, tmp_path) | {
+        "sources": [{"kind": "link", "ref": "https://example.com/a"}]})
+    assert out["id"] == "second"
+    sent = f.until(lambda: [r for r in rows(f, before) if r["action"] == "sent discovery message"], "the message")
+    assert [(r["actor_type"], r["actor_id"]) for r in sent] == [("mcp", "orchestrator")]
