@@ -1,5 +1,5 @@
-"""The PO inbox page in a real browser: a card whose decision went through takes no second call while the list
-reloads again, and a refused call leaves its error on the card with the buttons usable once more.
+"""Decision cards in a real browser (PO inbox, pass card, spec review): a card whose call went through takes no second
+one while its list reloads, and a refused call leaves its error on the card with the buttons usable once more.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
@@ -25,6 +25,8 @@ Q_CARD = 'article[aria-label^="Question:"]'
 P_CARD = 'article[aria-label^="Proposal:"]'
 INBOX_URL = re.compile(r"/inbox$")
 DECIDE_URL = re.compile(r"/approvals/[^/]+/decide$")
+CALL_URL = re.compile(r"/approvals/[^/]+/(decide|reverse|take-over)$")  # every call a pass card button sends
+LIST_URL = {"approvals": re.compile(r"/approvals(\?[^/]*)?$"), "spec-review": re.compile(r"/spec-review$")}
 
 
 @pytest.fixture
@@ -204,5 +206,126 @@ def test_a_refused_inbox_call_shows_its_error_and_reenables_the_card(browser, se
             page.get_by_role("dialog", name="Approve this proposal").get_by_role("button", name="Approve").click()
         until(lambda: len(sent) == 2, "the second call goes out", pump=pump(page))
         assert row(path, made[card_kind]["id"])["status"] == "open"  # nothing was decided
+    finally:
+        close_page(page)
+
+
+def gate(path, kind, title, payload, mode=None):
+    """Raise a gate next to the two inbox cards; `mode` "lead" leaves it with the lead agent."""
+    conn = db.connect(path)
+    try:
+        made = approvals.raise_gate(conn, EventBus(), DEMO_ID, kind, title, payload=payload).approval
+        if mode:
+            conn.execute("UPDATE approval SET mode = ? WHERE id = ?", (mode, made["id"]))
+            conn.commit()
+        return made
+    finally:
+        conn.close()
+
+
+def open_list(page, base_url, screen):
+    """Open a screen and wait until both list fetches it makes while opening are done (see `loaded`)."""
+    page.goto(f"{base_url}/#/p/{DEMO_ID}/{screen}")
+    page.wait_for_function(
+        f"performance.getEntriesByType('resource').filter(e => /\\/{screen}(\\?[^/]*)?$/.test(e.name)).length >= 2")
+
+
+def hold_list(page, screen):
+    """Keep every reload of the screen's list unanswered and count the calls. Returns (held, sent)."""
+    held, sent = [], []
+    page.route(LIST_URL[screen], lambda route: held.append(route))
+    page.on("request", lambda r: sent.append(r.url) if CALL_URL.search(r.url) else None)
+    return held, sent
+
+
+def pass_card(page, title):
+    return page.get_by_role("article", name=re.compile(re.escape(title)))
+
+
+@pytest.mark.parametrize("width", [1280, 390], ids=["desktop", "phone"])
+def test_an_approved_pass_takes_no_second_call_while_the_list_reloads(browser, serve, width):
+    base_url, path, _made = serve()
+    made = gate(path, "risky", "Delete the old data", {"action": "delete"})
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    try:
+        open_list(page, base_url, "approvals")
+        held, sent = hold_list(page, "approvals")
+        card = pass_card(page, "Delete the old data")
+        card.get_by_role("button", name="Approve").click()
+        until(lambda: held, "the reload is on its way", pump=pump(page))
+        for name in ("Approve", "Reject", "Withdraw"):
+            assert card.get_by_role("button", name=name).is_disabled(), f"{name} can be clicked again"
+        card.get_by_role("button", name="Approve").click(force=True)
+        assert len(sent) == 1
+        assert row(path, made["id"])["status"] == "approved"
+        held.pop(0).continue_()  # the reload lands: the decided card can be reversed, and only once
+        card.get_by_role("button", name="Reverse").click()
+        page.get_by_role("dialog", name="Reverse this decision").get_by_role("button", name="Reverse").click()
+        until(lambda: held, "the second reload is on its way", pump=pump(page))
+        assert card.get_by_role("button", name="Reverse").is_disabled(), "Reverse can be clicked again"
+    finally:
+        close_page(page)
+
+
+def test_a_pass_taken_over_is_usable_once_the_list_has_reloaded(browser, serve):
+    base_url, path, _made = serve()
+    made = gate(path, "risky", "Delete the old data", {"action": "delete"}, mode="lead")
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        open_list(page, base_url, "approvals")
+        held, sent = hold_list(page, "approvals")
+        card = pass_card(page, "Delete the old data")
+        take = card.get_by_role("button", name="Take over")
+        take.click()
+        until(lambda: held, "the reload is on its way", pump=pump(page))
+        assert take.is_disabled(), "Take over can be clicked again"
+        held.pop(0).continue_()
+        approve = card.get_by_role("button", name="Approve")
+        approve.click()  # the same card, now the person's to decide
+        until(lambda: len(sent) == 2, "the decision goes out", pump=pump(page))
+        until(lambda: row(path, made["id"])["status"] == "approved", "the pass is approved", pump=pump(page))
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("width", [1280, 390], ids=["desktop", "phone"])
+def test_a_decided_spec_takes_no_second_call_while_the_list_reloads(browser, serve, width):
+    base_url, path, _made = serve()
+    made = gate(path, "spec", "Spec of the gift cards", {"item_id": "R-1"})
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    try:
+        open_list(page, base_url, "spec-review")
+        held, sent = hold_list(page, "spec-review")
+        card = pass_card(page, "Spec of the gift cards")
+        card.get_by_role("button", name="Reject").click()
+        dialog = page.get_by_role("dialog", name="Reject this spec")
+        dialog.get_by_label("Note").fill("Not yet")
+        dialog.get_by_role("button", name="Reject").click()
+        until(lambda: held, "the reload is on its way", pump=pump(page))
+        for name in ("Approve", "Reject"):
+            assert card.get_by_role("button", name=name).is_disabled(), f"{name} can be clicked again"
+        card.get_by_role("button", name="Approve").click(force=True)
+        assert len(sent) == 1
+        assert row(path, made["id"])["status"] == "rejected"
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("screen", ["approvals", "spec-review"], ids=["pass", "spec"])
+def test_a_refused_call_leaves_the_pass_and_the_spec_usable(browser, serve, screen):
+    base_url, path, _made = serve()
+    kind = "spec" if screen == "spec-review" else "risky"
+    gate(path, kind, "A gate to refuse", {"item_id": "R-1"} if kind == "spec" else {"action": "delete"})
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        open_list(page, base_url, screen)
+        page.route(DECIDE_URL, lambda route: route.fulfill(
+            status=409, headers={"content-type": "application/json"},
+            body='{"error": {"code": "APPROVAL_NOT_OPEN", "message": "not open"}}'))
+        card = pass_card(page, "A gate to refuse")
+        approve = card.get_by_role("button", name="Approve")
+        approve.click()
+        card.get_by_role("alert").wait_for()
+        assert not approve.is_disabled() and not card.get_by_role("button", name="Reject").is_disabled()
     finally:
         close_page(page)
