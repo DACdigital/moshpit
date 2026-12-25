@@ -3,8 +3,6 @@ the filters and the agent rows.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
-import socket
-import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,7 +10,7 @@ import pytest
 from moshpit import db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
 
@@ -35,24 +33,13 @@ def seed_runs(path):
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("time")
     seed_demo(tmp / "m.db", tmp / "repo")
     seed_runs(tmp / "m.db")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 def texts(page, table, row):

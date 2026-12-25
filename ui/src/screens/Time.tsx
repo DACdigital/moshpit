@@ -95,6 +95,7 @@ export default function Time() {
               <tbody>{d.agents.map((a) => <tr key={a.agent_id}><td><b>{a.name ?? a.agent_id}</b></td>{cells(a)}</tr>)}</tbody>
               <tfoot><tr><td>Crew</td>{cells(d.crew)}</tr></tfoot>
             </table>
+            <p className="sub">Thinking, commands and tests are worked out from the times of run events, not measured.</p>
           </div>
         )}
       </Guard>
