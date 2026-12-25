@@ -2,6 +2,7 @@
 records."""
 
 import asyncio
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -51,14 +52,21 @@ def test_a_run_is_stored_when_it_ends(env, monkeypatch):
 
     async def body():
         run = await env.mgr.start_run("demo", "A-05", env.task())
-        await env.until(lambda: env.run(run["id"])["status"] != "running")
+        await env.until(lambda: stored_runs)
         return run["id"]
 
     stored_runs: list[str] = []
-    monkeypatch.setattr(run_time_store, "store", lambda c, pid, rid: stored_runs.append(rid))
+    threads: list[threading.Thread] = []
+
+    def record(c, pid, rid):
+        stored_runs.append(rid)
+        threads.append(threading.current_thread())
+
+    monkeypatch.setattr(run_time_store, "store", record)
     old_run(env, "warm", 10)  # filled by the reader, not by the end of another run
     rid = asyncio.run(body())
     assert stored_runs == [rid]  # only the run that ended
+    assert threads != [threading.main_thread()]  # a long run's split does not stall the server
 
 
 def test_older_runs_are_filled_with_gates_pauses_and_a_restart(env):
@@ -112,3 +120,32 @@ def test_an_accepted_project_command_counts_as_tests(env):
                            (30, "tool_result", {"id": "a", "summary": ""})])
     run_time_store.fill_missing(env.conn, "demo")
     assert stored(env, "r") == [(10, "thinking"), (20, "tests")]
+
+
+def test_a_failure_while_storing_ends_the_run_and_starts_the_next(env, monkeypatch):
+    env.sdk.behavior = finish_behavior()
+    env.conn.execute("UPDATE project SET max_parallel_agents = 1")
+    env.conn.commit()
+
+    def broken(c, pid, rid):
+        raise ValueError("a bad record")
+
+    monkeypatch.setattr(run_time_store, "store", broken)
+
+    async def body():
+        first = await env.mgr.start_run("demo", "A-05", env.task())
+        second = await env.mgr.start_run("demo", "A-06", env.task(n=2))
+        assert second["state"] == "queued"
+        await env.until(lambda: env.q("SELECT 1 FROM run WHERE agent_id = 'A-06' AND status = 'finished'"))
+        assert env.run(first["id"])["status"] == "finished"
+
+    asyncio.run(body())
+
+
+def test_an_accepted_setup_command_is_not_counted_as_tests(env):
+    env.conn.execute("INSERT INTO project_command (project_id, name, argv, set_by, set_at, created_at)"
+                     " VALUES ('demo', 'setup', '[\"just\", \"bootstrap\"]', 'x', 't', 't')")
+    old_run(env, "r", 30, [(10, "tool_call", {"id": "a", "name": "Bash", "input": {"command": "just bootstrap"}}),
+                           (30, "tool_result", {"id": "a", "summary": ""})])
+    run_time_store.fill_missing(env.conn, "demo")
+    assert stored(env, "r") == [(10, "thinking"), (20, "commands")]
