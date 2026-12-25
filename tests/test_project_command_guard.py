@@ -322,6 +322,5 @@ def test_only_run_beside_leaves_a_sandbox_in_the_network_it_was_started_in():
         tree = ast.parse(p.read_text())
         parents = _parents(tree)
         found += [(p.relative_to(SRC).as_posix(), _enclosing(n, parents)) for n in ast.walk(tree)
-                  if isinstance(n, ast.keyword) and n.arg == "own_network"
-                  and isinstance(n.value, ast.Constant) and n.value.value is False]
-    assert set(found) == {(RUNNER, "run_beside")}
+                  if isinstance(n, ast.keyword) and n.arg == "own_network"]
+    assert set(found) == {(RUNNER, "run_beside"), (RUNNER, "build_bwrap")}  # build_bwrap only hands it on
