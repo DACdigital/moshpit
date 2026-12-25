@@ -458,6 +458,7 @@ class _Live:
     handle: RunHandle | None = None
     driver: asyncio.Task | None = None
     done: bool = False
+    notes_retry: bool | None = None  # set when the team notes had a wrong form: True while one more send is open
     note_path: str | None = None
     team_notes: tuple[str, list[str]] = ("", [])  # the block for the run that takes over, and its ids
     handoff_wanted: bool = False
@@ -3567,24 +3568,39 @@ class _Tools:
             team_findings.drop(c, self.lv.project_id, finding_id, reason, self.lv.agent_id)
         return f"ok. {finding_id} is dropped."
 
-    async def _save_findings(self, c, findings) -> str:
+    async def _save_findings(self, c, findings, again: bool = False) -> str | None:
+        """What to say about the notes; None when they could not be saved."""
         lv = self.lv
         try:
             task = gate_tasks.get(c, lv.project_id, lv.task_id or "")
             project = c.execute("SELECT * FROM project WHERE id = ?", (lv.project_id,)).fetchone()
-            if self.m.flow:  # first: a finding names files of the task branch
+            if self.m.flow and not again:  # first: a finding names files of the task branch
                 await asyncio.to_thread(self.m._take_over, project, task)
-            return team_findings.save(c, project["repo_path"], task, run_id=lv.run_id, agent_id=lv.agent_id, findings=findings)
+            return team_findings.save(c, project["repo_path"], task, run_id=lv.run_id, agent_id=lv.agent_id,
+                                      findings=findings, again=again)
         except Exception as e:  # findings never block the report
             c.rollback()
             with contextlib.suppress(Exception):  # the log writes the database too, which may be why the save failed
                 self.m._event(lv, None, "system", {"event": "findings_not_saved", "reason": agent_error(e)})
-            return "Team findings were not saved."
+            return None
+
+    async def _second_send(self, findings) -> str:
+        """The run has reported already: only its notes are read, so no check and no review starts."""
+        lv = self.lv
+        if findings is None or not lv.notes_retry or not self.team_findings:
+            return "ok. Stop now."
+        lv.notes_retry = False
+        with self.m._db() as c:
+            note = await self._save_findings(c, findings, again=True)
+        note = "Team findings were not saved." if note is None else note or "Team notes saved."
+        return f"ok. {note} Stop now."
 
     async def done(self, summary: str, commits: list[str], findings: object = None) -> str:
         lv = self.lv
         if lv.role_id == "advisor":
             raise ValueError("the advisor ends with moshpit_advisor_report (what you read and the checklist)")
+        if lv.notes_retry is not None:
+            return await self._second_send(findings)
         lv.done = True
         self.m.watch_done(lv)
         self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits})
@@ -3597,15 +3613,22 @@ class _Tools:
             except GateError as e:
                 self.m._event(lv, None, "system", {"event": "task_not_moved", "reason": e.message})
                 return "ok. Stop now."
-        note = ""
+        note: str | None = ""
+        again = False
         try:
             if findings is not None and self.team_findings:
                 with self.m._db() as c:
                     note = await self._save_findings(c, findings)
+                if note is None:
+                    note = "Team findings were not saved."
+                elif team_findings.wrong_form(findings):
+                    lv.notes_retry = again = True
         finally:  # the task is in review: its checks start also when this call is cancelled in the wait
             if self.m.flow:
                 self.m.flow.on_task_review(lv.project_id, lv.task_id, lv.agent_id, lv.run_id)
-        return " ".join(filter(None, ["ok. The task is marked ready for review.", note, "Stop now."]))
+        end = ("You may send the team notes once more: call moshpit_done again with the same summary and the whole "
+               "list in that form, then stop.") if again else "Stop now."
+        return " ".join(filter(None, ["ok. The task is marked ready for review.", note, end]))
 
     # project flow tools: the work is in flow/service.py -----------------------------------------
 
