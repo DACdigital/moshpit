@@ -64,6 +64,14 @@ def test_the_button_looks_once_and_says_what_came_of_it(browser, app_url, status
         close_page(page)
 
 
+def test_a_count_that_failed_is_not_called_a_missing_look(browser, app_url):  # noqa: F811
+    page = open_page(browser, app_url[0], 390, {"ahead": None, "looked": True})
+    try:
+        page.locator(BLOCK).get_by_text("could not count the commits that are not on GitHub").wait_for()
+    finally:
+        close_page(page)
+
+
 def test_a_project_that_is_not_on_github_shows_nothing(browser, app_url):  # noqa: F811
     page = open_page(browser, app_url[0], 1280, None)
     try:
