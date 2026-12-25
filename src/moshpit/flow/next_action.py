@@ -224,7 +224,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if auto and _design_is_moshpits(conn, pid, versions):
                 why = autopilot.held(conn, pid, "design") or (mgr and mgr.flow and mgr.flow.step_error.get(pid))
                 if not why and mgr and mgr.role_busy(pid, "designer", or_idle=True) and not mgr.role_busy(pid, "designer"):
-                    why = "The designer waits for a message."  # a person cut its turn
+                    why = "The designer waits for a message."
+                question = autopilot.open_question(conn, pid, "designer")
+                if question and question[0] == "lead" and why == question[1]:
+                    return act("wait", "The lead is deciding", why, "design", "Open", waiting_on="agents")
                 return act("stuck", "moshpit waits for you", why, "design", "Open") if why else goes_on("design")
             if not versions:
                 return act("start_design", "Start the design", "The designer makes the first mockups.", "design", "Start")
