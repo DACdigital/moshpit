@@ -370,7 +370,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         audit.record(conn, project_id, "approved approval", "approval", aid,
                      {"decider_kind": kind, **({"covered_by": covered[0]["id"]} if covered else {})},
                      actor_type="moshpit", actor_id="moshpit")
-        _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
+        with audit.approved(*audit.decider_of(a)):
+            _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
     if defer is not None:
         defer.append(("created", a))
         if auto:
@@ -607,8 +608,6 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     _check_open(conn, bus, a)
     if outcome == "answer" and a["gate"] not in ANSWERABLE:
         raise GateError(422, "NOT_A_QUESTION", "only questions (stuck and question gates) can be answered")
-    if outcome != "answer" and a["gate"] == "question" and outcome == "approve":
-        raise GateError(422, "ANSWER_OR_REJECT", "a PO question is answered or rejected, not approved")
     if outcome == "answer" and answer is None:
         raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
     if outcome == "withdraw" and decider_kind == "lead":
@@ -629,6 +628,10 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             over = decide_mode(policy, "budget", amount=a["payload"].get("requested"), autonomy="supervised")
             if over.configured_mode == "lead" and over.mode == "human":
                 raise GateError(403, "OVER_CAP", "the raise is above the budget cap; a human must decide")
+    # after the checks on who may decide: only one who may is told to answer instead
+    if outcome == "approve" and is_crew_question(a["gate"], a["payload"]):
+        raise GateError(422, "ANSWER_OR_REJECT", "This is a question. Answer it with moshpit_answer."
+                        if decider_kind == "lead" else "This is a question: answer it or reject it.")
     if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
         stage, gap = _verdict_gap(conn, project_id)
         # before Discovery starts there is no verdict to wait for: an agent's decision is not refused there
@@ -646,11 +649,12 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
                  {"decider_kind": decider_kind, "note": note,
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
-    if status == "approved":
-        _side_effects_approved(conn, bus, a, **actor)
-    elif status == "rejected":
-        _side_effects_rejected(conn, a, **actor)
-    after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
+    with audit.approved(decider_kind, decider_id):
+        if status == "approved":
+            _side_effects_approved(conn, bus, a, **actor)
+        elif status == "rejected":
+            _side_effects_rejected(conn, a, **actor)
+        after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
     conn.commit()
     if after:
         after()

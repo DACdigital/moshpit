@@ -95,9 +95,9 @@ def _decided(conn, pid: str) -> tuple[list[str], int]:
     """The newest decisions the person took or reversed, from moshpit's own database: no file in the repository can
     add one. Also how many older ones are left out."""
     rows = conn.execute(
-        "SELECT id, gate, status, title, decision_note AS note, answer, decided_at AS at, rowid AS n FROM approval"
+        "SELECT id, gate, status, title, decided_by AS by, decision_note AS note, answer, decided_at AS at, rowid AS n FROM approval"
         " WHERE project_id = ? AND decider_kind = 'human'"
-        " UNION ALL SELECT a.id, a.gate, a.status, a.title, json_extract(e.detail, '$.note'), NULL, e.ts, a.rowid"
+        " UNION ALL SELECT a.id, a.gate, a.status, a.title, e.actor_id, json_extract(e.detail, '$.note'), NULL, e.ts, a.rowid"
         " FROM audit_event e JOIN approval a ON a.project_id = e.project_id AND a.id = e.object_id"
         " WHERE e.project_id = ? AND e.action = 'reversed approval' AND e.actor_type = 'human'"
         " ORDER BY at DESC, n DESC", (pid, pid)).fetchall()
@@ -105,7 +105,7 @@ def _decided(conn, pid: str) -> tuple[list[str], int]:
     for a in rows[:DECIDED_LIMIT]:
         words = a["note"] or (str(json.loads(a["answer"])) if a["answer"] else "")
         said = f"; their words: {json.dumps(cut_words(unmark(_line(words)), SAID_LIMIT), ensure_ascii=False)}" if words else ""
-        out.append(_Own(f"- {PERSON_MARK} {a['id']} [{a['gate']}] {a['status']}, title "
+        out.append(_Own(f"- {PERSON_MARK} {a['id']} [{a['gate']}] {a['status']} by {unmark(_decider('human', a['by']))}, title "
                         f"{unmark(_quoted_title(a['title']))}{said}"))
     section = ["", "## Decided by the person (moshpit's record, newest first)", *out] if out else []
     return section, len(rows) - len(out)
@@ -239,6 +239,13 @@ def _decision_note(note: str, limit: int) -> str:
     return head + sep + cut_words(question, limit) + arrow + answer
 
 
+def _decider(kind: str | None, by: str | None) -> str:
+    """The decider as a digest line names it. A policy with a decision's number is a covered gate."""
+    if kind == "policy" and str(by).startswith("D-"):
+        return f"moshpit (covered by {by})"
+    return f"{kind} {by}"
+
+
 def _who(conn, pid: str, agent_id: str | None) -> str:
     if not agent_id:
         return "moshpit"
@@ -362,13 +369,15 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
         " ORDER BY rowid DESC LIMIT ?", (project_id, DECISION_LIMIT)).fetchall()
     if decided:
         out += ["", "## Recent decisions"]
-        out += [f"- {a['id']} {a['status']} by {a['decider_kind']} {a['decided_by']}: "
-                f"{_decision_note(a['decision_note'] or 'no reason', 120)}" for a in decided]
+        for a in decided:
+            kind, by = audit.decider_of(dict(a))
+            who = _decider("policy" if kind == "auto" else kind, by)
+            out.append(f"- {a['id']} {a['status']} by {who}: {_decision_note(a['decision_note'] or 'no reason', 120)}")
 
-    from moshpit.flow import po  # the PO decisions file of the project repo
+    from moshpit.flow import po  # the decisions file of the project repo
     block = po.prompt_block(p["repo_path"]) if p["repo_path"] else ""
     if block:
-        out += ["", "## PO decisions", *block.split("\n")]
+        out += ["", "## Recorded decisions", *block.split("\n")]
     decided, older = _decided(conn, project_id)
     out += decided
     said, between = _said(conn, project_id)
@@ -380,8 +389,12 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
 
     events, _ = audit.list_events(conn, project_id, None, AUDIT_LIMIT)
     out += ["", "## Recent audit (newest first)"]
-    out += [f"- {e['ts']} {e['actor_type']}:{e['actor_id']} {e['action']} {e['object_type']} {e['object_id']}"
-            for e in events] or ["- empty"]
+    for e in events:
+        by = e["detail"].get("approved_by")
+        out.append(f"- {e['ts']} {e['actor_type']}:{e['actor_id']} {e['action']} {e['object_type']} {e['object_id']}"
+                   + (f" decided by {_decider(by['kind'], by['id'])}" if by else ""))
+    if not events:
+        out.append("- empty")
     return "\n".join(_line(x) if isinstance(x, _Own) else unmark(_line(x)) for x in out)
 
 
