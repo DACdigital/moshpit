@@ -120,8 +120,9 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
     def ask() -> None:
         if why := task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
             raise forge.ForgeError(STOPPED + why)
+    server_main = task_push.server_main(conn, project["id"], task_id, sha)
     if number := task.get("pr_number"):
-        if about := pr_text.part(conn, project, sha, task_push.server_main(conn, project)):
+        if about := pr_text.part(conn, project, sha, server_main):
             forge.change_text(conn, project, task, mode.config, int(number), about,
                               lambda body: pr_text.replaced(body, about), runner=forge.asked_first(runner, ask))
         return None
@@ -134,7 +135,7 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
         conn.commit()
         return {"ok": False, "kind": "empty", "reason": why}  # the page changes: the caller tells it
     return ensure_pr(conn, project, task, runner=forge.asked_first(runner, ask),
-                     about=pr_text.part(conn, project, sha, task_push.server_main(conn, project)))
+                     about=pr_text.part(conn, project, sha, server_main))
 
 
 def ready_at_gate(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner) -> dict | None:

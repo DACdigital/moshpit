@@ -272,13 +272,14 @@ def require_token(token: str | None) -> str:
 
 
 def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, token: str | None,
-             data_dir: Path | str | None) -> subprocess.CompletedProcess:
+             data_dir: Path | str | None, as_it_is: bool = False) -> subprocess.CompletedProcess:
     """Every gh and glab call goes through here: the token is required, the child gets the fixed env of `tool_env`
     and runs in a NEUTRAL cwd, an empty 0700 dir of moshpit that is also its HOME and is removed after the call. It
     never runs in a clone: the tool would read the repository and host from the clone's git config.
 
     Text is posted only as JSON on stdin, where `_quiet` neutralises it; text in the arguments is refused. A credential in
-    it is refused too (CredentialFound)."""
+    it is refused too (CredentialFound). `as_it_is`: the text holds a person's own words, so it is not neutralised; the
+    caller has cleaned what moshpit adds to it."""
     token = require_token(token)
     if not _no_text_in(argv):
         raise ForgeError("text is posted as JSON input only")
@@ -288,7 +289,7 @@ def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, t
         except ValueError:
             raise ForgeError("the input of a forge call is not JSON")
         refuse_credential(payload)
-        stdin = json.dumps(_quiet(payload))
+        stdin = json.dumps(payload if as_it_is else _quiet(payload))
     root = _private_dir(Path(data_dir) if data_dir is not None else None)
     with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
         return runner([tool, *argv], stdin=stdin, cwd=home, env=tool_env(tool, token, home, str(root)))
@@ -611,8 +612,8 @@ class GitHubPulls:
     def __init__(self, owner_repo: str, token: str, runner: Runner = default_runner, data_dir: Path | None = None):
         self.repo, self.token, self.run, self.data_dir = owner_repo, token, runner, data_dir
 
-    def _gh(self, *argv: str, stdin: str | None = None):
-        r = run_tool(self.run, "gh", list(argv), stdin=stdin, token=self.token, data_dir=self.data_dir)
+    def _gh(self, *argv: str, stdin: str | None = None, as_it_is: bool = False):
+        r = run_tool(self.run, "gh", list(argv), stdin=stdin, token=self.token, data_dir=self.data_dir, as_it_is=as_it_is)
         if r.returncode != 0:
             raise ForgeError(f"gh {argv[0]} failed: {safe_reason(r.stderr or r.stdout, self.token)}",
                              http_status(f"{r.stderr}\n{r.stdout}"))
@@ -648,15 +649,23 @@ class GitHubPulls:
             raise
         return {"number": int(made["number"]), "url": made.get("html_url", ""), "created": True}
 
-    def change_body(self, number: int, change: Callable[[str], str | None]) -> bool:
-        """Write the text that `change` makes of the present one. False when it makes none, or the pull request is closed."""
+    def change_body(self, number: int, change: Callable[[str], str | None]) -> str:
+        """Write the text that `change` makes of the present one, all of it as it is. Returns what happened. Nothing is
+        written when the pull request is closed, `change` gives None or the same, or the text would be too long."""
         pr = self._gh("api", f"repos/{self.repo}/pulls/{number}")
-        body = change(str(pr.get("body") or "")) if pr.get("state") == "open" else None
-        if body is None:
-            return False
+        if pr.get("state") != "open":
+            return CLOSED
+        old = str(pr.get("body") or "")
+        new = change(old)
+        if new is None:
+            return "not written: the text does not have both markers of moshpit once and in order"
+        if new == old:
+            return "no change"
+        if len(new) > BODY_MAX:
+            return "not written: the text would be too long"
         self._gh("api", f"repos/{self.repo}/pulls/{number}", "--method", "PATCH", "--input", "-",
-                 stdin=json.dumps({"body": body[:BODY_MAX]}))
-        return True
+                 stdin=json.dumps({"body": new}), as_it_is=True)
+        return "changed"
 
     def mark_ready(self, number: int) -> None:
         self._gh("pr", "ready", str(number), "-R", self.repo)
@@ -730,13 +739,13 @@ def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_ru
 
 def change_text(conn, project: dict, task: dict, cfg, number: int, about: str, change: Callable[[str], str | None], *,
                 runner: Runner = default_runner) -> dict:
-    """Write the text of the task's pull request again, as `change` makes it with `about`. Returns {ok, changed} or
-    {ok: False, kind, reason}."""
+    """Write the text of the task's pull request again, as `change` makes it with `about`, which is
+    clean already. Returns {ok, what} or {ok: False, kind, reason}."""
     def call(gh: GitHubPulls) -> dict:
         if kind := push_scan.credential_in(about):
             raise ForgeError(f"{CREDENTIAL} ({kind})")
-        return {"changed": gh.change_body(number, change)}
-    return _guarded(conn, project, task, cfg, "text", runner, call, lambda got: "changed" if got["changed"] else "no change")
+        return {"what": gh.change_body(number, change)}
+    return _guarded(conn, project, task, cfg, "text", runner, call, lambda got: got["what"])
 
 
 CLOSED = "the pull request is closed on GitHub"  # or merged

@@ -15,7 +15,7 @@ FILES_MAX = 50  # names in the list; the rest is counted
 NAME_MAX = 200
 TASKS_MAX = 20
 OWN = ".moshpit/"  # moshpit writes its plan and design files there
-_PART = re.compile(re.escape(START) + r".*?" + re.escape(END), re.S)
+_COMMIT = re.compile(r"\x01([0-9a-f]{40,64})((?: [0-9a-f]{40,64})*)")  # a commit and its parents, as `git log` is asked
 
 
 def _git(repo: str, *args: str) -> str:
@@ -26,7 +26,7 @@ def _git(repo: str, *args: str) -> str:
 
 
 def part(conn: sqlite3.Connection, project: dict, sha: str, github_main: str | None) -> str:
-    """The text for the commit `sha` of a task branch, with its markers. `github_main`: GitHub's main as last seen, or None.
+    """The text for the commit `sha` of a task branch, with its markers. `github_main`: GitHub's main at this push, or None.
     "" when the project's repo cannot be read: the pull request then has only the text of the task."""
     repo = project["repo_path"]
     try:
@@ -36,7 +36,7 @@ def part(conn: sqlite3.Connection, project: dict, sha: str, github_main: str | N
         start = _git(repo, "merge-base", main, sha).strip()
         if other := _others(conn, project["id"], repo, start, github_main):
             lines += ["", other]
-    except (GateError, OSError):
+    except GateError:
         return ""
     return "\n".join([START, *lines, END])
 
@@ -62,6 +62,7 @@ def _name(file: str) -> str:
 def _others(conn: sqlite3.Connection, pid: str, repo: str, start: str, github_main: str | None) -> str:
     """One sentence about the commits of the project's main that come along. "" when there is none, or when GitHub's main
     is not known in the project."""
+    # A commit the project does not have: which commits GitHub has is then not known.
     if not github_main or git_bytes(repo, "cat-file", "-e", f"{github_main}^{{commit}}").returncode != 0:
         return ""
     merged = {r["sha"]: r["object_id"] for r in conn.execute(
@@ -70,11 +71,14 @@ def _others(conn: sqlite3.Connection, pid: str, repo: str, start: str, github_ma
     ahead = set(_git(repo, "rev-list", f"{github_main}..{start}").split())
     tasks: list[str] = []
     own = rest = False
-    for entry in _git(repo, "log", "--first-parent", "--name-only", "--no-renames", "-z", "--format=%x01%H %P",
-                      f"{github_main}..{start}").split("\x01")[1:]:
-        head, _, names = entry.partition("\0")
-        commit, *parents = head.split()
-        files = [n for n in names.strip("\n\0").split("\0") if n]
+    log = _git(repo, "log", "--first-parent", "--name-only", "--no-renames", "-z", "--format=%x01%H %P", f"{github_main}..{start}")
+    commits: list[tuple[str, list[str], list[str]]] = []
+    for field in log.split("\0"):
+        if m := _COMMIT.fullmatch(field.rstrip(" ")):
+            commits.append((m[1], m[2].split(), []))
+        elif name := field.removeprefix("\n"):
+            commits[-1][2].append(name)
+    for commit, parents, files in commits:
         if commit in merged:
             tasks.insert(0, merged[commit])  # the oldest first
         elif not files or (len(parents) > 1 and parents[1] not in ahead):
@@ -95,6 +99,10 @@ def _others(conn: sqlite3.Connection, pid: str, repo: str, start: str, github_ma
 
 
 def replaced(body: str, new: str) -> str | None:
-    """The body with this part written again. None when nothing changes: it is the same, or a person took the part out."""
-    out = _PART.sub(lambda _: new, body, count=1)
-    return None if out == body else out
+    """The body with this part written again and the rest as it is. None when it does not have both markers once and in
+    order: a person changed them, and what stands between them can be the person's."""
+    before, _, rest = body.partition(START)
+    _, _, after = rest.partition(END)
+    if body.count(START) != 1 or body.count(END) != 1 or END in before:
+        return None
+    return before + new + after

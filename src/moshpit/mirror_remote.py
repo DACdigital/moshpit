@@ -390,13 +390,6 @@ def adds_nothing(data_dir: Path | str, pid: str, main_branch: str, *, remote: st
         return any(old is not None and _is_ancestor(m, sha, old) for old in (start, _value(m, _seen_ref(remote))))
 
 
-@mirror.refusals(RemoteUnavailable)
-def seen_main(data_dir: Path | str, pid: str, main_branch: str, *, remote: str) -> str | None:
-    """The server's main as last seen, when the mirror has that commit. No network."""
-    with mirror.opened(data_dir, pid, main_branch) as m:
-        return _value(m, _seen_ref(remote))
-
-
 class ServerMain(NamedTuple):
     sha: str  # the server's main now
     base: str | None  # the same, when the mirror has that commit; else the last one seen on this server; else None
