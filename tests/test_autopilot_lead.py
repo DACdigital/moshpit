@@ -466,7 +466,8 @@ def test_an_error_nobody_expected_reaches_the_page_and_the_give_up(owing):
     assert f"the {role} could not be reminded: an unexpected error (RuntimeError)" in gave_up(f)[0]
 
 
-def test_a_persons_start_that_has_to_wait_ends_the_give_up_and_the_kept_proposal_reaches_the_lead_once(quiet_lead):
+@pytest.mark.parametrize("who", ["a person", "nobody"])
+def test_a_start_that_has_to_wait_ends_the_give_up_and_the_kept_proposal_reaches_the_lead_once(quiet_lead, who):
     f = quiet_lead
     lead_gives_up(f)
     flow, mgr = f.c.app.state.flow, f.c.app.state.runs
@@ -480,7 +481,10 @@ def test_a_persons_start_that_has_to_wait_ends_the_give_up_and_the_kept_proposal
     f.until(lambda: f.sql(kept), "the step is kept")
     write(f, "UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # no free slot
     assert f.get("").json()["stopped"] == SILENT_GAVE_UP
-    f.ok(f.post("/lead"))
+    if who == "a person":
+        f.ok(f.post("/lead"))
+    else:
+        f.c.portal.call(mgr.start_lead, "demo")  # such as a restart or an approval: nobody asked
     assert mgr.lead_coming("demo") and mgr.lead_runs("demo") == []
     assert f.get("").json()["stopped"] != SILENT_GAVE_UP and f.sql(kept)  # a lead is coming
     flow.max_tries = 2  # an ask of the lead that only waits would use the step up
