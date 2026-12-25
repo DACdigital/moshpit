@@ -150,6 +150,16 @@ def test_a_failed_save_does_not_hold_the_gate(flow):
     raise_design_gate(f)
 
 
+def test_the_save_is_released_under_the_write_lock(flow):
+    """So a gate raised after the release waits until the screen is listed."""
+    f = flow
+    held = []
+    with service(f).conn() as c:
+        design.write_mockup(c, service(f).bus, service(f).project(c, PID), "home", CHANGED, actor_type="agent",
+                            actor_id="designer-1", saved=lambda: held.append(c.in_transaction))
+    assert held == [True]
+
+
 def test_two_callers_cannot_raise_two_design_gates(flow):
     f = flow
     holder = db.connect(service(f).db_path)
