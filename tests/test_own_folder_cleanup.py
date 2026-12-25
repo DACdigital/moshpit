@@ -112,3 +112,15 @@ def test_a_drop_that_fails_does_not_stop_the_next_one(t):
     t.f.ok(t.f.post(f"/tasks/{t.id}/transition", {"to": "cancelled"}))
 
     t.f.until(lambda: not kept(t), "the old tips are dropped")
+
+
+def test_a_task_that_is_not_over_keeps_its_old_tips(t):
+    rewrite(t)
+    run_git(t.f.repo, "update-ref", "refs/moshpit/replaced/T-other/x", t.in_project())
+
+    for tid, status in ((t.id, "review"), ("T-other", "done")):  # the second one shows that the first was read
+        event = {"project_id": "demo", "run_id": None, "kind": "task", "task_id": tid, "status": status}
+        t.f.c.portal.call(t.f.c.app.state.bus.publish, event)
+
+    t.f.until(lambda: not run_git(t.f.repo, "for-each-ref", "refs/moshpit/replaced/T-other"), "the other tip is dropped")
+    assert kept(t)
