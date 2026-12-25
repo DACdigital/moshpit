@@ -1,6 +1,7 @@
 """The Crew -> Add agent dialog: the Add button stays disabled until the stage name is valid, a valid submit creates
-the agent and shows its card, a name the server refuses shows the server's reason and leaves the dialog open, and the
-dialog fits a 390 px phone.
+the agent and shows its card, a name the server refuses shows the server's reason and leaves the dialog open, the
+dialog fits a 390 px phone, and a role whose model the page's model list does not contain shows that model as its
+role default, selected, and sends no model field when it is left as it is.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
@@ -22,6 +23,7 @@ CREW = f"/p/{DEMO_ID}/crew"
 CARDS = ".crewgrid .card"
 NEW_NAME = "Night Owl"  # not a stage name of the template crew
 FIELDS = ("#aa-role", "#aa-stage", "#aa-model", "#aa-extra")
+LOCAL_MODEL = "local:x/y"  # a role model the add-agent page's model list does not contain
 
 
 @pytest.fixture
@@ -56,6 +58,38 @@ def crew(tmp_path):
     t.start()
     until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
     yield f"http://127.0.0.1:{port}", taken
+    server.should_exit = True
+    t.join(timeout=10)
+
+
+@pytest.fixture
+def local_model_crew(tmp_path):
+    """Like crew, but the first role of the crew (the one the dialog opens on) runs on a local model the page's model
+    list does not contain. Yields the base url."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    path, repo = tmp_path / "m.db", tmp_path / "repo"
+    seed_demo(path, repo)
+    conn = db.connect(path)
+    try:
+        conn.execute("UPDATE task SET status = 'done' WHERE project_id = ?", (DEMO_ID,))
+        conn.execute("UPDATE role SET model = ? WHERE project_id = ? AND id = 'advisor'", (LOCAL_MODEL, DEMO_ID))
+        conn.commit()
+    finally:
+        conn.close()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
+                                           log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     t.join(timeout=10)
 
@@ -163,5 +197,37 @@ def test_the_dialog_fits_a_390px_screen(crew, browser):
         submit.scroll_into_view_if_needed()  # the dialog scrolls inside itself when it is taller than the screen
         b = submit.bounding_box()
         assert b is not None and b["x"] >= 0 and b["x"] + b["width"] <= PHONE["width"], b
+    finally:
+        page.close()
+
+
+def test_a_role_model_outside_the_list_shows_as_its_role_default(local_model_crew, browser):
+    from playwright.sync_api import expect
+
+    page = open_crew(browser, local_model_crew)
+    try:
+        _page, dialog, _submit = open_dialog(page)
+        model = dialog.locator("#aa-model")
+        expect(model.locator("option", has_text=f"{LOCAL_MODEL} (role default)")).to_have_count(1)
+        expect(model).to_have_value(LOCAL_MODEL)  # the role's model is selected, not some other one
+        dialog.locator("#aa-role").select_option("fetcher")  # another role behaves as before
+        expect(model).to_have_value("haiku")
+        expect(model.locator("option", has_text="haiku (role default)")).to_have_count(1)
+    finally:
+        page.close()
+
+
+def test_leaving_the_role_default_sends_no_model_field(local_model_crew, browser):
+    from playwright.sync_api import expect
+
+    page = open_crew(browser, local_model_crew)
+    try:
+        _page, dialog, submit = open_dialog(page)
+        dialog.locator("#aa-stage").fill(NEW_NAME)
+        with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/agents")) as info:
+            submit.click()
+        body = info.value.post_data_json
+        assert "model" not in body, f"the POST carries a model field: {body}"
+        expect(dialog).to_have_count(0)  # and the agent is created
     finally:
         page.close()
