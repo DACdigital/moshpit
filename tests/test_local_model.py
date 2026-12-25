@@ -75,6 +75,32 @@ def test_endpoints_come_from_integrations_yaml(tmp_path):
     assert models.endpoints(tmp_path, "other") == {} and models.endpoints(None, "demo") == {}
 
 
+@pytest.mark.parametrize("field,bad", [("context", "64k"), ("context", [65_536]),
+                                       ("max_output", "8k"), ("max_output", [8_192])])
+def test_a_bad_number_in_an_endpoint_names_the_endpoint_and_field(tmp_path, field, bad):
+    from moshpit.integrations import config
+    write_cfg(tmp_path, {"box": {**BOX, field: bad}})
+    with pytest.raises(config.ConfigError) as e:
+        models.endpoints(tmp_path, "demo")
+    msg = str(e.value)
+    assert "box" in msg and field in msg, msg
+    assert "integrations.yaml" not in msg and str(tmp_path) not in msg, msg
+
+
+def test_a_wrong_number_gives_422_not_an_internal_error(tmp_path, repo, monkeypatch):
+    """A text where a number belongs (`context: 64k`) used to raise a plain ValueError inside the agent route,
+    which catches only ConfigError, so adding an agent gave HTTP 500. Now it is a refusal that names endpoint
+    and field."""
+    write_cfg(tmp_path / "data", {"box": {**BOX, "context": "64k"}})
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        bad = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "L", "model": "local:box/q"})
+        assert bad.status_code == 422 and bad.json()["error"]["code"] == "MODEL_REFUSED"
+        msg = bad.json()["error"]["message"]
+        assert "box" in msg and "context" in msg and "integrations.yaml" not in msg
+
+
 def test_an_unreadable_config_is_a_clear_refusal_not_a_crash(tmp_path, repo, monkeypatch):
     from moshpit.integrations import config
     from moshpit.runs.manager import local_target

@@ -52,6 +52,15 @@ def parse(model: str | None) -> tuple[str, str] | None:
     return (name, rest) if name and rest else None
 
 
+def _number(e: dict, field: str, default: int, endpoint: str) -> int:
+    """One endpoint's `field` as a whole number. Text like '64k' or a list is a ConfigError naming the endpoint
+    and the field, never the file path or the value: the text reaches API replies (422) and the run log."""
+    try:
+        return int(e.get(field) or default)
+    except (TypeError, ValueError):
+        raise config.ConfigError(f"endpoint '{endpoint}': {field} must be a whole number") from None
+
+
 def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoint]:
     block = (config.section(data_dir, project_id, "models") or {}).get("endpoints")
     out = {}
@@ -61,7 +70,7 @@ def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoin
                 log.warning("endpoint '%s': token_env may not name a %s* variable; endpoint ignored", name, FORGE_ENV_PREFIX)
                 continue
             out[str(name)] = Endpoint(str(name), str(e["url"]).rstrip("/"), e.get("token_env"),
-                                      int(e.get("context") or 65_536), int(e.get("max_output") or 8_192))
+                                      _number(e, "context", 65_536, str(name)), _number(e, "max_output", 8_192, str(name)))
     return out
 
 
