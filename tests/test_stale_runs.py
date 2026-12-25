@@ -103,6 +103,8 @@ def test_an_agent_with_another_run_in_the_queue_is_not_stale(env):
 
 def test_with_no_open_work_a_stale_agent_does_not_make_the_home_card_wait(env):
     e = env
+    e.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    e.conn.commit()
     idle = next_action.compute(e.conn, "demo", e.mgr)["action"]
     ghost(e)
     assert next_action.compute(e.conn, "demo", e.mgr)["action"] == idle
