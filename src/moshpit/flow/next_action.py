@@ -12,6 +12,7 @@ from moshpit import commands, seat
 from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
                           stall)
 from moshpit.gates import routing
+from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
 
 FUN = {"discovery": "Soundcheck", "design": "Album art", "build": "The tour"}
@@ -216,10 +217,17 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 return act("wait", "The lead is deciding", "You will see a card here if it needs you.", screen, "Open",
                            waiting_on="agents")
         if phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False:
-            stopped = "moshpit stopped and waits for you. " if auto and _gave_up(conn, pid, phase) else ""
+            stopped = also = ""
+            if auto and _gave_up(conn, pid, phase):
+                stopped = "moshpit stopped and waits for you. "
+                try:
+                    gaps = autopilot.lacking(conn, p)
+                except GateError as e:  # a broken estimate file
+                    gaps = [e.message]
+                also = f"Also: {'; '.join(gaps)}. " if gaps else ""
             return act("send_back", "Send Discovery back to fix",
                        f"{stopped}The lead says not yet: {st['verdict'].get('summary', '')[:300]} "
-                       "Send it back with a note, or sign anyway.",
+                       f"{also}Send it back with a note, or sign anyway.",
                        "discovery", "Review", 0)
         if phase == "discovery" and st["stage"] == "ready":
             return act("sign", discovery.GATE_TITLE, "Discovery is ready. Read both documents, then sign.", "discovery", "Sign", 0)

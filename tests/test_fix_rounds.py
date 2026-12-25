@@ -17,6 +17,7 @@ from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from tests.flow_env import ARCH, BRIEF, _analyst_script, _architect_script, make_api
+from tests.test_autopilot_discovery import estimate_file
 
 
 @pytest.fixture
@@ -127,6 +128,8 @@ def test_the_third_not_yet_stops_and_waits_for_the_person(flow, monkeypatch, swi
         action = f.get("/next").json()["action"]
         assert action["kind"] == "send_back" and "moshpit stopped and waits for you." in action["detail"]
         assert "Scope is too wide." in action["detail"]
+        estimate_file(f).unlink()
+        assert "Also: there is no estimate." in f.get("/next").json()["action"]["detail"]
     f.ok(f.post("/discovery/send-back", {"note": "Cut it"}), 201)
     assert disc(f)["next"]["text"] == "Analyst and architect working"  # the count starts again
 

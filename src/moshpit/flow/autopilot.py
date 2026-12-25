@@ -68,7 +68,8 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "discovery":
         return None, None
     st = discovery.state(c, p)
-    if (st["stage"] == "not_started" or held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate")
+    if (st["stage"] == "not_started" or held(c, pid, "discovery_gate") or _cutting(flow, pid)
+            or gave_up(c, pid, "discovery_gate")
             or _gate_stands(c, pid, st)):
         return None, None
     missing = _missing(c, p, st)
@@ -91,11 +92,23 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     return missing, missing
 
 
-def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
-    """What the gate still needs, in one line."""
+def _cutting(flow: "FlowService", pid: str) -> bool:
+    """A person's cut of the analyst or the architect is on its way: it is stored only once the CLI has answered."""
+    mgr = flow.get_mgr()
+    return any((lv := mgr.live.get((pid, flow.live_run(pid, role)))) and lv.cut_by_person for role in CREW)
+
+
+def lacking(c: sqlite3.Connection, p: dict) -> list[str]:
+    """The required sections and the estimate that the gate still lacks."""
     out = [f"the {doc} lacks {', '.join(m)}" for doc in discovery.DOCS if (m := discovery.missing_required(c, p, doc))]
     if discovery.read_estimate(p["repo_path"]) is None:
         out.append("there is no estimate")
+    return out
+
+
+def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
+    """What the gate still needs, in one line."""
+    out = lacking(c, p)
     if not discovery.ready_verdict(st):
         unmarked = [r for r, done in (("analyst", st["ba_ready"]), ("architect", st["architect_ready"])) if not done]
         said = " ".join(((st["verdict"] or {}).get("summary") or "").split())[:300].rstrip(".")
