@@ -88,6 +88,7 @@ export default function ProjectHome() {
   const nav = useNavigate()
   const { overview } = useStore()
   const [listed, setListed] = useState(false)  // the command cards below are on the page
+  const [said, setSaid] = useState({ pid: '', text: '' })  // what the card's button did; the card it was on can be gone
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
   const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
@@ -135,9 +136,11 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.do && <MoveButton key={act.do} pid={pid} act={act} onDone={nextQ.reload} />}
+          {act.do && <MoveButton key={act.do} pid={pid} act={act} onDone={nextQ.reload} onSaid={(text) => setSaid({ pid, text })} />}
           {!act.do && act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.also && <MoveButton key="also" pid={pid} act={{ ...act, ...act.also }} onDone={nextQ.reload} onSaid={(text) => setSaid({ pid, text })} />}
           <ToCommands detail={act.detail} listed={listed} />
+          {said.pid === pid && said.text && <p role="status" style={{ gridColumn: '1 / -1' }}>{said.text}</p>}
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
@@ -196,20 +199,24 @@ export default function ProjectHome() {
 
 
 /** The card's button when it does the thing itself. What came of it stays on the card until the card changes. */
-function MoveButton({ pid, act, onDone }: { pid: string; act: NextAction; onDone: () => void }) {
+function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string) => void }) {
   const nav = useNavigate()
   const run = useAction()
-  const [said, setSaid] = useState('')
   const go = async () => {
-    setSaid('')
+    onSaid('')
     const done = await run.run(async () => {
       if (act.do === 'plan') await api.planningStart(pid)
-      if (act.do === 'sync') { await api.syncProject(pid); setSaid('The project was synced.') }
+      if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
       if (act.do === 'dispatch') {
         const r = await api.dispatch(pid)
-        if (!r.started.length && r.waiting.length) setSaid(`No task started: ${r.waiting.map((w) => `${w.task_id} ${w.code}`).join(', ')}`)
+        if (!r.started.length && r.waiting.length) onSaid(`No task started. ${r.waiting.map((w) => `${w.task_id}: ${w.reason}`).join('; ')}`)
       }
-      if (act.do === 'spec_gate') { await api.askForSpec(pid, act.item!); nav(screenPath(pid, 'spec-review')) }
+      if (act.do === 'spec_gate') {
+        const { outcome } = await api.askForSpec(pid, act.item!)
+        if (outcome === 'approved') onSaid(`The project's rule approved the spec of ${act.item} without a reader.`)
+        else if (outcome === 'denied') onSaid(`The project's rule denies spec approvals, so none was opened for ${act.item}. Change the rule under Gates, then ask again.`)
+        else nav(screenPath(pid, 'spec-review'))
+      }
       return true
     })
     if (done) onDone()
@@ -217,12 +224,7 @@ function MoveButton({ pid, act, onDone }: { pid: string; act: NextAction; onDone
   return (
     <>
       <button className="btn btn-go btn-big" disabled={run.busy} onClick={go}>{act.primary}<Icon name="chevron" /></button>
-      {(said || run.error) && (
-        <div style={{ gridColumn: '1 / -1' }}>
-          {said && <p role="status">{said}</p>}
-          {run.error && <ErrorBox error={run.error} />}
-        </div>
-      )}
+      {run.error && <div style={{ gridColumn: '1 / -1' }}><ErrorBox error={run.error} /></div>}
     </>
   )
 }

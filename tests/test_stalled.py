@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from moshpit import audit, stops
-from moshpit.flow import autopilot, plan
+from moshpit.flow import autopilot, plan, stall
 from tests.flow_env import GOOD_ADD, commit_in
 from tests.waiting import hold_open, until
 
@@ -495,6 +495,21 @@ def test_a_note_that_waits_for_the_planner_is_told_with_a_button(flow):
     act = f.get("/next").json()["action"]
     assert (act["kind"], act["do"]) == ("stuck", "plan") and "note" in act["detail"], act
     assert f.post("/specs/R-1/ask").json()["error"]["code"] == "SPEC_WITH_PLANNER"
+    write(f, "UPDATE held_step SET args = ? WHERE step = 'planner_note'", '["demo", "say how sums round", "RUN-1"]')
+    assert draft_card(f) is not None  # a run took the note: it does not wait any more
+
+
+def test_a_planner_that_is_only_queued_has_the_specs_too(flow):
+    class Queued:
+        def busy_agents(self, pid):
+            return {r["id"] for r in flow.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'planner'")}
+
+    with flow.c.app.state.flow.conn() as c:
+        assert stall.planner_has_specs(c, "demo") is None
+        assert stall.planner_has_specs(c, "demo", Queued()) == "running"
+    write(flow, "UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = 'planner'")
+    with flow.c.app.state.flow.conn() as c:
+        assert stall.planner_has_specs(c, "demo") == "running"  # what is stored says it too
 
 
 def test_starting_the_planner_after_a_give_up_ends_the_give_up(flow):
@@ -507,14 +522,13 @@ def test_starting_the_planner_after_a_give_up_ends_the_give_up(flow):
         c.commit()
     f.ok(f.post("/planning/start"), 201)
     with f.c.app.state.flow.conn() as c:
-        assert autopilot.gave_up(c, "demo", "planning") is None
+        assert not autopilot.gave_up(c, "demo", "planning")
 
 
 def test_dispatch_says_in_words_why_a_task_did_not_start(flow):
     f = flow
     tid = ready_task(f)[0]
-    f.ok(f.post("/dispatcher/pause", {"reason": "lunch"}), 200)
-    write(f, "UPDATE agent SET def_status = 'inactive' WHERE project_id = 'demo' AND role_id = 'backend-dev'")
+    write(f, "UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND role_id = 'backend-dev'")
     [w] = f.ok(f.post("/build/dispatch"), 200)["waiting"]
     assert w["task_id"] == tid and w["reason"] and w["reason"] != w["code"]
 
@@ -541,7 +555,6 @@ def test_no_card_while_an_approval_for_the_spec_is_open(flow):
               " created_at) VALUES ('demo', ?, ?, 'spec', 'Approve spec', ?, 'open', 'human', 'human', ?,"
               " '2026-01-01T00:00:00Z')")
     with f.c.app.state.flow.conn() as c:
-        from moshpit.flow import stall
         assert {d["item"] for d in stall.draft_specs(c, "demo")} == {"R-1", "R-2"}  # both are drafts that block
         write(f, insert, "AP-S1", "us1", None, '{"item_id": "R-1"}')  # the first names its item and no task
         assert {d["item"] for d in stall.draft_specs(c, "demo")} == {"R-2"}

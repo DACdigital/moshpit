@@ -150,7 +150,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     if no_seat:  # a start parked for the seat waits for the operator: it is not stalled
         parked = {r["task_id"] for r in conn.execute("SELECT task_id FROM start_queue WHERE project_id = ?", (pid,))}
         stuck_or_stalled = [s for s in stuck_or_stalled if s["status"] == "stuck" or s["id"] not in parked]
-    drafts = stall.draft_specs(conn, pid)
+    planner = stall.planner_has_specs(conn, pid, mgr)
+    drafts = [] if planner else stall.draft_specs(conn, pid)
+    leads = {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM agent WHERE project_id = ? AND role_id = ?",
+                                                        (pid, p["lead_role"]))}
+    lead_on = (len(set(leads) & mgr.busy_agents(pid)) if mgr is not None
+               else sum(s in ("starting", "running") for s in leads.values()))
 
     def act(kind, title, detail, screen, primary, count=None, waiting_on="you", do=None):
         """`do`: what the card's button does itself (the page knows: plan, dispatch, sync, spec_gate)."""
@@ -236,12 +241,19 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
             # a command that waits for its acceptance is named in the words, and the page shows it
-            return act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
+            a, w = act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
                        do=None if commands.WHERE in setup else "sync")
+            if phase == "build" and not busy and not auto and not planned():  # the planner needs no test command
+                a["also"] = {"do": "plan", "primary": "Start planning"}
+            return a, w
         if phase == "build" and not busy and not planned():
             if auto:
                 return goes_on("home")
             return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home",
+                       "Start planning", do="plan")
+        if planner == "note" and phase == "build" and not busy:
+            return act("stuck", "The planner has not taken your note",
+                       "A note or a rejected spec waits for the planner. Start it and it gets the note.", "home",
                        "Start planning", do="plan")
         if drafts:  # a draft spec holds tasks back and nothing asks a person to approve it
             d = max(drafts, key=lambda x: x["blocked"])
@@ -281,6 +293,15 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
                 a["retry_task"] = s["id"]
             return a, w
+        waiting = conn.execute("SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead'",
+                               (pid,)).fetchone()[0]
+        if waiting and busy <= lead_on:  # nothing else is at work: never "All quiet" over an open approval
+            if lead_on:
+                return act("wait", "The lead is deciding", "You will see a card here if it needs you.", "approvals",
+                           "Open", waiting, "agents")
+            return act("lead_waits", f"{_plural(waiting, 'approval waits', 'approvals wait')} for the lead",
+                       "The lead is not running now. Take a pass over in Approvals to decide it yourself.", "approvals",
+                       "Open", waiting)
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
                        + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")

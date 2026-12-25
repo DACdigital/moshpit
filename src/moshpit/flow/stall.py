@@ -81,6 +81,21 @@ def find(c: sqlite3.Connection, pid: str, cov: set[str], *, review: bool = True)
     return out
 
 
+PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
+
+
+def planner_has_specs(c: sqlite3.Connection, pid: str, mgr=None) -> str | None:
+    """"running" while a planner runs or is queued, "note" while a note waits for one: a draft spec is then the
+    planner's to write, not a person's to approve. None otherwise. A note that a run took is left to that run."""
+    agents = c.execute("SELECT id, status FROM agent WHERE project_id = ? AND role_id = 'planner'", (pid,)).fetchall()
+    busy = mgr.busy_agents(pid) if mgr is not None else set()
+    if any(a["id"] in busy or a["status"] in ("starting", "running") for a in agents):
+        return "running"
+    note = c.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = ? AND json_array_length(args) = 2",
+                     (pid, PLANNER_NOTE)).fetchone()
+    return "note" if note else None
+
+
 def draft_specs(c: sqlite3.Connection, pid: str) -> list[dict]:
     """Draft specs that block tasks and that nothing asks a person to approve: [{item, title, blocked}]. Blocked tasks are
     the item's own tasks that wait for the spec and the tasks of items that wait for the item."""

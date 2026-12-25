@@ -130,6 +130,7 @@ def test_a_spec_rule_that_opens_no_approval_is_said_on_the_card(browser, base, o
     page = open_home(browser, base)
     page.route("**/specs/R-1/ask", lambda r: r.fulfill(status=201, json={"outcome": outcome}))
     next_with(page, "spec_gate", screen="spec-review", item="R-1")
+    move(page).get_by_role("button", name="Do it").wait_for()
     page.unroute("**/next")  # the card reloads to what the server has now: the words must outlive it
     move(page).get_by_role("button", name="Do it").click()
     move(page).get_by_text(said).wait_for()
@@ -142,7 +143,7 @@ def test_a_card_can_offer_the_planner_next_to_its_own_button(browser, base):  # 
     started = []
     page.route("**/planning/start", lambda r: (started.append(r.request.method), r.fulfill(status=201, json={})))
     next_with(page, "sync", also={"do": "plan", "primary": "Start planning"})
-    assert move(page).get_by_role("button", name="Do it").count() == 1
+    move(page).get_by_role("button", name="Do it").wait_for()
     move(page).get_by_role("button", name="Start planning").click()
     until(lambda: started, "the planner was asked", pump=pump(page))
     close_page(page)

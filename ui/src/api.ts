@@ -68,6 +68,7 @@ export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
   kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string
   do?: 'plan' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
+  also?: { do: 'plan'; primary: string }  // a second button
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -350,9 +351,9 @@ export const api = {
   designApprove: (pid: string, version?: number) => post<unknown>(`${P(pid)}/design/approve`, { version }),
 
   planningStart: (pid: string) => post<unknown>(`${P(pid)}/planning/start`),
-  dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string }[] }>(`${P(pid)}/build/dispatch`),
+  dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string; reason: string }[] }>(`${P(pid)}/build/dispatch`),
   syncProject: (pid: string) => post<unknown>(`${P(pid)}/sync`),
-  askForSpec: (pid: string, item: string) => post<unknown>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),
+  askForSpec: (pid: string, item: string) => post<{ outcome: 'pending' | 'approved' | 'denied' }>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),
   dispatcher: (pid: string) => get<Dispatcher>(`${P(pid)}/build/dispatcher`),
   dispatcherPass: (pid: string) => post<{ started: unknown[] }>(`${P(pid)}/build/dispatcher/pass`),
   dispatcherPause: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/pause`, { reason }),

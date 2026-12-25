@@ -57,7 +57,7 @@ KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMA
 PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
-PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
+PLANNER_NOTE = stall.PLANNER_NOTE
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
@@ -1356,7 +1356,7 @@ class FlowService:
                 run = await self.assign(pid, tid)
                 started.append({"task_id": tid, "run_id": run["id"], "agent_id": run["agent_id"]})
             except GateError as e:
-                waiting.append({"task_id": tid, "code": e.code})
+                waiting.append({"task_id": tid, "code": e.code, "reason": e.message})
         return {"started": started, "waiting": waiting}
 
     # review: checks then reviewer ------------------------------------------------------------
