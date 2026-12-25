@@ -4,7 +4,7 @@ import { api, type CompareRow, type TimeStats } from '../api'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { Avatar, Icon, RoleTag, specFor } from '../lib/avatar'
-import { Empty, Guard, PageHead } from '../ui'
+import { Empty, ErrorBox, Guard, PageHead } from '../ui'
 import { duration, tasksText } from './Time'
 
 const pct = (v: number | null) => (v === null ? 'n/a' : `${Math.round(v * 100)}%`)
@@ -78,6 +78,12 @@ export default function Compare() {
               Agents of the role <RoleTag role={roleObj(d.role)} label={roleObj(d.role)?.label ?? d.role} bare />. The best value in each column is marked.
               {d.agents.length < 2 && ' Add a second agent of this role to compare.'}
             </div>
+            {time.error && (
+              <div className="stack" style={{ marginBottom: 14 }}>
+                <ErrorBox error={time.error} what="Could not load the time figures." />
+                <div className="row"><button className="btn btn-line btn-sm" onClick={time.reload}>Try again</button></div>
+              </div>
+            )}
             <table className="t cmp">
               <thead>
                 <tr><th>Agent</th>{COLS.map((c) => <th key={c.key} className="num">{c.label}</th>)}
