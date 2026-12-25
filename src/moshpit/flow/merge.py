@@ -135,6 +135,7 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
     refuse_credentials(repo, main_sha, sha, task)  # first: the other refusals can open a new gate
     rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha))
     deps = hygiene.dependency_files(repo, main_sha, sha)
+    outside = hygiene.outside_owns(repo, main_sha, sha, hygiene.task_owns(task))
     seen = merge_guard.preview(repo, main_sha, sha)
     # No merge follows a conflict or a change of moshpit's own paths: those say what is wrong, a new gate would not.
     refused = seen.conflict or merge_guard.moshpit_paths(seen.changes, worktree_dir)
@@ -145,7 +146,8 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
         raise BranchMoved(tid, "the gate does not name the commit it was approved for")
     if payload["head"] != sha:
         raise BranchMoved(tid, "the branch has a new commit since the gate was approved")
-    if rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or []):
+    if (rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or [])
+            or outside != (payload.get("outside_owns") or [])):
         raise BranchMoved(tid, "the gate did not show what this branch changes", sha)
     if any(payload.get(k) != v for k, v in config.items()):
         raise BranchMoved(tid, "the gate did not show this change of the project setup", sha)

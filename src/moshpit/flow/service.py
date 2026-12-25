@@ -2152,7 +2152,7 @@ class FlowService:
                              actor_type="moshpit", actor_id="moshpit")
             if merged.get("mobile_checked"):
                 payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
-            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
+            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
@@ -2418,6 +2418,7 @@ class FlowService:
         head_sha, main_sha = branch_sha(repo, t["branch"]), branch_sha(repo, p["main_branch"])  # ids, not names
         rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, head_sha))
         deps = hygiene.dependency_files(repo, main_sha, head_sha)
+        outside = hygiene.outside_owns(repo, main_sha, head_sha, hygiene.task_owns(t))
         same = approved == head_sha
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
                                    "same_commit": same, "note": f"{why}."}
@@ -2429,6 +2430,8 @@ class FlowService:
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
             payload["dependency_files"] = deps
+        if outside:
+            payload["outside_owns"] = outside
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
         # a second caller waits here, then sees the first one's gate.
         if not c.in_transaction:
@@ -2440,7 +2443,8 @@ class FlowService:
                 return open_gate
             res = approvals.raise_gate(c, self.bus, pid, "merge",
                                        f"Merge {t['branch']}: {t['title']} "
-                                       + ("(needs a new approval)" if same else "(new commit after approval)"),
+                                       + ("(needs a new approval)" if same else "(new commit after approval)")
+                                       + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
                                        task_id=tid, role=t["role_id"], payload=payload)  # commits
         finally:
             if c.in_transaction:
