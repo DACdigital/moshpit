@@ -9,6 +9,7 @@ from moshpit import db
 from moshpit.flow import acceptance
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import ReadError
 from tests.conftest import run_git
 
 S1 = {"id": "S1", "title": "Add two numbers", "covers": [1], "given": "a calculator", "when": "I add 1 and 2",
@@ -92,6 +93,20 @@ def test_a_failed_commit_over_a_linked_file_leaves_no_file_and_the_target_alone(
     assert not path.exists() and not path.is_symlink()
 
 
+def test_an_unreadable_earlier_file_stops_the_write_and_stays(repo, conn):
+    """What cannot be read cannot be put back, so nothing is written over it."""
+    _prepare(conn, repo)
+    path = repo / ".moshpit" / "scenarios" / "R-1.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# the earlier scenarios\n")
+    path.chmod(0)
+    with pytest.raises(ReadError, match="R-1.md cannot be read"):
+        _write(repo, conn)
+    path.chmod(0o644)
+    assert path.read_text() == "# the earlier scenarios\n"
+    assert _status(conn) == "writing"
+
+
 def _lock_is_free():
     """Asked from another thread: the lock is reentrant, so its own holder would always get it."""
     def take():
@@ -104,9 +119,18 @@ def _lock_is_free():
 
 
 def test_a_second_writer_waits_until_a_failed_write_is_put_back(repo, conn, monkeypatch):
-    """The repo lock covers the commit and the putting back, so no other writer can come between them."""
+    """The repo lock covers the read, the write, the commit and the putting back: no other writer can come between."""
     _prepare(conn, repo)
     free = []
+    read, write = acceptance.snapshot, acceptance.write_bytes_under
+
+    def snapshot(*args):
+        free.append(_lock_is_free())
+        return read(*args)
+
+    def write_bytes(*args):
+        free.append(_lock_is_free())
+        write(*args)
 
     def failing_commit(*args):
         free.append(_lock_is_free())
@@ -115,8 +139,10 @@ def test_a_second_writer_waits_until_a_failed_write_is_put_back(repo, conn, monk
     def restore(*args):
         free.append(_lock_is_free())
 
+    monkeypatch.setattr(acceptance, "snapshot", snapshot)
+    monkeypatch.setattr(acceptance, "write_bytes_under", write_bytes)
     monkeypatch.setattr(acceptance, "commit_paths", failing_commit)
     monkeypatch.setattr(acceptance, "restore_file", restore)
     with pytest.raises(GateError):
         _write(repo, conn)
-    assert free == [False, False]
+    assert free == [False, False, False, False]
