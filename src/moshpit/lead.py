@@ -17,6 +17,7 @@ from typing import Callable
 from moshpit import audit, db, handoff, stops
 from moshpit.digest import approval_message, build_digest
 from moshpit.events import EventBus
+from moshpit.flow import autopilot
 from moshpit.gates import approvals
 from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN, load_definition
 from moshpit.privacy import agent_error
@@ -414,11 +415,12 @@ class LeadAgent:
 
     def escalate_unanswered(self) -> list[str]:
         """Give every question the lead has not answered within its project's timeout to the human. Returns the ids.
+        With the autonomous flow on, its design and Discovery gates wait no longer than a question.
 
         The question keeps its number and its text and stays `open`: only the mode changes, so the crew is not asked
         twice and a late lead answer is refused with the reason. Called at start-up and once per tick."""
         done: list[str] = []
-        for project_id, waiting in self._unanswered().items():
+        for project_id, waiting in self._unanswered(flow_gates=autopilot.AUTOPILOT).items():
             minutes = self._answer_timeout_min(project_id)
             reason = f"the lead did not answer in {minutes} min"
             for approval_id, raised_at in waiting:
@@ -464,16 +466,20 @@ class LeadAgent:
         except (TypeError, ValueError):  # never ran, or a time that cannot be read: the timeout covers the project
             return None
 
-    def _unanswered(self) -> dict[str, list[tuple[str, float]]]:
+    def _unanswered(self, flow_gates: bool = False) -> dict[str, list[tuple[str, float]]]:
         """The open questions that wait for the lead, per project: (id, when its wait started). Rows are read again on
         every scan, never cached: an answer or an autonomy flip changes them between two scans. The wait starts when the
         question became the lead's, not when it was asked: a question that waited in the human inbox gets the project's
         whole timeout from the flip. A row whose time cannot be read is left alone: moshpit does not guess how long a
-        question has waited."""
+        question has waited. `flow_gates` adds the design and Discovery phase gates of autonomous projects: only the
+        timeout takes those from the lead, so a restart wakes it instead."""
         conn = db.connect(self.db_path)
         try:
-            rows = conn.execute("SELECT project_id, id, lead_at, created_at FROM approval WHERE status = 'open'"
-                                " AND mode = 'lead' AND gate IN ('stuck', 'question')").fetchall()
+            rows = conn.execute(
+                "SELECT a.project_id, a.id, a.lead_at, a.created_at FROM approval a JOIN project p ON p.id ="
+                " a.project_id WHERE a.status = 'open' AND a.mode = 'lead' AND (a.gate IN ('stuck', 'question') OR"
+                " (? AND a.gate = 'phase' AND p.autonomy = 'autonomous' AND"
+                " json_extract(a.payload, '$.phase_id') IN ('design', 'discovery')))", (flow_gates,)).fetchall()
         finally:
             conn.close()
         waiting: dict[str, list[tuple[str, float]]] = {}

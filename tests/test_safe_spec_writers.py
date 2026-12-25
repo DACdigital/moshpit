@@ -20,6 +20,8 @@ PLAN = {"milestones": [{"id": "M1", "name": "Core", "items": [
 def project(conn, repo):
     write_template(repo, "Demo", "demo")
     sync_project(conn, repo)
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")  # a plan is written only in Build
+    conn.commit()
     return {"id": "demo", "repo_path": str(repo)}
 
 
