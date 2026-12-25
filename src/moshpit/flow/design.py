@@ -385,14 +385,15 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
         render.render_png(repo, vparts(version), f"{screen}.html", f"{screen}.phone.png", render.PHONE)
     except render.RenderError as e:
         warning = agent_error(e)
-    screens = [s for s in known if s["id"] != screen]
-    prev = next((s for s in known if s["id"] == screen), {})
-    screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",
-                    "png": f"{screen}.png", "phone_png": f"{screen}.phone.png"})
-    screens.sort(key=lambda s: s["id"])
     db.begin_write(conn)
     saved()
     try:
+        known = read_screens_strict(repo, version)  # again: another save may have listed its screen meanwhile
+        screens = [s for s in known if s["id"] != screen]
+        prev = next((s for s in known if s["id"] == screen), {})
+        screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",
+                        "png": f"{screen}.png", "phone_png": f"{screen}.phone.png"})
+        screens.sort(key=lambda s: s["id"])
         write_bytes_under(repo, vparts(version), "screens.yaml", yaml.safe_dump({"screens": screens}, sort_keys=False).encode())
     except (ReadError, OSError):
         conn.rollback()

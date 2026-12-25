@@ -101,6 +101,13 @@ def raise_gate(pid: str, body: RaiseGate, request: Request, conn: sqlite3.Connec
     if body.task_id and body.gate in approvals.GATES:
         db.begin_write(conn)  # check and insert are one step: a second caller waits here and then sees the gate
         approvals.refuse_duplicate_open(conn, pid, body.task_id, body.gate)
+    if body.gate == "phase":  # the design gate has its own route, which checks the version and the screen saves
+        phase = body.payload.get("phase_id") or conn.execute(
+            "SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
+        if phase == "design":
+            raise GateError(409, "USE_DESIGN_APPROVE",
+                            "raise the design gate with POST /v1/projects/{pid}/design/approve")
+        body.payload = {**body.payload, "phase_id": phase}  # the gate raised is the one checked here
     res = approvals.raise_gate(conn, request.app.state.bus, pid, **body.model_dump())
     if res.approval is None:
         raise GateError(403, "GATE_DENIED", res.decision.reason or f"the {body.gate} gate was denied by a rule")

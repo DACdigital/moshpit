@@ -1127,8 +1127,7 @@ class FlowService:
         self._later(self._stop_planners, pid)
 
     async def _stop_planners(self, pid: str) -> None:
-        runs = [run for (p, run), v in list(self.get_mgr().live.items()) if p == pid and v.role_id == "planner"]
-        await self._stop_runs(pid, runs)
+        await self.get_mgr().stop_role(pid, "planner")
 
     # Build -----------------------------------------------------------------------------------
 

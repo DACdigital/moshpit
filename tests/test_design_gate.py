@@ -227,6 +227,19 @@ def test_two_screens_saved_at_once_are_both_listed(flow, monkeypatch):
     assert [s["id"] for s in design.read_screens(f.repo, 1)] == ["aa", "bb", "home"]
 
 
+def test_a_screen_list_that_went_bad_during_the_render_is_refused(flow, monkeypatch):
+    f = flow
+    listed = f.repo / ".moshpit/design/v1/screens.yaml"
+
+    def spoil(*a, **kw):
+        listed.write_text("screens: [")
+        _fake_render_png(*a, **kw)
+
+    monkeypatch.setattr(render, "render_png", spoil)
+    refused(lambda: save_screen(f), "UNSAFE_DESIGN_PATH")
+    assert listed.read_text() == "screens: ["
+
+
 def approve_as_agent(f, aid):
     """An outside agent decides: a decision a person can reverse."""
     with service(f).conn() as c:
@@ -250,10 +263,11 @@ def test_a_planner_not_yet_up_does_not_survive_the_reverse(flow, at):
     mgr = f.c.app.state.runs
     aid = raise_design_gate(f)
     approve_as_agent(f, aid)
-    release, reached, ran, started = threading.Event(), threading.Event(), [], []
+    release, reached, approved, started = threading.Event(), threading.Event(), threading.Event(), []
 
     async def planner(client, text, tools):
-        ran.append(text)
+        await hold_open(approved)  # a planner that lives on writes its old plan under the next approval
+        await tools.plan_write(PLAN)
 
     f.script.on["planner"] = planner
     if at == "queued":
@@ -288,7 +302,9 @@ def test_a_planner_not_yet_up_does_not_survive_the_reverse(flow, at):
     else:
         f.until(lambda: f.get(f"/runs/{started[0]['id']}").json()["status"] == "interrupted", "planner stopped")
     approve_next_version(f)
-    assert not ran and not f.sql("SELECT 1 FROM roadmap_item")
+    approved.set()
+    assert not mgr.queued(PID) and not [r for r in mgr.live.values() if r.role_id == "planner"]
+    assert not f.sql("SELECT 1 FROM roadmap_item")
 
 
 def test_reversing_another_approval_leaves_the_planner(flow):
@@ -305,7 +321,9 @@ def test_reversing_another_approval_leaves_the_planner(flow):
         spec = f.ok(f.post("/approvals", {"gate": "spec", "title": "t"}), 201)["id"]
         approve_as_agent(f, spec)
         reverse(f, spec)
-        assert f.get(f"/runs/{run}").json()["status"] == "running"
+        f.get("/design")  # the loop has turned: a stop would have run
+        live = f.c.app.state.runs.live.values()
+        assert [r.exit_reason for r in live if r.role_id == "planner"] == [None]  # nothing told it to end
     finally:
         release.set()
 

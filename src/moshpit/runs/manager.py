@@ -442,6 +442,7 @@ class _Entry:
     manual: bool = False  # a person asked for this start: a stop does not refuse it
     kills: int = 0  # Kill the amps presses seen when the start was asked for: a later press refuses it
     refs: list[str] = field(default_factory=list)  # chat messages given to the worker, not answered yet
+    dropped: bool = False  # moshpit no longer wants this run: it stops as soon as it is up
 
     def order(self) -> tuple:
         return (0 if self.lead else 1, 0 if self.resuming else 1, self.task_created, self.seq)
@@ -1668,6 +1669,8 @@ class RunManager:
                          {"agent": e.agent_id, "seat": seat.user_id, "auth_mode": seat.auth, "model": setup["model"]},
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
+        if e.dropped:
+            live.exit_reason = "stopped"
         live.shadow = self._overlaps(e)
         if not live.shadow:
             self._set_agent(e.project_id, e.agent_id, status="starting", step=None, started_at=db.now(), ended_at=None)
@@ -2723,6 +2726,25 @@ class RunManager:
                     with contextlib.suppress(Exception):
                         await self.adapter.stop(nl.run_handle, "stopped")
         await self.adapter.stop(lv.run_handle, "stopped")
+
+    async def stop_role(self, pid: str, role_id: str) -> None:
+        """End a project's runs of one role, by moshpit: a queued one is dropped, a starting or live one stops."""
+        with self._db() as c:
+            mine = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ?",
+                                               (pid, role_id))}
+        for e in [e for e in self.queue if e.project_id == pid and e.agent_id in mine]:
+            self.queue.remove(e)
+            self._set_agent(pid, e.agent_id, status="stopped", step=None)
+        for e in self._starting.values():
+            if e.project_id == pid and e.agent_id in mine:
+                e.dropped = True
+        runs = [lv for lv in self.live.values() if lv.project_id == pid and lv.agent_id in mine]
+        for lv in runs:  # all before the first await: a run that still starts stops as soon as it is up
+            lv.exit_reason = "stopped"
+        for lv in runs:
+            if lv.handle:
+                with contextlib.suppress(Exception):
+                    await self.adapter.stop(lv.run_handle, "stopped")
 
     async def stop_all(self) -> None:
         self._closing = True
