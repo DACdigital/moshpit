@@ -878,6 +878,11 @@ class RunManager:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
 
+    def lead_idle(self, pid: str, run_id: str) -> bool:
+        """The run is up and has nothing to do: no turn, nothing queued, no pause."""
+        lv = self.live.get((pid, run_id))
+        return bool(lv and lv.handle and not (lv.turn_active or lv.outbox or lv.paused or self.seat_paused(lv.seat_key)))
+
     async def request_handoff(self, pid: str, run_id: str) -> None:
         """Ask a run to write its handoff note now. At the turn end it stops and a fresh session starts."""
         lv = self._live(pid, run_id)
