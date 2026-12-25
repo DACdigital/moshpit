@@ -22,7 +22,7 @@ from moshpit.workers.claude import ClaudeAdapter, resolve_cli, stage_wrapper
 from tests import fake_claude_api
 from tests.conftest import init_repo
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
-from tests.waiting import hold_open, until_async
+from tests.waiting import WAIT_S, hold_open, until_async
 
 # A command that stays: in a session of its own, so no signal to the CLI's process group reaches it.
 STAYS = {"command": "sh stays.sh", "run_in_background": True}
@@ -394,6 +394,36 @@ def test_the_cli_is_ended_when_its_processes_cannot_be_held(disk, monkeypatch):
             await run.__aexit__(None, None, None)
 
     asyncio.run(go())
+
+
+def test_a_builder_that_said_done_gets_time_to_finish_before_it_is_stopped(build_flow, monkeypatch):
+    f = build_flow
+    flow = f.c.app.state.flow
+    asked, seen = [], []
+    real_stop = ClaudeAdapter.stop
+
+    async def stop(self, handle, reason="stopped"):
+        asked.append(reason)
+        await real_stop(self, handle, reason)
+
+    async def works_on(client, text, tools):
+        if text.startswith("Task"):
+            commit_in(client.options.cwd, {"add.py": GOOD_ADD})
+            before = dict(flow.inflight)
+            asked.clear()  # the planner's run ended with a stop of its own
+            await tools.done("implemented", [])
+            # The step after done waits for this run in its first turn of the loop: a stop with no wait is asked there.
+            await until_async(lambda: flow.inflight, "the step after done has begun")
+            seen.append((before, list(asked)))
+
+    monkeypatch.setattr(ClaudeAdapter, "stop", stop)
+    flow.wait_run_s = WAIT_S
+    f.script.on["backend-dev"] = works_on
+    tid = f.plan_and_approve_specs(PLAN)[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "the checks")
+    assert seen == [({}, [])]  # no step of the task before done, and no stop while the builder was still in its turn
 
 
 @pytest.mark.parametrize("stop_works", [True, False], ids=["stopped", "cannot be stopped"])

@@ -533,11 +533,11 @@ def test_a_slow_starting_child_still_returns_its_result(monkeypatch):
     real_child = _child
 
     def slow_child(conn, fn, args, kw):
-        select.select([], [], [], 2)  # a bounded wait in the child: it stands in for a slow start-up
+        select.select([], [], [], HANG_S / 2 + 1)  # a bounded wait in the child: it stands in for a slow start-up
         real_child(conn, fn, args, kw)
 
     monkeypatch.setattr(sys.modules[__name__], "_child", slow_child)
-    assert _call_within(0.5, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
+    assert _call_within(HANG_S / 2, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
 
 
 def test_a_child_that_never_reports_ready_is_killed(monkeypatch):
