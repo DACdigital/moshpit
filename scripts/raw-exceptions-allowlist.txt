@@ -47,7 +47,6 @@ src/moshpit/integrations/plane.py :: if self._config_audited.get(pid) != str(e):
 src/moshpit/integrations/plane.py :: self._config_audited[pid] = str(e) :: stored field
 src/moshpit/integrations/plane.py :: self._audit(pid, "plane sync failed", {"error": str(e)[:200], "attempts": 0}) :: event
 src/moshpit/integrations/plane.py :: return {"status": "failed", "error": str(e)[:200]} :: response
-src/moshpit/integrations/push.py :: raise config.ConfigError(f"push.branches entry {e!r}: use an exact branch name or a pattern ending in '/*'") :: response; a config value, not an exception
 src/moshpit/integrations/push.py :: return f"{type(e).__name__}: {e}" if isinstance(e, config.ConfigError) else type(e).__name__ :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response; PushRefused holds a fixed sentence of moshpit's own, no path

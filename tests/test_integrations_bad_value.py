@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from moshpit import handoff
 from moshpit.api import create_app
-from moshpit.integrations import config
+from moshpit.integrations import config, push
 
 DIGITS = "7" * 5000
 SECRET = "hunter2"
@@ -80,3 +80,35 @@ def test_broken_yaml_does_not_quote_the_line_to_the_handoff(tmp_path):
         handoff.read_config(tmp_path, "demo")
 
     assert "cannot be read" in str(e.value) and SECRET not in str(e.value)
+
+
+@pytest.mark.parametrize("read", [config.load, lambda d: handoff.read_config(d, "demo")], ids=["load", "handoff"])
+@pytest.mark.parametrize("value", [f"!{SECRET}", f"!!{SECRET}", f"*{SECRET}"], ids=["tag", "long-tag", "alias"])
+def test_the_parser_words_do_not_repeat_a_value(tmp_path, read, value):
+    write(tmp_path, f"demo:\n  push:\n    key: {value}\n")
+
+    with pytest.raises(config.ConfigError) as e:
+        read(tmp_path)
+
+    message = str(e.value)
+    assert "integrations.yaml cannot be read" in message and "line 3, column 10" in message
+    assert SECRET not in message
+
+
+@pytest.mark.parametrize(("text", "key"), [
+    ("base: &b {token: x}\ndemo: {<<: *b, forge: {approved: {at: 2026-02-30}}}\n", "demo.forge.approved.at"),
+    ("demo: {<<: {forge: {at: 2026-02-30}}}\n", "demo.forge.at"),
+], ids=["merged-alias", "inside-the-merged-mapping"])
+def test_a_merge_does_not_change_the_key_that_is_named(tmp_path, text, key):
+    write(tmp_path, text)
+
+    with pytest.raises(config.ConfigError, match=key.replace(".", r"\.")):
+        config.load(tmp_path)
+
+
+@pytest.mark.parametrize("branch", ["main", "a b"], ids=["plain", "bad-branch"])
+def test_a_wrong_branch_entry_is_named_by_its_position(branch):
+    with pytest.raises(config.ConfigError) as e:
+        push.branch_allowed(["main", f"{SECRET}[x"], branch)
+
+    assert "push.branches entry 2" in str(e.value) and SECRET not in str(e.value)
