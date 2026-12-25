@@ -198,10 +198,11 @@ def _wait_for_moves(page, going: set) -> None:
 
 # the page script ---------------------------------------------------------------------------------
 
-def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = None) -> dict:
+def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = None,
+                on_page: Callable[[str, list[dict]], None] | None = None) -> dict:
     """Open each URL at the viewport and return {viewport, size, findings} or {skipped: why}. Only a browser that
     cannot start is a skip; a page that fails to load, answers 4xx/5xx, redirects to another host or throws a
-    script error is a finding."""
+    script error is a finding. `on_page` is called with each page's findings as soon as the page is done."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -210,7 +211,7 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
     if not chrome:
         return {"skipped": "no browser"}
     w, h = VIEWPORTS[viewport]
-    findings = []
+    findings: list[dict] = []
     with sync_playwright() as pw:
         try:
             browser = pw.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
@@ -221,6 +222,7 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                                       has_touch=viewport != "desktop")
             for url in urls:
                 page = ctx.new_page()
+                before = len(findings)
                 errors: list[str] = []
                 page.on("pageerror", _collect_into(errors))
                 navs, going = _watch(page)
@@ -274,6 +276,8 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                     findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"))
                 finally:
                     page.close()
+                    if on_page:
+                        on_page(url, findings[before:])
         finally:
             browser.close()
     return {"viewport": viewport, "size": [w, h], "findings": findings}
@@ -465,6 +469,11 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
     return result
 
 
+def _findings(findings: object) -> bool:
+    return isinstance(findings, list) and all(
+        isinstance(f, dict) and {"url", "kind", "where", "detail"} <= f.keys() for f in findings)
+
+
 def _result(output: str, nonce: str) -> dict | None:
     """The result of a run, or None: exactly one line, with this run's number and the shape of a result."""
     lines = output.strip().splitlines()
@@ -478,9 +487,7 @@ def _result(output: str, nonce: str) -> dict | None:
         return None
     if res.get("status") not in ("pass", "fail", "skipped") or not isinstance(res.get("message"), str):
         return None
-    findings = res.get("findings")
-    if not isinstance(findings, list) or not all(
-            isinstance(f, dict) and {"url", "kind", "where", "detail"} <= f.keys() for f in findings):
+    if not _findings(res.get("findings")):
         return None
     return res
 
@@ -490,13 +497,30 @@ def check_job(job: dict) -> dict:
     os.chdir("/")  # nothing of the worktree is read from here on
     findings = []
     for vp in job["viewports"]:
-        res = check_pages(job["urls"], vp, job["chrome"])
+
+        def done(url: str, found: list[dict], viewport: str = vp) -> None:  # for a check that runs out of time
+            line = {"nonce": job["nonce"], "done": url, "findings": [{**f, "viewport": viewport} for f in found]}
+            sys.stderr.write(f"\n{json.dumps(line)}\n")  # on a line of its own, whatever else was written there
+            sys.stderr.flush()
+
+        res = check_pages(job["urls"], vp, job["chrome"], on_page=done)
         if res.get("skipped"):
             return {"status": "skipped", "message": f"mobile check skipped: {res['skipped']}", "findings": []}
         findings += [{**f, "viewport": vp} for f in res["findings"]]
     if findings:
         return {"status": "fail", "message": f"{len(findings)} mobile finding(s)", "findings": findings}
     return {"status": "pass", "message": "", "findings": []}
+
+
+def _progress(line: str, nonce: str) -> list[dict] | None:
+    """The findings of one finished page, or None for any other line."""
+    try:
+        said = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(said, dict) or said.get("nonce") != nonce or "done" not in said:
+        return None
+    return said["findings"] if _findings(said.get("findings")) else None
 
 
 def drive(job: dict) -> int:
@@ -520,13 +544,18 @@ def drive(job: dict) -> int:
         r = sandbox.run_host_group(job["check"], cwd=os.getcwd(), env=dict(os.environ), timeout=job["timeout"],
                                    max_output=sandbox.DEFAULT_MAX_OUTPUT, pass_fds=job["check_fds"],
                                    input_data=(json.dumps(asked) + "\n").encode())
+        lines = [(line, _progress(line, job["nonce"])) for line in r.stderr.splitlines() if line]
+        done = [found for _, found in lines if found is not None]
+        rest = "\n".join(line for line, found in lines if found is None).strip()
         if r.limit == "timeout":
-            fail(f"the mobile check timed out after {job['timeout']}s")
+            total = len(job["urls"]) * len(job["viewports"])
+            fail(f"the mobile check timed out after {job['timeout']}s; {len(done)} of {total} page checks finished",
+                 findings=[f for found in done for f in found])
         elif r.limit or r.returncode:  # a line it may have printed does not count
-            sys.stderr.write(r.reason if r.limit else r.stderr.strip() or f"exit code {r.returncode}")
+            sys.stderr.write(r.reason if r.limit else rest or f"exit code {r.returncode}")
         else:
             sys.stdout.write(r.stdout)
-            sys.stderr.write(r.stderr)
+            sys.stderr.write(rest)
         return 0
     finally:
         _stop(proc)
