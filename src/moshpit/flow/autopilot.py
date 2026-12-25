@@ -107,11 +107,11 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
 
 
 def _gate_stands(c: sqlite3.Connection, pid: str, st: dict) -> bool:
-    """The newest Discovery gate holds the step: while it is open, and after a person withdrew it for as long as the
-    ready verdict it was raised on is there."""
+    """The newest Discovery gate holds the step: while it is open, and after it was withdrawn or rejected for as long
+    as the ready verdict it was raised on is there. A reject is stored before that verdict is cleared."""
     g = c.execute("SELECT id, status FROM approval WHERE project_id = ? AND gate = 'phase' AND"
                   " json_extract(payload, '$.phase_id') = 'discovery' ORDER BY rowid DESC LIMIT 1", (pid,)).fetchone()
-    if not g or g["status"] != "withdrawn":
+    if not g or g["status"] not in ("withdrawn", "rejected"):
         return bool(g) and g["status"] == "open"
     return discovery.ready_verdict(st) and not c.execute(
         "SELECT 1 FROM audit_event WHERE project_id = ?1 AND action = 'wrote verdict' AND id > (SELECT id FROM"
