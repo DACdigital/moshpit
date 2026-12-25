@@ -4,6 +4,7 @@ from functools import partial
 import contextlib
 import json
 import os
+import secrets
 import signal
 import struct
 from pathlib import Path
@@ -281,9 +282,10 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_too
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
     fake = tmp_path / "chrome"
+    seconds = f"31.77{secrets.randbelow(10**9):09d}"  # this run's own: helpers() searches the whole machine
     fake.write_text("#!/bin/sh\n"
                     "trap 'exit 0' TERM\n"
-                    "(trap '' TERM; exec sleep 31.77) &\n"
+                    f"(trap '' TERM; exec sleep {seconds}) &\n"
                     "while true; do sleep 0.1; done\n")
     fake.chmod(0o755)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
@@ -299,7 +301,7 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_too
         found = []
         for d in Path("/proc").iterdir():
             try:
-                if d.name.isdigit() and b"sleep\x0031.77" in (d / "cmdline").read_bytes():
+                if d.name.isdigit() and f"sleep\0{seconds}\0".encode() in (d / "cmdline").read_bytes():
                     found.append(int(d.name))
             except OSError:
                 continue

@@ -277,10 +277,9 @@ def test_a_lead_answer_to_a_stuck_question_is_counted(conn, pid, payload):
 
 
 def test_only_an_answer_or_a_rejection_is_counted(conn, pid):
-    approved = lead_decides(conn, pid, "approve", gate="stuck")
-    assert approved["status"] == "approved"
-    withdrawn = lead_decides(conn, pid)
-    conn.execute("UPDATE approval SET status = 'withdrawn' WHERE project_id = ? AND id = ?", (pid, withdrawn["id"]))
+    for status in ("approved", "withdrawn"):  # approved: a row of an older database
+        done = lead_decides(conn, pid)
+        conn.execute("UPDATE approval SET status = ? WHERE project_id = ? AND id = ?", (status, pid, done["id"]))
     conn.commit()
     assert approvals.crew_answered(conn, pid) == 0
     lead_decides(conn, pid)
