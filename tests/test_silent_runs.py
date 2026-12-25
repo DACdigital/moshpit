@@ -74,34 +74,28 @@ def test_a_silent_run_says_since_when_and_stays_running(env):
     assert note == on_card and note.startswith("no sign of life since ")
 
 
-@pytest.mark.parametrize("wait", ["paused", "gate", "question", "po", "turn over", "usage limit", "done", "ending", "exit reason"])
+HOLDS = {  # what makes a run wait or end: nothing is expected from it
+    "paused": ("paused", True), "gate": ("waiting", 1), "question": ("asks", {"q": None}), "po": ("po_wait", {"P-1"}),
+    "turn over": ("turn_active", False), "done": ("done", True), "ending": ("ending", True),
+    "exit reason": ("exit_reason", "stopped"), "usage limit": None}
+
+
+@pytest.mark.parametrize("wait", list(HOLDS))
 def test_a_run_that_waits_is_not_silent(env, wait):
     e = env
 
     async def go():
         _, live = await started(e)
-        if wait == "paused":
-            live.paused = True
-        elif wait == "gate":
-            live.waiting = 1
-        elif wait == "question":
-            live.asks["q"] = None
-        elif wait == "po":
-            live.po_wait.add("P-1")
-        elif wait == "turn over":
-            live.turn_active = False
-        elif wait == "done":
-            live.done = True
-        elif wait == "ending":
-            live.ending = True
-        elif wait == "exit reason":
-            live.exit_reason = "stopped"
+        if HOLDS[wait]:
+            name, value = HOLDS[wait]
+            before = getattr(live, name)
+            setattr(live, name, value)
         else:
             e.mgr.seats.setdefault(live.seat_key, {"windows": {}})["paused_until"] = e.now + 10 ** 6
         e.now += 500 * 60
         note = e.mgr.silent_note(live)
-        live.asks.clear()
-        live.done, live.ending, live.exit_reason = False, False, None
+        if HOLDS[wait]:
+            setattr(live, name, before)
         await cleanup(e)
         return note
 
