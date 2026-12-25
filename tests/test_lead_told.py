@@ -1,6 +1,5 @@
 """A lead that does not take a message: the verdict is asked again, and a notice that was not delivered is written down."""
 
-import asyncio
 import json
 
 import pytest
@@ -40,7 +39,7 @@ def lead_that_answers_after(f, monkeypatch, refusals, then=lambda: None):
 
 def ask_verdict(f):
     project_state(f, stage="verdict", **DONE)
-    asyncio.run(f.c.app.state.flow._start_verdict(PID))
+    f.c.portal.call(f.c.app.state.flow._start_verdict, PID)
 
 
 def test_the_verdict_is_asked_again_and_the_lead_takes_it(flow, monkeypatch):
@@ -104,7 +103,7 @@ def test_a_stopped_lead_is_asked_once(flow, monkeypatch):
 @pytest.mark.parametrize("refusals, rows", [(100, [("task", {"code": "X"})]), (0, [])])
 def test_a_stuck_task_the_lead_was_not_told_of_is_written_down(flow, monkeypatch, refusals, rows):
     lead_that_answers_after(flow, monkeypatch, refusals)
-    asyncio.run(flow.c.app.state.flow._tell_lead_stuck(PID, "T-1", "it stopped", "Why.", "X"))
+    flow.c.portal.call(flow.c.app.state.flow._tell_lead_stuck, PID, "T-1", "it stopped", "Why.", "X")
     assert audits(flow, "could not tell the lead") == rows
 
 
@@ -136,7 +135,7 @@ def test_a_stuck_notice_that_raises_is_written_down_too(flow, monkeypatch):
         raise RuntimeError("no lead")
 
     monkeypatch.setattr(flow.c.app.state.flow, "_ask_lead", broken)
-    asyncio.run(flow.c.app.state.flow._tell_lead_stuck(PID, "T-1", "it stopped", "Why.", "X"))
+    flow.c.portal.call(flow.c.app.state.flow._tell_lead_stuck, PID, "T-1", "it stopped", "Why.", "X")
     assert audits(flow, "could not tell the lead") == [("task", {"code": "X"})]
 
 
