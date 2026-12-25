@@ -91,7 +91,7 @@ def _is_test(words: list[str]) -> bool:
 
 def _is_wait(words: list[str]) -> bool:
     name = words[0].rsplit("/", 1)[-1] if words else ""
-    return name == "sleep" or tuple(words[:3]) in _CI or words[:2] == ["glab", "ci"]
+    return name == "sleep" or tuple(words[:3]) in _CI or tuple(words[:2]) == ("glab", "ci")
 
 
 def _sets_up(words: list[str]) -> bool:
