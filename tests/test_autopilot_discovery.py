@@ -612,6 +612,7 @@ def test_the_lead_rejects_what_the_crew_can_repair(ready):
     role = template_role("lead")
     assert "reject the gate: the reason names each failed check and what to change" in role
     assert "Escalate only what a person must decide" in role
+    assert "If a check fails again after you rejected the gate for it, escalate." in role
     advance(f)
     turns = {"analyst": [], "architect": []}
 
