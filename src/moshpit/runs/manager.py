@@ -1663,7 +1663,7 @@ class RunManager:
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
             merging: list[str] = []
-            folder = task["worktree_path"] if task else None
+            folder = task.get("worktree_path") if task else None
             if folder and Path(folder).resolve() != Path(project["repo_path"]).resolve():  # never the main folder
                 merging = merge_commands.added(c, e.project_id, role["id"], setup["mode"], setup["tools"],
                                                project["main_branch"])
