@@ -2307,6 +2307,8 @@ class RunManager:
         if live.paused:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
+        if live.role_id == "architect" and self.flow:
+            self.flow.on_architect_turn_end(live.project_id)
         if live.done:
             await self._complete(live)
             self._design_turn_over(live, settled, failed)

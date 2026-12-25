@@ -169,6 +169,7 @@ class FlowService:
         self.feasibility_delay_s = feasibility_delay_s  # wait after the last saved screen before the architect checks it
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
+        self._feas_lost: set[tuple[str, int]] = set()  # asks the architect was too busy for
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
@@ -1163,6 +1164,19 @@ class FlowService:
                 autopilot.try_failed(c, pid, "design", run_id, reason)
                 c.commit()
 
+    async def _advance(self, pid: str) -> None:
+        try:
+            await autopilot.advance(self, pid)
+        except Exception:  # the next call tries again; the step is read from the database, so it is not stored
+            log.exception("the next step of %s failed", pid)
+
+    def on_architect_turn_end(self, pid: str) -> None:
+        """The architect is free: a request it was too busy for is made again, and the flow goes on."""
+        for key in [k for k in self._feas_lost if k[0] == pid]:
+            self._feas_lost.remove(key)
+            self._schedule_feasibility(*key)
+        self._later(self._advance, pid)
+
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""
         with self.conn() as c:
@@ -1213,7 +1227,10 @@ class FlowService:
         async def later():
             await asyncio.sleep(self.feasibility_delay_s)
             self._feas.pop(key, None)
-            await self.request_feasibility(pid, version)
+            with contextlib.suppress(GateError):  # AGENT_BUSY: its start is still queued
+                if await self.request_feasibility(pid, version):
+                    return
+            self._feas_lost.add(key)
 
         t = asyncio.create_task(later())
         self._feas[key] = t
@@ -1306,9 +1323,10 @@ class FlowService:
         self._note_design_start(pid)
         return {"version": new, "run_id": run_id, "comments_sent": len(open_c)}
 
-    def _next_version(self, pid: str) -> int:
+    def _next_version(self, pid: str, *, by_moshpit: bool = False) -> int:
         with self.conn() as c:
-            return design.next_version(c, self.bus, self.project(c, pid), actor_id=self.actor)
+            who = ("moshpit", "moshpit") if by_moshpit else ("human", self.actor)
+            return design.next_version(c, self.bus, self.project(c, pid), actor_type=who[0], actor_id=who[1])
 
     def approve_design(self, c, pid: str, version: int | None, *, no_note: str | None = None) -> dict:
         db.begin_write(c)  # two callers cannot raise two gates, and a screen write sees this one or is seen here

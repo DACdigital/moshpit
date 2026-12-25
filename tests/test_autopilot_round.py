@@ -102,8 +102,8 @@ def test_a_saved_screen_starts_no_timer_in_the_flow(auto):
     f = auto
     f.c.app.state.flow.feasibility_delay_s = 0
     finish(f)
-    assert f.sql("SELECT 1 FROM run r JOIN agent a ON a.id = r.agent_id AND a.project_id = r.project_id"
-                 " WHERE a.role_id = 'architect'") == [] and asked(f) == []
+    f.until(lambda: not f.c.app.state.flow.background, "nothing left to run")  # a timer would be here
+    assert asked(f) == []
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -111,7 +111,7 @@ def test_a_request_to_a_busy_architect_is_made_again_when_it_is_free(flow, monke
     f = flow
     monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", on)
     f.c.app.state.flow.feasibility_delay_s = 0
-    sql_now(f, "UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")  # the architect's start is queued
+    sql_now(f, "UPDATE project SET max_parallel_agents = 2 WHERE id = 'demo'")  # with the lead: the architect's start is queued
     first, second = threading.Event(), threading.Event()
 
     async def two_screens(client, text, tools):
@@ -131,3 +131,23 @@ def test_a_request_to_a_busy_architect_is_made_again_when_it_is_free(flow, monke
     run = f.sql("SELECT id FROM run ORDER BY rowid DESC LIMIT 1")[0]["id"]
     f.ok(f.post(f"/runs/{run}/stop"), 202)  # its slot goes to the architect
     f.until(lambda: len(asked(f)) == 2, "asked again")
+    f.until(lambda: not f.c.app.state.flow.background, "and no more after the architect's turn")
+    assert len(asked(f)) == 2
+
+
+def test_a_request_that_went_out_is_not_made_again(flow):
+    f = flow
+    f.c.app.state.flow.feasibility_delay_s = 0
+    architect_notes(f)
+    started_by_a_person(f, draws)
+    f.until(lambda: not f.c.app.state.flow.background, "quiet after the architect's turn")
+    assert len(asked(f)) == 1
+
+
+def test_a_step_that_fails_at_the_wake_up_is_logged(auto, caplog):
+    f = auto
+    architect_notes(f)
+    finish(f)
+    sql_now(f, "CREATE TRIGGER no_gate BEFORE INSERT ON approval BEGIN SELECT RAISE(ABORT, 'no'); END")
+    advance(f)
+    f.until(lambda: "the next step of demo failed" in caplog.text, "logged")
