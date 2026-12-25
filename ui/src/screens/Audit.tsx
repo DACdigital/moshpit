@@ -83,7 +83,8 @@ const APPROVER: Record<string, string> = { person: 'a person', lead: 'the lead a
 
 function DecidedBy({ by }: { by?: { kind: string; id?: string | null } }) {
   if (!by || !APPROVER[by.kind]) return null  // old rows name nobody: say nothing
-  return <div className="muted" style={{ fontSize: 12 }}>decided by {APPROVER[by.kind]}{by.id && ` (${by.id})`}</div>
+  const covered = by.kind === 'policy' && by.id?.startsWith('D-')  // a gate that a recorded decision covers
+  return <div className="muted" style={{ fontSize: 12 }}>decided by {covered ? `moshpit (covered by ${by.id})` : <>{APPROVER[by.kind]}{by.id && ` (${by.id})`}</>}</div>
 }
 
 function Actor({ type, id, detail }: { type: string; id: string; detail: ReturnType<typeof useProject>['detail'] }) {

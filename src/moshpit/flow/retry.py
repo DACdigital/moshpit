@@ -46,7 +46,7 @@ def lead_retries(c: sqlite3.Connection, pid: str, tid: str) -> int:
                        " AND object_id = ? ORDER BY id DESC", (pid, tid)):
         if _by_a_person(r):
             break
-        n += r["action"] == "review retried" and r["actor_type"] == "agent"
+        n += r["action"] == "review retried"
     return n
 
 

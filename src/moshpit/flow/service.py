@@ -3563,7 +3563,7 @@ class FlowService:
                 try:  # likewise: the sign stands, say the note was not saved
                     with self._step_guard(c, pid, a, "signing note", "the decision was not saved", repo=p["repo_path"],
                                           rel=po.FILE, kept=KEPT):
-                        d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks",
+                        d = self._add_decision(c, p, f"Signing the {phase} gate: notes and picks",
                                                a["decision_note"].strip(),
                                                by=po.answered_by(a),
                                                asked_by="moshpit", approval_id=a["id"])
