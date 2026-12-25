@@ -7,7 +7,7 @@ word cap; the boundaries, the worker, approval and decision caps, the line clip 
 covered there."""
 
 from moshpit.handoff import (APPROVAL_LIMIT, DECISION_LIMIT, LINE_CHARS, NOTES_WORDS, STEP_LIMIT, TASK_LIMIT,
-                             TEXT_CHARS, WORKER_LIMIT, build_handoff)
+                             TEXT_CHARS, WORKER_LIMIT, build_handoff, clip)
 from tests.test_lead import env  # noqa: F401  (env is a fixture)
 
 CUT = "- [cut: the file is too long. Ask moshpit for the rest.]"
@@ -155,6 +155,12 @@ def test_a_long_line_is_clipped_and_a_short_line_is_not(env):
     assert f"- {short_id} [building] Short one (branch task/{short_id})" in text
 
 
+def test_clip_keeps_a_line_at_the_limit_whole_and_clips_one_over():
+    assert clip("x" * (LINE_CHARS - 1)) == "x" * (LINE_CHARS - 1)
+    assert clip("x" * LINE_CHARS) == "x" * LINE_CHARS
+    assert clip("x" * (LINE_CHARS + 1)) == "x" * (LINE_CHARS - 1) + "…"
+
+
 # the whole file -----------------------------------------------------------------------------------
 
 def test_a_file_over_text_chars_is_cut_at_the_last_line_before_the_limit(env):
@@ -167,10 +173,14 @@ def test_a_file_over_text_chars_is_cut_at_the_last_line_before_the_limit(env):
         env.task(f"task {i} " + "x" * 400, status="building")
     for i in range(APPROVAL_LIMIT + 1):
         as_approval(env, f"AP-{i + 1}")
-    text = handoff(env, reason="r" * 3000)
+    text = handoff(env, reason="r" * 3000, notes="keep this note")
     assert CUT in text
+    assert "keep this note" in text.split(CUT, 1)[1]  # the notes follow the cut marker
     kept = text.split(CUT, 1)[0].rstrip("\n")
-    assert TEXT_CHARS - (LINE_CHARS + 60) <= len(kept) <= TEXT_CHARS  # cut at the limit, at a line boundary
+    full = handoff(env).split("\n")  # the same state with a short reason: no cut, every line whole
+    last = kept.split("\n")[-1]
+    assert last in full  # the last kept line is whole, not a fragment
+    assert len(kept) + 1 + len(full[full.index(last) + 1]) > TEXT_CHARS  # the next line would not fit
     assert "- A-01 (" in kept  # the start of the file is kept
     assert "## Decisions" not in text  # the end of the file is cut away
 
