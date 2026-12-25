@@ -44,24 +44,28 @@ def _drawn(page):
 
 def _open_holding(page, url, names):
     """Open the home page with these answers held back, and wait until the list of passes is in."""
-    held = {name: [] for name in names}
+    held, released = {name: [] for name in names}, set()
+
+    def hold(name):  # once released, a later request is answered at once: none is left waiting
+        page.route(LATE[name], lambda r: _answer(name, r) if name in released else held[name].append(r))
+
     for name in names:
-        page.route(LATE[name], held[name].append)
+        hold(name)
     with page.expect_response("**/approvals?*") as listed:
         page.goto(f"{url}/#/p/{DEMO_ID}")
     listed.value.finished()
     page.locator(".side .ver" if "overview" not in names else "h1").first.wait_for(state="attached")
     _drawn(page)
-    return held
+    return held, released
 
 
-def _release(page, held, name):
+def _release(page, held, released, name):
     assert held[name], f"the page did not ask for the {name}"
     with page.expect_response(LATE[name]) as answer:
+        released.add(name)
         for route in held[name]:
             _answer(name, route)
     answer.value.finished()
-    page.unroute(LATE[name])  # a later request goes to the server
     if name in ABOVE:
         page.locator(ABOVE[name][1]).wait_for()
     _drawn(page)
@@ -83,10 +87,10 @@ def test_a_button_of_a_pass_does_not_move_when_late_data_arrives(browser, served
     url, _ = served
     page = browser.new_page(viewport=SIZES[size])
     try:
-        held = _open_holding(page, url, LATE)
+        held, released = _open_holding(page, url, LATE)
         seen = [_place(page)]
         for name in [*sorted(ABOVE, key=lambda n: n == last), *ELSEWHERE]:
-            _release(page, held, name)
+            _release(page, held, released, name)
             seen.append(_place(page))
         assert seen[-1] is not None
         assert [place for place in seen if place not in (None, seen[-1])] == []
@@ -118,7 +122,7 @@ def test_a_person_can_see_the_passes_when_an_answer_never_comes(browser, served,
     url, _ = served
     page = browser.new_page(viewport=SIZES[size])
     try:
-        held = _open_holding(page, url, [hung])
+        held, released = _open_holding(page, url, [hung])
         way_out = page.get_by_role("button", name="Show approvals now")
         way_out.wait_for()
         assert _approve(page).count() == 0
@@ -159,5 +163,17 @@ def test_no_pass_waiting_leaves_no_empty_box(browser, served, tmp_path, size):  
         _drawn(page)
         assert page.get_by_role("heading", name=re.compile("Backstage passes")).count() == 0
         assert page.get_by_text("No passes waiting").count() == 0 and page.locator("article.pass").count() == 0
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_a_list_of_passes_that_cannot_be_loaded_says_so(browser, served, size):  # noqa: F811
+    url, _ = served
+    page = browser.new_page(viewport=SIZES[size])
+    try:
+        page.route("**/approvals?waiting*", lambda route: route.fulfill(status=500, body="no"))
+        page.goto(f"{url}/#/p/{DEMO_ID}")
+        page.get_by_text("Could not load passes.").wait_for()
     finally:
         close_page(page)
