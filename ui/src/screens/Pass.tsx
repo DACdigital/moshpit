@@ -205,6 +205,7 @@ function RoleChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
     <div className="promptchange">
       <p className="detail">Proposed by {by ? `${by.stage_name} (${by.id})` : a.agent_id}. Approve saves .moshpit/roles/{p.id}.md in the project repo.</p>
       {why.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Only you can approve this: {why.join('; ')}.</div>}
+      {p.base && <p className="detail">A run that is live now keeps the old rights until its next session. The settings are written anew, so comments in them are lost.</p>}
       <Diff text={p.diff} />
     </div>
   )
