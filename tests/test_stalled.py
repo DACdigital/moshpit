@@ -570,7 +570,7 @@ def test_a_planner_that_waits_for_an_answer_has_the_spec_and_takes_no_new_start(
     assert draft_card(f) is None
     assert f.post("/specs/R-1/ask").json()["error"]["code"] == "SPEC_WITH_PLANNER"
     r = f.post("/planning/start")
-    assert (r.status_code, r.json()["error"]["code"]) == (409, "PLANNER_ASKS")
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "PLANNER_ASKS_PO")  # listed in the PO inbox
     assert "waits for an answer" in r.json()["error"]["message"]
     assert len(planner_turns(f)) == turns and f.sql(OPEN_SPEC) == []
 

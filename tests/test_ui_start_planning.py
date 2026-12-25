@@ -10,7 +10,7 @@ import threading
 import pytest
 
 from tests.command_store import set_command
-from tests.fakes import init_msg
+from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 from tests.test_ui_resume import DESKTOP, DIST, PHONE, browser  # noqa: F401  (browser is a fixture)
 from tests.ui_routes import close_page, pump
@@ -18,7 +18,13 @@ from tests.waiting import until
 
 
 @pytest.fixture
-def base(tmp_path, repo, monkeypatch):
+def base(served):
+    return served[0]
+
+
+@pytest.fixture
+def served(tmp_path, repo, monkeypatch):
+    """The server's address, its environment and its app."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     import uvicorn
@@ -44,7 +50,7 @@ def base(tmp_path, repo, monkeypatch):
     t = threading.Thread(target=srv.run, daemon=True)
     t.start()
     until(lambda: srv.started, "the test server started", observe=lambda: f"started={srv.started}")
-    yield f"http://127.0.0.1:{port}"
+    yield f"http://127.0.0.1:{port}", e, app
     srv.should_exit = True
     t.join(timeout=5)
     e.close()
@@ -100,15 +106,36 @@ def next_with(page, do, until_=lambda: False, **action):
 
 
 
-def test_a_planner_that_waits_for_an_answer_is_linked_from_the_card(browser, base):  # noqa: F811
+QUESTION = "Do sums round up or down?"
+
+
+@pytest.mark.parametrize("tool,heading", [("ask_po", "inbox"), ("ask", "approvals")], ids=["moshpit_ask_po", "moshpit_ask"])
+def test_a_planner_that_waits_for_an_answer_is_linked_from_the_card(browser, served, tool, heading):  # noqa: F811
+    base, e, app = served
+    app.state.runs.ask_wait_s = 0.05  # nobody answers in time: the turn ends with the question open
+
+    async def planner(client, text):
+        tools = client.options.mcp_servers["moshpit"]["tools"]
+        yield init_msg()
+        if tool == "ask_po":
+            await tools.ask_po(QUESTION, "The spec does not say.", ["up", "down"], "up", True)
+        else:
+            await tools.ask(QUESTION, ["up", "down"], "up")
+        yield result_msg()
+
+    e.sdk.behavior = planner
     page = open_home(browser, base)
-    page.route("**/planning/start", lambda r: r.fulfill(
-        status=409, content_type="application/json",
-        body=json.dumps({"error": {"code": "PLANNER_ASKS", "message": "the planner waits for an answer"}})))
     move(page).get_by_role("button", name="Start planning").click()
+    until(lambda: any(not run.turn_active and (run.po_wait or run.asks) for run in list(app.state.runs.live.values())),
+          "the planner asked and ended its turn", pump=pump(page))
+    next_with(page, "plan")  # the card with the button, over a real planner that waits
+    move(page).get_by_role("button", name="Do it").click()
     move(page).get_by_text("the planner waits for an answer").wait_for()
-    link = move(page).get_by_role("link", name="See what it asks")
-    assert link.get_attribute("href") == "#/p/demo/approvals"
+    move(page).get_by_role("link", name="See what it asks").click()
+    page.wait_for_url(f"**/#/p/demo/{heading}")
+    if tool == "ask":  # Approvals lists a person's questions as one line that leads to them
+        page.get_by_role("link", name="1 agent question waits for your answer in Open questions").click()
+    page.get_by_text(QUESTION).first.wait_for()
     close_page(page)
 
 @pytest.mark.parametrize("do,path,reply,said", [
