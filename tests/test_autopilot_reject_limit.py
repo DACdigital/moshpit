@@ -1,6 +1,8 @@
 """The lead may reject the Discovery gate of an autonomous project three times in a row. Then moshpit starts no new
 round, raises no new gate, says why and waits for a person."""
 
+import subprocess
+import sys
 import threading
 from functools import partial
 
@@ -216,3 +218,9 @@ def test_another_give_up_is_not_shown_to_a_supervised_project(crew):
         discovery.set_state(c, f.c.app.state.flow.project(c, "demo"), f.c.app.state.flow.bus, stage="working")
     f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
     assert f.get("/next").json()["action"]["title"] != "moshpit stopped trying"
+
+
+@pytest.mark.parametrize("first", ["moshpit.digest", "moshpit.gates.approvals", "moshpit.flow.autopilot"])
+def test_each_of_the_modules_that_import_each_other_can_be_imported_first(first):
+    r = subprocess.run([sys.executable, "-c", f"import {first}"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

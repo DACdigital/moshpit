@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 from moshpit import audit, stops
 from moshpit.flow import discovery
-from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
 
@@ -101,6 +100,7 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
 
 def rejected_out(c: sqlite3.Connection, pid: str) -> bool:
     """The lead has used up its rejects of the Discovery gate: only a person takes the next step."""
+    from moshpit.gates import approvals  # not at import time: the gates import this module
     return approvals.lead_rejects(c, pid, "discovery")[0] >= DISCOVERY_REJECTS
 
 
