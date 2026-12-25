@@ -11,7 +11,8 @@ from moshpit.flow import discovery, po
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
-from tests.test_advisor import build  # noqa: F401  (build and env are fixtures)
+from moshpit.workers.mcp import build_tools
+from tests.test_advisor import CHECK, READ, build  # noqa: F401  (build and env are fixtures)
 from tests.test_lead import Crew, env, lead_agent  # noqa: F401
 
 LEAD = "A-01"
@@ -180,6 +181,20 @@ def test_the_advisors_fields_reach_the_gate(build, stated):
         with pytest.raises(GateError) as e:
             f.c.portal.call(decide)
         assert e.value.code == "GOES_TO_A_PERSON"
+
+
+def test_the_two_fields_get_through_the_advisors_tool(build):
+    f = build
+
+    async def propose(client, text, tools):
+        if text.startswith("Advisor check"):
+            tool = next(t for t in build_tools(tools, role_id="advisor") if t.name == "moshpit_propose")
+            await tool.handler({**PLAIN, "cost_change": "less", "touches": ["model"]})
+            await tools.advisor_report(READ, CHECK, "advice given")
+    f.script.on["advisor"] = propose
+    f.ok(f.post("/advisor", {}), 201)
+    a = f.until(lambda: f.get("/inbox").json()["proposals"], "a proposal")[0]
+    assert (a["payload"]["cost_change"], a["payload"]["touches"]) == ("less", ["model"])
 
 
 def test_supervised_mode_asks_the_person_and_the_lead_cannot_decide(env):
