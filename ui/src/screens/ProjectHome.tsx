@@ -217,6 +217,8 @@ function notOnGithub({ ahead, looked }: NonNullable<Next['github_main']>): strin
   return `The project's main has ${ahead} ${ahead === 1 ? 'commit that is' : 'commits that are'} not on GitHub.`
 }
 
+const HERE = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)  // the server takes the look only from there
+
 /** How far the project's main is ahead of GitHub's, and a look at GitHub's main now. */
 function GithubMain({ pid, main, onDone }: { pid: string; main: NonNullable<Next['github_main']>; onDone: () => void }) {
   const [said, setSaid] = useState<string | null>(null)
@@ -234,7 +236,8 @@ function GithubMain({ pid, main, onDone }: { pid: string; main: NonNullable<Next
     <section className="card" aria-label="GitHub's main" style={{ marginTop: 14 }}>
       <p className="detail">{notOnGithub(main)}</p>
       {said && <p className="detail" role="status">{said}</p>}
-      <button className="btn btn-line btn-sm" disabled={busy} onClick={go}>Look at GitHub now<Icon name="refresh" /></button>
+      <button className="btn btn-line btn-sm" disabled={busy || !HERE} onClick={go}>Look at GitHub now<Icon name="refresh" /></button>
+      {!HERE && <p className="detail">Only on the computer that runs moshpit</p>}
     </section>
   )
 }

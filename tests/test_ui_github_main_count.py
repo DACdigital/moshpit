@@ -80,7 +80,7 @@ def test_on_another_computer_the_button_is_off_and_says_why(browser, app_url):  
     def answer(route):
         if "/events" in route.request.url:
             return route.abort()
-        r = route.fetch(url=route.request.url.replace(there, here))
+        r = route.fetch(url=route.request.url.replace(there, here), headers={"origin": here})  # the server wants both to agree
         if route.request.url.endswith("/next"):
             return route.fulfill(response=r, body=json.dumps(r.json() | {"github_main": {"ahead": 2, "looked": True}}))
         return route.fulfill(response=r)
