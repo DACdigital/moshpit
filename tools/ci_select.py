@@ -25,7 +25,7 @@ RUNS_ALL = (".github/workflows/*", ".python-version", "pyproject.toml", "uv.lock
             "tools/ci_select.py", "tools/select_tests.py")  # `*` matches across folders
 EXTRA_GUARDS = ("tests/test_guard_mutation.py",)  # a guard test too slow for the local prepush list
 # One job with this many test files has taken up to 14 minutes, about as long as one of the three parts of the whole
-# suite (9 to 13 minutes); 92 files and more have taken up to 20.
+# suite (9 to 13 minutes); 92 files and more have taken up to 21.
 ONE_JOB_FILES = 80
 SAFE_NAME = re.compile(r"tests/[\w./-]+")  # the job passes the names through a shell
 
