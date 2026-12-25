@@ -3,14 +3,13 @@
 import json
 import sqlite3
 
-from moshpit import run_time
+from moshpit import commands, run_time
 
 
 def _commands(conn: sqlite3.Connection, pid: str) -> list[list[str]]:
     """The project's accepted commands that test or check."""
-    rows = conn.execute("SELECT argv FROM project_command WHERE project_id = ? AND (name IN ('test','acceptance')"
-                        " OR name LIKE 'eval:%')", (pid,)).fetchall()
-    return [json.loads(r["argv"]) for r in rows]
+    return [c["argv"] for c in commands.accepted(conn, pid)
+            if c["argv"] and (c["name"] in ("test", "acceptance") or c["name"].startswith("eval:"))]
 
 
 def _waits(conn: sqlite3.Connection, pid: str, run_id: str) -> list[run_time.Wait]:

@@ -81,6 +81,7 @@ def test_older_runs_are_filled_with_gates_pauses_and_a_restart(env):
     assert stored(env, "auto") == [(20, "thinking"), (10, "idle")]
     assert stored(env, "cut") == [(20, "thinking"), (40, "server_stopped")]
     assert stored(env, "paused") == [(10, "thinking"), (30, "idle"), (30, "crew_paused"), (30, "idle")]
+    run_time_store.store(env.conn, "demo", "live")
     assert stored(env, "live") == []
 
 
@@ -102,3 +103,12 @@ def test_the_stored_split_holds_no_command_file_name_or_text(env):
     rows = env.q("SELECT * FROM run_time")
     assert [r["kind"] for r in rows] == ["thinking", "tests", "thinking"]
     assert "secret" not in str(rows)
+
+
+def test_an_accepted_project_command_counts_as_tests(env):
+    env.conn.execute("INSERT INTO project_command (project_id, name, argv, set_by, set_at, created_at)"
+                     " VALUES ('demo', 'test', '[\"just\", \"verify\"]', 'x', 't', 't')")
+    old_run(env, "r", 30, [(10, "tool_call", {"id": "a", "name": "Bash", "input": {"command": "just verify"}}),
+                           (30, "tool_result", {"id": "a", "summary": ""})])
+    run_time_store.fill_missing(env.conn, "demo")
+    assert stored(env, "r") == [(10, "thinking"), (20, "tests")]
