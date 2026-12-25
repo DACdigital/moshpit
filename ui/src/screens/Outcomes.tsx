@@ -88,7 +88,7 @@ function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
 function ScenarioCard({ s }: { s: ScenarioView }) {
   const shot = s.evidence.screenshot[s.evidence.screenshot.length - 1]
   return (
-    <article className={`card scenario ${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
+    <article className={`card scenario s-${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
       <div className="row wrap">
         <span className={`verdict ${s.status === 'pass' ? 'approved' : s.status === 'fail' ? 'rejected' : 'open'}`}>
           <Icon name={s.status === 'pass' ? 'check' : s.status === 'fail' ? 'x' : 'clock'} />{s.status === 'not-run' ? 'not run' : s.status}
