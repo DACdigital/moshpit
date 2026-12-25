@@ -600,3 +600,33 @@ def test_a_cut_of_an_idle_run_holds_nothing(ready):
     f.until(lambda: not mgr.role_busy("demo", "analyst"), "idle")
     f.ok(f.post(f"/runs/{run}/interrupt"), 202)
     assert held_by(f) is None and not mgr.live["demo", run].cut_by_person
+
+
+def test_a_cut_on_its_way_holds_the_gate(ready, monkeypatch):
+    f = ready
+    mgr, run = f.c.app.state.runs, f.c.app.state.flow.live_run("demo", "analyst")
+    release, turns = threading.Event(), []
+    reached, answer = threading.Event(), threading.Event()
+
+    async def first_held(client, text, tools):
+        turns.append(text)
+        await hold_open(release)
+
+    f.script.on["analyst"] = first_held
+    real = mgr.adapter.interrupt
+
+    async def slow(handle):
+        reached.set()
+        await hold_open(answer)
+        await real(handle)
+
+    f.ok(f.post("/discovery/messages", {"text": "One more thing.", "to": "analyst"}), 202)
+    f.until(lambda: turns, "the turn")
+    monkeypatch.setattr(mgr.adapter, "interrupt", slow)
+    cut = f.c.portal.start_task_soon(mgr.interrupt, "demo", run)
+    assert reached.wait(10)
+    release.set()  # the turn ends before the CLI has answered the cut
+    f.until(lambda: not mgr.role_busy("demo", "analyst"), "the turn is over")
+    assert step(f) is None and gates(f) == []
+    answer.set()
+    cut.result(10)

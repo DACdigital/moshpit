@@ -75,6 +75,8 @@ def test_the_third_reject_in_a_row_ends_the_rounds(crew):
     limit(f)
     quiet(f)
     assert "that was the last round. The lead's last words: Too wide" in gave_up(f)[0]
+    card = f.get("/next").json()["action"]
+    assert card["title"] == "moshpit stopped trying" and "last words: Too wide" in card["detail"]
     advance(f)
     assert len(gave_up(f)) == 1 and "3 times" in gave_up(f)[0] and "last round" in gave_up(f)[0]
     assert notes(f) == 2 and len(gates(f)) == 3 and count(f, "design") == 0
