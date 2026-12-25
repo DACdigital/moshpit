@@ -1283,8 +1283,16 @@ class FlowService:
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
         def commit() -> str | None:
             with self.conn() as c:
-                return task_push.run_commit(c, self.project(c, pid), tid, run_id=run_id, is_last=lambda: (
-                    self.get_mgr().task_run.get((pid, tid), run_id) == run_id))
+                p = self.project(c, pid)
+
+                def is_last() -> bool:
+                    return self.get_mgr().task_run.get((pid, tid), run_id) == run_id
+                try:
+                    self._take_over(c, p, tid)  # also when the push is off: later steps read the branch too
+                except GateError as e:
+                    task_push.not_taken_over(c, p, tid, run_id=run_id, code=e.code, text=e.message, is_last=is_last)
+                    return None
+                return task_push.run_commit(c, p, tid, run_id=run_id, is_last=is_last)
 
         def work() -> dict:
             assert sha
@@ -1336,7 +1344,8 @@ class FlowService:
             tasks.publish_task(self.bus, pid, task)
 
     async def stop_pushes(self) -> None:
-        """The server stops: the git call of a push is killed, and the push is stored for the next start."""
+        """The server stops: the git call of a push is killed, and the push is stored for the next start. One whose commit
+        was not read yet is not stored: the next run of the task takes the branch over and pushes."""
         self._stopping.set()
         pushes = [t for t in self.background if getattr(t.get_coro(), "__name__", "") == "_push_task"]
         if pushes:
@@ -1376,6 +1385,10 @@ class FlowService:
                                  (pid, tid)).fetchone():
                     return
                 p, t = self.project(c, pid), tasks.get(c, pid, tid)
+                try:
+                    self._take_over(c, p, tid)
+                except GateError:  # in the audit log; the comments keep waiting for a reply
+                    return
                 sha = (git(p["repo_path"], "rev-parse", "--short", f"refs/heads/{t['branch']}", check=False).stdout or "").strip()
                 if sha:
                     out = review_post.reply_fixed(c, pid, tid, sha, t["branch"], self.forge_for(p, tid),
