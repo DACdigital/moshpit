@@ -102,7 +102,7 @@ def _sets_up(words: list[str]) -> bool:
     plain = [a for a in words[1:] if not a.startswith(("-", "+"))]
     if not plain:
         return name in _PACKAGE_MANAGERS or name == "make"  # a bare `yarn` installs, a bare `make` builds
-    if name == "npm" and plain[:1] == ["ci"]:  # npm's own install; `make ci` and `npm run ci` are checks
+    if name in ("npm", "pnpm", "bun") and plain[:1] == ["ci"]:  # their own install; `make ci` and `npm run ci` are checks
         return True
     return name in _BUILD_TOOLS and any(a.split(":")[0] in _BUILD_WORDS for a in plain[:3])
 
