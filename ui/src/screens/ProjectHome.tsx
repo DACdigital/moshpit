@@ -105,9 +105,9 @@ export default function ProjectHome() {
   const passes = (appr.data?.items ?? []).filter((a) => a.merge_retry || (a.status === 'open' && a.mode === 'human' && !isOpenQuestion(a)))
   // one line for each way the work goes while questions wait, with the screen where they are answered
   const held = new Map([
-    ...(inbox.data?.questions ?? []).map((a) => [waitLine(a, detail), 'inbox'] as const),
-    ...asks.map((a) => [waitLine(a, detail), 'questions'] as const),
-  ])
+    ...(inbox.data?.questions ?? []).map((a) => ({ line: waitLine(a, detail), screen: 'inbox', name: 'Inbox' })),
+    ...asks.map((a) => ({ line: waitLine(a, detail), screen: 'questions', name: 'Open questions' })),
+  ].map((h) => [`${h.screen} ${h.line}`, h]))
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
@@ -146,8 +146,8 @@ export default function ProjectHome() {
           <ToCommands detail={act.detail} listed={listed} />
         </section>
       )}
-      {[...held].map(([line, screen]) => line && (
-        <p key={line} className="note" role="note"><Link to={`/p/${pid}/${screen}`}>{line}</Link></p>
+      {[...held].map(([key, h]) => h.line && (
+        <p key={key} className="note" role="note">{h.line} <Link to={`/p/${pid}/${h.screen}`}>{h.name}</Link></p>
       ))}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}

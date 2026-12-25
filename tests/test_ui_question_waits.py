@@ -62,6 +62,36 @@ def test_an_agent_question_says_what_the_work_does(serve, browser, batch, plain,
         close_page(page)
 
 
+def end_the_asking_run(path, role):
+    """Give the open questions to an agent of this role whose run has ended."""
+    conn = db.connect(path)
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ? LIMIT 1",
+                         (DEMO_ID, role)).fetchone()["id"]
+    conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, ended_at, started_at, created_at)"
+                 " VALUES (?,'R-over',?,?,'build','finished',?,?,?)",
+                 (DEMO_ID, db.new_uid(), agent, db.now(), db.now(), db.now()))
+    conn.execute("UPDATE approval SET run_id = 'R-over', agent_id = ? WHERE project_id = ? AND status = 'open'",
+                 (agent, DEMO_ID))
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("role, batch, plain, line", [
+    ("planner", BATCH[:1], (), "The planner's run has ended. A different answer starts it again."),
+    ("backend-dev", BATCH[:1], (), f"The run that asked has ended. {KEPT}"),
+    ("planner", [], ("Which one?",), f"The run that asked has ended. {KEPT}"),
+], ids=["planner-numbered", "other-role", "planner-plain"])
+def test_a_question_of_an_ended_run_says_so(serve, browser, role, batch, plain, line):  # noqa: F811
+    url, path, _ = serve(batch, plain=plain)
+    end_the_asking_run(path, role)
+    page = browser.new_page()
+    try:
+        page.goto(f"{url}/p/{DEMO_ID}/questions")
+        page.locator("article.pass").get_by_text(line).wait_for()
+    finally:
+        close_page(page)
+
+
 def test_a_question_the_lead_holds_says_nothing_about_a_wait(serve, browser):  # noqa: F811
     url, path, _ = serve([])
     raise_po(path, "analyst", blocking=True)
