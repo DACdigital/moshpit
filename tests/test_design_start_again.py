@@ -1,0 +1,124 @@
+"""Start on an existing design version, and a switch to autonomous."""
+
+import threading
+
+import pytest
+
+from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop  # noqa: F401  (flow is a fixture)
+from tests.waiting import WAIT_S, hold_open
+
+
+def test_start_is_refused_while_a_designer_is_still_starting(flow):
+    f = flow
+    mgr = f.c.app.state.runs
+    stop(f, start(f))
+    release, reached, out = threading.Event(), threading.Event(), []
+    real = mgr.adapter.check
+
+    async def held(seat):
+        if not reached.is_set():
+            reached.set()
+            await hold_open(release)
+        return await real(seat)
+
+    mgr.auth_check, mgr.adapter.check = True, held
+    t = threading.Thread(target=lambda: out.append(f.post("/design/start").status_code))
+    t.start()
+    try:
+        assert reached.wait(WAIT_S)
+        r = f.post("/design/start")
+        assert r.status_code == 409 and r.json()["error"]["code"] == "DESIGN_STARTED", r.text
+    finally:
+        release.set()
+        t.join(WAIT_S)
+    assert out == [201]
+
+
+def test_start_works_again_on_a_version_that_was_not_finished(flow):
+    f = flow
+    run = start(f)
+    turn_over(f)
+    r = f.post("/design/start")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "DESIGN_STARTED", r.text  # a designer is up
+    stop(f, run)
+    assert start(f) != run
+    assert f.get("/design").json()["current"] == 1
+    f.until(lambda: len([c for c in f.script.calls if c[0] == "designer"]) == 2, "asked again")
+    assert [c[1] for c in f.script.calls if c[0] == "designer"][-1].startswith("Design for project")
+
+
+def test_start_is_refused_on_a_finished_version(flow):
+    f = flow
+    autonomous(f)
+    run = start(f)
+    f.until(lambda: markers(f), "marked")
+    stop(f, run)
+    r = f.post("/design/start")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "DESIGN_STARTED", r.text
+
+
+@pytest.mark.parametrize("decided", [None, "approve"])
+def test_start_is_refused_on_a_version_with_a_gate(flow, decided):
+    f = flow
+    run = start(f)
+    turn_over(f)
+    stop(f, run)
+    aid = f.ok(f.post("/design/approve"), 201)["approval"]["id"]
+    if decided:
+        f.ok(f.decide(aid, decided))
+    assert f.post("/design/start").status_code == 409
+    assert len([c for c in f.script.calls if c[0] == "designer"]) == 1
+
+
+def test_switching_to_autonomous_marks_a_version_with_screens(flow):
+    f = flow
+    run = start(f)
+    turn_over(f)
+    autonomous(f)
+    assert markers(f) == [("v1", run)]
+
+
+@pytest.mark.parametrize("busy", ["in a turn", "waiting for the PO", "queued"])
+def test_switching_while_the_designer_works_marks_nothing(flow, busy):
+    f = flow
+    release = threading.Event()
+
+    async def works(client, text, tools):
+        await draws(client, text, tools)
+        if busy == "in a turn":
+            await hold_open(release)
+        elif busy == "waiting for the PO":
+            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True)
+
+    f.script.on["designer"] = works
+    run = start(f)
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'wrote mockup'"), "screen")
+    if busy == "waiting for the PO":
+        turn_over(f, "paused")
+    elif busy == "queued":
+        turn_over(f)
+        stop(f, run)
+        f.c.app.state.runs.global_cap = 0  # no free slot
+        start(f)
+    try:
+        autonomous(f)
+        assert markers(f) == []
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("version", ["no version", "no screens", "approved"])
+def test_switching_marks_nothing_without_screens_to_finish(flow, version):
+    f = flow
+    if version != "no version":
+        if version == "no screens":
+            async def talks(client, text, tools):
+                pass
+            f.script.on["designer"] = talks
+        run = start(f)
+        turn_over(f)
+        stop(f, run)
+    if version == "approved":
+        f.ok(f.decide(f.ok(f.post("/design/approve"), 201)["approval"]["id"]))
+    autonomous(f)
+    assert markers(f) == []
