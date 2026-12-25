@@ -28,7 +28,7 @@ from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 log = logging.getLogger(__name__)
 
 FILE = ".moshpit/decisions.md"
-HEAD = "# Decisions\n\nAnswers of the product owner. Newest first. Agents: do not ask these again.\n"
+HEAD = "# Decisions\n\nDecisions of this project, each with who made it. Newest first. Agents: do not ask these again.\n"
 KINDS = ("question", "proposal accepted", "proposal rejected", "gate", "exception", "reorder")
 ENTRY_RE = re.compile(r"^### (D-\d+): (.*)$", re.M)
 FIELDS = {"Answer": "answer", "Kind": "kind", "Asked by": "asked_by", "Answered by": "by", "Approval": "approval_id",

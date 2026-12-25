@@ -436,3 +436,16 @@ def test_the_digests_audit_lines_say_who_a_step_was_decided_by(manual_flow):
     assert [x.split(" step task ")[1] for x in reversed(lines)] == [
         "T-0 decided by person po", f"T-1 decided by lead {LEAD}", "T-2 decided by moshpit (covered by D-1)",
         "T-3 decided by policy moshpit", "T-4"]
+
+
+def test_the_next_write_gives_an_old_decisions_file_the_neutral_header(manual_flow):
+    f = manual_flow
+    old = po.path(f.repo)
+    old.parent.mkdir(exist_ok=True)
+    old.write_text("# Decisions\n\nAnswers of the product owner. Newest first.\n\n### D-1: Old?\n- Answer: Yes\n")
+    with connection(f) as conn:
+        po.add(conn, dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()), "New?", "No", by="human")
+        conn.commit()
+    head = old.read_text().split("###")[0]
+    assert "Decisions of this project, each with who made it." in head and "product owner" not in head
+    assert [d["question"] for d in po.list_decisions(f.repo)] == ["New?", "Old?"]
