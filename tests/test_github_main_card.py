@@ -219,12 +219,13 @@ def test_a_look_between_a_withdraw_and_its_note_keeps_the_note_of_the_new_card(k
     old, note = k.card(), github_main.withdrawn
 
     def late(*args):
-        monkeypatch.setattr(github_main, "withdrawn", note)
-        k.look()
+        with k.flow.conn() as c:
+            github_main.take(c, k.flow.project(c, "demo"))
+        assert k.card()["id"] != old["id"]
         note(*args)
     monkeypatch.setattr(github_main, "withdrawn", late)
     k.decide(old, "withdraw")
-    assert k.card()["id"] != old["id"] and f"Decide {k.card()['id']}." in one(k.page())
+    assert f"Decide {k.card()['id']}." in one(k.page())
 
 
 def by_hand(k, payload, **kw):
