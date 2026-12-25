@@ -41,9 +41,9 @@ LIVE = {
 BUCKET = {"running": "Running", "starting": "Running", "waiting": "Waiting", "paused": "Paused", "stopped": "Paused",
           "done": "Done", "failed": "Failed", "stuck": "Failed"}
 OTHER = {("starting", "queued"): "Queued", ("waiting", "idle"): "Idle"}
-# What the header and the home card say for LIVE: the same numbers as the tabs, except that "idle" counts only agents
-# that are in a run.
-WORDS = "1 running, 1 waiting, 2 paused, 1 idle, 1 queued"
+# What the header and the home card say for LIVE: the same numbers as the tabs. Idle is A-09 and the seven agents that
+# never ran.
+WORDS = "1 running, 1 waiting, 2 paused, 8 idle, 1 queued"
 
 
 def _serve(tmp_path, states, retired=False):
@@ -248,6 +248,7 @@ def test_the_header_and_the_home_card_say_what_the_cards_show(browser, crew_url,
     page = open_crew(browser, base_url, viewport)
     try:
         page.locator(".chip", has_text=WORDS).wait_for()
+        page.get_by_role("tab", name=re.compile(r"^Idle\s*8$", re.IGNORECASE)).wait_for()
         assert page.evaluate("innerWidth") == viewport["width"], "the words made the page wider than the screen"
         page.goto(f"{base_url}/#/")
         page.locator(".stats", has_text=WORDS).wait_for()

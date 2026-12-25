@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
+from moshpit import agent_counts, audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -3232,7 +3232,9 @@ class RunManager:
             cost = c.execute("SELECT COALESCE(SUM(cost_estimate_usd_micro), 0) AS m FROM usage_record"
                              " WHERE project_id = ? AND run_id = ?", (pid, run_id)).fetchone()["m"]
             stale = run_id in self.stale_runs(c, pid)
-        out["state"] = self.run_state(pid, run_id) or ("stale" if stale else out["status"])
+            agent = c.execute("SELECT status, step, started_at FROM agent WHERE project_id = ? AND id = ?",
+                              (pid, out["agent_id"])).fetchone()
+        out["state"] = agent_counts.shown_state(self.run_state(pid, run_id), agent) or ("stale" if stale else out["status"])
         out["cost_estimate_usd_micro"] = cost
         out["events"] = [{k: v for k, v in ev.items() if k not in ("uid", "created_at")} for ev in events]
         return out

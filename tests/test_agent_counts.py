@@ -1,5 +1,6 @@
 """The header, the home card, the crew cards and the runs list count agents the same way: an agent is running,
-waiting for an answer, paused, idle or queued, as its card shows it. A run that waits for a message is idle."""
+waiting for an answer, paused, idle or queued, as its card shows it. A run that waits for a message is idle, and so
+is an agent that never ran."""
 
 from types import SimpleNamespace
 
@@ -18,6 +19,8 @@ KINDS = ("running", "waiting", "paused", "idle", "queued")
 @pytest.fixture
 def env(tmp_path, repo, monkeypatch):
     e = Env(tmp_path, repo, monkeypatch)
+    e.conn.execute("UPDATE agent SET started_at = '2026-01-01T00:00:00Z' WHERE project_id = 'demo'")  # all have run
+    e.conn.commit()
     yield e
     e.close()
 
@@ -49,7 +52,13 @@ def test_an_agent_is_counted_as_its_card_shows_it(env, status, step, expected):
     assert counts(env) == expected
 
 
-def test_a_run_that_waits_for_a_message_is_idle_in_the_count_and_in_the_list(env):
+def test_an_agent_that_never_ran_is_counted_as_idle(env):
+    env.conn.execute("UPDATE agent SET started_at = NULL WHERE project_id = 'demo' AND id = 'A-05'")
+    env.conn.commit()
+    assert counts(env) == only(idle=1)
+
+
+def test_a_run_that_waits_for_a_message_is_idle_in_the_count_the_list_and_the_run(env):
     e = env
 
     async def one_turn(client, text):
@@ -62,11 +71,12 @@ def test_a_run_that_waits_for_a_message_is_idle_in_the_count_and_in_the_list(env
     async def go():
         await e.mgr.start_run("demo", "A-05", tid)
         await e.until(lambda: e.agent("A-05")["step"] == "idle", what="the turn ends")
-        seen = len(e.mgr.live), counts(e), [r["state"] for r in list_runs_data(e.mgr, "demo")["items"]]
+        listed = list_runs_data(e.mgr, "demo")["items"]
+        seen = len(e.mgr.live), counts(e), [r["state"] for r in listed], e.mgr.get_run("demo", listed[0]["id"])["state"]
         await e.mgr.stop_all()
         return seen
 
-    assert run(go()) == (1, only(idle=1), ["idle"])
+    assert run(go()) == (1, only(idle=1), ["idle"], "idle")
 
 
 def test_an_agent_whose_run_has_no_process_is_not_counted(env):
