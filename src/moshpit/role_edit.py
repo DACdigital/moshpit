@@ -147,9 +147,7 @@ def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str
     if not role.prompt:
         raise _bad("prompt: the text of a role must not be empty")
     for value in _strings(role.model_dump()):  # not the file text: YAML writes some characters as escapes
-        if not prompt_edit._plain(value):
-            raise _bad("the role has a control character")
-        if where := prompt_edit._hidden(value):  # the one who decides must see all of it
+        if where := prompt_edit._hidden(value):  # control characters too: the one who decides must see all of it
             raise _bad(f"the role has a character nobody can see: {where}")
     if why := prompt_edit._unshowable(text):
         raise _bad(why)
