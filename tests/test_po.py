@@ -207,6 +207,7 @@ def test_a_new_decision_is_sent_to_the_other_live_runs_of_the_project(build):
 
         runs = {r["agent_id"]: r["id"] for r in f.get("/runs").json()["items"]}
         f.until(lambda: sent(runs["A-06"]), "frontend run told")
+        assert ". Answer (a decision of the person): Yes, at once. Check" in sent(runs["A-06"])[0]["payload"]["text"]
         assert not sent(runs["A-05"])                              # the asker has its own answer message
     finally:
         release.set()
@@ -227,7 +228,7 @@ def test_a_decision_with_a_long_question_is_announced_cut_at_a_word(build):
     try:
         f.ok(f.post("/build/dispatch"))
         q = f.until(lambda: f.get("/inbox").json()["questions"], "question raised")[0]
-        f.ok(f.decide(q["id"], "answer", answer="Yes, at once"))
+        f.ok(f.decide(q["id"], "answer", answer="Yes, at once. " + "and more " * 200))
 
         def told(run_id):
             evs = f.get(f"/runs/{run_id}").json()["events"]
@@ -238,7 +239,9 @@ def test_a_decision_with_a_long_question_is_announced_cut_at_a_word(build):
         f.until(lambda: told(runs["A-06"]), "frontend run told")
         text = told(runs["A-06"])[0]["payload"]["text"]
         assert text.endswith(". Check whether it changes your task.")
-        title = text[len("New decision D-1: "):-len(". Check whether it changes your task.")]
+        answer = text[text.index(". Answer (a decision of the person): "):]
+        assert "(cut, read the decision D-1" in answer and len(answer) < 1200
+        title = text[len("New decision D-1: "):text.index(". Answer (")]
         assert title.endswith("(cut, see D-1)")
         assert len(title) <= 120
         kept = title[:-len(" (cut, see D-1)")]
