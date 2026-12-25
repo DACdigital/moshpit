@@ -140,16 +140,17 @@ def test_a_yes_during_a_look_raises_no_second_card(k, monkeypatch):
     assert k.has(sha) and k.cards() == [] and k.cards("withdrawn") == [] and k.page() == []
 
 
-def test_an_approval_counts_only_for_the_change_the_person_saw(k):
+@pytest.mark.parametrize("name", [SETUP, "package.json"])
+def test_an_approval_counts_only_for_the_change_the_person_saw(k, name):
     """The same commit on GitHub, but the project changed another line of that file since: the result is another."""
     lines = [f"line {n}\n" for n in range(9)]
-    k.on_github(SETUP, "".join(lines))
+    k.on_github(name, "".join(lines))
     k.look_now()
     k.decide(k.card())
-    k.on_github(SETUP, "".join([*lines[:8], "GitHub\n"]))
+    k.on_github(name, "".join([*lines[:8], "GitHub\n"]))
     k.look_now()
     first = k.card()
-    (k.f.repo / SETUP).write_text("".join(["project\n", *lines[1:]]))
+    (k.f.repo / name).write_text("".join(["project\n", *lines[1:]]))
     k.f.git("commit", "-q", "-a", "-m", "a person's own setup")
     before = k.main()
     k.decide(first)
@@ -157,7 +158,7 @@ def test_an_approval_counts_only_for_the_change_the_person_saw(k):
     assert k.main() == before and second["id"] != first["id"]
     assert second["payload"]["github_main"] == first["payload"]["github_main"]
     k.decide(second)
-    assert (k.f.repo / SETUP).read_text() == "".join(["project\n", *lines[1:8], "GitHub\n"]) and k.page() == []
+    assert (k.f.repo / name).read_text() == "".join(["project\n", *lines[1:8], "GitHub\n"]) and k.page() == []
 
 
 def test_a_conflict_raises_no_card(k):
@@ -181,6 +182,44 @@ def test_a_rejected_commit_stays_out_and_does_not_ask_again(k):
     sha = k.on_github(SETUP, '{"x": 1}\n')
     k.look_now()
     assert k.card()["payload"]["github_main"] == sha
+
+
+# ---------------------------------------------------------------- dependency files
+
+
+def test_a_dependency_file_raises_the_card_and_a_yes_takes_it(k):
+    before, sha = k.main(), k.on_github("package.json", "{}\n")
+    k.look_now()
+    card = k.card()
+    assert card["payload"]["dependency_files"] == ["package.json"] and "config_changed" not in card["payload"]
+    assert "the dependencies" in card["title"] and "project setup" not in card["title"] and card["mode"] == "human"
+    assert k.main() == before and "package.json" in one(k.page()) and card["id"] in one(k.page())
+    k.decide(card)
+    assert k.has(sha) and k.page() == [] and k.cards() == []
+
+
+def test_setup_and_dependencies_are_one_card(k):
+    k.on_github(SETUP, "{}\n")
+    sha = k.on_github("package.json", "{}\n")
+    k.look_now()
+    card = k.card()
+    assert (card["payload"]["config_changed"], card["payload"]["dependency_files"]) == ([SETUP], ["package.json"])
+    assert "the project setup and the dependencies" in card["title"]
+    k.decide(card)
+    assert k.has(sha) and k.page() == []
+
+
+@pytest.mark.parametrize("name", [SETUP, "package.json"])
+def test_what_a_person_approved_on_the_card_is_not_asked_again_with_a_later_commit(k, name):
+    """The approved commit had to wait, and GitHub moved on without touching that file."""
+    k.on_github(name, "{}\n")
+    k.look_now()
+    clear = uncommitted(k)
+    k.decide(k.card())
+    sha = k.on_github("a.txt", "a\n")
+    clear()
+    k.look_now()
+    assert k.has(sha) and k.cards() == [] and k.page() == []
 
 
 # ---------------------------------------------------------------- only a person
