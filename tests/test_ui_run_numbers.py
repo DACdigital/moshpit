@@ -148,8 +148,8 @@ def test_the_numbers_of_a_working_run_grow_without_a_reload(server, browser, vie
 @WIDTHS
 def test_a_finished_run_adds_up_its_turns_and_shows_no_number_it_was_not_told(server, browser, viewport):
     base, _ = server
-    cases = [("R-turns", "1", "4", "2k in · 600 out · 85k cache"), ("R-silent", "0", "0", "no data"),
-             ("R-cut", "0", "0", "no data")]
+    cases = [("R-turns", "1", "4", "2k in · 600 out · 85k cache"), ("R-silent", "0", "no data", "no data"),
+             ("R-cut", "0", "no data", "no data")]
     for rid, tools, calls, tokens in cases:
         ctx, page = open_run(browser, base, rid, viewport)
         try:
