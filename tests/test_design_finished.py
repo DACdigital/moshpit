@@ -8,7 +8,7 @@ import pytest
 
 from tests.fakes import result_msg
 from tests.flow_env import MOCKUP, make_api
-from tests.waiting import hold_open
+from tests.waiting import WAIT_S, hold_open
 
 
 @pytest.fixture
@@ -111,6 +111,7 @@ def test_a_turn_that_ends_in_an_error_marks_nothing(flow):
     start(f)
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'wrote mockup'"), "screen")
     turn_over(f)
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
     assert markers(f) == []
 
 
@@ -141,18 +142,66 @@ def test_a_turn_a_person_cut_marks_nothing_and_the_next_one_does(flow, cut):
             await hold_open(release)
 
     f.script.on["designer"] = slow
+    f.c.app.state.flow.feasibility_delay_s = 0  # the architect's turn ends while the designer's is held
     run = start(f)
     assert f.until(lambda: held, "turn held")
+    f.until(lambda: f.sql("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                          " WHERE a.role_id = 'architect' AND r.project_id = 'demo' AND r.created_at >="
+                          " (SELECT MAX(created_at) FROM design_version)"), "architect asked")
+    f.until(lambda: f.sql("SELECT status FROM agent WHERE role_id = 'architect'")[0]["status"] == "waiting", "answered")
     body = {"text": "stop that"} if cut == "redirect" else None
     f.ok(f.post(f"/runs/{run}/{cut}", body), 202)
     release.set()  # the cut turn ends now
     if cut == "interrupt":
         turn_over(f)
+        autonomous(f)  # no switch: it was autonomous already
         assert markers(f) == []
         f.ok(f.post(f"/runs/{run}/messages", {"text": "go on"}), 202)
     f.until(lambda: markers(f), "the next turn marks it")
     assert markers(f) == [("v1", run)]
     assert len([c for c in f.script.calls if c[0] == "designer"]) == 2
+
+
+def test_an_interrupt_between_turns_does_not_void_the_next_one(flow):
+    f = flow
+    autonomous(f)
+
+    async def later(client, text, tools):
+        if "draw now" in text:
+            await draws(client, text, tools)
+
+    f.script.on["designer"] = later
+    run = start(f)
+    turn_over(f)
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    f.ok(f.post(f"/runs/{run}/messages", {"text": "draw now"}), 202)
+    f.until(lambda: markers(f), "marked")
+
+
+def test_start_is_refused_while_a_designer_is_still_starting(flow):
+    f = flow
+    mgr = f.c.app.state.runs
+    stop(f, start(f))
+    release, reached, out = threading.Event(), threading.Event(), []
+    real = mgr.adapter.check
+
+    async def held(seat):
+        if not reached.is_set():
+            reached.set()
+            await hold_open(release)
+        return await real(seat)
+
+    mgr.auth_check, mgr.adapter.check = True, held
+    t = threading.Thread(target=lambda: out.append(f.post("/design/start").status_code))
+    t.start()
+    try:
+        assert reached.wait(WAIT_S)
+        r = f.post("/design/start")
+        assert r.status_code == 409 and r.json()["error"]["code"] == "DESIGN_STARTED", r.text
+    finally:
+        release.set()
+        t.join(WAIT_S)
+    assert out == [201]
 
 
 def test_start_works_again_on_a_version_that_was_not_finished(flow):
@@ -165,7 +214,7 @@ def test_start_works_again_on_a_version_that_was_not_finished(flow):
     assert start(f) != run
     assert f.get("/design").json()["current"] == 1
     f.until(lambda: len([c for c in f.script.calls if c[0] == "designer"]) == 2, "asked again")
-    assert f.script.calls[-1][1].startswith("Design for project")
+    assert [c[1] for c in f.script.calls if c[0] == "designer"][-1].startswith("Design for project")
 
 
 def test_start_is_refused_on_a_finished_version(flow):
@@ -199,17 +248,28 @@ def test_switching_to_autonomous_marks_a_version_with_screens(flow):
     assert markers(f) == [("v1", run)]
 
 
-def test_switching_while_the_designer_works_marks_nothing(flow):
+@pytest.mark.parametrize("busy", ["in a turn", "waiting for the PO", "queued"])
+def test_switching_while_the_designer_works_marks_nothing(flow, busy):
     f = flow
     release = threading.Event()
 
-    async def slow(client, text, tools):
+    async def works(client, text, tools):
         await draws(client, text, tools)
-        await hold_open(release)
+        if busy == "in a turn":
+            await hold_open(release)
+        elif busy == "waiting for the PO":
+            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True)
 
-    f.script.on["designer"] = slow
-    start(f)
+    f.script.on["designer"] = works
+    run = start(f)
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'wrote mockup'"), "screen")
+    if busy == "waiting for the PO":
+        turn_over(f, "paused")
+    elif busy == "queued":
+        turn_over(f)
+        stop(f, run)
+        f.c.app.state.runs.global_cap = 0  # no free slot
+        start(f)
     try:
         autonomous(f)
         assert markers(f) == []
@@ -217,7 +277,18 @@ def test_switching_while_the_designer_works_marks_nothing(flow):
         release.set()
 
 
-def test_switching_without_screens_marks_nothing(flow):
+@pytest.mark.parametrize("version", ["no version", "no screens", "approved"])
+def test_switching_marks_nothing_without_screens_to_finish(flow, version):
     f = flow
+    if version != "no version":
+        if version == "no screens":
+            async def talks(client, text, tools):
+                pass
+            f.script.on["designer"] = talks
+        run = start(f)
+        turn_over(f)
+        stop(f, run)
+    if version == "approved":
+        f.ok(f.decide(f.ok(f.post("/design/approve"), 201)["approval"]["id"]))
     autonomous(f)
     assert markers(f) == []
