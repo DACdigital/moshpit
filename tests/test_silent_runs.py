@@ -370,3 +370,50 @@ def test_the_clock_starts_new_when_a_usage_limit_is_over(env):
         return note
 
     assert run(go()) is None
+
+
+def test_a_driver_that_fails_while_it_is_closed_still_ends_as_silent(env):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+
+    async def breaks(spec):
+        up.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise RuntimeError("broke while closing") from None
+
+    e.mgr.adapter.start = breaks
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        await check(e, 31)
+        with contextlib.suppress(Exception):
+            await starter
+        await ended(e, KEY)
+
+    run(go())
+    assert e.run("A-05.1")["exit_reason"] == "silent"
+
+
+@pytest.mark.parametrize("case", ["a reviewer", "a task that moved on"])
+def test_no_task_is_marked_stuck_and_nobody_told_for(env, case):
+    e = env
+
+    async def go():
+        tid, live = await started(e)
+        e.mgr.flow = flow = Flow()
+        if case == "a reviewer":
+            live.role_id = "reviewer"
+        else:
+            e.conn.execute("UPDATE task SET status = 'in_review' WHERE project_id = 'demo' AND id = ?", (tid,))
+            e.conn.commit()
+        await check(e, 31)
+        await ended(e, KEY)
+        return tid, flow
+
+    tid, flow = run(go())
+    assert e.run("A-05.1")["exit_reason"] == "silent" and flow.told == []
+    assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] != "stuck"
