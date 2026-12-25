@@ -182,6 +182,26 @@ def test_over_the_mutant_cap_the_rest_is_named_and_the_run_is_not_a_pass(repo, c
     assert "need a look by hand" in out and "CI does not" not in out  # CI runs this check itself
 
 
+def test_the_parts_take_each_guard_once_and_one_survivor_makes_its_part_red(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+
+    first, second = check(repo, capsys, "--part", "1/2"), check(repo, capsys, "--part", "2/2")
+
+    assert first[0] == 0 and [ln.split()[2] for ln in lines_of(first[1], "caught")] == ["src/calc.py:2"], first[1]
+    assert not lines_of(first[1], "SURVIVED"), first[1]
+    assert second[0] == 1 and [ln.split()[2] for ln in lines_of(second[1], "SURVIVED")] == ["src/calc.py:8"], second[1]
+    assert not lines_of(second[1], "caught"), second[1]
+
+
+@pytest.mark.parametrize("value", ["0/2", "3/2", "1", "a/b", "1/0"])
+def test_a_part_that_does_not_exist_is_an_error_and_not_a_pass(repo, capsys, value):
+    commit(repo, {"src/calc.py": ONE_GUARD})
+
+    code, out = check(repo, capsys, "--part", value)
+
+    assert code == 2 and "PASS" not in out, out
+
+
 def test_without_time_left_nothing_runs_and_every_guard_is_named(repo, capsys):
     commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
     code, out = check(repo, capsys, "--max-seconds", "0")
