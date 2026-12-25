@@ -547,3 +547,48 @@ def test_a_rejected_gate_does_not_come_back_before_its_verdict_is_cleared(tmp_pa
             assert step(f) is None
             assert [g["status"] for g in gates(f)] == ["rejected"]
             f.ok(f.post("/discovery/send-back", {"note": "Too wide"}), 201)  # a person can still go on
+
+
+def held_by(f):
+    with f.c.app.state.flow.conn() as c:
+        return autopilot.held(c, "demo", "discovery_gate")
+
+
+@pytest.mark.parametrize("role", ["analyst", "architect"])
+@pytest.mark.parametrize("way,released", [("chat", True), ("send back", True), ("reject", True), ("lead reject", False),
+                                          ("outside agent", False)])
+def test_a_person_who_goes_on_releases_the_turn_they_cut(ready, role, way, released):
+    f = ready
+    if way.endswith("reject"):
+        advance(f)
+    release, turns = threading.Event(), []
+
+    async def first_held(client, text, tools):
+        turns.append(text)
+        if len(turns) == 1:
+            await hold_open(release)
+
+    f.script.on[role] = first_held
+    f.ok(f.post("/discovery/messages", {"text": "One more thing.", "to": role}), 202)
+    f.until(lambda: turns, "the turn")
+    f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', role)}/interrupt"), 202)
+    release.set()
+    f.until(lambda: not f.c.app.state.runs.role_busy("demo", role), "cut")
+    assert "You cut" in held_by(f)
+    if way == "chat":
+        f.ok(f.post("/discovery/messages", {"text": "Go on.", "to": role}), 202)
+    elif way == "send back":
+        f.ok(f.post("/discovery/send-back", {"note": "Keep it small"}), 201)
+    elif way == "reject":
+        f.ok(f.decide(f.approvals("phase")[0]["id"], "reject", note="Too wide"))
+    elif way == "lead reject":
+        engine = f.c.app.state.runs.gate
+        engine.flow = f.c.app.state.flow
+        lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+        aid = f.approvals("phase")[0]["id"]
+        f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
+    else:
+        f.c.portal.call(f.c.app.state.flow.discovery_message, "demo", "Go on.", role)
+    f.until(lambda: len(turns) > 1, "the text reached the run")
+    nothing_on_its_way(f)
+    assert (held_by(f) is None) == released
