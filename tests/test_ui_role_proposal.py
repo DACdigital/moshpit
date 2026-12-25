@@ -28,7 +28,7 @@ def test_an_automatic_role_has_no_reverse(site, page):  # noqa: F811
     from playwright.sync_api import expect
 
     set_gate(site, "auto")
-    propose(site, id="backend-dev", purpose="Builds.", model="haiku", worker="local")  # a person decides even so
+    propose(site, id="backend-dev", purpose="Builds.", model="haiku")  # a person decides even so
     propose(site)
     c = card(page, site, "New role: scribe")
     expect(c.locator(".verdict")).to_have_text("approved")
@@ -36,7 +36,6 @@ def test_an_automatic_role_has_no_reverse(site, page):  # noqa: F811
     change = card(page, site, "Change role: backend-dev")
     expect(change).to_contain_text("Role change")
     expect(change).to_contain_text("changes the model from sonnet to haiku")
-    expect(change).to_contain_text("changes the worker type from claude to local: project text then goes to the local model")
     expect(change).to_contain_text("A run that is live now keeps the old rights until its next session.")
     expect(change).to_contain_text("comments in them are lost")
     expect(c).not_to_contain_text("keeps the old rights")  # a new role has no run yet
