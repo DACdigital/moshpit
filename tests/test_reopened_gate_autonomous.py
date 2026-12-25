@@ -104,7 +104,21 @@ def test_the_third_time_in_a_row_the_task_stops_and_the_lead_is_told(build_flow)
     _lead_approves(f, seen[-1])
     f.wait_task(tid, "stuck")
     assert not _open_merge_gates(f)
-    f.until(lambda: [t for role, t in f.script.calls if role == "lead" and STOPPED in t], "the message to the lead")
+    try:
+        f.until(lambda: [t for role, t in f.script.calls if role == "lead" and STOPPED in t], "the message to the lead")
+    finally:
+        for r in f.sql("select ts, action, detail from audit_event order by rowid desc limit 10"):
+            print("AUD", r["ts"], r["action"], r["detail"][:60])
+        print("LEADS", [("raised again" in t, t[-200:]) for role, t in f.script.calls if role == "lead"])
+
+
+def test_an_auto_rule_does_not_approve_a_gate_raised_again(build_flow):
+    f = build_flow
+    tid, a = _gate(f)
+    _owns(f, tid, "add.py", "extra.py")  # nothing outside owns: only the mark keeps the rule off
+    _set(f, "UPDATE gate_rule SET mode = 'auto' WHERE project_id = 'demo' AND gate = 'merge'")
+    _lead_approves(f, a)
+    assert _reopened(f, a)["mode"] == "lead"
 
 
 @pytest.mark.parametrize("fact", ["dependency_files", "gates_changed", "config_changed", "mobile_checked"])

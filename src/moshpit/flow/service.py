@@ -2445,8 +2445,8 @@ class FlowService:
     def _reopen_merge(self, c, pid: str, tid: str, why: str, approved: str | None = None) -> dict | None:
         """A new merge gate for what the branch is now, after the approved one was refused. It is the human's call,
         except in autonomous mode for the approved commit, where the gate's policy may give it to the lead. There the
-        task stops instead of a third gate in a row (returns None). The checks and the review did not run on a commit other than the `approved` one, so the gate says so.
-        Nothing is merged."""
+        task stops instead of a third gate in a row. The checks and the review did not run on a commit other than the
+        `approved` one, so the gate says so. Nothing is merged. None: no gate, the task stops or a rule denies it."""
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         open_gate = self._open_merge_gate(c, pid, tid)
         if open_gate:
@@ -2462,8 +2462,7 @@ class FlowService:
             earlier = [json.loads(r["payload"]) for r in c.execute(
                 "SELECT payload FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge' "
                 "ORDER BY rowid DESC LIMIT ?", (pid, tid, REOPEN_LIMIT - 1))]
-            if len(earlier) == REOPEN_LIMIT - 1 and all(
-                    e.get("reopened") and e.get("same_commit") and e.get("head") == head_sha for e in earlier):
+            if all(e.get("same_commit") for e in earlier):  # only gates raised again say this
                 self._later(self.review_step_failed, pid, tid, "MERGE_REOPENED", "the merge gate was raised again "
                             f"{REOPEN_LIMIT} times in a row for one commit: {why}", "merge_request")
                 return None
@@ -2496,8 +2495,6 @@ class FlowService:
         finally:
             if c.in_transaction:
                 c.rollback()
-        if res.approval is None:  # only a lead_may gate: a rule can deny it
-            return None
         self._later(self._at_merge_gate, pid, tid)
         return res.approval
 
