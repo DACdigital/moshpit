@@ -73,6 +73,8 @@ def _context(payload: dict) -> str:
         return json.dumps({"reason": p.get("reason"), "difference": p.get("diff")}, ensure_ascii=False)
     if isinstance(payload.get("outside_owns"), list) and payload["outside_owns"]:
         return _outside_context(payload)
+    if "effect_cost" in payload:  # an advisor proposal: the lead judges its scope, so nothing is cut
+        return json.dumps(payload, ensure_ascii=False)
     questions = payload.get("questions")
     if isinstance(questions, list):
         shown = {**payload, "questions": [_cut_questions(q) if isinstance(q, dict) else q for q in questions]}
@@ -169,6 +171,14 @@ def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str
         return (f"Crew question waiting for you (autonomous mode): {_approval_line(conn, a)}\n"
                 f"Answer with moshpit_answer({approval_id}, answer, reason), or moshpit_escalate({approval_id}, "
                 "recommendation) to leave it to the PO.")
+    if a["gate"] == "proposal":
+        return (f"Advisor proposal waiting for you: {_approval_line(conn, a)}\n"
+                f"Turn it down with moshpit_decide({approval_id}, reject, reason). Accept it only inside the agreed "
+                f"scope and cost: moshpit_decide({approval_id}, approve, reason, inside_scope) with inside_scope true "
+                "or false. A change of scope, cost or an earlier decision goes to the PO: moshpit says so, and "
+                "only a second call with to_person true passes it on. To bring the "
+                "brief in line with what a person asked for in writing, name that record in person_note (AP-n or "
+                f"D-n). Or moshpit_escalate({approval_id}, recommendation).")
     return (f"Approval waiting for you: {_approval_line(conn, a)}\n"
             f"Decide with moshpit_decide({approval_id}, approve or reject, reason), "
             f"or moshpit_escalate({approval_id}, recommendation).")

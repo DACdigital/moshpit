@@ -67,6 +67,24 @@ NO_LEAD_REASON = "no lead agent is available to answer it"
 RULE_REASON = "a gate rule keeps this question with the human"
 
 
+def settle_proposal(conn, project_id: str, decision, *, role: str | None, lead_role: str | None, autonomy: str):
+    """Who decides an advisor proposal. Returns (decision, human_reason). No gate rule changes it: a supervised
+    project asks the human, an autonomous one the lead first. Whether the lead may accept it is checked when it
+    decides (gates.proposals)."""
+    from moshpit.gates.engine import Decision
+
+    def to(mode: str) -> Decision:
+        return Decision("human", mode, decision.level, decision.reviewer_role)
+
+    if autonomy != "autonomous":
+        return to("human"), None
+    if role is not None and role == lead_role:
+        return to("human"), "the lead made it, so no agent seat can decide it"
+    row = conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' LIMIT 1",
+                       (project_id, lead_role)).fetchone()
+    return (to("lead"), None) if row else (to("human"), NO_LEAD_REASON)
+
+
 def settle_prompt(decision, *, leads_own: bool, by_lead: bool, has_lead: bool):
     """Who decides about a prompt text an agent proposed. `decision` is what the gate rules and the autonomy mode gave.
 

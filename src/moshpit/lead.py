@@ -477,7 +477,7 @@ class LeadAgent:
         try:
             rows = conn.execute(
                 "SELECT a.project_id, a.id, a.lead_at, a.created_at FROM approval a JOIN project p ON p.id ="
-                " a.project_id WHERE a.status = 'open' AND a.mode = 'lead' AND (a.gate IN ('stuck', 'question') OR"
+                " a.project_id WHERE a.status = 'open' AND a.mode = 'lead' AND (a.gate IN ('stuck', 'question', 'proposal') OR"
                 " (? AND a.gate = 'phase' AND p.autonomy = 'autonomous' AND"
                 " json_extract(a.payload, '$.phase_id') IN ('design', 'discovery')))", (flow_gates,)).fetchall()
         finally:

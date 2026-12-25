@@ -3523,12 +3523,14 @@ class _Tools:
         self.m.watch_done(self.lv)
         return out
 
-    async def decide(self, approval_id: str, decision: str, reason: str) -> str:
+    async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
+                     person_note: str | None = None, to_person: bool = False) -> str:
         if decision not in ("approve", "reject"):
             raise ValueError("decision must be approve or reject")
         self._lead_only()
         out = await self.m.gate.decide(approval_id, decision, reason, self.lv.agent_id,
-                                       project_id=self.lv.project_id)
+                                       project_id=self.lv.project_id, inside_scope=inside_scope,
+                                       person_note=person_note, to_person=to_person)
         return json.dumps(out)
 
     async def escalate(self, approval_id: str, recommendation: str) -> str:

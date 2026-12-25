@@ -41,7 +41,8 @@ class RunTools(Protocol):
     def lead_findings(self) -> bool: ...  # the lead's team finding tools are offered
     async def findings_list(self) -> str: ...
     async def finding_drop(self, finding_id: str, reason: str) -> str: ...
-    async def decide(self, approval_id: str, decision: str, reason: str) -> str: ...
+    async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
+                     person_note: str | None = None, to_person: bool = False) -> str: ...
     async def escalate(self, approval_id: str, recommendation: str) -> str: ...
     async def propose_role(self, role: dict) -> str: ...
     async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str: ...
@@ -170,10 +171,18 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
     all_tools = [status, ask, handoff, done, html_text] + ([] if role_id in NO_PO else [ask_po])
 
     if lead:
-        @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject.",
-              {"approval_id": str, "decision": str, "reason": str})
+        @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject. To approve an "
+              "advisor proposal also say inside_scope (true only inside the agreed scope and cost, with no earlier "
+              "decision of the person changed); person_note names the AP-n or D-n in which a person asked for it; "
+              "to_person true passes it to the PO.",
+              {"type": "object", "properties": {
+                  "approval_id": {"type": "string"}, "decision": {"type": "string"}, "reason": {"type": "string"},
+                  "inside_scope": {"type": "boolean"}, "person_note": {"type": "string"},
+                  "to_person": {"type": "boolean"}},
+               "required": ["approval_id", "decision", "reason"]})
         async def decide(args):
-            return await guarded(tools.decide, args["approval_id"], args["decision"], args["reason"])
+            return await guarded(tools.decide, args["approval_id"], args["decision"], args["reason"],
+                                 args.get("inside_scope"), args.get("person_note"), args.get("to_person", False))
 
         @tool("moshpit_escalate",
               "Lead only: hand an open approval to the human, with your recommendation.",
