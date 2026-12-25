@@ -5,17 +5,15 @@ the text is ever put into the page.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
 
 from moshpit import db
 from moshpit.events import append_run_event
+from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -36,8 +34,6 @@ def chat(tmp_path):
     """(base_url, say): the demo project with a run for the analyst; say(text) stores one message the agent said."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path, repo = tmp_path / "m.db", tmp_path / "repo"
@@ -50,36 +46,12 @@ def chat(tmp_path):
                  " VALUES (?,?,?,?,'plan',?,?)", (DEMO_ID, "R-chat", db.new_uid(), agent, now, now))
     conn.commit()
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    with serve(app) as base:
+        def say(text):
+            append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "assistant", {"text": text})
 
-    def say(text):
-        append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "assistant", {"text": text})
-
-    yield f"http://127.0.0.1:{port}", say
-    server.should_exit = True
-    t.join(timeout=5)
+        yield base, say
     conn.close()
-
-
-@pytest.fixture(scope="module")
-def browser():
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as p:
-        try:
-            b = p.chromium.launch()
-        except Exception:
-            chrome = shutil.which("google-chrome") or shutil.which("chromium")
-            if not chrome:
-                pytest.skip("no browser for playwright")
-            b = p.chromium.launch(executable_path=chrome)
-        yield b
-        b.close()
 
 
 def open_chat(browser, base_url, say, text, marker, viewport):
@@ -183,5 +155,38 @@ def test_e_no_html_from_the_text_is_ever_put_into_the_page(chat, browser, viewpo
         expect(pre).to_have_count(1)
         assert pre.text_content() == "<img src=x onerror=alert(2)>\n<script>alert(3)</script>"  # inside: plain text
         assert "<img src=x onerror=alert(4)>" in text  # after the block: plain text
+    finally:
+        page.close()
+
+
+# message -> the blocks it is shown as, (tag, words that must be readable in it). No line may get lost.
+FENCE_ROWS = {
+    "text-on-the-fence-line": ("Run these:\n```npm test``` runs them.\nThen push.",
+                               [("P", ["Run these:", "npm test", "runs them.", "Then push."])]),
+    "text-after-a-closing-fence": ("Top.\n```\ncode\n``` done, now read this\nmore",
+                                   [("P", ["Top."]), ("PRE", ["code", "``` done, now read this", "more"])]),
+    "four-backticks": ("````\n```\ninner\n```\n````\nAfter.",
+                       [("PRE", ["```\ninner\n```"]), ("P", ["After."])]),
+    "fence-after-a-list-marker": ("Top.\n- ```\n  code\n  ```\nAfter.",
+                                  [("P", ["Top."]), ("UL", []), ("PRE", ["code"]), ("P", ["After."])]),
+    "a-sentence-on-the-opening-fence": ("Top.\n``` run this first\nls\n```",
+                                        [("P", ["Top."]), ("PRE", ["run this first", "ls"])]),
+}
+
+
+@pytest.mark.parametrize("name", FENCE_ROWS)
+def test_f_no_line_of_a_message_gets_lost_at_a_fence(chat, browser, name):
+    from playwright.sync_api import expect
+
+    base_url, say = chat
+    text, want = FENCE_ROWS[name]
+    page, bub, dialogs = open_chat(browser, base_url, say, text, want[-1][1][-1].split("\n")[0], DESKTOP)
+    try:
+        kids = bub.locator(".md > *")
+        expect(kids).to_have_count(len(want))
+        assert kids.evaluate_all("els => els.map(e => e.tagName)") == [tag for tag, _ in want]
+        for n, (_, words) in enumerate(want):
+            for word in words:
+                assert word in kids.nth(n).text_content(), f"{word!r} is not in block {n}"
     finally:
         page.close()
