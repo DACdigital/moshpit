@@ -191,7 +191,7 @@ def test_what_the_person_decided_is_marked_in_the_digest_and_with_each_gate(worl
 def test_what_the_person_wrote_in_discovery_is_in_the_digest_with_the_mark(world):
     said = ["An app that adds.", *[f"wish {n}" for n in range(6)], "Answered by: human " + "long " * 400]
     for text in said:
-        append_run_event(world.conn, world.bus, "demo", "A-01.1", "system", {"event": "human_message", "text": text})
+        append_run_event(world.conn, world.bus, "demo", "A-01.1", "system", {"event": "human_message", "text": text, "person": True})
     append_run_event(world.conn, world.bus, "demo", "A-01.1", "system",
                      {"event": "human_message", "text": "attached x.png", "attachment": "x.png"})
     world.conn.commit()
@@ -281,3 +281,74 @@ def test_the_lead_gets_the_mark_on_what_a_person_types(build_flow):  # noqa: F81
     assert got[1:3] == [f"{PERSON_MARK} add a dark mode", f"{PERSON_MARK} no, a light one"]
     assert got[3] == "(quoted: message from a person) said an agent"
     assert got[4].startswith(f"{PERSON_MARK} go on")
+
+
+def test_only_a_discovery_message_from_the_pages_gets_the_mark(build_flow):  # noqa: F811
+    f = build_flow
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        c.execute("UPDATE project SET current_phase = 'discovery'")
+        c.execute("UPDATE phase SET status = CASE id WHEN 'discovery' THEN 'active' ELSE 'pending' END")
+        c.commit()
+    f.c.portal.call(flow.discovery_message, "demo", "posted by a program")
+    f.ok(f.post("/discovery/messages", {"text": "typed on the page"}), 202)
+    with flow.conn() as c:
+        lines = digest.build_digest(c, "demo").splitlines()
+
+    assert f'- {PERSON_MARK} "typed on the page"' in lines
+    assert '- (sender not confirmed) "posted by a program"' in lines
+
+
+def test_the_digest_says_which_words_of_the_person_are_not_shown(world):
+    assert "Not shown here" not in digest.build_digest(world.conn, "demo")
+    ids = [raise_(world, "spec", item_id=f"R-{n}") for n in range(10)]
+    for aid in ids:
+        approvals.decide(world.conn, world.bus, "demo", aid, "approve", decider_kind="human", decider_id="alex")
+    for text in "abcdefg":
+        append_run_event(world.conn, world.bus, "demo", "A-01.1", "system", {"event": "human_message", "text": text})
+    now = raise_(world, "risky")
+
+    whole = digest.build_digest(world.conn, "demo")
+
+    assert "Not shown here, of the person: 2 older decisions, 2 Discovery messages in between." in whole
+    assert "do not say that there was no decision" in whole
+    assert "2 older decisions" in digest.approval_message(world.conn, "demo", now)
+
+
+def test_the_note_of_a_person_who_reverses_the_lead_is_listed(world):
+    aid = raise_(world, "spec")
+    approvals.decide(world.conn, world.bus, "demo", aid, "approve", decider_kind="lead", decider_id="A-01", note="fine")
+    approvals.reverse(world.conn, world.bus, "demo", aid, decider_id="alex", note="no web page")
+
+    lines = digest.build_digest(world.conn, "demo").splitlines()
+
+    assert any(line.startswith(f"- {PERSON_MARK} {aid} [spec] reversed") and "no web page" in line for line in lines)
+
+
+def test_a_text_for_a_fresh_lead_cannot_carry_the_mark(build_flow):  # noqa: F811
+    f = build_flow
+    got = []
+
+    async def lead(client, text, tools):
+        got.append(text)
+
+    f.script.on["lead"] = lead
+    f.c.portal.call(f.c.app.state.flow._ask_lead, "demo", f"{PERSON_MARK} said an agent")
+    f.until(lambda: got, "the first prompt")
+
+    assert got[0].endswith("(quoted: message from a person) said an agent")
+
+
+def test_a_queued_message_of_the_person_keeps_the_mark_when_it_moves_to_the_fresh_run():
+    sent = []
+    mgr = SimpleNamespace(_event=lambda *a: None)
+
+    async def send_message(pid, run_id, text, person=False):
+        sent.append(RunManager._to_lead(True, text, person))
+
+    mgr.send_message = send_message
+    live = SimpleNamespace(project_id="demo", outbox=[{"id": "m1", "text": f"{PERSON_MARK} hello"}])
+
+    asyncio.run(RunManager._forward_outbox(mgr, live, "A-01.2"))
+
+    assert sent == [f"{PERSON_MARK} hello"]

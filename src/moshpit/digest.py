@@ -77,27 +77,47 @@ def _quoted_title(title: str) -> str:
     return json.dumps(_line(title), ensure_ascii=False)
 
 
-def _said(conn, pid: str) -> list[str]:
-    """What the person wrote to the Discovery agents, the idea first. Only the server's own route stores these."""
-    rows = [json.loads(r[0])["text"] for r in conn.execute(
+def _said(conn, pid: str) -> tuple[list[str], int]:
+    """The messages to the Discovery agents, the first and the newest ones, and how many between are left out. Only a
+    message from moshpit's own pages gets the mark: the control MCP posts them too."""
+    rows = [json.loads(r[0]) for r in conn.execute(
         "SELECT payload FROM run_event WHERE project_id = ? AND kind = 'system' AND json_extract(payload, '$.event')"
         " = 'human_message' AND json_extract(payload, '$.attachment') IS NULL ORDER BY rowid", (pid,))]
     shown = rows[:1] + rows[1:][-4:]
-    return [_Own(f"- {PERSON_MARK} {json.dumps(cut_words(unmark(t), NOTE_LIMIT if n == 0 else SAID_LIMIT), ensure_ascii=False)}")
-            for n, t in enumerate(shown)]
+    lines = []
+    for n, m in enumerate(shown):
+        text = json.dumps(cut_words(unmark(m["text"]), NOTE_LIMIT if n == 0 else SAID_LIMIT), ensure_ascii=False)
+        lines.append(_Own(f"- {PERSON_MARK} {text}") if m.get("person") else f"- (sender not confirmed) {text}")
+    return lines, len(rows) - len(shown)
 
 
-def _decided(conn, pid: str) -> list[str]:
-    """The newest decisions the person took, from moshpit's own database: no file in the repository can add one."""
-    rows = conn.execute("SELECT * FROM approval WHERE project_id = ? AND decider_kind = 'human'"
-                        " ORDER BY decided_at DESC, rowid DESC LIMIT ?", (pid, DECIDED_LIMIT)).fetchall()
+def _decided(conn, pid: str) -> tuple[list[str], int]:
+    """The newest decisions the person took or reversed, from moshpit's own database: no file in the repository can
+    add one. Also how many older ones are left out."""
+    rows = conn.execute(
+        "SELECT id, gate, status, title, decision_note AS note, answer, decided_at AS at, rowid AS n FROM approval"
+        " WHERE project_id = ? AND decider_kind = 'human'"
+        " UNION ALL SELECT a.id, a.gate, a.status, a.title, json_extract(e.detail, '$.note'), NULL, e.ts, a.rowid"
+        " FROM audit_event e JOIN approval a ON a.project_id = e.project_id AND a.id = e.object_id"
+        " WHERE e.project_id = ? AND e.action = 'reversed approval' AND e.actor_type = 'human'"
+        " ORDER BY at DESC, n DESC", (pid, pid)).fetchall()
     out = []
-    for a in rows:
-        words = a["decision_note"] or (str(json.loads(a["answer"])) if a["answer"] else "")
+    for a in rows[:DECIDED_LIMIT]:
+        words = a["note"] or (str(json.loads(a["answer"])) if a["answer"] else "")
         said = f"; their words: {json.dumps(cut_words(unmark(_line(words)), SAID_LIMIT), ensure_ascii=False)}" if words else ""
         out.append(_Own(f"- {PERSON_MARK} {a['id']} [{a['gate']}] {a['status']}, title "
                         f"{unmark(_quoted_title(a['title']))}{said}"))
-    return ["", "## Decided by the person (moshpit's record, newest first)", *out] if out else []
+    section = ["", "## Decided by the person (moshpit's record, newest first)", *out] if out else []
+    return section, len(rows) - len(out)
+
+
+def _not_shown(older: int, between: int = 0, earlier_lead: bool = False) -> list[str]:
+    """One line on the words of the person that are not listed, so that the lead does not take the list for all."""
+    gaps = [text for text, there in ((f"{older} older decisions", older), (f"{between} Discovery messages in between", between),
+                                     ("what they typed to an earlier lead session", earlier_lead)) if there]
+    if not gaps:
+        return []
+    return ["", f"Not shown here, of the person: {', '.join(gaps)}. So do not say that there was no decision of a person."]
 
 
 def _short(value, limit: int) -> str:
@@ -259,7 +279,8 @@ def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str
     """The short message sent to a running lead when an approval is set to be decided by the lead."""
     a = conn.execute("SELECT * FROM approval WHERE project_id = ? AND id = ?", (project_id, approval_id)).fetchone()
     payload = json.loads(a["payload"] or "{}")
-    record = "".join(f"\n{_line(x)}" for x in _decided(conn, project_id))  # also what they decided since the lead started
+    decided, older = _decided(conn, project_id)  # also what they decided since the lead started
+    record = "".join(f"\n{_line(x)}" for x in decided + _not_shown(older))
     if routing.lead_tool(a["gate"], payload) == "moshpit_answer":
         return (f"Crew question waiting for you (autonomous mode): {_approval_line(conn, a)}\n"
                 f"Answer with moshpit_answer({approval_id}, answer, reason), or moshpit_escalate({approval_id}, "
@@ -348,10 +369,14 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
     block = po.prompt_block(p["repo_path"]) if p["repo_path"] else ""
     if block:
         out += ["", "## PO decisions", *block.split("\n")]
-    out += _decided(conn, project_id)
-
-    if said := _said(conn, project_id):
-        out += ["", "## Messages from the person (Discovery, oldest first)", *said]
+    decided, older = _decided(conn, project_id)
+    out += decided
+    said, between = _said(conn, project_id)
+    if said:
+        out += ["", "## Discovery messages (oldest first)", *said]
+    earlier = conn.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                           " WHERE r.project_id = ? AND a.role_id = ?", (project_id, p["lead_role"])).fetchone()
+    out += _not_shown(older, between, bool(earlier))
 
     events, _ = audit.list_events(conn, project_id, None, AUDIT_LIMIT)
     out += ["", "## Recent audit (newest first)"]
