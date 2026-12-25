@@ -63,6 +63,8 @@ PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 LEAD_SILENT = "LEAD_SILENT"  # GateError code: moshpit no longer starts the silent lead by itself
+LEAD_WAITS = "LEAD_WAITS"  # GateError code: the lead's start still waits, so what is for it waits too
+FOR_A_LATER_LEAD = (LEAD_SILENT, LEAD_WAITS)  # a step refused with one is kept, and made when a lead is up
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -271,7 +273,7 @@ class FlowService:
         e = None if t.cancelled() else t.exception()
         if e is None:
             return
-        if getattr(e, "code", None) not in (*stops.CODES, LEAD_SILENT):
+        if getattr(e, "code", None) not in (*stops.CODES, *FOR_A_LATER_LEAD):
             log.error("background step %s failed", name, exc_info=e)
             return
         with self.conn() as c:
@@ -296,7 +298,7 @@ class FlowService:
                         if asyncio.iscoroutine(out):
                             await out
                 except Exception as e:  # noqa: BLE001 - one step must not stop the others
-                    if getattr(e, "code", None) in (*stops.CODES, LEAD_SILENT):
+                    if getattr(e, "code", None) in (*stops.CODES, *FOR_A_LATER_LEAD):
                         continue
                     log.exception("held step %s failed", row["step"])
                 with self.conn() as c:
@@ -3591,10 +3593,13 @@ class FlowService:
 
     async def _tell_lead_proposal(self, pid: str, approval_id: str, text: str) -> None:
         """Give the lead an accepted proposal. A stop's refusal goes through, so the step is kept and run later."""
+        mgr = self.get_mgr()
+        if mgr.lead_coming(pid) and not mgr.lead_runs(pid):  # waiting for it here would end in "could not tell"
+            raise GateError(409, LEAD_WAITS, "the lead's start still waits")
         try:
             gave_up = await self._ask_lead(pid, text)
         except Exception as e:  # noqa: BLE001 - whatever else refuses, the proposal did not arrive
-            if getattr(e, "code", None) in (*stops.CODES, LEAD_SILENT):
+            if getattr(e, "code", None) in (*stops.CODES, *FOR_A_LATER_LEAD):
                 raise
             log.warning("the lead was not told of an accepted proposal", exc_info=True)
             gave_up = True

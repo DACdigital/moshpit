@@ -483,6 +483,9 @@ def test_a_persons_start_that_has_to_wait_ends_the_give_up_and_the_kept_proposal
     f.ok(f.post("/lead"))
     assert mgr.lead_coming("demo") and mgr.lead_runs("demo") == []
     assert f.get("").json()["stopped"] != SILENT_GAVE_UP and f.sql(kept)  # a lead is coming
+    flow.max_tries = 2  # an ask of the lead that only waits would use the step up
+    f.c.portal.call(flow._replay_held)  # another replay while the start still waits
+    assert f.sql(kept)
 
     async def free_a_slot():
         with flow.conn() as c:
