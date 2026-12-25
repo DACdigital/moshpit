@@ -2,7 +2,6 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import contextlib
 import shutil
 from pathlib import Path
 
@@ -27,16 +26,14 @@ def app_url(tmp_path):
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
-    stack = contextlib.ExitStack()
-    base = stack.enter_context(serve(app))
-    conn = db.connect(path)
+    with serve(app) as base:
+        conn = db.connect(path)
 
-    def set_state(**fields):
-        project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
-        discovery.set_state(conn, project, app.state.bus, **fields)
+        def set_state(**fields):
+            project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+            discovery.set_state(conn, project, app.state.bus, **fields)
 
-    yield base, set_state
-    stack.close()
+        yield base, set_state
     conn.close()
 
 

@@ -3,7 +3,6 @@ is live. A step that runs over five minutes is warned about. Phone width must fi
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import contextlib
 import datetime
 import json
 import re
@@ -110,19 +109,17 @@ def run_server(tmp_path):
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
-    stack = contextlib.ExitStack()
-    base = stack.enter_context(serve(app))
-    # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
-    conn = db.connect(path)
-    try:
-        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
-                             (DEMO_ID,)).fetchone()["id"]
-        _seed_runs(conn, agent)
-        conn.commit()
-    finally:
-        conn.close()
-    yield base
-    stack.close()
+    with serve(app) as base:
+        # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
+        conn = db.connect(path)
+        try:
+            agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
+                                 (DEMO_ID,)).fetchone()["id"]
+            _seed_runs(conn, agent)
+            conn.commit()
+        finally:
+            conn.close()
+        yield base
 
 
 @pytest.fixture(scope="module")

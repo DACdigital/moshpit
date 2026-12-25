@@ -5,7 +5,6 @@ interrupted run the user stopped (exit_reason "stopped") shows "This agent has n
 does one with nothing interrupted, and a refused resume shows its error on the card. Skipped when playwright, a browser
 or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import contextlib
 import re
 import shutil
 from pathlib import Path
@@ -87,37 +86,35 @@ def crew_url(tmp_path):
         conn.commit()
     finally:
         conn.close()
-    stack = contextlib.ExitStack()
-    base = stack.enter_context(serve(create_app(path, ui_dist=DIST)))
-    conn = db.connect(path)
-    try:
-        ids = [r["id"] for r in conn.execute("SELECT id FROM agent WHERE project_id = ?", (DEMO_ID,))]
-        for aid in ids:
-            status, step = AGENT_STATES.get(aid, ("done", None))
-            started = db.now() if step == "interrupted by restart" else None
-            conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
-                         (status, step, started, DEMO_ID, aid))
-        # The runs carry the exit reasons the manager really writes: recovery ends a leftover run as interrupted with
-        # exit_reason "interrupted" ("interrupted by restart" is only the agent's step), a stop ends one with
-        # exit_reason "stopped". R-99: the paused agent's interrupted run. R-100: the same agent's newer, finished
-        # run — the stop-all shape, where a dropped queued start leaves a finished run newest — which must never be
-        # resumed. R-101: another agent's interrupted run, newer than R-99, which must never be picked for this
-        # agent. R-103: the stopped agent's newest interrupted run, one the user stopped, behind the pause a lost
-        # queued start leaves. Inserted in this order so the later runs are newer (the list orders by started_at,
-        # then rowid, newest first).
-        for rid, agent, status, session, exit_reason in ((RUN_ID, PAUSED, "interrupted", "sess-demo", "interrupted"),
-                                                         (FINISHED_RUN, PAUSED, "finished", None, None),
-                                                         (OTHER_RUN, "A-05", "interrupted", "sess-other", "interrupted"),
-                                                         (STOPPED_RUN, STOPPED_AGENT, "interrupted", "sess-stopped", "stopped")):
-            conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, session_id, exit_reason,"
-                         " started_at, ended_at, created_at) VALUES (?,?,?,?,'build',?,?,?,?,?,?)",
-                         (DEMO_ID, rid, db.new_uid(), agent, status, session, exit_reason,
-                          db.now(), db.now(), db.now()))
-        conn.commit()
-    finally:
-        conn.close()
-    yield base
-    stack.close()
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        conn = db.connect(path)
+        try:
+            ids = [r["id"] for r in conn.execute("SELECT id FROM agent WHERE project_id = ?", (DEMO_ID,))]
+            for aid in ids:
+                status, step = AGENT_STATES.get(aid, ("done", None))
+                started = db.now() if step == "interrupted by restart" else None
+                conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
+                             (status, step, started, DEMO_ID, aid))
+            # The runs carry the exit reasons the manager really writes: recovery ends a leftover run as interrupted with
+            # exit_reason "interrupted" ("interrupted by restart" is only the agent's step), a stop ends one with
+            # exit_reason "stopped". R-99: the paused agent's interrupted run. R-100: the same agent's newer, finished
+            # run — the stop-all shape, where a dropped queued start leaves a finished run newest — which must never be
+            # resumed. R-101: another agent's interrupted run, newer than R-99, which must never be picked for this
+            # agent. R-103: the stopped agent's newest interrupted run, one the user stopped, behind the pause a lost
+            # queued start leaves. Inserted in this order so the later runs are newer (the list orders by started_at,
+            # then rowid, newest first).
+            for rid, agent, status, session, exit_reason in ((RUN_ID, PAUSED, "interrupted", "sess-demo", "interrupted"),
+                                                             (FINISHED_RUN, PAUSED, "finished", None, None),
+                                                             (OTHER_RUN, "A-05", "interrupted", "sess-other", "interrupted"),
+                                                             (STOPPED_RUN, STOPPED_AGENT, "interrupted", "sess-stopped", "stopped")):
+                conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, session_id, exit_reason,"
+                             " started_at, ended_at, created_at) VALUES (?,?,?,?,'build',?,?,?,?,?,?)",
+                             (DEMO_ID, rid, db.new_uid(), agent, status, session, exit_reason,
+                              db.now(), db.now(), db.now()))
+            conn.commit()
+        finally:
+            conn.close()
+        yield base
 
 
 def open_crew(browser, base_url, viewport=DESKTOP):

@@ -3,7 +3,6 @@ a desktop, on the real server with a fake agent SDK.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import contextlib
 import re
 import shutil
 from pathlib import Path
@@ -57,18 +56,16 @@ def site(tmp_path, repo, monkeypatch):
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), FakeGate(), tmp_path / "data",
                                 auth_check=False, idle_nudge=False)
     app.state.runs.flow = app.state.flow
-    stack = contextlib.ExitStack()
-    base = stack.enter_context(serve(app, join_timeout=10))
-    site = Site(base, repo, sdk)
-    site.app = app
-    assert site.http.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
-    # a second agent of the role: each run in a test has its own agent, and both get the role text
-    r = site.http.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Second Sue"})
-    assert r.status_code == 201, r.text
-    site.second = r.json()["id"]
-    yield site
-    site.http.close()
-    stack.close()
+    with serve(app, join_timeout=10) as base:
+        site = Site(base, repo, sdk)
+        site.app = app
+        assert site.http.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
+        # a second agent of the role: each run in a test has its own agent, and both get the role text
+        r = site.http.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Second Sue"})
+        assert r.status_code == 201, r.text
+        site.second = r.json()["id"]
+        yield site
+        site.http.close()
 
 
 @pytest.fixture(scope="module")
