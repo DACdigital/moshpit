@@ -123,6 +123,10 @@ class Dispatcher:
             await asyncio.sleep(self.tick_s)
             for pid in self._projects():
                 self.poke(pid)
+            try:
+                await self.flow.retry_posts()
+            except Exception:  # one bad tick must not stop the ticker
+                log.exception("dispatcher: the retry of failed review posts did not run")
 
     def state(self, pid: str) -> _State:
         return self._state.setdefault(pid, _State())

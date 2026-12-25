@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from moshpit.flow.builder_prompt import update_hint
+from moshpit.flow.builder_prompt import BACKGROUND, update_hint
 from moshpit.runs import manager
 from moshpit.runs.manager import HANDOFF_PROMPT, RESUME_PROMPT, RunError
 from moshpit.workers.base import AuthStatus, Decision
@@ -127,6 +127,7 @@ def test_auth_failure_pauses_agent(env):
 
     run(go())
     assert env.run("A-05.1")["status"] == "failed" and env.agent("A-05")["status"] == "paused"
+    assert env.run("A-05.1")["task_id"] == tid  # a failed start is time on its task too
     assert env.events("A-05.1", "error")[0]["kind"] == "auth"
     assert not env.sdk.clients
 
@@ -928,7 +929,7 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     r1, r2 = env.run("A-05.1"), env.run("A-05.2")
     assert r1["exit_reason"] == "handoff" and r1["context_used"] == pytest.approx(0.82)
     assert r1["context_peak"] == pytest.approx(0.82)
-    first = f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\ntiny\n\n{update_hint('main')}"
+    first = f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\n{BACKGROUND}\n\ntiny\n\n{update_hint('main')}"
     assert env.client(0).prompts == [first, HANDOFF_PROMPT]
     assert r2["handoff_from"] == "A-05.1" and r2["handoff_note_ref"].endswith("A-05.1.md")
     assert r2["session_id"] != r1["session_id"]

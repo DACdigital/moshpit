@@ -224,7 +224,7 @@ function line(e: RunEvent): string {
       if (ev === 'chat_delivered') return 'chat message taken by the agent'
       if (ev === 'message_queued') return `message queued (${p.id}): ${p.text}`
       if (ev === 'message_delivered') return `queued message delivered (${((p.ids as string[]) ?? []).join(', ')})`
-      if (ev === 'message_withdrawn') return `queued message ${p.id} dropped: the agent already has it`
+      if (ev === 'message_withdrawn') return `queued message ${p.id} dropped: ${p.why === 'redirect' ? 'the redirect failed, send it again' : 'the agent already has it'}`
       if (ev === 'messages_undelivered') return `run ended with ${((p.messages as unknown[]) ?? []).length} undelivered message(s)`
       if (ev === 'message_carried') return `queued message(s) carried to the next session (${((p.ids as string[]) ?? []).join(', ')})`
       return JSON.stringify(p).slice(0, 400)

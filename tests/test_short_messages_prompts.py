@@ -77,7 +77,7 @@ def test_the_prompt_is_role_text_additions_rules_and_footer_in_order():
     assert build_system_prompt("ROLE", "", []) == "ROLE" + RULES_FOOTER
 
 
-@pytest.mark.parametrize("ptype", [t["id"] for t in discovery.project_types(None)])
+@pytest.mark.parametrize("ptype", [t["id"] for t in discovery.read_bank(None)])
 @pytest.mark.parametrize("role", DISCOVERY_ROLES)
 def test_the_question_bank_tells_the_agent_to_batch(ptype, role):
     assert "moshpit_ask_batch" in discovery.bank_text(None, [ptype], role)

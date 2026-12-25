@@ -442,11 +442,14 @@ def test_other_work_is_still_approved_by_the_mode(build_flow):  # noqa: F811
     assert a["status"] == "approved" and "config_changed" not in a["payload"]
 
 
+@pytest.mark.parametrize("path, edit, key", [(ROLE, _more, "config_changed"),
+                                             ("requirements.txt", lambda text: "fake-package\n", "dependency_files")],
+                         ids=["setup file", "dependency file"])
 @pytest.mark.parametrize("who", ["lead", "mcp"])
-def test_an_approval_by_an_agent_opens_a_gate_for_a_person(build_flow, who):  # noqa: F811
+def test_an_approval_by_an_agent_opens_a_gate_for_a_person(build_flow, who, path, edit, key):  # noqa: F811
     """A gate that did not say what the branch changes, for example one from before an update."""
     f = build_flow
-    tid = _reviewed(f, {ROLE: _more})
+    tid = _reviewed(f, {path: edit})
     _mode(f, "lead")
     a = _raw_merge_gate(f, tid)
     _decide(f, a, who)
@@ -456,7 +459,7 @@ def test_an_approval_by_an_agent_opens_a_gate_for_a_person(build_flow, who):  # 
     assert f.git("rev-parse", "main") == main
     new, = f.approvals("merge")
     assert new["id"] in r.json()["error"]["message"]
-    assert new["mode"] == "human" and new["payload"]["config_changed"] == [ROLE]
+    assert new["mode"] == "human" and new["payload"][key] == [path]
     f.ok(f.decide(new["id"]))
     assert f.task(tid)["status"] == "done"
 
@@ -547,6 +550,9 @@ def test_a_conflict_in_a_setup_file_is_a_conflict_not_a_new_gate(build_flow):  #
 def test_a_gate_for_the_right_commit_that_hides_a_dependency_change_reopens(build_flow):  # noqa: F811
     f = build_flow
     tid = _reviewed(f, {"requirements.txt": lambda text: "fake-package\n"})
+    with db.connect(f.c.app.state.db_path) as c:  # the task owns the file: only the dependency change is hidden
+        c.execute("UPDATE task SET owns = json_insert(owns, '$[#]', 'requirements.txt') WHERE id = ?", (tid,))
+        c.commit()
     t = f.task(tid)
     a = open_gate(f.c.app, gate="merge",
                   title="merge",
@@ -557,3 +563,21 @@ def test_a_gate_for_the_right_commit_that_hides_a_dependency_change_reopens(buil
     f.ok(f.decide(a["id"]))
     assert f.task(tid)["status"] == "review"
     assert f.approvals("merge")[0]["payload"]["dependency_files"] == ["requirements.txt"]
+
+
+@pytest.mark.parametrize(("hidden", "path", "edit"), [
+    ("gates_changed", ".moshpit/gates.yaml", lambda text: text + "\n# a line\n"),
+    ("dependency_files", "requirements.txt", lambda text: "fake-package\n"),
+], ids=["gate rules", "dependencies"])
+def test_a_gate_that_hides_only_one_kind_of_change_reopens(build_flow, hidden, path, edit):  # noqa: F811
+    """It shows the rest, also the files outside the task's own."""
+    f = build_flow
+    tid = _reviewed(f, {path: edit})
+    full = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    assert full["payload"][hidden] and full["payload"]["outside_owns"] == [path]
+    f.ok(f.decide(full["id"], "withdraw"))
+    a = open_gate(f.c.app, gate="merge", title="merge", task_id=tid, role=f.task(tid)["role_id"],
+                  payload={k: v for k, v in full["payload"].items() if k != hidden})
+    f.ok(f.decide(a["id"]))
+    assert f.task(tid)["status"] == "review"
+    assert f.approvals("merge")[0]["payload"][hidden] == full["payload"][hidden]
