@@ -106,7 +106,7 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
 
 
 def test_schema_version_is_35():
-    assert db.SCHEMA_VERSION == 35
+    assert db.SCHEMA_VERSION == 36
 
 
 def test_v25_database_gets_the_start_queue_and_keeps_its_data(tmp_path):
