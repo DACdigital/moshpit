@@ -83,9 +83,9 @@ def test_the_check_step_ends_with_the_tools_own_code_and_reports_its_lines(tmp_p
 
 @pytest.mark.parametrize(("body", "ok", "says_none"), [
     ('printf "count=0\\nof=0\\nparts=[]\\n"', True, True),
-    ('printf "count=10\\nof=4\\nparts=[1, 2, 3, 4]\\n"', True, False),
+    ('printf "count=20\\nof=6\\nparts=[1, 2, 3, 4, 5, 6]\\n"', True, False),
     ("echo broken >&2; exit 2", False, False),
-], ids=["no guard", "ten guards", "the pick fails"])
+], ids=["no guard", "twenty guards", "the pick fails"])
 def test_the_pick_step_hands_on_what_the_tool_says_and_fails_with_it(tmp_path, body, ok, says_none):
     done, written, summary = run_step(tmp_path, "--pick", "python3", body)
 
@@ -98,7 +98,7 @@ def test_the_pick_step_hands_on_what_the_tool_says_and_fails_with_it(tmp_path, b
     ("def f(a):\n    return a\n", ["count=0", "of=0", "parts=[]"]),
     ("def f(a):\n    assert a\n    if a < 0:\n        raise ValueError\n    return a\n", ["count=2", "of=1", "parts=[1]"]),
     ("def f(a):\n" + "    assert a\n" * 4, ["count=4", "of=2", "parts=[1, 2]"]),
-    ("def f(a):\n" + "    assert a\n" * 40, ["count=40", "of=4", "parts=[1, 2, 3, 4]"]),
+    ("def f(a):\n" + "    assert a\n" * 40, ["count=40", "of=6", "parts=[1, 2, 3, 4, 5, 6]"]),
     ("def f(:\n", ["count=1", "of=1", "parts=[1]"]),  # a file that does not parse has to reach a part, which says so
 ], ids=["none", "two", "four", "forty", "does not parse"])
 def test_pick_splits_by_how_many_places_the_parts_have_to_look_at(tmp_path, capsys, head, picked):

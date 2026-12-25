@@ -76,8 +76,8 @@ NEWLINE = re.compile(r"\r\n|\r|\n")
 EXEMPT_PREFIX = "guard-mutation exempt: "
 TIMEOUT_MARK = "from pytest-timeout"  # in the message of a test that pytest-timeout cut off
 TIME_CAP = "not checked (time cap)"
-MAX_PARTS = 4  # parallel CI jobs
-GUARDS_PER_PART = 3  # fewer guards than this do not pay for another job's setup
+MAX_PARTS = 6  # parallel CI jobs
+GUARDS_PER_PART = 2  # fewer guards than this do not pay for another job's setup
 FAR_CAP = 12  # test files run for a guard besides the changed tests and the module's own files
 
 
