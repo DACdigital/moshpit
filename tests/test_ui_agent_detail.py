@@ -77,7 +77,7 @@ def test_a_card_opens_the_configuration_and_prompt(base, browser, viewport):
         card = page.locator(".crewgrid .card", has_text="A-05")
         card.click(position={"x": 30, "y": 30})  # on the avatar, not on the name
         dialog = page.get_by_role("dialog")
-        for text in ("Backend developer", "Claude seat", "Tools allowed", "Sessions per task", "Last session"):
+        for text in ("Backend developer", "Claude seat", "Tools allowed", "Added by moshpit in a task folder", "Sessions per task", "Last session"):
             expect(dialog).to_contain_text(text)
         dialog.locator("summary", has_text="Extra instructions").click()
         shown = dialog.locator("details[open] pre")

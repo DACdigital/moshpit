@@ -210,7 +210,7 @@ def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merge
     f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
     entry = "includeif.onbranch:task/**.path"
     if during:
-        real, added = merge.git, []
+        real, added = merge.git_bytes, []
 
         def git(repo, *args, **kwargs):
             r = real(repo, *args, **kwargs)
@@ -218,7 +218,7 @@ def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merge
                 added.append(run_git(f.repo, "config", entry, "other.cfg"))
             return r
 
-        monkeypatch.setattr(merge, "git", git)
+        monkeypatch.setattr(merge, "git_bytes", git)
     aid = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
     if not during:
         run_git(f.repo, "config", entry, "other.cfg")
@@ -277,7 +277,7 @@ def test_a_commondir_file_that_appears_during_a_merge_leaves_the_task_open(gate,
     before = run_git(f.repo, "rev-parse", "main")
     file = f.repo / ".git" / "commondir"
     plant = lambda: file.write_text(f"{tmp_path / 'nowhere' if when.endswith('nothing') else copy_of_the_git_folder(f, tmp_path)}\n")  # noqa: E731
-    check, git = merge.merge_guard.check, merge.git
+    check, git = merge.merge_guard.check, merge.git_bytes
 
     def preview(*args, **kwargs):
         seen = check(*args, **kwargs)
@@ -296,7 +296,7 @@ def test_a_commondir_file_that_appears_during_a_merge_leaves_the_task_open(gate,
     if when == "after the merge preview":
         monkeypatch.setattr(merge.merge_guard, "check", preview)
     else:
-        monkeypatch.setattr(merge, "git", merging)
+        monkeypatch.setattr(merge, "git_bytes", merging)
     reply = f.ok(f.decide(aid))["effects"]["merge"]
     assert reply["outcome"] == "failed" and reply["code"] == "GIT_COMMONDIR"
     file.unlink(missing_ok=True)

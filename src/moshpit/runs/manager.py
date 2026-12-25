@@ -33,7 +33,7 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
-from moshpit.runs import scratch, transcript, uvcache
+from moshpit.runs import merge_commands, scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.template import give_identity
 from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager, review_key
@@ -49,7 +49,7 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, sets_custom_headers
+from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, may_commit, sets_custom_headers, without_merge_commands
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -125,8 +125,9 @@ def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, s
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
     allow = list(setup["tools"].get("allow", []))
     edits = setup["mode"] != "plan" and edit_scopes(allow)
-    return build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
+    text = build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
         + bash_hint(allow) + (EDIT_NOTE if edits else "")
+    return text if may_commit(allow, setup["tools"].get("deny", [])) else without_merge_commands(text)
 
 
 def bash_hint(allow: list[str]) -> str:
@@ -1688,6 +1689,11 @@ class RunManager:
             baseline = self._cost_baseline(c, e.resume_session_id) if e.resume_session_id else 0.0
             denied = deny_read(c, dict(project), self.data_dir)
             rules = rule_bodies(c, e.project_id, setup["rule_sets"])
+            merging: list[str] = []
+            folder = task.get("worktree_path") if task else None
+            if folder and Path(folder).resolve() != Path(project["repo_path"]).resolve():  # never the main folder
+                merging = merge_commands.added(c, e.project_id, role["id"], setup["mode"], setup["tools"],
+                                               project["main_branch"])
             read_paths = extra_read_paths(c, self.data_dir)
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
             task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
@@ -1730,11 +1736,13 @@ class RunManager:
         self._refuse_stopped(e)  # again, after the last await: a stop may have come while this start waited
         programs, programs_problem = load_programs(self.data_dir)
         live.spec = RunSpec(
-            run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
+            run_id=e.run_id, agent_id=e.agent_id,
+            prompt=e.prompt if may_commit(setup["tools"].get("allow", []), setup["tools"].get("deny", []))
+            else without_merge_commands(e.prompt),
             workdir=workdir,
             system_append=system_append(role, agent, setup, rules),
             model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},
-            allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
+            allowed_tools=[*setup["tools"].get("allow", []), *merging], disallowed_tools=list(setup["tools"].get("deny", [])),
             max_turns=budget.get("max_turns"), budget=Budget(max_usd=budget.get("usd_per_task")),
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
             mcp_servers=extra, cost_baseline_usd=baseline,

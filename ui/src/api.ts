@@ -99,7 +99,7 @@ export interface Agent {
 }
 export interface AgentDetail {
   id: string; stage_name: string; status: string; role: { id: string; name: string; purpose: string }
-  model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[] }
+  model: string; seat: string; mode: string; tools: { allow: string[]; deny: string[]; added: string[] }
   mcp_servers: string[]; limits: Record<string, number>
   worktree: { task_id: string; branch: string; path: string | null } | null
   session: { run_id: string; id: string | null; status: string; started_at: string; ended_at: string | null } | null
