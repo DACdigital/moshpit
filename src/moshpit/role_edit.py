@@ -177,7 +177,7 @@ def _model_runs(pid: str, role: RoleDef, data_dir: Path | str) -> None:
     try:
         ends = models.endpoints(data_dir, pid) if models.parse(role.model) else {}
         problem = models.check(role.model, role.id, ends)
-    except ConfigError:  # its text holds what is in the file
+    except ConfigError:
         problem = "the model settings of this computer cannot be read"
     if problem:
         raise _bad(f"model: {problem}")
