@@ -4,6 +4,7 @@ is skipped where there is no sshd. Keys and tokens here are FAKE or made for the
 
 import asyncio
 import base64
+import contextlib
 import getpass
 import hashlib
 import io
@@ -363,7 +364,8 @@ class Sshd:
                                                    stderr=subprocess.DEVNULL))
 
     def stop(self) -> None:
-        self.listener.shutdown(socket.SHUT_RDWR)  # wakes accept(); close() alone does not
+        with contextlib.suppress(OSError):  # macOS refuses it on a listening socket; there close() wakes accept()
+            self.listener.shutdown(socket.SHUT_RDWR)  # on Linux only this wakes accept()
         self.listener.close()
         if self.thread.ident:
             self.thread.join()
