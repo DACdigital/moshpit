@@ -200,8 +200,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             screen = "home" if phase == "build" else phase
             if why := _gave_up(conn, pid, phase):
                 return act("stuck", "moshpit stopped trying", why, screen, "Open")
-            if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead' AND"
-                            " gate = 'phase' AND json_extract(payload, '$.phase_id') = ?", (pid, phase)).fetchone():
+            # a phase gate still open here is the lead's: the person's were handled above
+            if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'",
+                            (pid,)).fetchone():
                 return act("wait", "The lead is deciding", "You will see a card here if it needs you.", screen, "Open",
                            waiting_on="agents")
         if phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False:

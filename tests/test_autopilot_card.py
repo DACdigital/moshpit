@@ -4,7 +4,9 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import next_action
+from moshpit.gates import approvals
 from tests.autopilot_world import SWITCH, decide, design_gate, design_project, screen
+from tests.test_approvals import set_rules
 
 OFFERS = {"start_design", "review_design", "plan"}
 
@@ -78,6 +80,12 @@ def test_a_supervised_project_keeps_its_card(conn, repo, bus):
     conn.commit()
     gave_up(conn, "design")
     assert card(conn)["action"]["kind"] == "start_design"
+
+
+def test_another_gate_with_the_lead_is_not_the_design_gate(conn, bus):
+    set_rules(conn, "demo", ("spec", "lead", None, None), autonomy="autonomous")
+    assert approvals.raise_gate(conn, bus, "demo", "spec", "A spec").approval["mode"] == "lead"
+    assert card(conn)["action"]["title"] == "moshpit goes on"
 
 
 def test_with_the_switch_off_an_autonomous_project_gets_the_card_of_today(conn, repo, monkeypatch):
