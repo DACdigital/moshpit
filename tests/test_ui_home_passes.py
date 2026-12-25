@@ -177,3 +177,70 @@ def test_a_list_of_passes_that_cannot_be_loaded_says_so(browser, served, size): 
         page.get_by_text("Could not load passes.").wait_for()
     finally:
         close_page(page)
+
+
+def _next_fails_then_hangs(page):
+    """The first request for the next step fails; each later one stays without an answer."""
+    seen = []
+
+    def answer(route):
+        seen.append(route)
+        if len(seen) == 1:
+            route.fulfill(status=500, body="no")
+
+    page.route(LATE["next"], answer)
+    return seen
+
+
+def _wait_until(page, ready):
+    for _ in range(100):
+        if ready():
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError("it did not happen")
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_the_passes_stay_while_a_next_step_that_failed_is_asked_again(browser, served, size):  # noqa: F811
+    url, _ = served
+    page = browser.new_page(viewport=SIZES[size])
+    try:
+        seen = _next_fails_then_hangs(page)
+        page.goto(f"{url}/#/p/{DEMO_ID}")
+        _wait_until(page, lambda: len(seen) > 1)  # the page asked again
+        _drawn(page)
+        _approve(page).wait_for()
+        assert page.get_by_role("button", name="Show approvals now").count() == 0
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_a_half_written_note_stays_while_the_next_step_cannot_be_loaded(browser, served, size):  # noqa: F811
+    url, _ = served
+    page = browser.new_page(viewport=SIZES[size])
+    try:
+        seen, hang = [], []  # each request for the next step fails, until the answers stop coming
+
+        def answer(route):
+            seen.append(route)
+            if not hang:
+                route.fulfill(status=500, body="no")
+
+        page.route(LATE["next"], answer)
+        page.goto(f"{url}/#/p/{DEMO_ID}")
+        page.locator("article.pass", has_text="Merge task T-2").get_by_role("button", name="Reject").click()
+        note = page.get_by_role("dialog").get_by_label("Note")
+        note.fill("Half a note")
+        hang.append(True)
+        asked = len(seen)
+        passes = page.request.get(f"{url}/v1/projects/{DEMO_ID}/approvals?waiting=true&inbox=false").json()["items"]
+        other = next(a for a in passes if "Merge task T-2" not in a["title"])
+        done = page.request.post(f"{url}/v1/projects/{DEMO_ID}/approvals/{other['id']}/decide",
+                                 data={"outcome": "withdraw"})
+        assert done.ok, done.text()
+        _wait_until(page, lambda: len(seen) > asked)  # the event made the page ask again
+        _drawn(page)
+        assert note.count() == 1 and note.input_value() == "Half a note"
+    finally:
+        close_page(page)
