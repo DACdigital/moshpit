@@ -3,6 +3,7 @@ GitHub's main now. The server is a local bare repo behind a fake ssh. Keys are F
 
 import asyncio
 import shutil
+import subprocess
 
 import pytest
 
@@ -11,6 +12,7 @@ from moshpit.flow import github_main
 from tests.conftest import run_git
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.test_github_main import a  # noqa: F401  (fixture)
+from tests.test_open_pr import configure
 from tests.test_post_guard import HOLDS
 from tests.test_push_caller import forge  # noqa: F401  (fixture)
 
@@ -69,8 +71,40 @@ def test_before_the_first_look_the_count_is_unknown(n):
     assert n.ahead() is None
 
 
-def test_a_commit_that_the_project_does_not_have_gives_no_wrong_count(n):
-    """A rewritten main is not copied into the project: the newest commit from GitHub that it does have counts."""
+def test_a_first_look_that_fails_has_seen_nothing(n):
+    shutil.rmtree(n.server)
+    assert n.ask().json()["outcome"] == "failed"
+    assert n.f.get("/next").json()["github_main"] == {"ahead": None, "looked": False} and len(n.page()) == 1
+
+
+def test_a_commit_that_git_removed_from_the_project_is_passed_over(n):
+    """A commit in conflict is copied, but no branch has it: git removes it some day. The one before it counts."""
+    n.ask()
+    before = n.ahead()
+    sha = n.on_github("README.md", "there\n")
+    (n.f.repo / "README.md").write_text("here\n")
+    n.f.git("commit", "-q", "-a", "-m", "here")
+    assert n.ask().json()["code"] == "CONFLICT"
+    n.f.git("reflog", "expire", "--expire=now", "--all")
+    n.f.git("gc", "-q", "--prune=now")
+    with pytest.raises(subprocess.CalledProcessError):
+        n.f.git("cat-file", "-e", sha)
+    assert n.ahead() == before + 1
+
+
+def test_a_look_by_itself_tells_the_open_page_when_the_count_changes(n, monkeypatch):
+    bus, seen = n.f.c.app.state.bus, []
+    real = bus.publish
+    monkeypatch.setattr(bus, "publish", lambda event: (seen.append(event["kind"]), real(event)))
+    n.look()
+    n.idle()
+    assert n.ahead() is not None and n.page() == [] and seen.count("push") == 1
+    n.look()
+    n.idle()
+    assert seen.count("push") == 1  # nothing changed
+
+
+def test_after_a_rewritten_main_the_last_commit_that_was_taken_counts(n):
     n.commit("one.txt")
     n.on_github("a.txt", "a\n")
     n.ask()
@@ -85,6 +119,12 @@ def test_a_project_that_is_not_on_github_has_no_count_and_no_look(forge):  # noq
     r = forge.f.c.post(LOOK, headers=UI)
     assert r.status_code == 409 and r.json()["error"]["code"] == "GITHUB_OFF"
     assert not (forge.dir / "calls").exists()
+
+
+def test_a_project_with_the_push_but_no_forge_section_has_no_count(n):
+    n.ask()
+    configure(n.data, "demo", n.key, forge=None)
+    assert n.f.get("/next").json()["github_main"] is None
 
 
 def test_the_count_needs_no_server_and_does_not_block_the_others(n, monkeypatch):

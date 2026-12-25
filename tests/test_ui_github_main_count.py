@@ -11,7 +11,7 @@ from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page
 
 BLOCK = "section[aria-label=\"GitHub's main\"]"
-TEXTS = {None: "has not looked at GitHub's main yet", 0: "has no commits that are not on GitHub",
+TEXTS = {None: "has not seen GitHub's main yet", 0: "has no commits that are not on GitHub",
          1: "has 1 commit that is not on GitHub", 12: "has 12 commits that are not on GitHub"}
 
 
@@ -68,6 +68,26 @@ def test_a_count_that_failed_is_not_called_a_missing_look(browser, app_url):  # 
     page = open_page(browser, app_url[0], 390, {"ahead": None, "looked": True})
     try:
         page.locator(BLOCK).get_by_text("could not count the commits that are not on GitHub").wait_for()
+    finally:
+        close_page(page)
+
+
+def test_an_open_page_shows_the_count_of_a_look_that_moshpit_started(browser, app_url):  # noqa: F811
+    page, events, now = browser.new_page(viewport={"width": 390, "height": 900}), [], {"ahead": None, "looked": False}
+
+    def answer(route):
+        r = route.fetch()
+        route.fulfill(response=r, body=json.dumps(r.json() | {"github_main": now}))
+    page.route("**/next", answer)
+    page.route("**/events*", events.append)  # held until the look is over
+    try:
+        with page.expect_request("**/events*"):
+            page.goto(f"{app_url[0]}/#/p/{DEMO_ID}")
+        page.locator(BLOCK).get_by_text(TEXTS[None]).wait_for()
+        now = {"ahead": 12, "looked": True}
+        for route in events:
+            route.fulfill(content_type="text/event-stream", body='event: push\ndata: {"kind": "push"}\n\n')
+        page.locator(BLOCK).get_by_text(TEXTS[12]).wait_for(timeout=10000)
     finally:
         close_page(page)
 
