@@ -10,6 +10,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    recorded_rows, refuse_commit_of)
 from tests.test_control_mcp import Mcp
 from tests.test_exception_decisions import env, raise_gate  # noqa: F401 (env is a fixture)
+from tests.raised_gates import open_gate
 
 pytestmark = pytest.mark.usefixtures("repo_hooks_run")
 
@@ -36,7 +37,7 @@ def events(env, monkeypatch):
 
 def _risky_with_failed_cover(f):
     refuse_commit_of(f.repo, DECISIONS)
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     done = f.ok(f.decide(a["id"], note="dev deps are fine", covers=COVER))
     assert "decision_error" in done["effects"]
     return a, done
@@ -75,7 +76,7 @@ def test_the_warning_carries_the_failed_exception_entry_too(env):
 def test_the_warning_says_which_part_is_missing_when_git_committed_the_entry(env):
     f = env
     audit_of_decision_fails(f)
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     f.ok(f.decide(a["id"], covers=COVER))
     w = _warning(f, a["id"])
     assert "decisions file" in w and "database" in w
@@ -83,7 +84,7 @@ def test_the_warning_says_which_part_is_missing_when_git_committed_the_entry(env
 
 def test_a_clean_approval_has_no_warning(env):
     f = env
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     done = f.ok(f.decide(a["id"], covers=COVER))
     assert "decision_error" not in done["effects"]
     assert _warning(f, a["id"]) is None
@@ -97,7 +98,7 @@ def _mcp_risky_with_failed_cover(f):
     """A human decision is final; an MCP decision can be reversed, so the clearing of the warning is tested there."""
     f.ok(f.c.put(f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
     refuse_commit_of(f.repo, DECISIONS)
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     assert "decision_error" in _mcp_decide(f, a["id"])["effects"]
     return a
 
@@ -126,7 +127,7 @@ def test_one_event_tells_the_open_tabs_about_a_failed_step(env, events):
 
 def test_no_step_event_when_every_step_works(env, events):
     f = env
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     f.ok(f.decide(a["id"], covers=COVER))
     assert [e for e in events if e.get("event") == "step_failed"] == []
 
@@ -136,10 +137,10 @@ def test_a_clean_decide_after_a_failed_one_sends_no_event_of_its_own(env, events
     and it is for the first approval."""
     f = env
     refuse_commit_of(f.repo, DECISIONS)
-    first = f.ok(f.post("/approvals", RISKY), 201)
+    first = open_gate(f.c.app, **RISKY)
     f.ok(f.decide(first["id"], covers=COVER))
     (f.repo / ".git" / "hooks" / "pre-commit").unlink()  # the commit works again
-    second = f.ok(f.post("/approvals", {**RISKY, "action": "Bash(npm install lodash)"}), 201)
+    second = open_gate(f.c.app, **{**RISKY, "action": "Bash(npm install lodash)"})
     done = f.ok(f.decide(second["id"], covers="risky Bash(npm install lodash)"))
     assert "decision_error" not in done["effects"]
     failed = [e for e in events if e.get("event") == "step_failed"]
@@ -153,7 +154,7 @@ def test_http_cover_entry_failure_of_the_counter_update_is_cleaned(env):
     f = env
     before = (f.repo / DECISIONS).read_bytes()
     counter_update_fails(f)  # the seeded entries are above the counter, so the cover entry moves it with an UPDATE
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     done = f.ok(f.decide(a["id"], covers=COVER))
     assert done["status"] == "approved" and "decision" not in done["effects"]
     assert done["effects"]["decision_error"].startswith("approved, but the decision was not saved: ")
@@ -167,7 +168,7 @@ def test_mcp_cover_entry_with_a_failing_audit_row_keeps_the_committed_file(env):
     f = env
     f.ok(f.c.put(f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
     audit_of_decision_fails(f)
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     done = Mcp(f).ok("decide", project_id="demo", approval_id=a["id"], outcome="approve", reason="Checked.",
                      covers=COVER)
     err = done["effects"]["decision_error"]

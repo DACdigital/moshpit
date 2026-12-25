@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import threading
 from collections import defaultdict
@@ -23,7 +24,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
-from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
+from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.engine import load_policy
@@ -42,6 +43,7 @@ ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 MAX_TEST_FAILURES = 3
 REOPEN_LIMIT = 3  # merge gates raised again in a row for one commit, before the task stops
 REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the review",
+                "TASK_FOLDER_GONE": "Then try the step again",  # for a review and a builder restart; the refusal says the rest
                 "NO_AGENT": "Add an active reviewer agent to the crew",
                 "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
                 "COMMAND_UNUSABLE": "Then retry the review",
@@ -186,6 +188,7 @@ class FlowService:
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
+        self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
@@ -997,9 +1000,19 @@ class FlowService:
 
     async def design_write(self, pid: str, agent_id: str, screen: str, html: str, title: str | None) -> str:
         def work() -> dict:
-            with self.conn() as c:
-                return design.write_mockup(c, self.bus, self.project(c, pid), screen, html, title,
-                                           actor_type="agent", actor_id=agent_id)
+            mine = [pid]
+
+            def saved() -> None:
+                if mine:
+                    self._saving.remove(mine.pop())
+
+            self._saving.append(pid)  # before the write check: a gate raised after it sees the save
+            try:
+                with self.conn() as c:
+                    return design.write_mockup(c, self.bus, self.project(c, pid), screen, html, title,
+                                               actor_type="agent", actor_id=agent_id, saved=saved)
+            finally:
+                saved()  # a save that failed before the list was written
         res = await asyncio.to_thread(work)
         note = f" Warning: {res['warning']}" if res["warning"] else " Rendered desktop and phone pictures."
         self._schedule_feasibility(pid, res["version"])
@@ -1107,8 +1120,11 @@ class FlowService:
             return design.next_version(c, self.bus, self.project(c, pid), actor_id=self.actor)
 
     def approve_design(self, c, pid: str, version: int | None) -> dict:
+        db.begin_write(c)  # two callers cannot raise two gates, and a screen write sees this one or is seen here
         p = self.project(c, pid)
         self.require_phase(p, "design")
+        if pid in self._saving:  # the pictures and the screen list are written outside the write lock
+            raise GateError(409, "DESIGN_SAVING", "the designer is saving a screen; try again in a moment")
         version = version or design.current_version(c, pid)
         if not version or not design.read_screens(p["repo_path"], version):
             raise GateError(409, "NO_DESIGN", "there is no design version with screens to approve")
@@ -1116,6 +1132,13 @@ class FlowService:
         return self._raise_gate(c, pid, "phase", f"Approve design v{version}",
                                 payload={"phase_id": "design", "version": version, "open_comments": n_open,
                                          "feasibility": design.get_feasibility(c, pid, version)})
+
+    def design_reversed(self, pid: str) -> None:
+        """A person reversed the design approval: a planner at work plans a design they refused."""
+        self._later(self._stop_planners, pid)
+
+    async def _stop_planners(self, pid: str) -> None:
+        await self.get_mgr().stop_role(pid, "planner")
 
     # Build -----------------------------------------------------------------------------------
 
@@ -1543,12 +1566,13 @@ class FlowService:
             return None
         return buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES[code]
 
-    async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
+    async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review",
+                                 notice: str = "") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
         log has the row, and the lead is told only when the task really moved to stuck — a task that moved on is not
         interrupted. Safe to call twice: a task that is already stuck is left alone, so there is no second notice. A
-        message is scrubbed of home paths here, whoever calls."""
+        message is scrubbed of home paths here, whoever calls. `notice` is more text for the lead only."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
         # The same marking, in words that name the step that failed. Only `retry.VIA` offers another review.
@@ -1575,7 +1599,7 @@ class FlowService:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
         if out:  # the lead is told only when the state really changed: a task that moved on earns no notice
-            await self._tell_lead_stuck(pid, tid, what, cause, code)
+            await self._tell_lead_stuck(pid, tid, what, cause + _stuck_cause_text(notice), code)
 
     async def _tell_lead_stuck(self, pid: str, tid: str, what: str, cause: str, code: str) -> None:
         """The one notice to the lead that a task is stuck. The caller has already marked the task."""
@@ -2016,11 +2040,21 @@ class FlowService:
             c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at,"
                       " rework) VALUES (?,?,?,?,?,?,?,?,?)",
                       (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now(), int(rework)))
-            audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean)},
+            audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean), "run": run_id},
                          actor_type="agent", actor_id=agent_id)
+            rounds = retry.changes_in_a_row(c, pid, tid)
             c.commit()
         publish(self.bus, pid, "review", task_id=tid, event="reported", verdict=verdict)
         self.post_held(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean})
+        if verdict == "changes" and rounds >= retry.ROUNDS_CAP:
+            last = [f"- {f['severity']}, {f['file']}{f':{line}' if (line := f['line']) else ''}: {f['text']}"
+                    for f in clean if f["severity"] != "nit"]
+            # the reviewer's own words go to the lead: tokens, passwords and paths are hidden before the cut
+            said = safe_text("\n".join(["\nLast findings:", *(last or [summary])]), secrets=True)
+            self._spawn(self.review_step_failed(  # not sent back again: stuck on the review step, which can be retried
+                pid, tid, "REVIEW_ROUNDS", f"{rounds} reviews in a row asked for changes",
+                notice=said if len(said) <= 2000 else said[:2000] + " (cut)"))
+            return "ok. Too many reviews in a row asked for changes: the task stops and the lead is told."
         if verdict == "changes":
             self._spawn(self._send_back(pid, tid, f"The review of {tid} asked for changes."))  # the findings: builder_prompt
             return "ok. The task goes back to the builder."
@@ -2467,10 +2501,21 @@ class FlowService:
         self._later(self._at_merge_gate, pid, tid)
         return res.approval
 
-    def _take_over(self, c, p: dict, tid: str) -> None:
-        """The task's branch in the project repo, up to date, before a step that reads it (`flow/takeover.py`)."""
-        if takeover.has_own_folder(p, tid):
+    def _take_over(self, c, p: dict, tid: str, *, gone_ok: bool = False) -> None:
+        """The task's branch in the project repo, up to date, before a step that reads it (`flow/takeover.py`).
+        A task folder that is gone stops the step, except with `gone_ok`: the step reads a commit the project has."""
+        if not takeover.has_own_folder(p, tid):
+            return
+        folder = takeover.folder_of(p, tid)
+        if folder.is_dir():
             takeover.bring_up_to_date(c, self.bus, p, tid, data_dir=self.get_mgr().data_dir)
+            return
+        takeover.folder_gone(c, p["id"], tid)
+        if not gone_ok:
+            raise GateError(409, "TASK_FOLDER_GONE", f"task {tid}: its task folder "
+                            f"{os.path.relpath(folder, p['repo_path'])} is gone. Commits made there after the last "
+                            f"take-over are lost with it; the earlier ones are on branch task/{tid}. Put the folder "
+                            "back, or cancel the task (its branch is kept)")
 
     def ask_merge(self, c, pid: str, tid: str) -> dict:
         """`request_merge` for a person."""
@@ -2491,7 +2536,7 @@ class FlowService:
         commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"]) if approved else None
         try:
             if approved:
-                self._take_over(c, self.project(c, pid), tid)
+                self._take_over(c, self.project(c, pid), tid, gone_ok=True)  # the approved commit is there
                 # read again: the card keeps a reason only with the commit the branch is at now
                 commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"])
                 if approvals.get(c, pid, gate["id"])["status"] != "approved":
@@ -2832,11 +2877,24 @@ class FlowService:
         while True:
             ev = await q.get()
             pid = ev.get("project_id")
+            if pid and ev.get("kind") == "task" and ev.get("status") in ("done", "cancelled"):
+                await self._drop_kept_tips(pid, ev["task_id"])
             if not pid or not self.advisor_auto:
                 continue
             if ev.get("kind") in ("task", "review") or (ev.get("kind") == "discovery" and ev.get("section")):
                 if pid not in due or due[pid].done():
                     due[pid] = asyncio.create_task(self._check_later(pid))
+
+    async def _drop_kept_tips(self, pid: str, tid: str) -> None:
+        """A task that is merged or cancelled keeps no old tips of its rewritten branch. Never raises."""
+        def drop() -> None:
+            with self.conn() as c:
+                repo = self.project(c, pid)["repo_path"]
+            takeover.drop_replaced(repo, tid)
+        try:
+            await asyncio.to_thread(drop)
+        except Exception as e:  # noqa: BLE001 - nobody awaits this step; the type only, the text may name a path
+            log.warning("the old tips of a task branch were not dropped: %s", type(e).__name__)
 
     async def _check_later(self, pid: str) -> None:
         await asyncio.sleep(self.watch_debounce_s)

@@ -588,7 +588,11 @@ def test_render_refuses_a_file_name_that_climbs_out(layout, tmp_path, file):
 def conn_of(tmp_path):
     db.init_db(tmp_path / "x.db")
     c = db.connect(tmp_path / "x.db")
-    c.execute("PRAGMA foreign_keys = OFF")  # no project row: these tests are about files
+    c.execute("PRAGMA foreign_keys = OFF")
+    # only what write_mockup reads of a project: it is in Design. These tests are about files.
+    c.execute("INSERT INTO project (id, uid, name, repo_path, current_phase, created_at)"
+              " VALUES ('p1', 'u1', 'p1', '.', 'design', '2026-01-01T00:00:00+00:00')")
+    c.commit()
     yield c
     c.close()
 

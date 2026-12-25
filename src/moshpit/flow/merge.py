@@ -248,7 +248,11 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     team_findings.merged(conn, pid, tid, merge_commit)
     removed = True
     try:
-        WorktreeManager(repo, project["worktree_dir"], main).remove(tid, force=True)
+        folders = WorktreeManager(repo, project["worktree_dir"], main)
+        if folders.is_own(tid):  # git lists no worktree there; the approved commit is in the project
+            folders.remove_own(tid)
+        else:
+            folders.remove(tid, force=True)
         conn.execute("UPDATE task SET worktree_path = NULL WHERE project_id = ? AND id = ?", (pid, tid))
     except WorktreeError:
         removed = False  # the merge is done; a leftover worktree is reported, not fatal

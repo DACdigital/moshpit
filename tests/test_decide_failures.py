@@ -10,6 +10,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    db_commit_fails, recorded_rows, refuse_commit_of)
 from tests.test_control_mcp import Mcp
 from tests.test_exception_decisions import env, raise_gate  # noqa: F401 (env is a fixture)
+from tests.raised_gates import open_gate
 
 pytestmark = pytest.mark.usefixtures("repo_hooks_run")
 
@@ -76,7 +77,7 @@ def test_http_cover_entry_failure_is_cleaned_and_the_reply_has_no_path(env):
     f = env
     before = _bytes(f)
     refuse_commit_of(f.repo, DECISIONS)
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     done = f.ok(f.decide(a["id"], note="dev deps are fine", covers=COVER))
     assert done["status"] == "approved" and "decision" not in done["effects"]
     assert done["effects"]["decision_error"].startswith("approved, but the decision was not saved: git commit failed")
@@ -88,7 +89,7 @@ def test_http_cover_entry_failure_is_cleaned_and_the_reply_has_no_path(env):
 def test_http_cover_entry_with_a_failing_audit_row_keeps_the_committed_file(env):
     f = env
     audit_of_decision_fails(f)
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     done = f.ok(f.decide(a["id"], covers=COVER))
     err = done["effects"]["decision_error"]
     assert "decisions file" in err and "database" in err
@@ -101,7 +102,7 @@ def test_mcp_cover_entry_failure_is_cleaned_and_the_reply_has_no_path(env):
     before = _bytes(f)
     f.ok(f.c.put(f.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
     refuse_commit_of(f.repo, DECISIONS)
-    a = f.ok(f.post("/approvals", RISKY), 201)
+    a = open_gate(f.c.app, **RISKY)
     done = Mcp(f).ok("decide", project_id="demo", approval_id=a["id"], outcome="approve", reason="Checked.",
                      covers=COVER)
     assert done["status"] == "approved" and "decision" not in done["effects"]
