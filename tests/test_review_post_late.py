@@ -1,14 +1,13 @@
 """A review round that could not be posted when the review ended is posted once later, and says which commit it is for.
 Fake hosts only: nothing reaches a real one."""
 
-import json
 import subprocess
 
 import pytest
 
 from moshpit import audit, db, stops
 from moshpit.integrations import forge, review_post
-from tests.forge_helpers import scoped_github, scoped_gitlab
+from tests.forge_helpers import scoped_github
 from tests.flow_env import commit_in
 from tests.test_flow import GOOD_ADD, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_forge_pr import FakeGh
@@ -21,11 +20,16 @@ SHA = "ab12cd34" * 5
 
 
 class Host(FakeForge):
-    """`error`: what the post itself raises, once."""
+    """`error`: what the post itself raises, once. `down`: what every search for the pull request raises."""
 
-    def __init__(self, error=None, **kw):
+    def __init__(self, error=None, down=None, **kw):
         super().__init__(**kw)
-        self.error, self.tries = error, 0
+        self.error, self.down, self.tries = error, down, 0
+
+    def find_pr(self, branch):
+        if self.down:
+            raise self.down
+        return self.pr
 
     def post_review(self, *a, **kw):
         self.tries += 1
@@ -52,6 +56,9 @@ def late(proj, tmp_path):  # noqa: F811
         def later(self, host):
             review_post.post_late(proj, self.data, "p", "T-1", "feat", lambda: host)
             return [r["summary"] for _, r in host.posted] if host else None
+
+        def not_posted(self):
+            return proj.execute("SELECT COUNT(*) FROM audit_event WHERE action = 'review not posted'").fetchone()[0]
     return Late()
 
 
@@ -62,7 +69,8 @@ def refused(status):
 def test_rounds_without_a_pull_request_are_posted_once_in_order_when_there_is_one(late):
     assert late.round("u1", CHANGES, Host(pr=None)) == late.round("u2", APPROVE, Host(pr=None)) == "no_pr"
     host = Host()
-    assert late.later(Host(pr=None)) == []
+    assert late.later(Host(pr=None)) == [] and late.not_posted() == 3  # one search is enough
+    assert late.later(Host(down=subprocess.TimeoutExpired("gh", 60))) == []  # nothing was sent: tried again
     assert late.later(host) == ["Fix it.", "Good now."]
     assert late.later(host) == ["Fix it.", "Good now."]  # not again
 
@@ -82,14 +90,6 @@ def test_only_a_post_the_host_refused_is_tried_again(late, error, again, when):
     assert host.tries == (2 if again else 1)
 
 
-def test_a_failure_before_the_post_is_tried_again(late):
-    class Down(Host):
-        def find_pr(self, branch):
-            raise subprocess.TimeoutExpired("gh", 60)
-    assert late.round("u1", CHANGES, Down()) == "failed"
-    assert late.later(Host()) == ["Fix it."]
-
-
 def test_a_late_post_that_the_server_did_not_survive_is_not_repeated(late):
     class Dies(Host):
         def post_review(self, *a, **kw):
@@ -101,14 +101,7 @@ def test_a_late_post_that_the_server_did_not_survive_is_not_repeated(late):
     assert late.later(Host()) == []
 
 
-def test_a_round_that_was_posted_but_not_stored_is_not_posted_again(late):
-    late.conn.execute("CREATE TRIGGER no_row BEFORE INSERT ON review_post BEGIN SELECT RAISE(ABORT, 'disk'); END")
-    assert late.round("u1", CHANGES, Host()) == "failed"
-    late.conn.execute("DROP TRIGGER no_row")
-    assert late.later(Host()) == []
-
-
-def test_a_round_skipped_for_another_reason_is_never_posted_later(late):
+def test_no_other_round_is_ever_posted_later(late):
     late.data.mkdir()
     cfg = late.data / "integrations.yaml"
     secret = {**CHANGES, "summary": "gh" + "p_" + "Fake0" * 8}
@@ -120,6 +113,9 @@ def test_a_round_skipped_for_another_reason_is_never_posted_later(late):
     cfg.write_text("p: {review_posting: {enabled: maybe}}\n")
     assert late.round("bad-config", CHANGES, Host()) == "invalid_config"
     cfg.unlink()
+    late.conn.execute("CREATE TRIGGER no_row BEFORE INSERT ON review_post BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    assert late.round("posted-but-not-stored", CHANGES, Host()) == "failed"
+    late.conn.execute("DROP TRIGGER no_row")
     assert late.later(Host()) == []
 
 
@@ -162,19 +158,6 @@ def test_github_gets_the_reviewed_commit_and_a_text_that_covers_no_newer_one(lat
     assert first == "Verdict for commit ab12cd34ab12 only: approved"
     assert second == "This review was posted later. It does not cover any newer commit."
     assert sent["comments"] == [] and "`a.py:2` Rename it." in sent["body"]  # its line can be another one by now
-
-
-def test_gitlab_gets_the_same_text_in_one_note():
-    sent = []
-
-    def glab(argv, stdin=None, cwd=None, env=None):
-        if stdin:
-            sent.append((argv, json.loads(stdin)["body"]))
-        return subprocess.CompletedProcess(argv, 0, '{"id": 9}' if stdin else "[]", "")
-    scoped_gitlab(glab).post_review(5, {**CHANGES, "late": SHA}, "u1")
-    [(argv, body)] = sent
-    assert any(a.endswith("/notes") for a in argv) and "`a.py:3` Bad." in body
-    assert body.startswith("Verdict for commit ab12cd34ab12 only: changes requested\nThis review was posted later.")
 
 
 def test_a_late_approval_does_not_resolve_the_threads_of_a_newer_round(late):

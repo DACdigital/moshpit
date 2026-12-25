@@ -277,17 +277,14 @@ def _waiting(conn: sqlite3.Connection, pid: str, tid: str) -> list[tuple[str, di
         "SELECT r.uid, r.verdict, r.summary, r.findings, (SELECT json_extract(s.detail, '$.commit') FROM audit_event s"
         " WHERE s.project_id = r.project_id AND s.action = 'started review' AND s.object_id = r.task_id"
         " AND json_extract(s.detail, '$.run') = r.run_id ORDER BY s.id DESC LIMIT 1) AS sha,"
-        " (SELECT a.id FROM audit_event a WHERE a.project_id = r.project_id AND a.object_id = r.task_id"
+        " (SELECT a.detail FROM audit_event a WHERE a.project_id = r.project_id AND a.object_id = r.task_id"
         " AND a.action IN ('review not posted', 'posted review', ?) AND json_extract(a.detail, '$.review') = r.uid"
-        " ORDER BY a.id DESC LIMIT 1) AS last FROM review r WHERE r.project_id = ? AND r.task_id = ? AND NOT EXISTS"
-        " (SELECT 1 FROM review_post p WHERE p.review_uid = r.uid AND p.github_review_id IS NOT NULL) ORDER BY r.rowid",
+        " ORDER BY a.id DESC LIMIT 1) AS last FROM review r WHERE r.project_id = ? AND r.task_id = ? ORDER BY r.rowid",
         (LATE_ACTION, pid, tid)).fetchall()
     out = []
     for r in rows:
-        if not r["sha"] or not r["last"]:
-            continue
-        last = json.loads(conn.execute("SELECT detail FROM audit_event WHERE id = ?", (r["last"],)).fetchone()["detail"])
-        if last.get("outcome") in ("no_pr", "held", "failed") and not (last.get("maybe_posted") or last.get("posted")):
+        last = json.loads(r["last"] or "{}")
+        if r["sha"] and last.get("outcome") in ("no_pr", "held", "failed") and not (last.get("maybe_posted") or last.get("posted")):
             out.append((r["uid"], {"verdict": r["verdict"], "summary": r["summary"], "findings": json.loads(r["findings"]),
                                    "late": r["sha"]}))
     return out
