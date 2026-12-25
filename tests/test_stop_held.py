@@ -168,8 +168,15 @@ def test_a_lead_that_crashes_during_a_pause_comes_back_after_it(env):  # noqa: F
     asyncio.run(go())
 
 
+def want_a_verdict(env):  # noqa: F811
+    """As the flow leaves it when it asks: the lead is asked only in this stage."""
+    project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    discovery.set_state(env.conn, project, stage="verdict")
+
+
 def test_a_verdict_asked_during_a_pause_waits_for_the_human(env):  # noqa: F811
     hang(env)
+    want_a_verdict(env)
 
     async def go():
         flow = flow_of(env)
@@ -348,6 +355,7 @@ def test_a_verdict_with_a_challenge_and_no_live_analyst_waits_for_the_human(env,
     project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
     for role, _ in discovery.CHALLENGES.values():
         discovery.write_challenge(env.conn, env.bus, project, role, "t", "ok", actor_id="A-01")
+    want_a_verdict(env)
 
     async def go():
         flow = flow_of(env)
