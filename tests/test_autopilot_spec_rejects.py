@@ -10,6 +10,8 @@ from functools import partial
 
 import pytest
 
+from moshpit import stops
+from moshpit.flow import autopilot
 from moshpit.gates import approvals
 from tests.flow_env import make_api
 from tests.test_autopilot_advance import advance, auto, flow, rows, told  # noqa: F401
@@ -337,3 +339,17 @@ def test_rounds_that_are_used_up_are_no_tries_before_the_notice_is_written(build
         rejected(f, "R-1")
     steps(f, 2)
     assert planners(f) == 3 and rows(f, "autopilot try failed") == [] and gave_up(f) == []
+
+
+def test_asking_again_inside_a_persons_request_is_not_the_persons_start(build):
+    f = build
+    planned_project(f)
+    says(f)
+    rejected(f, "R-1")
+
+    async def step():
+        with stops.by_person():
+            await autopilot.advance(f.c.app.state.flow, "demo")
+    f.c.portal.call(step)
+    over(f)
+    assert planners(f) == 3 and f.sql("SELECT 1 FROM audit_event WHERE action = 'started planning'") == []

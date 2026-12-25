@@ -48,7 +48,7 @@ async def advance(flow: "FlowService", pid: str) -> None:
                 discovery_gate(flow, c, pid)
             await _design(flow, pid)
             await _planning(flow, pid)
-        await _unchanged_specs(flow, pid)
+            await _unchanged_specs(flow, pid)
 
 
 async def _planning(flow: "FlowService", pid: str) -> None:
