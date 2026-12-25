@@ -13,6 +13,8 @@ _KINDS = {"human": "person", "lead": "lead", "mcp": "po_agent", "auto": "policy"
 # one holder per decision: a task started inside the block keeps the holder, which is emptied when the block ends
 _decision: ContextVar[list[dict] | None] = ContextVar("decision", default=None)
 
+_outside: ContextVar[list[str] | None] = ContextVar("outside", default=None)
+
 
 def approver(decider_kind: str | None, decided_by: str | None) -> dict | None:
     """Who decided, as stored in `detail.approved_by`: {"kind": person, lead, po_agent or policy, "id": ...}. None when
@@ -49,6 +51,19 @@ def approved(decider_kind: str | None, decided_by: str | None) -> Iterator[None]
         _decision.reset(token)
 
 
+@contextmanager
+def outside(caller: str) -> Iterator[None]:
+    """The rows written inside come from a call of an outside agent: one that would be a person's is booked as
+    mcp/<caller>. Who decided stays in `detail.approved_by`. Work started inside drops the mark when the block ends."""
+    holder = [caller]
+    token = _outside.set(holder)
+    try:
+        yield
+    finally:
+        holder.clear()
+        _outside.reset(token)
+
+
 def words(decider_kind: str | None, decided_by: str | None, person: str) -> str:
     """The decider as a text says it. `person` is the word for a person there. "" when the decision does not say."""
     return {"human": person, "lead": "the lead agent", "mcp": f"po agent {decided_by or 'moshpit'}",
@@ -65,10 +80,13 @@ def record(
     actor_type: str = "human",
     actor_id: str = "local",
 ) -> None:
-    held = _decision.get()
+    held, caller = _decision.get(), _outside.get()
+    from_outside = caller and actor_type == "human"
     if held and (actor_type != "moshpit" or held[0]["kind"] == "policy"):
         detail = {**(detail or {}), "approved_by": held[0]}
         actor_type = actor_id = "moshpit"
+    if from_outside:
+        actor_type, actor_id = "mcp", caller[0]
     ts = now()
     conn.execute(
         "INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type,"
