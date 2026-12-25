@@ -1478,19 +1478,30 @@ class FlowService:
         self._look_at_github(pid)
 
     async def _take_github_main(self, pid: str) -> None:
+        out = await self._look(pid)
+        self._refuse_held(out is not None and out["outcome"] == "held")
+
+    async def look_at_github_now(self, pid: str) -> dict:
+        """A person asks for a look and waits for the result. A stop refuses it, and it is not stored for later."""
+        out = await self._look(pid)
+        if out is None:
+            raise GateError(409, "GITHUB_OFF", "this project is not set up for GitHub")
+        if out["outcome"] == "held":
+            raise GateError(409, stops.STOPPED, "the project is stopped or paused, so moshpit does not look at GitHub")
+        return {k: out[k] for k in ("outcome", "code", "text")}
+
+    async def _look(self, pid: str) -> dict | None:
         def work() -> tuple[dict | None, bool]:
             with self.conn() as c:
                 p = self.project(c, pid)
-                before = github_main.on_page(c, p)
+                before = github_main.on_page(c, p), github_main.ahead(c, p)
                 out = github_main.take(c, p, bus=self.bus, stopping=self._stopping)
-                return out, github_main.on_page(c, p) != before
+                return out, (github_main.on_page(c, p), github_main.ahead(c, p)) != before
         async with self._push_locks[pid]:
             out, changed = await _in_daemon_thread(work)
-        if out is None:
-            return
-        self._refuse_held(out["outcome"] == "held")
-        if changed:
+        if out and changed:
             publish(self.bus, pid, "push", outcome=out["outcome"], code=out["code"])
+        return out
 
     async def _look_at_every_main(self) -> None:
         with self.conn() as c:
