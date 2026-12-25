@@ -26,7 +26,7 @@ from tests.waiting import hold_open, until_async
 
 # A command that stays: in a session of its own, so no signal to the CLI's process group reaches it.
 STAYS = {"command": "sh stays.sh", "run_in_background": True}
-SCRIPT = "setsid sleep 600 >/dev/null 2>&1 &\necho up > up\nsleep 600\n"
+SCRIPT = "setsid sleep 600 >/dev/null 2>&1 &\nsleep 600\n"
 
 
 @pytest.fixture
@@ -120,9 +120,10 @@ class Run:
         await until_async(lambda: "turn_end" in self.seen, "the end of the turn", 90)
 
     async def background_is_up(self):
-        await until_async(lambda: (self.work / "up").exists(), "the background command", 90,
-                          observe=lambda: self.api.results)
-        assert any("sleep 600" in line for line in processes(self.work).values())
+        """The detached `sleep` and the script's own are both listed: a process may be listed a moment after the line
+        that starts it."""
+        await until_async(lambda: list(processes(self.work).values()).count("sleep 600 ") >= 2, "the background command",
+                          90, observe=lambda: (self.api.results, processes(self.work)))
 
     async def stop(self):
         await self.adapter.stop(self.handle)
@@ -283,6 +284,27 @@ def test_a_run_whose_processes_cannot_be_found_does_not_start():
                 runspace.Space.of(client)
         finally:
             childless.kill()
+
+
+def test_a_failed_pidfd_call_raises():
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    with pytest.raises(ProcessLookupError):
+        runspace._syscall(runspace._PIDFD_OPEN, gone.pid, 0)
+
+
+def test_the_end_of_a_run_says_no_while_a_process_is_left(monkeypatch):
+    with subprocess.Popen(["sleep", "60"]) as alive:
+        try:
+            held = [runspace._syscall(runspace._PIDFD_OPEN, alive.pid, 0) for _ in range(2)]
+            monkeypatch.setattr(runspace, "_syscall", lambda *args: 0)  # the kill does nothing
+
+            async def go():
+                return await runspace.Space(*held).end(0.01)
+
+            assert asyncio.run(go()) is False
+        finally:
+            alive.kill()
 
 
 # A process that cannot be ended (stuck in the kernel) cannot be made here: the holder of the run stands in for one.
