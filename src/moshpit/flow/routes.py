@@ -180,7 +180,7 @@ async def add_source(pid: str, body: NewSource, request: Request):
     info = flow.add_source(pid, body.kind, body.ref, body.note, body.text if body.kind == "text" else None)
     out = {"source": info, "fetch": None}
     if info["status"] == "pending" and body.fetch:
-        out["fetch"] = await flow.fetch_sources(pid)
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -191,7 +191,9 @@ async def add_links(pid: str, body: PastedLinks, request: Request):
     in the project are skipped. One fetcher run reads them all."""
     flow = _flow(request)
     out = flow.add_links(pid, body.text, body.note)
-    out["fetch"] = await flow.fetch_sources(pid) if out["added"] and body.fetch else None
+    out["fetch"] = None
+    if out["added"] and body.fetch:
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
