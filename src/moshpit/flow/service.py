@@ -2460,9 +2460,7 @@ class FlowService:
                     return  # its turn end comes back here
                 try:
                     await mgr.send_message(pid, run, text)
-                except RunError as e:
-                    if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
-                        raise
+                except RunError:  # paused or ending: tried again later
                     return
                 self._note_starts.pop(pid, None)
                 self._move_notes(pid, waiting, None)

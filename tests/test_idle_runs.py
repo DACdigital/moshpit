@@ -6,6 +6,7 @@ import threading
 
 import pytest
 
+from moshpit import stops
 from moshpit.runs.manager import RunError
 from tests.test_acceptance import acc, po_run_ids, scenario_gates  # noqa: F401  (acc is a fixture)
 from tests.flow_env import PLAN
@@ -424,6 +425,9 @@ def test_a_note_in_a_queued_planner_that_a_kill_drops_is_kept_for_the_next_one(a
     assert len(kept(f)) == 2 and len(prompts) == 1
     free_slot = [r for r in runs_of(f, "advisor") if r["status"] == "running"]
     assert free_slot == []
+    for _ in range(4):
+        f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+    assert actions(f, "planner note kept") == []  # a Kill is not a failed start: the note waits, however long
     f.ok(f.post("/planning/start"), 201)  # the person's own start
     f.until(lambda: got(prompts, "(Which colour?): NOTE-ONE") and got(prompts, "(Which size?): NOTE-TWO") and not kept(f), "both delivered")
 
@@ -528,6 +532,93 @@ def test_a_closing_po_agent_run_refuses_a_message(acc):
     rid = runs_of(f, "po-agent")[0]["id"]
     assert f.post(f"/runs/{rid}/messages", {"text": "too late"}).status_code == 409
     release.set()
+
+
+def test_a_planner_that_keeps_failing_to_start_is_not_started_for_ever(acc, monkeypatch):
+    f = acc
+    prompts = asking_planner(f, "batch")
+
+    async def broken(*a, **k):
+        raise RuntimeError("the agent program does not start")
+    monkeypatch.setattr(f.c.app.state.runs.adapter, "start", broken)
+    f.ok(f.decide(open_questions(f)[0]["id"], "answer", answer="Blue, please"))
+    f.until(lambda: len(runs_of(f, "planner")) >= 4, "three starts were tried")
+    for _ in range(4):
+        f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+    assert len(runs_of(f, "planner")) == 4 and len(kept(f)) == 1 and len(prompts) == 1
+
+
+def test_a_delivery_that_breaks_keeps_the_note_and_breaks_nothing_else(acc, monkeypatch):
+    f = acc
+    prompts = asking_planner(f, "batch")
+    flow = f.c.app.state.flow
+
+    async def broken(*a, **k):
+        raise RuntimeError("broken")
+    monkeypatch.setattr(flow, "start_planning", broken)
+    with flow.conn() as c:
+        stops.keep(c, "demo", "planner_note", ["demo", "KEPT-NOTE"])
+        c.commit()
+    f.c.portal.call(flow.drain_start_queue)  # does not raise
+    assert len(kept(f)) == 1 and len(prompts) == 1
+
+
+def test_a_delivery_that_breaks_at_the_turn_end_does_not_keep_the_planner_run_open(acc, monkeypatch):
+    f = acc
+
+    async def broken(*a, **k):
+        raise RuntimeError("broken")
+    monkeypatch.setattr(f.c.app.state.flow, "deliver_planner_notes", broken)
+    asking_planner(f, "batch")
+    assert [r["status"] for r in runs_of(f, "planner")] == ["completed"]
+
+
+def working_planner(f):
+    """A planner in the middle of its first turn. Returns the prompts and the event that ends that turn."""
+    prompts, go = [], threading.Event()
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        if len(prompts) == 1:
+            await hold_open(go)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    mgr = f.c.app.state.runs
+    rid = f.until(lambda: runs_of(f, "planner"), "planner started")[0]["id"]
+    f.until(lambda: prompts, "in its turn")
+    return prompts, go, mgr, rid
+
+
+def test_a_redirect_is_sent_when_the_interrupt_leaves_no_turn_end_behind(acc, monkeypatch):
+    f = acc
+    prompts, go, mgr, rid = working_planner(f)
+    sent = []
+
+    async def silent(handle):
+        mgr.live[("demo", rid)].turn_active = False
+
+    async def send(handle, text):
+        sent.append(text)
+    monkeypatch.setattr(mgr.adapter, "interrupt", silent)
+    monkeypatch.setattr(mgr.adapter, "send", send)
+    f.c.portal.call(mgr.redirect, "demo", rid, "do B instead")
+    assert sent == ["do B instead"] and mgr.outbox("demo", rid) == []
+    go.set()
+
+
+def test_a_redirect_whose_interrupt_fails_sends_nothing_later(acc, monkeypatch):
+    f = acc
+    prompts, go, mgr, rid = working_planner(f)
+
+    async def broken(*a, **k):
+        raise RuntimeError("no interrupt")
+    monkeypatch.setattr(mgr.adapter, "interrupt", broken)
+    with pytest.raises(RuntimeError):
+        f.c.portal.call(mgr.redirect, "demo", rid, "do B instead")
+    assert mgr.outbox("demo", rid) == []
+    go.set()
+    f.until(lambda: not mgr.turn_active("demo", rid), "the turn ended")
+    assert len(prompts) == 1
 
 
 # the way back ---------------------------------------------------------------------------------------
