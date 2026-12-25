@@ -153,6 +153,7 @@ export default function ProjectHome() {
           <Link to={`/p/${pid}/audit`} className="btn btn-line btn-sm">Open the log<Icon name="chevron" /></Link>
         </section>
       )}
+      {next?.github_main && <GithubMain pid={pid!} main={next.github_main} onDone={nextQ.reload} />}
       {next?.not_pushed && next.not_pushed.length > 0 && (
         <section className="card" aria-label="Not pushed" style={{ marginTop: 14 }}>
           <div className="eyebrow"><Icon name="alert" />Task work that did not reach the server</div>
@@ -206,6 +207,37 @@ function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone:
     <section className="card" aria-label={`Retry the review of ${task}`} style={{ marginTop: 14 }}>
       {err && <p className="detail">{err}</p>}
       <button className="btn btn-go" disabled={busy} onClick={go}>Retry review<Icon name="refresh" /></button>
+    </section>
+  )
+}
+
+function notOnGithub({ ahead, looked }: NonNullable<Next['github_main']>): string {
+  if (ahead === null) return looked ? 'moshpit could not count the commits that are not on GitHub.' : "moshpit has not seen GitHub's main yet."
+  if (ahead === 0) return "The project's main has no commits that are not on GitHub."
+  return `The project's main has ${ahead} ${ahead === 1 ? 'commit that is' : 'commits that are'} not on GitHub.`
+}
+
+const HERE = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)  // the server takes the look only from there
+
+/** How far the project's main is ahead of GitHub's, and a look at GitHub's main now. */
+function GithubMain({ pid, main, onDone }: { pid: string; main: NonNullable<Next['github_main']>; onDone: () => void }) {
+  const [said, setSaid] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setSaid(null)
+    try {
+      const r = await api.lookAtGithub(pid)
+      setSaid(r.text || (r.outcome === 'taken' ? 'The project has what is new on GitHub.' : 'Nothing new on GitHub.'))
+      onDone()
+    } catch (e) { setSaid(String((e as Error).message || e)) }
+    setBusy(false)
+  }
+  return (
+    <section className="card" aria-label="GitHub's main" style={{ marginTop: 14 }}>
+      <p className="detail">{notOnGithub(main)}</p>
+      {said && <p className="detail" role="status">{said}</p>}
+      <button className="btn btn-line btn-sm" disabled={busy || !HERE} onClick={go}>Look at GitHub now<Icon name="refresh" /></button>
+      {!HERE && <p className="detail">Only on the computer that runs moshpit</p>}
     </section>
   )
 }
