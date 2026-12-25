@@ -120,7 +120,7 @@ def test_a_run_that_waits_for_an_answer_from_a_person_stays(acc, role):
         if not asked:
             if role == "planner":
                 await tools.plan_write(PLAN)
-            asked.append(await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", True))
+            asked.append(await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", True, "legal"))
     f.script.on[role] = ask
     if role == "planner":
         f.ok(f.post("/planning/start"), 201)
