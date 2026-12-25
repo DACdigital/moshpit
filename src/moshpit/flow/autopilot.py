@@ -98,11 +98,12 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
         out.append("there is no estimate")
     if not discovery.ready_verdict(st):
         unmarked = [r for r, done in (("analyst", st["ba_ready"]), ("architect", st["architect_ready"])) if not done]
+        said = " ".join(((st["verdict"] or {}).get("summary") or "").split())[:300].rstrip(".")
         out.append({
             "working": "not marked ready: " + ", ".join(f"the {r}'s document" for r in unmarked),
             "challenge": "a challenge is missing",
             "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
-        }.get(st["stage"], "the lead's last verdict is not yet"))
+        }.get(st["stage"]) or "the lead's last verdict is not yet" + (f": {said}" if said else ""))
     return "; ".join(out) or None
 
 
