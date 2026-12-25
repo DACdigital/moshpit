@@ -25,6 +25,7 @@ AUDIT_LIMIT = 15
 DECISION_LIMIT = 5
 PAYLOAD_LIMIT = 400
 DESIGN_LIST_LIMIT = 20  # screens or comments of a design gate listed before "and N more"
+NAMES_LIMIT = 50  # file names listed to the lead before "and N more"
 
 
 def cut_words(text: str, limit: int, ref: str | None = None) -> str:
@@ -70,6 +71,8 @@ def _context(payload: dict) -> str:
     suggested answer; only the question text is cut. Any other payload keeps the plain cut at a word."""
     if isinstance(p := payload.get("prompt"), dict):  # a proposed prompt text: whole, the lead decides about all of it
         return json.dumps({"reason": p.get("reason"), "difference": p.get("diff")}, ensure_ascii=False)
+    if isinstance(payload.get("outside_owns"), list) and payload["outside_owns"]:
+        return _outside_context(payload)
     questions = payload.get("questions")
     if isinstance(questions, list):
         shown = {**payload, "questions": [_cut_questions(q) if isinstance(q, dict) else q for q in questions]}
@@ -102,6 +105,19 @@ def _design_context(conn, pid: str, payload: dict) -> str:
         feasibility = f"no note ({quoted(str(payload.get('feasibility_missing') or 'none was written'))})"
     return (f"design v{version}, round {payload.get('round', 1)} | screens: {listed(screens)} | "
             f"feasibility: {feasibility} | open comments: {listed(comments)}")
+
+
+def _outside_context(payload: dict) -> str:
+    """A merge with files outside the task's owns: the lead decides about them, so the count and the names are never
+    lost in the cut of the rest."""
+    names = payload["outside_owns"]
+    text = (f"{_short({k: v for k, v in payload.items() if k != 'outside_owns'}, PAYLOAD_LIMIT)} | {len(names)} "
+            f"file(s) outside the task's owns: {json.dumps(names[:NAMES_LIMIT])}")
+    if len(names) > NAMES_LIMIT:
+        text += f" and {len(names) - NAMES_LIMIT} more. The whole list is on the approval card"
+        if payload.get("main_head") and payload.get("head"):
+            text += f"; `git diff --name-only {payload['main_head']}...{payload['head']}` lists every changed file"
+    return text
 
 
 _COVERED_PREFIX = re.compile(r"^covered by D-\d+ \(")  # the exact prefix of the covered note the system writes
