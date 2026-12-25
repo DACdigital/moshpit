@@ -6,6 +6,7 @@ The digest is built from the database. The lead's memory lives here, not in its 
 import json
 import re
 import sqlite3
+from pathlib import Path
 
 from moshpit import audit, db, stops
 from moshpit.gates import routing
@@ -127,7 +128,7 @@ def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str
             f"or moshpit_escalate({approval_id}, recommendation).")
 
 
-def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
+def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | None = None) -> str:
     """Phase, approvals waiting for the lead, tasks by state, stuck runs, recent audit."""
     p = conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone()
     if not p:
@@ -174,6 +175,11 @@ def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
         out += ["", "## Stopped by the human", "Nothing restarts these on its own. Decide which to start: moshpit_task_restart for a builder task, "
                 "moshpit_retry_review for one that was in review.", *aside]
 
+    from moshpit.flow import team_findings  # lazy, as above
+    if data_dir and team_findings.switched_on(data_dir, project_id):
+        if n := team_findings.active_count(conn, project_id):
+            out += ["", "## Team findings", f"- {n} active; read them with moshpit_findings_list"]
+
     stuck_tasks = [t for t in open_tasks if t["status"] == "stuck"]
     stuck_agents = conn.execute(
         "SELECT id, stage_name, status, step FROM agent WHERE project_id = ? AND status IN ('stuck','failed','paused')"
@@ -209,9 +215,10 @@ def build_digest(conn: sqlite3.Connection, project_id: str) -> str:
     return "\n".join(_line(x) for x in out)
 
 
-def lead_prompt(conn: sqlite3.Connection, project_id: str, note: str | None = None) -> str:
+def lead_prompt(conn: sqlite3.Connection, project_id: str, note: str | None = None,
+                data_dir: Path | None = None) -> str:
     """First message of a fresh lead session: intro, digest, and the handoff note when there is one."""
-    parts = [LEAD_INTRO, build_digest(conn, project_id)]
+    parts = [LEAD_INTRO, build_digest(conn, project_id, data_dir)]
     if note:
         parts.append("Handoff note from your previous session:\n\n" + note)
     return "\n\n".join(parts)

@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# The one local check before every push: scripts/prepush.sh [--full] [BASE]
+# The one local check before every push: scripts/prepush.sh [--full] [--ci-set] [BASE]
 # BASE is the ref your branch is compared with: the first argument, else $PREPUSH_BASE, else origin/main.
 # The default is short: 1. the static checks CI runs before pytest; 2. the repo guard tests, the tests that read the
 # source tree, and the tests of the files you touched (the changed test files and test_<module>.py).
 # --full adds: every test that imports a changed module, fail-to-pass, and the guard check. CI runs all three on a pull
 # request, so use it when you cannot wait for CI. PR_BODY_FILE: a file with the PR body (fail-to-pass and the guard
 # check read their exemptions from it); without it the PR is found with gh.
+# --ci-set: when more than 10 runs wait on GitHub, the tests are the ones CI picks for the pull request
+# (tools/ci_select.py, chosen from the commits), with 4 workers. At most 2 such runs at once on the machine; with no
+# free slot after 5 minutes the short tests run and you push anyway. Else it changes nothing.
 # It stops at the first failure and ends with one PASS or FAIL line.
 # It installs nothing beyond `uv sync --locked` (which writes .venv). It does not fetch: BASE is compared as it is
 # now, so run `git fetch` first when origin/main may have moved.
@@ -24,15 +27,20 @@ cd "$(dirname "$self")/.."
 # The first call opens the 6 GB scope and runs this script again inside it. The marker is an argument, not an
 # environment variable, so nothing inherited from a parent shell can skip the scope.
 if [ "${1:-}" != "--in-scope" ]; then
+  case " $* " in  # the CI set can be the whole suite, and the wait for a slot counts too
+    *" --ci-set "*) export TEST_SH_TIMEOUT="${TEST_SH_TIMEOUT:-3600}" ;;
+  esac
   exec scripts/test.sh --wrap bash "$self" --in-scope "$@"
 fi
 shift
 
 full=""
+ci_set=""
 base=""
 for arg in "$@"; do
   case "$arg" in
     --full) full=1 ;;
+    --ci-set) ci_set=1 ;;
     -*) echo "prepush: FAIL unknown option $arg" >&2; exit 1 ;;
     *) base="$arg" ;;
   esac
@@ -105,8 +113,39 @@ guards=(
   tests/test_safe_yaml.py
 )
 
+# One of the 2 slots for a CI set on this machine; fd $lock holds it until this script ends.
+take_slot() {
+  local dir="${XDG_RUNTIME_DIR:-$HOME/.cache}" deadline=$((SECONDS + ${PREPUSH_SLOT_WAIT:-300})) n
+  mkdir -p "$dir" || return 1
+  while :; do
+    for n in 1 2; do
+      exec {lock}>>"$dir/moshpit-ci-set-$n.lock" || return 1
+      flock -n "$lock" && return 0
+      exec {lock}>&-
+    done
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 5
+  done
+}
+
+ci_run=""
+if [ -n "$ci_set" ]; then
+  waiting="$(gh run list --status queued --limit 50 --json databaseId -q length 2>/dev/null)" || waiting=""
+  case "$waiting" in
+    ''|*[!0-9]*) echo "prepush: --ci-set: gh cannot say how many runs wait; the short tests run" ;;
+    *)
+      if [ "$waiting" -le 10 ]; then
+        echo "prepush: --ci-set: $waiting runs wait on GitHub (10 or fewer); the short tests run"
+      elif take_slot; then
+        ci_run=1
+      else
+        echo "prepush: --ci-set: no free slot; the short tests run, push anyway"
+      fi ;;
+  esac
+fi
+
 # Tests of the change: the touched files' own, or with --full every test that imports them too.
-stamp "step tests"
+if [ -n "$ci_run" ]; then stamp "step tests (CI set)"; else stamp "step tests"; fi
 select=(python3 tools/select_tests.py --base "$base")
 [ -n "$full" ] || select+=(--own)
 plan="$("${select[@]}")" || fail "select tests"
@@ -122,16 +161,39 @@ while IFS= read -r line; do
   esac
 done <<<"$plan"
 
-if [ "${#dirty[@]}" -gt 0 ]; then
-  echo "prepush: uncommitted changes included (${#dirty[@]} files): ${dirty[*]}"
-fi
 for path in "${unmapped[@]+"${unmapped[@]}"}"; do
   echo "prepush: unmapped: $path"
 done
 unmapped_count="${#unmapped[@]}"
+dirty_note="uncommitted changes included"
+untested=0
+
+if [ -n "$ci_run" ]; then
+
+chosen="$(mktemp)"
+GITHUB_OUTPUT="$chosen" GITHUB_STEP_SUMMARY="" python3 -m tools.ci_select --base "$base" || true
+read -ra files <<<"$(sed -n 's/^files=//p' "$chosen")"  # empty: every test, as in CI
+rm -f "$chosen"
+# the choice is made from the commits: an uncommitted file is covered only when every test runs
+if [ "${#files[@]}" -gt 0 ]; then
+  dirty_note="uncommitted changes NOT in the CI set"
+  untested="${#dirty[@]}"
+fi
+
+fi
+
+if [ "${#dirty[@]}" -gt 0 ]; then
+  echo "prepush: $dirty_note (${#dirty[@]} files): ${dirty[*]}"
+fi
+
+if [ -n "$ci_run" ]; then
+
+TEST_SH_WORKERS=4 scripts/test.sh "${files[@]+"${files[@]}"}" -p no:cacheprovider {lock}>&- || fail "tests"
+
+else
 
 if [ "${#files[@]}" -eq 0 ]; then
-  echo "prepush: no related tests selected (CI runs the full suite)"
+  echo "prepush: no related tests selected (the merge queue runs the full suite)"
   skipped+=("no related tests")
 else
   word=files
@@ -148,6 +210,8 @@ for guard in "${guards[@]}"; do
 done
 if [ "${#run[@]}" -gt 0 ]; then
   scripts/test.sh "${run[@]}" -p no:cacheprovider || fail "tests"
+fi
+
 fi
 
 if [ -n "$full" ]; then
@@ -175,11 +239,22 @@ case "$rc" in 0) ;; 3) skipped+=("guard mutation incomplete") ;; *) fail "guard 
 fi
 
 notes=()
-[ -n "$full" ] || notes+=("short: importing tests, fail-to-pass and guard mutation are left to CI")
+if [ -z "$full" ]; then
+  if [ -n "$ci_run" ]; then
+    notes+=("CI set: fail-to-pass and guard mutation are left to CI")
+  else
+    notes+=("short: importing tests, fail-to-pass and guard mutation are left to CI")
+  fi
+fi
 if [ "${#skipped[@]}" -gt 0 ]; then
   list="${skipped[0]}"
   for item in "${skipped[@]:1}"; do list="$list, $item"; done
   notes+=("skipped: $list")
+fi
+if [ "$untested" -gt 0 ]; then
+  word=files
+  [ "$untested" -eq 1 ] && word=file
+  notes+=("not tested: $untested uncommitted $word")
 fi
 if [ "$unmapped_count" -gt 0 ]; then
   word=files

@@ -154,7 +154,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
 export function suggestCovers(a: Approval): string {
   if (a.gate === 'risky') {
     const m = /Allow (\w+)\((.*)\)/s.exec(a.title || '')
-    if (!m) return ''
+    if (!m || m[1] === 'SandboxNetworkAccess') return ''  // a yes for a host is for one run: nothing to remember
     if (m[1] !== 'Bash') return `risky ${m[1]}(${m[2]})`
     if (/&&|\|\||[;|`]|\$\(|\n/.test(m[2])) return ''  // a chain: no one-command cover fits
     const words = m[2].trim().split(/\s+/)
