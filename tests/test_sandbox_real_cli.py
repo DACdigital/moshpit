@@ -23,7 +23,7 @@ from moshpit.workers.base import Decision, RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, extra_path, resolve_cli, stage_wrapper
 from moshpit.worktree import WorktreeManager
 from tests import fake_model
-from tests.conftest import init_repo
+from tests.conftest import init_repo, run_git
 
 IN_SANDBOX = "grep -c '^Seccomp:.2' /proc/self/status >> ran"
 
@@ -325,3 +325,24 @@ def test_the_sandbox_alone_holds_when_every_request_is_allowed(disk, listener, s
 
     assert ran == ["done"] * len(commands), full
     assert listener.peers == [] and ("SandboxNetworkAccess", ELSEWHERE) in asked, full
+
+
+def test_a_task_run_finishes_a_conflicted_merge_without_an_editor(disk, monkeypatch):
+    """The texts and the added allow entries name `git merge --continue`: it must not wait for an editor."""
+    for name in ("GIT_EDITOR", "VISUAL", "EDITOR"):
+        monkeypatch.delenv(name, raising=False)
+    repo = init_repo(disk / "project")
+    for key, value in (("user.name", "a"), ("user.email", "a@localhost")):  # as moshpit sets them in a project
+        run_git(repo, "config", key, value)
+    folder = WorktreeManager(repo).create("T-1").path
+    for at, text in ((repo, "main\n"), (folder, "task\n")):
+        (at / "file").write_text(text)
+        run_git(at, "add", "file")
+        run_git(at, "commit", "-q", "-m", text.strip())
+    commands = ["git merge main > first 2>&1", "echo both > file && git add file && git merge --continue > second 2>&1",
+                IN_SANDBOX]
+
+    _, ran, full = drive(disk, commands, work=folder, repo=repo)
+
+    assert ran == ["1"] and "CONFLICT" in (folder / "first").read_text(), full
+    assert len(run_git(folder, "rev-list", "--parents", "-1", "HEAD").split()) == 3, (folder / "second").read_text()
