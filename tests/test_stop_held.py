@@ -2,7 +2,6 @@
 
 import asyncio
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -626,25 +625,6 @@ def test_a_reviewer_stopped_before_it_is_up_leaves_a_review_that_can_be_retried(
         with stops.by_person():
             assert (await flow.retry_review("demo", tid))["status"] == "review"
         await env.until(lambda: env.q("SELECT 1 FROM run WHERE agent_id = ?", agent["id"]), 10, "a reviewer runs")
-        await env.mgr.stop_all()
-
-    asyncio.run(go())
-
-
-def test_a_stopped_successor_leaves_the_review_of_the_run_it_would_replace(env):  # noqa: F811
-    hang(env)
-    tid = env.task("one", "ready")
-
-    async def go():
-        flow = flow_of(env)
-        await in_review(env, tid)
-        env.mgr.flow = flow
-        first = await flow.start_review("demo", tid)
-        live = env.mgr.live[("demo", first["id"])]
-        env.mgr.queue.append(replace(live.entry, run_id="next", predecessor=first["id"]))
-        await env.mgr.stop("demo", "next")
-        await env.until(lambda: not flow.background)
-        assert task(env, tid)["status"] == "review"
         await env.mgr.stop_all()
 
     asyncio.run(go())

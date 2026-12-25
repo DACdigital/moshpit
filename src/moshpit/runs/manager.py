@@ -813,7 +813,7 @@ class RunManager:
     def _no_review(self, e: _Entry) -> None:
         """A start was stopped before its run was up. A reviewer's: the task must not wait in review with no one on it,
         so the review step failed and can be retried, as when a live reviewer is stopped."""
-        if not self.flow or not e.task_id or self._overlaps(e):  # overlaps: the run it replaces still reviews
+        if not self.flow or not e.task_id:
             return
         with self._db() as c:
             role = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?",
