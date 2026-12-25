@@ -301,3 +301,20 @@ def test_a_project_repo_that_cannot_be_read_leaves_the_text_of_the_task(w):  # n
     w.sql("UPDATE task SET description = 'Adds the total.'")
     p = pushed(w, w.task())
     assert p.open()["ok"] and p.gh.prs[0]["sent"]["body"] == "Adds the total."
+
+
+def test_a_git_call_that_fails_lets_nothing_be_written(p):
+    _, body = text(p, p.task({"a.py": "1\n"}))
+    old = run_git(p.work, "rev-parse", "main")
+    alone = run_git(p.work, "commit-tree", "-m", "no history in common", "main^{tree}")
+    p.sha = p.imported(p.commit({"b.py": "1\n"}))
+    run_git(p.work, "update-ref", "refs/heads/main", alone, old)  # `git diff main...branch` finds no common commit
+    assert p.push()["code"] == "OK" and p.open() is None
+    assert p.gh.prs[0]["sent"]["body"] == body and written(p) == 0
+
+
+def test_a_task_that_changed_no_file_says_so(p):
+    p.task({"a.py": "1\n"})
+    run_git(p.work, "rm", "-q", "a.py")
+    part, _ = text(p, p.imported(p.commit({}, "take it out again")))
+    assert part == "This task changes no file."
