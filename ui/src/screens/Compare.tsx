@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { api, type CompareRow } from '../api'
+import { api, type CompareRow, type TimeStats } from '../api'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { Avatar, Icon, RoleTag, specFor } from '../lib/avatar'
 import { Empty, Guard, PageHead } from '../ui'
+import { duration, tasksText } from './Time'
 
 const pct = (v: number | null) => (v === null ? 'n/a' : `${Math.round(v * 100)}%`)
 const usd = (v: number | null) => (v === null ? 'n/a' : `$${v.toFixed(2)}`)
@@ -24,6 +25,16 @@ const COLS: Col[] = [
   { key: 'median_run_min', label: 'Median run', fmt: min, best: 'low' },
 ]
 
+type AgentFigures = TimeStats['agents'][number]
+const counted = (v: number | null, text: (v: number) => string, n: number) => `${v === null ? 'n/a' : text(v)} (${tasksText(n)})`
+const TIME_COLS: [string, (f: AgentFigures) => string][] = [
+  ['Agent hours', (f) => duration(f.agent_seconds)],
+  ['Tests and checks', (f) => duration(f.kinds.tests ?? 0)],
+  ['Review rounds', (f) => counted(f.review_rounds, (v) => v.toFixed(1), f.reviewed_tasks)],
+  ['Median task time', (f) => counted(f.median_task_seconds, duration, f.tasks_done)],
+  ['Tokens in / out', (f) => (f.tokens_in === null ? 'n/a' : `${f.tokens_in.toLocaleString('en-US')} / ${(f.tokens_out ?? 0).toLocaleString('en-US')}`)],
+]
+
 /** The best value of a column, or null when there is nothing to rank (fewer than two values, or all equal). */
 function bestOf(rows: CompareRow[], c: Col): number | null {
   if (!c.best) return null
@@ -41,8 +52,10 @@ export default function Compare() {
     if (role === undefined) defaults.current[pid!] = r.role
     return r
   }), [pid, role], tick)
+  const time = useAsync(() => api.time(pid!, { period: 'all' }), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
   const d = q.data
+  const figures = (aid: string) => time.data?.agents.find((a) => a.agent_id === aid)
   const picks = d ? Array.from(new Set([...d.roles, d.role, defaults.current[pid] ?? d.role])).sort() : []
   const roleObj = (id: string) => detail?.roles.find((r) => r.id === id)
   return (
@@ -67,7 +80,8 @@ export default function Compare() {
             </div>
             <table className="t cmp">
               <thead>
-                <tr><th>Agent</th>{COLS.map((c) => <th key={c.key} className="num">{c.label}</th>)}</tr>
+                <tr><th>Agent</th>{COLS.map((c) => <th key={c.key} className="num">{c.label}</th>)}
+                  {TIME_COLS.map(([label]) => <th key={label} className="num">{label}</th>)}</tr>
               </thead>
               <tbody>
                 {d.agents.map((r) => (
@@ -88,6 +102,10 @@ export default function Compare() {
                           {isBest && <Icon name="check" />}{c.fmt(v)}
                         </td>
                       )
+                    })}
+                    {TIME_COLS.map(([label, text]) => {
+                      const f = figures(r.agent.id)
+                      return <td key={label} className="num">{f ? text(f) : 'n/a'}</td>
                     })}
                   </tr>
                 ))}

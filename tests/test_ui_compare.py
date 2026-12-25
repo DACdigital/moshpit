@@ -195,7 +195,8 @@ def test_best_value_is_marked_per_column(browser, base_url):
     try:
         show_analyst(page)
         assert page.locator("table.cmp thead th").all_text_contents() == [
-            "Agent", "Runs", "Done", "Open", "First pass", "Test fails", "Stuck", "Cost", "Per done", "Median run"]
+            "Agent", "Runs", "Done", "Open", "First pass", "Test fails", "Stuck", "Cost", "Per done", "Median run",
+            "Agent hours", "Tests and checks", "Review rounds", "Median task time", "Tokens in / out"]
         # rows are ordered by agent id: A-02 (no work), A-90, A-91
         names = [page.locator("table.cmp tbody tr").nth(i).locator("td b").text_content() for i in range(3)]
         assert names == ["Null Pointer Sister", "Echo Vale", "Silent Sol"]
@@ -295,5 +296,21 @@ def test_fits_a_390_px_phone(browser, base_url):
         show_analyst(page)
         page_fits()
         last_column_reachable()
+    finally:
+        ctx.close()
+
+
+def test_the_time_figures_are_extra_columns(browser, base_url):
+    """A-90 ran 10 and 40 minutes on no task, with usage records that hold no tokens; A-02 has no runs."""
+    ctx, page = open_compare(browser, base_url)
+    try:
+        show_analyst(page)
+
+        def cells(row):
+            return [cell(page, row, col).text_content().strip() for col in range(10, 15)]
+
+        page.wait_for_selector("table.cmp tbody td:text-is('50 min')")
+        assert cells(0) == ["n/a"] * 5
+        assert cells(1) == ["50 min", "0 s", "n/a (0 tasks)", "n/a (0 tasks)", "0 / 0"]
     finally:
         ctx.close()
