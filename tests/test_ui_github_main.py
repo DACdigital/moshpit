@@ -5,6 +5,7 @@ Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and i
 import pytest
 
 from moshpit import db
+from moshpit.flow import github_main
 from moshpit.gates import approvals
 from tests.test_ui_next_actor import app_url, browser  # noqa: F401  (fixtures)
 from tests.ui_demo import DEMO_ID
@@ -12,6 +13,12 @@ from tests.ui_routes import close_page
 
 SHA = "c0ffee" * 6 + "abcd"
 TITLE = "Take the change of the project setup from GitHub's main"
+
+
+@pytest.fixture(autouse=True)
+def no_look(monkeypatch):
+    """The demo project is not on GitHub, so the look at the start of the server would close the card of the test."""
+    monkeypatch.setattr(github_main, "take", lambda *args, **kw: None)
 
 
 @pytest.mark.parametrize("width", [390, 1280])
