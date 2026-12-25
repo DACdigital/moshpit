@@ -84,9 +84,12 @@ BWRAP_SAYS = [
     ("bwrap: error writing to setgroups: Permission denied", True),
     ("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted", True),
     ("bwrap: loopback: Failed RTM_NEWLINK: Operation not permitted", True),
-    ("bwrap: No permissions to create new namespace", True),
-    ("bwrap: Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded", True),
-    ("bwrap: Creating new namespace failed: the kernel does not support user namespaces", True),
+    # bwrap's own texts in full
+    ("bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user "
+     "namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.", True),
+    ("bwrap: Creating new namespace failed, likely because the kernel does not support user namespaces.  bwrap must "
+     "be installed setuid on such systems.", True),
+    ("bwrap: Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded (ENOSPC)", True),
     ("bwrap: Can't mkdir /newroot: Read-only file system", False),
     ("", False),
 ]
@@ -103,15 +106,20 @@ def test_a_refused_sandbox_gives_bwraps_reason_first(monkeypatch, tmp_path, stde
     monkeypatch.setattr(sandbox.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", stderr))
     monkeypatch.setattr(sandbox, "_probe", {})
     ok, why = sandbox.available()
-    reason = short_reason(stderr) or "bwrap gave no reason"
+    reason = short_reason(stderr)[:80] or "bwrap gave no reason"
     assert not ok and why.startswith(reason + ". ")
     assert (NOT_LET in why) is namespace
     assert why.endswith("see README, Linux sandbox, then restart moshpit")
-    assert reason in as_a_run_error(why)
+    assert reason in as_a_run_error(why) and "see README" in as_a_run_error(why)
     assert "/newroot" not in why and "SSH" not in why and "tmux" not in why
 
 
-def test_a_refused_nested_sandbox_gives_the_reason_first():
-    why = "bwrap: setting up uid map: Permission denied"
+@pytest.mark.parametrize("why, first", [
+    ("bwrap: setting up uid map: Permission denied", "bwrap: setting up uid map: Permission denied"),
+    (BWRAP_SAYS[5][0], BWRAP_SAYS[5][0][:80]),
+    ("", "no reason was given"),
+], ids=["short", "long", "none"])
+def test_a_refused_nested_sandbox_gives_the_reason_first(why, first):
     said = claude._nested_refusal(why)
-    assert said.startswith(why + ". ") and why in short_reason(f"SandboxUnavailable: {said}")
+    shown = short_reason(f"SandboxUnavailable: {said}")
+    assert said.startswith(first + ". ") and short_reason(first) in shown and "README" in shown
