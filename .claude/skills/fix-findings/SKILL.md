@@ -23,7 +23,8 @@ do the checklist step in [the brief template](../../../docs/worker-brief-templat
 
 **Fix here too** items (H1, H2, ...) are part of the round, also in older code: fix each one with
 a test, except those marked "not here". In the finish-task hunk map, H1 counts like a finding
-number. If a fix changes guard, sandbox, auth or push code, say so in your `[done]` message.
+number. If a fix changes guard, sandbox, auth or push code, say so in your `[done]` message: the lead
+reads that change before merge.
 
 ## 2. Stop conditions
 

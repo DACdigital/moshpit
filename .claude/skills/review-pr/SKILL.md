@@ -175,7 +175,8 @@ finding** if there is anything for them, then what you did not run.
 **Approve with only nits is the last round.** The builder fixes its nits and **Fix here too**
 items, the lead reads that change and applies the body fixes; no re-review follows. Only new
 product code that the review did not ask for, or a conflict resolved by hand in guard, sandbox,
-auth or push code, goes back to the same reviewer, who reads only that part. After an approve, the lead does not raise a nit to a should-fix; a real bug found later is a new finding with its evidence.
+auth or push code, goes back to the same reviewer, who reads only that part. After an approve, the
+lead does not raise a nit to a should-fix; a real bug found later is a new finding with its evidence.
 A merge of main with an empty `git show --remerge-diff` needs no review round.
 
 ## 8. After the review
