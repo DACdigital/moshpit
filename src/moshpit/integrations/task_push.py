@@ -123,6 +123,9 @@ def _task_may_leave(conn: sqlite3.Connection, pid: str, task_id: str, run_id: st
 
 # What a refusal of the mirror or its network side means for the push. Any other category: MIRROR_UNAVAILABLE.
 _MIRROR = {
+    "not_fast_forward": ("refused", "NOT_FAST_FORWARD", (
+        "the task branch was rewritten: it does not contain the commit moshpit holds for the push, and that one is "
+        "not replaced")),
     "missing": ("refused", "NEEDS_MIRROR", NEEDS_MIRROR),
     "no_main": ("refused", "MIRROR_MAIN_UNCONFIRMED", "a person must confirm the main branch of the mirror first"),
     "main_pending": ("refused", "MIRROR_MAIN_UNCONFIRMED", "a person must confirm the main branch of the mirror first"),
@@ -425,6 +428,21 @@ def run_commit(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id:
     except Exception as e:
         _tell(conn, pid, task_id, run_id, None, _end(e))
         return None
+
+
+def not_taken_over(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, code: str, text: str,
+                   is_last: Callable[[], bool]) -> None:
+    """The run `run_id` ended and its commits could not be taken over into the project repo: told as a push that did not
+    happen, when the push is on and no later run of the task started."""
+    pid = project["id"]
+    try:
+        data_dir = config.data_dir_of(conn)
+        if data_dir is None or _settings(conn, data_dir, pid, f"task/{task_id}") is None or not is_last():
+            return
+        end = _Stop("refused", code, text)
+    except Exception as e:
+        end = _end(e)
+    _tell(conn, pid, task_id, run_id, None, end)
 
 
 def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,

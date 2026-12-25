@@ -32,6 +32,7 @@ function Config({ a, onEdit }: { a: Detail; onEdit: (kind: PromptKind) => void }
         <Row name="Seat">{a.seat}</Row>
         <Row name="Mode">{a.mode}</Row>
         <Row name="Tools allowed">{list(a.tools.allow)}</Row>
+        {a.tools.added.length > 0 && <Row name="Added by moshpit in a task folder">{list(a.tools.added)}</Row>}
         <Row name="Tools denied">{list(a.tools.deny)}</Row>
         <Row name="MCP servers">{list(a.mcp_servers)}</Row>
         {Object.entries(a.limits).map(([k, v]) => <Row key={k} name={LIMITS[k] ?? k}>{limit(k, v)}</Row>)}

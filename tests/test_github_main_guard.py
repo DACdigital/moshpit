@@ -18,6 +18,7 @@ from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.test_github_main import a, g  # noqa: F401  (fixtures)
+from tests.test_merge_result import gate  # noqa: F401  (fixture)
 from tests.test_post_guard import HOLDS
 from tests.test_push_caller import forge  # noqa: F401  (fixture)
 from tests.test_push_task import w  # noqa: F401  (fixture)
@@ -519,3 +520,90 @@ def test_every_credential_is_found_with_its_file(g):  # noqa: F811
     sha = g.commit({"d.txt": "y\n"}, f"about {TOKEN}")
     found = {(f.file, f.pattern) for f in push_scan.credentials_in_clone(g.work, g.first, sha)}
     assert found == {("a b.txt", "GitHub token"), ("b.txt", "GitHub token"), ("c.txt", "AWS access key"), ("", "GitHub token")}
+
+
+# ---------------------------------------------------------------- a merge that could not write
+
+
+def locked_merge(monkeypatch, repo):
+    """Another git holds the index. Git 2.43 then leaves its merge state behind, newer ones stop before it: here every git
+    does as 2.43. Returns the lock file."""
+    lock, real = Path(repo) / ".git" / "index.lock", merge.git_bytes
+    lock.touch()
+
+    def git(where, *args):
+        out = real(where, *args)
+        if "merge" in args and lock.exists() and args[-1] not in ("--abort", "--quit"):
+            for name, text in (("MERGE_HEAD", f"{args[-1]}\n"), ("MERGE_MODE", "no-ff"), ("MERGE_MSG", "FAKE\n")):
+                (lock.parent / name).write_text(text)
+        return out
+    monkeypatch.setattr(merge, "git_bytes", git)
+    return lock
+
+
+def merge_state(repo):
+    return sorted(f.name for f in (Path(repo) / ".git").glob("MERGE_*"))
+
+
+def test_a_merge_that_could_not_write_leaves_no_merge_behind(g, monkeypatch):  # noqa: F811
+    g.commit({"plan.md": "plan\n"})
+    g.on_github({"a.txt": "a\n"})
+    before_it, lock = g.state(), locked_merge(monkeypatch, g.work)
+    assert g.take()["code"] == "MERGE_FAILED" and merge_state(g.work) == [] and lock.exists()
+    lock.unlink()
+    assert g.state() == before_it and g.take()["outcome"] == "taken" and g.note() == ""
+
+
+def test_a_task_merge_that_could_not_write_leaves_no_merge_behind(gate, monkeypatch):  # noqa: F811
+    f, tid, aid = gate
+    main, lock = run_git(f.repo, "rev-parse", "main"), locked_merge(monkeypatch, f.repo)
+    f.decide(aid)
+    lock.unlink()
+    assert merge_state(f.repo) == [] and run_git(f.repo, "rev-parse", "main") == main and f.task(tid)["status"] == "stuck"
+    merge.require_checkout(str(f.repo), "main")  # the next merge can start
+
+
+def test_a_persons_merge_of_the_same_commit_is_not_undone(g, monkeypatch):  # noqa: F811
+    sha = g.on_github({"a.txt": "a\n"})
+    g.commit({"plan.md": "plan\n"})
+
+    def person():
+        run_git(g.work, "merge", "-q", "--no-ff", "--no-commit", sha)
+    after(monkeypatch, merge_guard, "in_the_way", person)
+    assert g.take()["code"] == "MERGE_FAILED"
+    assert run_git(g.work, "rev-parse", "MERGE_HEAD") == sha and (g.work / "a.txt").read_text() == "a\n"
+
+
+def test_a_persons_merge_that_starts_during_the_call_is_not_undone(g, monkeypatch):  # noqa: F811
+    """moshpit's merge could not write, and by the time it looks the merge state is that of a person's other merge."""
+    g.commit({"plan.md": "plan\n"})
+    g.on_github({"a.txt": "a\n"})
+    lock, real, file = g.work / ".git" / "index.lock", merge.git_bytes, g.work / ".git" / "MERGE_HEAD"
+    lock.touch()
+
+    def git(where, *args):
+        out = real(where, *args)
+        if "merge" in args and lock.exists():
+            lock.unlink()
+            file.write_text(f"{g.first}\n")
+        return out
+    monkeypatch.setattr(merge, "git_bytes", git)
+    assert g.take()["code"] == "MERGE_FAILED" and file.read_text() == f"{g.first}\n"
+
+
+def test_a_merge_that_changed_files_and_cannot_be_undone_stays_visible(g, monkeypatch):  # noqa: F811
+    """Without its merge state the half merged files would look like a person's own work."""
+    g.commit({"README.md": "here\n"})
+    sha = g.on_github({"README.md": "there\n"})
+    preview, real, lock = merge_guard.preview, merge.git_bytes, g.work / ".git" / "index.lock"
+    monkeypatch.setattr(merge_guard, "preview", lambda *args: replace(preview(*args), conflict=False))  # it missed one
+
+    def git(where, *args):
+        out = real(where, *args)
+        if "merge" in args and args[-1] == sha:
+            lock.touch()  # another git starts now, so the abort cannot run
+        return out
+    monkeypatch.setattr(merge, "git_bytes", git)
+    assert g.take()["code"] == "MERGE_FAILED"
+    lock.unlink()
+    assert run_git(g.work, "rev-parse", "MERGE_HEAD") == sha and g.take()["code"] == "REPO_DIRTY"

@@ -154,7 +154,7 @@ class ForgeConfig:
 @dataclass(frozen=True)
 class ForgeMode:
     on: bool
-    code: str  # absent | not_approved | invalid | refused | on
+    code: str  # absent | not_approved | invalid | on
     reason: str
     config: ForgeConfig | None = None
 
@@ -239,13 +239,6 @@ def forge_mode(conn: sqlite3.Connection, project: dict) -> ForgeMode:
     names = sorted(n for n in startup.start_env_names() if n in startup.GITHUB_TOKEN_NAMES)
     if names:
         return ForgeMode(False, "invalid", f"{', '.join(names)} is set in moshpit's environment; unset it and restart")
-    # A project that may not use forge mode (the Bash sandbox is off: an agent command could read the token). Imported
-    # here: workers.claude imports a lot of the app, and this module is imported early.
-    from moshpit.workers.claude import forge_mode_refusal
-
-    why = forge_mode_refusal()
-    if why:
-        return ForgeMode(False, "refused", why, cfg)
     return ForgeMode(True, "on", "Forge mode is on.", cfg)
 
 

@@ -9,6 +9,7 @@ import sqlite3
 from pathlib import Path
 
 from moshpit import audit, db, stops
+from moshpit.flow import autopilot
 from moshpit.gates import routing
 
 LEAD_INTRO = (
@@ -23,6 +24,8 @@ TASK_LIMIT = 30
 AUDIT_LIMIT = 15
 DECISION_LIMIT = 5
 PAYLOAD_LIMIT = 400
+DESIGN_LIST_LIMIT = 20  # screens or comments of a design gate listed before "and N more"
+NAMES_LIMIT = 50  # file names listed to the lead before "and N more"
 
 
 def cut_words(text: str, limit: int, ref: str | None = None) -> str:
@@ -68,6 +71,8 @@ def _context(payload: dict) -> str:
     suggested answer; only the question text is cut. Any other payload keeps the plain cut at a word."""
     if isinstance(p := payload.get("prompt"), dict):  # a proposed prompt text: whole, the lead decides about all of it
         return json.dumps({"reason": p.get("reason"), "difference": p.get("diff")}, ensure_ascii=False)
+    if isinstance(payload.get("outside_owns"), list) and payload["outside_owns"]:
+        return _outside_context(payload)
     questions = payload.get("questions")
     if isinstance(questions, list):
         shown = {**payload, "questions": [_cut_questions(q) if isinstance(q, dict) else q for q in questions]}
@@ -76,6 +81,43 @@ def _context(payload: dict) -> str:
     else:
         return _short(payload, PAYLOAD_LIMIT)
     return json.dumps(shown, default=str)
+
+
+def _design_context(conn, pid: str, payload: dict) -> str:
+    """A design gate of the autonomous flow: what the lead looks at before it decides. What an agent or a person
+    wrote is quoted, so it reads as data."""
+    from moshpit.flow import design  # lazy: the flow imports this module
+
+    def quoted(value: str) -> str:
+        return json.dumps(cut_words(value, PAYLOAD_LIMIT), ensure_ascii=False)
+
+    def listed(items: list[str]) -> str:
+        more = f" and {len(items) - DESIGN_LIST_LIMIT} more" if len(items) > DESIGN_LIST_LIMIT else ""
+        return ", ".join(items[:DESIGN_LIST_LIMIT]) + more if items else "none"
+
+    version = payload["version"]
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
+    screens = [f".moshpit/design/v{version}/{s['file']}" for s in design.read_screens(repo, version)]
+    comments = [f"{c['screen']}: {quoted(c['text'])}" for c in design.list_comments(conn, pid, version, "open")]
+    if note := payload.get("feasibility"):
+        feasibility = f"{note.get('verdict')}, {quoted(str(note.get('notes') or ''))}"
+    else:
+        feasibility = f"no note ({quoted(str(payload.get('feasibility_missing') or 'none was written'))})"
+    return (f"design v{version}, round {payload.get('round', 1)} | screens: {listed(screens)} | "
+            f"feasibility: {feasibility} | open comments: {listed(comments)}")
+
+
+def _outside_context(payload: dict) -> str:
+    """A merge with files outside the task's owns: the lead decides about them, so the count and the names are never
+    lost in the cut of the rest."""
+    names = payload["outside_owns"]
+    text = (f"{_short({k: v for k, v in payload.items() if k != 'outside_owns'}, PAYLOAD_LIMIT)} | {len(names)} "
+            f"file(s) outside the task's owns: {json.dumps(names[:NAMES_LIMIT])}")
+    if len(names) > NAMES_LIMIT:
+        text += f" and {len(names) - NAMES_LIMIT} more. The whole list is on the approval card"
+        if payload.get("main_head") and payload.get("head"):
+            text += f"; `git diff --name-only {payload['main_head']}...{payload['head']}` lists every changed file"
+    return text
 
 
 _COVERED_PREFIX = re.compile(r"^covered by D-\d+ \(")  # the exact prefix of the covered note the system writes
@@ -110,7 +152,11 @@ def _approval_line(conn, a: sqlite3.Row) -> str:
         parts.append(f"task {a['task_id']}" + (f" ({t['title']})" if t else ""))
     parts.append(f"raised {a['created_at']}")
     payload = json.loads(a["payload"] or "{}")
-    if payload:
+    if (autopilot.AUTOPILOT and a["gate"] == "phase" and payload.get("phase_id") == "design"
+            and isinstance(payload.get("version"), int)  # the version names a folder
+            and conn.execute("SELECT autonomy FROM project WHERE id = ?", (pid,)).fetchone()[0] == "autonomous"):
+        parts.append("context: " + _design_context(conn, pid, payload))
+    elif payload:
         parts.append("context: " + _context(payload))
     return _line(" | ".join(parts))
 

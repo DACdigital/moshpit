@@ -41,6 +41,7 @@ from claude_agent_sdk import (
 from moshpit import gitsafe, netguard, neutral
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
+from moshpit.gates.engine import match_action
 from moshpit.privacy import minimal_env, short_reason
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
 from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
@@ -84,8 +85,8 @@ GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
 WORKTREE_TOOLS = ("EnterWorktree", "ExitWorktree", "Workflow")
 ISOLATION_REFUSED = "A subagent works in your own project folder: start it without isolation."
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
-# Bash runs in the CLI sandbox (bubblewrap on Linux) unless MOSHPIT_BASH_SANDBOX=0. Package registries stay
-# reachable so builds can install dependencies.
+# Bash runs in the CLI sandbox (bubblewrap on Linux). Package registries stay reachable so builds can install
+# dependencies.
 SANDBOX_DOMAINS = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "github.com",
                    "objects.githubusercontent.com"]
 SUMMARY_LIMIT = 500
@@ -345,7 +346,7 @@ def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
     try:
         staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
         shell = staged["path"]
-        if sandbox_enabled() and any(p and Path(shell).is_relative_to(p) for p in deny_read):
+        if any(p and Path(shell).is_relative_to(p) for p in deny_read):
             raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts: move "
                                "the moshpit data dir, or take that path out of MOSHPIT_DENY_READ")
         _probe_clean_shell(shell)
@@ -393,6 +394,34 @@ def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
         elif p == tool or fnmatch.fnmatch(tool, p):
             return True
     return False
+
+
+def may_commit(allow: list[str], deny: list[str]) -> bool:
+    """May the role commit? Its allow list covers a plain commit and no deny entry does."""
+    call = "git commit -m x"
+    return tool_allowed(allow, "Bash", {"command": call}) and not any(
+        match_action(d, f"Bash({call})", whole_text=True, behind_path=True) for d in deny)
+
+
+# moshpit's own sentences that tell an agent to run a merge, each whole and with what is left of it, so that no
+# other text of a prompt changes. The branch name is the group.
+_MERGE_SENTENCES = (
+    (r"\n\nBefore you work: merge (\S+) into your branch, do not rebase: run `git merge \1`, fix any conflicts, "
+     r"then go on\. Your branch may be behind \1\.", ""),
+    (r"\n\nTo bring your branch up to date, merge (\S+) into your branch, do not rebase: `git merge \1`\. "
+     r"This holds over an older rule that says otherwise\.", ""),
+    (r"(merge (\S+) into your branch, do not rebase): run `git merge \2` in your worktree\. After a conflict, "
+     r"fix the files, `git add` them and run `git merge --continue`\.", r"\1."),
+    (r"([Mm]erge (\S+) into your branch, do not rebase \()`git merge \2`(?: in your worktree)?; "
+     r"(?=never fetch or pull\))", r"\1"),
+)
+
+
+def without_merge_commands(text: str) -> str:
+    """For a role that may not commit: it cannot merge, and a command named to it would only wait for a person."""
+    for sentence, left in _MERGE_SENTENCES:
+        text = re.sub(sentence, left, text)
+    return text
 
 
 def inside(workdir: str, path: str) -> bool:
@@ -504,18 +533,13 @@ def sandbox_missing() -> list[str]:
     return [t for t in ("bwrap", "socat") if not shutil.which(t, path=path)]
 
 
-def sandbox_enabled() -> bool:
-    """False only when the operator turned the Bash sandbox off with MOSHPIT_BASH_SANDBOX=0."""
-    return os.environ.get("MOSHPIT_BASH_SANDBOX", "1") != "0"
-
-
-FORGE_REFUSED = ("Forge mode is refused: the Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0, a dev-only switch), so "
-                 "agent commands could read the forge token. Unset it to use forge mode.")
-
-
-def forge_mode_refusal() -> str | None:
-    """Why forge mode must not run, or None. The forge code asks this before it turns a project's mode on."""
-    return None if sandbox_enabled() else FORGE_REFUSED
+# moshpit no longer has this setting. While it is set, with any value, no run starts: whoever set it expects something
+# that will not happen. The run's own text does not spell the name, which the scrubber of run errors takes for a key.
+REMOVED_SETTING = "MOSHPIT_BASH_SANDBOX"
+REMOVED_STATUS = (f"{REMOVED_SETTING} is no longer supported: unset it and restart moshpit. No agent run starts while "
+                  "it is set.")
+REMOVED_REFUSAL = ("The Bash sandbox switch is no longer supported: unset its variable, which the banner names, and "
+                   "restart moshpit. No run starts while it is set.")
 
 
 def _nested_refusal(why: str) -> str:
@@ -532,28 +556,26 @@ def sandbox_status() -> dict:
     try:
         gitsafe.require_git()
     except gitsafe.GitTooOld as e:
-        return {"ok": False, "enabled": sandbox_enabled(), "missing": [], "notes": notes,
+        return {"ok": False, "missing": [], "notes": notes,
                 "message": e.reason + ". No agent run starts until it can."}
-    if not sandbox_enabled():
-        return {"ok": False, "enabled": False, "missing": [], "notes": notes,
-                "message": "The Bash sandbox is off (MOSHPIT_BASH_SANDBOX=0): agents run Bash without isolation. "
-                           "Forge mode is refused."}
+    if REMOVED_SETTING in os.environ:
+        return {"ok": False, "missing": [], "notes": notes, "message": REMOVED_STATUS}
     missing = sandbox_missing()
     if missing:
-        return {"ok": False, "enabled": True, "missing": missing, "notes": notes,
+        return {"ok": False, "missing": missing, "notes": notes,
                 "message": f"The Bash sandbox cannot run: {' and '.join(missing)} not found. No agent run starts "
-                           "until it can. Install them (apt install bubblewrap socat), point MOSHPIT_EXTRA_PATH at "
-                           "them, or set MOSHPIT_BASH_SANDBOX=0 to run Bash without isolation."}
+                           "until it can. Install them (apt install bubblewrap socat) or point "
+                           "MOSHPIT_EXTRA_PATH at them."}
     usable, why = project_sandbox.available()
     if not usable:
-        return {"ok": False, "enabled": True, "missing": [], "notes": notes,
+        return {"ok": False, "missing": [], "notes": notes,
                 "message": f"The sandbox cannot run: {why}. No agent run starts and no project command runs "
                            "until it can."}
     usable, why = project_sandbox.nested_available()
     if not usable:
-        return {"ok": False, "enabled": True, "missing": [], "notes": notes,
+        return {"ok": False, "missing": [], "notes": notes,
                 "message": f"{_nested_refusal(why)}. Project commands still run."}
-    return {"ok": True, "enabled": True, "missing": [], "notes": notes, "message": None}
+    return {"ok": True, "missing": [], "notes": notes, "message": None}
 
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
@@ -617,9 +639,12 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
 # A first check, like bash_reads_denied: the sandbox network allowlist is what really holds an agent offline.
-REMOTE_GIT_DENY = ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and "
-                   "current; to bring your branch up to date, rebase it on the project's main branch in your worktree "
-                   "(usually `git rebase main`).")
+def remote_git_deny(main: str, commits: bool = True) -> str:
+    how = f" (`git merge {main}` in your worktree)" if commits else ""
+    return ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and current; "
+            f"to bring your branch up to date, merge {main} into your branch, do not rebase{how}.")
+
+
 _GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 
 
@@ -704,22 +729,21 @@ def read_deny_rules(path: str) -> list[str]:
     return [f"Read(/{form}{end})" for form in dict.fromkeys((p, escaped)) for end in ends]
 
 
-def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None = None) -> tuple[dict | None, str | None]:
+def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None = None) -> tuple[dict, str | None]:
     """The CLI sandbox for Bash and the Read deny rules (they hold for the tools and for sandboxed Bash).
-    Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts.
-    So does a git older than the runner's floor (the sandbox switch does not matter for that)."""
+    Fails closed: when the sandbox cannot run, no run starts. The same for a git older than the runner's floor."""
     try:
         gitsafe.require_git()
     except gitsafe.GitTooOld as e:
         raise SandboxUnavailable(e.reason) from None
     rules = [rule for p in deny_read if p.startswith("/") for rule in read_deny_rules(p)]
     settings = json.dumps({"permissions": {"deny": rules}}) if rules else None
-    if not sandbox_enabled():
-        return None, settings
+    if REMOVED_SETTING in os.environ:
+        raise SandboxUnavailable(REMOVED_REFUSAL)
     missing = sandbox_missing()
     if missing:
         raise SandboxUnavailable(f"the Bash sandbox needs {' and '.join(missing)}: install it "
-                                 f"(apt install bubblewrap socat), or set MOSHPIT_BASH_SANDBOX=0 to run Bash without it")
+                                 f"(apt install bubblewrap socat)")
     usable, why = project_sandbox.available()
     if not usable:
         raise SandboxUnavailable(f"the sandbox cannot run: {why}")
@@ -896,6 +920,11 @@ class ClaudeAdapter:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": ISOLATION_REFUSED}}
             tool = (hook_input or {}).get("tool_name")
+            if tool == "WebFetch":  # it runs outside the sandbox, so its host is checked here
+                url = str(((hook_input or {}).get("tool_input") or {}).get("url") or "")
+                if why := await netguard.url_refusal(url):
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": why}}
             if tool in EDIT_TOOLS:
                 tool_input = (hook_input or {}).get("tool_input") or {}
                 path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
@@ -911,7 +940,9 @@ class ClaudeAdapter:
                                                    "permissionDecisionReason": COMMAND_TOO_LONG_DENY}}
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": REMOTE_GIT_DENY}}
+                                                   "permissionDecisionReason": remote_git_deny(
+                                                       spec.main_branch,
+                                                       may_commit(spec.allowed_tools, spec.disallowed_tools))}}
                 if spec.mode == "plan" and not read_only_bash(command, spec.workdir):
                     # What the guard accepts never moves the shell (`grep -rn cd src` is a read). The rest is denied
                     # when it names cd, can build a word out of pieces, or has a command word that is not a listed
@@ -975,69 +1006,68 @@ class ClaudeAdapter:
             verbatim_prompts=True,
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
-        if sandbox:
-            if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
-                raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
-                                         "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
-            # Bash sees no disk but this list; `deny_read` and the folders beside the run's own stay closed inside it.
-            own = [p for p in (spec.scratch, spec.uv_cache) if p]
-            try:
-                readable = project_sandbox.run_read_paths(spec.workdir, own, spec.deny_read, spec.repo)
-            except project_sandbox.BindRefused:
-                raise SandboxUnavailable("a folder of the run is or holds the home folder, or is a folder agents may not "
-                                         "read, so its commands cannot be isolated: move the project or the moshpit "
-                                         "data folder") from None
-            beside = [str(Path(spec.scratch).parent)] if spec.scratch else []
-            try:
-                readable += project_sandbox.operator_read_paths(
-                    spec.read_paths, [*spec.deny_read, *beside, *spec.closed_roots], spec.repo)
-            except project_sandbox.BindRefused:
-                raise SandboxUnavailable("an entry of sandbox.read_paths in the user config is a link or passes through "
-                                         "one, is or holds the home folder, is in or around this project, or is in a "
-                                         "folder agents may not read: name the real path of a smaller folder, or of "
-                                         "the tool itself") from None
-            try:  # the project's objects and LFS files, read-only, for a task folder with its own `.git`
-                borrowed = project_sandbox.borrowed_objects(spec.workdir, spec.repo)
-                lfs = project_sandbox.borrowed_lfs(borrowed) if borrowed else None
-            except project_sandbox.BindRefused:
-                raise SandboxUnavailable("`.git/objects` or `.git/lfs/objects` in the project is reached through a "
-                                         "link, so the run cannot read it safely: make it a plain folder") from None
-            readable += [p for p in (borrowed, lfs) if p]
-            if _read_only(spec):
-                readable.append(run_env["CLAUDE_CODE_SHELL"])
-            path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)
-            if socat := shutil.which("socat", path=path):  # it also runs inside the sandbox, for the network
-                readable.append(os.path.realpath(socat))
-            run_env["PATH"], names = project_sandbox.run_path(
-                run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo)
-            readable += names
-            sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
-                                     "denyRead": ["/", *beside, *spec.closed_roots]}
-            # The CLI lets sandboxed Bash write in the run's folder, `.git` and `.moshpit` too. A run in the main folder
-            # only reads them: moshpit writes both on the host. Only what is there: the CLI puts a stand-in file on a
-            # missing path.
-            if spec.main_checkout:
-                # A run with no task of its own writes no task folder. The top folder that holds them is made first:
-                # the rule holds only what is there when the run starts.
-                tops = list(dict.fromkeys((".worktrees", spec.task_root)))
-                names = [os.path.join(spec.workdir, name) for name in (".git", ".moshpit", *tops)]
-                for named in names:  # the rule would hold the target of a link, and the run could replace the link
-                    if os.path.islink(named):
-                        raise SandboxUnavailable(f"`{os.path.basename(named)}` in the project folder is a link, so a "
-                                                 "run there could replace it: make it a plain folder")
-                for top in tops:
-                    try:
-                        make_dirs_under(spec.workdir, (top,))
-                    except (ReadError, OSError):
-                        raise SandboxUnavailable("the folder for the task folders cannot be made in the project "
-                                                 "folder") from None
-                sandbox["filesystem"]["denyWrite"] = [p for p in map(os.path.realpath, names) if os.path.exists(p)]
-            elif borrowed:  # the task's own git folder stays writable, but not what makes git run or read elsewhere
-                own_git = os.path.join(os.path.realpath(spec.workdir), ".git")
-                closed = [os.path.join(own_git, name) for name in ("config", "hooks", "objects/info/alternates")]
-                sandbox["filesystem"]["denyWrite"] = [os.path.dirname(borrowed),
-                                                      *(p for p in closed if os.path.exists(p))]
-            kw["sandbox"] = sandbox
+        if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
+            raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
+                                     "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
+        # Bash sees no disk but this list; `deny_read` and the folders beside the run's own stay closed inside it.
+        own = [p for p in (spec.scratch, spec.uv_cache) if p]
+        try:
+            readable = project_sandbox.run_read_paths(spec.workdir, own, spec.deny_read, spec.repo)
+        except project_sandbox.BindRefused:
+            raise SandboxUnavailable("a folder of the run is or holds the home folder, or is a folder agents may not "
+                                     "read, so its commands cannot be isolated: move the project or the moshpit "
+                                     "data folder") from None
+        beside = [str(Path(spec.scratch).parent)] if spec.scratch else []
+        try:
+            readable += project_sandbox.operator_read_paths(
+                spec.read_paths, [*spec.deny_read, *beside, *spec.closed_roots], spec.repo)
+        except project_sandbox.BindRefused:
+            raise SandboxUnavailable("an entry of sandbox.read_paths in the user config is a link or passes through "
+                                     "one, is or holds the home folder, is in or around this project, or is in a "
+                                     "folder agents may not read: name the real path of a smaller folder, or of "
+                                     "the tool itself") from None
+        try:  # the project's objects and LFS files, read-only, for a task folder with its own `.git`
+            borrowed = project_sandbox.borrowed_objects(spec.workdir, spec.repo)
+            lfs = project_sandbox.borrowed_lfs(borrowed) if borrowed else None
+        except project_sandbox.BindRefused:
+            raise SandboxUnavailable("`.git/objects` or `.git/lfs/objects` in the project is reached through a "
+                                     "link, so the run cannot read it safely: make it a plain folder") from None
+        readable += [p for p in (borrowed, lfs) if p]
+        if _read_only(spec):
+            readable.append(run_env["CLAUDE_CODE_SHELL"])
+        path = os.pathsep.join(p for p in (extra_path(), os.environ.get("PATH", "")) if p)
+        if socat := shutil.which("socat", path=path):  # it also runs inside the sandbox, for the network
+            readable.append(os.path.realpath(socat))
+        run_env["PATH"], names = project_sandbox.run_path(
+            run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo)
+        readable += names
+        sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
+                                 "denyRead": ["/", *beside, *spec.closed_roots]}
+        # The CLI lets sandboxed Bash write in the run's folder, `.git` and `.moshpit` too. A run in the main folder
+        # only reads them: moshpit writes both on the host. Only what is there: the CLI puts a stand-in file on a
+        # missing path.
+        if spec.main_checkout:
+            # A run with no task of its own writes no task folder. The top folder that holds them is made first:
+            # the rule holds only what is there when the run starts.
+            tops = list(dict.fromkeys((".worktrees", spec.task_root)))
+            names = [os.path.join(spec.workdir, name) for name in (".git", ".moshpit", *tops)]
+            for named in names:  # the rule would hold the target of a link, and the run could replace the link
+                if os.path.islink(named):
+                    raise SandboxUnavailable(f"`{os.path.basename(named)}` in the project folder is a link, so a "
+                                             "run there could replace it: make it a plain folder")
+            for top in tops:
+                try:
+                    make_dirs_under(spec.workdir, (top,))
+                except (ReadError, OSError):
+                    raise SandboxUnavailable("the folder for the task folders cannot be made in the project "
+                                             "folder") from None
+            sandbox["filesystem"]["denyWrite"] = [p for p in map(os.path.realpath, names) if os.path.exists(p)]
+        elif borrowed:  # the task's own git folder stays writable, but not what makes git run or read elsewhere
+            own_git = os.path.join(os.path.realpath(spec.workdir), ".git")
+            closed = [os.path.join(own_git, name) for name in ("config", "hooks", "objects/info/alternates")]
+            sandbox["filesystem"]["denyWrite"] = [os.path.dirname(borrowed),
+                                                  *(p for p in closed if os.path.exists(p))]
+        kw["sandbox"] = sandbox
         kw["cli_path"], kw["env"] = cli_launch(run_env)
         edits = {"allow": [], "deny": []} if _read_only(spec) else edit_rules(spec.workdir, spec.allowed_tools)
         allow = edits["allow"]

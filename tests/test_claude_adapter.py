@@ -12,6 +12,7 @@ from moshpit.worktree import WorktreeManager
 from tests.conftest import init_repo
 from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg, tool_msg,
                          tool_result_msg)
+from tests.sandbox_seam import without_bash_sandbox
 
 
 # What the hook answers for a Bash call it does not deny in a read-only run: on to the permission callback.
@@ -105,7 +106,7 @@ def test_options_are_isolated(tmp_path, monkeypatch):
     assert o.system_prompt["append"] == "be good"
     assert "mcp__moshpit__status" in o.allowed_tools and "Read" not in o.allowed_tools  # held to the workdir
     assert o.sandbox["enabled"] is True and o.sandbox["autoAllowBashIfSandboxed"] is False
-    assert o.sandbox["allowUnsandboxedCommands"] is False
+    assert o.sandbox["allowUnsandboxedCommands"] is False and o.sandbox["failIfUnavailable"] is True
     assert o.hooks["PreToolUse"]
     # the CLI is started by the env -i wrapper with an allow list: the secret names are not on it, and our own
     # environment was never changed
@@ -413,7 +414,7 @@ def test_a_read_that_the_cli_asks_about_is_refused_in_one_plain_line(tmp_path, t
 
 
 def test_the_run_may_read_its_own_temporary_folder_and_no_rule_is_added_without_one(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+    without_bash_sandbox(monkeypatch)
 
     def permissions(**kw):
         sdk = FakeSDK()
@@ -467,10 +468,10 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
 
     assert bash(f"pytest -q; cat {other}/README.md")["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert bash("pytest -q tests/") == {"continue_": True}
-    # no fetch or pull, anywhere in a chain; the reason says to rebase on the local main
+    # no fetch or pull, anywhere in a chain; the reason says to merge the local main
     for cmd in ("git fetch origin", "cd sub && git fetch", "git -C . pull --rebase", "git remote add up x"):
         out = bash(cmd)["hookSpecificOutput"]
-        assert out["permissionDecision"] == "deny" and "git rebase main" in out["permissionDecisionReason"], cmd
+        assert out["permissionDecision"] == "deny" and "merge main into your branch" in out["permissionDecisionReason"], cmd
     assert bash("git rebase main") == {"continue_": True}
     from moshpit.workers.claude import bash_reads_denied
     data = str(Path.home() / ".moshpit")
@@ -478,9 +479,6 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     assert bash_reads_denied("cat ~/.moshpit/moshpit.db", (data,)) == OUTSIDE_DENY
     assert bash_reads_denied("ls $HOME/.moshpit", (data,)) == OUTSIDE_DENY
     assert bash_reads_denied("ls ~/work", (data,)) is None
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    from moshpit.workers.claude import sandbox_settings
-    assert sandbox_settings(())[0] is None
 
 
 def test_no_run_starts_when_the_bash_sandbox_cannot_run(tmp_path, monkeypatch):
@@ -490,8 +488,6 @@ def test_no_run_starts_when_the_bash_sandbox_cannot_run(tmp_path, monkeypatch):
     a = ClaudeAdapter(FakeSDK())
     with pytest.raises(cl.SandboxUnavailable, match="socat"):
         asyncio.run(a.start(spec(tmp_path, allowed_tools=["Bash(pytest*)"])))
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
-    assert cl.sandbox_settings(())[0] is None  # an explicit opt out still works
 
 
 def test_extra_path_goes_in_front_of_path(monkeypatch):
@@ -506,7 +502,6 @@ def test_sandbox_hosts_come_from_the_project(monkeypatch):
     """D-29: a project can give agent Bash no network at all; None keeps the moshpit default hosts."""
     from moshpit.workers import claude as cl
     monkeypatch.setattr(cl, "sandbox_missing", lambda: [])
-    monkeypatch.delenv("MOSHPIT_BASH_SANDBOX", raising=False)
     assert cl.sandbox_settings(())[0]["network"]["allowedDomains"] == cl.SANDBOX_DOMAINS
     assert cl.sandbox_settings((), ())[0]["network"]["allowedDomains"] == []
     assert cl.sandbox_settings((), ("pypi.org",))[0]["network"]["allowedDomains"] == ["pypi.org"]
@@ -630,11 +625,11 @@ def test_bash_uses_remote(cmd, hit):
     assert bash_uses_remote(cmd) is hit
 
 
-def test_merge_check_send_back_says_rebase_on_local_main():
+def test_merge_check_send_back_says_merge_the_local_main():
     from moshpit.flow.service import merge_check_message
     for reason in ("conflict", "tests_fail"):
         text = merge_check_message({"reason": reason, "files": ["a.py"]}, "main")
-        assert "git rebase main" in text and "never fetch or pull" in text
+        assert "git merge main" in text and "never fetch or pull" in text
 
 
 CD_FORMS = ["cd ..", "cd a", "pushd a", "popd", "chdir a", "git diff && cd a", "git diff | cd a", "ls\ncd a",

@@ -523,9 +523,9 @@ def test_a_broken_end_of_run_hook_never_stops_the_run_from_finishing(build_api, 
         if flow_has == "raises":
             def boom(self, *a):
                 raise RuntimeError("hook broke")
-            runs.flow = type("F", (), {"on_review_run_ended": boom})()
+            runs.flow = type("F", (), {"on_review_run_ended": boom, "_take_over": lambda *a: None})()
         else:
-            runs.flow = type("Bare", (), {})()  # no on_review_run_ended at all
+            runs.flow = type("Bare", (), {"_take_over": lambda *a: None})()  # no on_review_run_ended at all
         with caplog.at_level("ERROR", logger="moshpit.runs"):
             f.ok(f.post(f"/tasks/{tid}/review/start"), 201)
             f.until(lambda: "end-of-run hook" in caplog.text, "the failure is logged")

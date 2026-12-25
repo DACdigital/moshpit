@@ -146,6 +146,7 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
     sha = branch_sha(repo, task["branch"])
     main_sha = branch_sha(repo, main)  # an id: a tag named like the main branch must not stand in for it
     refuse_credentials(repo, main_sha, sha, task)  # first: the other refusals can open a new gate
+    outside = hygiene.outside_owns(repo, main_sha, sha, hygiene.task_owns(task))
     found = only_a_person(repo, main_sha, sha, merge_guard.preview(repo, main_sha, sha), worktree_dir)
     rules, deps = found.pop("gates_changed", []), found.pop("dependency_files", [])
     if (rules or deps or found) and approval["decider_kind"] != "human":
@@ -154,7 +155,8 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
         raise BranchMoved(tid, "the gate does not name the commit it was approved for")
     if payload["head"] != sha:
         raise BranchMoved(tid, "the branch has a new commit since the gate was approved")
-    if rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or []):
+    if (rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or [])
+            or outside != (payload.get("outside_owns") or [])):
         raise BranchMoved(tid, "the gate did not show what this branch changes", sha)
     if any(payload.get(k) != v for k, v in found.items()):
         raise BranchMoved(tid, "the gate did not show this change of the project setup", sha)
@@ -206,19 +208,30 @@ class MergeStopped(Exception):
         self.files, self.cause = files, cause
 
 
+def _undo_merge(repo: str) -> None:
+    """Undo the merge that moshpit's own call began. While another git holds the index, git 2.43 writes the merge state,
+    changes no file and ends, and the abort cannot run either: then only the state goes. With files changed it stays: it
+    tells the person what they are."""
+    if git_bytes(repo, "merge", "--abort").returncode != 0:
+        r = git(repo, "status", "--porcelain", "--untracked-files=no", check=False)
+        if r.returncode == 0 and not r.stdout.strip():
+            git_bytes(repo, "merge", "--quit")
+
+
 def merge_checked(repo: str, main: str, sha: str, seen: merge_guard.Preview, *how: str) -> str:
     """`git merge <how> <sha>` into the checked out main, whose result must be the one the guard looked at (`seen`). The
     one merge call of moshpit. Returns main's new commit. Raises MergeStopped, and GateError when main is not, or not
     for sure, what was checked. Call it under REPO_LOCK, after `require_checkout`. Only a merge that this call started is
     undone. Output is read as bytes: a file name need not be text."""
     _refuse_commondir(repo)  # again: the preview takes a while
+    started = not os.path.lexists(os.path.join(repo, ".git", "MERGE_HEAD"))  # else a person did, a moment ago
     r = git_bytes(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost",
                   "-c", f"branch.{main}.mergeOptions=", "merge", *how, sha)  # an option like `-s ours` would drop content
     if r.returncode != 0:
         _refuse_commondir(repo)  # git may have failed because of the file: say so, and leave the task in review
         files = git_bytes(repo, "diff", "--name-only", "-z", "--diff-filter=U").stdout.decode(errors="replace").split("\0")
-        if head(repo, "MERGE_HEAD") == sha:  # else it is a merge of a person
-            git_bytes(repo, "merge", "--abort")
+        if started and head(repo, "MERGE_HEAD") == sha:  # else it is a merge of a person
+            _undo_merge(repo)
         out = (r.stderr + b"\n" + r.stdout).decode(errors="replace")
         lines = [ln for ln in out.splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
         cause = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
@@ -294,7 +307,11 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     team_findings.merged(conn, pid, tid, merge_commit)
     removed = True
     try:
-        WorktreeManager(repo, project["worktree_dir"], main).remove(tid, force=True)
+        folders = WorktreeManager(repo, project["worktree_dir"], main)
+        if folders.is_own(tid):  # git lists no worktree there; the approved commit is in the project
+            folders.remove_own(tid)
+        else:
+            folders.remove(tid, force=True)
         conn.execute("UPDATE task SET worktree_path = NULL WHERE project_id = ? AND id = ?", (pid, tid))
     except WorktreeError:
         removed = False  # the merge is done; a leftover worktree is reported, not fatal
