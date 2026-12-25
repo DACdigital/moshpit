@@ -10,7 +10,6 @@ import logging
 import os
 import re
 import select
-import shutil
 import socket
 import tempfile
 import threading
@@ -163,22 +162,18 @@ def serving(hosts: Sequence[str] | None, *, refusals: list[str] | None = None,
     """Run a proxy for `hosts`, the list a person accepted (None: the built-in one), and yield the path of its socket,
     in a new folder only this user can enter. Each refusal of a host is added to `refusals` as a line of text. On the
     way out every connection is cut and the folder is deleted. OSError when it cannot start."""
-    folder = tempfile.mkdtemp(prefix="moshpit-net-")
-    try:
-        with socket.socket(socket.AF_UNIX) as listener:
-            path = os.path.join(folder, "proxy")
-            listener.bind(path)
-            listener.listen(64)
-            proxy = _Proxy(listener, hosts, [] if refusals is None else refusals, resolve, connect, max_connections,
-                           max_bytes, idle_seconds)
-            acceptor = threading.Thread(target=proxy.accept, daemon=True)
-            acceptor.start()
-            try:
-                yield path
-            finally:
-                proxy.close()
-                acceptor.join(5)
-                for thread in proxy.threads:
-                    thread.join(5)  # a lookup in flight ends by itself; it can open nothing after close()
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix="moshpit-net-") as folder, socket.socket(socket.AF_UNIX) as listener:
+        path = os.path.join(folder, "proxy")
+        listener.bind(path)
+        listener.listen(64)
+        proxy = _Proxy(listener, hosts, [] if refusals is None else refusals, resolve, connect, max_connections,
+                       max_bytes, idle_seconds)
+        acceptor = threading.Thread(target=proxy.accept, daemon=True)
+        acceptor.start()
+        try:
+            yield path
+        finally:
+            proxy.close()
+            acceptor.join(5)
+            for thread in proxy.threads:
+                thread.join(5)  # a lookup in flight ends by itself; it can open nothing after close()
