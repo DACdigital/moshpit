@@ -565,3 +565,39 @@ def test_with_a_plan_a_second_planner_agent_may_take_a_replan(build):
     f.ok(f.post("/planning/start"), 201)
     f.ok(f.post("/planning/start"), 201)  # as before: only a first plan has one planner
     release.set()
+
+
+@pytest.mark.parametrize("what", ["full context", "decision", "answer"])
+def test_only_a_person_frees_the_planner_turn_they_cut(build, what):
+    """moshpit itself writes to the run after the cut, or hands it off: that is no go-ahead."""
+    f = build
+    mgr, state = f.c.app.state.runs, f.c.app.state.flow
+    release, turns, full = threading.Event(), [], [what == "full context"]
+
+    async def works(client, text, tools):
+        turns.append(text)
+        part = 90 if full[0] else 10
+        client.contexts = [{"totalTokens": part * 1000, "maxTokens": 100000, "percentage": part}]
+        if len(turns) == 1:
+            await hold_open(release)
+
+    f.script.on["planner"] = works
+    advance(f)
+    f.until(lambda: turns, "the turn")
+    run = state.live_run("demo", "planner")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    release.set()
+    f.until(lambda: not mgr.live[("demo", run)].turn_active, "the cut turn is over")
+    if what == "decision":
+        f.c.portal.call(mgr.broadcast, "demo", "New decision D-1: blue.")
+    elif what == "answer":
+        f.c.portal.call(mgr.deliver, "demo", run, "Answer to your question: blue")
+    if what != "full context":
+        f.until(lambda: len(turns) == 2, "the message reached the run")
+    f.until(lambda: not state.background, "nothing in the background")
+    advance(f)
+    assert planners(f) == 1 and tries(f) == [] and state.live_run("demo", "planner") == run
+    assert "You cut the planner's turn" in card(f)["detail"]
+    full[0] = False
+    f.ok(f.post(f"/runs/{run}/messages", {"text": "go on"}), 202)
+    f.until(lambda: tries(f) == ["the planner's turn ended without a plan"], "judged again after the person's message")

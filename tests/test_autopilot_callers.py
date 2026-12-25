@@ -423,6 +423,87 @@ def test_after_a_message_a_cut_turn_holds_nothing_any_more(goes_on):
     assert designers(f) == 3 and len(tries(f)) == 3
 
 
+@pytest.mark.parametrize("what", ["full context", "cut while it writes the handoff note", "decision", "decision before the cut",
+                                  "answer", "second interrupt"])
+def test_only_a_person_frees_the_turn_they_cut(goes_on, what):
+    """moshpit itself writes to the run after the cut: that is no go-ahead."""
+    f = goes_on
+    mgr = f.c.app.state.runs
+    release, held, full = threading.Event(), [], ["context" in what or "handoff" in what]
+
+    async def works(client, text, tools):
+        held.append(text)
+        part = 90 if full[0] else 10
+        client.contexts = [{"totalTokens": part * 1000, "maxTokens": 100000, "percentage": part}]
+        if what == "cut while it writes the handoff note" and len(held) == 2:
+            await tools.handoff("half done")
+        if len(held) == (2 if what.startswith("cut while") else 1):
+            await hold_open(release)
+    f.script.on["designer"] = works
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: len(held) == (2 if what.startswith("cut while") else 1), "the turn")
+    run = f.c.app.state.flow.live_run("demo", "designer")
+    if what == "decision before the cut":
+        f.c.portal.call(mgr.broadcast, "demo", "New decision D-1: blue.")
+        f.until(lambda: mgr.outbox("demo", run), "queued")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    release.set()
+    f.until(lambda: not mgr.live[("demo", run)].turn_active, "the cut turn is over")
+    settled(f)
+    if what == "decision":
+        f.c.portal.call(mgr.broadcast, "demo", "New decision D-1: blue.")
+    elif what == "second interrupt":  # of an idle run: it cuts nothing and takes nothing back
+        f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+        f.c.portal.call(mgr.broadcast, "demo", "New decision D-1: blue.")
+    elif what == "answer":
+        f.c.portal.call(mgr.deliver, "demo", run, "Answer to your question: blue")
+    if what in ("decision", "decision before the cut", "answer", "second interrupt"):
+        f.until(lambda: len(held) == 2, "the message reached the run")  # it is not lost
+    settled(f)
+    go_on(f, 3)
+    assert designers(f) == 1 and tries(f) == [] and "You cut the designer's turn" in card(f)[1]
+    full[0] = False
+    f.ok(f.post(f"/runs/{run}/messages", {"text": "go on"}), 202)
+    f.until(lambda: gave_up(f), "the flow goes on after the person's message")
+
+
+def test_a_persons_request_for_changes_takes_back_their_cut(goes_on):
+    f = goes_on
+    release, held = threading.Event(), []
+
+    async def works(client, text, tools):
+        held.append(text)
+        await draws(client, text, tools)
+        if len(held) == 1:
+            await hold_open(release)
+    f.script.on["designer"] = works
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: held, "the turn")
+    f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/interrupt"), 202)
+    release.set()
+    settled(f)
+    go_on(f)
+    assert gates(f) == []
+    f.ok(f.post("/design/request-changes", {"note": "bigger"}), 201)
+    f.until(lambda: gates(f), "the design gate of the next version")
+
+
+def test_a_question_that_another_role_asked_first_holds_the_designer_too(goes_on):
+    f = goes_on
+    f.script.on["designer"] = asks_and_is_done("ask_po", False)
+    architect = f.sql("SELECT r.id, r.agent_id FROM run r JOIN agent a ON a.id = r.agent_id WHERE a.role_id = 'architect'")[0]
+    f.c.app.state.flow.ask_po("demo", architect["agent_id"], architect["id"], None, "architect", "Which colour?", "c",
+                              ["red", "blue"], "red", False, None)
+    advance(f)
+    f.until(lambda: tries(f), "a try")
+    settled(f)
+    go_on(f, 5)
+    assert designers(f) == 1 and gave_up(f) == []
+    answer(f)
+    go_on(f)
+    f.until(lambda: designers(f) == 2, "the next designer")
+
+
 def test_a_redirect_that_the_ending_run_cannot_take_holds_too(goes_on):
     f = goes_on
     release, held = threading.Event(), []

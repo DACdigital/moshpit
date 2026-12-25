@@ -1267,7 +1267,7 @@ class FlowService:
                 run_id = (await self._start(pid, "designer", prompt))["id"]
                 break
             try:
-                await self.get_mgr().send_message(pid, live, text)
+                await self.get_mgr().send_message(pid, live, text, person=stops.asked())
                 run_id = live
                 break
             except RunError as e:
