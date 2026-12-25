@@ -319,6 +319,8 @@ def test_a_persons_start_forgets_a_try_that_was_not_stored(goes_on):
     go_on(f)
     assert tries(f) == [] and designers(f) == 2
     release.set()
+
+
 @pytest.mark.parametrize("drawn", [False, True], ids=["no screen", "screen"])
 @pytest.mark.parametrize("how", ["ask", "ask_po"])
 def test_a_designer_done_with_its_question_open_is_a_try_and_waits_for_the_answer(goes_on, how, drawn):
