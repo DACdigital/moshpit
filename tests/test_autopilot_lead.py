@@ -232,6 +232,15 @@ def test_the_silent_give_up_is_not_the_card_while_the_crew_owes_its_part(quiet_l
     assert card(f)[1] != SILENT_GAVE_UP
 
 
+def test_the_verdict_is_not_asked_of_a_lead_moshpit_gave_up_on(quiet_lead):
+    f = quiet_lead
+    lead_gives_up(f)
+    flow = f.c.app.state.flow
+    write(f, "UPDATE discovery SET lead_silent = 0")
+    f.c.portal.call(flow._ask_for_verdict, "demo", "Give your verdict.")
+    assert f.c.app.state.runs.lead_runs("demo") == [] and silent_mark(f) == 1
+
+
 @pytest.mark.parametrize("asker", ["lead", "analyst", "analyst, escalated by the lead"])
 @pytest.mark.parametrize("gate, payload", [("question", {"blocking": False}), ("stuck", {"number": 1})],
                          ids=["not blocking", "in a list"])

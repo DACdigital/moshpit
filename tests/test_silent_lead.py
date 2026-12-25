@@ -15,7 +15,7 @@ from moshpit.workers import claude
 from moshpit.workers.base import WorkerEvent
 from tests.fakes import init_msg, result_msg, text_msg
 from tests.test_lead import env  # noqa: F401  (env is a fixture)
-from tests.test_lead_run_ended import wire
+from tests.test_lead_run_ended import WITH_LEAD, ask, autonomous, state, wire
 
 LEAD = "A-01"
 
@@ -186,3 +186,55 @@ def test_the_app_connects_the_count_and_the_project_list(env):  # noqa: F811
         assert "demo" not in app.state.lead._silent_restarts
         listed = client.get("/v1/overview").json()["projects"]
     assert [p["stopped"] for p in listed if p["id"] == "demo"] == [SILENT_GAVE_UP]
+
+
+async def give_up(env, lead):
+    """The lead stays silent through every restart, until moshpit gives up on it."""
+    silent_lead(env)
+    await lead.ensure("demo")
+    await env.settle()
+    for _ in range(4):
+        await go_silent(env)
+    assert line(env) == SILENT_GAVE_UP and not env.mgr.lead_runs("demo")
+
+
+def test_approvals_wait_after_a_silent_give_up_and_a_persons_start_takes_each_once(env):  # noqa: F811
+    autonomous(env.conn)
+
+    async def go():
+        lead = started(env)
+        await give_up(env, lead)
+        n = len(runs(env))
+        ids = [ask(env.conn, env.bus, f"Which index for table {i}?") for i in (1, 2)]
+        for aid in ids:
+            await lead.on_lead_approval("demo", aid)
+        await env.settle()
+        held = len(runs(env)) - n, [state(env.conn, a) for a in ids]
+        card = next_action.compute(env.conn, "demo", env.mgr)["action"]
+        await lead.ensure("demo", manual=True)
+        await env.settle()
+        took = len(runs(env)) - n, env.sdk.clients[-1].queries
+        await env.mgr.stop_all()
+        return held, card, took
+
+    held, card, (more, prompts) = asyncio.run(go())
+    assert held == (0, [WITH_LEAD, WITH_LEAD])
+    assert (card["title"], card["detail"]) == ("The lead stopped. Start the lead.", SILENT_GAVE_UP)
+    assert more == 1 and len(prompts) == 1
+    assert [prompts[0].count(f"Which index for table {i}?") for i in (1, 2)] == [1, 1]
+
+
+def test_an_approval_held_by_a_silent_give_up_still_goes_to_the_person_after_the_timeout(env):  # noqa: F811
+    autonomous(env.conn)
+
+    async def go():
+        lead = started(env)
+        await give_up(env, lead)
+        aid = ask(env.conn, env.bus)
+        await lead.on_lead_approval("demo", aid)
+        lead.clock = lambda: 4_000_000_000  # long after the answer timeout
+        lead.escalate_unanswered()
+        await env.mgr.stop_all()
+        return state(env.conn, aid)
+
+    assert asyncio.run(go())[:2] == ("human", "open")
