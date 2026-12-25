@@ -27,6 +27,7 @@ from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_f
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
+from moshpit.gates.engine import load_policy
 from moshpit.gates.errors import GateError, StepFailed
 from moshpit.integrations import config as integrations_config, forge, review_post, task_push
 from moshpit.runs.manager import RunError
@@ -40,6 +41,7 @@ KEPT = "the decision is in the decisions file but not in the database"
 ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
+REOPEN_LIMIT = 3  # merge gates raised again in a row for one commit, before the task stops
 REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the review",
                 "TASK_FOLDER_GONE": "Then try the step again",  # for a review and a builder restart; the refusal says the rest
                 "NO_AGENT": "Add an active reviewer agent to the crew",
@@ -2499,10 +2501,12 @@ class FlowService:
         self._later(self._send_back, pid, tid, text)
         return {"sent_back": tid}
 
-    def _reopen_merge(self, c, pid: str, tid: str, why: str, approved: str | None = None) -> dict:
-        """A new merge gate for what the branch is now, after the approved one was refused. It is always the human's
-        call. The checks and the review did not run on a commit other than the `approved` one, so the gate says so.
-        Nothing is merged."""
+    def _reopen_merge(self, c, pid: str, tid: str, why: str, approved: str | None = None) -> dict | None:
+        """A new merge gate for what the branch is now, after the approved one was refused. It is the human's call,
+        except in autonomous mode for the approved commit, where the gate's policy may give it to the lead when the
+        refused gate was not one only a person may decide. There the
+        task stops instead of a third gate in a row. The checks and the review did not run on a commit other than the
+        `approved` one, so the gate says so. Nothing is merged. None: no gate, the task stops or a rule denies it."""
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         open_gate = self._open_merge_gate(c, pid, tid)
         if open_gate:
@@ -2513,8 +2517,19 @@ class FlowService:
         deps = hygiene.dependency_files(repo, main_sha, head_sha)
         outside = hygiene.outside_owns(repo, main_sha, head_sha, hygiene.task_owns(t))
         same = approved == head_sha
+        earlier = [json.loads(r["payload"]) for r in c.execute(  # the refused gate first
+            "SELECT payload FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge' "
+            "ORDER BY rowid DESC LIMIT ?", (pid, tid, REOPEN_LIMIT - 1))]
+        # a mobile check or an unchecked commit is not computed again here: the refused gate says whose the merge is
+        lead_may = (same and load_policy(c, pid)[1] == "autonomous"
+                    and not approvals.human_only("merge", earlier[0]))
+        if lead_may:
+            if all(e.get("same_commit") for e in earlier):  # only gates raised again say this
+                self._later(self.review_step_failed, pid, tid, "MERGE_REOPENED", "the merge gate was raised again "
+                            f"{REOPEN_LIMIT} times in a row for one commit: {why}", "merge_request")
+                return None
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
-                                   "same_commit": same, "note": f"{why}."}
+                                   "same_commit": same, "lead_may": lead_may, "note": f"{why}."}
         if not same:
             payload["note"] += " The checks and the review did not run on this commit."
         payload |= merge_guard.config_changes(repo, main_sha, merge_guard.preview(repo, main_sha, head_sha)).payload()
@@ -2542,7 +2557,6 @@ class FlowService:
         finally:
             if c.in_transaction:
                 c.rollback()
-        assert res.approval is not None  # human-only, so never denied
         self._later(self._at_merge_gate, pid, tid)
         return res.approval
 
@@ -2616,7 +2630,8 @@ class FlowService:
                          actor_id="moshpit")
             c.commit()
             gate = self._reopen_merge(c, pid, tid, moved.message, moved.commit)
-            raise GateError(moved.status, moved.code, f"{moved.message}: {gate['id']} is open") from None
+            then = f"{gate['id']} is open" if gate else "no new gate was raised"
+            raise GateError(moved.status, moved.code, f"{moved.message}: {then}") from None
         except merge_guard.MergeRefused as e:
             audit.record(c, pid, "merge refused", "task", tid, {"reason": e.message}, actor_type="moshpit",
                          actor_id="moshpit")
