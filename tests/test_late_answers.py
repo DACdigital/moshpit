@@ -1,7 +1,8 @@
 """An answer that comes late and differs from the suggestion: the lead is told once, and decides what changes."""
 
+from moshpit import stops
 from moshpit.gates import approvals
-from tests.test_ask_batch import build, item, start  # noqa: F401  (build is a fixture)
+from tests.test_ask_batch import PLAN1, build, item, start  # noqa: F401  (build is a fixture)
 
 TOLD = "told the lead of a late answer"
 DUE = "late answer for the lead"
@@ -94,6 +95,43 @@ def test_a_notice_that_could_not_be_given_goes_out_at_the_next_start(build):
     with f.c.app.state.flow.conn() as c:
         c.execute("DROP TRIGGER no_lead")
         c.commit()
-    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+
+    async def two_starts():  # a second look before the first notice is out sends nothing more
+        await f.c.app.state.flow.tell_lead_late_answers()
+        await f.c.app.state.flow.tell_lead_late_answers()
+
+    f.c.portal.call(two_starts)
     f.until(lambda: rows(f, TOLD), "told after the start")
+    settled(f)
+    assert len(notices(f)) == 1 and len(rows(f, TOLD)) == 1
+
+
+def test_a_stopped_project_keeps_the_notice_for_later(build):
+    f = build
+    q = start(f, batch=ASKED)[0]
+    assert f.c.post("/v1/stop-all").status_code == 200
+    f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_tell_lead_late'"), "kept")
+    assert rows(f, TOLD) == [] and rows(f, "could not tell the lead") == [] and notices(f) == []
+    with f.c.app.state.flow.conn() as c:
+        stops.lift(c, "demo")
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow.replay_held)
+    f.until(lambda: rows(f, TOLD), "told after the stop")
     assert len(notices(f)) == 1
+
+
+def test_a_question_the_run_waits_for_tells_the_lead_nothing(build):
+    f = build
+
+    async def asks(client, text, tools):
+        if text.startswith("Task"):
+            await tools.ask("Which port?", ["80", "8080"], "80", "how")
+
+    f.script.on["backend-dev"] = asks
+    f.plan_and_approve_specs(PLAN1)
+    f.ok(f.post("/build/dispatch"))
+    q = f.until(lambda: f.get("/inbox").json()["questions"], "asked")[0]
+    f.ok(f.decide(q["id"], "answer", answer="8080"))
+    settled(f)
+    assert rows(f, DUE) == []
