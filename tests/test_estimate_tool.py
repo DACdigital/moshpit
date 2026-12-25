@@ -31,6 +31,7 @@ def test_the_schema_names_every_field_of_an_epic_and_of_a_task():
     {"epics": [{"title": "no id", "tasks": "T1"}]},
     {"epics": [{"id": 1, "title": 2, "conditional": "yes", "tasks": [{"id": 3, "title": 4, "hours": "5", "refs": "R1",
                                                                      "role": None, "priority": "Must", "other": 1}]}]},
+    {"epics": [{"id": "E1", "title": "x", "tasks": ["T1", {}]}]},
     {},
 ])
 def test_what_moshpit_checks_itself_is_not_refused_before(estimate):
