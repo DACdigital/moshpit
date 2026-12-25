@@ -1172,9 +1172,14 @@ class FlowService:
 
     def on_architect_turn_end(self, pid: str) -> None:
         """The architect is free: a request it was too busy for is made again, and the flow goes on."""
-        for key in [k for k in self._feas_lost if k[0] == pid]:
-            self._feas_lost.remove(key)
-            self._schedule_feasibility(*key)
+        lost = [k for k in self._feas_lost if k[0] == pid]
+        if lost:
+            with self.conn() as c:
+                latest = design.current_version(c, pid)
+            for key in lost:
+                self._feas_lost.remove(key)
+                if key[1] == latest:  # an older version is not the architect's any more
+                    self._schedule_feasibility(*key)
         self._later(self._advance, pid)
 
     def autonomy_switched(self, pid: str) -> None:

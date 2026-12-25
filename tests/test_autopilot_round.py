@@ -78,6 +78,9 @@ def test_the_switch_to_autonomous_keeps_the_note_for_the_same_screens(switched):
     architect_notes(f)
     started_by_a_person(f, draws)
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'wrote feasibility'"), "note")
+    sql_now(f, "INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id,"
+               " detail, created_at) VALUES ('late', 'demo', '2999-01-01T00:00:00Z', 'moshpit', 'moshpit',"
+               " 'design version finished', 'design', 'v1', '{}', '2999-01-01T00:00:00Z')")  # finished long after the note
     autonomous(f)
     advance(f)
     f.until(lambda: gates(f), "gate")
@@ -137,3 +140,29 @@ def test_a_step_that_fails_at_the_wake_up_is_logged(auto, caplog):
     sql_now(f, "CREATE TRIGGER no_gate BEFORE INSERT ON approval BEGIN SELECT RAISE(ABORT, 'no'); END")
     advance(f)
     f.until(lambda: "the next step of demo failed" in caplog.text, "logged")
+
+
+def test_a_lost_request_for_an_older_version_is_dropped(flow):
+    f = flow
+    f.c.app.state.flow.feasibility_delay_s = 0
+    sql_now(f, "UPDATE project SET max_parallel_agents = 2 WHERE id = 'demo'")  # with the lead: the architect is queued
+    first, second = threading.Event(), threading.Event()
+
+    async def two_screens(client, text, tools):
+        await draws(client, text, tools)
+        await hold_open(first)
+        await tools.design_write("about", MOCKUP, "About")
+        await hold_open(second)
+
+    f.script.on["designer"] = two_screens
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: len(asked(f)) == 1, "asked, the start is queued")
+    first.set()
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'wrote mockup' AND object_id = 'v1/about'"), "saved")
+    second.set()
+    f.until(lambda: state(f) == "waiting", "designer idle")
+    sql_now(f, "INSERT INTO design_version (project_id, version, created_at) VALUES ('demo', 2, '2026-01-01')")
+    run = f.sql("SELECT id FROM run ORDER BY rowid DESC LIMIT 1")[0]["id"]
+    f.ok(f.post(f"/runs/{run}/stop"), 202)
+    f.until(lambda: state(f, "architect") == "waiting" and not f.c.app.state.flow.background, "the architect's turn over")
+    assert len(asked(f)) == 1
