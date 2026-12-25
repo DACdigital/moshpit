@@ -3,6 +3,7 @@ there, says what is missing while somebody works on it, and stops with a reason 
 
 import json
 import threading
+from functools import partial
 
 import pytest
 
@@ -311,3 +312,185 @@ def test_a_persons_sign_ends_the_give_up(ready):
     f.ok(f.post("/discovery/sign"), 201)
     with f.c.app.state.flow.conn() as c:
         assert not autopilot.gave_up(c, "demo", STEP)
+
+
+def cleared(f):
+    return f.sql("SELECT 1 FROM audit_event WHERE action = 'autopilot give-up cleared' AND object_id = ?", STEP)
+
+
+def answers_the_note(first):
+    async def script(client, text, tools):
+        if "sent Discovery back" in text:
+            await tools.discovery_ready("fixed")
+        else:
+            await first(client, text, tools)
+
+    return script
+
+
+def turn_down(f, how):
+    """The first gate of a finished Discovery is raised, then turned down in one of three ways."""
+    advance(f)
+    aid = f.approvals("phase")[0]["id"]
+    if how == "person":
+        f.ok(f.decide(aid, "reject", note="Too wide"))
+    elif how == "lead":
+        engine = f.c.app.state.runs.gate
+        engine.flow = f.c.app.state.flow
+        lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+        f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
+    else:
+        f.ok(f.decide(aid, "withdraw"))
+        f.ok(f.post("/discovery/send-back", {"note": "Too wide"}), 201)
+
+
+def nothing_on_its_way(f):
+    f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "notes delivered")
+    quiet(f)
+
+
+@pytest.mark.parametrize("how", ["person", "lead", "send back"])
+def test_a_crew_that_does_nothing_after_a_gate_is_reported(ready, how):
+    f = ready
+    turn_down(f, how)
+    nothing_on_its_way(f)
+    step(f)
+    step(f)
+    assert len(gave_up(f)) == 1 and "not marked ready" in gave_up(f)[0]
+
+
+@pytest.mark.parametrize("how", ["person", "lead", "send back"])
+def test_the_round_after_a_gate_reaches_the_next_gate(ready, how):
+    f = ready
+    f.script.on.update({"analyst": answers_the_note(_analyst_script), "architect": answers_the_note(_architect_script)})
+    turn_down(f, how)
+    f.until(lambda: f.get("/discovery").json()["stage"] == "ready", "ready again")
+    nothing_on_its_way(f)
+    advance(f)
+    assert len(gates(f)) == 2 and gates(f)[-1]["status"] == "open" and gave_up(f) == []
+
+
+@pytest.mark.parametrize("on_the_way", ["challenge", "verdict ask", "fix note", "send-back note"])
+def test_nothing_is_reported_while_a_step_is_on_its_way(flow, monkeypatch, on_the_way):
+    f = flow
+    mgr_flow = f.c.app.state.flow
+    hang = threading.Event()
+
+    async def held(*args, **kwargs):
+        await hold_open(hang)
+        return False
+
+    async def says_not_yet(client, text, tools):
+        if "Discovery verdict" in text:
+            await tools.verdict_write(False, "Not yet.", ["Narrow it"])
+
+    if on_the_way == "send-back note":
+        talk(f)  # flow off: no gate is raised at this verdict
+    autonomous(f)
+    switch_on(monkeypatch)
+    if on_the_way == "send-back note":
+        monkeypatch.setattr(mgr_flow, "_deliver", held)
+        f.ok(f.post("/discovery/send-back", {"note": "Cut it"}), 201)
+    else:
+        if on_the_way == "fix note":
+            f.script.on["lead"] = says_not_yet
+            real = mgr_flow._deliver
+
+            async def deliver(pid, role, text, **kwargs):
+                return await (held() if "Fix round" in text else real(pid, role, text, **kwargs))
+
+            monkeypatch.setattr(mgr_flow, "_deliver", deliver)
+        else:
+            monkeypatch.setattr(mgr_flow, "_deliver" if on_the_way == "challenge" else "_ask_lead", held)
+        f.ok(f.post("/discovery/messages", {"text": "A tiny add function."}), 202)
+        stage_then = {"challenge": "challenge", "verdict ask": "verdict", "fix note": "working"}[on_the_way]
+        f.until(lambda: f.get("/discovery").json()["stage"] == stage_then
+                and (on_the_way != "fix note" or f.sql("SELECT 1 FROM audit_event WHERE action = 'opened fix round'")),
+                stage_then)
+    quiet(f)
+    try:
+        assert "on its way" in step(f)
+        assert gave_up(f) == []
+        f.c.portal.call(lambda: [t.cancel() for t in mgr_flow.background])  # a restart loses the step
+        f.until(lambda: not mgr_flow.step_on_way("demo"), "lost")
+        step(f)
+        assert len(gave_up(f)) == 1
+    finally:
+        hang.set()
+
+
+def test_an_unanswered_question_does_not_hold_a_finished_discovery(ready):
+    f = ready
+    run = next(v for v in f.c.app.state.runs.live.values() if v.role_id == "analyst")
+    run.asks["AP-9"] = None  # moshpit_ask: no answer in time, the turn went on and ended
+    advance(f)
+    assert len(gates(f)) == 1
+    run.asks.clear()
+
+
+def test_a_question_is_named_while_discovery_is_not_complete(ready):
+    f = ready
+    estimate_file(f).unlink()
+    write(f, "INSERT INTO approval (project_id, id, uid, gate, title, agent_id, payload, configured_mode, mode, status,"
+             " created_at) SELECT project_id, 'AP-9', 'u9', 'stuck', 'Which?', id, '{}', 'human', 'human', 'open', 'now'"
+             " FROM agent WHERE role_id = 'architect'")
+    assert step(f) == "The architect's question waits for your answer."
+    assert gave_up(f) == []
+
+
+def test_a_gate_somebody_opened_in_between_is_no_give_up(ready, monkeypatch):
+    f = ready
+    f.ok(f.post("/discovery/sign"), 201)
+    monkeypatch.setattr(autopilot, "_gate_stands", lambda *a: False)
+    assert step(f) is None
+    assert gave_up(f) == []
+
+
+def test_a_sign_that_fails_after_its_lock_is_reported(ready):
+    f = ready
+    write(f, "UPDATE phase SET exit_gate = 'none' WHERE id = 'discovery'")
+    step(f)
+    assert "no exit gate" in gave_up(f)[0]
+
+
+def test_a_refused_sign_of_a_person_does_not_end_the_give_up(ready):
+    f = ready
+    with f.c.app.state.flow.conn() as c:
+        set_rules(c, "demo", ("phase", "deny", None, None), autonomy="autonomous")
+        c.commit()
+    step(f)
+    f.post("/discovery/sign")
+    step(f)
+    assert len(gave_up(f)) == 1 and not cleared(f)
+
+
+def test_a_send_back_ends_the_give_up_at_once(ready):
+    f = ready
+    estimate_file(f).unlink()
+    step(f)
+    f.ok(f.post("/discovery/send-back", {"note": "Again"}), 201)
+    assert cleared(f)
+
+
+def test_a_working_fetcher_is_waited_for(ready, monkeypatch):
+    f = ready
+    estimate_file(f).unlink()
+    monkeypatch.setattr(f.c.app.state.runs, "role_busy", lambda pid, role, **kw: role == "fetcher")
+    assert "fetcher is working" in step(f)
+    assert gave_up(f) == []
+
+
+def test_an_estimate_that_is_not_yaml_is_reported(ready):
+    f = ready
+    estimate_file(f).write_text("epics: [")
+    step(f)
+    step(f)
+    assert len(gave_up(f)) == 1 and "not valid YAML" in gave_up(f)[0]
+
+
+def test_nothing_is_reported_while_the_gate_is_open(ready):
+    f = ready
+    f.ok(f.post("/discovery/sign"), 201)
+    estimate_file(f).unlink()
+    assert step(f) is None
+    assert gave_up(f) == []
