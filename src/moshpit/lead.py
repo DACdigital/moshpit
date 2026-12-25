@@ -507,16 +507,16 @@ class LeadAgent:
 
     def _may_give_up(self, project_id: str, approval_id: str, raised_at: float) -> bool:
         """In an autonomous project an approval goes to the human only after the lead was reminded of it and stayed
-        idle again, unless there is no lead to remind. Never while a stop or pause holds. A lead that is never idle
+        idle again. With no live lead (it may still wait for a place) it gets one timeout. Never while a stop or pause holds. A lead that is never idle
         keeps it LONGEST_WAIT times the timeout, counted from the last time it was told of all that waits."""
         if not self._autonomous(project_id) or not self.get_mgr():
             return True
         if self._holds(project_id):
             return False
         since = max(raised_at, self._told_all.get(project_id, 0))
-        if not self.get_mgr().lead_runs(project_id) or (
-                self.clock() - since >= LONGEST_WAIT * self._answer_timeout_min(project_id) * 60):
-            return True
+        waited = (self.clock() - since) / 60 / self._answer_timeout_min(project_id)
+        if waited >= (LONGEST_WAIT if self.get_mgr().lead_runs(project_id) else 1):
+            return True  # with no lead: one timeout from the last time a start was asked for
         return (self._reminders(project_id, approval_id, raised_at) >= REMINDERS
                 and self._idle(project_id) and self._quiet_long_enough(project_id))
 

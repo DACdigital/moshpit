@@ -1,10 +1,12 @@
 """An idle lead is told again of what it has not decided, then the person decides; a restart tells it once."""
 
 import asyncio
+from datetime import datetime
 
 import pytest
 
 from moshpit.flow import next_action
+from moshpit.gates import approvals
 from moshpit.lead import LeadAgent
 from tests.test_approvals import set_rules
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
@@ -322,3 +324,35 @@ def test_the_run_manager_says_when_the_lead_has_nothing_to_do(build_flow):  # no
 
     assert busy == [False]  # in its turn it has something to do
     assert not mgr.lead_idle("demo", "A-01.99")
+
+
+def test_a_long_pause_ends_with_no_free_place_and_the_queued_lead_keeps_its_specs(build_flow):  # noqa: F811
+    f = build_flow
+    app = f.c.app
+    lead, mgr = app.state.lead, app.state.runs
+    now = [0.0]  # set from the specs' own stamp once they are raised
+    lead.clock, lead.auto_start, mgr.global_cap = lambda: now[0], True, 0
+    with app.state.flow.conn() as c:
+        set_rules(c, "demo", ("spec", "lead", None, None), autonomy="autonomous")
+
+    async def specs():
+        with app.state.flow.conn() as c:
+            raised = [approvals.raise_gate(c, app.state.bus, "demo", "spec", "Spec").approval for _ in range(2)]
+        now[0] = datetime.fromisoformat(raised[-1]["created_at"]).timestamp()
+        return [a["id"] for a in raised]
+
+    async def tick():
+        await lead.remind()
+        return lead.escalate_unanswered()
+
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "night"}))
+    ids = f.c.portal.call(specs)
+    now[0] += 10 * 3600
+    assert f.c.portal.call(tick) == []
+
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "morning"}))
+    assert f.c.portal.call(tick) == []  # the same tick: the lead has been asked for and waits for a place
+    assert not mgr.lead_runs("demo") and [q["project_id"] for q in mgr.queued("demo")] == ["demo"]
+
+    now[0] += 31 * 60
+    assert f.c.portal.call(tick) == ids
