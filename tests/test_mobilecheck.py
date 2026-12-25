@@ -5,6 +5,7 @@ import contextlib
 import functools
 import http.server
 import json
+import sys
 import threading
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
@@ -782,3 +783,34 @@ def test_a_check_out_of_time_names_what_it_finished_and_does_not_pass(tmp_path, 
 def test_a_check_out_of_time_after_clean_pages_does_not_pass(tmp_path, real_home):
     r = _moving_check(tmp_path, ["/", "/meta-never"], ["phone"], 20)
     assert r["status"] == "fail" and "1 of 2 page checks finished" in r["message"] and r["findings"] == [], r
+
+
+def test_the_task_message_of_a_check_out_of_time_says_so_with_findings():
+    from moshpit.flow import service
+    f = {"url": "u", "kind": "k", "where": "w", "detail": "d", "viewport": "phone"}
+    m = {"reason": "mobile_fail", "message": "the mobile check timed out after 20s; 1 of 4 page checks finished", "findings": [f]}
+    text = service.merge_check_message(m, "main")
+    assert "1 of 4 page checks finished" in text and "u k w: d" in text
+
+
+def test_a_long_element_name_is_cut_and_the_findings_are_kept(tmp_path, real_home, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "MOVING_APP", MOVING_APP.replace("SMALL = '<a ", "SMALL = '<a id=\"' + 'A' * 70000 + '\" "))
+    r = _moving_check(tmp_path, ["/small"], ["phone"], 60)
+    assert {f["kind"] for f in r["findings"]} == {"small-touch-target"}, r["message"]
+    assert all(len(f["where"]) <= 300 for f in r["findings"])
+
+
+def test_each_finding_of_a_check_out_of_time_is_named_once(tmp_path, real_home):
+    r = _moving_check(tmp_path, ["/small", "/small2", "/meta-never"], ["phone"], 25)
+    assert "2 of 3 page checks" in r["message"], r
+    assert [f["url"].rsplit("/", 1)[1] for f in r["findings"]] == ["small", "small2"], r
+
+
+def test_a_page_with_very_many_long_findings_is_still_reported_when_time_runs_out(tmp_path, real_home, monkeypatch):
+    """Many script errors of non-ASCII text: its report is far longer than a pipe holds."""
+    errors = "SMALL = \"<script>for (let i = 0; i < 150; i++) setTimeout(() => { throw new Error('\\\\u00e9'.repeat(200)) })</script>\" + "
+    monkeypatch.setattr(sys.modules[__name__], "MOVING_APP", MOVING_APP.replace("SMALL = ", errors))
+    r = _moving_check(tmp_path, ["/small", "/meta-never"], ["phone"], 25)
+    assert "1 of 2 page checks" in r["message"], r["message"]
+    assert len(r["findings"]) == mobilecheck.MAX_FINDINGS_PER_PAGE
+    assert all(len(f["detail"]) <= 300 and "\n" not in f["detail"] for f in r["findings"])
