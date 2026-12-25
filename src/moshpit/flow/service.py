@@ -25,7 +25,7 @@ from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps,
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
-from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
+from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.errors import GateError, StepFailed
@@ -93,6 +93,13 @@ def _context_text(f: Path, fallback: str) -> str:
     except ReadError as e:
         log.warning("not used in the prompt: %s", e)
         return fallback
+
+
+# What a reviewer does with a file outside the task's owns. A change that belongs cannot be taken out, so asking
+# for changes would send the builder round for ever. A project's own copy of the reviewer role may be older.
+OUTSIDE_RULE = ("A change that belongs in this task: nit, the lead decides it at the merge gate; one that does not "
+                "belong: blocking; a real defect in that file is a separate finding with its own severity. This "
+                "replaces older role text.")
 
 
 def _severity(raw: Any) -> str:
@@ -1564,12 +1571,13 @@ class FlowService:
             return None
         return buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES[code]
 
-    async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
+    async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review",
+                                 notice: str = "") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
         log has the row, and the lead is told only when the task really moved to stuck — a task that moved on is not
         interrupted. Safe to call twice: a task that is already stuck is left alone, so there is no second notice. A
-        message is scrubbed of home paths here, whoever calls."""
+        message is scrubbed of home paths here, whoever calls. `notice` is more text for the lead only."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
         # The same marking, in words that name the step that failed. Only `retry.VIA` offers another review.
@@ -1596,7 +1604,7 @@ class FlowService:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
         if out:  # the lead is told only when the state really changed: a task that moved on earns no notice
-            await self._tell_lead_stuck(pid, tid, what, cause, code)
+            await self._tell_lead_stuck(pid, tid, what, cause + _stuck_cause_text(notice), code)
 
     async def _tell_lead_stuck(self, pid: str, tid: str, what: str, cause: str, code: str) -> None:
         """The one notice to the lead that a task is stuck. The caller has already marked the task."""
@@ -1973,8 +1981,8 @@ class FlowService:
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
                   + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
-                      "give one finding with that file and a one-line verdict: does the change belong in this task "
-                      "(should-fix) or not (blocking)? A report without them is refused.\n") if outside else "")
+                      f"give one finding with that file and a one-line verdict. {OUTSIDE_RULE} "
+                      "A report without them is refused.\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
                   + (f"AI attribution in commit messages (`git log {main_sha}..{head_sha}`: Co-Authored-By, "
@@ -2031,18 +2039,27 @@ class FlowService:
             missing = [x for x in outside if x not in named]
             if missing:
                 raise ValueError("give one finding for each file outside the task's owns, with the file and a "
-                                 "one-line verdict (belongs in this task: should-fix; does not: blocking): "
-                                 + ", ".join(missing))
+                                 f"one-line verdict. {OUTSIDE_RULE} Missing: " + ", ".join(missing))
         uid = db.new_uid()
         with self.conn() as c:
             c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at,"
                       " rework) VALUES (?,?,?,?,?,?,?,?,?)",
                       (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now(), int(rework)))
-            audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean)},
+            audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean), "run": run_id},
                          actor_type="agent", actor_id=agent_id)
+            rounds = retry.changes_in_a_row(c, pid, tid)
             c.commit()
         publish(self.bus, pid, "review", task_id=tid, event="reported", verdict=verdict)
         self.post_held(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean})
+        if verdict == "changes" and rounds >= retry.ROUNDS_CAP:
+            last = [f"- {f['severity']}, {f['file']}{f':{line}' if (line := f['line']) else ''}: {f['text']}"
+                    for f in clean if f["severity"] != "nit"]
+            # the reviewer's own words go to the lead: tokens, passwords and paths are hidden before the cut
+            said = safe_text("\n".join(["\nLast findings:", *(last or [summary])]), secrets=True)
+            self._spawn(self.review_step_failed(  # not sent back again: stuck on the review step, which can be retried
+                pid, tid, "REVIEW_ROUNDS", f"{rounds} reviews in a row asked for changes",
+                notice=said if len(said) <= 2000 else said[:2000] + " (cut)"))
+            return "ok. Too many reviews in a row asked for changes: the task stops and the lead is told."
         if verdict == "changes":
             self._spawn(self._send_back(pid, tid, f"The review of {tid} asked for changes."))  # the findings: builder_prompt
             return "ok. The task goes back to the builder."
@@ -2176,7 +2193,7 @@ class FlowService:
                              actor_type="moshpit", actor_id="moshpit")
             if merged.get("mobile_checked"):
                 payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
-            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
+            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
@@ -2442,6 +2459,7 @@ class FlowService:
         head_sha, main_sha = branch_sha(repo, t["branch"]), branch_sha(repo, p["main_branch"])  # ids, not names
         rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, head_sha))
         deps = hygiene.dependency_files(repo, main_sha, head_sha)
+        outside = hygiene.outside_owns(repo, main_sha, head_sha, hygiene.task_owns(t))
         same = approved == head_sha
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
                                    "same_commit": same, "note": f"{why}."}
@@ -2453,6 +2471,8 @@ class FlowService:
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
             payload["dependency_files"] = deps
+        if outside:
+            payload["outside_owns"] = outside
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
         # a second caller waits here, then sees the first one's gate.
         if not c.in_transaction:
@@ -2464,7 +2484,8 @@ class FlowService:
                 return open_gate
             res = approvals.raise_gate(c, self.bus, pid, "merge",
                                        f"Merge {t['branch']}: {t['title']} "
-                                       + ("(needs a new approval)" if same else "(new commit after approval)"),
+                                       + ("(needs a new approval)" if same else "(new commit after approval)")
+                                       + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
                                        task_id=tid, role=t["role_id"], payload=payload)  # commits
         finally:
             if c.in_transaction:
