@@ -162,9 +162,9 @@ def draft(repo: Path | str) -> dict | None:
 @router.get("/roadmap/view")
 def roadmap_view(pid: str, request: Request, c: sqlite3.Connection = Conn):
     project = _proj(request, c, pid)
-    view = {**build(c, request.app.state.runs.data_dir, pid), "acceptance_on": acceptance.settings(project)["on"]}
+    view = build(c, request.app.state.runs.data_dir, pid)
     if view["phases"]:
-        return {**view, "draft": None, "draft_structured": None}
+        return {**view, "acceptance_on": acceptance.settings(project)["on"], "draft": None, "draft_structured": None}
     return {**view, "draft": draft(project["repo_path"]), "draft_structured": roadmap_draft.read(project)}
 
 
