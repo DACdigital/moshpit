@@ -483,7 +483,7 @@ class _Live:
     ending: bool = False  # that end has begun: the run takes no more messages
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
-    cut_by_person: bool = False  # a person interrupted the current turn: its end finishes nothing
+    cut_by_person: bool = False  # a person interrupted a turn and did not write since: no turn end finishes anything
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
@@ -2275,7 +2275,8 @@ class RunManager:
                 given = _refs(queued)
                 lv.entry.refs = lv.entry.refs + given
                 try:
-                    await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]))
+                    await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]),
+                                     person=any(m.get("person") for m in queued))
                     if queued:
                         self._event(lv, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in queued]})
                 except Exception as ex:
@@ -2319,6 +2320,9 @@ class RunManager:
             await self._complete(live)
             self._design_turn_over(live, uncut, failed, asking)
             return
+        held = live.cut_by_person and live.role_id == "designer"
+        if held:  # a fresh run would not know of the cut: no handoff before a person goes on
+            live.handoff_wanted = False
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
             return
@@ -2348,7 +2352,7 @@ class RunManager:
         if live.wrote_plan and not answer_due:
             await self._complete(live)
             return
-        if ctx and ctx["fraction"] >= live.setup["context"]["handoff_at"] and not d.get("is_error"):
+        if ctx and ctx["fraction"] >= live.setup["context"]["handoff_at"] and not d.get("is_error") and not held:
             live.handoff_wanted, live.handoff_attempts = True, 1
             self._event(live, None, "system", {"event": "handoff_requested", "context": ctx["fraction"]})
             await self._send(live, HANDOFF_PROMPT)
@@ -2772,7 +2776,7 @@ class RunManager:
         given = _refs(items)
         live.entry.refs = live.entry.refs + given
         try:
-            await self._send(live, "\n\n".join(m["text"] for m in items))
+            await self._send(live, "\n\n".join(m["text"] for m in items), person=any(m.get("person") for m in items))
         except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
             live.outbox = items + live.outbox
             live.entry.refs = [r for r in live.entry.refs if r not in given]
@@ -2790,10 +2794,11 @@ class RunManager:
                                                "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
             live.outbox = []
 
-    def _queue(self, live: _Live, text: str, refs: list[str] | None = None) -> dict:
+    def _queue(self, live: _Live, text: str, refs: list[str] | None = None, *, person: bool = False) -> dict:
         key = (live.project_id, live.agent_id)
         self._msg_seq[key] = self._msg_seq.get(key, 0) + 1
-        m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now(), **({"refs": refs} if refs else {})}
+        m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now(), **({"refs": refs} if refs else {}),
+             **({"person": True} if person else {})}
         live.outbox.append(m)
         self._event(live, None, "system", {"event": "message_queued", "id": m["id"], "text": text,
                                            "position": len(live.outbox)})
@@ -2808,10 +2813,12 @@ class RunManager:
         except Exception:  # the cut or the message itself matters more
             log.exception("'%s' of run %s could not be stored", action, live.run_id)
 
-    async def _send(self, live: _Live, text: str) -> None:
-        if live.cut_by_person:
+    async def _send(self, live: _Live, text: str, *, person: bool = False) -> None:
+        """Start a turn. Only a text a person wrote (`person`) takes back their cut; moshpit's own texts do not."""
+        if live.cut_by_person and person:
             self._note_cut(live, "went on after a cut turn")
-        live.turn_active, live.cut_by_person = True, False
+            live.cut_by_person = False
+        live.turn_active = True
         live.wrote_plan = False  # the new turn may change the plan
         try:
             await self.adapter.send(live.run_handle, text)
@@ -2841,8 +2848,9 @@ class RunManager:
                 await self._sleep(wait_s)
         return False
 
-    async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None) -> dict | None:
-        """Send at once, or queue (and return the queue entry) while a turn runs. A chat message (`ref`) is also
+    async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None, *,
+                           person: bool = False) -> dict | None:
+        """Send at once, or queue (and return the queue entry) while a turn runs. `person`: a person wrote it. A chat message (`ref`) is also
         queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
         refs = [ref] if ref else []
@@ -2850,19 +2858,19 @@ class RunManager:
             raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
         if lv.paused or self.seat_paused(lv.seat_key):
             if refs:
-                return self._queue(lv, text, refs)
+                return self._queue(lv, text, refs, person=person)
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
         if lv.outbox and not lv.turn_active and self.switching.get(pid) != run_id:
             await self._flush_outbox(lv)  # an older queue goes out first: order is kept
         if lv.turn_active or lv.outbox or self.switching.get(pid) == run_id:  # queued: at turn end, or with the switch
-            return self._queue(lv, text, refs)
+            return self._queue(lv, text, refs, person=person)
         lv.entry.refs = lv.entry.refs + refs
         try:
-            await self._send(lv, text)
+            await self._send(lv, text, person=person)
         except BaseException as ex:  # not sent: its refs must not count with a later answer
             lv.entry.refs = [r for r in lv.entry.refs if r not in refs]
             if isinstance(ex, RuntimeError):
-                return self._queue(lv, text, refs)
+                return self._queue(lv, text, refs, person=person)
             raise
         self._set_agent(pid, lv.agent_id, status="running", step=None)
         return None
@@ -2886,8 +2894,8 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
-        lv.cut_by_person = lv.turn_active
         if lv.turn_active:
+            lv.cut_by_person = True
             self._note_cut(lv, "cut a turn")
         await self.adapter.interrupt(lv.run_handle)
 
@@ -2897,12 +2905,12 @@ class RunManager:
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
         if not lv.turn_active:
-            await self.send_message(pid, run_id, text)
+            await self.send_message(pid, run_id, text, person=True)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
         lv.cut_by_person = True
         self._note_cut(lv, "cut a turn")
-        message = self._queue(lv, text)  # first: a turn end that comes with the cut must find it
+        message = self._queue(lv, text, person=True)  # first: a turn end that comes with the cut must find it
         try:
             await self.adapter.interrupt(lv.run_handle)
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
