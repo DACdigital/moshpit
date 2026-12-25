@@ -392,13 +392,13 @@ class GitHub:
         except ValueError as e:
             raise ForgeError(f"gh {argv[0]} gave no JSON: {e}")
 
-    def _list(self, endpoint: str) -> list[dict]:
-        """Every item of a list endpoint, all pages."""
+    def _list(self, endpoint: str, strict: bool = False) -> list[dict]:
+        """Every item of a list endpoint, all pages. `strict`: an answer that is no list, also an empty one, is an error."""
         pages = self._gh("api", endpoint, "--paginate", "--slurp")
-        if not isinstance(pages, list):  # also an empty answer: it does not say that the list is empty
+        if strict and not isinstance(pages, list):
             raise ForgeError("gh api gave no list")
         out: list[dict] = []
-        for page in pages:
+        for page in pages if isinstance(pages, list) else [pages]:
             out += [x for x in (page if isinstance(page, list) else [page]) if isinstance(x, dict) and x]
         return out
 
@@ -419,7 +419,7 @@ class GitHub:
 
     def find_posted(self, pr: int, review: dict, uid: str, known: dict[int, int]) -> dict | None:
         """The review of round `uid` when the pull request has it (its body holds the marker), else None."""
-        for r in self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews"):
+        for r in self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", strict=True):
             if ends_with_marker(r.get("body"), uid):
                 return self._with_comments(pr, r["id"], split_findings(review, self.cwd)[0])
         return None
