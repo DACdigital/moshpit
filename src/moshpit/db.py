@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 38
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -173,7 +173,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v33 adds proposals for sandbox_hosts and seat_owner (data only, see migrate_settings).
     v34 adds review.rework.
     v35 adds team_finding (a new table only).
-    v36 adds run.task_id (see migrate_run_tasks)."""
+    v36 adds run.task_id (see migrate_run_tasks).
+    v38 adds task.covers and roadmap_item.criteria_names."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -201,7 +202,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("discovery", "lead_silent", "INTEGER NOT NULL DEFAULT 0"),
                                 ("approval", "lead_at", "TEXT"),  # v27
                                 ("review", "rework", "INTEGER NOT NULL DEFAULT 0"),  # v34
-                                ("run", "task_id", "TEXT")):  # v36
+                                ("run", "task_id", "TEXT"),  # v36
+                                ("task", "covers", "TEXT"), ("roadmap_item", "criteria_names", "TEXT")):  # v38
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted

@@ -104,6 +104,16 @@ def parse_covers(covers, limit: int | None = None) -> list[int]:
     return out
 
 
+def _task_covers(spec: str, item_tasks: list[dict]) -> dict[str, list[int]]:
+    """Title -> criterion numbers of each task of a checked item. An only task with no covers has them all."""
+    if len(item_tasks) == 1 and _blank(item_tasks[0].get("covers")):
+        return {item_tasks[0]["title"].strip(): criteria_numbers(spec)}
+    out: dict[str, set[int]] = {}  # two entries with one title are one task
+    for t in item_tasks:
+        out.setdefault(t["title"].strip(), set()).update([] if _blank(t.get("covers")) else parse_covers(t["covers"]))
+    return {title: sorted(nums) for title, nums in out.items()}
+
+
 def _check_cover(iid: str, spec: str, item_tasks: list[dict]) -> None:
     """Every numbered criterion of the spec is covered by exactly one task. A one-task item with no covers is
     covered by that task as a whole; with more tasks, the covers of all of them must add up."""
@@ -345,9 +355,10 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         for ii, it in enumerate(m.get("items") or []):
             spec_rel = f"specs/{it['id']}.md"
             conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path, after_items,"
-                         " human_done) VALUES (?,?,?,?,?,?,?,?)",
+                         " human_done, criteria_names) VALUES (?,?,?,?,?,?,?,?,?)",
                          (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
-                          json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
+                          json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0,
+                          json.dumps(it["criteria_names"]) if it["criteria_names"] else None))
             body = scrub_paths(it["spec"].strip()) + "\n"
             _save(repo, f".moshpit/{spec_rel}", body, "PLAN_NOT_SAVED")
             old = conn.execute("SELECT body, status, approved_commit FROM spec WHERE project_id = ? AND item_id = ?",
@@ -363,28 +374,33 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                              " ON CONFLICT(project_id, item_id) DO UPDATE SET body = excluded.body, status = 'draft',"
                              " approved_commit = NULL", (pid, it["id"], body))
                 specs_changed.append(it["id"])
+                # the numbers now mean other criteria, also for a task this plan leaves out
+                conn.execute("UPDATE task SET covers = NULL WHERE project_id = ? AND item_id = ?", (pid, it["id"]))
+            covers = _task_covers(str(it["spec"]), it["tasks"])
             items.append({"id": it["id"], "title": it["title"].strip(), "spec": spec_rel,
                           **({"after": it["after"]} if it.get("after") else {}),
                           **({"human_done": True} if it.get("human_done") else {}),
                           **({"criteria_names": it["criteria_names"]} if it["criteria_names"] else {}),
-                          "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]]}
+                          "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]],
+                                     **({"covers": c} if (c := covers[t["title"].strip()]) else {})}
                                     for t in it["tasks"]]})
             for t in it["tasks"]:
                 role = t.get("role") or DEFAULT_ROLE
                 title = t["title"].strip()
                 owns = json.dumps([_norm(x) for x in t["owns"]])
+                built = json.dumps(covers[title])
                 if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND item_id = ? AND title = ?",
                                 (pid, it["id"], title)).fetchone():
-                    conn.execute("UPDATE task SET owns = ? WHERE project_id = ? AND item_id = ? AND title = ?",
-                                 (owns, pid, it["id"], title))
+                    conn.execute("UPDATE task SET owns = ?, covers = ? WHERE project_id = ? AND item_id = ? AND title = ?",
+                                 (owns, built, pid, it["id"], title))
                     continue
                 tid = f"T-{db.next_id(conn, pid, 'task')}"
                 desc = (t.get("description") or "").strip() + f"\n\nSpec: .moshpit/{spec_rel}"
                 conn.execute(
                     "INSERT INTO task (project_id, id, uid, item_id, phase_id, title, description, role_id, branch,"
-                    " created_by, created_at, owns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " created_by, created_at, owns, covers) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (pid, tid, db.new_uid(), it["id"], "build", title, desc.strip(), role,
-                     WorktreeManager.branch_for(tid), agent_id or actor_id, db.now(), owns))
+                     WorktreeManager.branch_for(tid), agent_id or actor_id, db.now(), owns, built))
                 audit.record(conn, pid, "created task", "task", tid, {"title": title, "item": it["id"], "role": role},
                              actor_type=actor_type, actor_id=agent_id or actor_id)
                 tasks.apply_transition(conn, pid, tid, "spec", actor_type=actor_type, actor_id=agent_id or actor_id,
@@ -478,7 +494,8 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
     tasks_by_item: dict[str, list[dict]] = {}
     for t in conn.execute("SELECT * FROM task WHERE project_id = ? AND item_id IS NOT NULL ORDER BY rowid", (pid,)):
         tasks_by_item.setdefault(t["item_id"], []).append(
-            {k: t[k] for k in ("id", "title", "status", "role_id", "agent_id", "branch")})
+            {**{k: t[k] for k in ("id", "title", "status", "role_id", "agent_id", "branch")},
+             "covers": json.loads(t["covers"]) if t["covers"] else None})
     specs = {s["item_id"]: s for s in conn.execute("SELECT * FROM spec WHERE project_id = ?", (pid,))}
     out = []
     for m in conn.execute("SELECT * FROM milestone WHERE project_id = ? ORDER BY position", (pid,)):
@@ -498,7 +515,8 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
             items.append({"id": it["id"], "title": it["title"], "status": status, "spec_path": it["spec_path"],
                           "spec_status": sp["status"] if sp else None, "tasks": ts,
                           "after": json.loads(it["after_items"] or "[]"), "held_by": item_hold(conn, pid, it["id"]),
-                          "human_done": bool(it["human_done"]), "mark": mark})
+                          "human_done": bool(it["human_done"]), "mark": mark,
+                          "criteria_names": json.loads(it["criteria_names"] or "{}")})
         done = items and all(i["status"] == "done" for i in items)
         out.append({"id": m["id"], "name": m["name"], "after": json.loads(m["after_items"] or "[]"),
                     "status": "done" if done else
