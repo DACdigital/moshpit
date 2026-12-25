@@ -46,6 +46,18 @@ def save_screen(f, html=CHANGED, conn=None):
                                    actor_id="designer-1")
 
 
+def settled(f):
+    """Every background step of the flow has ended, such as the stop after a reverse."""
+    f.until(lambda: not service(f).background, "background steps done")
+
+
+def feasibility_asked(f):
+    """v1's feasibility check is asked for and its run is placed. The designer's last save asks for it, and that save
+    can still run when its commit is already in the log."""
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'asked for feasibility'"), "feasibility asked for")
+    settled(f)
+
+
 def screen(f, version=1):
     return (f.repo / f".moshpit/design/v{version}/home.html").read_text()
 
@@ -234,6 +246,7 @@ def approve_next_version(f):
 def test_a_planner_not_yet_up_does_not_survive_the_reverse(flow, at):
     f = flow
     mgr = f.c.app.state.runs
+    feasibility_asked(f)  # its run would otherwise take the hold, or wait in the queue, in the planner's place
     aid = raise_design_gate(f)
     approve_as_agent(f, aid)
     release, reached, approved, started = threading.Event(), threading.Event(), threading.Event(), []
@@ -265,13 +278,14 @@ def test_a_planner_not_yet_up_does_not_survive_the_reverse(flow, at):
         else:
             assert reached.wait(WAIT_S)
         reverse(f, aid)
-        f.get("/design")  # the loop has turned: the stop has run
+        settled(f)  # the stop has run, while the planner is still held
     finally:
         release.set()
         t.join(WAIT_S)
     if at == "queued":
-        assert not mgr.queued(PID)
-        assert [r["status"] for r in f.sql("SELECT status FROM agent WHERE role_id = 'planner'")] == ["stopped"]
+        f.until(lambda: not mgr.queued(PID)
+                and [r["status"] for r in f.sql("SELECT status FROM agent WHERE role_id = 'planner'")] == ["stopped"],
+                "planner dropped from the queue")
         mgr.global_cap = None
     else:
         f.until(lambda: f.get(f"/runs/{started[0]['id']}").json()["status"] == "interrupted", "planner stopped")
@@ -296,7 +310,7 @@ def test_reversing_another_approval_leaves_the_planner(flow):
             spec = approvals.raise_gate(c, service(f).bus, PID, "spec", "t").approval["id"]
         approve_as_agent(f, spec)
         reverse(f, spec)
-        f.get("/design")  # the loop has turned: a stop would have run
+        settled(f)  # a stop, had one been asked for, has run
         live = f.c.app.state.runs.live.values()
         assert [r.exit_reason for r in live if r.role_id == "planner"] == [None]  # nothing told it to end
     finally:
@@ -311,7 +325,7 @@ def test_reversing_the_design_approval_leaves_the_lead(flow):
     lead = mgr.lead_runs(PID)
     assert lead
     reverse(f, aid)
-    f.get("/design")
+    settled(f)
     assert mgr.lead_runs(PID) == lead
 
 
