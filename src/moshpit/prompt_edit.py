@@ -100,14 +100,19 @@ def _row(conn: sqlite3.Connection, pid: str, kind: Kind, oid: str) -> sqlite3.Ro
     return row
 
 
+def _on_main(project: sqlite3.Row) -> None:
+    """A commit lands on the branch the folder is on, so that must be the main branch."""
+    head = git(Path(project["repo_path"]), "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    if head != f"refs/heads/{project['main_branch']}":
+        raise GateError(409, "NOT_ON_MAIN", f"The project folder is not on its main branch ({project['main_branch']}), "
+                                            "so an edit would land on another branch. Switch it back first.")
+
+
 def _read(project: sqlite3.Row, kind: Kind, oid: str) -> _File:
     """The file, when it can be edited. Any reason why not is a 409 with a message for the person. Hold REPO_LOCK, so no
     commit is half done. `oid` is the id of a row, never free text."""
     repo, rel = Path(project["repo_path"]), _rel(kind, oid)
-    main = f"refs/heads/{project['main_branch']}"
-    if git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip() != main:
-        raise GateError(409, "NOT_ON_MAIN", f"The project folder is not on its main branch ({project['main_branch']}), "
-                                            "so an edit would land on another branch. Switch it back first.")
+    _on_main(project)
     try:
         raw = read_bytes_under(repo, (".moshpit", FOLDER[kind]), f"{oid}.md")
         parts = _split(raw.decode("utf-8"))
