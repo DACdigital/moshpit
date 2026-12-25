@@ -1,6 +1,5 @@
 """The design gate covers what was approved: screens and the plan cannot change around it."""
 
-import asyncio
 import contextlib
 import sqlite3
 import threading
@@ -143,7 +142,7 @@ def test_the_gate_is_not_raised_while_a_screen_is_being_saved(flow, monkeypatch)
         _fake_render_png(*a, **kw)
 
     monkeypatch.setattr(render, "render_png", slow_render)
-    t = threading.Thread(target=lambda: asyncio.run(service(f).design_write(PID, "designer-1", "home", CHANGED, None)))
+    t = threading.Thread(target=lambda: f.c.portal.call(service(f).design_write, PID, "designer-1", "home", CHANGED, None))
     t.start()
     try:
         assert rendering.wait(WAIT_S)
@@ -157,7 +156,7 @@ def test_the_gate_is_not_raised_while_a_screen_is_being_saved(flow, monkeypatch)
 
 def test_a_failed_save_does_not_hold_the_gate(flow):
     f = flow
-    refused(lambda: asyncio.run(service(f).design_write(PID, "designer-1", "Not A Screen", CHANGED, None)),
+    refused(lambda: f.c.portal.call(service(f).design_write, PID, "designer-1", "Not A Screen", CHANGED, None),
             "BAD_SCREEN")
     raise_design_gate(f)
 
@@ -203,7 +202,7 @@ def test_two_callers_cannot_raise_two_design_gates(flow):
 
 def test_the_plan_is_not_written_outside_build(flow):
     f = flow
-    refused(lambda: asyncio.run(service(f).plan_write(PID, "planner-1", PLAN)), "WRONG_PHASE")
+    refused(lambda: f.c.portal.call(service(f).plan_write, PID, "planner-1", PLAN), "WRONG_PHASE")
     assert not f.sql("SELECT 1 FROM roadmap_item") and not (f.repo / ".moshpit/roadmap.yaml").exists()
 
 
@@ -216,8 +215,7 @@ def test_two_screens_saved_at_once_are_both_listed(flow, monkeypatch):
         _fake_render_png(*a, **kw)
 
     monkeypatch.setattr(render, "render_png", render_together)
-    threads = [threading.Thread(target=lambda s=s: asyncio.run(
-        service(f).design_write(PID, "designer-1", s, CHANGED, None))) for s in ("aa", "bb")]
+    threads = [threading.Thread(target=lambda s=s: f.c.portal.call(service(f).design_write, PID, "designer-1", s, CHANGED, None)) for s in ("aa", "bb")]
     for t in threads:
         t.start()
     for t in threads:
