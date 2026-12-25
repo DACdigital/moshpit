@@ -253,3 +253,39 @@ def test_the_header_and_the_home_card_say_what_the_cards_show(browser, crew_url,
         page.locator(".stats", has_text=WORDS).wait_for()
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_the_home_card_says_that_approvals_wait_not_agents(browser, crew_url, tmp_path, viewport):
+    base_url, _ = crew_url
+    page = browser.new_page(viewport=viewport)
+    try:
+        page.goto(f"{base_url}/#/")
+        page.locator(".stats", has_text="3 approvals wait for you").wait_for()
+        conn = db.connect(tmp_path / "m.db")
+        try:
+            conn.execute("UPDATE approval SET status = 'withdrawn' WHERE rowid NOT IN"
+                         " (SELECT rowid FROM approval WHERE status = 'open' AND mode = 'human' LIMIT 1)")
+            conn.commit()
+        finally:
+            conn.close()
+        page.reload()
+        page.locator(".stats", has_text="1 approval waits for you").wait_for()
+        assert page.evaluate("innerWidth") == viewport["width"], "the words made the page wider than the screen"
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_an_idle_card_says_when_its_agent_never_ran(browser, crew_url, viewport):
+    base_url, expected = crew_url
+    page = open_crew(browser, base_url, viewport)
+    try:
+        pick(page, "Idle", len(expected["Idle"]))
+        quiet = page.locator(CARDS, has_text="A-09")  # in a run that waits for a message
+        never = page.locator(CARDS, has_text="A-10")
+        assert "no run yet" in never.inner_text().casefold()
+        assert "no run yet" not in quiet.inner_text().casefold()
+        assert page.locator(CARDS, has_text=re.compile("no run yet", re.IGNORECASE)).count() == len(expected["Idle"]) - 1
+    finally:
+        page.close()
