@@ -4,7 +4,7 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import next_action
-from tests.autopilot_world import SWITCH, design_gate, design_project, screen
+from tests.autopilot_world import SWITCH, decide, design_gate, design_project, screen
 
 OFFERS = {"start_design", "review_design", "plan"}
 
@@ -25,14 +25,17 @@ def bus(conn, repo, monkeypatch):
     return design_project(conn, repo)
 
 
-@pytest.mark.parametrize("step", ["design", "design_gate"])
-def test_the_card_shows_why_moshpit_gave_up_until_that_is_cleared(conn, bus, step):
+@pytest.mark.parametrize("phase,step", [("discovery", "discovery_gate"), ("design", "design"),
+                                        ("design", "design_gate"), ("build", "planning")])
+def test_the_card_shows_why_moshpit_gave_up_until_that_is_cleared(conn, bus, phase, step):
+    conn.execute("UPDATE project SET current_phase = ? WHERE id = 'demo'", (phase,))
+    conn.commit()
     gave_up(conn, step)
     out = card(conn)
-    assert out["action"]["kind"] == "gave_up" and "failed 3 times" in out["action"]["detail"]
+    assert out["action"]["title"] == "moshpit stopped trying" and "failed 3 times" in out["action"]["detail"]
     assert out["waiting_on"] == "you"
     gave_up(conn, step, "autopilot give-up cleared")
-    assert card(conn)["action"]["kind"] != "gave_up"
+    assert card(conn)["action"]["title"] != "moshpit stopped trying"
 
 
 def test_a_design_step_moshpit_has_is_not_offered_to_the_person(conn, repo, bus):
@@ -55,6 +58,26 @@ def test_a_design_gate_with_the_lead_says_the_lead_is_deciding(conn, bus):
     design_gate(conn, bus, 1)
     out = card(conn)
     assert out["action"]["title"] == "The lead is deciding" and out["waiting_on"] == "agents"
+
+
+@pytest.mark.parametrize("by,outcome,offered", [("human", "reject", True), ("lead", "reject", False),
+                                                ("lead", "approve", True)])
+def test_the_design_is_offered_to_the_person_once_a_person_is_in_charge(conn, repo, bus, by, outcome, offered):
+    screen(repo, 1)
+    conn.execute("INSERT INTO design_version (project_id, version, created_at) VALUES ('demo', 1, '2024-01-01')")
+    conn.commit()
+    decide(conn, bus, design_gate(conn, bus, 1), outcome, by=by)
+    conn.execute("UPDATE phase SET status = 'active' WHERE project_id = 'demo' AND id = 'design'")
+    conn.execute("UPDATE project SET current_phase = 'design' WHERE id = 'demo'")
+    conn.commit()
+    assert (card(conn)["action"]["kind"] == "review_design") is offered
+
+
+def test_a_supervised_project_keeps_its_card(conn, repo, bus):
+    conn.execute("UPDATE project SET autonomy = 'supervised' WHERE id = 'demo'")
+    conn.commit()
+    gave_up(conn, "design")
+    assert card(conn)["action"]["kind"] == "start_design"
 
 
 def test_with_the_switch_off_an_autonomous_project_gets_the_card_of_today(conn, repo, monkeypatch):
