@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, plan, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
@@ -295,8 +295,16 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 @router.get("/next")
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Your move: the one thing the human should do next in this project."""
-    _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs)
+    p = _proj(request, c, pid)
+    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
+
+
+@router.post("/github-main/look")
+async def look_at_github(pid: str, request: Request):
+    """Look at GitHub's main now and answer with the result. It starts no work, so it does not lift a stop."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    return await _flow(request).look_at_github_now(pid)
 
 
 # Design -------------------------------------------------------------------------------------

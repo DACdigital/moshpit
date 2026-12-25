@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from tests.fakes import result_msg
 from tests.test_autopilot_advance import MOCKUP, advance, auto, designers, draws, flow  # noqa: F401
-from tests.waiting import hold_open
+from tests.waiting import hold_open, until_async
 from tests.test_autopilot_failed_runs import crashes
 from tests.test_autopilot_turns import status, tries
 
@@ -140,3 +140,65 @@ def test_done_after_every_save_was_refused_is_a_try_and_the_designer_starts_agai
     assert f.sql("SELECT 1 FROM audit_event WHERE action = 'design version finished'") == []
     advance(f)
     assert designers(f) == 2
+
+
+@pytest.mark.parametrize("drawn", [False, True])
+def test_done_with_a_turn_that_never_ends_is_judged_when_moshpit_closes_the_run(auto, drawn):
+    f = auto
+    f.c.app.state.runs.done_grace = 0.2
+    release = threading.Event()
+
+    async def hangs(client, text, tools):
+        if drawn:
+            await draws(client, text, tools)
+        await tools.done("drawn" if drawn else "Blocked: no screens saved", [])
+        await hold_open(release)  # an interrupt is ignored too
+
+    f.script.on["designer"] = hangs
+    advance(f)
+    try:
+        over(f)
+        assert len(tries(f)) == (0 if drawn else 1)
+        assert bool(f.sql("SELECT 1 FROM audit_event WHERE action = 'design version finished'")) is drawn
+    finally:
+        release.set()
+
+
+def test_a_run_a_person_stopped_in_its_turn_is_not_a_try(auto):
+    f = auto
+    held = []
+
+    async def works(client, text, tools):
+        held.append(text)
+        await until_async(lambda: client.interrupted, "the stop interrupts the turn")  # then the turn ends
+
+    f.script.on["designer"] = works
+    advance(f)
+    f.until(lambda: held, "turn")
+    f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/stop"), 202)
+    over(f)
+    assert tries(f) == []
+
+
+def test_a_done_run_a_person_cut_is_not_judged_when_moshpit_closes_it(auto):
+    f = auto
+    f.c.app.state.runs.done_grace = 0.2
+    release, held = threading.Event(), []
+
+    async def hangs(client, text, tools):
+        await draws(client, text, tools)
+        held.append(text)
+        await until_async(lambda: client.interrupted, "the person cut the turn")
+        await tools.done("drawn", [])  # after the cut: no race with the close
+        await hold_open(release)
+
+    f.script.on["designer"] = hangs
+    advance(f)
+    f.until(lambda: held, "drawn")
+    try:
+        f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/interrupt"), 202)
+        over(f)
+        assert tries(f) == []
+        assert f.sql("SELECT 1 FROM audit_event WHERE action = 'design version finished'") == []
+    finally:
+        release.set()

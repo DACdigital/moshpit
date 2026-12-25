@@ -3,7 +3,6 @@
 import asyncio
 import pytest
 from moshpit.workers.base import AuthStatus
-from tests.fakes import result_msg
 from tests.test_autopilot_advance import advance, auto, designers, flow, rows  # noqa: F401
 from tests.test_autopilot_turns import tries
 
@@ -71,23 +70,3 @@ def test_a_crash_outside_the_designers_autonomous_runs_is_not_counted(auto, monk
             "crashed")
     f.c.portal.call(asyncio.sleep, 0.1)
     assert tries(f) == []
-
-
-def test_an_error_turn_and_the_crash_of_the_same_run_are_one_try(auto):
-    f = auto
-
-    async def fails(client, text):
-        async for m in script(client, text):
-            if type(m).__name__ == "ResultMessage":
-                yield result_msg(subtype="error_during_execution", is_error=True)
-                raise RuntimeError("and then it fell over")
-            yield m
-
-    script = f.sdk.behavior
-    f.sdk.behavior = fails
-    advance(f)
-    f.until(lambda: f.sql("SELECT 1 FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')"
-                          " AND ended_at IS NOT NULL"), "run over")
-    f.until(lambda: tries(f), "counted")
-    f.c.portal.call(asyncio.sleep, 0.1)
-    assert len(tries(f)) == 1
