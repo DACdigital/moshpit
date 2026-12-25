@@ -651,7 +651,7 @@ def _ids(paths: Sequence[Path]) -> set[tuple[int, int]]:
 def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None,
                  data_dir: Path | None, hide: Sequence[Path | str], ro: Sequence[Path | str],
                  rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None,
-                 own_network: bool = True) -> list[str]:
+                 own_network: bool) -> list[str]:
     exe = os.path.abspath(found) if (found := shutil.which("bwrap")) else "bwrap"  # as `available` asks it
     home = Path.home()
     config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
