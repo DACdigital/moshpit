@@ -33,12 +33,23 @@ def end_lead(f):
     f.until(lambda: not f.c.app.state.runs.lead_runs("demo"), "no lead")
 
 
-def raised(f, **kw):
-    """An open question that holds nobody by itself (not blocking)."""
+def raised(f, role, gate="question", **payload):
+    """An open approval that the role asked for."""
     flow = f.c.app.state.flow
     with flow.conn() as c:
-        return approvals.raise_gate(c, flow.bus, "demo", "question", "Which one?",
-                                    payload={"question": "Which one?", "blocking": False}, **kw).approval["id"]
+        return approvals.raise_gate(c, flow.bus, "demo", gate, "Which one?", agent_id=agent(f, role),
+                                    payload={"question": "Which one?", **payload}).approval["id"]
+
+
+def lead_escalates(f, aid):
+    write(f, f"UPDATE approval SET mode = 'lead' WHERE id = '{aid}'")
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        approvals.escalate(c, flow.bus, "demo", aid, decider_id=agent(f, "lead"), note="A person must say")
+
+
+def silent_mark(f):
+    return f.sql("SELECT lead_silent FROM discovery")[0]["lead_silent"]
 
 
 def agent(f, role):
@@ -57,6 +68,17 @@ def test_a_lead_without_a_verdict_is_reminded_three_times_then_one_give_up(quiet
         step(f)
     assert len(reminded(f, "lead")) == 3 and len(gave_up(f)) == 1 and "lead" in gave_up(f)[0]
     assert reminded(f, "analyst") == reminded(f, "architect") == []
+
+
+def test_the_page_says_that_the_lead_did_not_answer_only_once_moshpit_gives_up(quiet_lead):
+    f = quiet_lead
+    write(f, "UPDATE discovery SET lead_silent = 1")  # as after a restart
+    for _ in range(3):
+        step(f)
+        assert not silent_mark(f)
+    assert "Lead did not answer" not in reminded(f, "lead")[0]
+    step(f)
+    assert len(gave_up(f)) == 1 and silent_mark(f)
 
 
 def test_a_verdict_after_a_reminder_ends_the_reminders(quiet_lead):
@@ -105,7 +127,8 @@ def test_a_lead_that_works_or_comes_back_is_not_reminded(quiet_lead, state):
     assert len(reminded(f, "lead")) == 1
 
 
-@pytest.mark.parametrize("hold", ["paused", "stopped", "cut", "asked", "escalated"])
+@pytest.mark.parametrize("hold", ["paused", "stopped", "cut", "cut on its way", "asked", "asked and waits",
+                                  "escalated question", "escalated gate"])
 def test_a_held_lead_is_not_reminded(quiet_lead, hold):
     f = quiet_lead
     if hold == "paused":
@@ -117,29 +140,36 @@ def test_a_held_lead_is_not_reminded(quiet_lead, hold):
         write(f, "INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id,"
                  f" detail, created_at) VALUES ('cut-1', 'demo', '2026-01-01', 'human', 'local', 'cut a turn', 'run',"
                  f" '{lead(f).run_id}', '{{}}', '2026-01-01')")
+    elif hold == "cut on its way":  # stored only once the CLI has answered
+        lead(f).cut_by_person = True
     elif hold == "asked":
-        raised(f, agent_id=agent(f, "lead"))
+        raised(f, "lead", blocking=True)
+    elif hold == "asked and waits":  # moshpit_ask
+        raised(f, "lead", "stuck")
+    elif hold == "escalated question":
+        lead_escalates(f, raised(f, "analyst", "stuck"))
     else:
-        aid = raised(f, agent_id=agent(f, "analyst"))
-        write(f, f"UPDATE approval SET mode = 'lead' WHERE id = '{aid}'")
-        flow = f.c.app.state.flow
-        with flow.conn() as c:
-            approvals.escalate(c, flow.bus, "demo", aid, decider_id=agent(f, "lead"), note="A person must say")
+        lead_escalates(f, raised(f, "analyst", "phase", phase_id="discovery"))
     for _ in range(4):
         step(f)
     assert reminded(f, "lead") == [] and gave_up(f) == []
 
 
-def test_a_question_of_the_crew_that_holds_nothing_does_not_hold_the_lead(quiet_lead):
+@pytest.mark.parametrize("asker", ["lead", "analyst", "analyst, escalated by the lead"])
+@pytest.mark.parametrize("gate, payload", [("question", {"blocking": False}), ("stuck", {"number": 1})],
+                         ids=["not blocking", "in a list"])
+def test_a_question_nobody_waits_for_does_not_hold_the_reminder(quiet_lead, gate, payload, asker):
     f = quiet_lead
-    raised(f, agent_id=agent(f, "analyst"))
+    aid = raised(f, asker.split(",")[0], gate, **payload)
+    if "escalated" in asker:
+        lead_escalates(f, aid)
     step(f)
     assert len(reminded(f, "lead")) == 1
 
 
 def test_an_answered_question_of_the_lead_holds_no_longer(quiet_lead):
     f = quiet_lead
-    aid = raised(f, agent_id=agent(f, "lead"))
+    aid = raised(f, "lead", blocking=True)
     step(f)
     assert reminded(f, "lead") == []
     write(f, f"UPDATE approval SET status = 'approved' WHERE id = '{aid}'")
@@ -185,5 +215,6 @@ def test_a_reminder_the_lead_did_not_get_is_named_at_the_give_up(quiet_lead, how
     for _ in range(5):
         step(f)
     why = "no active lead agent" if how == "refused" else "did not take the message"
+    assert silent_mark(f)
     assert len(gave_up(f)) == 1 and "the lead could not be reminded: " in gave_up(f)[0] and why in gave_up(f)[0]
     assert len(f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'")) == 3
