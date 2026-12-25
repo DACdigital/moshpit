@@ -209,15 +209,30 @@ def test_the_run_page_says_a_stop_of_a_starting_run_was_taken(browser, server, t
                       " headers: {'Content-Type': 'application/json'}}) }", f'{{"agent_id": "A-05", "task_id": "{tid}"}}')
         until(up.is_set, "the start is under way")
         page.goto(f"{base}/#/p/demo/runs/A-05.1")
+        note = page.get_by_text("Stop taken. The run is ending.")
+        page.route("**/runs/A-05.1/stop", lambda route: route.fulfill(status=500, body="no"))
+        page.get_by_role("button", name="Stop", exact=True).click()
+        with page.expect_response("**/runs/A-05.1/stop"):
+            page.get_by_role("button", name="Stop run").click()
+        page.locator(".card", has=page.get_by_label("Message to the agent")).get_by_role("alert").wait_for()
+        assert note.count() == 0  # a refused stop was not taken
+        page.unroute("**/runs/A-05.1/stop")
         page.get_by_role("button", name="Stop", exact=True).click()
         page.get_by_role("button", name="Stop run").click()
-        note = page.get_by_text("Stop taken. The run is ending.")
         note.wait_for()
+        page.set_viewport_size({"width": 390, "height": 844})
+        note.scroll_into_view_if_needed()
+        page.screenshot(path=str(tmp_path / "stop-taken-phone.png"))
+        page.set_viewport_size({"width": 1440, "height": 900})
         page.screenshot(path=str(tmp_path / "stop-taken.png"))
         gate.set()
         page.get_by_role("button", name="Resume run").wait_for()
         note.wait_for(state="detached")  # the run has ended: nothing is still ending
         assert statuses() == ["interrupted"]
+        page.get_by_role("button", name="Resume run").click()
+        page.get_by_role("heading", name=re.compile(r"Run (?!A-05\.1$)A-05")).wait_for()
+        page.get_by_role("button", name="Interrupt").and_(page.locator(":enabled")).wait_for()
+        assert note.count() == 0  # the note belongs to the stopped run, not to the one that goes on from it
     finally:
         gate.set()
         close_page(page)

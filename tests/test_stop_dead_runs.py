@@ -5,6 +5,7 @@ behaviour, a starting run takes the stop and ends, and a second stop of the same
 error."""
 
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -12,6 +13,7 @@ from moshpit import db
 from moshpit.runs.manager import RunError, RunManager
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from moshpit.workers.base import AuthStatus
 from tests.conftest import init_repo
 from tests.run_env import Env
 from tests.test_runs import finish_behavior, hang_behavior, run
@@ -276,6 +278,41 @@ def test_a_stop_before_the_run_has_a_row_refuses_the_start(env, who):
         assert e.q("SELECT work FROM stop_work WHERE project_id='demo'")[0]["work"] == tid
     else:
         assert e.q("SELECT scope FROM start_stop WHERE project_id='demo'")[0]["scope"] == "lead"
+
+
+@pytest.mark.parametrize("by", ["moshpit", "unsaved"])
+def test_a_starting_run_is_stopped_also_when_no_stop_is_stored(env, monkeypatch, by):
+    """By moshpit nothing is held afterwards. A person's stop that cannot be saved still stops the start."""
+    e = env
+    tid = e.task()
+    up, gate = asyncio.Event(), asyncio.Event()
+
+    async def slow_check(seat):
+        up.set()
+        await gate.wait()
+        return AuthStatus(True, "ok")
+
+    def locked(*a):
+        raise sqlite3.OperationalError("database is locked")
+
+    e.mgr.auth_check, e.mgr.adapter.check = True, slow_check
+    if by == "unsaved":
+        monkeypatch.setattr(e.mgr, "_note_stop", locked)
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        if by == "unsaved":
+            with pytest.raises(sqlite3.OperationalError):
+                await e.mgr.stop("demo", "A-05.1")
+        else:
+            await e.mgr.stop("demo", "A-05.1", by_moshpit=True)
+        gate.set()
+        with pytest.raises(RunError):
+            await starter
+
+    run(go())
+    assert not e.q("SELECT id FROM run WHERE project_id='demo'") and not e.q("SELECT work FROM stop_work")
 
 
 # a task that was building on the agent is left alone, as recover leaves it ------------------------
