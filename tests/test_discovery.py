@@ -721,7 +721,7 @@ def test_question_bank_prompt_follows_the_project_type(tmp_path, repo, monkeypat
         f.until(lambda: len(f.script.calls) == 2, "both prompts")
         by = dict(f.script.calls)
         assert "frozen test set" in by["analyst"] and "labelled" in by["architect"] and "project type 'ai'" in by["analyst"]
-    types = discovery.project_types()
+    types = discovery.read_bank()
     assert [t["id"] for t in types] == ["generic", "ai", "llm", "integration", "mobile", "small"]
 
 
