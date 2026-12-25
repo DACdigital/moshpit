@@ -483,6 +483,7 @@ def test_when_an_approval_counts(one, event, counts):
     ("approve", False, ("open", A), False),
     ("approve", False, ("open", B), True),
     ("approve", False, ("withdrawn", B), False),
+    ("approve", False, ("closed", B), True),  # by moshpit itself
     ("approve", False, ("approved", A), True),
     ("approve", False, ("refused", A), False),
     ("approve", False, ("refused", B), True),
@@ -501,7 +502,8 @@ def test_when_a_merge_is_left_after_an_approval(one, said, back, gate, left):
     report(one, "r1", said)
     if gate:
         step = {"refused": approvals.MERGE_STEP, "other step": "decision"}.get(gate[0])
-        raised("A-2", "approved" if step else gate[0], gate[1])
+        raised("A-2", "approved" if step else "withdrawn" if gate[0] == "closed" else gate[0], gate[1])
+        one.execute("UPDATE approval SET decided_by = ? WHERE id = 'A-2'", ("moshpit" if gate[0] == "closed" else "po",))
         if step:  # a refused merge has its reason and its retry on the card
             audit.record(one, "p", approvals.STEP_FAILED, "approval", "A-2", {"step": step})
     if back:
