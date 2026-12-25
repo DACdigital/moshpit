@@ -302,3 +302,19 @@ def test_the_time_figures_are_extra_columns(browser, base_url):
         assert cells(1) == ["50 min", "0 s", "n/a (0 tasks)", "n/a (0 tasks)", "0 / 0"]
     finally:
         ctx.close()
+
+
+def test_a_failed_time_request_is_shown_and_can_be_tried_again(browser, base_url):
+    ctx = browser.new_context(viewport=PHONE)
+    page = ctx.new_page()
+    try:
+        page.route("**/time?*", lambda route: route.fulfill(status=500, json={"detail": "boom"}))
+        page.goto(f"{base_url}#/p/{DEMO_ID}/compare")
+        alert = page.get_by_role("alert")
+        alert.get_by_text("Could not load the time figures.").wait_for()
+        page.unroute("**/time?*")
+        page.get_by_role("button", name="Try again").click()
+        alert.wait_for(state="detached")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        ctx.close()
