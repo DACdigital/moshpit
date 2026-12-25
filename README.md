@@ -165,7 +165,7 @@ An approval with an exception is a decision too. A merge that touches files outs
 
 You review outcomes, not code. For every roadmap item, after its spec is approved:
 
-1. The `po-agent` writes Given/When/Then scenarios in `.moshpit/scenarios/<item>.md`. Each scenario names the spec criteria it covers. Criteria with no scenario are flagged. A spec gate (`kind: scenarios`) asks you to approve them. A rejection note goes back to the po-agent, not to the planner.
+1. The `po-agent` writes Given/When/Then scenarios in `.moshpit/scenarios/<item>.md`. Each scenario names the spec criteria it covers. Criteria with no scenario are flagged. A spec gate (`kind: scenarios`) asks you to approve them. A rejection note goes back to the po-agent, not to the planner. A po-agent run that saves nothing is restarted up to three times, and three refused starts end the retries. A po-agent you stopped waits until you start it. The item on the Outcomes screen says why nothing is being written, and its Try again button (this computer only) starts the po-agent again. A note or an answer for the planner is kept until a planner has it.
 2. On approval moshpit creates a task for the `test-agent`. It owns `tests/acceptance/<item>/` and writes one test per scenario, named after the scenario id (`test_s1_...`), with Playwright or, where there is no UI, httpx.
 3. A builder task of the item cannot be merged until those tests exist. Its merge check then runs them, and a failing scenario fails the check. Builders may not change scenarios or acceptance tests (a merge blocker).
 4. Traces, screenshots and videos are kept per scenario in `<data dir>/evidence/<project>/<item>/<scenario>/<run>/`: the newest run and every failing run.
