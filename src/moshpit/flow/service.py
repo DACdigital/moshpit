@@ -591,12 +591,14 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return None
 
-    def _new_crew_round(self, c, p: dict, **note: str) -> None:
+    def _new_crew_round(self, c, p: dict, by: tuple[str, str] | None = None, **note: str) -> None:
+        """`by` None: the person at the screen."""
         if autopilot.AUTOPILOT and p["autonomy"] == "autonomous":
-            autopilot.new_crew_round(c, p["id"], self.actor, **note)
+            autopilot.new_crew_round(c, p["id"], by or ("human", self.actor), **note)
 
     async def discovery_message(self, pid: str, text: str, to: str | None = None,
-                                replaces: str | None = None, *, person: bool = False) -> dict:
+                                replaces: str | None = None, *, person: bool = False,
+                                by: tuple[str, str] | None = None) -> dict:
         """A human chat message for the analyst, the architect or both. The first message starts their runs.
         `replaces` is the chat item this one is sent again for: its "not delivered" marks move here."""
         if to not in (None, "both", *discovery.DOC_OF_ROLE):
@@ -637,7 +639,7 @@ class FlowService:
                               **({"replaces": replaces} if replaces else {}))
             audit.record(c, pid, "sent discovery message", "run", first,
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
-            self._new_crew_round(c, p)
+            self._new_crew_round(c, p, by)
             # after the lead's last reject the reason stands, and the lead was told once
             if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and not autopilot.rejected_out(c, pid):
                 autopilot.clear(c, pid, "discovery_gate")
@@ -956,7 +958,7 @@ class FlowService:
                 note = scrub_paths("\n".join([v["summary"], *(f"- {t}" for t in v["tradeoffs"])]))[:discovery.NOTE_MAX]
                 audit.record(c, pid, "opened fix round", "discovery", pid, {"round": n, "note": note},
                              actor_type="agent", actor_id=agent_id)
-                self._new_crew_round(c, p, note=note)
+                self._new_crew_round(c, p, ("agent", agent_id), note=note)
                 opened.append((n, note))
                 return {"stage": "working", "ba_ready": False, "architect_ready": False,
                         "ba_challenged": False, "architect_challenged": False}

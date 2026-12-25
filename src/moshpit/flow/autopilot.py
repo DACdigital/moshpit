@@ -212,10 +212,11 @@ def _round_note(c: sqlite3.Connection, pid: str) -> str | None:
     return r and json.loads(r["detail"])["note"]
 
 
-def new_crew_round(conn: sqlite3.Connection, pid: str, actor: str, **note: str) -> None:
-    """A person wrote (no `note`) or a new round starts: the reminders count anew. No commit."""
+def new_crew_round(conn: sqlite3.Connection, pid: str, who: tuple[str, str], **note: str) -> None:
+    """A message came (no `note`) or a new round starts: the reminders count anew. `who` is the (actor type, id) that
+    caused it. No commit."""
     for role in discovery.DOC_OF_ROLE:
-        audit.record(conn, pid, f"started discovery_{role}", "discovery", role, note, actor_id=actor)
+        audit.record(conn, pid, f"started discovery_{role}", "discovery", role, note, actor_type=who[0], actor_id=who[1])
 
 
 def _gate_stands(c: sqlite3.Connection, pid: str, st: dict) -> bool:
