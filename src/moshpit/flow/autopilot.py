@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 AUTOPILOT = False
 TRIES = 3
-SPEC_ROUNDS = 3  # rounds of lead rejects of specs, after which no planner starts for them
+SPEC_ROUNDS = 3  # lead rejects of one spec, after which no planner starts for the rejected specs
 DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",

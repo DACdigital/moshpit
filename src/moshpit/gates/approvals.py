@@ -543,28 +543,30 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
 
 
 def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None]:
-    """In how many rounds the lead sent specs back since a person decided a spec or started the planner, or since every
-    spec was approved: a round is what it rejects of one writing of the plan, however many specs that is. Also how many
-    of those rejects are of the writing of the newest one, and its note. A set of acceptance scenarios is not a spec."""
+    """How often the lead sent the same spec back since a person decided a spec or started the planner, or since every
+    spec was approved: the most rejects of one spec. Also how many specs have that many when the newest reject is one
+    of them, else 0, and the newest note. A set of acceptance scenarios is not a spec."""
     rows = conn.execute(
-        "SELECT e.action, e.actor_type, e.detail, (SELECT MAX(w.id) FROM audit_event w WHERE w.project_id = ?1 AND"
-        " w.action = 'wrote plan' AND w.id < (SELECT r.id FROM audit_event r WHERE r.project_id = ?1 AND"
-        " r.object_type = 'approval' AND r.object_id = a.id AND r.action = 'raised approval')) AS writing"
+        "SELECT e.action, e.actor_type, e.detail, json_extract(a.payload, '$.item_id') AS item"
         " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
-        " AND a.id = e.object_id WHERE e.project_id = ?1 AND (e.action IN ('started planning', 'approved all specs')"
+        " AND a.id = e.object_id WHERE e.project_id = ? AND (e.action IN ('started planning', 'approved all specs')"
         " OR (a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
         " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
         " ORDER BY e.id DESC", (pid,))
-    writings: list[int | None] = []
+    items: list[str | None] = []  # the spec of each reject, newest first
     newest = None
     for r in rows:
         if r["actor_type"] == "human" or r["action"] == "approved all specs":
             break
         detail = json.loads(r["detail"] or "{}")
         if r["action"] == "rejected approval" and detail.get("decider_kind") == "lead":
-            newest = newest if writings else detail.get("note")
-            writings.append(r["writing"])
-    return len(set(writings)), writings.count(writings[0]) if writings else 0, newest
+            newest = newest if items else detail.get("note")
+            items.append(r["item"])
+    if not items:
+        return 0, 0, None
+    most = max(items.count(i) for i in items)
+    at_most = sum(items.count(i) == most for i in set(items)) if items.count(items[0]) == most else 0
+    return most, at_most, newest
 
 
 def specs_sent_back(conn, pid: str) -> list[str]:

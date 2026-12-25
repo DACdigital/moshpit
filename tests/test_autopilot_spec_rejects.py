@@ -1,4 +1,4 @@
-"""The lead may send specs back in three rounds; a round is what it rejects of one writing of the plan. Then moshpit
+"""The lead may send the same spec back three times, however many specs it rejects. Then moshpit
 starts no planner for a rejected spec, says why once and waits for a person. A person's decision, or every spec
 approved, starts the count anew."""
 
@@ -353,3 +353,12 @@ def test_asking_again_inside_a_persons_request_is_not_the_persons_start(build):
     f.c.portal.call(step)
     over(f)
     assert planners(f) == 3 and f.sql("SELECT 1 FROM audit_event WHERE action = 'started planning'") == []
+
+
+def test_two_specs_sent_back_twice_each_are_not_the_limit(build):
+    f = build
+    planned_project(f)
+    for item in ("R-1", "R-2", "R-1", "R-2"):  # three writings of the plan hold a rejected spec
+        rejected(f, item)
+    assert rounds(f) == 2 and gave_up(f) == []
+    assert card(f)["title"] != "moshpit stopped trying"
