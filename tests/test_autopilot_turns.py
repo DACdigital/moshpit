@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow import autopilot
 from moshpit.workers.base import AuthStatus
 from tests.fakes import result_msg
 from tests.test_autopilot_advance import advance, auto, designers, draws, flow, rows  # noqa: F401
