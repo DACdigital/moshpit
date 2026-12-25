@@ -1,6 +1,7 @@
 """In an autonomous project moshpit records when the designer has finished a version; Start works again on a
 version that was not finished."""
 
+import asyncio
 import json
 import threading
 
@@ -133,13 +134,12 @@ def test_a_turn_that_waits_for_the_po_marks_nothing(flow):
 def test_a_turn_a_person_cut_marks_nothing_and_the_next_one_does(flow, cut):
     f = flow
     autonomous(f)
-    release, held = threading.Event(), []
+    release, second, held = threading.Event(), threading.Event(), []
 
     async def slow(client, text, tools):
         await draws(client, text, tools)
-        if not held:
-            held.append(text)
-            await hold_open(release)
+        held.append(text)
+        await hold_open(release if len(held) == 1 else second)
 
     f.script.on["designer"] = slow
     f.c.app.state.flow.feasibility_delay_s = 0  # the architect's turn ends while the designer's is held
@@ -157,9 +157,43 @@ def test_a_turn_a_person_cut_marks_nothing_and_the_next_one_does(flow, cut):
         autonomous(f)  # no switch: it was autonomous already
         assert markers(f) == []
         f.ok(f.post(f"/runs/{run}/messages", {"text": "go on"}), 202)
+    f.until(lambda: len(held) == 2, "the next turn runs")
+    assert markers(f) == []  # the cut turn is over and recorded nothing
+    second.set()
     f.until(lambda: markers(f), "the next turn marks it")
     assert markers(f) == [("v1", run)]
     assert len([c for c in f.script.calls if c[0] == "designer"]) == 2
+
+
+def test_a_redirect_whose_turn_end_comes_first_marks_nothing(flow):
+    """The cut turn can end before the message is queued: then nothing waits in the outbox at its end."""
+    f = flow
+    autonomous(f)
+    mgr = f.c.app.state.runs
+    release, second, held = threading.Event(), threading.Event(), []
+
+    async def slow(client, text, tools):
+        await draws(client, text, tools)
+        held.append(text)
+        await hold_open(release if len(held) == 1 else second)
+
+    f.script.on["designer"] = slow
+    run = start(f)
+    assert f.until(lambda: held, "turn held")
+    real = mgr.adapter.interrupt
+
+    async def over_at_once(handle):  # the adapter is the boundary: its turn end is handled before it returns
+        await real(handle)
+        release.set()
+        while mgr.live[("demo", run)].turn_active:
+            await asyncio.sleep(0.01)
+
+    mgr.adapter.interrupt = over_at_once
+    f.ok(f.post(f"/runs/{run}/redirect", {"text": "stop that"}), 202)
+    f.until(lambda: len(held) == 2, "the next turn runs")
+    assert markers(f) == []
+    second.set()
+    f.until(lambda: markers(f), "the next turn marks it")
 
 
 def test_an_interrupt_between_turns_does_not_void_the_next_one(flow):
