@@ -1559,7 +1559,10 @@ class RunManager:
         if self.min_free_bytes <= 0:
             return None, None  # the check is off: the disk is never read, nothing is said
         try:
-            free = self.disk_free(self.data_dir)  # the read is the slow part: it stays outside the lock
+            places = [self.data_dir]
+            if self.run_dir != self.data_dir:  # the run folders and uv caches may be on another disk
+                places.append(scratch.root(self.run_dir).parent)
+            free = min(self.disk_free(p) for p in places)  # the read is the slow part: it stays outside the lock
         except OSError:
             with self._disk_lock:
                 if not self._disk_read_error:

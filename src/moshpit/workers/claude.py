@@ -293,13 +293,14 @@ def _verify(staged: dict[str, str], what: str) -> str:
     return str(target)
 
 
-def stage_wrapper(data_dir: Path | str | None = None) -> str:
+def stage_wrapper(data_dir: Path | str | None = None, shell_beside: Path | str | None = None) -> str:
     """Install cli_env.sh as <data dir>/cli/cli_env.sh (see `_install`). The SDK executes this copy, never the
     packaged file: git checks the package file out group-writable under umask 002, so its own mode proves nothing."""
     global _staged
     base = Path(data_dir) if data_dir is not None else default_db_path().parent
     base.mkdir(parents=True, exist_ok=True)
     _staged = _install(WRAPPER, base / "cli", WRAPPER.name, "CLI wrapper")
+    _staged["shell_beside"] = str(shell_beside or base)
     cli_wrapper()
     return _staged["path"]
 
@@ -331,7 +332,7 @@ def _probe_clean_shell(shell: str) -> None:
         out = project_sandbox.probe_shell([shell, "-c", "-l", script], env=env, cwd=home)
         if out is None:
             raise RuntimeError("the clean shell does not run, so no read-only run starts: check that /bin/bash is there "
-                               "and that the disk of <data dir>-shell allows programs to run (not mounted noexec)")
+                               "and that the disk of ~/.moshpit-shell allows programs to run (not mounted noexec)")
     if out != "clean=1\n":
         raise RuntimeError("the clean shell loads aliases or functions, so no read-only run starts: check that "
                            "/bin/bash is an unchanged GNU bash")
@@ -339,20 +340,22 @@ def _probe_clean_shell(shell: str) -> None:
 
 def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
     """The shell for CLAUDE_CODE_SHELL of a read-only role: a fresh staged copy of clean_shell.sh, checked and probed,
-    or this raises. It lives beside the data dir, not in it, because the sandbox denies the data dir to a run."""
-    data = Path(cli_wrapper()).parent.parent.resolve()
+    or this raises. It lives beside the folder `stage_wrapper` was given for it (the server: ~/.moshpit), not in it,
+    because the sandbox denies that folder to a run."""
+    wrapper = Path(cli_wrapper())
+    data = Path((_staged or {}).get("shell_beside") or wrapper.parent.parent).resolve()
     d = data.parent / f"{data.name}-shell"
     try:
         staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
         shell = staged["path"]
         if any(p and Path(shell).is_relative_to(p) for p in deny_read):
-            raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts: move "
-                               "the moshpit data dir, or take that path out of MOSHPIT_DENY_READ")
+            raise RuntimeError("the clean shell is under a path the run cannot read, so no read-only run starts: take "
+                               "that path out of MOSHPIT_DENY_READ")
         _probe_clean_shell(shell)
     except OSError:
-        raise RuntimeError("the clean shell cannot be set up, so no read-only run starts: make the parent folder of "
-                           "the moshpit data dir writable for this user (the shell goes into <data dir>-shell beside "
-                           "it), and check that the disk is not full") from None
+        raise RuntimeError("the clean shell cannot be set up, so no read-only run starts: make your home folder "
+                           "writable for this user (the shell goes into ~/.moshpit-shell), and check that the disk is "
+                           "not full") from None
     return shell
 
 
@@ -976,8 +979,8 @@ class ClaudeAdapter:
         )
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
-            raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: use "
-                                     "a moshpit data dir with a shorter path (~/.moshpit under a short home)")
+            raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: it is "
+                                     "under your home folder, so that path must be shorter")
         # Bash sees no disk but this list; `deny_read` and the folders beside the run's own stay closed inside it.
         own = [p for p in (spec.scratch, spec.uv_cache) if p]
         try:

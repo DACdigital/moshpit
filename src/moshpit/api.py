@@ -296,8 +296,8 @@ def _say_unread_files(data_dir: Path | None) -> None:
     if data_dir and data_dir != old.resolve() and any((old / name).exists() for name in RUN_FILES):
         found = ", ".join(name for name in RUN_FILES if (old / name).exists())
         log.warning("%s in %s are no longer read by this server: it uses %s, the folder of its database. Copy them there"
-                    " to keep using them. Until then it does not have their settings (seats, endpoints, `auth`, added "
-                    "read programs), handoff notes, evidence or test logs.", found, old, data_dir)
+                    " to keep using their settings (seats, endpoints, `auth`, added read programs), handoff notes, "
+                    "evidence and test logs. This line stays while the old files are in place.", found, old, data_dir)
 
 
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
@@ -308,7 +308,9 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     path = Path(db_path) if db_path else db.default_db_path()
     db.init_db(path)
     neutral.use(path.parent)
-    stage_wrapper(path.parent)  # a wrapper that cannot be staged or checked stops the server, not a run
+    # A wrapper that cannot be staged or checked stops the server, not a run. The read-only shell goes beside
+    # ~/.moshpit, like the run folders: the database's parent folder may be read-only.
+    stage_wrapper(path.parent, Path.home() / ".moshpit")
     conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
     try:
         startup.refuse_github_token_env(conn0)
