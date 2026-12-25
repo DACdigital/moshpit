@@ -45,8 +45,8 @@ def making(suffix: str) -> Iterator[None]:
     try:
         yield
     except OSError:
-        raise RuntimeError(f"the run {suffix} folder (<data dir>-{suffix}) cannot be made: make the parent folder of "
-                           "the data dir writable for this user, and check that the disk is not full") from None
+        raise RuntimeError(f"the run {suffix} folder (~/.moshpit-{suffix}) cannot be made: make your home folder "
+                           "writable for this user, and check that the disk is not full") from None
 
 
 def private_root(data_dir: Path | str, suffix: str) -> Path:
@@ -57,7 +57,7 @@ def private_root(data_dir: Path | str, suffix: str) -> Path:
             os.mkdir(r, 0o700)
         if is_private(r):
             return r
-    raise RuntimeError(f"the run {suffix} folder (<data dir>-{suffix}) must be a folder of this user with mode 0700, "
+    raise RuntimeError(f"the run {suffix} folder (~/.moshpit-{suffix}) must be a folder of this user with mode 0700, "
                        "not a link")
 
 

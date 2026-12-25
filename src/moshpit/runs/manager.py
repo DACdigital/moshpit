@@ -318,7 +318,8 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # step uses them, not the run.
     # The token files are named too, so they stay denied when the data dir is skipped below (a repo inside it).
     cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "mcp.token",
-             Path(db.default_db_path()).resolve().parent, *sandbox.private_home_paths()]
+             Path(db.default_db_path()).resolve().parent, (Path.home() / ".moshpit").resolve(),
+             *sandbox.private_home_paths()]
     # The private entries of every Claude config dir: transcripts, the login file, history and caches (the notes,
     # settings and skills stay readable).
     cands += sandbox.hidden_config_paths([r[0] for r in c.execute("SELECT claude_config_dir FROM user")])
@@ -328,7 +329,7 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
     # dir entry above is ever narrowed.
     cands.append(Path(data_dir).resolve() / "forge")
-    cands += _deploy_keys(c, data_dir)
+    cands += _deploy_keys(c, data_dir) + _deploy_keys(c, Path.home() / ".moshpit")
     if (src / "pyproject.toml").is_file():
         cands.append(src)
     cands += [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project WHERE id != ?",
@@ -544,9 +545,10 @@ class RunManager:
                  ask_wait_s: float = 240.0, auth_check: bool = True, jitter_max_s: float = 30.0,
                  backoff_base_s: float = 30.0, backoff_cap_s: float = 900.0, poll_min_s: float = 60.0,
                  poll_on_start: bool = False, idle_nudge: bool = True, global_cap: int | None = None,
-                 disk_free: Callable[[Path], int] | None = None):
+                 disk_free: Callable[[Path], int] | None = None, run_dir: Path | str | None = None):
         self.db_path, self.bus, self.adapter, self.gate = Path(db_path), bus, adapter, gate
         self.data_dir = Path(data_dir)
+        self.run_dir = Path(run_dir or data_dir)  # the run scratch folders and uv caches are made beside it
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
         self.ask_wait_s, self.auth_check = ask_wait_s, auth_check
         self.jitter_max_s, self.backoff_base_s, self.backoff_cap_s = jitter_max_s, backoff_base_s, backoff_cap_s
@@ -1559,7 +1561,10 @@ class RunManager:
         if self.min_free_bytes <= 0:
             return None, None  # the check is off: the disk is never read, nothing is said
         try:
-            free = self.disk_free(self.data_dir)  # the read is the slow part: it stays outside the lock
+            places = [self.data_dir]
+            if self.run_dir != self.data_dir:  # the run folders and uv caches may be on another disk
+                places.append(scratch.root(self.run_dir).parent)
+            free = min(self.disk_free(p) for p in places)  # the read is the slow part: it stays outside the lock
         except OSError:
             with self._disk_lock:
                 if not self._disk_read_error:
@@ -1670,7 +1675,7 @@ class RunManager:
             if folder and Path(folder).resolve() != Path(project["repo_path"]).resolve():  # never the main folder
                 merging = merge_commands.added(c, e.project_id, role["id"], setup["mode"], setup["tools"],
                                                project["main_branch"])
-            read_paths = extra_read_paths(c, self.data_dir)
+            read_paths = extra_read_paths(c, self.run_dir)
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
             task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
                                                     "worktree_path IS NOT NULL", (e.project_id,))]
@@ -1869,11 +1874,11 @@ class RunManager:
         cache: Path | None = None
         lock = held = -1  # the locks on the run's own folder and on its task's uv cache
         try:
-            tmp, lock = scratch.create(self.data_dir)
-            closed = scratch.private_root(self.data_dir, "uv-cache")
+            tmp, lock = scratch.create(self.run_dir)
+            closed = scratch.private_root(self.run_dir, "uv-cache")
             if live.task_id:
                 async with self._cache_lock:
-                    cache, held = uvcache.open_task(self.data_dir, live.project_id, live.task_id)
+                    cache, held = uvcache.open_task(self.run_dir, live.project_id, live.task_id)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
                                             closed_roots=(str(closed), str(Path(self.data_dir).resolve())))
             if e.resume_session_id:
@@ -1908,7 +1913,7 @@ class RunManager:
                 await self._finish(live)
             finally:
                 if tmp:  # the CLI process is gone by now
-                    await asyncio.to_thread(scratch.remove, self.data_dir, tmp)
+                    await asyncio.to_thread(scratch.remove, self.run_dir, tmp)
                     os.close(lock)
                 if cache:
                     os.close(held)
@@ -1924,7 +1929,7 @@ class RunManager:
         """Remove finished tasks' uv caches and hold the rest to the size caps. Never raises."""
         async with self._cache_lock:
             try:
-                await asyncio.to_thread(uvcache.prune, self.data_dir, keep=self._kept_caches())
+                await asyncio.to_thread(uvcache.prune, self.run_dir, keep=self._kept_caches())
             except (OSError, sqlite3.Error) as ex:
                 log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
 
@@ -2962,9 +2967,9 @@ class RunManager:
 
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
-        scratch.sweep(self.data_dir)
+        scratch.sweep(self.run_dir)
         try:
-            uvcache.prune(self.data_dir, keep=self._kept_caches())
+            uvcache.prune(self.run_dir, keep=self._kept_caches())
         except (OSError, sqlite3.Error) as ex:
             log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
         with self._db() as c:
