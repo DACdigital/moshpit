@@ -2393,8 +2393,9 @@ class RunManager:
         """`asking`: the run is done with its question still open."""
         if settled and live.role_id == "designer" and self.flow:
             self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking)
-        elif settled and live.role_id == "planner" and self.flow:
-            self.flow.on_planner_turn_end(live.project_id, live.run_id, failed=failed, asking=asking)
+        elif settled and live.role_id == "planner" and self.flow and not live.wrote_plan:
+            if self.flow.on_planner_turn_end(live.project_id, live.run_id, failed=failed, asking=asking):
+                self._ended_without_plan(live)
 
     def _count_failed_run(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
         """Tell the flow about a run that crashed or did not start. Never raises: ending the run matters more."""

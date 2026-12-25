@@ -1074,18 +1074,22 @@ class FlowService:
             self._count_try(pid, run_id, f"the designer's turn ended {why}")
         self._later(self._stop_idle_run, pid, run_id)
 
-    def on_planner_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False) -> None:
-        """A planner turn ended on its own. In an autonomous project in Build that still has no plan, that is a failed
-        try and moshpit stops the run. `asking`: the run is done with its question still open."""
+    def on_planner_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False) -> bool:
+        """A planner turn ended on its own and wrote no plan. In an autonomous project in Build moshpit stops the run,
+        which would else stay open with nobody to answer it; True then. Without a plan it is also a failed try.
+        `asking`: the run is done with its question still open."""
         if not autopilot.AUTOPILOT:
-            return
+            return False
         with self.conn() as c:
             p = self.project(c, pid)
-            if p["autonomy"] != "autonomous" or p["current_phase"] != "build" or autopilot.planned(c, pid):
-                return
-        why = "with an error" if failed else "with its question still open" if asking else "without a plan"
-        self._count_try(pid, run_id, f"the planner's turn ended {why}", "planning")
+            if p["autonomy"] != "autonomous" or p["current_phase"] != "build":
+                return False
+            planned = autopilot.planned(c, pid)
+        if not planned:
+            why = "with an error" if failed else "with its question still open" if asking else "without a plan"
+            self._count_try(pid, run_id, f"the planner's turn ended {why}", "planning")
         self._later(self._stop_idle_run, pid, run_id)
+        return True
 
     async def _stop_idle_run(self, pid: str, run_id: str) -> None:
         mgr = self.get_mgr()
@@ -1351,6 +1355,8 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
+            if not autopilot.planned(c, pid) and self.get_mgr().role_busy(pid, "planner", or_idle=True):
+                raise GateError(409, "AGENT_BUSY", "a planner is already at work")  # also with a second planner agent
             self.check_build_start(c, pid)
             try:
                 design.write_accepted(c, p)

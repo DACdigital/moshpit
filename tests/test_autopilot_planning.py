@@ -373,17 +373,48 @@ def test_a_refusal_that_only_means_wait_is_no_give_up(build, monkeypatch):
     assert gave_up(f) == [] and tries(f) == []
 
 
-def test_a_replan_turn_that_writes_nothing_is_no_try(build):
+def no_new_plan(f):
+    return f.sql("SELECT 1 FROM audit_event WHERE action = 'planner ended without a new plan'")
+
+
+def test_a_replan_turn_that_writes_nothing_ends_the_run_and_is_no_try(build):
     f = build
     writes_plan(f)
     advance(f)
     f.until(lambda: f.approvals("spec"), "spec gate")
     over(f)
-    f.script.on.pop("planner")
+    assert no_new_plan(f) == []
+    f.script.on.pop("planner")  # it answers in words only
     f.ok(f.post("/planning/start"), 201)
-    f.until(lambda: status(f, "planner") == "waiting", "turn over")
-    f.c.portal.call(asyncio.sleep, 0.1)
-    assert status(f, "planner") == "waiting" and tries(f) == []
+    over(f)
+    assert tries(f) == [] and len(no_new_plan(f)) == 1
+
+
+def test_a_planner_that_is_done_after_it_wrote_the_plan_ran_with_a_plan(build):
+    f = build
+
+    async def writes_and_is_done(client, text, tools):
+        await tools.plan_write(PLAN)
+        await tools.done("planned", [])
+
+    f.script.on["planner"] = writes_and_is_done
+    advance(f)
+    over(f)
+    assert no_new_plan(f) == [] and tries(f) == []
+
+
+@pytest.mark.parametrize("first", ["moshpit", "a person"])
+def test_with_two_planner_agents_there_is_still_one_planner(build, first):
+    f = build
+    second_planner(f)
+    release = busy_planner(f)
+    if first == "moshpit":
+        advance(f)
+    else:
+        f.ok(f.post("/planning/start"), 201)
+    assert f.post("/planning/start").status_code == 409
+    assert planners(f) == 1
+    release.set()
 
 
 @pytest.mark.parametrize("how", ["ask", "ask_po"])
@@ -520,4 +551,17 @@ def test_a_persons_start_forgets_a_planner_try_that_was_not_stored(build):
     mend(f)
     advance(f)
     assert tries(f) == [] and planners(f) == 2
+    release.set()
+
+
+def test_with_a_plan_a_second_planner_agent_may_take_a_replan(build):
+    f = build
+    writes_plan(f)
+    advance(f)
+    f.until(lambda: f.approvals("spec"), "spec gate")
+    over(f)
+    second_planner(f)
+    release = busy_planner(f)
+    f.ok(f.post("/planning/start"), 201)
+    f.ok(f.post("/planning/start"), 201)  # as before: only a first plan has one planner
     release.set()
