@@ -326,6 +326,43 @@ def test_a_turn_a_person_cut_stays_theirs(server, ended, then):
         again.set()
 
 
+def test_a_redirect_that_the_ending_run_cannot_take_holds_too(goes_on):
+    f = goes_on
+    release, held = threading.Event(), []
+
+    async def works(client, text, tools):
+        await tools.done("nothing yet", [])
+        held.append(text)
+        await hold_open(release)
+    f.script.on["designer"] = works
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: held, "the turn")
+    f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/redirect", {"text": "stop that"})
+    release.set()
+    f.until(lambda: not f.c.app.state.flow.live_run("demo", "designer"), "the run is over")
+    settled(f)
+    go_on(f, 3)
+    assert designers(f) == 1 and tries(f) == [] and "You cut the designer's turn" in card(f)[1]
+
+
+def test_a_done_run_that_moshpit_closes_itself_counts_its_open_question(goes_on):
+    f = goes_on
+    mgr = f.c.app.state.runs
+    mgr.ask_wait_s = mgr.done_grace = 0.01
+    never = threading.Event()
+
+    async def no_turn_end(client, text, tools):
+        await asks_and_is_done("ask", False)(client, text, tools)
+        await hold_open(never)
+    f.script.on["designer"] = no_turn_end
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    try:
+        f.until(lambda: tries(f), "a try")
+        assert tries(f) == ["the designer's turn ended with its question still open"]
+    finally:
+        never.set()
+
+
 def test_the_end_of_a_run_does_not_wait_for_another_runs_start(goes_on):
     f = goes_on
     mgr = f.c.app.state.runs
@@ -341,6 +378,7 @@ def test_the_end_of_a_run_does_not_wait_for_another_runs_start(goes_on):
         f.ok(f.post(f"/runs/{run}/stop"), 202)
         f.until(lambda: (project, run) not in mgr.live, "the architect is over")
     settled(f)
+    sql_now(f, "UPDATE project SET max_parallel_agents = 9")
     mgr.global_cap = len(mgr.live)
     f.c.portal.call(mgr.start_phase_run, "demo", architect, "go")
     assert mgr.queue
@@ -349,10 +387,10 @@ def test_the_end_of_a_run_does_not_wait_for_another_runs_start(goes_on):
     async def slow_start(spec, *a, **kw):
         starting.append(1)
         if len(starting) == 1:  # the architect's
-            mgr.global_cap = None  # there is room for the designer beside it
             await hold_open(slow)
         return await real(spec, *a, **kw)
     mgr.adapter.start = slow_start
+    mgr.global_cap = None  # room for both from now on; the crash is what wakes the queue
     crash.set()
     try:
         f.until(lambda: starting, "the other run starts slowly")
