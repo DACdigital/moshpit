@@ -586,7 +586,7 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return None
 
-    def _new_crew_round(self, c, p: dict, **note) -> None:
+    def _new_crew_round(self, c, p: dict, **note: str) -> None:
         if autopilot.AUTOPILOT and p["autonomy"] == "autonomous":
             autopilot.new_crew_round(c, p["id"], self.actor, **note)
 
