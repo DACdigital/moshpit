@@ -1365,8 +1365,9 @@ class FlowService:
                            "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
         run = self.live_run(pid, "planner") if to_open else None
         mgr = self.get_mgr()
-        if run and (mgr.live[pid, run].po_wait or mgr.live[pid, run].asks):  # no new prompt past its question
-            raise GateError(409, "PLANNER_ASKS", "the planner waits for an answer")
+        lv = mgr.live[pid, run] if run else None
+        if lv and (lv.po_wait or lv.asks):  # no new prompt past its question; the code says where that is listed
+            raise GateError(409, "PLANNER_ASKS_PO" if lv.po_wait else "PLANNER_ASKS", "the planner waits for an answer")
         if run and not mgr.turn_active(pid, run):  # a person's start: its run is still open
             await mgr.send_message(pid, run, "\n".join(prompt))  # a refusal reaches the person as it is
             return {"id": run}
