@@ -4,8 +4,8 @@ import contextlib
 import logging
 import os
 import re
-import threading
 import stat
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -214,7 +214,8 @@ class WorktreeManager:
         return Worktree(path, branch, review or start, missing)
 
     def _fill_own(self, path: Path, task_id: str, branch: str, start: str, head: str | None = None) -> tuple[str, ...]:
-        """`start` is the main branch's commit; `head` what `branch` is at, `start` when not given. Returns the files that stay LFS pointers (`Worktree.lfs_missing`)."""
+        """`start` is the main branch's commit; `head` what `branch` is at, `start` when not given. Returns the files
+        that stay LFS pointers (`Worktree.lfs_missing`)."""
         parts = (*_BUILD_DIR, task_id)
         common = gitsafe.registered_gitdir(self.repo)
         build = self.repo.joinpath(*parts)
