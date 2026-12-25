@@ -16,7 +16,7 @@ import logging
 import os
 import re
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -42,6 +42,7 @@ class Endpoint:
     token_env: str | None = None
     context: int = 65_536
     max_output: int = 8_192
+    problem: str | None = None  # a wrong setting: this endpoint refuses its agents, the others work
 
 
 def parse(model: str | None) -> tuple[str, str] | None:
@@ -53,12 +54,18 @@ def parse(model: str | None) -> tuple[str, str] | None:
 
 
 def _number(e: dict, field: str, default: int, endpoint: str) -> int:
-    """One endpoint's `field` as a whole number. Text like '64k' or a list is a ConfigError naming the endpoint
-    and the field, never the file path or the value: the text reaches API replies (422) and the run log."""
+    """One endpoint's `field`: a whole number above 0, or `default` when it is not set. Anything else is a ConfigError
+    naming the endpoint and the field, never the file path or the value: the text reaches API replies and the run log."""
+    value = e.get(field)
+    if value is None:
+        return default
     try:
-        return int(e.get(field) or default)
-    except (TypeError, ValueError):
-        raise config.ConfigError(f"endpoint '{endpoint}': {field} must be a whole number") from None
+        number = int(value)
+        if isinstance(value, bool) or number <= 0 or (isinstance(value, float) and number != value):
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise config.ConfigError(f"endpoint '{endpoint}': {field} must be a whole number above 0") from None
+    return number
 
 
 def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoint]:
@@ -69,8 +76,13 @@ def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoin
             if str(e.get("token_env") or "").startswith(FORGE_ENV_PREFIX):  # that value goes to the endpoint's URL
                 log.warning("endpoint '%s': token_env may not name a %s* variable; endpoint ignored", name, FORGE_ENV_PREFIX)
                 continue
-            out[str(name)] = Endpoint(str(name), str(e["url"]).rstrip("/"), e.get("token_env"),
-                                      _number(e, "context", 65_536, str(name)), _number(e, "max_output", 8_192, str(name)))
+            ep = Endpoint(str(name), str(e["url"]).rstrip("/"), e.get("token_env"))
+            try:
+                ep = replace(ep, context=_number(e, "context", ep.context, ep.name),
+                             max_output=_number(e, "max_output", ep.max_output, ep.name))
+            except config.ConfigError as err:
+                ep = replace(ep, problem=str(err))
+            out[ep.name] = ep
     return out
 
 
@@ -92,7 +104,7 @@ def check(model: str | None, role_id: str, eps: Mapping[str, Endpoint]) -> str |
     ep = eps.get(loc[0])
     if ep is None:
         return f"unknown model endpoint '{loc[0]}'"
-    return fit_error(role_id, ep)
+    return ep.problem or fit_error(role_id, ep)
 
 
 def local_env(ep: Endpoint, model: str, environ: Mapping[str, str] | None = None) -> tuple[dict[str, str], str | None]:

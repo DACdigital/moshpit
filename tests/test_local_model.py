@@ -75,16 +75,45 @@ def test_endpoints_come_from_integrations_yaml(tmp_path):
     assert models.endpoints(tmp_path, "other") == {} and models.endpoints(None, "demo") == {}
 
 
-@pytest.mark.parametrize("field,bad", [("context", "64k"), ("context", [65_536]),
-                                       ("max_output", "8k"), ("max_output", [8_192])])
-def test_a_bad_number_in_an_endpoint_names_the_endpoint_and_field(tmp_path, field, bad):
-    from moshpit.integrations import config
-    write_cfg(tmp_path, {"box": {**BOX, field: bad}})
-    with pytest.raises(config.ConfigError) as e:
-        models.endpoints(tmp_path, "demo")
-    msg = str(e.value)
-    assert "box" in msg and field in msg, msg
-    assert "integrations.yaml" not in msg and str(tmp_path) not in msg, msg
+BAD_NUMBERS = ["64k", "", [65_536], True, False, 0, -5, "-1", 1.9, float("inf"), float("-inf"), float("nan")]
+
+
+@pytest.mark.parametrize("field", ["context", "max_output"])
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=repr)
+def test_a_wrong_number_refuses_only_its_own_endpoint(tmp_path, field, bad):
+    write_cfg(tmp_path, {"box": {**BOX, field: bad}, "good": BOX})
+    eps = models.endpoints(tmp_path, "demo")
+
+    msg = models.check("local:box/q", "lead", eps)
+
+    assert msg == f"endpoint 'box': {field} must be a whole number above 0"
+    assert models.check("local:good/q", "lead", eps) is None
+
+
+@pytest.mark.parametrize("good", [70_000, "70000", 70000.0])
+def test_a_whole_number_above_0_is_taken(tmp_path, good):
+    write_cfg(tmp_path, {"box": {**BOX, "context": good}, "unset": {"url": BOX["url"], "context": None}})
+    eps = models.endpoints(tmp_path, "demo")
+
+    assert (eps["box"].context, eps["box"].problem) == (70_000, None)
+    assert (eps["unset"].context, eps["unset"].problem) == (65_536, None)
+
+
+def test_the_project_page_names_the_wrong_endpoint(tmp_path, repo, monkeypatch):
+    write_cfg(tmp_path / "data", {"box": {**BOX, "context": float("inf")}, "good": BOX})
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        note = f.ok(client.get("/v1/projects/demo"))["model_note"]
+        assert "'box': context must be" in note and "'good'" not in note and str(tmp_path) not in note
+        good = client.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "G", "model": "local:good/q"})
+        assert good.status_code == 201, good.text
+
+        write_cfg(tmp_path / "data", {"good": BOX})
+        assert f.ok(client.get("/v1/projects/demo"))["model_note"] is None
+        (tmp_path / "data" / "integrations.yaml").write_text("demo: [")
+        broken = f.ok(client.get("/v1/projects/demo"))
+        assert broken["model_note"] is None and broken["config_error"]
 
 
 def test_a_wrong_number_gives_422_not_an_internal_error(tmp_path, repo, monkeypatch):
