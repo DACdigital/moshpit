@@ -1051,15 +1051,42 @@ class FlowService:
 
         self._bg(tell(), "autopilot notice", pid)
 
-    def on_design_turn_end(self, pid: str, run_id: str) -> None:
-        """A designer turn ended on its own: in an autonomous project the latest version, if screens were written
-        into it, is finished."""
+    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False) -> None:
+        """A designer turn ended on its own. In an autonomous project the latest version, if screens were written
+        into it and the turn had no error, is finished. With the autonomous flow on, moshpit then stops the run; a
+        version that is not finished is a failed try."""
         with self.conn() as c:
             v = design.current_version(c, pid)
-            if v and self.project(c, pid)["autonomy"] == "autonomous" and c.execute(
+            if not v or self.project(c, pid)["autonomy"] != "autonomous":
+                return
+            if not failed and c.execute(
                     "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
                     (pid, f"v{v}/%")).fetchone():
                 design.record_finished(c, pid, v, run_id)
+            if not autopilot.AUTOPILOT:
+                return
+            if not design.finished(c, pid, v):
+                why = "with an error" if failed else "without a screen"
+                autopilot.try_failed(c, pid, "design", run_id, f"the designer's turn ended {why}")
+                c.commit()
+        self._later(self._stop_designer, pid, run_id)
+
+    async def _stop_designer(self, pid: str, run_id: str) -> None:
+        mgr = self.get_mgr()
+        live = mgr.live.get((pid, run_id))
+        if live and not live.turn_active and not live.done:  # a message may have started a turn meanwhile
+            await mgr.stop(pid, run_id, by_moshpit=True)
+
+    def on_run_failed(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
+        """A run crashed or did not start: in the autonomous flow a designer's is a failed try."""
+        if not autopilot.AUTOPILOT:
+            return
+        with self.conn() as c:
+            if c.execute("SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ? AND"
+                         " a.id = ? AND a.role_id = 'designer' AND p.autonomy = 'autonomous'",
+                         (pid, agent_id)).fetchone():
+                autopilot.try_failed(c, pid, "design", run_id, reason)
+                c.commit()
 
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""

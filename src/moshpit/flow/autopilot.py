@@ -70,15 +70,10 @@ async def _design(flow: "FlowService", pid: str) -> None:
         give_up(flow, pid, step, reason, count)
         return
     try:
-        run = await flow.start_design(pid)
+        await flow.start_design(pid)  # a run that does not start counts itself (`on_run_failed`)
     except GateError as e:
         if e.code not in WAIT_CODES:
             give_up(flow, pid, step, e.message, 0)
-        return
-    if run["status"] == "failed":
-        with flow.conn() as c:
-            try_failed(c, pid, step, run["id"], f"the run did not start ({run['exit_reason']})")
-            c.commit()
 
 
 def _gate(conn: sqlite3.Connection, pid: str, version: int | None = None) -> sqlite3.Row | None:

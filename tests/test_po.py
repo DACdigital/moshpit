@@ -1,7 +1,7 @@
 """PO inbox (M5): business questions from Build agents, answers as decisions. Fake SDK, scripted agents."""
 
-import asyncio
 import threading
+from functools import partial
 
 import pytest
 
@@ -103,10 +103,9 @@ def test_autonomous_lead_answers_non_blocking_and_the_po_can_override(build):
     f.wait_task(cancel, "review")                              # non-blocking: the run went on
     gate = f.c.app.state.gate_client
     with pytest.raises(GateError) as e:                        # a question is answered, not approved
-        asyncio.run(gate.decide(q["id"], "approve", "fine", "A-01", project_id="demo"))
+        f.c.portal.call(partial(gate.decide, q["id"], "approve", "fine", "A-01", project_id="demo"))
     assert e.value.code == "ANSWER_OR_REJECT"
-    a = asyncio.run(gate.answer(q["id"], "No, keep it for 10 minutes", "short cancels are often mistakes", "A-01",
-                                project_id="demo"))
+    a = f.c.portal.call(partial(gate.answer, q["id"], "No, keep it for 10 minutes", "short cancels are often mistakes", "A-01", project_id="demo"))
     assert a["status"] == "answered" and a["decider_kind"] == "lead" and a["effects"]["decision"] == "D-1"
     d1 = po.list_decisions(f.repo)[0]
     assert d1["by"].startswith("lead (autonomous)") and d1["lead"] is True
