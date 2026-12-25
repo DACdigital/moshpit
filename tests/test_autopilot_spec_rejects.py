@@ -263,6 +263,21 @@ def test_a_planner_that_leaves_a_rejected_spec_unchanged_gets_three_tries(build,
     assert len(gave_up(f)) == 1 and planners(f) == 5  # the person's planner: theirs, not a try
 
 
+@pytest.mark.parametrize("by_lead,said", [(True, "The lead agent"), (False, "The PO")])
+def test_asking_again_names_who_rejected_the_spec(build, by_lead, said):
+    f = build
+    planned_project(f)
+    prompts = []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+    f.script.on["planner"] = planner
+    rejected(f, "R-1", by_lead)
+    steps(f)
+    assert len(prompts) == 2 and "still unchanged" in prompts[1]
+    assert f"{said} rejected the spec of R-1" in prompts[1]
+
+
 def test_a_spec_written_anew_is_no_try(build):
     f = build
     planned_project(f)

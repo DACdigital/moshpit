@@ -2901,12 +2901,14 @@ class FlowService:
     async def replan_unchanged(self, pid: str, items: list[str]) -> None:
         """Ask the planner again for the rejected specs it left as they were."""
         with self.conn() as c:
-            gates = c.execute("SELECT json_extract(payload, '$.item_id') item, decision_note note FROM approval WHERE"
-                              " project_id = ? AND gate = 'spec' AND status = 'rejected' ORDER BY rowid", (pid,))
-            notes = {r["item"]: r["note"] or "No note given." for r in gates}
+            gates = c.execute("SELECT json_extract(payload, '$.item_id') item, decision_note, decider_kind, decided_by"
+                              " FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'rejected' ORDER BY"
+                              " rowid", (pid,))
+            newest = {r["item"]: dict(r) for r in gates}
         await self._to_planner(pid, "\n\n".join(
-            f"The PO rejected the spec of {i}, and it is still unchanged. The note:\n\n{notes[i]}\n\nChange {i} only as "
-            "the note asks and send the whole plan with moshpit_plan_write." for i in items))
+            f"{self._who(newest[i])} rejected the spec of {i}, and it is still unchanged. The note:\n\n"
+            f"{newest[i]['decision_note'] or 'No note given.'}\n\nChange {i} only as the note asks and send the whole "
+            "plan with moshpit_plan_write." for i in items))
 
     def _waiting_notes(self, pid: str) -> list[list[str]]:
         """The kept notes no planner has yet, oldest first. Drops those whose run has started."""

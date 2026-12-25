@@ -225,6 +225,20 @@ def test_a_planner_that_leaves_no_plan_is_tried_three_times(build, ends):
     assert f.sql("SELECT 1 FROM stop_work") == []  # not a person's stop
 
 
+def test_after_three_tries_the_card_starts_planning_for_a_person(build):
+    f = build
+
+    async def no_plan(client, text, tools):
+        pass
+    f.script.on["planner"] = no_plan
+    three_then_give_up(f)
+    assert card(f)["replan"] is True
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: planners(f) == 4, "the planner of the person")
+    over(f)
+    assert "replan" not in card(f)
+
+
 def test_a_start_that_fails_from_the_queue_is_tried_three_times(build):
     f = build
     mgr = f.c.app.state.runs

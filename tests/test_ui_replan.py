@@ -28,3 +28,22 @@ def test_the_button_of_the_card_starts_planning(browser, served):  # noqa: F811
         assert sent.value.method == "POST"
     finally:
         close_page(page)
+
+
+def test_the_button_of_a_planning_give_up_takes_no_second_click(browser, served):  # noqa: F811
+    url, _ = served
+    page = browser.new_page()
+    try:
+        def card(route):
+            route.fulfill(json=route.fetch().json() | {"action": {k: v for k, v in CARD.items() if k != "item"}})
+        held = []
+        page.route(re.compile(rf"/v1/projects/{DEMO_ID}/next$"), card)
+        page.route(re.compile(rf"/v1/projects/{DEMO_ID}/planning/start$"), held.append)  # no answer yet
+        page.goto(f"{url}/#/p/{DEMO_ID}")
+        button = page.get_by_role("button", name="Start planning")
+        with page.expect_request("**/planning/start"):
+            button.click()
+        assert button.is_disabled() and len(held) == 1
+        held[0].fulfill(status=201, json={})
+    finally:
+        close_page(page)

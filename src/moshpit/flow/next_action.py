@@ -236,7 +236,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             not_yet = phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False
             # after a "not yet" the send-back card below says it, in the lead's words
             if not not_yet and (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
-                return act("stuck", "moshpit stopped trying", why, screen, "Open")
+                a, w = act("stuck", "moshpit stopped trying", why, screen, "Open")
+                if phase == "build":  # planning has no screen with a start of its own: the card carries the button
+                    a["replan"] = True
+                return a, w
             # a phase gate still open here is the lead's: the person's were handled above
             if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'"
                             " AND json_extract(payload, '$.phase_id') = ?", (pid, phase)).fetchone():
