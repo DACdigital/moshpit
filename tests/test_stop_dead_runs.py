@@ -517,13 +517,14 @@ def test_a_stop_of_a_queued_run_takes_it_out_of_the_queue(env):
     assert_ready_and_held(e, tid)
 
 
-def test_only_a_building_task_goes_back_to_ready(env):
+@pytest.mark.parametrize("status,owner", [("review", "A-05"), ("building", "A-06")], ids=["in review", "another agent's"])
+def test_only_a_building_task_goes_back_to_ready(env, status, owner):
     e = env
     tid = queued_run(e)
 
     async def go():
         await e.mgr.start_run("demo", "A-05", tid)
-        e.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
+        e.conn.execute("UPDATE task SET status = ?, agent_id = ? WHERE id = ?", (status, owner, tid))
         e.conn.commit()
         e.mgr.flow = SimpleNamespace(on_review_run_ended=lambda *a: told.append(a))  # a builder is no reviewer
         await e.mgr.stop("demo", "A-05.1")
@@ -531,7 +532,23 @@ def test_only_a_building_task_goes_back_to_ready(env):
     told = []
     run(go())
     assert not told
-    assert e.q("SELECT status FROM task WHERE id = ?", tid)[0]["status"] == "review"
+    task = e.q("SELECT status, agent_id FROM task WHERE id = ?", tid)[0]
+    assert (task["status"], task["agent_id"]) == (status, owner)
+
+
+def test_a_queued_reviewer_is_stopped_also_with_no_flow(env):
+    e = env
+    tid = e.task("one", "review")
+    agent = e.q("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'reviewer' ORDER BY id LIMIT 1")[0]["id"]
+    e.mgr.seats[e.mgr._seat_key(e.conn, e.agent(agent))] = {"windows": {}, "paused_until": e.now + 9999}
+
+    async def go():
+        assert (await e.mgr.start_run("demo", agent, tid))["state"] == "queued"
+        assert e.mgr.flow is None
+        await e.mgr.stop("demo", f"{agent}.1")
+
+    run(go())
+    assert not e.mgr.queue
 
 
 def test_a_queued_run_stopped_on_its_way_out_of_the_queue_leaves_its_task_ready(env):
