@@ -1,0 +1,129 @@
+"""The lead may reject the Discovery gate of an autonomous project three times in a row. Then moshpit starts no new
+round, raises no new gate, says why and waits for a person."""
+
+from functools import partial
+
+import pytest
+
+from moshpit.flow import discovery
+from moshpit.gates import approvals
+from tests.flow_env import ESTIMATE, _analyst_script, _architect_script
+from tests.test_approvals import set_rules
+from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, quiet, step,  # noqa: F401
+                                            switch_on, talk)
+
+
+def again(first):
+    """A crew script that also answers the note of a rejected gate."""
+    async def script(client, text, tools):
+        if "sent Discovery back" in text:
+            await tools.discovery_ready("fixed")
+        else:
+            await first(client, text, tools)
+
+    return script
+
+
+def notes(f):
+    return sum(1 for role, text in f.script.calls if role == "analyst" and "sent Discovery back" in text)
+
+
+def gate_of_round(f):
+    f.until(lambda: f.get("/discovery").json()["stage"] == "ready", "ready")
+    quiet(f)
+    advance(f)
+    return f.until(lambda: f.approvals("phase"), "gate")[0]["id"]
+
+
+def lead_rejects(f, aid=None):
+    aid = aid or gate_of_round(f)
+    engine = f.c.app.state.runs.gate
+    engine.flow = f.c.app.state.flow  # as the app wires it: a lead decision has the same effects as a person's
+    lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+    f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
+
+
+def count(f, phase="discovery"):
+    with f.c.app.state.flow.conn() as c:
+        return approvals.lead_rejects(c, "demo", phase)[0]
+
+
+@pytest.fixture
+def crew(flow, monkeypatch):
+    flow.script.on.update({"analyst": again(_analyst_script), "architect": again(_architect_script)})
+    autonomous(flow)
+    switch_on(monkeypatch)
+    talk(flow)
+    return flow
+
+
+def limit(f):
+    for n in (1, 2):
+        lead_rejects(f)
+        assert count(f) == n
+        f.until(lambda: notes(f) == n, "the crew got the note")
+    lead_rejects(f)
+    f.until(lambda: gave_up(f), "gave up")
+
+
+def test_the_third_reject_in_a_row_ends_the_rounds(crew):
+    f = crew
+    limit(f)
+    quiet(f)
+    advance(f)
+    assert len(gave_up(f)) == 1 and "3 times" in gave_up(f)[0] and "last round" in gave_up(f)[0]
+    assert notes(f) == 2 and len(gates(f)) == 3 and count(f, "design") == 0
+    card = f.get("/next").json()["action"]
+    assert card["title"] == "moshpit stopped trying" and "3 times" in card["detail"]
+    f.until(lambda: any("3 times" in t for r, t in f.script.calls if r == "lead"), "lead told")
+    # something written in Discovery does not end this give-up: only a person does
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        discovery.write_estimate(c, flow.bus, flow.project(c, "demo"), ESTIMATE, actor_type="agent", actor_id="A-02")
+    step(f)
+    assert len(gave_up(f)) == 1 and len(gates(f)) == 3
+
+
+def test_a_persons_send_back_starts_the_count_again(crew):
+    f = crew
+    limit(f)
+    f.ok(f.post("/discovery/send-back", {"note": "Keep it small"}), 201)
+    assert count(f) == 0
+    assert gate_of_round(f) and len(gates(f)) == 4
+
+
+def test_a_person_may_still_sign_and_is_not_overruled(crew):
+    f = crew
+    limit(f)
+    f.ok(f.post("/discovery/sign"), 201)
+    step(f)
+    assert len(gave_up(f)) == 1 and [g["status"] for g in gates(f)].count("open") == 1
+
+
+def test_a_persons_no_does_not_count(crew):
+    f = crew
+    lead_rejects(f)
+    f.until(lambda: notes(f) == 1, "note")
+    f.ok(f.decide(gate_of_round(f), "reject", note="No"))
+    assert count(f) == 0
+
+
+@pytest.mark.parametrize("off", ["switch off", "supervised"])
+def test_without_the_flow_every_reject_starts_a_round(flow, monkeypatch, off):
+    f = flow
+    f.script.on.update({"analyst": again(_analyst_script), "architect": again(_architect_script)})
+    with f.c.app.state.flow.conn() as c:  # the lead decides the gate in both cases
+        set_rules(c, "demo", ("phase", "lead", None, None), autonomy="supervised" if off == "supervised" else "autonomous")
+        c.commit()
+    if off == "supervised":
+        switch_on(monkeypatch)
+    talk(f)
+    for n in (1, 2, 3):
+        if not f.approvals("phase"):
+            f.until(lambda: f.get("/discovery").json()["stage"] == "ready", "ready")
+            quiet(f)
+            if not f.approvals("phase"):
+                f.ok(f.post("/discovery/sign"), 201)
+        lead_rejects(f, f.approvals("phase")[0]["id"])
+        f.until(lambda: notes(f) == n, "the crew got the note")
+    assert gave_up(f) == []
