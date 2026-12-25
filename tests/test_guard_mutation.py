@@ -236,8 +236,8 @@ FILES = {"both": "Ledger().post(1)", "none": "reposted()", "often": "post(); pos
 @pytest.mark.parametrize(("cap", "names", "expected"), [
     (3, {"post", "Ledger"}, ["both", "often", "once"]),
     (3, {"Ledger"}, ["both", "none", "often"]),
-    (6, {"Ledger"}, ["both", "none", "often", "once", "spare", "zlate"]),
-    (7, {"Ledger"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (6, {"reposted"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (7, {"reposted"}, ["both", "none", "often", "once", "spare", "zlate"]),
     (3, {"nowhere"}, ["both", "none", "often", "once", "spare", "zlate"]),
     (3, set(), ["both", "none", "often", "once", "spare", "zlate"]),
 ], ids=["ranked and cut", "few name it: filled up to the cap", "as many as the cap", "fewer than the cap",
