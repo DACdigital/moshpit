@@ -92,6 +92,18 @@ def test_a_question_of_an_ended_run_says_so(serve, browser, role, batch, plain, 
         close_page(page)
 
 
+def test_a_planners_business_question_of_an_ended_run_says_so(serve, browser):  # noqa: F811
+    url, path, _ = serve([])
+    raise_po(path, "planner", blocking=False)
+    end_the_asking_run(path, "planner")
+    page = browser.new_page()
+    try:
+        page.goto(f"{url}/p/{DEMO_ID}/inbox")
+        page.locator("article.pass").get_by_text("The planner's run has ended. A different answer starts it again.").wait_for()
+    finally:
+        close_page(page)
+
+
 def test_a_question_the_lead_holds_says_nothing_about_a_wait(serve, browser):  # noqa: F811
     url, path, _ = serve([])
     raise_po(path, "analyst", blocking=True)

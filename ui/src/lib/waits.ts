@@ -10,8 +10,8 @@ export function waitLine(a: Approval, d: ProjectDetail | null): string | null {
   if (!asks || a.status !== 'open' || a.mode !== 'human') return null
   const role = d?.agents.find((x) => x.id === a.agent_id)?.role_id
   if (a.asker_gone) {
-    // only a numbered question reaches the next planner (stuck_answered in flow/service.py)
-    return role === 'planner' && a.gate === 'stuck' && p.number
+    // a PO question and a numbered one reach the next planner, a plain moshpit_ask does not (flow/service.py)
+    return role === 'planner' && (a.gate === 'question' || p.number)
       ? "The planner's run has ended. A different answer starts it again."
       : `The run that asked has ended. ${KEPT}`
   }
