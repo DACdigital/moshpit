@@ -8,6 +8,7 @@ from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.conftest import init_repo
 from tests.test_approvals import LEAD, set_rules
+from tests.raised_gates import open_gate
 
 DEV = "A-05"
 NOT_CLASSIFIED = "not classified"
@@ -148,11 +149,13 @@ def test_the_queue_counts_the_questions_an_agent_seat_decided(flow_env):
     assert count() == 2                                           # a human answer is not the crew's
     f.ok(f.post(f"/approvals/{rejected['id']}/reverse", {"note": "the PO overrules"}))
     assert count() == 1                                           # overruled by the human: no longer the crew's
-    tool = f.ok(f.post("/approvals", {"gate": "risky", "title": "Allow Bash(ls)", "agent_id": "A-06", "action": "Bash(ls)"}), 201)
+    tool = open_gate(f.c.app, gate="risky", title="Allow Bash(ls)", agent_id="A-06", action="Bash(ls)")
     asyncio.run(gate.decide(tool["id"], "reject", "not needed", "A-01", project_id="demo"))
     assert tool["mode"] == "lead" and count() == 1                # a rejected tool approval is not a question
-    stuck = f.ok(f.post("/approvals", {"gate": "stuck", "title": "Q", "agent_id": "A-06",
-                                       "payload": {"question": "Which port?", "kind": "how"}}), 201)
+    stuck = open_gate(f.c.app, gate="stuck",
+                      title="Q",
+                      agent_id="A-06",
+                      payload={"question": "Which port?", "kind": "how"})
     asyncio.run(gate.answer(stuck["id"], "8080", "the plan says so", "A-01", project_id="demo"))
     assert stuck["mode"] == "lead" and count() == 2               # a numbered batch question is
 
@@ -161,8 +164,8 @@ def test_the_queue_counts_the_questions_an_agent_seat_decided(flow_env):
 QUESTION_PATHS = [
     ("moshpit_ask", "stuck", {"question": "Which index?", "options": [], "recommendation": None}),
     ("AskUserQuestion", "stuck", {"questions": [{"question": "Which index?", "options": []}]}),
-    ("question gate through POST /approvals", "question", {"question": "Which index?"}),
-    ("stuck gate through POST /approvals", "stuck", {"question": "Which index?"}),
+    ("question gate with a question", "question", {"question": "Which index?"}),
+    ("stuck gate with a question", "stuck", {"question": "Which index?"}),
     ("question gate without a text", "question", {}),
 ]
 
@@ -202,11 +205,15 @@ def test_a_caller_cannot_set_the_human_reason_or_an_unknown_kind(conn, pid, kind
 
 def test_post_approvals_stores_neither_a_sent_reason_nor_an_unknown_kind(flow_env):
     f = flow_env
-    a = f.ok(f.post("/approvals", {"gate": "question", "title": "Q", "agent_id": "A-06",
-                                   "payload": {"question": "Which index?", "kind": 123, "human_reason": "x"}}), 201)
+    a = open_gate(f.c.app, gate="question",
+                  title="Q",
+                  agent_id="A-06",
+                  payload={"question": "Which index?", "kind": 123, "human_reason": "x"})
     assert a["payload"]["kind"] is None and a["payload"]["human_reason"] == NOT_CLASSIFIED and a["mode"] == "human"
-    b = f.ok(f.post("/approvals", {"gate": "question", "title": "Q", "agent_id": "A-06",
-                                   "payload": {"question": "Which index?", "kind": "how", "human_reason": "x"}}), 201)
+    b = open_gate(f.c.app, gate="question",
+                  title="Q",
+                  agent_id="A-06",
+                  payload={"question": "Which index?", "kind": "how", "human_reason": "x"})
     assert b["mode"] == "lead" and b["payload"]["kind"] == "how" and "human_reason" not in b["payload"]
 
 

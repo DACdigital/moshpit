@@ -86,7 +86,7 @@ def test_a_question_without_a_kind_key_goes_to_the_human(conn, pid):
 @pytest.mark.parametrize("extra", [{}, {"blocking": True}], ids=["plain", "blocking"])
 @pytest.mark.parametrize("kind", [*AGENT_KINDS, *RESERVED, NOT_CLASSIFIED, "HOW", "", None, 7, ["how"]])
 def test_a_kind_alone_decides_who_may_decide_even_without_a_question_text(conn, pid, gate, extra, kind):
-    """A gate raised straight through POST /approvals can carry a kind and no question key."""
+    """A gate raised with its caller's own payload can carry a kind and no question key."""
     set_rules(conn, pid, (gate, "lead", None, None), autonomy="supervised")
     agent_may = kind in AGENT_KINDS
     for decider_kind, decider_id, more in (("lead", LEAD, {}), ("mcp", "ext", {"reason": "r"})):
