@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import commands
+from moshpit import audit, commands
 from moshpit.events import EventBus
 from moshpit.flow import next_action
 from moshpit.gates import approvals, questions, tasks
@@ -162,17 +162,51 @@ def test_the_table_lists_every_card_kind_next_action_can_return():
     assert kinds == set(CARD_CASES) | NOT_REACHED
 
 
+# cards of the home screen whose button does the thing itself: kind -> what it does
+DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan", "setup": "sync", "draft_spec": "spec_gate"}
+
+
+def assert_the_card_can_be_acted_on(act):
+    """Every "your move" card has a way to do it: a button that does it (`do`), a screen to open, or the words that
+    make the page show the "Show the command" button."""
+    if act.get("do"):
+        assert act["primary"]
+    elif act["screen"] is None:
+        assert act["primary"] is None and "Commands to review" in act["detail"]
+    else:
+        assert act["screen"] != "home" and act["primary"]
+
+
 @pytest.mark.parametrize("kind", sorted(CARD_CASES))
-def test_a_card_button_never_leads_to_the_screen_the_card_is_shown_on(conn, pid, kind):
+def test_every_card_that_is_your_move_can_be_acted_on(conn, pid, kind):
     setup, _ = CARD_CASES[kind]
     setup(conn)
     conn.commit()
+    card = next_action.compute(conn, pid)
+    act = card["action"]
+    assert act["kind"] == kind and card["waiting_on"] == "you"
+    assert_the_card_can_be_acted_on(act)
+    assert act.get("do") == DOES.get(kind)
+
+
+def test_a_setup_card_with_a_command_to_accept_leads_to_it(conn, pid):
+    clear(conn, "test")
+    commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
+    conn.commit()
     act = next_action.compute(conn, pid)["action"]
-    assert act["kind"] == kind
-    if act["screen"] is None:
-        assert act["primary"] is None  # no other screen: no button
-    else:
-        assert act["screen"] != "home" and act["primary"]
+    assert act["kind"] == "setup" and "do" not in act
+    assert_the_card_can_be_acted_on(act)
+
+
+def test_planning_that_moshpit_gave_up_on_can_be_started_by_a_person(conn, pid, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+    conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    audit.record(conn, "demo", "autopilot gave up", "autopilot", "planning", {"reason": "the planner failed"},
+                 actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+    act = next_action.compute(conn, pid)["action"]
+    assert (act["kind"], act["do"], act["primary"]) == ("stuck", "plan", "Start planning")
+
 
 
 def test_a_stuck_task_ranks_above_a_task_that_is_only_stalled(conn, pid):

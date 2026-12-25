@@ -408,7 +408,28 @@ def test_a_draft_spec_that_blocks_tasks_raises_a_card_with_the_count(flow):
     write(f, "UPDATE task SET status = 'spec' WHERE project_id = 'demo'")
     card = draft_card(f)
     assert card and "R-1" in card["title"] and card["count"] == 3  # its own task and the two that wait for it
-    assert card["screen"] == "spec-review" and card["item"] == "R-1"
+    assert card["screen"] == "spec-review" and card["item"] == "R-1" and card["do"] == "spec_gate"
+
+
+def test_asking_for_a_draft_spec_puts_it_on_spec_review_and_approving_frees_the_tasks(flow):
+    f = flow
+    ready_task(f, TWO_ITEMS)
+    stop_live_runs(f)
+    write(f, "UPDATE spec SET status = 'draft' WHERE project_id = 'demo' AND item_id = 'R-1'")
+    write(f, "UPDATE approval SET status = 'withdrawn' WHERE project_id = 'demo' AND gate = 'spec'")
+    write(f, "UPDATE task SET status = 'spec' WHERE project_id = 'demo' AND item_id = 'R-1'")
+    f.ok(f.post("/specs/R-1/ask"), 201)
+    [item] = f.get("/spec-review").json()["items"]
+    assert item["item_id"] == "R-1" and draft_card(f) is None
+    assert f.post("/specs/R-1/ask").status_code == 409  # asked for already
+    f.ok(f.decide(item["approval_id"], "approve"))
+    assert f.task(f.sql("SELECT id FROM task WHERE item_id = 'R-1'")[0]["id"])["status"] != "spec"
+
+
+@pytest.mark.parametrize("item,status", [("R-9", 404), ("R-1", 409)], ids=["no-such-spec", "approved"])
+def test_only_a_draft_spec_can_be_asked_for(flow, item, status):
+    ready_task(flow, TWO_ITEMS)
+    assert flow.post(f"/specs/{item}/ask").status_code == status
 
 
 def test_no_card_when_the_spec_is_approved(flow):
