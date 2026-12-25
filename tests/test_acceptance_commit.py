@@ -1,10 +1,13 @@
 """A scenarios write and its commit are one step (as for the discovery sources): when the commit fails, the scenario
 file comes back as it was and nothing is left behind. The commit fails for real: a pre-commit hook that exits 1."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from moshpit import db
 from moshpit.flow import acceptance
+from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 
@@ -70,3 +73,33 @@ def test_a_failed_commit_puts_back_the_earlier_scenario_file(repo, conn):
     assert path.read_bytes() == earlier
     assert run_git(repo, "status", "--porcelain") == ""
     assert _status(conn) == "writing"
+
+
+def _lock_is_free():
+    """Asked from another thread: the lock is reentrant, so its own holder would always get it."""
+    def take():
+        got = REPO_LOCK.acquire(blocking=False)
+        if got:
+            REPO_LOCK.release()
+        return got
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(take).result()
+
+
+def test_a_second_writer_waits_until_a_failed_write_is_put_back(repo, conn, monkeypatch):
+    """The repo lock covers the commit and the putting back, so no other writer can come between them."""
+    _prepare(conn, repo)
+    free = []
+
+    def failing_commit(*args):
+        free.append(_lock_is_free())
+        raise GateError(500, "GIT_FAILED", "commit failed")
+
+    def restore(*args):
+        free.append(_lock_is_free())
+
+    monkeypatch.setattr(acceptance, "commit_paths", failing_commit)
+    monkeypatch.setattr(acceptance, "restore_file", restore)
+    with pytest.raises(GateError):
+        _write(repo, conn)
+    assert free == [False, False]
