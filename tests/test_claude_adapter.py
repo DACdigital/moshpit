@@ -471,7 +471,7 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
     # no fetch or pull, anywhere in a chain; the reason says to merge the local main
     for cmd in ("git fetch origin", "cd sub && git fetch", "git -C . pull --rebase", "git remote add up x"):
         out = bash(cmd)["hookSpecificOutput"]
-        assert out["permissionDecision"] == "deny" and "git merge main" in out["permissionDecisionReason"], cmd
+        assert out["permissionDecision"] == "deny" and "merge main into your branch" in out["permissionDecisionReason"], cmd
     assert bash("git rebase main") == {"continue_": True}
     from moshpit.workers.claude import bash_reads_denied
     data = str(Path.home() / ".moshpit")

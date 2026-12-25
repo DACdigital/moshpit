@@ -21,7 +21,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
+from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
@@ -989,12 +989,37 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "design")
-            if design.current_version(c, pid):
+            v = design.current_version(c, pid)
+            if v and (design.finished(c, pid, v) or design.gated(c, pid, v)
+                      or self.get_mgr().role_busy(pid, "designer", or_idle=True)):
                 raise GateError(409, "DESIGN_STARTED", "the design already has a version; use request-changes for the next one")
-            design._ensure_row(c, pid, 1)
+            design._ensure_row(c, pid, v or 1)
             c.commit()
-            prompt = self.designer_prompt(c, p, version=1)
+            prompt = self.designer_prompt(c, p, version=v or 1)
         return await self._start(pid, "designer", prompt)
+
+    def on_design_turn_end(self, pid: str, run_id: str) -> None:
+        """A designer turn ended on its own: in an autonomous project the latest version, if screens were written
+        into it, is finished."""
+        with self.conn() as c:
+            v = design.current_version(c, pid)
+            if v and self.project(c, pid)["autonomy"] == "autonomous" and c.execute(
+                    "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
+                    (pid, f"v{v}/%")).fetchone():
+                design.record_finished(c, pid, v, run_id)
+
+    def autonomy_switched(self, pid: str) -> None:
+        """A person made the project autonomous: screens nobody is working on count as finished."""
+        with self.conn() as c:
+            p = self.project(c, pid)
+            v = design.current_version(c, pid)
+            if p["current_phase"] != "design" or not v or not design.read_screens(p["repo_path"], v):
+                return
+            if not self.get_mgr().role_busy(pid, "designer"):
+                run = c.execute("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                                " WHERE r.project_id = ? AND a.role_id = 'designer' ORDER BY r.created_at DESC, r.rowid DESC"
+                                " LIMIT 1", (pid,)).fetchone()
+                design.record_finished(c, pid, v, run["id"] if run else "")
 
     async def design_write(self, pid: str, agent_id: str, screen: str, html: str, title: str | None) -> str:
         def work() -> dict:
@@ -1352,6 +1377,7 @@ class FlowService:
             tasks.publish_task(self.bus, pid, task)
         if out["code"] in task_push.DONE:  # the merge gate can be open already
             self.ready_held(pid, tid)
+            self._look_at_github(pid)
 
     def ready_held(self, pid: str, tid: str) -> None:
         """Take the pull request out of draft if the merge gate is open, in the background. Refused by a stop: a held step."""
@@ -1373,11 +1399,43 @@ class FlowService:
         if task:
             tasks.publish_task(self.bus, pid, task)
 
+    # GitHub's main ---------------------------------------------------------------------------
+
+    def _look_at_github(self, pid: str) -> None:
+        self._spawn(self._take_github_main(pid), ("github_main_held", [pid]))
+
+    def github_main_held(self, pid: str) -> None:
+        """The held step of a look at GitHub's main. In the background, as `push_held`."""
+        with self.conn() as c:
+            self._refuse_held(stops.holds_posts(c, pid))
+        self._look_at_github(pid)
+
+    async def _take_github_main(self, pid: str) -> None:
+        def work() -> tuple[dict | None, bool]:
+            with self.conn() as c:
+                p = self.project(c, pid)
+                before = github_main.on_page(c, p)
+                out = github_main.take(c, p, stopping=self._stopping)
+                return out, github_main.on_page(c, p) != before
+        async with self._push_locks[pid]:
+            out, changed = await _in_daemon_thread(work)
+        if out is None:
+            return
+        self._refuse_held(out["outcome"] == "held")
+        if changed:
+            publish(self.bus, pid, "push", outcome=out["outcome"], code=out["code"])
+
+    async def _look_at_every_main(self) -> None:
+        with self.conn() as c:
+            pids = [r["id"] for r in c.execute("SELECT id FROM project")]
+        for pid in pids:
+            self._look_at_github(pid)
+
     async def stop_pushes(self) -> None:
         """The server stops: the git call of a push is killed, and the push is stored for the next start. One whose commit
         was not read yet is not stored: the next run of the task takes the branch over and pushes."""
         self._stopping.set()
-        pushes = [t for t in self.background if getattr(t.get_coro(), "__name__", "") == "_push_task"]
+        pushes = [t for t in self.background if getattr(t.get_coro(), "__name__", "") in ("_push_task", "_take_github_main")]
         if pushes:
             await asyncio.wait(pushes, timeout=PUSH_STOP_S)
 
@@ -1766,6 +1824,7 @@ class FlowService:
 
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
+        self._later(self._look_at_every_main)
 
     async def _after_run_end(self) -> None:
         await self.drain_start_queue()
