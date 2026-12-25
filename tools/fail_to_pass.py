@@ -21,7 +21,7 @@ A skipped test did not run. Skipped on base and on head: listed as "not run here
 green. Skipped on one side only: suspect, unless it fails on head. An expected failure (xfail) is not a skip.
 A test file that runs longer than 300 s (env FAIL_TO_PASS_FILE_TIMEOUT) is cut off; its tests get "error (hang)".
 Granularity: a test function, with all its parametrized cases. A test counts as failed on base if any case failed,
-and as skipped only if every case was skipped.
+and as skipped only if every case was skipped. If only some cases were skipped, a line in the report says so.
 """
 
 import argparse
@@ -175,8 +175,10 @@ def skip_reason(skip: ET.Element, whole_module: bool) -> str:
     return first_line(reason.removeprefix("Skipped: "))
 
 
-def parse_result(xml: Path, ids: list[str]) -> dict[str, tuple[str, str]]:
-    out: dict[str, tuple[str, str]] = {}
+def parse_result(xml: Path, ids: list[str]) -> dict[str, tuple[str, ...]]:
+    """id -> (outcome, detail), and the reason of a skipped case as a third item if other cases of the test ran."""
+    out: dict[str, tuple[str, ...]] = {}
+    case_skips: dict[str, str] = {}
     whole_files: dict[str, tuple[str, str]] = {}  # modules that did not collect, or skipped as a whole
     for case in ET.parse(xml).getroot().iter("testcase"):
         bad = case.find("failure")
@@ -194,6 +196,7 @@ def parse_result(xml: Path, ids: list[str]) -> dict[str, tuple[str, str]]:
                 continue
             nid = case_to_id(classname, name)
             if skip is not None:
+                case_skips[nid] = skip_reason(skip, False)
                 out.setdefault(nid, ("skipped", skip_reason(skip, False)))
             elif out.get(nid, ("skipped", ""))[0] == "skipped":  # a case that ran counts over a skipped one
                 out[nid] = ("passed", "")
@@ -209,6 +212,8 @@ def parse_result(xml: Path, ids: list[str]) -> dict[str, tuple[str, str]]:
             out[i] = whole_files[f]
         elif i not in out:
             out[i] = ("error", "no result (not collected)")
+        if i in case_skips and out[i][0] != "skipped":
+            out[i] = (*out[i], case_skips[i])
     return out
 
 
@@ -256,7 +261,11 @@ def build_report(mb: str, rows: list[dict], exempt: dict[str, str], note: str = 
     for i in unused:
         lines.append(f"- Exemption not used (no such changed test): `{i}`: {exempt[i]}")
     for r in not_run:
-        lines.append(f"- Not run here: `{r['id']}`: {r['head'][1]}")
+        lines.append(f"- Not run here: `{r['id']}`: {r['head'][1]} (check that it ran in the tests job)")
+    for r in rows:
+        reasons = [r[side][2] for side in ("head", "base") if len(r[side]) > 2]
+        if reasons:
+            lines.append(f"- Some cases not run here: `{r['id']}`: {reasons[0]} (check that they ran in the tests job)")
     for r in imports:
         lines.append(f"- Fails by import on base: `{r['id']}` ({r['base'][1]}). The test needs a name that is new in this PR. A reviewer must look.")
     for r in suspect:

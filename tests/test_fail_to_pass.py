@@ -348,7 +348,8 @@ def test_a_test_skipped_on_both_sides_is_listed_as_not_run_and_the_check_stays_g
     code, out = check(repo, capsys)
     assert code == 0, out
     assert "| `tests/test_calc.py::test_maybe` | skipped | skipped |" in out
-    assert "- Not run here: `tests/test_calc.py::test_maybe`: no browser here" in out
+    assert "- Not run here: `tests/test_calc.py::test_maybe`: no browser here (check that it ran in the tests job)" in out
+    assert "Some cases not run here" not in out
     assert "2 tests; 1 failed on base; 0 suspect; 0 fail by import; 0 exempt; 0 fail on head; 1 not run here." in out
 
 
@@ -420,6 +421,27 @@ def test_a_parametrized_test_with_a_case_that_ran_is_judged_by_that_case(repo, c
     code, out = check(repo, capsys)
     assert code == 0, out
     assert "| `tests/test_calc.py::test_cases` | failed (good) | passed |" in out
+    assert "- Some cases not run here: `tests/test_calc.py::test_cases`: unconditional skip (check that they ran" in out
+
+
+def test_a_failed_case_stays_failed_when_a_later_case_passes(repo, capsys):
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [2, 0], ids=['two', 'zero'])\n"
+            "def test_cases(b):\n    assert add(1, b) == 1 + b\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "| `tests/test_calc.py::test_cases` | failed (good) | passed |" in out
+    assert "Some cases not run here" not in out
+
+
+def test_a_case_that_failed_on_base_and_is_skipped_on_head_is_named(repo, capsys):
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [2, 0], ids=['two', 'zero'])\n"
+            "def test_cases(b):\n    if add(1, b) == 3:\n        pytest.skip('needs a browser')\n"
+            "    assert add(1, b) == 1 + b\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "- Some cases not run here: `tests/test_calc.py::test_cases`: needs a browser" in out
 
 
 def test_an_expected_failure_ran_so_it_is_not_reported_as_skipped(repo, capsys):
