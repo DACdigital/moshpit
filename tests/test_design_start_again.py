@@ -1,5 +1,6 @@
 """Start on an existing design version, and a switch to autonomous."""
 
+import asyncio
 import threading
 
 import pytest
@@ -17,7 +18,7 @@ def test_start_is_refused_while_a_designer_is_still_starting(flow):
     turn_over(f)
     stop(f, run)
     feasibility_asked(f)  # the saved screen asks the architect in the background: its run must not take the hold
-    release, reached, out = threading.Event(), threading.Event(), []
+    release, reached, waiting, out, again = threading.Event(), threading.Event(), threading.Event(), [], []
     real = mgr.adapter.check
 
     async def held(seat):
@@ -26,17 +27,27 @@ def test_start_is_refused_while_a_designer_is_still_starting(flow):
             await hold_open(release)
         return await real(seat)
 
+    class StepLock(asyncio.Lock):  # says when a second step of the project has to wait for the first
+        async def acquire(self):
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
     mgr.auth_check, mgr.adapter.check = True, held
-    t = threading.Thread(target=lambda: out.append(f.post("/design/start").status_code))
-    t.start()
+    f.c.app.state.flow.step_locks["demo"] = StepLock()
+    first = threading.Thread(target=lambda: out.append(f.post("/design/start").status_code))
+    second = threading.Thread(target=lambda: again.append(f.post("/design/start")))
+    first.start()
     try:
         assert reached.wait(WAIT_S)
-        r = f.post("/design/start")
-        assert r.status_code == 409 and r.json()["error"]["code"] == "DESIGN_STARTED", r.text
+        second.start()
+        f.until(lambda: waiting.is_set() or again, "the second start is refused or waits")
     finally:
         release.set()
-        t.join(WAIT_S)
+        first.join(WAIT_S)
+    second.join(WAIT_S)
     assert out == [201]
+    assert again[0].status_code == 409 and again[0].json()["error"]["code"] == "DESIGN_STARTED", again[0].text
 
 
 def test_start_works_again_on_a_version_that_was_not_finished(flow):
