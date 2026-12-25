@@ -1,6 +1,7 @@
 """In an autonomous project moshpit records when the designer has finished a version; Start works again on a
 version that was not finished."""
 
+import asyncio
 import json
 
 import pytest
@@ -42,6 +43,13 @@ def start(f):
 
 def turn_over(f, status="waiting"):
     f.until(lambda: designer(f) == status, f"designer {status}")
+
+
+def turn_ended(f, run):
+    """The turn end of `run` is handled: an open question or a rate limit pause changes the status before it."""
+    mgr = f.c.app.state.runs
+    f.until(lambda: not mgr.live[("demo", run)].turn_active, "turn ended")
+    f.c.portal.call(asyncio.sleep, 0)  # the loop is past the handler
 
 
 def stop(f, run):

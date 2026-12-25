@@ -1,12 +1,13 @@
-"""A turn a person cut records no finished design version."""
+"""A turn that did not end on its own records no finished design version."""
 
 import asyncio
+import sqlite3
 import threading
 
 import pytest
 
-from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop  # noqa: F401  (flow is a fixture)
-from tests.waiting import hold_open
+from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop, turn_ended  # noqa: F401  (flow is a fixture)
+from tests.waiting import hold_open, until_async
 
 
 @pytest.mark.parametrize("cut", ["interrupt", "redirect"])
@@ -89,3 +90,85 @@ def test_an_interrupt_between_turns_does_not_void_the_next_one(flow):
     f.ok(f.post(f"/runs/{run}/interrupt"), 202)
     f.ok(f.post(f"/runs/{run}/messages", {"text": "draw now"}), 202)
     f.until(lambda: markers(f), "marked")
+
+
+@pytest.mark.parametrize("how", ["stop", "kill", "shutdown"])
+def test_a_turn_moshpit_ended_early_marks_nothing(flow, how):
+    f = flow
+    autonomous(f)
+    held = []
+
+    async def slow(client, text, tools):
+        await draws(client, text, tools)
+        held.append(text)
+        await until_async(lambda: client.interrupted, "interrupted")
+
+    f.script.on["designer"] = slow
+    run = start(f)
+    assert f.until(lambda: held, "turn held")
+    if how == "stop":
+        stop(f, run)
+    elif how == "kill":
+        assert f.c.post("/v1/stop-all").status_code == 200
+    else:
+        f.c.portal.call(f.c.app.state.runs.stop_all)
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE id = ? AND project_id = 'demo' AND ended_at IS NOT NULL", run),
+            "run ended")
+    assert markers(f) == []
+
+
+class BusyOnce(dict):
+    """A turn end whose handling meets a busy database part way, once."""
+
+    busy = True
+
+    def get(self, key, default=None):
+        if key == "context" and self.busy:
+            self.busy = False
+            raise sqlite3.OperationalError("database is locked")
+        return super().get(key, default)
+
+
+def test_a_cut_turn_stays_cut_when_its_turn_end_is_handled_again(flow):
+    f = flow
+    autonomous(f)
+    mgr = f.c.app.state.runs
+    mgr.db_retry_s = 0
+    held, seen = [], []
+    real = mgr.adapter.events
+
+    async def events(handle):  # the adapter is the boundary: the designer's turn end meets the busy database
+        async for ev in real(handle):
+            if ev.kind == "turn_end" and held:
+                ev.data = BusyOnce(ev.data)
+                seen.append(ev.data)
+            yield ev
+
+    async def slow(client, text, tools):
+        await draws(client, text, tools)
+        held.append(text)
+        await until_async(lambda: client.interrupted, "interrupted")
+
+    mgr.adapter.events = events
+    f.script.on["designer"] = slow
+    run = start(f)
+    assert f.until(lambda: held, "turn held")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    turn_over(f)
+    assert seen and not seen[0].busy
+    assert markers(f) == []
+
+
+def test_a_turn_with_an_unanswered_question_marks_nothing(flow):
+    f = flow
+    autonomous(f)
+    f.c.app.state.runs.ask_wait_s = 0.01
+
+    async def asks(client, text, tools):
+        await draws(client, text, tools)
+        await tools.ask("Which grid?", ["a", "b"], "a")
+
+    f.script.on["designer"] = asks
+    run = start(f)
+    turn_ended(f, run)
+    assert markers(f) == []

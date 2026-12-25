@@ -4,7 +4,8 @@ import threading
 
 import pytest
 
-from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop  # noqa: F401  (flow is a fixture)
+from tests.fakes import rate_limit_msg
+from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop, turn_ended  # noqa: F401  (flow is a fixture)
 from tests.waiting import WAIT_S, hold_open
 
 
@@ -78,7 +79,7 @@ def test_switching_to_autonomous_marks_a_version_with_screens(flow):
     assert markers(f) == [("v1", run)]
 
 
-@pytest.mark.parametrize("busy", ["in a turn", "waiting for the PO", "queued"])
+@pytest.mark.parametrize("busy", ["in a turn", "waiting for the PO", "queued", "rate limit pause", "open ask"])
 def test_switching_while_the_designer_works_marks_nothing(flow, busy):
     f = flow
     release = threading.Event()
@@ -89,12 +90,28 @@ def test_switching_while_the_designer_works_marks_nothing(flow, busy):
             await hold_open(release)
         elif busy == "waiting for the PO":
             await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True)
+        elif busy == "open ask":
+            await tools.ask("Which grid?", ["a", "b"], "a")
 
     f.script.on["designer"] = works
+    if busy == "rate limit pause":
+        script = f.sdk.behavior
+
+        async def limited(client, text):
+            async for m in script(client, text):
+                if type(m).__name__ == "ResultMessage":
+                    yield rate_limit_msg(status="rejected")
+                yield m
+
+        f.sdk.behavior = limited
+    elif busy == "open ask":
+        f.c.app.state.runs.ask_wait_s = 0.01
     run = start(f)
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'wrote mockup'"), "screen")
     if busy == "waiting for the PO":
         turn_over(f, "paused")
+    elif busy in ("rate limit pause", "open ask"):
+        turn_ended(f, run)
     elif busy == "queued":
         turn_over(f)
         stop(f, run)
