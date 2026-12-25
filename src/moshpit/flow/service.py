@@ -1039,6 +1039,7 @@ class FlowService:
             "design": ("the design", "It waits for the person's start."),
             "design_gate": ("the design gate", "It waits for the person to approve the design or ask for changes; a"
                                                " gate rule that refuses it must change first."),
+            "planning": ("the planning", "It waits for the person's start."),
         }[step]
 
         async def tell() -> None:
@@ -1065,24 +1066,41 @@ class FlowService:
                 why = "with an error" if failed else "without a screen"
                 autopilot.try_failed(c, pid, "design", run_id, f"the designer's turn ended {why}")
                 c.commit()
-        self._later(self._stop_designer, pid, run_id)
+        self._later(self._stop_idle_run, pid, run_id)
 
-    async def _stop_designer(self, pid: str, run_id: str) -> None:
+    def on_planner_turn_end(self, pid: str, run_id: str, *, failed: bool = False) -> None:
+        """A planner turn ended on its own. In an autonomous project in Build that still has no plan, that is a failed
+        try and moshpit stops the run."""
+        if not autopilot.AUTOPILOT:
+            return
+        with self.conn() as c:
+            p = self.project(c, pid)
+            if p["autonomy"] != "autonomous" or p["current_phase"] != "build" or autopilot.planned(c, pid):
+                return
+            why = "with an error" if failed else "without a plan"
+            autopilot.try_failed(c, pid, "planning", run_id, f"the planner's turn ended {why}")
+            c.commit()
+        self._later(self._stop_idle_run, pid, run_id)
+
+    async def _stop_idle_run(self, pid: str, run_id: str) -> None:
         mgr = self.get_mgr()
         live = mgr.live.get((pid, run_id))
         if live and not live.turn_active and not live.done:  # a message may have started a turn meanwhile
             await mgr.stop(pid, run_id, by_moshpit=True)
 
     def on_run_failed(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
-        """A run crashed or did not start: in the autonomous flow a designer's is a failed try."""
+        """A run crashed or did not start: in the autonomous flow a designer's or a planner's is a failed try."""
         if not autopilot.AUTOPILOT:
             return
         with self.conn() as c:
-            if c.execute("SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ? AND"
-                         " a.id = ? AND a.role_id = 'designer' AND p.autonomy = 'autonomous'",
-                         (pid, agent_id)).fetchone():
+            row = c.execute("SELECT a.role_id FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ?"
+                            " AND a.id = ? AND p.autonomy = 'autonomous'", (pid, agent_id)).fetchone()
+            role = row and row["role_id"]
+            if role == "designer":
                 autopilot.try_failed(c, pid, "design", run_id, reason)
-                c.commit()
+            elif role == "planner" and not autopilot.planned(c, pid):  # with a plan there is no step to count for
+                autopilot.try_failed(c, pid, "planning", run_id, reason)
+            c.commit()
 
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""
@@ -1327,7 +1345,12 @@ class FlowService:
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
-        return await self._start(pid, "planner", "\n".join(prompt))
+        run = await self._start(pid, "planner", "\n".join(prompt))
+        if stops.asked():
+            with self.conn() as c:
+                autopilot.person_started_planning(c, pid, self.actor)
+                c.commit()
+        return run
 
     def replan_state(self, c, pid: str) -> dict | None:
         """The replan that runs now (proposal, planner agent, items it changes), read from the database."""

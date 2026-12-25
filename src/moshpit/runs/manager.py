@@ -2311,7 +2311,7 @@ class RunManager:
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
             await self._complete(live)
-            self._design_turn_over(live, settled, failed)
+            self._flow_turn_over(live, settled, failed)
             return
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
@@ -2329,7 +2329,7 @@ class RunManager:
             else:
                 live.handoff_wanted = False
                 self._event(live, None, "error", {"kind": "handoff", "message": "no handoff note written"})
-                self._design_turn_over(live, settled, failed)  # no fresh run will come: the turn is judged
+                self._flow_turn_over(live, settled, failed)  # no fresh run will come: the turn is judged
             return
         if live.role_id == "planner" and self.flow is not None and not live.lead:
             try:  # what was kept for the planner reaches this run before it may end
@@ -2367,7 +2367,7 @@ class RunManager:
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
             return
-        self._design_turn_over(live, settled, failed)
+        self._flow_turn_over(live, settled, failed)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
@@ -2383,9 +2383,11 @@ class RunManager:
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
 
-    def _design_turn_over(self, live: _Live, settled: bool, failed: bool) -> None:
+    def _flow_turn_over(self, live: _Live, settled: bool, failed: bool) -> None:
         if settled and live.role_id == "designer" and self.flow:
             self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed)
+        elif settled and live.role_id == "planner" and self.flow:
+            self.flow.on_planner_turn_end(live.project_id, live.run_id, failed=failed)
 
     def _count_failed_run(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
         """Tell the flow about a run that crashed or did not start. Never raises: ending the run matters more."""
@@ -2404,7 +2406,7 @@ class RunManager:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
                 settled = not (live.cut_by_person or live.exit_reason or live.asks)
                 await self._complete(live)
-                self._design_turn_over(live, settled, False)  # not even the interrupt may bring a turn end
+                self._flow_turn_over(live, settled, False)  # not even the interrupt may bring a turn end
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)

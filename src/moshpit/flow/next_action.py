@@ -167,6 +167,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         return act("wait", "moshpit goes on", "It takes the next step by itself.", screen, "Open", waiting_on="agents")
 
     def planned():
+        if auto:  # as the autonomous flow counts it: a roadmap without a task is no plan
+            return autopilot.planned(conn, pid)
         return conn.execute("SELECT 1 FROM roadmap_item WHERE project_id = ? UNION ALL"
                             " SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid, pid)).fetchone() is not None
 
