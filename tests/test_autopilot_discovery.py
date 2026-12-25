@@ -494,3 +494,15 @@ def test_nothing_is_reported_while_the_gate_is_open(ready):
     estimate_file(f).unlink()
     assert step(f) is None
     assert gave_up(f) == []
+
+
+@pytest.mark.parametrize("role", ["analyst", "architect"])
+def test_a_turn_a_person_cut_stays_held(ready, role):
+    f = ready
+    estimate_file(f).unlink()
+    write(f, "INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id, detail,"
+             " created_at) SELECT 'cut-1', r.project_id, '2026-01-01', 'human', 'local', 'cut a turn', 'run', r.id, '{}',"
+             " '2026-01-01' FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+             f" WHERE a.role_id = '{role}' ORDER BY r.rowid DESC LIMIT 1")
+    assert step(f) is None
+    assert gates(f) == [] and gave_up(f) == []

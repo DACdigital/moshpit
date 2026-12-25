@@ -9,6 +9,9 @@ import json
 import logging
 import sqlite3
 import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from moshpit import audit, db, stops
@@ -186,17 +189,17 @@ def _finish(conn, pid, tid, uid, pr, review: dict, branch: str, host: forge.Forg
     return out
 
 
-def not_posted(conn: sqlite3.Connection, pid: str) -> list[dict]:
-    """For the project page: the tasks under work whose last review round was not posted because of a credential in it."""
+def not_posted(conn: sqlite3.Connection, pid: str, now: datetime | None = None) -> list[dict]:
+    """For the project page: the tasks whose newest review round was not posted because of a credential in it, or because
+    the host refused it or every try failed. A done task is shown for `DONE_SHOWN`: nothing else would end its notice."""
+    newest = {t.task: t for t in _tries(conn, pid).values()}  # the round noted last wins
+    since = (now or datetime.now(UTC)) - DONE_SHOWN
     marks = ",".join("?" * len(task_push.PUSHABLE))
-    rows = conn.execute(
-        "SELECT t.id, t.title, json_extract(a.detail, '$.kind') AS kind FROM (SELECT object_id, MAX(id) AS id FROM audit_event"
-        " WHERE project_id = ? AND action IN ('posted review', 'review not posted') GROUP BY object_id) last"
-        " JOIN audit_event a ON a.id = last.id JOIN task t ON t.project_id = ? AND t.id = last.object_id"
-        f" WHERE json_extract(a.detail, '$.outcome') = 'credential' AND t.status IN ({marks}) ORDER BY t.rowid",
-        (pid, pid, *task_push.PUSHABLE))
-    return [{"id": r["id"], "title": r["title"], "text": f"The review was not posted: its text has a credential ({r['kind']}). "
-             "You can read the review in moshpit."} for r in rows]
+    rows = conn.execute(f"SELECT id, title, status FROM task WHERE project_id = ? AND status IN ({marks}, 'done') ORDER BY rowid",
+                        (pid, *task_push.PUSHABLE)).fetchall()
+    return [{"id": r["id"], "title": r["title"], "text": f"The review was not posted: {t.never}. You can read the review in moshpit."}
+            for r in rows if (t := newest.get(r["id"])) and t.never
+            and (r["status"] != "done" or datetime.fromisoformat(t.ts) >= since)]
 
 
 def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str, review: dict, branch: str,
@@ -206,7 +209,7 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     A round is posted once: its text ends with a hidden marker, and before posting, the pull request is searched for
     that marker. A round found there is recorded from it, not posted again (also after a database error). While a person's
     stop holds, the outcome is `held`: the caller calls again with the saved review when it is over. A credential anywhere in
-    the review: no part of it is posted."""
+    the review: no part of it is posted. A search that fails is a failed try, not a no."""
     try:
         if not config.review_posting_enabled(data_dir, pid):
             return _skip(conn, pid, tid, uid, "disabled", {})
@@ -217,7 +220,7 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
         if host is None:
             return _skip(conn, pid, tid, uid, "no_forge", {})
         if stops.holds_posts(conn, pid, tid):
-            return {"outcome": "held"}
+            return _held(conn, pid, tid, uid)
         forge.refuse_credential(review)
         prior = conn.execute("SELECT pr, github_review_id, comments FROM review_post WHERE review_uid = ?", (uid,)).fetchone()
         if prior and prior["github_review_id"] is not None:  # this round is on the PR already: never post it twice
@@ -237,15 +240,16 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
                 log.exception("review row write failed; the comment is kept for the round's final write")
                 conn.rollback()
 
-        posted = host.find_posted(pr, forge.load_review(path), uid, known)  # on the PR already? adopt it
+        # On the PR already? Adopt it. A late round looks for its first try too, which had inline comments.
+        posted = host.find_posted(pr, {**forge.load_review(path), "late": None}, uid, known)
         if posted is None:
             posted = host.post_review(pr, forge.load_review(path), uid, done=dict(known), on_comment=record)
     except forge.Stopped:
-        return {"outcome": "held"}
+        return _held(conn, pid, tid, uid)
     except forge.CredentialFound as e:
         return _skip(conn, pid, tid, uid, "credential", {"kind": e.kind})
     except Exception as e:
-        return _skip(conn, pid, tid, uid, "failed", {"error": _err(e)})
+        return _failed(conn, pid, tid, uid, e)
     # The review is on the PR now: whatever happens next, the round counts as posted and is never posted twice.
     comments = {str(k): v for k, v in posted["comments"].items()}
     findings = review.get("findings") or []
@@ -253,8 +257,146 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
     try:
         _save_twice(conn, pid, tid, uid, pr, posted["review_id"], comments, blocking)
     except Exception as e:  # a retry finds the round by its marker and records it then
-        return _skip(conn, pid, tid, uid, "failed", {"error": _err(e), "posted": True})
+        return _failed(conn, pid, tid, uid, e, posted=True)
     return _finish(conn, pid, tid, uid, pr, review, branch, host, len(comments), bool(posted.get("unknown_comments")))
+
+
+LATE_ACTION = "posting review later"  # written before a late post: one that never ended counts as a failed try
+MAX_TRIES = 3
+DONE_SHOWN = timedelta(days=7)  # how long the project page tells of a done task whose review was not posted
+WAIT_S = (300, 3600)  # after the first and the second failure; a post that was taken shows on the host by then
+
+
+def _can_pass(e: Exception) -> bool:
+    """No answer, a server error or a rate limit: a later try can work. Any other answer of the host is a no."""
+    status = e.status if isinstance(e, forge.ForgeError) else None
+    return status is None or status >= 500 or status in (408, 429) or bool(getattr(e, "rate_limited", False))
+
+
+@dataclass
+class _Tries:
+    """What the audit log says of the posting of one round."""
+    task: str = ""
+    failed: int = 0
+    open: bool = False  # a late try began and its end is not noted: counted as failed until it is
+    outcome: str = ""
+    ts: str = ""
+    never: str = ""  # why no other try is made and a person must know: a credential, a refusal, too many tries
+
+    def due(self, now: datetime) -> bool:
+        if self.outcome != "failed":
+            return self.outcome in ("no_pr", "held")
+        wait = WAIT_S[min(self.failed, len(WAIT_S)) - 1]
+        return not self.never and (now - datetime.fromisoformat(self.ts)).total_seconds() >= wait
+
+
+def _tries(conn: sqlite3.Connection, pid: str, tid: str | None = None) -> dict[str, _Tries]:
+    """By review uid, of one task or of the project; the round noted first comes first. The note of a fix reply that a bad
+    config stopped names no review: it is no try."""
+    out: dict[str, _Tries] = {}
+    for r in conn.execute("SELECT action, ts, object_id, detail FROM audit_event WHERE action IN ('review not posted', 'posted review', ?)"
+                          " AND project_id = ? AND (? IS NULL OR object_id = ?) ORDER BY id", (LATE_ACTION, pid, tid, tid)):
+        detail, late = json.loads(r["detail"]), r["action"] == LATE_ACTION
+        if not detail.get("review"):
+            continue
+        t = out.setdefault(detail["review"], _Tries(r["object_id"]))
+        outcome = "failed" if late else detail.get("outcome", "posted")
+        t.failed += (outcome == "failed") - t.open  # the end of a late try replaces its begin
+        t.open, t.outcome, t.ts = late, outcome, r["ts"]
+        t.never = f"its text has a credential ({detail['kind']})" if outcome == "credential" else detail.get("gave_up", "")
+    return out
+
+
+def _failed(conn: sqlite3.Connection, pid: str, tid: str, uid: str, e: Exception, **more: bool) -> dict:
+    """The end of a failed try. `gave_up` says why there is no other one; the project page shows it."""
+    t = _tries(conn, pid, tid).get(uid, _Tries(tid))
+    detail = {"error": _err(e), **more}
+    if not _can_pass(e):
+        detail["gave_up"] = f"the host refused it (HTTP {getattr(e, 'status', None)})"
+    elif t.failed + (not t.open) >= MAX_TRIES:
+        detail["gave_up"] = f"it failed {MAX_TRIES} times"
+    return _skip(conn, pid, tid, uid, "failed", detail)
+
+
+def is_posted(conn: sqlite3.Connection, uid: str) -> bool:
+    return bool(conn.execute("SELECT 1 FROM review_post WHERE review_uid = ? AND github_review_id IS NOT NULL", (uid,)).fetchone())
+
+
+def _commits(conn: sqlite3.Connection, pid: str) -> dict[str, str]:
+    """Run -> the commit that the reviewer in that run was told to read."""
+    return {r["run"]: r["sha"] for r in conn.execute(
+        "SELECT json_extract(detail, '$.run') AS run, json_extract(detail, '$.commit') AS sha FROM audit_event"
+        " WHERE project_id = ? AND action = 'started review' AND sha IS NOT NULL", (pid,))}
+
+
+def _waiting(conn: sqlite3.Connection, now: datetime, pid: str, tid: str | None = None) -> list[tuple[sqlite3.Row, str, _Tries]]:
+    """(review, its commit, its tries) of each task of the project, or of one, whose newest round is to be posted
+    now: the last try found no pull request, was stopped, or failed long enough ago. A round with no note at all was cut
+    off in its first try. Not for a cancelled task, and not when the reviewed commit is not known."""
+    rows = conn.execute(
+        "SELECT r.*, t.branch FROM review r JOIN task t ON t.project_id = r.project_id AND t.id = r.task_id"
+        " WHERE t.status != 'cancelled' AND r.project_id = ? AND (? IS NULL OR r.task_id = ?) AND r.rowid = (SELECT MAX(n.rowid)"
+        " FROM review n WHERE n.project_id = r.project_id AND n.task_id = r.task_id)", (pid, tid, tid)).fetchall()
+    tries, commits, out = _tries(conn, pid, tid), _commits(conn, pid), []
+    for r in rows:
+        sha, t = commits.get(r["run_id"]), tries.get(r["uid"]) or _Tries(r["task_id"], 1, True, "failed", r["created_at"])
+        if sha and t.due(now) and not is_posted(conn, r["uid"]):
+            out.append((r, sha, t))
+    return out
+
+
+def to_retry(conn: sqlite3.Connection, now: datetime) -> list[tuple[str, str]]:
+    """The tasks with a round whose failed or stopped post is to be tried again now. A project whose records cannot be
+    read is left out: it must not stop the others."""
+    out = []
+    for p in conn.execute("SELECT id FROM project ORDER BY id").fetchall():
+        try:
+            out += [(p["id"], r["task_id"]) for r, _, t in _waiting(conn, now, p["id"]) if t.outcome != "no_pr"]
+        except Exception:
+            log.exception("the late posts of project %s cannot be read", p["id"])
+    return out
+
+
+def drop_replaced(conn: sqlite3.Connection, pid: str, tid: str) -> None:
+    """Only the newest review of a task goes out: an older one that still waits is dropped, with one audit row."""
+    tries, commits = _tries(conn, pid, tid), _commits(conn, pid)
+    older = conn.execute("SELECT uid, run_id FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET 1",
+                         (pid, tid)).fetchall()
+    for r in older:
+        t = tries.get(r["uid"])
+        waits = t.outcome in ("no_pr", "held", "failed") if t else r["run_id"] in commits
+        if waits and not is_posted(conn, r["uid"]):
+            _skip(conn, pid, tid, r["uid"], "replaced", {})
+
+
+def post_late(conn: sqlite3.Connection, data_dir, pid: str, tid: str,
+              host_of: Callable[[], forge.Forge | None], now: datetime | None = None) -> None:
+    """Post the newest round of the task when it could not be posted at the end of its review (`_waiting`) and it may work
+    now. It says which commit it is for. Nothing is tried or written while posting is off, there is no host or a person's
+    stop holds. The caller holds the task's post lock."""
+    try:
+        waiting = _waiting(conn, now or datetime.now(UTC), pid, tid)
+        if not waiting or not config.review_posting_enabled(data_dir, pid) or stops.holds_posts(conn, pid, tid):
+            return
+        host = host_of()
+        if host is None:
+            return
+        drop_replaced(conn, pid, tid)
+        [(r, sha, tries)] = waiting
+        if tries.open and _failed(conn, pid, tid, r["uid"], forge.ForgeError("moshpit ended during the post")).get("gave_up"):
+            return
+        audit.record(conn, pid, LATE_ACTION, "task", tid, {"review": r["uid"], "commit": sha},
+                     actor_type="moshpit", actor_id="moshpit")
+        conn.commit()
+        review = {"verdict": r["verdict"], "summary": r["summary"], "findings": json.loads(r["findings"]), "late": sha}
+        post_round(conn, data_dir, pid, tid, r["uid"], review, r["branch"], host)
+    except Exception:
+        log.exception("late post of the review round failed")
+
+
+def _held(conn: sqlite3.Connection, pid: str, tid: str, uid: str) -> dict:
+    """A stop came before the post. The note tells it from a post that was cut off: it is no failed try."""
+    return {"outcome": "held"} if is_posted(conn, uid) else _skip(conn, pid, tid, uid, "held", {})
 
 
 def _posting_on(conn: sqlite3.Connection, pid: str, tid: str) -> bool:
