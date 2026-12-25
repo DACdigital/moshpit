@@ -1908,7 +1908,7 @@ class FlowService:
             def work():
                 with self.conn() as c:
                     self._take_over(c, p, tid)
-            await anyio.to_thread.run_sync(work)  # an anyio thread: what it starts reaches the loop
+            await asyncio.to_thread(work)  # not an anyio thread: a loop that closes would leave it waiting for ever
         with self.conn() as c:
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
             if t["status"] != "review":
