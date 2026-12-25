@@ -406,7 +406,6 @@ def test_a_stop_during_the_finish_retry_does_not_end_the_finishing_run(env, monk
     """A finishing run leaves live before its row is written: a stop that lands in the DB-busy retry window must
     keep the not-active error, not end the run as dead — the finish retry writes the row itself."""
     import sqlite3
-from types import SimpleNamespace
     e = env
     e.sdk.behavior = finish_behavior()
     tid = e.task()
@@ -447,7 +446,6 @@ def test_a_run_whose_finish_gave_up_can_still_be_stopped(env, monkeypatch):
     set with its row still running. A stop then ends it as a dead run — not the 409 of a run that is still
     finishing: the discard in _finish's finally is what lets the stop through."""
     import sqlite3
-from types import SimpleNamespace
     e = env
     e.sdk.behavior = finish_behavior()
     tid = e.task()
