@@ -1427,9 +1427,9 @@ class FlowService:
         def work() -> tuple[dict | None, bool]:
             with self.conn() as c:
                 p = self.project(c, pid)
-                before = github_main.on_page(c, p)
+                before = github_main.on_page(c, p), github_main.ahead(c, p)
                 out = github_main.take(c, p, stopping=self._stopping)
-                return out, github_main.on_page(c, p) != before
+                return out, (github_main.on_page(c, p), github_main.ahead(c, p)) != before
         async with self._push_locks[pid]:
             out, changed = await _in_daemon_thread(work)
         if out and changed:

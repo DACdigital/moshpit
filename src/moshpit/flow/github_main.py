@@ -71,7 +71,7 @@ def ahead(conn: sqlite3.Connection, project: dict) -> dict | None:
         " AND sha IS NOT NULL ORDER BY rowid DESC LIMIT ?", (project["id"], ACTION, SEEN_TRIED))]
     try:
         main_sha = branch_sha(project["repo_path"], project["main_branch"], timeout=COUNT_S)
-        for sha in dict.fromkeys(seen):  # a commit that was not copied, as of a rewritten main, is not in the project repo
+        for sha in dict.fromkeys(seen):  # git can have removed one that no branch has
             r = git(project["repo_path"], "rev-list", "--count", f"{sha}..{main_sha}", check=False, timeout=COUNT_S)
             if r.returncode == 0:
                 return {"ahead": int(r.stdout), "looked": True}

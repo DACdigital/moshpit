@@ -212,7 +212,7 @@ function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone:
 }
 
 function notOnGithub({ ahead, looked }: NonNullable<Next['github_main']>): string {
-  if (ahead === null) return looked ? 'moshpit could not count the commits that are not on GitHub.' : "moshpit has not looked at GitHub's main yet."
+  if (ahead === null) return looked ? 'moshpit could not count the commits that are not on GitHub.' : "moshpit has not seen GitHub's main yet."
   if (ahead === 0) return "The project's main has no commits that are not on GitHub."
   return `The project's main has ${ahead} ${ahead === 1 ? 'commit that is' : 'commits that are'} not on GitHub.`
 }
