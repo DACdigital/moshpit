@@ -854,6 +854,7 @@ class FlowService:
             ch = discovery.read_challenge(p["repo_path"])
             lead_text = self.verdict_prompt(c, p)
             line = self.next_line(c, pid, ("lead",))
+        undelivered = None  # a challenge refused for another reason than a stop: raised once the lead is asked
         for role, key in (("analyst", "architect_on_brief"), ("architect", "ba_on_architecture")):
             v = ch[key]
             if v:
@@ -864,8 +865,14 @@ class FlowService:
                         f"{line}"))
                 except GateError as e:
                     if e.code not in stops.CODES:
-                        raise
+                        undelivered = e
                     # its agent may not start now: the lead is still asked, and says if it cannot be
+        await self._ask_for_verdict(pid, lead_text)
+        if undelivered:
+            raise undelivered
+
+    async def _ask_for_verdict(self, pid: str, lead_text: str) -> None:
+        """Ask the lead until it takes the message or the round is over, else hand the stage to the person."""
         fix_round = self._verdict_round(pid)
         if fix_round is None:
             return  # sent back or signed while the challenges went out

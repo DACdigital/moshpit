@@ -385,7 +385,7 @@ def test_a_challenge_no_agent_can_take_is_still_a_failed_step(env):  # noqa: F81
         with pytest.raises(GateError) as refused:
             await flow._start_verdict("demo")
         assert refused.value.code == "NO_AGENT"
-        assert runs(env) == [LEAD_RUN]  # the lead is asked all the same, so the stage has someone to wait for
+        assert LEAD_RUN in runs(env)  # the lead is asked all the same, so the stage has someone to wait for
         await env.mgr.stop_all()
 
     asyncio.run(go())
