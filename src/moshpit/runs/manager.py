@@ -88,6 +88,10 @@ def source_rules(repo) -> tuple:
 RESUME_PROMPT = "The rate limit has reset. Continue where you left off."
 IDLE_PROMPT = ("You ended your turn without calling moshpit_done. If the task is finished, call moshpit_done "
                "now. If you are blocked, call moshpit_ask with your question. Do not stop without one of them.")
+PO_IDLE_PROMPT = ("You ended your turn without saved scenarios. Call moshpit_scenarios_write now (fix what it refused, "
+                  "if it did). If you are blocked, call moshpit_ask with your question.")
+PLAN_IDLE_PROMPT = ("You got a message after you saved the plan. If it changes the plan, send the whole plan with "
+                    "moshpit_plan_write now (fix what it refused, if it did). If not, say so and stop.")
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
@@ -318,7 +322,8 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # step uses them, not the run.
     # The token files are named too, so they stay denied when the data dir is skipped below (a repo inside it).
     cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "mcp.token",
-             Path(db.default_db_path()).resolve().parent, *sandbox.private_home_paths()]
+             Path(db.default_db_path()).resolve().parent, (Path.home() / ".moshpit").resolve(),
+             *sandbox.private_home_paths()]
     # The private entries of every Claude config dir: transcripts, the login file, history and caches (the notes,
     # settings and skills stay readable).
     cands += sandbox.hidden_config_paths([r[0] for r in c.execute("SELECT claude_config_dir FROM user")])
@@ -328,7 +333,7 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
     # dir entry above is ever narrowed.
     cands.append(Path(data_dir).resolve() / "forge")
-    cands += _deploy_keys(c, data_dir)
+    cands += _deploy_keys(c, data_dir) + _deploy_keys(c, Path.home() / ".moshpit")
     if (src / "pyproject.toml").is_file():
         cands.append(src)
     cands += [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project WHERE id != ?",
@@ -482,6 +487,9 @@ class _Live:
     context_tokens: int | None = None  # context size at the last turn end
     waiting: int = 0  # open gate requests
     idle_nudges: int = 0  # turns ended without moshpit_done
+    wrote_plan: bool = False  # the planner's plan is saved and nothing was sent since: its run ends at the turn end
+    planned: bool = False  # it saved a plan once, so a turn without one must not leave it idle for good
+    ending: bool = False  # that end has begun: the run takes no more messages
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
     cut_by_person: bool = False  # a person interrupted the current turn: its end finishes nothing
@@ -545,9 +553,10 @@ class RunManager:
                  ask_wait_s: float = 240.0, auth_check: bool = True, jitter_max_s: float = 30.0,
                  backoff_base_s: float = 30.0, backoff_cap_s: float = 900.0, poll_min_s: float = 60.0,
                  poll_on_start: bool = False, idle_nudge: bool = True, global_cap: int | None = None,
-                 disk_free: Callable[[Path], int] | None = None):
+                 disk_free: Callable[[Path], int] | None = None, run_dir: Path | str | None = None):
         self.db_path, self.bus, self.adapter, self.gate = Path(db_path), bus, adapter, gate
         self.data_dir = Path(data_dir)
+        self.run_dir = Path(run_dir or data_dir)  # the run scratch folders and uv caches are made beside it
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
         self.ask_wait_s, self.auth_check = ask_wait_s, auth_check
         self.jitter_max_s, self.backoff_base_s, self.backoff_cap_s = jitter_max_s, backoff_base_s, backoff_cap_s
@@ -1225,9 +1234,26 @@ class RunManager:
         if wrong:
             raise RunError(409, "SEAT_OWNER_MISMATCH", wrong)
 
+    def pending_runs(self, pid: str) -> set[str]:
+        """The queued and still launching runs: not started yet, not dropped either."""
+        return {e.run_id for e in [*self.queue, *self._starting.values()] if e.project_id == pid}
+
+    def turn_active(self, pid: str, run_id: str) -> bool:
+        lv = self.live.get((pid, run_id))
+        return bool(lv and lv.turn_active)
+
+    def going(self, pid: str, run_id: str) -> bool:
+        """The run is ending or is being stopped: what is sent to it now may never be read."""
+        lv = self.live.get((pid, run_id))
+        return bool(lv and (lv.ending or lv.exit_reason))
+
+    def busy_agents(self, pid: str) -> set[str]:
+        """The agents with a live, queued or still launching run."""
+        return {v.agent_id for k, v in self.live.items() if k[0] == pid} | \
+            {e.agent_id for e in [*self.queue, *self._starting.values()] if e.project_id == pid}
+
     def _check_free(self, pid: str, agent_id: str) -> None:
-        if any(k[0] == pid and v.agent_id == agent_id for k, v in self.live.items()) or \
-                any(e.project_id == pid and e.agent_id == agent_id for e in self.queue):
+        if agent_id in self.busy_agents(pid):
             raise RunError(409, "AGENT_BUSY", f"agent '{agent_id}' already has an active or queued run")
 
     def _make_worktree(self, c, project: dict, task: dict, actor_id: str) -> dict:
@@ -1295,6 +1321,11 @@ class RunManager:
         return self.get_run(entry.project_id, entry.run_id)
 
     # the stop ----------------------------------------------------------------------------
+
+    @property
+    def closing(self) -> bool:
+        """The server is stopping."""
+        return self._closing
 
     @property
     def kills(self) -> int:
@@ -1562,7 +1593,10 @@ class RunManager:
         if self.min_free_bytes <= 0:
             return None, None  # the check is off: the disk is never read, nothing is said
         try:
-            free = self.disk_free(self.data_dir)  # the read is the slow part: it stays outside the lock
+            places = [self.data_dir]
+            if self.run_dir != self.data_dir:  # the run folders and uv caches may be on another disk
+                places.append(scratch.root(self.run_dir).parent)
+            free = min(self.disk_free(p) for p in places)  # the read is the slow part: it stays outside the lock
         except OSError:
             with self._disk_lock:
                 if not self._disk_read_error:
@@ -1673,7 +1707,7 @@ class RunManager:
             if folder and Path(folder).resolve() != Path(project["repo_path"]).resolve():  # never the main folder
                 merging = merge_commands.added(c, e.project_id, role["id"], setup["mode"], setup["tools"],
                                                project["main_branch"])
-            read_paths = extra_read_paths(c, self.data_dir)
+            read_paths = extra_read_paths(c, self.run_dir)
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
             task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
                                                     "worktree_path IS NOT NULL", (e.project_id,))]
@@ -1872,11 +1906,11 @@ class RunManager:
         cache: Path | None = None
         lock = held = -1  # the locks on the run's own folder and on its task's uv cache
         try:
-            tmp, lock = scratch.create(self.data_dir)
-            closed = scratch.private_root(self.data_dir, "uv-cache")
+            tmp, lock = scratch.create(self.run_dir)
+            closed = scratch.private_root(self.run_dir, "uv-cache")
             if live.task_id:
                 async with self._cache_lock:
-                    cache, held = uvcache.open_task(self.data_dir, live.project_id, live.task_id)
+                    cache, held = uvcache.open_task(self.run_dir, live.project_id, live.task_id)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
                                             closed_roots=(str(closed), str(Path(self.data_dir).resolve())))
             if e.resume_session_id:
@@ -1911,7 +1945,7 @@ class RunManager:
                 await self._finish(live)
             finally:
                 if tmp:  # the CLI process is gone by now
-                    await asyncio.to_thread(scratch.remove, self.data_dir, tmp)
+                    await asyncio.to_thread(scratch.remove, self.run_dir, tmp)
                     os.close(lock)
                 if cache:
                     os.close(held)
@@ -1927,7 +1961,7 @@ class RunManager:
         """Remove finished tasks' uv caches and hold the rest to the size caps. Never raises."""
         async with self._cache_lock:
             try:
-                await asyncio.to_thread(uvcache.prune, self.data_dir, keep=self._kept_caches())
+                await asyncio.to_thread(uvcache.prune, self.run_dir, keep=self._kept_caches())
             except (OSError, sqlite3.Error) as ex:
                 log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
 
@@ -2244,6 +2278,8 @@ class RunManager:
                     lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
                     lv.entry.refs = [r for r in lv.entry.refs if r not in given]
                     self._event(lv, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
+        if self.flow is not None:  # what was kept for a planner while the seat was paused
+            await self.flow.deliver_all_planner_notes()
         await self._drain()
 
     # turn end, context, handoff --------------------------------------------------------------
@@ -2275,7 +2311,7 @@ class RunManager:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
-            await self.adapter.stop(live.run_handle, "completed")
+            await self._complete(live)
             self._design_turn_over(live, finishes)
             return
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
@@ -2295,6 +2331,17 @@ class RunManager:
                 live.handoff_wanted = False
                 self._event(live, None, "error", {"kind": "handoff", "message": "no handoff note written"})
             return
+        if live.role_id == "planner" and self.flow is not None and not live.lead:
+            try:  # what was kept for the planner reaches this run before it may end
+                await self.flow.deliver_planner_notes(live.project_id, live.run_id)
+            except Exception:  # noqa: BLE001 - kept for the next try
+                log.exception("moshpit: the notes for planner run %s could not be delivered", live.run_id)
+            if live.turn_active:
+                return
+        answer_due = bool(live.waiting or live.asks or live.po_wait)  # a person owes this run an answer
+        if live.wrote_plan and not answer_due:
+            await self._complete(live)
+            return
         if ctx and ctx["fraction"] >= live.setup["context"]["handoff_at"] and not d.get("is_error"):
             live.handoff_wanted, live.handoff_attempts = True, 1
             self._event(live, None, "system", {"event": "handoff_requested", "context": ctx["fraction"]})
@@ -2304,11 +2351,17 @@ class RunManager:
             self._set_agent(live.project_id, live.agent_id, status="paused",
                             step="waiting for the PO: " + ", ".join(sorted(live.po_wait)))
             return
-        if self.idle_nudge and live.task_id and not live.lead and not live.waiting and not live.asks:
-            # A task run that stops talking without moshpit_done would hold its slot forever.
+        po = live.role_id == "po-agent"
+        if self.idle_nudge and (live.task_id or po or live.planned) and not live.lead and not answer_due:
+            # A task run that stops talking without moshpit_done, or a po-agent without its write, holds its slot.
             if live.idle_nudges < 1:
                 live.idle_nudges += 1
-                await self._send(live, IDLE_PROMPT)
+                await self._send(live, IDLE_PROMPT if live.task_id else PO_IDLE_PROMPT if po else PLAN_IDLE_PROMPT)
+                return
+            if not live.task_id:
+                if live.planned:
+                    self._ended_without_plan(live)
+                await self._complete(live)
                 return
             t = asyncio.create_task(self._idle_stuck(live, str(d.get("result") or "")[:500]))
             live.gate_tasks.add(t)
@@ -2317,6 +2370,18 @@ class RunManager:
         self._design_turn_over(live, finishes)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
+
+    async def _complete(self, live: _Live) -> None:
+        """End a run whose work is over. From here on it takes no message: a send is refused, not lost."""
+        live.ending = True
+        await self.adapter.stop(live.run_handle, "completed")
+
+    def _ended_without_plan(self, live: _Live) -> None:
+        self._event(live, None, "system", {"event": "ended_without_plan"})
+        with self._db() as c:
+            audit.record(c, live.project_id, "planner ended without a new plan", "run", live.run_id, {},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
 
     def _design_turn_over(self, live: _Live, finishes: bool) -> None:
         if finishes and live.role_id == "designer" and self.flow:
@@ -2329,7 +2394,7 @@ class RunManager:
             await asyncio.sleep(self.done_grace)
             if (live.project_id, live.run_id) in self.live and not live.paused:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
-                await self.adapter.stop(live.run_handle, "completed")
+                await self._complete(live)
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)
@@ -2713,6 +2778,7 @@ class RunManager:
 
     async def _send(self, live: _Live, text: str) -> None:
         live.turn_active, live.cut_by_person = True, False
+        live.wrote_plan = False  # the new turn may change the plan
         try:
             await self.adapter.send(live.run_handle, text)
         except Exception:
@@ -2746,6 +2812,8 @@ class RunManager:
         queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
         refs = [ref] if ref else []
+        if lv.ending:
+            raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
         if lv.paused or self.seat_paused(lv.seat_key):
             if refs:
                 return self._queue(lv, text, refs)
@@ -2797,12 +2865,17 @@ class RunManager:
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
         lv.cut_by_person = True
-        await self.adapter.interrupt(lv.run_handle)
-        # The interrupt is done. If the turn end is not handled yet, the queue goes out there; else send now.
-        if lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active:
-            self._queue(lv, text)  # the turn is cut already: keep the message for the resume or the turn end
-        else:
-            await self.send_message(pid, run_id, text)
+        message = self._queue(lv, text)  # first: a turn end that comes with the cut must find it
+        try:
+            await self.adapter.interrupt(lv.run_handle)
+        except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
+            if message in lv.outbox:
+                lv.outbox.remove(message)
+                self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
+            raise
+        if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
+                and message in lv.outbox:
+            await self._flush_outbox(lv)
         return {"interrupted": True}
 
     async def stop(self, pid: str, run_id: str, *, by_moshpit: bool = False) -> None:
@@ -2972,9 +3045,9 @@ class RunManager:
 
     def recover(self) -> None:
         """After a restart no process is alive: mark leftover running runs interrupted."""
-        scratch.sweep(self.data_dir)
+        scratch.sweep(self.run_dir)
         try:
-            uvcache.prune(self.data_dir, keep=self._kept_caches())
+            uvcache.prune(self.run_dir, keep=self._kept_caches())
         except (OSError, sqlite3.Error) as ex:
             log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
         with self._db() as c:
@@ -3439,7 +3512,9 @@ class _Tools:
         return await self._flow().design_write(self.lv.project_id, self.lv.agent_id, screen, html, title)
 
     async def plan_write(self, plan: dict) -> str:
-        return await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan)
+        out = await self._flow().plan_write(self.lv.project_id, self.lv.agent_id, plan)
+        self.lv.wrote_plan = self.lv.planned = True
+        return out
 
     async def scenarios_write(self, item_id: str, scenarios: list[dict], note: str | None) -> str:
         if self.lv.role_id != "po-agent":
