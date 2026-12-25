@@ -373,14 +373,6 @@ def build_prompt(task: dict, note: str | None = None, decisions: str = "") -> st
     return "\n\n".join(parts)
 
 
-def _env_secs(name: str, default: float) -> float:
-    try:
-        v = float(os.environ.get(name, default))
-    except ValueError:
-        return default
-    return v if v > 0 else default
-
-
 def _env_stale_s() -> float:
     """MOSHPIT_METER_STALE_S: 0 turns the stale rule off, default 900."""
     try:
