@@ -168,7 +168,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
 
     def moshpits(step, role, screen):
         """The step is moshpit's: it goes on, or says why it does not."""
-        why = autopilot.held(conn, pid, step)
+        why = autopilot.held(conn, pid, step) or (mgr and mgr.flow and mgr.flow.step_error.get(pid))
         if not why and mgr and mgr.role_busy(pid, role, or_idle=True) and not mgr.role_busy(pid, role):
             why = f"The {role} waits for a message."
         question = autopilot.open_question(conn, pid, role)

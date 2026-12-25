@@ -197,6 +197,8 @@ class FlowService:
         self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self.step_locks: dict[str, asyncio.Lock] = {}  # autopilot.lock, per project
+        self._uncounted: dict[str, dict[str, tuple[str, str]]] = {}  # project -> run -> (step, reason): tries not stored yet
+        self.step_error: dict[str, str] = {}  # project -> why its last step failed, for the home card
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -1032,6 +1034,7 @@ class FlowService:
     def _note_design_start(self, pid: str) -> None:
         if not stops.asked():
             return
+        self._uncounted.pop(pid, None)  # the tries count anew
         with self.conn() as c:
             autopilot.person_started_design(c, pid, self.actor)
             c.commit()
@@ -1065,10 +1068,10 @@ class FlowService:
                 design.record_finished(c, pid, v, run_id)
             if not autopilot.AUTOPILOT:
                 return
-            if not design.finished(c, pid, v):
-                why = "with an error" if failed else "with its question still open" if asking else "without a screen"
-                autopilot.try_failed(c, pid, "design", run_id, f"the designer's turn ended {why}")
-                c.commit()
+            finished = design.finished(c, pid, v)
+        if not finished:
+            why = "with an error" if failed else "with its question still open" if asking else "without a screen"
+            self._count_try(pid, run_id, f"the designer's turn ended {why}")
         self._later(self._stop_idle_run, pid, run_id)
 
     def on_planner_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False) -> None:
@@ -1080,9 +1083,8 @@ class FlowService:
             p = self.project(c, pid)
             if p["autonomy"] != "autonomous" or p["current_phase"] != "build" or autopilot.planned(c, pid):
                 return
-            why = "with an error" if failed else "with its question still open" if asking else "without a plan"
-            autopilot.try_failed(c, pid, "planning", run_id, f"the planner's turn ended {why}")
-            c.commit()
+        why = "with an error" if failed else "with its question still open" if asking else "without a plan"
+        self._count_try(pid, run_id, f"the planner's turn ended {why}", "planning")
         self._later(self._stop_idle_run, pid, run_id)
 
     async def _stop_idle_run(self, pid: str, run_id: str) -> None:
@@ -1099,12 +1101,30 @@ class FlowService:
             row = c.execute("SELECT a.role_id FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ?"
                             " AND a.id = ? AND p.autonomy = 'autonomous'", (pid, agent_id)).fetchone()
             role = row and row["role_id"]
-            if role == "designer":
-                autopilot.try_failed(c, pid, "design", run_id, reason)
-            elif role == "planner" and not autopilot.planned(c, pid):  # with a plan there is no step to count for
-                autopilot.try_failed(c, pid, "planning", run_id, reason)
-            c.commit()
+            step = "design" if role == "designer" else None
+            if role == "planner" and not autopilot.planned(c, pid):  # with a plan there is no step to count for
+                step = "planning"
+        if step:
+            self._count_try(pid, run_id, reason, step)
         self._later(self.go_on)  # a start that failed has no run end
+
+    def _count_try(self, pid: str, run_id: str, reason: str, step: str = "design") -> None:
+        self._uncounted.setdefault(pid, {})[run_id] = (step, reason)
+        try:
+            self.store_tries(pid)
+        except Exception:  # kept: the next step stores it first, and nothing starts before that
+            log.exception("a failed try of %s could not be stored", pid)
+
+    def store_tries(self, pid: str) -> None:
+        """Store the failed tries that are only in memory. Raises when it cannot: then no step may be taken."""
+        waiting = self._uncounted.get(pid)
+        if not waiting:
+            return
+        with self.conn() as c:
+            for run_id, (step, reason) in waiting.items():
+                autopilot.try_failed(c, pid, step, run_id, reason)
+            c.commit()
+        del self._uncounted[pid]
 
     async def go_on(self) -> None:
         """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
@@ -1118,8 +1138,11 @@ class FlowService:
     async def _advance(self, pid: str) -> None:
         try:
             await autopilot.advance(self, pid)
+            self.step_error.pop(pid, None)
         except Exception:  # the next call tries again; the step is read from the database, so it is not stored
             log.exception("the next step of %s failed", pid)
+            what = "moshpit cannot store a failed try, so it starts nothing." if pid in self._uncounted else "The next step failed."
+            self.step_error[pid] = f"{what} The server log says why. It tries again every minute and then goes on by itself."
 
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""
@@ -1366,6 +1389,7 @@ class FlowService:
                            "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
         run = await self._start(pid, "planner", "\n".join(prompt))
         if stops.asked():
+            self._uncounted.pop(pid, None)  # the tries count anew
             with self.conn() as c:
                 autopilot.person_started_planning(c, pid, self.actor)
                 c.commit()

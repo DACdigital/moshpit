@@ -464,3 +464,60 @@ def test_the_planner_starts_and_is_given_up_with_no_call_from_the_test(build):
     f.c.portal.call(f.c.app.state.flow.go_on)
     f.until(lambda: gave_up(f), "gave up")
     assert gave_up(f) == [("planning", 3)] and planners(f) == 3
+
+
+def refuse_tries(f):
+    """Every row of a failed try fails, as on a broken database."""
+    with f.c.app.state.flow.conn() as c:
+        c.execute("CREATE TRIGGER no_row BEFORE INSERT ON audit_event WHEN NEW.action = 'autopilot try failed'"
+                  " BEGIN SELECT RAISE(ABORT, 'boom'); END")
+        c.commit()
+
+
+def mend(f):
+    with f.c.app.state.flow.conn() as c:
+        c.execute("DROP TRIGGER no_row")
+        c.commit()
+
+
+@pytest.mark.parametrize("ends", ["crash", "no plan"])
+def test_no_planner_starts_until_its_failed_try_is_stored(build, ends):
+    f = build
+    state = f.c.app.state.flow
+    del state.go_on  # the real callers
+
+    async def crashes(client, text, tools):
+        raise RuntimeError("the worker fell over")
+
+    if ends == "crash":
+        f.script.on["planner"] = crashes
+    refuse_tries(f)
+    f.c.portal.call(state.go_on)
+    f.until(lambda: card(f)["title"] == "moshpit waits for you", "the card says that nothing starts")
+    f.c.portal.call(state.go_on)
+    f.c.portal.call(asyncio.sleep, 0.2)
+    assert planners(f) == 1 and tries(f) == [] and "cannot store a failed try" in card(f)["detail"]
+    mend(f)
+    f.c.portal.call(state.go_on)  # as the tick does
+    f.until(lambda: gave_up(f), "gave up")
+    assert gave_up(f) == [("planning", 3)] and planners(f) == len(tries(f)) == 3
+    assert set(tries(f)) == {"the planner's turn ended without a plan" if ends == "no plan" else "the run crashed"}
+
+
+def test_a_persons_start_forgets_a_planner_try_that_was_not_stored(build):
+    f = build
+
+    async def crashes(client, text, tools):
+        raise RuntimeError("the worker fell over")
+
+    f.script.on["planner"] = crashes
+    refuse_tries(f)
+    advance(f)
+    f.until(lambda: f.c.app.state.flow._uncounted, "a try that waits")
+    over(f)
+    release = busy_planner(f)
+    f.ok(f.post("/planning/start"), 201)
+    mend(f)
+    advance(f)
+    assert tries(f) == [] and planners(f) == 2
+    release.set()

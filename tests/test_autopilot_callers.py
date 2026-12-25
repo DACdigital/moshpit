@@ -216,6 +216,16 @@ def test_no_second_run_starts_while_the_end_of_the_first_is_not_stored(goes_on):
     assert designers(f) == len(tries(f)) == 3
 
 
+def refuse_rows(f, action):
+    """Every audit row with this action fails, as on a broken database."""
+    sql_now(f, f"CREATE TRIGGER no_row BEFORE INSERT ON audit_event WHEN NEW.action = '{action}'"
+               " BEGIN SELECT RAISE(ABORT, 'boom'); END")
+
+
+async def draws_nothing(client, text, tools):
+    pass
+
+
 def asks_and_is_done(how, drawn):
     async def turn(client, text, tools):
         if drawn:
@@ -239,6 +249,73 @@ def go_on(f, n=1):
     for _ in range(n):
         f.c.portal.call(f.c.app.state.flow.go_on)
         settled(f)
+
+
+@pytest.mark.parametrize("ends", [crashes, draws_nothing, "no start"], ids=["crash", "no screen", "failed start"])
+def test_nothing_starts_until_a_failed_try_is_stored(goes_on, ends):
+    f = goes_on
+    refuse_rows(f, "autopilot try failed")
+    if ends == "no start":
+        refuse_starts(f)
+    else:
+        f.script.on["designer"] = ends
+    advance(f)
+    f.until(lambda: card(f)[0] == "moshpit waits for you", "the card says that nothing starts")
+    go_on(f, 5)
+    assert designers(f) == 1 and tries(f) == [] and gave_up(f) == []
+    assert "cannot store a failed try" in card(f)[1] and card(f)[2] == "you"
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)  # as the tick does
+    f.until(lambda: gave_up(f), "gave up")
+    settled(f)
+    assert gave_up(f) == [("design", 3)] and designers(f) == len(tries(f)) == 3  # none lost, none twice
+
+
+def test_a_give_up_that_cannot_be_stored_is_on_the_card_and_starts_nothing(goes_on):
+    f = goes_on
+    refuse_rows(f, "autopilot gave up")
+    f.script.on["designer"] = crashes
+    advance(f)
+    f.until(lambda: card(f)[0] == "moshpit waits for you", "the card")
+    go_on(f, 5)
+    assert designers(f) == 3 and "The server log says why" in card(f)[1]
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)
+    assert gave_up(f) == [("design", 3)] and card(f)[0] == "moshpit stopped trying"
+
+
+def test_the_card_forgets_an_error_that_is_over(goes_on):
+    f = goes_on
+    refuse_rows(f, "autopilot try failed")
+    f.script.on["designer"] = crashes
+    advance(f)
+    f.until(lambda: "cannot store a failed try" in card(f)[1], "the card")
+    settled(f)
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)  # the try is stored now; the pause holds the start
+    assert len(tries(f)) == 1 and "dispatch is paused" in card(f)[1]
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go"}))
+    assert card(f)[0] == "moshpit goes on"
+    sql_now(f, "ALTER TABLE phase RENAME TO phase_away")
+    go_on(f)
+    sql_now(f, "ALTER TABLE phase_away RENAME TO phase")
+    assert "The next step failed" in card(f)[1]  # another error is not taken for the stored try
+
+
+def test_a_persons_start_forgets_a_try_that_was_not_stored(goes_on):
+    f = goes_on
+    refuse_rows(f, "autopilot try failed")
+    f.script.on["designer"] = crashes
+    advance(f)
+    f.until(lambda: card(f)[0] == "moshpit waits for you", "the card")
+    settled(f)
+    release = busy_designer(f)
+    f.ok(f.post("/design/start"), 201)
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)
+    assert tries(f) == [] and designers(f) == 2
+    release.set()
 
 
 @pytest.mark.parametrize("drawn", [False, True], ids=["no screen", "screen"])
