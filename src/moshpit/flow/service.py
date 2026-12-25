@@ -1073,6 +1073,7 @@ class FlowService:
             "design_gate": ("the design gate", "It waits for the person to approve the design or ask for changes; a"
                                                " gate rule that refuses it must change first."),
             "planning": ("the planning", "It waits for the person's start."),
+            "spec_review": ("the specs", "They wait for the person to approve them, send them back or start planning."),
         }[step]
 
         async def tell() -> None:
@@ -2760,6 +2761,11 @@ class FlowService:
             item = tasks.get(c, pid, a["task_id"])["item_id"]
         if not item:
             return {}
+        if autopilot.AUTOPILOT and self.project(c, pid)["autonomy"] == "autonomous" and autopilot.specs_rejected_out(c, pid):
+            count, last = approvals.lead_rejects(c, pid, "build")
+            if count == autopilot.SPEC_REJECTS:  # once, not for each reject that follows
+                self._later(self._stop_spec_rounds, pid, f"the lead rejected specs {count} times (newest: {item}: {last})")
+            return {}
         note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
         text = (f"The PO rejected the spec of {item} ({a['id']}). The note:\n\n{note}\n\nWrite the plan again with "
                 f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks. Send the whole "
@@ -2767,6 +2773,9 @@ class FlowService:
                 f"roadmap, and an item left out is refused.")
         self._later(self._to_planner, pid, text)
         return {"sent_to_planner": item}
+
+    async def _stop_spec_rounds(self, pid: str, reason: str) -> None:
+        autopilot.give_up(self, pid, "spec_review", reason, 0)
 
     async def _to_planner(self, pid: str, text: str) -> None:
         """Keep a note or an answer for the planner, then try to deliver it. It stays in the database until a planner
@@ -2802,6 +2811,10 @@ class FlowService:
                                                        (pid,))}
             if planners & mgr.busy_agents(pid) or self._note_starts.get(pid, 0) >= NOTE_STARTS:
                 return  # one planner is on its way: it gets the notes at its turn end
+            if autopilot.AUTOPILOT:
+                with self.conn() as c:
+                    if self.project(c, pid)["autonomy"] == "autonomous" and autopilot.specs_rejected_out(c, pid):
+                        return  # the lead used up its rejects: no planner starts until a person decides
             try:
                 started = await self.start_planning(pid, note=text)  # the full context, not only the note
             except GateError as e:

@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 AUTOPILOT = False
 TRIES = 3
+SPEC_REJECTS = 3  # lead rejects of specs since a person decided, after which no planner starts for them
 DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
@@ -70,6 +71,11 @@ async def _planning(flow: "FlowService", pid: str) -> None:
     except GateError as e:
         if e.code not in WAIT_CODES:
             give_up(flow, pid, "planning", e.message, 0)
+
+
+def specs_rejected_out(c: sqlite3.Connection, pid: str) -> bool:
+    """The lead has used up its rejects of specs: a person takes the next step."""
+    return approvals.lead_rejects(c, pid, "build")[0] >= SPEC_REJECTS
 
 
 def planned(conn: sqlite3.Connection, pid: str) -> bool:

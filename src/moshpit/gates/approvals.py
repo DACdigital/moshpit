@@ -519,13 +519,15 @@ LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is t
 
 
 def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
-    """How many gates of `phase` the lead rejected since a person last decided one, asked for design changes or sent
-    Discovery back, and the note of the newest of them. A person's own reject is never counted."""
+    """How many gates of `phase` the lead rejected since a person last decided one, asked for design changes, sent
+    Discovery back or started the planner, and the note of the newest of them. A person's own reject is never counted.
+    The gates of "build" are the specs; a set of acceptance scenarios is not one."""
     rows = conn.execute(
         "SELECT e.action, e.actor_type, e.detail FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval'"
         " AND a.project_id = e.project_id AND a.id = e.object_id WHERE e.project_id = ?1 AND"
         " (e.action = CASE ?2 WHEN 'design' THEN 'requested design changes' WHEN 'discovery' THEN 'sent back discovery'"
-        " END OR (a.gate = 'phase' AND json_extract(a.payload, '$.phase_id') = ?2 AND e.action IN"
+        " WHEN 'build' THEN 'started planning' END OR ((a.gate = 'phase' AND json_extract(a.payload, '$.phase_id') = ?2"
+        " OR ?2 = 'build' AND a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios') AND e.action IN"
         " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
         " ORDER BY e.id DESC", (pid, phase))
     notes: list[str | None] = []

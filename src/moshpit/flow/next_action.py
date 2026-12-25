@@ -215,6 +215,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "Approvals are waiting for your decision.", "approvals", "Check", len(rest))
         if auto:
             screen = "home" if phase == "build" else phase
+            if phase == "build" and not busy and drafts and autopilot.specs_rejected_out(conn, pid):
+                a, w = act("stuck", "moshpit stopped trying",
+                           f"The lead rejected specs {autopilot.SPEC_REJECTS} times. A person decides now: approve the"
+                           " spec, send it back, or start planning again.", "spec-review", "Review spec")
+                a["item"] = drafts[0]["item"]
+                return a, w
             # Build stays after its planning step: once there is work, the card is about the work again
             if (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
                 return act("stuck", "moshpit stopped trying", why, screen, "Open")
