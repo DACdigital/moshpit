@@ -89,6 +89,11 @@ def _hits(text: str) -> list[str]:
     return ["seat token value"] if SEAT_TOKEN_VALUE.search(text) else key_kinds(text)
 
 
+def credential_in(text: str) -> str | None:
+    """The kind of a credential in a text that is about to leave, by the rules of the push, or None."""
+    return next(iter(_hits(text)), None)
+
+
 def _new_text(diff: list[str]) -> Iterator[str]:
     """The names of the files a diff adds or changes, and its added lines. Without context lines, every line of a hunk
     starts with `+`, `-` or a backslash, so file content cannot pass for a header."""
