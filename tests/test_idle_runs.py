@@ -308,3 +308,323 @@ def test_a_restart_that_is_refused_is_not_written_as_restarted_and_reaches_the_l
         pass_over(f)
     assert actions(f, "restarted po-agent") == []
     assert len(actions(f, "scenarios not started")) == 3
+
+
+# nothing a person sent is lost ----------------------------------------------------------------------
+
+BATCH = [{"question": "Which colour?", "why": "An invented toy.", "suggested_answer": "Red"}]
+
+
+def open_questions(f):
+    return [a for a in f.approvals("question") + f.approvals("stuck")
+            if a["gate"] == "question" or a["payload"].get("number")]
+
+
+def asking_planner(f, way):
+    """A planner that asks without waiting, saves the plan and so ends. Returns the prompts of all planners."""
+    prompts = []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        if len(prompts) == 1:
+            if way == "batch":
+                await tools.ask_batch(BATCH)
+            else:
+                await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", False)
+        await tools.plan_write(PLAN)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    f.until(ended(f, "planner", 1), "planner run ended")
+    return prompts
+
+
+def got(prompts, text):
+    """How often any planner was told `text`."""
+    return sum(p.count(text) for p in prompts)
+
+
+@pytest.mark.parametrize("way, message", [("ask_po", "Answer: Blue, please"), ("batch", "(Which colour?): Blue, please")],
+                         ids=["ask_po", "batch"])
+def test_an_answer_that_comes_after_the_planner_ended_reaches_the_next_planner(acc, way, message):
+    f = acc
+    prompts = asking_planner(f, way)
+    f.ok(f.decide(open_questions(f)[0]["id"], "answer", answer="Blue, please"))
+    f.until(lambda: got(prompts, message), "the next planner has the answer")
+
+
+def test_a_changed_answer_reaches_a_planner_too(acc):
+    f = acc
+    prompts = asking_planner(f, "ask_po")
+    f.ok(f.decide(open_questions(f)[0]["id"], "answer", answer="Blue, please"))
+    f.until(lambda: got(prompts, "Blue, please"), "the first answer")
+    did = f.get("/inbox").json()["decisions"][0]["id"]
+    f.ok(f.post(f"/decisions/{did}/override", {"answer": "Green instead"}), 201)
+    f.until(lambda: got(prompts, "New answer (") and "Green instead" in prompts[-1], "the changed answer")
+
+
+def held_slot(f):
+    """One slot, taken by an advisor run that never ends. Returns the function that frees it."""
+    release = threading.Event()
+
+    async def holder(client, text, tools):
+        await hold_open(release)
+    f.script.on["advisor"] = holder
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")
+        c.commit()
+    f.ok(f.post("/advisor", {}), 201)
+
+    def free():
+        release.set()
+        f.ok(f.post(f"/runs/{runs_of(f, 'advisor')[0]['id']}/stop"), 202)
+    return free
+
+
+def kept(f):
+    return f.sql("SELECT args FROM held_step WHERE step = 'planner_note'")
+
+
+def two_rejections_while_the_slot_is_taken(f):
+    """Two answers for planners that cannot start: the first goes into the queued planner, the second waits."""
+    prompts = []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        if len(prompts) == 1:
+            await tools.ask_batch([{**BATCH[0]}, {**BATCH[0], "question": "Which size?"}])
+        await tools.plan_write(PLAN)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    f.until(ended(f, "planner", 1), "planner run ended")
+    free = held_slot(f)
+    for q, answer in zip(sorted(open_questions(f), key=lambda a: a["payload"]["number"]), ("NOTE-ONE", "NOTE-TWO")):
+        f.ok(f.decide(q["id"], "answer", answer=answer))
+    f.until(lambda: len(kept(f)) == 2, "both are kept")
+    return prompts, free
+
+
+def test_notes_wait_for_a_free_slot_for_any_length_of_time_and_reach_one_planner_once(acc):
+    f = acc
+    f.ok(f.post("/agents", {"role": "planner", "stage_name": "Second Planner"}), 201)
+    f.c.app.state.flow.max_tries = 1  # no retry loop may stand between a note and its planner
+    prompts, free = two_rejections_while_the_slot_is_taken(f)
+    for _ in range(3):
+        f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+    assert len(prompts) == 1 and len(f.c.app.state.runs.queue) == 1  # one planner waits, not one per note or try
+    free()
+    f.until(lambda: got(prompts, "(Which colour?): NOTE-ONE") and got(prompts, "(Which size?): NOTE-TWO") and not kept(f), "both delivered")
+    f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+    assert got(prompts, "(Which colour?): NOTE-ONE") == 1 and got(prompts, "(Which size?): NOTE-TWO") == 1
+
+
+def test_a_note_in_a_queued_planner_that_a_kill_drops_is_kept_for_the_next_one(acc):
+    f = acc
+    prompts, free = two_rejections_while_the_slot_is_taken(f)
+    f.c.portal.call(f.c.app.state.runs.kill_all)
+    assert len(kept(f)) == 2 and len(prompts) == 1
+    free_slot = [r for r in runs_of(f, "advisor") if r["status"] == "running"]
+    assert free_slot == []
+    f.ok(f.post("/planning/start"), 201)  # the person's own start
+    f.until(lambda: got(prompts, "(Which colour?): NOTE-ONE") and got(prompts, "(Which size?): NOTE-TWO") and not kept(f), "both delivered")
+
+
+def test_a_refused_planner_start_keeps_the_note_and_says_so_and_stops_trying(acc):
+    f = acc
+    prompts = asking_planner(f, "batch")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE role SET mcp_servers = '[\"elsewhere\"]' WHERE project_id = 'demo' AND id = 'planner'")
+        c.commit()
+    f.ok(f.decide(open_questions(f)[0]["id"], "answer", answer="Blue, please"))
+    f.until(lambda: actions(f, "planner note kept"), "said")
+    for _ in range(8):
+        f.c.portal.call(f.c.app.state.flow.drain_start_queue)
+    assert len(actions(f, "planner note kept")) == 3 and len(kept(f)) == 1 and len(prompts) == 1
+
+
+def saved_then_told(f, second_turn):
+    """A planner that saves the plan, gets the rejection of its spec in the same turn, then does `second_turn`."""
+    f.c.app.state.runs.idle_nudge = True
+    prompts, go = [], threading.Event()
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        if len(prompts) == 1:
+            await tools.plan_write(PLAN)
+            await hold_open(go)
+        else:
+            await second_turn(client, text, tools)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    gate = f.until(lambda: f.approvals("spec"), "spec gate")[0]
+    f.ok(f.decide(gate["id"], "reject", note="say what x is"))
+    f.until(lambda: kept(f), "the note waits for the turn end")
+    go.set()
+    return prompts
+
+
+def test_a_planner_that_got_a_note_and_saved_nothing_is_nudged_and_ends_saying_so(acc):
+    f = acc
+
+    async def nothing(client, text, tools):
+        return None
+    prompts = saved_then_told(f, nothing)
+    f.until(ended(f, "planner", 1), "planner run ended")
+    assert len(prompts) == 3 and "say what x is" in prompts[1] and "moshpit_plan_write" in prompts[2]
+    assert len(actions(f, "planner ended without a new plan")) == 1
+
+
+def test_a_planner_that_saves_after_the_note_ends_without_a_nudge(acc):
+    f = acc
+
+    async def save(client, text, tools):
+        await tools.plan_write(PLAN)
+    prompts = saved_then_told(f, save)
+    f.until(ended(f, "planner", 1), "planner run ended")
+    assert len(prompts) == 2 and actions(f, "planner ended without a new plan") == []
+
+
+def test_a_redirect_of_a_planner_that_saved_the_plan_is_delivered(acc):
+    f, prompts = acc, []
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        if len(prompts) == 1:
+            cut = asyncio.Event()
+            interrupt = client.interrupt
+
+            async def slow():  # the turn ends before the interrupt returns
+                cut.set()
+                await asyncio.sleep(0.3)
+                await interrupt()
+            client.interrupt = slow
+            await tools.plan_write(PLAN)
+            await cut.wait()
+        else:
+            await tools.plan_write(PLAN)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: f.approvals("spec"), "the plan is saved")
+    rid = runs_of(f, "planner")[0]["id"]
+    f.ok(f.post(f"/runs/{rid}/redirect", {"text": "do B instead"}))
+    f.until(lambda: len(prompts) == 2 and "do B instead" in prompts[1], "delivered")
+
+
+def test_a_closing_po_agent_run_refuses_a_message(acc):
+    f, release, closing = acc, threading.Event(), []
+    f.c.app.state.runs.idle_nudge = True
+
+    async def po(client, text, tools):
+        if not closing:
+            disconnect = client.disconnect
+
+            async def slow():
+                closing.append(True)
+                await hold_open(release)
+                await disconnect()
+            client.disconnect = slow
+    f.script.on["po-agent"] = po
+    f.plan_and_approve_specs()
+    f.until(lambda: closing, "the po-agent run is closing")
+    rid = runs_of(f, "po-agent")[0]["id"]
+    assert f.post(f"/runs/{rid}/messages", {"text": "too late"}).status_code == 409
+    release.set()
+
+
+# the way back ---------------------------------------------------------------------------------------
+
+UI = {"Sec-Fetch-Site": "same-origin"}
+
+
+
+def retry(f, headers=UI):
+    return f.c.post(f"{f.p}/acceptance/items/R-1/retry", headers={"Host": "127.0.0.1", **headers})
+
+
+def given_up(f):
+    """The po-agent's start is refused until the restarts are used up."""
+    refuse_po_starts(f)
+    f.plan_and_approve_specs()
+    for _ in range(4):
+        pass_over(f)
+
+
+def accept_po_starts(f):
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE role SET mcp_servers = '[]' WHERE project_id = 'demo' AND id = 'po-agent'")
+        c.commit()
+
+
+def test_after_the_config_is_fixed_try_again_starts_the_po_agent(acc):
+    f = acc
+    given_up(f)
+    assert "Press Try again" in f.get("/acceptance/items/R-1").json()["warning"]
+    accept_po_starts(f)
+    f.ok(retry(f), 202)
+    f.until(lambda: scenario_gates(f), "the gate opens")
+
+
+def test_try_again_reports_a_start_that_is_still_refused(acc):
+    f = acc
+    given_up(f)
+    r = retry(f)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "UNKNOWN_MCP_SERVER"
+
+
+@pytest.mark.parametrize("headers", [{}, {"Origin": "http://elsewhere.example"}, {"Sec-Fetch-Site": "cross-site"}],
+                         ids=["a program", "another page", "cross site"])
+def test_only_the_moshpit_ui_may_try_again(acc, headers):
+    f = acc
+    given_up(f)
+    accept_po_starts(f)
+    assert retry(f, headers).status_code == 403
+    assert runs_of(f, "po-agent") == []
+
+
+def test_try_again_lifts_a_persons_own_stop(acc):
+    f, release, runs = acc, threading.Event(), []
+
+    async def po(client, text, tools):
+        runs.append(text)
+        if len(runs) == 1:
+            await hold_open(release)
+        else:
+            await tools.scenarios_write("R-1", f.scenarios, None)
+    f.script.on["po-agent"] = po
+    f.plan_and_approve_specs()
+    rid = f.until(lambda: po_run_ids(f), "po-agent running")[0]
+    f.ok(f.post(f"/runs/{rid}/stop"), 202)
+    f.until(ended(f, "po-agent", 1), "stopped")
+    pass_over(f)
+    f.ok(retry(f), 202)
+    f.until(lambda: scenario_gates(f), "the gate opens")
+    release.set()
+
+
+def test_try_again_is_refused_while_nothing_waits_or_a_po_agent_runs(acc):
+    f, release = acc, threading.Event()
+
+    async def po(client, text, tools):
+        await hold_open(release)
+    f.script.on["po-agent"] = po
+    assert retry(f).json()["error"]["code"] == "NOT_WAITING"
+    f.plan_and_approve_specs()
+    f.until(lambda: po_run_ids(f), "po-agent running")
+    assert retry(f).json()["error"]["code"] == "AGENT_BUSY"
+    release.set()
+
+
+def test_the_restart_limit_is_shown_once_with_the_way_back(acc):
+    f = acc
+
+    async def po(client, text, tools):
+        return None
+    f.c.app.state.runs.idle_nudge = True
+    f.script.on["po-agent"] = po
+    f.plan_and_approve_specs()
+    for n in (1, 2, 3, 4):
+        f.until(ended(f, "po-agent", n), f"po-agent run {n} ended")
+        pass_over(f)
+    pass_over(f)
+    warning = f.get("/acceptance/items/R-1").json()["warning"]
+    assert "restarted 3 times" in warning and "Press Try again" in warning
+    assert len(actions(f, "po-agent gave up")) == 1

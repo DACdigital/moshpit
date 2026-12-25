@@ -51,6 +51,8 @@ KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMA
 PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
+PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
+NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
 EXCEPTION_RE = re.compile(r"\bexception:\s*(scope|spec|hours)\b", re.I)
@@ -177,6 +179,8 @@ class FlowService:
         self._push_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
+        self._notes_lock = asyncio.Lock()  # one delivery at a time: a note reaches one planner
+        self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -249,6 +253,8 @@ class FlowService:
             with self.conn() as c:
                 rows = stops.kept(c)
             for row in rows:
+                if row["step"] == PLANNER_NOTE:
+                    continue  # delivered with the start queue, which keeps them until a planner has them
                 try:
                     with stops.decision(self.get_mgr().kills):
                         out = getattr(self, row["step"])(*json.loads(row["args"]))
@@ -1808,6 +1814,15 @@ class FlowService:
                      actor_type="moshpit", actor_id="moshpit")
         return pid, key, code, why, row["kind"]  # `why` was cleaned where the failure was caught
 
+    async def _deliver_all_notes(self) -> None:
+        with self.conn() as c:
+            pids = [r[0] for r in c.execute("SELECT DISTINCT project_id FROM held_step WHERE step = ?", (PLANNER_NOTE,))]
+        for pid in pids:
+            try:
+                await self.deliver_planner_notes(pid)
+            except Exception:  # noqa: BLE001 - one project must not stop the others
+                log.exception("the planner notes of %s could not be delivered", pid)
+
     async def drain_start_queue(self) -> None:
         """Try every queued start once. A busy refusal stays queued and is not counted; a start that is no longer
         wanted is dropped with an audit row; any other error counts, and the third gives the start up."""
@@ -1838,6 +1853,7 @@ class FlowService:
                     self._just_failed.add(key)
             for pid in started:
                 self.dispatcher.wake(pid)  # a freed agent may let a ready task go
+        await self._deliver_all_notes()
 
     async def _start_queued(self, row: dict) -> bool:
         """True when the start was made."""
@@ -2198,7 +2214,10 @@ class FlowService:
         for item in stalled:
             n = self._po_restarts.get((pid, item), 0)
             with self.conn() as c:
-                if self._po_held(c, pid, item) or n >= PO_RESTARTS:
+                if self._po_held(c, pid, item):
+                    continue
+                if n >= PO_RESTARTS:
+                    self._po_gave_up(c, pid, item)
                     continue
             code = await self._start_po(pid, item)
             if code:
@@ -2208,6 +2227,32 @@ class FlowService:
                 audit.record(c, pid, "restarted po-agent", "scenarios", item, {"try": n + 1}, actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
+
+    def _po_gave_up(self, c, pid: str, item: str) -> None:
+        """Say once that the restarts are used up. A start that was given up has said it already."""
+        row = acceptance.latest_row(c, pid, item)
+        if row and (row["action"] == acceptance.PO_GAVE_UP or json.loads(row["detail"] or "{}").get("gave_up")):
+            return
+        audit.record(c, pid, acceptance.PO_GAVE_UP, "scenarios", item, {"restarts": PO_RESTARTS},
+                     actor_type="moshpit", actor_id="moshpit")
+        c.commit()
+
+    async def retry_scenarios(self, pid: str, item: str) -> dict:
+        """A person asks to try again: the count starts over, and their start passes their own stop."""
+        async with self._acc_lock:
+            with self.conn() as c:
+                if (acceptance.get_set(c, pid, item) or {}).get("status") != "writing":
+                    raise GateError(409, "NOT_WAITING", f"no scenarios of {item} wait to be written")
+                if self._po_busy(c, pid):
+                    raise GateError(409, "AGENT_BUSY", "a po-agent is running; try again when it has ended")
+                audit.record(c, pid, "retried po-agent", "scenarios", item, {}, actor_type="human", actor_id=self.actor)
+                c.commit()
+            self._po_restarts.pop((pid, item), None)
+            code = await self._start_po(pid, item)
+            if code and code != PO_SKIPPED:
+                raise GateError(409, code, f"the po-agent could not be started ({code})")
+        publish(self.bus, pid, "acceptance", item=item)
+        return {"item_id": item}
 
     def _po_held(self, c, pid: str, item: str) -> bool:
         """A person's stop holds the po-agent a restart would use. Said once per stop, not on every pass."""
@@ -2392,24 +2437,88 @@ class FlowService:
         return {"sent_to_planner": item}
 
     async def _to_planner(self, pid: str, text: str) -> None:
-        for _ in range(self.max_tries):
-            run = self.live_run(pid, "planner")
-            if not run:
-                try:
-                    await self.start_planning(pid, note=text)  # the full context, not only the note
-                    return
-                except GateError as e:
-                    if e.code != "AGENT_BUSY":  # busy: a planner is launching, the note goes to it once it is up
-                        raise
-                    await asyncio.sleep(self.poll_s)
-                    continue
-            try:
-                await self.get_mgr().send_message(pid, run, text)
+        """Keep a note or an answer for the planner, then try to deliver it. It stays in the database until a planner
+        has it."""
+        with self.conn() as c:
+            stops.keep(c, pid, PLANNER_NOTE, [pid, text])
+            c.commit()
+        await self.deliver_planner_notes(pid)
+
+    async def deliver_planner_notes(self, pid: str, run_id: str | None = None) -> None:
+        """Send the kept notes to a planner between turns, else start one with them. Tried when one is kept, at a
+        planner's turn end and with the start queue (run end, server start, agent added). A row goes when its text
+        was sent, or when the run that carries it has started."""
+        async with self._notes_lock:
+            mgr = self.get_mgr()
+            waiting = self._waiting_notes(pid)
+            if not waiting:
                 return
-            except RunError as e:
-                if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
-                    raise
-                await asyncio.sleep(self.poll_s)
+            text = "\n\n".join(args[1] for args in waiting)
+            run = run_id or self.live_run(pid, "planner")
+            if run:
+                if mgr.turn_active(pid, run):
+                    return  # its turn end comes back here
+                try:
+                    await mgr.send_message(pid, run, text)
+                except RunError as e:
+                    if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
+                        raise
+                    return
+                self._note_starts.pop(pid, None)
+                self._move_notes(pid, waiting, None)
+                return
+            with self.conn() as c:
+                planners = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'planner'",
+                                                       (pid,))}
+            if planners & mgr.busy_agents(pid) or self._note_starts.get(pid, 0) >= NOTE_STARTS:
+                return  # one planner is on its way: it gets the notes at its turn end
+            try:
+                started = await self.start_planning(pid, note=text)  # the full context, not only the note
+            except GateError as e:
+                if e.code not in ("AGENT_BUSY", stops.STOPPED, stops.HELD):
+                    self._note_starts[pid] = self._note_starts.get(pid, 0) + 1
+                    with self.conn() as c:
+                        audit.record(c, pid, "planner note kept", "project", pid, {"code": e.code},
+                                     actor_type="moshpit", actor_id="moshpit")
+                        c.commit()
+                return
+            self._move_notes(pid, waiting, started["id"])
+            self._waiting_notes(pid)  # a run that started at once has them now
+
+    def _waiting_notes(self, pid: str) -> list[list[str]]:
+        """The kept notes no planner has yet, oldest first. Drops those whose run has started."""
+        mgr = self.get_mgr()
+        out = []
+        with self.conn() as c:
+            rows = c.execute("SELECT step, args FROM held_step WHERE project_id = ? AND step = ?"
+                             " ORDER BY held_at, rowid", (pid, PLANNER_NOTE)).fetchall()
+            for row in rows:
+                args = json.loads(row["args"])
+                if len(args) == 3:
+                    if args[2] in mgr.pending_runs(pid):
+                        continue
+                    run = c.execute("SELECT status FROM run WHERE project_id = ? AND id = ?", (pid, args[2])).fetchone()
+                    if run and run["status"] != "failed":
+                        stops.done(c, {"project_id": pid, **dict(row)})
+                        self._note_starts.pop(pid, None)
+                        continue
+                    if run:  # its start failed: counted once, then the row waits like a new one
+                        self._note_starts[pid] = self._note_starts.get(pid, 0) + 1
+                    stops.done(c, {"project_id": pid, **dict(row)})
+                    args = args[:2]
+                    stops.keep(c, pid, PLANNER_NOTE, args)
+                out.append(args)
+            c.commit()
+        return out
+
+    def _move_notes(self, pid: str, notes: list[list[str]], run_id: str | None) -> None:
+        """The notes were sent (no run id), or went into the prompt of a run that has yet to start."""
+        with self.conn() as c:
+            for args in notes:
+                stops.done(c, {"project_id": pid, "step": PLANNER_NOTE, "args": db.dumps(args)})
+                if run_id:
+                    stops.keep(c, pid, PLANNER_NOTE, [*args, run_id])
+            c.commit()
 
     def merge_rejected(self, c, a: dict) -> dict:
         """A rejected merge goes back to the agent that built it, with the human's note as its prompt."""
@@ -2783,9 +2892,16 @@ class FlowService:
         """Send the answer to the asking run if it is still live; it may be mid-turn, so try again shortly."""
         mgr = self.get_mgr()
         lv = mgr.live.get((pid, run_id))
+        if lv:
+            lv.po_wait.discard(aid)
+        with self.conn() as c:
+            planner = c.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                                " WHERE r.project_id = ? AND r.id = ? AND a.role_id = 'planner'", (pid, run_id)).fetchone()
+        if planner:  # its run may be over: the answer is kept for the next planner
+            await self._to_planner(pid, text)
+            return
         if not lv:
             return
-        lv.po_wait.discard(aid)
         for _ in range(self.max_tries):
             if (pid, run_id) not in mgr.live:
                 return

@@ -54,3 +54,12 @@ def test_the_item_says_why_its_scenarios_are_not_written(browser, base_url, path
         assert "not written yet" in shown and "is writing" not in shown
     finally:
         ctx.close()
+
+
+def test_try_again_is_on_the_item(browser, base_url):
+    ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}/outcomes/R-1", PHONE)
+    try:
+        button = page.get_by_role("button", name="Try again")
+        assert button.is_visible() and button.bounding_box()["height"] >= 40
+    finally:
+        ctx.close()

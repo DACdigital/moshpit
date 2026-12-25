@@ -16,6 +16,7 @@ from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
 from moshpit.flow.service import FlowService
+from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 
@@ -542,6 +543,16 @@ def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqli
     Returns {item_id, status: "waived", decision}."""
     _proj(request, c, pid)
     return _flow(request).waive_acceptance(c, pid, item, body.note)
+
+
+@router.post("/acceptance/items/{item}/retry", status_code=202, dependencies=PERSON)
+async def acceptance_retry(pid: str, item: str, request: Request, c: sqlite3.Connection = Conn):
+    """A person starts the po-agent again on an item whose scenarios are not being written. Only from moshpit's own
+    UI. Returns {item_id}. Errors: NOT_WAITING, AGENT_BUSY, the code that refused the start (409)."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return await _flow(request).retry_scenarios(pid, item)
 
 
 class _FileStream(StreamingResponse):

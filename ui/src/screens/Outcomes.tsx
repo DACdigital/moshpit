@@ -3,7 +3,7 @@ import { api, type AcceptanceItem, type ScenarioView } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
-import { Empty, Guard, PageHead } from '../ui'
+import { Empty, Guard, PageHead, useAction } from '../ui'
 
 /** Outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
  * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
@@ -70,10 +70,13 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
 
 function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
   const sc = it.scenarios ?? []
+  const act = useAction()
   return (
     <div className="stack">
       <div className="row wrap"><Totals it={it} /><span className="detail" style={{ margin: 0 }}>{statusText(it)}</span></div>
       {it.warning && <div className="note warn-note">{it.warning}</div>}
+      {it.warning && it.status === 'writing' && <div className="row"><button className="btn btn-go" disabled={act.busy} onClick={() => act.run(() => api.retryScenarios(pid, it.item_id))}><Icon name="play" />Try again</button></div>}
+      {act.error && <div className="errbox" role="alert"><Icon name="alert" /><div>{act.error}</div></div>}
       {it.uncovered.length > 0 && <div className="note warn-note">No scenario covers criteria {it.uncovered.join(', ')} of the spec.</div>}
       {it.no_criteria && <div className="note warn-note">The spec has no acceptance criteria, so there are no scenarios. {it.note}</div>}
       {it.approval_id && it.status === 'review' && <Link className="btn btn-go" to={`/p/${pid}/approvals`}><Icon name="ticket" />Review the scenarios ({it.approval_id})</Link>}

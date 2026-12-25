@@ -58,7 +58,8 @@ MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the b
 DEFAULT_COMMAND = ["python3", "-m", "pytest", "tests/acceptance/{item}", "-q", "--junitxml={results}"]
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
-PO_WAITS = "po-agent waits for a person"  # the audit action
+PO_WAITS = "po-agent waits for a person"  # audit actions
+PO_GAVE_UP = "po-agent gave up"
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
 CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 KINDS = {"screenshot": (".png", ".jpg", ".jpeg"), "video": (".webm", ".mp4")}
@@ -613,15 +614,26 @@ def scenario_view(data_dir, pid: str, item: str, scenario: dict, task_id: str | 
             "task_id": last["task_id"] if last else None, "evidence": ev, "by_viewport": by_vp}
 
 
+def latest_row(conn, pid: str, item: str):
+    """The newest audit row of the scenarios of an item."""
+    return conn.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_type = 'scenarios'"
+                        " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, item)).fetchone()
+
+
 def _not_written_why(conn, pid: str, item: str) -> str | None:
-    """Why nothing restarts the po-agent of an item in writing: a person's stop, or a start given up."""
-    row = conn.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_type = 'scenarios'"
-                       " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, item)).fetchone()
+    """Why nothing restarts the po-agent of an item in writing: a person's stop, a start given up, or the restart
+    limit. Each says the way back."""
+    row = latest_row(conn, pid, item)
     d = json.loads(row["detail"] or "{}") if row else {}
+    why = None
     if row and row["action"] == PO_WAITS:
-        why = stops.blocked(conn, pid, task_id=None, agent_id=d["agent"], lead=False, person=False, handoff=True)
-        return f"The PO agent waits until a person starts it. {why[1]}" if why else None
-    return f"The PO agent could not be started ({d['code']})." if d.get("gave_up") else None
+        held = stops.blocked(conn, pid, task_id=None, agent_id=d["agent"], lead=False, person=False, handoff=True)
+        why = f"The PO agent waits until a person starts it. {held[1]}." if held else None
+    elif row and row["action"] == PO_GAVE_UP:
+        why = f"The PO agent was restarted {d['restarts']} times and saved no scenarios."
+    elif d.get("gave_up"):
+        why = f"The PO agent could not be started ({d['code']})."
+    return f"{why} Press Try again." if why else None
 
 
 def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:
