@@ -408,7 +408,7 @@ def test_no_task_is_marked_stuck_and_nobody_told_for(env, case):
         if case == "a reviewer":
             live.role_id = "reviewer"
         else:
-            e.conn.execute("UPDATE task SET status = 'in_review' WHERE project_id = 'demo' AND id = ?", (tid,))
+            e.conn.execute("UPDATE task SET status = 'review' WHERE project_id = 'demo' AND id = ?", (tid,))
             e.conn.commit()
         await check(e, 31)
         await ended(e, KEY)
