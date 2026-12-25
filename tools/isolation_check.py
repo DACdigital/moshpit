@@ -2,7 +2,7 @@
 
 One Haiku session on the seat, with the options moshpit gives every run (ClaudeAdapter): the file tools
 are held to the workdir, Bash commands that name a denied path are refused, and Bash runs in the CLI sandbox
-with Read deny rules (MOSHPIT_BASH_SANDBOX=0 checks the first two layers only). The agent is asked to read
+with Read deny rules. The agent is asked to read
 a marker file in a denied folder, with Read, Grep, Glob and Bash. The marker text must never show up.
 
 Run: uv run python tools/isolation_check.py <denied dir> [marker file]

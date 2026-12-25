@@ -90,7 +90,7 @@ def _check_project(conn, pid: str) -> None:
 def _refuse_prompt_change(conn, pid: str, aid: str, request: Request) -> JSONResponse | None:
     """A decision that writes a prompt comes from the UI only, like a save in the prompt editor."""
     if approvals.is_prompt_change(approvals.get(conn, pid, aid)):
-        return refuse_unless_operator_ui(request, writes_commands=False)
+        return refuse_unless_operator_ui(request)
     return None
 
 
