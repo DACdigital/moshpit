@@ -23,7 +23,7 @@ from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
-from moshpit.digest import cut_words, lead_prompt
+from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
@@ -3333,6 +3333,19 @@ class _Tools:
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+
+    async def approval_read(self, approval_id: str, offset: int = 0) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            try:
+                text = approval_text(c, self.lv.project_id, approval_id)
+            except KeyError:
+                raise ValueError(f"no approval {approval_id} in this project") from None
+        start = max(int(offset), 0)
+        part, end = text[start:start + READ_LIMIT], start + READ_LIMIT
+        if end < len(text):
+            part += f"\n({len(text) - end} more characters: moshpit_approval_read({approval_id}, offset={end}))"
+        return part
 
     async def retry_review(self, task_id: str) -> str:
         self._lead_only()
