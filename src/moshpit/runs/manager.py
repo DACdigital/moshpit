@@ -1765,9 +1765,10 @@ class RunManager:
             n_def = c.execute("SELECT synced_commit FROM project WHERE id = ?", (e.project_id,)).fetchone()[0]
             c.execute(
                 "INSERT INTO run (project_id, id, uid, agent_id, mode, status, resumed_from, handoff_from,"
-                " handoff_note_ref, definition_commit, model, started_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " handoff_note_ref, definition_commit, model, started_at, created_at, task_id)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (e.project_id, e.run_id, db.new_uid(), e.agent_id, setup["mode"], "running", e.resumed_from,
-                 e.handoff_from, e.handoff_note_ref, n_def, setup["model"], db.now(), db.now()))
+                 e.handoff_from, e.handoff_note_ref, n_def, setup["model"], db.now(), db.now(), e.task_id))
             audit.record(c, e.project_id, "started run", "run", e.run_id,
                          {"agent": e.agent_id, "seat": seat.user_id, "auth_mode": seat.auth, "model": setup["model"]},
                          actor_type="moshpit", actor_id="moshpit")
@@ -1825,9 +1826,9 @@ class RunManager:
             else:
                 c.execute(
                     "INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
-                    " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    " created_at, task_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(),
-                     db.now()))
+                     db.now(), e.task_id))
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
         if e.lead:
