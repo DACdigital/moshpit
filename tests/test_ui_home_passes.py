@@ -8,7 +8,7 @@ import re
 import pytest
 
 from moshpit import db
-from tests.test_ui_card_buttons import SIZES
+from tests.test_ui_card_buttons import HOLD_FONT_LIMIT, SIZES, TITLE_FONT, wide_fallback
 from tests.test_ui_merge_result import served  # noqa: F401  (fixture)
 from tests.test_ui_sign_checks import browser  # noqa: F401  (fixture)
 from tests.ui_demo import DEMO_ID
@@ -268,5 +268,32 @@ def test_nothing_about_passes_shows_before_the_list_is_in(browser, served, size)
         for route in held:
             route.continue_()
         _approve(page).wait_for()
+    finally:
+        close_page(page)
+
+
+def test_a_pass_waits_for_its_title_font_and_the_rest_of_home_does_not(browser, served):  # noqa: F811
+    url, _ = served
+    page = browser.new_page(viewport=SIZES["phone"])
+    font = []
+    try:
+        page.add_init_script(HOLD_FONT_LIMIT)
+        page.route("**/assets/*.css", wide_fallback)
+        page.route(TITLE_FONT, font.append)
+        with page.expect_response("**/approvals?*") as listed, page.expect_response("**/v1/overview") as overview:
+            page.goto(f"{url}/#/p/{DEMO_ID}")
+        listed.value.finished()
+        overview.value.finished()
+        page.locator(ABOVE["next"][1]).wait_for()  # the rest of the page is there
+        _drawn(page)
+        seen = [_place(page)]
+        assert font, "the page did not ask for the font of the title"
+        for route in font:
+            route.continue_()
+        _approve(page).wait_for()
+        page.wait_for_function("document.fonts.status === 'loaded'")
+        _drawn(page)
+        seen.append(_place(page))
+        assert [place for place in seen if place not in (None, seen[-1])] == []
     finally:
         close_page(page)

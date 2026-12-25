@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { api, isMissing, type AdvisorReport, type Next } from '../api'
-import { useAsync } from '../hooks'
+import { useAsync, useCardFonts } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
 import { useProject } from '../Shell'
@@ -87,6 +87,7 @@ export default function ProjectHome() {
   const { pid, detail, detailError, tick } = useProject()
   const nav = useNavigate()
   const { overview, overviewLoading } = useStore()
+  const fonts = useCardFonts()
   const [anyway, setAnyway] = useState<string>()  // the project whose passes the person asked for at once
   const [listed, setListed] = useState(false)  // the command cards below are on the page
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
@@ -108,8 +109,9 @@ export default function ProjectHome() {
   const target = act?.screen  // a card shown on this screen has no button to it
   // Not `nextQ.loading`: it is true again on each reload after a failure, which would take the passes away.
   const nextLate = !nextQ.data && !nextQ.error
-  // The header and the next-step block grow with these two answers: a button shown below them would move under a click.
-  const frameLate = anyway !== pid && (nextLate || overviewLoading)
+  // The header and the next-step block grow with these two answers, and a card's text changes height with its web fonts:
+  // a button shown before them would move under a click. Only the passes wait.
+  const frameLate = anyway !== pid && (nextLate || overviewLoading || !fonts)
 
   return (
     <>
