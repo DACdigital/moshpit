@@ -3,8 +3,6 @@
 The version is monkeypatched everywhere: a test never asserts a real number."""
 
 import shutil
-import socket
-import threading
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
@@ -15,7 +13,7 @@ import moshpit
 from moshpit.api import create_app
 from moshpit.cli import main
 from tests.ui_demo import seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 FAKE = "9.8.7"
@@ -74,21 +72,12 @@ def test_the_api_docs_state_the_same_version(tmp_path, monkeypatch):
 def app_url(tmp_path):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
 
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(app) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")

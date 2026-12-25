@@ -5,8 +5,6 @@ Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and i
 
 import contextlib
 import json
-import socket
-import threading
 
 import pytest
 
@@ -17,6 +15,7 @@ from tests.test_merge_guard import FILE, commit
 from tests.test_ui_sign_checks import DIST, browser  # noqa: F401  (fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
+from tests.ui_server import serve
 from tests.waiting import until
 
 ROLE = ".moshpit/roles/backend-dev.md"
@@ -29,8 +28,6 @@ def served(tmp_path):
     untracked cart.txt."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path, repo = tmp_path / "db" / "m.db", tmp_path / "repo"
@@ -50,17 +47,8 @@ def served(tmp_path):
                  " VALUES (?,?,'T-2','tests','fake-test',?,'pass',?)", (DEMO_ID, db.new_uid(), head, db.now()))
     set_command(conn, "test", "fake-test", DEMO_ID)
     conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}", repo
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        yield base, repo
 
 
 def _text_or_empty(path):
