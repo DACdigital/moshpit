@@ -36,7 +36,7 @@ from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.template import give_identity
-from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager
+from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager, review_key
 from moshpit.workers.base import (
     Budget,
     Decision,
@@ -1667,6 +1667,7 @@ class RunManager:
             hosts = commands.setting(c, e.project_id, "sandbox_hosts")
             task_folders = [r[0] for r in c.execute("SELECT worktree_path FROM task WHERE project_id = ? AND "
                                                     "worktree_path IS NOT NULL", (e.project_id,))]
+            task_folders += [review_key(folder) for folder in task_folders]  # the reviewers' folders beside them
         auth_mode, auth_env = "seat", cast(dict[str, str], {})
         if not target:  # a bad auth section fails the start; the key only ever lives in the run env
             with self._db() as c:  # read again at launch: a queued entry may wait while the file changes
@@ -1688,6 +1689,9 @@ class RunManager:
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
             denied += await asyncio.to_thread(ignored_env_files, repo, project["worktree_dir"], task_folders)
+        workdir = task["worktree_path"] if task else project["repo_path"]
+        if task and role["id"] == "reviewer":  # after the take-over: its folder is made at the task branch
+            workdir = await asyncio.to_thread(self._reviewer_workdir, project, task)
         extra = self._named_servers(setup["mcp_servers"])
         live = _Live(e, role["id"], task["id"] if task else None, setup, None, e.seat_key,  # type: ignore[arg-type]
                      e.lead, local=target[0].name if target else None, t0=self._clock())
@@ -1702,7 +1706,7 @@ class RunManager:
         programs, programs_problem = load_programs(self.data_dir)
         live.spec = RunSpec(
             run_id=e.run_id, agent_id=e.agent_id, prompt=e.prompt,
-            workdir=task["worktree_path"] if task else project["repo_path"],
+            workdir=workdir,
             system_append=system_append(role, agent, setup, rules),
             model=target[1] if target else setup["model"], mode=setup["mode"], env={**local_env, **auth_env},
             allowed_tools=list(setup["tools"].get("allow", [])), disallowed_tools=list(setup["tools"].get("deny", [])),
@@ -1712,7 +1716,7 @@ class RunManager:
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
             main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
-            task_root=_task_root(project))
+            task_root=_task_root(project), main_branch=project["main_branch"])
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
@@ -1826,6 +1830,16 @@ class RunManager:
                 self.flow._take_over(c, dict(project), task["id"])
         except GateError as e:  # as a refused filter check: a start that waits is kept, with this reason
             raise RunError(e.status, e.code, e.message) from None
+
+    def _reviewer_workdir(self, project, task) -> str:
+        """A task with its own folder is reviewed in a second one, never the builder's."""
+        mgr = WorktreeManager(project["repo_path"], project["worktree_dir"], project["main_branch"])
+        if not mgr.is_own(task["id"]):
+            return task["worktree_path"]
+        try:
+            return str(mgr.review_folder(task["id"]))
+        except WorktreeError as e:  # it can carry git's own words, with a path
+            raise RunError(409, "WORKTREE_FAILED", _short_reason(str(e))) from None
 
     @staticmethod
     def _refuse_filters(project, task) -> None:

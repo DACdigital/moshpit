@@ -11,12 +11,15 @@ from moshpit.flow.plan import DEFAULT_ROLE, NOT_BUILDERS
 
 FIX = "Set test_command in project.yaml"
 ACCEPT = "accept it on the project home page, then retry the review"  # a retry before that is refused
-REBASE = "rebase the task branch on main"
 # What the shell or python itself prints when the command cannot start; exit 127 is checked apart. Anchored to the
 # start of a line and to the program's name, so a test that prints "cannot open display" does not match.
 PROGRAM = r"(?:\S*/)?(?:(?:ba|da|z)?sh|python[\d.]*)"  # subprocess runs the shell as /bin/sh
 COMMAND_MISSING = re.compile(rf"^{PROGRAM}\b[^\n]*?: (?:cannot open\s|can't open file|[^\n]*command not found)",
                              re.M)
+
+
+def merge_first(main: str) -> str:
+    return f"merge {main} into the task branch"
 
 
 def writer_role(c: sqlite3.Connection, pid: str) -> str | None:

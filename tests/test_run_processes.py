@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,8 +21,8 @@ from moshpit.workers.base import Decision, RunSpec, Seat, SessionRef
 from moshpit.workers.claude import ClaudeAdapter, resolve_cli, stage_wrapper
 from tests import fake_claude_api
 from tests.conftest import init_repo
-from tests.flow_env import GOOD_ADD, PLAN, builder
-from tests.waiting import until_async
+from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
+from tests.waiting import hold_open, until_async
 
 # A command that stays: in a session of its own, so no signal to the CLI's process group reaches it.
 STAYS = {"command": "sh stays.sh", "run_in_background": True}
@@ -129,7 +130,8 @@ class Run:
     async def __aexit__(self, *exc):
         with contextlib.suppress(Exception):
             await self.adapter.stop(self.handle)
-        self.reading.cancel()
+        if reading := getattr(self, "reading", None):  # none when the start itself failed
+            reading.cancel()
         for pid in processes(self.work):  # a test that failed leaves nothing on the host
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
@@ -305,6 +307,13 @@ def test_a_run_that_cannot_be_ended_fails_gets_no_review_and_holds_its_folder(bu
     monkeypatch.setattr(runspace.Space, "of", classmethod(
         lambda cls, client: _Stuck() if "/.worktrees/" in str(client.options.cwd) else None))
     f.script.on["reviewer"] = reviewer
+    taken: list = []  # the branch is taken over from the task folder before a push, a check or a review
+
+    def take_over(*args):  # counted only once the run has failed: its own start takes over, as every start does
+        if f.sql("SELECT 1 FROM run WHERE exit_reason = 'not_ended'"):
+            taken.append(args)
+
+    monkeypatch.setattr(f.c.app.state.flow, "_take_over", take_over)
     f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD})
     tid = f.plan_and_approve_specs(PLAN)[0]
     f.until(lambda: f.task(tid)["status"] == "ready", "ready")
@@ -315,7 +324,106 @@ def test_a_run_that_cannot_be_ended_fails_gets_no_review_and_holds_its_folder(bu
     f.until(lambda: [t for role, t in f.script.calls if role == "lead" and "could not be ended" in t], "the lead")
     f.ok(f.post(f"/tasks/{tid}/retry-review"))  # nothing new starts in the folder while the process is alive
     f.wait_task(tid, "stuck")
-    assert not reviewed
+    assert not reviewed and not taken
     _Stuck.released = True
     f.ok(f.post(f"/tasks/{tid}/retry-review"))
     f.until(lambda: reviewed, "the review")
+
+
+def test_a_held_folder_also_holds_its_reviewers_folder(disk, monkeypatch):
+    _Stuck.released = False
+    monkeypatch.setattr(runspace.Space, "of", classmethod(lambda cls, client: _Stuck()))
+
+    async def go():
+        async with Run(disk, calls=[("Bash", {"command": "ls"})]) as run:
+            await run.turn_over()
+            await run.stop()
+            beside = disk / f"{run.work.name}.review"
+            beside.mkdir()
+            with pytest.raises(RuntimeError, match="could not be ended"):
+                await run.adapter.start(replace(run.spec, run_id="rev", workdir=str(beside)))
+
+    asyncio.run(go())
+
+
+def test_the_holder_of_the_namespace_is_gone_too_when_the_stop_returns(disk):
+    """The bubblewrap that made the namespace is outside it and leaves on its own, a moment later. Held still here, so
+    that the moment does not pass."""
+    async def go():
+        async with Run(disk) as run:
+            await run.turn_over()
+            await run.background_is_up()
+            [holder] = [pid for pid, line in processes(run.work).items()
+                        if "--unshare-pid" in line and os.getpid() == _parent(pid)]
+            os.kill(holder, signal.SIGSTOP)
+            await run.stop()
+            assert processes(run.work) == {}
+
+    asyncio.run(go())
+
+
+def _parent(pid: int) -> int:
+    return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+
+def test_a_cli_that_hangs_in_the_middle_of_a_turn_is_still_stopped(disk):
+    async def go():
+        async with Run(disk, calls=[("Bash", STAYS), ("Bash", {"command": "sh stays.sh"})]) as run:
+            await run.background_is_up()
+            [cli] = cli_pids(run.work)
+            os.kill(cli, signal.SIGSTOP)
+            await asyncio.wait_for(run.stop(), 30)  # without a limit of its own the interrupt takes a minute
+            assert processes(run.work) == {}
+
+    asyncio.run(go())
+
+
+def test_the_cli_is_ended_when_its_processes_cannot_be_held(disk, monkeypatch):
+    def refuse(cls, client):
+        raise RuntimeError("cannot be held")
+
+    monkeypatch.setattr(runspace.Space, "of", classmethod(refuse))
+
+    async def go():
+        run = Run(disk)
+        try:
+            with pytest.raises(RuntimeError, match="cannot be held"):
+                await run.__aenter__()
+            assert processes(run.work) == {}
+        finally:
+            await run.__aexit__(None, None, None)
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("stop_works", [True, False], ids=["stopped", "cannot be stopped"])
+def test_no_check_starts_while_the_builder_that_said_done_is_live(build_flow, monkeypatch, stop_works):
+    f = build_flow
+    release = threading.Event()
+
+    async def goes_on(client, text, tools):
+        if text.startswith("Task"):
+            commit_in(client.options.cwd, {"add.py": GOOD_ADD})
+            await tools.done("implemented", [])
+            await hold_open(release)
+
+    f.c.app.state.flow.wait_run_s = 1.0
+    f.script.on["backend-dev"] = goes_on
+    tid = f.plan_and_approve_specs(PLAN)[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    if not stop_works:
+        async def nothing(self, handle, reason="stopped"):
+            return None
+
+        monkeypatch.setattr(ClaudeAdapter, "stop", nothing)
+    try:
+        if not stop_works:
+            f.wait_task(tid, "stuck")
+            assert not f.get(f"/tasks/{tid}/checks").json()["results"]
+            monkeypatch.undo()
+            return
+        f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "the checks")
+        assert f.sql("SELECT status FROM run WHERE agent_id = 'A-05'") == [{"status": "finished"}]
+    finally:
+        release.set()

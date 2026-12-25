@@ -47,6 +47,7 @@ from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_c
                                 simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors, runspace
+from moshpit.worktree import review_key
 from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
                                       command_shape, listed_only, read_only_bash, resolved_denied, rule_allows,
                                       rule_pattern_match, uses_cd)
@@ -610,9 +611,12 @@ def bash_reads_denied(command: str, deny_read: tuple[str, ...], workdir: str | N
 
 # a builder fetched from the remote to rebase, which raised a network gate. Main is the local branch.
 # A first check, like bash_reads_denied: the sandbox network allowlist is what really holds an agent offline.
-REMOTE_GIT_DENY = ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and "
-                   "current; to bring your branch up to date, rebase it on the project's main branch in your worktree "
-                   "(usually `git rebase main`).")
+def remote_git_deny(main: str) -> str:
+    return ("Never fetch or pull: moshpit agents work from the local repo only. The main branch is local and current; "
+            f"to bring your branch up to date, merge {main} into your branch, do not rebase (`git merge {main}` in "
+            "your worktree).")
+
+
 _GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 
 
@@ -910,7 +914,7 @@ class ClaudeAdapter:
                                                    "permissionDecisionReason": COMMAND_TOO_LONG_DENY}}
                 if bash_uses_remote(command):
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": REMOTE_GIT_DENY}}
+                                                   "permissionDecisionReason": remote_git_deny(spec.main_branch)}}
                 if spec.mode == "plan" and not read_only_bash(command, spec.workdir):
                     # What the guard accepts never moves the shell (`grep -rn cd src` is a read). The rest is denied
                     # when it names cd, can build a word out of pieces, or has a command word that is not a listed
@@ -1076,13 +1080,20 @@ class ClaudeAdapter:
     async def resume(self, ref: SessionRef, spec: RunSpec) -> RunHandle:
         return await self._open(spec, ref.session_id, resume=ref.session_id)
 
+    async def held(self, *folders: str) -> bool:
+        """Is a process of an ended run still alive in one of these folders? Nothing of it is read or run then."""
+        for folder in folders:
+            if space := self._held.get(folder):
+                if not await space.end(1.0):
+                    return True
+                self._held.pop(folder, None)
+        return False
+
     async def _open(self, spec: RunSpec, session_id: str, resume: str | None) -> RunHandle:
         if self._active_on_session(session_id):
             raise RuntimeError(f"session {session_id} already has a process")  # one process per session
-        if held := self._held.get(spec.workdir):
-            if not await held.end(1.0):
-                raise RuntimeError(runspace.NOT_ENDED)
-            self._held.pop(spec.workdir, None)
+        if await self.held(spec.workdir, spec.workdir.removesuffix(review_key(""))):  # a reviewer's: its task's too
+            raise RuntimeError(runspace.NOT_ENDED)
         sess = _Session(spec, session_id)
         options = self.build_options(sess, resume)
         await self._require_new_cli(options)
@@ -1167,8 +1178,8 @@ class ClaudeAdapter:
         if sess.closed:
             return
         if sess.turn and not sess.turn.done():
-            with contextlib.suppress(Exception):
-                await sess.client.interrupt()
+            with contextlib.suppress(Exception):  # a hung CLI never answers: the SDK alone would wait 60 s
+                await asyncio.wait_for(sess.client.interrupt(), timeout=STOP_GRACE_S)
             _, pending = await asyncio.wait({sess.turn}, timeout=STOP_GRACE_S)
             if pending:
                 sess.turn.cancel()

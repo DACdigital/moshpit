@@ -45,8 +45,11 @@ def launcher() -> str | None:
 
 
 class Space:
-    def __init__(self, first: int):
-        self._first = first  # a pidfd: it names this process and no later one with the same number
+    def __init__(self, first: int, outer: int):
+        # pidfds: each names one process and no later one with the same number. `outer` is the bubblewrap that made
+        # the namespace: it is outside it and leaves a moment after the first process.
+        self._fds = [first, outer]
+        self._ending = asyncio.Lock()  # a run end and a later look must not close a pidfd twice
 
     @classmethod
     def of(cls, client: Any) -> Space | None:
@@ -57,22 +60,26 @@ class Space:
         outer = process.pid
         try:
             first = int(read_text_safe(Path(f"/proc/{outer}/task/{outer}/children")).split()[0])
-            return cls(_syscall(_PIDFD_OPEN, first, 0))
+            return cls(_syscall(_PIDFD_OPEN, first, 0), _syscall(_PIDFD_OPEN, outer, 0))
         except (OSError, ReadError, IndexError):
             raise RuntimeError("the processes of the run cannot be held together, so it does not start: check that "
                                "bubblewrap works here (README, \"Linux sandbox\")") from None
 
     async def end(self, wait_s: float = END_S) -> bool:
         """Kill every process of the namespace and wait until they are gone. False: something could not be ended."""
-        with contextlib.suppress(ProcessLookupError):
-            _syscall(_PIDFD_SEND_SIGNAL, self._first, signal.SIGKILL, None, 0)
+        async with self._ending:
+            for fd in self._fds:  # the first process before its parent: the kernel then ends the rest of the namespace
+                with contextlib.suppress(ProcessLookupError):
+                    _syscall(_PIDFD_SEND_SIGNAL, fd, signal.SIGKILL, None, 0)
 
-        def gone() -> bool:
-            waiter = select.poll()
-            waiter.register(self._first, select.POLLIN)
-            return bool(waiter.poll(wait_s * 1000))
+            def gone() -> bool:
+                for fd in list(self._fds):
+                    waiter = select.poll()
+                    waiter.register(fd, select.POLLIN)
+                    if not waiter.poll(wait_s * 1000):
+                        return False
+                    self._fds.remove(fd)
+                    os.close(fd)
+                return True
 
-        ended = await asyncio.to_thread(gone)
-        if ended:
-            os.close(self._first)
-        return ended
+            return await asyncio.to_thread(gone)

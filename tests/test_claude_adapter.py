@@ -468,10 +468,10 @@ def test_read_tools_stay_in_the_workdir_and_bash_is_sandboxed(tmp_path, monkeypa
 
     assert bash(f"pytest -q; cat {other}/README.md")["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert bash("pytest -q tests/") == {"continue_": True}
-    # no fetch or pull, anywhere in a chain; the reason says to rebase on the local main
+    # no fetch or pull, anywhere in a chain; the reason says to merge the local main
     for cmd in ("git fetch origin", "cd sub && git fetch", "git -C . pull --rebase", "git remote add up x"):
         out = bash(cmd)["hookSpecificOutput"]
-        assert out["permissionDecision"] == "deny" and "git rebase main" in out["permissionDecisionReason"], cmd
+        assert out["permissionDecision"] == "deny" and "git merge main" in out["permissionDecisionReason"], cmd
     assert bash("git rebase main") == {"continue_": True}
     from moshpit.workers.claude import bash_reads_denied
     data = str(Path.home() / ".moshpit")
@@ -625,11 +625,11 @@ def test_bash_uses_remote(cmd, hit):
     assert bash_uses_remote(cmd) is hit
 
 
-def test_merge_check_send_back_says_rebase_on_local_main():
+def test_merge_check_send_back_says_merge_the_local_main():
     from moshpit.flow.service import merge_check_message
     for reason in ("conflict", "tests_fail"):
         text = merge_check_message({"reason": reason, "files": ["a.py"]}, "main")
-        assert "git rebase main" in text and "never fetch or pull" in text
+        assert "git merge main" in text and "never fetch or pull" in text
 
 
 CD_FORMS = ["cd ..", "cd a", "pushd a", "popd", "chdir a", "git diff && cd a", "git diff | cd a", "ls\ncd a",
