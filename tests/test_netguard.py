@@ -32,7 +32,7 @@ def refusal(host, resolve=None):
     return asyncio.run(netguard.refusal(host, resolve or answers(ELSEWHERE)))
 
 
-@pytest.mark.parametrize("host", OWN)
+@pytest.mark.parametrize("host", OWN, ids=[f"form-{i}" for i in range(len(OWN))])
 def test_this_computer_is_refused_however_it_is_written(host):
     assert refusal(host) == netguard.OWN_HOST_DENY
 
