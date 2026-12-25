@@ -975,11 +975,13 @@ class FlowService:
             approvals.show_verdict(c, pid, gate["id"], None, "no verdict yet")
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)  # commits all
-        self._later(self._reject_notice, pid, note)
+        self._later(self._reject_notice, pid, note, "human")
         return {"discovery": "back to working"}
 
-    async def _reject_notice(self, pid: str, note: str | None) -> None:
-        text = ("The human sent Discovery back to fix."
+    async def _reject_notice(self, pid: str, note: str | None, decider: str | None = None) -> None:
+        # who it was, from the stored decider: agents must not take the lead's word for a person's
+        by = {"human": "A person", "lead": "The lead", "mcp": "An outside agent"}.get(decider or "", "Somebody")
+        text = (f"{by} sent Discovery back to fix."
                 + (f" Note: {note}" if note else "") +
                 " Update your document, then call moshpit_discovery_ready again. The challenge round runs again"
                 " when both documents are ready.")
@@ -998,7 +1000,7 @@ class FlowService:
         if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and autopilot.rejected_out(c, p["id"]):
             self._later(self._stop_rounds, p["id"])  # no new round: moshpit says why and waits for a person
         else:
-            self._later(self._reject_notice, a["project_id"], a.get("decision_note"))
+            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), a.get("decider_kind"))
         return {"discovery": "back to working"}
 
     async def _stop_rounds(self, pid: str) -> None:

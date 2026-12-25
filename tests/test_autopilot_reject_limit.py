@@ -127,3 +127,18 @@ def test_without_the_flow_every_reject_starts_a_round(flow, monkeypatch, off):
         lead_rejects(f, f.approvals("phase")[0]["id"])
         f.until(lambda: notes(f) == n, "the crew got the note")
     assert gave_up(f) == []
+
+
+@pytest.mark.parametrize("who,said", [("lead", "The lead"), ("person rejects", "A person"),
+                                      ("person sends back", "A person")])
+def test_the_crew_is_told_who_sent_discovery_back(crew, who, said):
+    f = crew
+    if who == "lead":
+        lead_rejects(f)
+    elif who == "person rejects":
+        f.ok(f.decide(gate_of_round(f), "reject", note="Too wide"))
+    else:
+        f.ok(f.post("/discovery/send-back", {"note": "Too wide"}), 201)
+    f.until(lambda: notes(f) == 1, "the crew got the note")
+    text = next(t for r, t in f.script.calls if r == "analyst" and "sent Discovery back" in t)
+    assert text.startswith(f"{said} sent Discovery back to fix. Note: Too wide")
