@@ -888,6 +888,11 @@ class ClaudeAdapter:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": ISOLATION_REFUSED}}
             tool = (hook_input or {}).get("tool_name")
+            if tool == "WebFetch":  # it runs outside the sandbox, so its host is checked here
+                url = str(((hook_input or {}).get("tool_input") or {}).get("url") or "")
+                if why := await netguard.url_refusal(url):
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": why}}
             if tool in EDIT_TOOLS:
                 tool_input = (hook_input or {}).get("tool_input") or {}
                 path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")

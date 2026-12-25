@@ -4,10 +4,12 @@ connection is made, and the permission callback refuses them before it asks anyb
 import asyncio
 import ctypes
 import ipaddress
+import re
 import socket
 import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 # The CLI's name for a network request of the sandbox in the permission callback.
 NETWORK_TOOL = "SandboxNetworkAccess"
@@ -16,6 +18,10 @@ RESOLVE_SECONDS = 5.0
 ALWAYS_DENIED = ("localhost", "*.localhost", "127.0.0.1", "::1", "0.0.0.0", "::")
 OWN_HOST_DENY = ("moshpit gives a run no network access to this computer, and nobody can approve it. "
                  "Do not try another name or address for it.")
+URL_UNCLEAR = ("moshpit cannot tell which host this URL names, so it refuses it. Write an http or https URL with a plain "
+               "host; write a name with other than ASCII letters in its punycode form.")
+# The part of a URL between `//` and the path that every parser reads alike: name@, host, :port.
+_AUTHORITY = re.compile(r"(?:[^@\\]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::[0-9]*)?")
 
 
 class _Ifaddrs(ctypes.Structure):
@@ -131,3 +137,24 @@ async def refusal(host: str, resolve: Callable[..., Awaitable[list]] | None = No
     except OSError:
         return "moshpit cannot read the addresses of this computer, so it refuses every network request."
     return OWN_HOST_DENY if known else None
+
+
+async def url_refusal(url: str, resolve: Callable[..., Awaitable[list]] | None = None) -> str | None:
+    """Why WebFetch may not ask for this URL, or None. WebFetch follows a redirect between a name and its `www.` form
+    without a new call, so both are checked."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return URL_UNCLEAR
+    authority = _AUTHORITY.fullmatch(parts.netloc)
+    if parts.scheme not in ("http", "https") or not authority:
+        return URL_UNCLEAR
+    host = authority[1].lower().rstrip(".")
+    if why := await refusal(host, resolve):
+        return why
+    if not host.startswith("[") and not host.rsplit(".", 1)[-1].isdigit():  # an address has no `www.` form
+        name = host.removeprefix("www.")
+        twin = name if host != name else f"www.{name}"
+        if await refusal(twin, resolve) == OWN_HOST_DENY:  # one that does not resolve leads nowhere
+            return OWN_HOST_DENY
+    return None

@@ -150,6 +150,17 @@ def test_a_url_for_another_computer_is_not_refused(url):
     assert url_refusal(url) is None
 
 
+def test_a_url_with_an_address_is_told_without_a_lookup():
+    asked = []
+
+    async def resolve(host, port):
+        asked.append(host)
+        return await answers(ELSEWHERE)(host, port)
+
+    assert [url_refusal(f"https://{host}/", resolve) for host in (ELSEWHERE, "[2001:db8::1]")] == [None, None]
+    assert asked == []
+
+
 @pytest.mark.parametrize("asked, twin", [("dev.example", "www.dev.example"), ("www.dev.example", "dev.example")])
 def test_a_url_is_refused_when_the_name_with_or_without_www_is_this_computer(asked, twin):
     """WebFetch follows a redirect between the two without a new call."""
