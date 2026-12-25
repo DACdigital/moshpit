@@ -456,7 +456,7 @@ export function RunView() {
                   {run.exit_reason && <><dt>Ended</dt><dd>{run.exit_reason}</dd></>}
                   <dt>Cost</dt><dd>${((run.cost_estimate_usd_micro ?? 0) / 1e6).toFixed(2)} <span className="muted">estimate</span></dd>
                   <dt>Tool calls</dt><dd>{tools}</dd>
-                  <dt>Model calls</dt><dd>{calls}</dd>
+                  <dt>Model calls</dt><dd>{calls || (live ? 0 : 'no data')}</dd>
                   <dt>Tokens</dt><dd>{tokens ? `${kn(tokens.input)} in · ${kn(tokens.output)} out · ${kn(tokens.cache)} cache` : live ? 'not known yet' : 'no data'}</dd>
                 </dl>
                 {live && <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>A running turn counts what each model call has reported; its total replaces that when the turn ends.</p>}
