@@ -63,6 +63,21 @@ def test_set_after_refuses_a_loop_and_changes_nothing(planned, kind, target, aft
     assert afters(planned) == before and planned.git("rev-parse", "HEAD") == head
 
 
+def test_set_after_of_an_item_that_a_plan_removes_at_the_same_moment_is_404(planned, monkeypatch):
+    from moshpit import db
+
+    real = db.begin_write
+
+    def plan_lands_first(conn):
+        with planned.c.app.state.flow.conn() as c:
+            c.execute("DELETE FROM roadmap_item WHERE project_id = 'demo' AND id = 'R-4'")
+            c.commit()
+        real(conn)
+    monkeypatch.setattr(db, "begin_write", plan_lands_first)
+    r = put_after(planned, "item", "R-4", ["R-1"])
+    assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND", r.text
+
+
 def test_a_loop_that_is_already_there_does_not_block_other_changes(planned):
     """Projects planned before the check can hold a loop: they can still change other holds and remove the loop."""
     flow = planned.c.app.state.flow
