@@ -75,6 +75,23 @@ def test_a_failed_commit_puts_back_the_earlier_scenario_file(repo, conn):
     assert _status(conn) == "writing"
 
 
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_failed_commit_over_a_linked_file_leaves_no_file_and_the_target_alone(repo, conn, tmp_path):
+    """A link at the name is replaced, not read: the commit error is the one reported."""
+    _prepare(conn, repo)
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    path = repo / ".moshpit" / "scenarios" / "R-1.md"
+    path.parent.mkdir(parents=True)
+    path.symlink_to(victim)
+    _break_commits(repo)
+    with pytest.raises(GateError) as e:
+        _write(repo, conn)
+    assert e.value.code == "GIT_FAILED"
+    assert victim.read_text() == "keep"
+    assert not path.exists() and not path.is_symlink()
+
+
 def _lock_is_free():
     """Asked from another thread: the lock is reentrant, so its own holder would always get it."""
     def take():
