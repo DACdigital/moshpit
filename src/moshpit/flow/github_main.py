@@ -18,6 +18,8 @@ from moshpit.privacy import scrub_paths
 ACTION = "github main"  # the audit action of a look that found something new
 KEY_ACTION = "github main credential"  # one row for each credential found there
 KEYS_LISTED = 20
+SEEN_TRIED = 20  # the newest looks that the count tries
+COUNT_S = 5  # one git call of the count
 _HELD = {"outcome": "held", "code": "HELD", "text": ""}
 
 
@@ -55,6 +57,27 @@ def on_page(conn: sqlite3.Connection, project: dict) -> list[dict]:
         return []
     return [{"id": "", "title": "GitHub's main", "text": text}
             for text in (note(conn, project["id"]), _warning(conn, project["id"])) if text]
+
+
+def ahead(conn: sqlite3.Connection, project: dict) -> dict | None:
+    """`ahead`: how many commits of the project's main GitHub's main did not have at the last look; None when that is not
+    known. `looked`: a look has seen a commit there. None when the project is not on GitHub. No network. It runs git, so
+    never call it on the event loop."""
+    mode = forge_flow._wanted(conn, project)
+    if mode is None or not mode.on:
+        return None
+    seen = [r["sha"] for r in conn.execute(
+        "SELECT json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ? AND action = ?"
+        " AND sha IS NOT NULL ORDER BY rowid DESC LIMIT ?", (project["id"], ACTION, SEEN_TRIED))]
+    try:
+        main_sha = branch_sha(project["repo_path"], project["main_branch"], timeout=COUNT_S)
+        for sha in dict.fromkeys(seen):  # a commit that was not copied, as of a rewritten main, is not in the project repo
+            r = git(project["repo_path"], "rev-list", "--count", f"{sha}..{main_sha}", check=False, timeout=COUNT_S)
+            if r.returncode == 0:
+                return {"ahead": int(r.stdout), "looked": True}
+    except GateError:
+        pass
+    return {"ahead": None, "looked": bool(seen)}
 
 
 def _warning(conn: sqlite3.Connection, pid: str) -> str:
