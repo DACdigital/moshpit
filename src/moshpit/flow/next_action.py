@@ -206,7 +206,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if auto:
             screen = "home" if phase == "build" else phase
             # Build stays after its planning step: once there is work, the card is about the work again
-            if (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
+            not_yet = phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False
+            # after a "not yet" the send-back card below says it, in the lead's words
+            if not not_yet and (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
                 return act("stuck", "moshpit stopped trying", why, screen, "Open")
             # a phase gate still open here is the lead's: the person's were handled above
             if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'"
@@ -214,8 +216,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 return act("wait", "The lead is deciding", "You will see a card here if it needs you.", screen, "Open",
                            waiting_on="agents")
         if phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False:
+            stopped = "moshpit stopped and waits for you. " if auto and _gave_up(conn, pid, phase) else ""
             return act("send_back", "Send Discovery back to fix",
-                       f"The lead says not yet: {st['verdict'].get('summary', '')[:300]} Send it back with a note, or sign anyway.",
+                       f"{stopped}The lead says not yet: {st['verdict'].get('summary', '')[:300]} "
+                       "Send it back with a note, or sign anyway.",
                        "discovery", "Review", 0)
         if phase == "discovery" and st["stage"] == "ready":
             return act("sign", discovery.GATE_TITLE, "Discovery is ready. Read both documents, then sign.", "discovery", "Sign", 0)

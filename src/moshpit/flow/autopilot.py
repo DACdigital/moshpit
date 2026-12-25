@@ -70,10 +70,13 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
         return None, None
     if held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate"):
         return None, None
+    from moshpit.gates import approvals  # not at import time: the gates import this module
     if rejected_out(c, pid) and not c.execute(  # an open gate here is one a person raised
             "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase' AND"
             " json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
-        why = f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
+        said = " ".join((approvals.lead_rejects(c, pid, "discovery")[1] or "").split())[:300].rstrip(".")
+        why = (f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
+               + (f". The lead's last words: {said}" if said else ""))
         return why, why
     st = discovery.state(c, p)
     if st["stage"] == "not_started" or _gate_stands(c, pid, st):
@@ -111,11 +114,12 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
         out.append("there is no estimate")
     if not discovery.ready_verdict(st):
         unmarked = [r for r, done in (("analyst", st["ba_ready"]), ("architect", st["architect_ready"])) if not done]
+        said = " ".join(((st["verdict"] or {}).get("summary") or "").split())[:300].rstrip(".")
         out.append({
             "working": "not marked ready: " + ", ".join(f"the {r}'s document" for r in unmarked),
             "challenge": "a challenge is missing",
             "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
-        }.get(st["stage"], "the lead's last verdict is not yet"))
+        }.get(st["stage"]) or "the lead's last verdict is not yet" + (f": {said}" if said else ""))
     return "; ".join(out) or None
 
 
