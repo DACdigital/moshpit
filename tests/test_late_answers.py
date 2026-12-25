@@ -1,9 +1,9 @@
 """An answer that comes late and differs from the suggestion: the lead is told once, and decides what changes."""
 
+import re
+
 from moshpit import stops
-from moshpit.gates import approvals
-from tests.test_ask_batch import PLAN1, build, item, start  # noqa: F401  (build is a fixture)
-from tests.test_po import asker
+from tests.test_ask_batch import PLAN1, asker, build, item, start  # noqa: F401  (build is a fixture)
 
 TOLD = "told the lead of a late answer"
 DUE = "late answer for the lead"
@@ -57,12 +57,17 @@ def test_the_suggestion_with_a_note_is_told_with_the_note(build):
 def test_the_leads_own_answer_is_not_told_back_to_it(build):
     f = build
     f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "autonomous"}))  # a "how" question is then the lead's
-    q = start(f, batch=ASKED)[0]
-    with f.c.app.state.flow.conn() as c:
-        lead = c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'").fetchone()["id"]
-        approvals.decide(c, f.c.app.state.bus, "demo", q["id"], "answer", decider_kind="lead", decider_id=lead,
-                         answer="Port 8080", note="the port is taken")
-        c.commit()
+
+    async def answers(client, text, tools):
+        if found := re.search(r"moshpit_answer\((AP-\d+)", text):
+            await tools.answer(found[1], "Port 8080", "the port is taken")
+
+    f.script.on["lead"] = answers
+    f.script.on["backend-dev"] = asker(ASKED)
+    f.c.app.state.runs.idle_nudge = True
+    f.plan_and_approve_specs(PLAN1)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: rows(f, "recorded decision"), "the lead answered")
     settled(f)
     assert rows(f, DUE) == []
 
@@ -124,10 +129,16 @@ def test_a_stopped_project_keeps_the_notice_for_later(build):
 
 def test_a_question_that_is_not_one_of_a_list_tells_the_lead_nothing(build):
     f = build
-    f.script.on["backend-dev"] = asker(False, kind="how")  # goes on with "Yes, ..."; only list answers are followed up
+
+    async def waits(client, text, tools):
+        if text.startswith("Task"):
+            await tools.ask("Which port?", ["80", "8080"], "80", "how")  # the run waits for this answer
+
+    f.script.on["backend-dev"] = waits
     f.plan_and_approve_specs(PLAN1)
     f.ok(f.post("/build/dispatch"))
-    q = f.until(lambda: f.get("/inbox").json()["questions"], "asked")[0]
-    f.ok(f.decide(q["id"], "answer", answer="No"))
+    q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("question")], "asked")[0]
+    f.ok(f.decide(q["id"], "answer", answer="8080"))
+    f.until(lambda: rows(f, "recorded decision"), "answered")
     settled(f)
     assert rows(f, DUE) == []
