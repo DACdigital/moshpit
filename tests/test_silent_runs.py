@@ -398,3 +398,42 @@ def test_no_task_is_marked_stuck_and_nobody_told_for(env, case):
     assert e.run("A-05.1")["exit_reason"] == "silent" and flow.told == []
     assert ran.done() and ran.exception() is None  # the run's end went through to its last step
     assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] != "stuck"
+
+
+def test_a_run_that_only_just_began_to_start_is_not_silent(env):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+
+    async def never(spec):
+        up.set()
+        await asyncio.Event().wait()
+
+    e.mgr.adapter.start = never
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        e.now += 60
+        early = e.mgr.silent_runs("demo")
+        e.now += 16 * 60
+        late = e.mgr.silent_runs("demo")
+        e.mgr.live[KEY].driver.cancel()
+        await asyncio.wait([starter])
+        return early, late
+
+    early, late = run(go())
+    assert early == {} and list(late) == ["A-05.1"]
+
+
+def test_a_silent_run_is_noted_only_in_its_own_project(env):
+    e = env
+
+    async def go():
+        await started(e)
+        e.now += 16 * 60
+        seen = list(e.mgr.silent_runs("demo")), e.mgr.silent_runs("demo2")
+        await cleanup(e)
+        return seen
+
+    assert run(go()) == (["A-05.1"], {})

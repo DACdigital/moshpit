@@ -119,7 +119,7 @@ Main settings, all optional:
 
 | Variable | Meaning |
 |---|---|
-| `MOSHPIT_MAX_AGENTS` | Most runs at once over all projects (default 30) |
+| `MOSHPIT_MAX_AGENTS` | Most runs at once over all projects. No default: unset means no global cap, and the per-project cap (`max_parallel_agents` in project.yaml) still applies. A value that is not a whole number is ignored, with a warning; one below 1 counts as 1 |
 | `MOSHPIT_WARN_AT` | Warn when the seat's usage window reaches this share (default `0.75`). A value that is not above 0 and at most 1 is ignored |
 | `MOSHPIT_PAUSE_AT` | Pause runs when the seat's usage window reaches this share (for example `0.8`) |
 | `MOSHPIT_MIN_FREE_GB` | Free disk, in GiB, that a new run waits for (default 20). `0` turns the check off |
@@ -159,7 +159,7 @@ An approval with an exception is a decision too. A merge that touches files outs
 
 **Plane and git push.** moshpit can sync the roadmap one way to Plane, and push task branches to a git remote. Both are set in `integrations.yaml`, outside the project repo, so agents cannot change them.
 
-**Merged branches.** After a merge, moshpit deletes the task branch locally with `git branch -d`, which refuses an unmerged branch. When push is on and the push of main worked, it also deletes the branch on the remote, with the same remote check, key, a timeout and no prompts. A missing remote branch is fine, and a failed delete is audited and never undoes the merge. A project can keep its branches only with a recorded PO decision. In `.moshpit/project.yaml` set `branches: {delete_merged: false, decision: D-12}`. The setting counts only if `D-12` exists in `.moshpit/decisions.md` and is not replaced. Without that, the setting is ignored and a warning goes to the audit log.
+**Merged branches.** After a merge, moshpit deletes the task branch locally with `git branch -d`, which refuses an unmerged branch. Only the local branch is deleted today: the delete on the remote runs only after the push of main worked, and the push of main is refused for now (see "Push" below). A failed delete is audited and never undoes the merge. A project can keep its branches only with a recorded PO decision. In `.moshpit/project.yaml` set `branches: {delete_merged: false, decision: D-12}`. The setting counts only if `D-12` exists in `.moshpit/decisions.md` and is not replaced. Without that, the setting is ignored and a warning goes to the audit log.
 
 ## Acceptance scenarios
 
