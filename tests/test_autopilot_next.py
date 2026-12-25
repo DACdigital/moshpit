@@ -62,3 +62,56 @@ def test_the_next_version_has_three_tries_of_its_own(auto):
     advance(f)
     f.until(lambda: state(f) == "stopped" and f.sql("SELECT 1 FROM design_version WHERE version = 2"), "v2 drawn")
     assert rows(f, "autopilot gave up") == []
+
+
+def reject_as_lead(f, note):
+    with f.c.app.state.flow.conn() as c:
+        aid = c.execute("SELECT id FROM approval WHERE project_id = 'demo' AND status = 'open'").fetchone()["id"]
+        approvals.decide(c, f.c.app.state.bus, "demo", aid, "reject", decider_kind="lead", decider_id=LEAD, note=note)
+        c.commit()
+
+
+def test_a_try_of_the_old_version_does_not_count_for_the_next_one(auto):
+    f = auto
+    finish(f)
+    advance(f)
+    architect_over(f)
+    advance(f)
+    failed_tries(f, 2)
+    reject_as_lead(f, "no")
+
+    async def quiet(client, text, tools):
+        pass
+
+    f.script.on["designer"] = quiet
+    advance(f)
+    f.until(lambda: len(rows(f, "autopilot try failed")) == 3, "v2 saved nothing")
+    f.until(lambda: not f.c.app.state.runs.role_busy("demo", "designer"), "run over")
+    advance(f)
+    f.until(lambda: len(rows(f, "autopilot try failed")) == 4, "tried again")
+    assert rows(f, "autopilot gave up") == []
+
+
+def test_after_two_rejects_of_the_lead_the_third_version_is_the_persons(auto):
+    f = auto
+    finish(f)
+
+    def to_the_gate():
+        advance(f)
+        architect_over(f)
+        advance(f)
+
+    for round_, note in ((2, "tighten the spacing"), (3, "logo too small")):
+        to_the_gate()
+        reject_as_lead(f, note)
+        advance(f)
+        f.until(lambda: state(f) == "stopped" and f.sql("SELECT 1 FROM design_version WHERE version = ?", round_),
+                "next version drawn")
+    to_the_gate()
+    gate = f.sql("SELECT mode, payload FROM approval WHERE project_id = 'demo' AND status = 'open'")[0]
+    assert gate["mode"] == "human" and "logo too small" in gate["payload"]
+    card = f.get("/next").json()["action"]
+    assert card["kind"] == "sign"
+    assert card["detail"].endswith("is waiting for your decision: the lead rejected the design 2 times.")
+    advance(f)
+    assert f.sql("SELECT MAX(version) v FROM design_version")[0]["v"] == 3 and rows(f, "autopilot gave up") == []
