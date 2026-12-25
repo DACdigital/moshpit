@@ -170,7 +170,7 @@ def test_a_task_with_no_review_gets_no_findings_section_but_its_scenarios(flow):
     add_scenarios(f, f.task(tid)["item_id"])
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: calls, "the first build started")
-    assert "from the last review" not in calls[0] and "git merge origin/main" not in calls[0]
+    assert "from the last review" not in calls[0] and "Before you work" not in calls[0]
     assert ".moshpit/scenarios/R-1.md" in calls[0] and "the user adds them" in calls[0]
     assert f.task(tid)["title"] in calls[0]
 
@@ -183,7 +183,7 @@ def test_findings_of_an_older_round_do_not_come_back_after_an_approve(flow):
     f.script.on["backend-dev"] = builder_prompts(calls)
     prompt = start_by_hand(f, tid, calls)
     assert "from the last review" not in prompt and "handle negative numbers" not in prompt
-    assert "git merge origin/main" in prompt  # the task was reviewed, so this is a later start
+    assert "git merge main" in prompt  # the task was reviewed, so this is a later start
 
 
 def test_a_sent_back_start_tells_the_builder_to_merge_main_first(flow):
@@ -191,7 +191,7 @@ def test_a_sent_back_start_tells_the_builder_to_merge_main_first(flow):
     tid = stalled_builder_task(f, calls)
     add_review(f, tid, "changes", BLOCKING, "r1")
     f.script.on["backend-dev"] = builder_prompts(calls)
-    assert "git merge origin/main" in start_by_hand(f, tid, calls)
+    assert "git merge main" in start_by_hand(f, tid, calls)
 
 
 def test_the_findings_are_cut_by_severity_and_size(flow):

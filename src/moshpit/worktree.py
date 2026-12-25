@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import stat
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +35,14 @@ class Worktree:
     branch: str | None
     head: str
     lfs_missing: tuple[str, ...] = ()  # files left as LFS pointers: the project does not have their content
+
+
+_review_locks: dict[tuple[str, str], threading.Lock] = {}
+
+
+def review_key(task_id: str) -> str:
+    """The name of the reviewer's folder and of its refs. A task id has no dot, so it is no task's own."""
+    return f"{task_id}.review"
 
 
 def _git(repo: Path, *args: str, cwd: Path | None = None, input: str | None = None) -> str:
@@ -143,42 +152,70 @@ class WorktreeManager:
 
     # ---- a task folder with its own `.git`, which borrows the project's objects. No flow uses it yet.
 
-    def create_own(self, task_id: str) -> Worktree:
+    def review_folder(self, task_id: str) -> Path:
+        """The folder the reviewer of a task works in, apart from the builder's: its own `.git`, at the commit of the
+        task branch in the project. It is kept while that commit stays (a resumed run) and made again when not. No
+        setup command runs in it: the reviewer reads."""
+        _check_task_id(task_id)
+        key = review_key(task_id)
+        path = self.path_for(key)
+        with _review_locks.setdefault((str(self.repo), key), threading.Lock()):  # two starts of one review
+            head = gitsafe.branch_sha(self.repo, self.branch_for(task_id))
+            old = gitsafe.run(self.repo, "rev-parse", "--verify", "--quiet", f"refs/moshpit/base/{key}").stdout.strip()
+            # `.git` comes last, with the checkout done: a folder without it is half made
+            if old == head and (path / ".git").is_dir() and not path.is_symlink():
+                return path
+            if old or os.path.lexists(path):
+                self.remove_own(key)
+            return self.create_own(task_id, review=head).path
+
+    def create_own(self, task_id: str, review: str | None = None) -> Worktree:
         """Make the task folder, and the branch in the project. No setup command runs. moshpit runs git on the folder's
         git dir only before it is in the folder. A failure leaves no folder, branch or ref of this task, or raises an
-        error that says something is still there, and keeps the refs it needs."""
+        error that says something is still there, and keeps the refs it needs.
+
+        With `review`, a commit of the task branch: the reviewer's folder at that commit (`review_folder`). No branch
+        is made in the project, and the refs have their own key."""
         _check_task_id(task_id)
-        path = self._new_path(task_id)
+        key = review_key(task_id) if review else task_id
+        path = self._new_path(key)
         if _git(self.repo, "rev-parse", "--is-shallow-repository") == "true":
             raise WorktreeError("the project repo is a shallow clone: run `git fetch --unshallow` in it first")
         branch, start = self._new_start(task_id)
         ref = f"refs/heads/{branch}"
-        if gitsafe.run(self.repo, "symbolic-ref", "--quiet", ref).returncode == 0:
-            raise WorktreeError(f"{branch} in the project is a symbolic ref")
-        _git(self.repo, "update-ref", "--no-deref", ref, start, "")  # refuses a branch that is there
+        if not review:
+            if gitsafe.run(self.repo, "symbolic-ref", "--quiet", ref).returncode == 0:
+                raise WorktreeError(f"{branch} in the project is a symbolic ref")
+            _git(self.repo, "update-ref", "--no-deref", ref, start, "")  # refuses a branch that is there
         made = False
         try:
+            if review:  # before the folder: what a stop leaves can then be removed by the next start
+                self.set_base(key, start)
             os.mkdir(path)
             made = True
-            missing = self._fill_own(path, task_id, branch, start)
+            missing = self._fill_own(path, key, branch, start, review)
+            if review:
+                self.set_base(key, review)
         except BaseException as e:
             try:
                 with contextlib.suppress(FileMissing):
-                    rmtree_under(self.repo, _BUILD_DIR, task_id)
+                    rmtree_under(self.repo, _BUILD_DIR, key)
                 if made:
-                    self._remove_folder(task_id)
-                self._drop_refs(task_id)
-                _git(self.repo, "update-ref", "--no-deref", "-d", ref, start)  # not when somebody moved it
+                    self._remove_folder(key)
+                self._drop_refs(key)
+                if not review:
+                    _git(self.repo, "update-ref", "--no-deref", "-d", ref, start)  # not when somebody moved it
             except (OSError, ReadError, WorktreeError):
                 raise WorktreeError("could not make the task folder, and not all that was made could be removed") from e
             if isinstance(e, (OSError, ReadError)):
                 why = e.strerror if isinstance(e, OSError) else e  # no path in the text
                 raise WorktreeError(f"could not make the task folder: {why}") from None
             raise
-        return Worktree(path, branch, start, missing)
+        return Worktree(path, branch, review or start, missing)
 
-    def _fill_own(self, path: Path, task_id: str, branch: str, start: str) -> tuple[str, ...]:
-        """Returns the files that stay LFS pointers (`Worktree.lfs_missing`)."""
+    def _fill_own(self, path: Path, task_id: str, branch: str, start: str, head: str | None = None) -> tuple[str, ...]:
+        """`start` is the main branch's commit; `head` what `branch` is at, `start` when not given. Returns the files
+        that stay LFS pointers (`Worktree.lfs_missing`)."""
         parts = (*_BUILD_DIR, task_id)
         common = gitsafe.registered_gitdir(self.repo)
         build = self.repo.joinpath(*parts)
@@ -214,7 +251,7 @@ class WorktreeManager:
             if kind != "commit" or sha in off_main:
                 held.add(f"update refs/moshpit/kept/{task_id}/{sha} {sha}\n")
         _git(self.repo, "update-ref", "--no-deref", "--stdin", input="".join(sorted(held)))
-        mine = [f"create refs/heads/{name} {start}" for name in (self.main_branch, branch)]
+        mine = [f"create refs/heads/{self.main_branch} {start}", f"create refs/heads/{branch} {head or start}"]
         own("update-ref", "--stdin", input="".join(f"{line}\n" for line in [*mine, *shown.splitlines()]))
         own("reset", "--hard", "--quiet", work_tree=path, options=gitsafe.NO_LFS_FILTER)
         missing = self._fill_lfs(git_dir, path) if gitsafe.lfs_set_up(self.repo) else ()
