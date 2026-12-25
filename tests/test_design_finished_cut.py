@@ -46,7 +46,7 @@ def test_a_turn_a_person_cut_marks_nothing_and_the_next_one_does(flow, cut):
 
 
 def test_a_redirect_whose_turn_end_comes_first_marks_nothing(flow):
-    """The cut turn can end before the message is queued: then nothing waits in the outbox at its end."""
+    """The cut turn can end before the redirect returns: its message is queued first and starts the next turn."""
     f = flow
     autonomous(f)
     mgr = f.c.app.state.runs
@@ -65,7 +65,7 @@ def test_a_redirect_whose_turn_end_comes_first_marks_nothing(flow):
     async def over_at_once(handle):  # the adapter is the boundary: its turn end is handled before it returns
         await real(handle)
         release.set()
-        while mgr.live[("demo", run)].turn_active:
+        while mgr.live[("demo", run)].turn_active and len(held) < 2:  # over, or the next one runs
             await asyncio.sleep(0.01)
 
     mgr.adapter.interrupt = over_at_once
@@ -171,4 +171,90 @@ def test_a_turn_with_an_unanswered_question_marks_nothing(flow):
     f.script.on["designer"] = asks
     run = start(f)
     turn_ended(f, run)
+    assert markers(f) == []
+
+
+@pytest.mark.parametrize("cut", ["interrupt", "redirect"])
+@pytest.mark.parametrize("earlier", ["nothing cut before", "cut before"])
+def test_a_cut_that_fails_changes_nothing(flow, monkeypatch, cut, earlier):
+    f = flow
+    autonomous(f)
+    mgr = f.c.app.state.runs
+    release, held = threading.Event(), []
+
+    async def slow(client, text, tools):
+        await draws(client, text, tools)
+        held.append(text)
+        await hold_open(release)
+
+    f.script.on["designer"] = slow
+    run = start(f)
+    assert f.until(lambda: held, "turn held")
+    real = mgr.adapter.interrupt
+
+    async def boom(handle):
+        raise RuntimeError("no")
+
+    if earlier == "cut before":
+        f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    monkeypatch.setattr(mgr.adapter, "interrupt", boom)
+    with pytest.raises(RuntimeError):
+        f.c.portal.call(mgr.interrupt, "demo", run) if cut == "interrupt" else \
+            f.c.portal.call(mgr.redirect, "demo", run, "stop that")
+    monkeypatch.setattr(mgr.adapter, "interrupt", real)
+    release.set()
+    turn_over(f)
+    assert markers(f) == ([] if earlier == "cut before" else [("v1", run)])
+
+
+@pytest.mark.parametrize("cut", ["interrupt", "redirect"])
+def test_a_cut_that_fails_after_the_next_turn_began_does_not_cut_that_turn(flow, monkeypatch, cut):
+    f = flow
+    autonomous(f)
+    mgr = f.c.app.state.runs
+    release, second, held = threading.Event(), threading.Event(), []
+
+    async def slow(client, text, tools):
+        await draws(client, text, tools)
+        held.append(text)
+        await hold_open(release if len(held) == 1 else second)
+
+    f.script.on["designer"] = slow
+    run = start(f)
+    assert f.until(lambda: held, "turn held")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)  # cut before
+
+    async def boom(handle):  # the adapter is the boundary: it fails only after the cut turn gave way to the next
+        release.set()
+        if cut == "interrupt":
+            await until_async(lambda: not mgr.live[("demo", run)].turn_active, "the cut turn is over")
+            await mgr.send_message("demo", run, "go on")
+        await until_async(lambda: len(held) == 2, "the next turn runs")
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(mgr.adapter, "interrupt", boom)
+    with pytest.raises(RuntimeError):
+        f.c.portal.call(mgr.interrupt, "demo", run) if cut == "interrupt" else \
+            f.c.portal.call(mgr.redirect, "demo", run, "stop that")
+    second.set()
+    f.until(lambda: markers(f), "the next turn marks it")
+
+
+def test_a_designer_that_is_redirected_after_it_called_done_marks_nothing(flow):
+    f = flow
+    autonomous(f)
+    release, held = threading.Event(), []
+
+    async def finishes(client, text, tools):
+        await draws(client, text, tools)
+        await tools.done("drawn", [])
+        held.append(text)
+        await hold_open(release)
+
+    f.script.on["designer"] = finishes
+    run = start(f)
+    assert f.until(lambda: held, "done called")
+    f.ok(f.post(f"/runs/{run}/redirect", {"text": "stop that"}), 202)
+    release.set()
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE id = ? AND project_id = 'demo' AND ended_at IS NOT NULL", run), "over")
     assert markers(f) == []

@@ -6,6 +6,7 @@ import threading
 import pytest
 
 from moshpit.flow import next_action
+from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import accept, clear, set_command
@@ -385,6 +386,71 @@ def test_a_check_inside_a_transaction_that_rolls_back_does_not_block_the_next_ch
     assert not started and _rows(f) == 0 and not _notices_sent(f)  # the rollback dropped the notice
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: _rows(f) == 1 and _notices_sent(f), "the later check told the lead")
+
+
+def _slow_lead_start(f, monkeypatch):
+    """Hold the first lead run in its launch. Returns the event that lets it go and the list of lead starts tried."""
+    mgr = f.c.app.state.runs
+    release, tried, held = threading.Event(), [], []
+    launch, start = mgr._launch_inner, mgr.start_lead
+
+    async def slow(e):
+        if e.lead and not held:
+            held.append(1)
+            await hold_open(release)
+        return await launch(e)
+
+    async def counted(*a, **kw):
+        tried.append(1)
+        return await start(*a, **kw)
+
+    monkeypatch.setattr(mgr, "_launch_inner", slow)
+    monkeypatch.setattr(mgr, "start_lead", counted)
+    return release, tried
+
+
+def test_a_notice_that_meets_a_lead_run_still_starting_waits_for_it(build_flow, monkeypatch):
+    f = build_flow
+    _redefine(f)
+    release, tried = _slow_lead_start(f, monkeypatch)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: tried, "the lead run is starting")
+    _redefine(f, retire_devops=True)  # the writer role is now another one
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: len(tried) >= 2, "the second notice found the lead still starting")
+    release.set()
+    f.until(lambda: _rows(f) == 2 and len(_notices_sent(f)) == 2, "both notices")
+    assert "backend-dev" in _notices_sent(f)[1] and not _count(f, "could not tell the lead")
+
+
+def test_a_lead_run_that_never_finishes_starting_ends_the_wait(build_flow, monkeypatch):
+    f = build_flow
+    _redefine(f)
+    release, tried = _slow_lead_start(f, monkeypatch)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: tried, "the lead run is starting")
+    monkeypatch.setattr(f.c.app.state.flow, "max_tries", 3)
+    _redefine(f, retire_devops=True)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _count(f, "could not tell the lead") == 1, "the second notice gave up")
+    assert len(tried) == 4  # one for the first notice, three for the second
+    release.set()
+    f.until(lambda: _rows(f) == 1, "the first notice")
+
+
+def test_a_lead_start_refused_for_another_reason_is_not_tried_again(build_flow, monkeypatch):
+    f = build_flow
+    _redefine(f)
+    tried = []
+
+    async def refused(*a, **kw):
+        tried.append(1)
+        raise RunError(404, "NO_LEAD_AGENT", "the project has no active lead agent")
+
+    monkeypatch.setattr(f.c.app.state.runs, "start_lead", refused)
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: _count(f, "could not tell the lead") == 1, "the refused notice is audited")
+    assert len(tried) == 1
 
 
 def test_a_sync_that_changes_the_definition_gives_a_new_notice(build_flow):

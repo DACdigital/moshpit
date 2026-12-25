@@ -1,6 +1,5 @@
 """The design gate covers what was approved: screens and the plan cannot change around it."""
 
-import asyncio
 import contextlib
 import sqlite3
 import threading
@@ -44,6 +43,18 @@ def save_screen(f, html=CHANGED, conn=None):
     with contextlib.nullcontext(conn) if conn else flow.conn() as c:
         return design.write_mockup(c, flow.bus, flow.project(c, PID), "home", html, actor_type="agent",
                                    actor_id="designer-1")
+
+
+def settled(f):
+    """Every background step of the flow has ended, such as the stop after a reverse."""
+    f.until(lambda: not service(f).background, "background steps done")
+
+
+def feasibility_asked(f):
+    """v1's feasibility check is asked for and its run is placed. The designer's last save asks for it, and that save
+    can still run when its commit is already in the log."""
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'asked for feasibility'"), "feasibility asked for")
+    settled(f)
 
 
 def screen(f, version=1):
@@ -131,7 +142,7 @@ def test_the_gate_is_not_raised_while_a_screen_is_being_saved(flow, monkeypatch)
         _fake_render_png(*a, **kw)
 
     monkeypatch.setattr(render, "render_png", slow_render)
-    t = threading.Thread(target=lambda: asyncio.run(service(f).design_write(PID, "designer-1", "home", CHANGED, None)))
+    t = threading.Thread(target=lambda: f.c.portal.call(service(f).design_write, PID, "designer-1", "home", CHANGED, None))
     t.start()
     try:
         assert rendering.wait(WAIT_S)
@@ -145,7 +156,7 @@ def test_the_gate_is_not_raised_while_a_screen_is_being_saved(flow, monkeypatch)
 
 def test_a_failed_save_does_not_hold_the_gate(flow):
     f = flow
-    refused(lambda: asyncio.run(service(f).design_write(PID, "designer-1", "Not A Screen", CHANGED, None)),
+    refused(lambda: f.c.portal.call(service(f).design_write, PID, "designer-1", "Not A Screen", CHANGED, None),
             "BAD_SCREEN")
     raise_design_gate(f)
 
@@ -191,7 +202,7 @@ def test_two_callers_cannot_raise_two_design_gates(flow):
 
 def test_the_plan_is_not_written_outside_build(flow):
     f = flow
-    refused(lambda: asyncio.run(service(f).plan_write(PID, "planner-1", PLAN)), "WRONG_PHASE")
+    refused(lambda: f.c.portal.call(service(f).plan_write, PID, "planner-1", PLAN), "WRONG_PHASE")
     assert not f.sql("SELECT 1 FROM roadmap_item") and not (f.repo / ".moshpit/roadmap.yaml").exists()
 
 
@@ -204,8 +215,7 @@ def test_two_screens_saved_at_once_are_both_listed(flow, monkeypatch):
         _fake_render_png(*a, **kw)
 
     monkeypatch.setattr(render, "render_png", render_together)
-    threads = [threading.Thread(target=lambda s=s: asyncio.run(
-        service(f).design_write(PID, "designer-1", s, CHANGED, None))) for s in ("aa", "bb")]
+    threads = [threading.Thread(target=lambda s=s: f.c.portal.call(service(f).design_write, PID, "designer-1", s, CHANGED, None)) for s in ("aa", "bb")]
     for t in threads:
         t.start()
     for t in threads:
@@ -234,6 +244,7 @@ def approve_next_version(f):
 def test_a_planner_not_yet_up_does_not_survive_the_reverse(flow, at):
     f = flow
     mgr = f.c.app.state.runs
+    feasibility_asked(f)  # its run would otherwise take the hold, or wait in the queue, in the planner's place
     aid = raise_design_gate(f)
     approve_as_agent(f, aid)
     release, reached, approved, started = threading.Event(), threading.Event(), threading.Event(), []
@@ -265,13 +276,14 @@ def test_a_planner_not_yet_up_does_not_survive_the_reverse(flow, at):
         else:
             assert reached.wait(WAIT_S)
         reverse(f, aid)
-        f.get("/design")  # the loop has turned: the stop has run
+        settled(f)  # the stop has run, while the planner is still held
     finally:
         release.set()
         t.join(WAIT_S)
     if at == "queued":
-        assert not mgr.queued(PID)
-        assert [r["status"] for r in f.sql("SELECT status FROM agent WHERE role_id = 'planner'")] == ["stopped"]
+        f.until(lambda: not mgr.queued(PID)
+                and [r["status"] for r in f.sql("SELECT status FROM agent WHERE role_id = 'planner'")] == ["stopped"],
+                "planner dropped from the queue")
         mgr.global_cap = None
     else:
         f.until(lambda: f.get(f"/runs/{started[0]['id']}").json()["status"] == "interrupted", "planner stopped")
@@ -296,7 +308,7 @@ def test_reversing_another_approval_leaves_the_planner(flow):
             spec = approvals.raise_gate(c, service(f).bus, PID, "spec", "t").approval["id"]
         approve_as_agent(f, spec)
         reverse(f, spec)
-        f.get("/design")  # the loop has turned: a stop would have run
+        settled(f)  # a stop, had one been asked for, has run
         live = f.c.app.state.runs.live.values()
         assert [r.exit_reason for r in live if r.role_id == "planner"] == [None]  # nothing told it to end
     finally:
@@ -311,7 +323,7 @@ def test_reversing_the_design_approval_leaves_the_lead(flow):
     lead = mgr.lead_runs(PID)
     assert lead
     reverse(f, aid)
-    f.get("/design")
+    settled(f)
     assert mgr.lead_runs(PID) == lead
 
 

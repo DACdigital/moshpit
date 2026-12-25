@@ -23,14 +23,24 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Only docs changed?
+        id: docs
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # a failure leaves the output empty, and then the check runs
+        run: python3 -m tools.ci_select --docs-only --base "origin/$BASE_REF" || echo "the docs question did not run"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        if: steps.docs.outputs.docs_only != 'true'
         with:
           version: "0.11.17"
       - name: Install Python from pyproject
+        if: steps.docs.outputs.docs_only != 'true'
         run: uv python install
       - name: Install dependencies
+        if: steps.docs.outputs.docs_only != 'true'
         run: uv sync --locked
       - name: Sandbox tools for the project-command tests (bubblewrap, and passt for pasta)
+        if: steps.docs.outputs.docs_only != 'true'
         # The tests run with CI=true: a missing tool fails them. Same step as in tests.yml.
         run: |
           sudo apt-get update
@@ -44,11 +54,13 @@ jobs:
           bwrap --version
           bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
       - name: Git identity for tests that commit
+        if: steps.docs.outputs.docs_only != 'true'
         run: |
           git config --global user.name "moshpit ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - name: Fail-to-pass
+        if: steps.docs.outputs.docs_only != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
