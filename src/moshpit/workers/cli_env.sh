@@ -17,6 +17,10 @@ case $_mp_cli in
 *) echo "moshpit: no absolute path for the CLI" >&2; exit 127 ;;
 esac
 set -- "$_mp_cli" "$@"
+# A run starts inside a PID namespace of its own (runspace.py), so that nothing it starts outlives it.
+if [ -n "${MOSHPIT_CHILD_NS-}" ]; then
+    set -- "$MOSHPIT_CHILD_NS" --die-with-parent --unshare-pid --dev-bind / / --proc /proc -- "$@"
+fi
 _mp_count=$#
 _mp_key_given=
 for _mp_name in $_mp_keep; do

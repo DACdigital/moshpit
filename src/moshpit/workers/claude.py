@@ -46,7 +46,7 @@ from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_
 from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
                                 simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
-from moshpit.workers import connectors
+from moshpit.workers import connectors, runspace
 from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
                                       command_shape, listed_only, read_only_bash, resolved_denied, rule_allows,
                                       rule_pattern_match, uses_cd)
@@ -800,6 +800,7 @@ class _Session:
         self.spec = spec
         self.handle = RunHandle(spec.run_id, session_id)
         self.client: Any = None
+        self.space: runspace.Space | None = None  # holds every process of the run
         self.queue: asyncio.Queue[WorkerEvent | None] = asyncio.Queue()
         self.seq = 0
         self.pending: dict[str, asyncio.Future] = {}
@@ -822,6 +823,7 @@ class ClaudeAdapter:
                  cli_version: str | None = None):
         self._factory = client_factory
         self._sessions: dict[str, _Session] = {}
+        self._held: dict[str, runspace.Space] = {}  # by folder: a run whose processes could not be ended
         self.version = cli_version
 
     def capabilities(self) -> Capabilities:
@@ -1077,12 +1079,23 @@ class ClaudeAdapter:
     async def _open(self, spec: RunSpec, session_id: str, resume: str | None) -> RunHandle:
         if self._active_on_session(session_id):
             raise RuntimeError(f"session {session_id} already has a process")  # one process per session
+        if held := self._held.get(spec.workdir):
+            if not await held.end(1.0):
+                raise RuntimeError(runspace.NOT_ENDED)
+            self._held.pop(spec.workdir, None)
         sess = _Session(spec, session_id)
         options = self.build_options(sess, resume)
         await self._require_new_cli(options)
         await self._require_key_in_use(options)
+        if launcher := runspace.launcher():
+            options.env[runspace.ENV] = launcher
         sess.client = self._factory(options)
         await sess.client.connect()
+        try:
+            sess.space = runspace.Space.of(sess.client) if runspace.ENV in options.env else None
+        except RuntimeError:
+            await sess.client.disconnect()
+            raise
         self._sessions[spec.run_id] = sess
         if spec.prompt:
             self._start_turn(sess, spec.prompt)
@@ -1174,6 +1187,11 @@ class ClaudeAdapter:
             await asyncio.wait_for(sess.client.disconnect(), timeout=STOP_GRACE_S)
         except Exception:
             pass
+        finally:  # also when the CLI left by itself: its background commands may still run
+            if sess.space and not await sess.space.end():
+                self._held[sess.spec.workdir] = sess.space
+                reason = runspace.NOT_ENDED_REASON
+                self._emit(sess, "error", kind="crashed", message=runspace.NOT_ENDED)
         self._emit(sess, "finished", exit_reason=reason)
         sess.queue.put_nowait(None)
 

@@ -24,6 +24,7 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
+from moshpit.workers import runspace
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
@@ -1456,6 +1457,12 @@ class FlowService:
     async def _after_build_step(self, pid: str, tid: str, run_id: str) -> None:
         try:
             await self._wait_run_end(pid, run_id)
+            with self.conn() as c:
+                left = c.execute("SELECT 1 FROM run WHERE project_id = ? AND id = ? AND exit_reason = ?",
+                                 (pid, run_id, runspace.NOT_ENDED_REASON)).fetchone()
+            if left:  # something of the builder's run is still alive and could change what a review reads
+                await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
+                return
             await self._check_and_review(pid, tid)
         except Exception as e:  # noqa: BLE001 - any failure of the step must show, never only reach a log
             await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
