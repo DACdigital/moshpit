@@ -66,6 +66,8 @@ def test_the_next_version_starts_when_an_idle_designer_run_is_open(switched):
     advance(f)
     f.until(lambda: f.sql("SELECT 1 FROM design_version WHERE version = 2") and state(f) == "stopped", "v2 drawn")
     assert designers(f) == 2 and rows(f, "autopilot gave up") == []
+    old = f.sql("SELECT status FROM run WHERE agent_id = 'A-03' ORDER BY rowid LIMIT 1")[0]["status"]
+    assert old == "interrupted"  # moshpit ended it, not the wait for a run that does not end
     assert f.sql("SELECT 1 FROM run r JOIN agent a ON a.id = r.agent_id AND a.project_id = r.project_id"
                  " WHERE a.role_id = 'designer' AND r.ended_at IS NULL") == []
     row = f.sql("SELECT actor_type, actor_id FROM audit_event WHERE action = 'started design version'")[0]
@@ -120,7 +122,8 @@ def test_a_request_to_a_busy_architect_is_made_again_when_it_is_free(flow, monke
     run = f.sql("SELECT id FROM run ORDER BY rowid DESC LIMIT 1")[0]["id"]
     f.ok(f.post(f"/runs/{run}/stop"), 202)  # its slot goes to the architect
     f.until(lambda: len(asked(f)) == 2, "asked again")
-    f.until(lambda: not f.c.app.state.flow.background, "and no more after the architect's turn")
+    f.until(lambda: not f.c.app.state.flow.background and state(f, "architect") == "waiting",
+            "and no more after the architect's turn")
     assert len(asked(f)) == 2
 
 
