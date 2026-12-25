@@ -29,30 +29,65 @@ def test_nothing_is_installed_without_a_guard_and_every_part_the_pick_names_runs
     assert [step.get("id") for step in PICK["steps"]] == [None, "guards"]
     assert "actions/checkout@" in PICK["steps"][0]["uses"] and "--pick" in PICK["steps"][1]["run"]
     assert PART["needs"] == "pick" and PART["if"] == "needs.pick.outputs.count != '0'"
-    assert PART["strategy"] == {"fail-fast": False, "matrix": {"part": "${{ fromJSON(needs.pick.outputs.parts) }}"}}
-    check = PART["steps"][-1]
+    assert PART["strategy"] == {"fail-fast": False, "max-parallel": 3,
+                                "matrix": {"part": "${{ fromJSON(needs.pick.outputs.parts) }}"}}
+    check, = [step for step in PART["steps"] if step.get("name") == "Guard mutation"]
     assert check["env"]["PART"] == "${{ matrix.part }}" and check["env"]["PARTS"] == "${{ needs.pick.outputs.of }}"
     assert '--part "$PART/$PARTS"' in check["run"]
     assert "continue-on-error" not in str(WF)
     assert RESULT["needs"] == ["pick", "part"] and RESULT["if"] == "always()"
 
 
-@pytest.mark.parametrize(("pick", "count", "parts", "green"), [
-    ("success", "0", "skipped", True),
-    ("success", "5", "success", True),
-    ("success", "5", "failure", False),
-    ("success", "5", "cancelled", False),
-    ("success", "5", "skipped", False),
-    ("failure", "", "skipped", False),
-    ("cancelled", "0", "skipped", False),
-], ids=["no guard", "all parts passed", "a part is red", "a part was cancelled", "the parts did not run",
-        "the pick failed", "the pick was cancelled"])
-def test_the_result_is_green_only_when_every_part_ran_and_passed(pick, count, parts, green):
-    env = {"PATH": "/usr/bin:/bin", "PICK": pick, "COUNT": count, "PARTS": parts}
-    done = subprocess.run(["bash", "-e", "-c", RESULT["steps"][0]["run"]], env=env, capture_output=True, text=True,
-                          timeout=60)
+def test_a_part_keeps_its_caps_its_browser_and_its_report():
+    assert PART["timeout-minutes"] == 40
+    runs = "\n".join(step.get("run", "") for step in PART["steps"])
+    assert "--max-mutants 50 --max-seconds 1500" in runs
+    assert "playwright install chromium" in runs and "--with-deps" not in runs
+    assert 'echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"' in runs
+    assert "p.chromium.launch()" in runs
+    upload = PART["steps"][-1]
+    assert upload["if"] == "always()" and "actions/upload-artifact@" in upload["uses"]
+    assert upload["with"]["name"] == "guard-mutation-part-${{ matrix.part }}" and upload["with"]["overwrite"] is True
+    assert upload["with"]["path"] == "${{ runner.temp }}/guard.txt"
+    download = RESULT["steps"][0]
+    assert "actions/download-artifact@" in download["uses"]
+    assert download["with"] == {"pattern": "guard-mutation-part-*", "path": "reports"}
 
+
+PASSED = "guard-mutation: PASS 1 caught\n"
+
+
+@pytest.mark.parametrize(("pick", "count", "parts", "reports", "named"), [
+    ("success", "0", "skipped", [], []),
+    ("success", "5", "success", [PASSED, PASSED], []),
+    ("success", "5", "failure", [PASSED, "guard-mutation: FAIL 1 survived\n"], ["part 2: guard-mutation: FAIL"]),
+    ("success", "5", "cancelled", [None, PASSED], ["part 1: no report"]),
+    ("success", "5", "success", [PASSED, "other noise\n"], ["part 2: no PASS line"]),
+    ("success", "5", "success", [PASSED, None], ["part 2: no report"]),
+    ("success", "5", "failure", [PASSED, PASSED], []),
+    ("success", "5", "skipped", [None, None], ["part 1: no report", "part 2: no report"]),
+    ("failure", "", "skipped", [], []),
+    ("cancelled", "0", "skipped", [], []),
+], ids=["no guard", "all parts passed", "a part failed", "a part was cancelled", "a part ended without a PASS line",
+        "a part left no report", "a part is red though its report passed", "the parts did not run",
+        "the pick failed", "the pick was cancelled"])
+def test_the_result_is_green_only_with_a_pass_line_of_every_part(tmp_path, pick, count, parts, reports, named):
+    for k, text in enumerate(reports, 1):
+        if text is not None:
+            folder = tmp_path / "reports" / f"guard-mutation-part-{k}"
+            folder.mkdir(parents=True)
+            (folder / "guard.txt").write_text(text, encoding="utf-8")
+    env = {"PATH": "/usr/bin:/bin", "PICK": pick, "COUNT": count, "OF": str(len(reports)), "PARTS": parts,
+           "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+
+    done = subprocess.run(["bash", "-e", "-c", RESULT["steps"][-1]["run"]], cwd=tmp_path, env=env, capture_output=True,
+                          text=True, timeout=60)
+
+    green = pick == "success" and (count == "0" or (parts == "success" and not named))
     assert (done.returncode == 0) is green, done.stdout + done.stderr
+    summary = (tmp_path / "summary").read_text(encoding="utf-8") if (tmp_path / "summary").exists() else ""
+    assert [ln for ln in summary.splitlines() if ln.startswith("part ")] == [
+        ln for ln in summary.splitlines() if any(ln.startswith(n) for n in named)] and all(n in summary for n in named)
 
 
 def run_step(tmp_path, pick, program, body):
@@ -74,11 +109,18 @@ def run_step(tmp_path, pick, program, body):
 @pytest.mark.parametrize("code", [0, 1, 2, 3, 137])
 def test_the_check_step_ends_with_the_tools_own_code_and_reports_its_lines(tmp_path, code):
     done, _, summary = run_step(tmp_path, "--max-seconds", "uv",
-                                f'echo "guard-mutation: said {code}: $*"\necho "other noise"\nexit {code}')
+                                f'echo "guard-mutation: PASS said {code}: $*"\necho "other noise"\nexit {code}')
 
     assert done.returncode == code, done.stdout + done.stderr
     assert "part 2 of 3" in summary and "--part 2/3 " in summary
-    assert f"guard-mutation: said {code}" in summary and "other noise" not in summary
+    assert f"guard-mutation: PASS said {code}" in summary and "other noise" not in summary
+
+
+@pytest.mark.parametrize("output", ["", "guard-mutation: said something", "a traceback"])
+def test_a_part_that_ends_with_0_without_a_pass_line_is_red(tmp_path, output):
+    done, _, _ = run_step(tmp_path, "--max-seconds", "uv", f'echo "{output}"\nexit 0')
+
+    assert done.returncode == 1, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize(("body", "ok", "says_none"), [

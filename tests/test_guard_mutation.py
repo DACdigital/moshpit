@@ -223,22 +223,37 @@ def test_a_private_function_is_named_with_those_that_lead_to_it():
     assert guard_mutation.names_near(NESTED, 3) == {"Ledger", "_check", "_add", "post"}
 
 
-@pytest.mark.parametrize(("names", "expected"), [
-    ({"post", "Ledger"}, ["both", "often", "once"]),
-    ({"nowhere"}, ["both", "none", "often", "once", "spare", "zlate"]),
-    (set(), ["both", "none", "often", "once", "spare", "zlate"]),
-], ids=["ranked and cut", "no file mentions any", "no name"])
-def test_only_a_wide_list_is_cut_to_the_files_that_mention_the_guard_most(monkeypatch, names, expected):
-    monkeypatch.setattr(guard_mutation, "FAR_CAP", 3)
-    texts = {"both": "Ledger().post(1)", "none": "reposted()", "often": "post(); post()", "once": "post()",
-             "spare": "x",
-             "zlate": "post()"}
+def test_a_dunder_method_is_named_by_its_class_alone():
+    source = "class Ledger:\n    def __init__(self, n):\n        assert n\n"
 
-    assert guard_mutation.narrow(sorted(texts), names, texts.__getitem__) == expected
+    assert guard_mutation.names_near(source, 3) == {"Ledger"}
 
 
-@pytest.mark.parametrize("cap", [1, 2])
-def test_a_survivor_of_a_cut_list_says_how_many_files_ran(repo, capsys, monkeypatch, cap):
+FILES = {"both": "Ledger().post(1)", "none": "reposted()", "often": "post(); post()", "once": "post()", "spare": "x",
+         "zlate": "post()"}
+
+
+@pytest.mark.parametrize(("cap", "names", "expected"), [
+    (3, {"post", "Ledger"}, ["both", "often", "once"]),
+    (3, {"Ledger"}, ["both", "none", "often"]),
+    (6, {"Ledger"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (7, {"Ledger"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (3, {"nowhere"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (3, set(), ["both", "none", "often", "once", "spare", "zlate"]),
+], ids=["ranked and cut", "few name it: filled up to the cap", "as many as the cap", "fewer than the cap",
+        "no file mentions any", "no name"])
+def test_only_a_wide_list_is_cut_and_those_that_mention_the_guard_come_first(monkeypatch, cap, names, expected):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
+
+    assert guard_mutation.narrow(sorted(FILES), names, FILES.__getitem__) == expected
+
+
+@pytest.mark.parametrize(("cap", "exempt", "word", "code"), [
+    (1, False, "not checked (files left out)", 3),
+    (1, True, "exempt", 0),
+    (2, False, "SURVIVED", 1),
+], ids=["cut", "cut and exempt", "every file ran"])
+def test_a_guard_is_not_called_survived_while_files_were_left_out(repo, capsys, monkeypatch, cap, exempt, word, code):
     monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
     idle = "from calc import div\n\n\ndef test_{0}():\n    assert div(4, 2) == 2\n"
     commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_one.py": idle.format("one"),
@@ -246,11 +261,12 @@ def test_a_survivor_of_a_cut_list_says_how_many_files_ran(repo, capsys, monkeypa
     run_git(repo, "branch", "-f", "main", "HEAD")  # the tests are not the branch's own
     run_git(repo, "rm", "-q", "tests/test_calc.py")
     commit(repo, {"src/calc.py": ONE_GUARD.replace('"b is zero"', '"zero"')})
+    body = 'guard-mutation exempt: src/calc.py: if b == 0: raise ValueError("zero"): reason' if exempt else None
 
-    code, out = check(repo, capsys)
+    got, out = check(repo, capsys, body=body)
 
-    survivor, = lines_of(out, "SURVIVED")
-    assert code == 1 and ("(1 of 2 further test files ran)" in survivor) is (cap == 1), out
+    line, = lines_of(out, word)
+    assert got == code and ("1 of the 2 further test files" in line) is (word.startswith("not")), out
 
 
 def test_without_time_left_nothing_runs_and_every_guard_is_named(repo, capsys):
