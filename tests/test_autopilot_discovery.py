@@ -123,6 +123,8 @@ def test_a_person_who_signed_first_leaves_one_gate(ready):
 
 @pytest.mark.parametrize("off", ["supervised", "switch off"])
 def test_nothing_changes_without_the_flow(flow, monkeypatch, off):
+    if off == "switch off":
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
     talk(flow)
     if off == "supervised":
         switch_on(monkeypatch)

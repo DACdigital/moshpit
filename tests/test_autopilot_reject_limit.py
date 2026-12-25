@@ -131,6 +131,8 @@ def test_without_the_flow_every_reject_starts_a_round(flow, monkeypatch, off):
         c.commit()
     if off == "supervised":
         switch_on(monkeypatch)
+    else:
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
     talk(f)
     for n in (1, 2, 3):
         if not f.approvals("phase"):

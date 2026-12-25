@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("moshpit.autopilot")
 
-AUTOPILOT = False
+AUTOPILOT = True
 log = logging.getLogger(__name__)
 TRIES = 3
 SPEC_ROUNDS = 3  # lead rejects of one spec, after which no planner starts for the rejected specs
