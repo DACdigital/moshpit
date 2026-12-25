@@ -198,7 +198,8 @@ LINE = """print('{"status": "pass", "message": "", "findings": [], "nonce": "n"}
 def test_a_check_that_ran_out_of_time_says_so(capsys):
     _drive(LINE + "import time; time.sleep(600)", timeout=3)
     res = json.loads(capsys.readouterr().out)
-    assert res["status"] == "fail" and res["message"] == "the mobile check timed out after 3s" and res["nonce"] == "n"
+    assert res["status"] == "fail" and res["nonce"] == "n" and res["findings"] == []
+    assert res["message"] == "the mobile check timed out after 3s; 0 of 0 page checks finished"
 
 
 @pytest.mark.parametrize("then, said", [
@@ -243,3 +244,20 @@ def test_the_app_is_stopped_when_the_check_has_ended(tmp_path):
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, 9)
+
+
+def test_out_of_time_only_the_progress_of_this_run_in_the_right_shape_counts(capsys):
+    good = {"url": "u", "kind": "k", "where": "w", "detail": "d", "viewport": "phone"}
+    said = [{"nonce": "n", "done": "u", "findings": [good]}, {"nonce": "other", "done": "u", "findings": [good]},
+            {"nonce": "n", "done": "u", "findings": [{"url": "u"}]}, {"nonce": "n", "findings": [good]}, ["x"]]
+    lines = [json.dumps(line) for line in said] + ["noise", "{"]
+    _drive(f"import sys, time; sys.stderr.write({chr(10).join(lines) + chr(10)!r}); sys.stderr.flush(); time.sleep(600)",
+           timeout=3)
+    res = json.loads(capsys.readouterr().out)
+    assert res["findings"] == [good] and "; 1 of 0 page checks finished" in res["message"], res
+
+
+def test_progress_lines_are_not_the_error_of_a_check_that_broke(capsys):
+    line = json.dumps({"nonce": "n", "done": "u", "findings": []})
+    _drive(f"import sys; sys.stderr.write({line + chr(10)!r}); raise SystemExit(1)")
+    assert capsys.readouterr().err.splitlines()[-1] == "exit code 1"

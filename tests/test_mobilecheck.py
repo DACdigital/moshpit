@@ -711,3 +711,74 @@ def test_the_page_it_moved_on_to_is_looked_at_once_it_has_loaded(slow_moves):
         pytest.skip("no browser")
     res = mobilecheck.check_pages([slow_moves("meta-refresh", wait=7, more="&onload=1")], "phone")
     assert kinds(res) == {"small-touch-target"}, res
+
+
+# The app of a check in its sandbox. "The other host" is 127.0.0.2 in the same private network.
+MOVING_APP = """
+import http.server, sys, threading, time
+SMALL = '<a href="#" style="display:inline-block;width:4px;height:4px">.</a>'
+HEAD = '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">'
+other = http.server.ThreadingHTTPServer(("127.0.0.2", 0), None)
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        path, extra, body, status = self.path, {}, "<p>hi</p>", 200
+        away = f"http://127.0.0.2:{other.server_port}/late"
+        if path == "/meta-away": body = f'<meta http-equiv="refresh" content="0; url={away}">'
+        if path == "/header-away": extra = {"Refresh": f"0; url={away}"}
+        if path == "/script-away": body = f"<script>onload = () => location.replace('{away}')</script>"
+        if path == "/meta-local": body = '<meta http-equiv="refresh" content="0; url=/small-late">'
+        if path == "/meta-500": body = '<meta http-equiv="refresh" content="0; url=/500">'
+        if path == "/meta-never": body = '<meta http-equiv="refresh" content="0; url=/never">'
+        if path == "/mail": body = "<script>onload = () => location.href = 'mailto:a@b.example'</script><p>hi</p>"
+        if path == "/never": time.sleep(600)
+        if path in ("/late", "/small-late"): time.sleep(7)  # later than the check's idle wait
+        if path.startswith("/small"): body = SMALL
+        if path == "/500": status = 500
+        raw = (HEAD + body).encode()
+        self.send_response(status)
+        for key, value in {"Content-Type": "text/html", "Content-Length": str(len(raw)), **extra}.items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(raw)
+
+other.RequestHandlerClass = H
+threading.Thread(target=other.serve_forever, daemon=True).start()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+
+
+def _moving_check(tmp_path, paths, viewports, timeout):
+    if not find_chrome():
+        pytest.skip("no browser")
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "app.py").write_text(MOVING_APP)
+    spec = {"start": ["python3", "app.py", "{port}"], "viewports": viewports,
+            "config": {"url": "http://127.0.0.1:{port}/", "paths": paths}}
+    return mobilecheck.run_project(spec, wt, timeout=timeout)
+
+
+def test_pages_that_move_on_are_judged_the_same_in_the_sandbox(tmp_path, real_home):
+    paths = ["/meta-away", "/header-away", "/script-away", "/meta-local", "/meta-500", "/mail", "/meta-never"]
+    r = _moving_check(tmp_path, paths, ["phone"], 200)
+    found = {(f["url"].rsplit("/", 1)[1], f["kind"]) for f in r["findings"]}
+    assert r["status"] == "fail" and "timed out" not in r["message"], r
+    assert found == {("meta-away", "offsite-redirect"), ("header-away", "offsite-redirect"),
+                     ("script-away", "offsite-redirect"), ("meta-local", "small-touch-target"),
+                     ("meta-500", "page-load-failed"), ("meta-never", "page-load-failed")}, r
+
+
+def test_a_check_out_of_time_names_what_it_finished_and_does_not_pass(tmp_path, real_home):
+    r = _moving_check(tmp_path, ["/small", "/meta-never"], ["phone", "desktop"], 20)  # the move wait alone is 30 s
+    assert r["status"] == "fail" and r["message"] == "the mobile check timed out after 20s; 1 of 4 page checks finished", r
+    assert [(f["url"].rsplit("/", 1)[1], f["kind"], f["viewport"]) for f in r["findings"]] == [
+        ("small", "small-touch-target", "phone")], r
+
+
+def test_a_check_out_of_time_after_clean_pages_does_not_pass(tmp_path, real_home):
+    r = _moving_check(tmp_path, ["/", "/meta-never"], ["phone"], 20)
+    assert r["status"] == "fail" and "1 of 2 page checks finished" in r["message"] and r["findings"] == [], r
