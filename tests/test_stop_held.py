@@ -2,7 +2,6 @@
 
 import asyncio
 import subprocess
-import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -610,7 +609,7 @@ def test_a_reviewer_stopped_before_it_is_up_leaves_a_review_that_can_be_retried(
         starter = None
         if when == "queued":
             key = env.mgr._seat_key(env.conn, agent)
-            env.mgr.seats[key] = {"windows": {}, "paused_until": time.time() + 9999}
+            env.mgr.seats[key] = {"windows": {}, "paused_until": 4_000_000_000}
             await flow.start_review("demo", tid)
         else:
             env.mgr.auth_check, env.mgr.adapter.check = True, slow_check
