@@ -228,6 +228,30 @@ def test_a_look_between_a_withdraw_and_its_note_keeps_the_note_of_the_new_card(k
     assert f"Decide {k.card()['id']}." in one(k.page())
 
 
+def others_wait(k):
+    """Is the database locked for every other writer now?"""
+    with db.connect(k.flow.db_path) as other:
+        other.execute("PRAGMA busy_timeout = 0")
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            return False
+        except sqlite3.OperationalError:
+            return True
+
+
+def test_no_look_can_write_between_the_check_and_the_note_after_a_withdraw(k, monkeypatch):
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    card, is_open, locked = k.card(), approvals.github_main_open, []
+
+    def check(*args):
+        locked.append(others_wait(k))
+        return is_open(*args)
+    monkeypatch.setattr(approvals, "github_main_open", check)
+    k.decide(card, "withdraw")
+    assert locked == [True] and f"a person withdrew {card['id']}" in one(k.page())
+
+
 def by_hand(k, payload, **kw):
     with k.flow.conn() as c:
         return approvals.raise_gate(c, None, "demo", "merge", "Harmless", payload=payload, **kw).approval
@@ -325,13 +349,7 @@ def test_a_yes_cannot_land_while_the_card_is_being_closed(k, monkeypatch, closes
     withdraw, locked = approvals.withdraw_github_main, []
 
     def closing(conn, *args, **kw):  # the lock is there before the open card is looked up
-        with db.connect(k.flow.db_path) as other:
-            other.execute("PRAGMA busy_timeout = 0")
-            try:
-                other.execute("BEGIN IMMEDIATE")
-                locked.append(False)
-            except sqlite3.OperationalError:
-                locked.append(True)
+        locked.append(others_wait(k))
         return withdraw(conn, *args, **kw)
     monkeypatch.setattr(approvals, "withdraw_github_main", closing)
     {"conflict": conflict, "another change": lambda k: k.on_github(SETUP, '{"x": 1}\n'), "off": switched_off}[closes](k)
