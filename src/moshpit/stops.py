@@ -39,6 +39,16 @@ def by_person():
         _person.reset(token)
 
 
+@contextmanager
+def by_moshpit():
+    """Starts made inside are moshpit's own, also when a person's request is what led here."""
+    token = _person.set(None)
+    try:
+        yield
+    finally:
+        _person.reset(token)
+
+
 def asked() -> bool:
     mark = _person.get()
     return bool(mark and mark[0])

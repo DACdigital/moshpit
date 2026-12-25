@@ -1322,6 +1322,11 @@ class RunManager:
     # the stop ----------------------------------------------------------------------------
 
     @property
+    def closing(self) -> bool:
+        """The server is stopping."""
+        return self._closing
+
+    @property
     def kills(self) -> int:
         """Kill the amps presses seen. A step that decides to start something notes it (`stops.decision`)."""
         return self._kills
