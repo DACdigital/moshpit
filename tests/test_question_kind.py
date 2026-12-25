@@ -203,7 +203,7 @@ def test_a_caller_cannot_set_the_human_reason_or_an_unknown_kind(conn, pid, kind
     assert ("human_reason" in a["payload"]) == (kind != "how")
 
 
-def test_post_approvals_stores_neither_a_sent_reason_nor_an_unknown_kind(flow_env):
+def test_a_raised_gate_stores_neither_a_sent_reason_nor_an_unknown_kind(flow_env):
     f = flow_env
     a = open_gate(f.c.app, gate="question",
                   title="Q",
