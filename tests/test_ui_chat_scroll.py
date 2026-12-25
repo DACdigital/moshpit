@@ -5,8 +5,6 @@ Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and i
 import json
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -15,6 +13,7 @@ from moshpit import db
 from moshpit.events import append_run_event
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import pump
+from tests.ui_server import serve
 from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -29,8 +28,6 @@ def chat(tmp_path):
     say_as_human(text) stores what the human sent. A real send would start agents, so the tests answer the POST themselves."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
@@ -42,25 +39,17 @@ def chat(tmp_path):
                  (DEMO_ID, "R-chat", db.new_uid(), agent, now, now))
     conn.commit()
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    with serve(app) as base:
 
-    def say(text):
-        append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "assistant", {"text": text})
+        def say(text):
+            append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "assistant", {"text": text})
 
-    def say_as_human(text):
-        append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "system", {"event": "human_message", "text": text, "to": "both"})
+        def say_as_human(text):
+            append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "system", {"event": "human_message", "text": text, "to": "both"})
 
-    for i in range(30):  # enough to scroll
-        say(f"Earlier message {i}")
-    yield f"http://127.0.0.1:{port}", say, say_as_human
-    server.should_exit = True
-    t.join(timeout=5)
+        for i in range(30):  # enough to scroll
+            say(f"Earlier message {i}")
+        yield base, say, say_as_human
     conn.close()
 
 
