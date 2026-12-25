@@ -11,6 +11,7 @@ from moshpit import audit, db
 from moshpit.flow import po, retry
 from moshpit.gates import approvals
 from tests.flow_env import PLAN
+from tests.raised_gates import open_gate
 from tests.test_approvals import LEAD, set_rules
 from tests.test_flow import build_flow, build_one  # noqa: F401  (fixtures and helper)
 
@@ -172,3 +173,20 @@ def test_the_planner_hears_who_rejected_the_spec(manual_flow, who, said):
     a = f.until(lambda: f.approvals("spec"), "spec gates")[0]
     decide(f, a["id"], who, "reject")
     f.until(lambda: any(f"{said} rejected the spec of" in t for t in heard), "the planner is told")
+
+
+def test_a_persons_cover_rule_and_send_back_say_who(manual_flow):
+    f = manual_flow
+    rule(f, "merge", "person")
+    since = rows(f)[-1]["id"]
+    a = open_gate(f.c.app, gate="merge", title="Merge T-9", payload={"branch": "task/t"})
+    f.ok(f.decide(a["id"], covers="merge T-9"))
+    check_steps(rows(f, since), "person", "recorded decision")
+    with connection(f) as conn:
+        conn.execute("UPDATE phase SET status = 'active' WHERE id = 'discovery'")
+        out = f.c.app.state.flow._raise_gate(conn, "demo", "phase", "Exit discovery", payload={"phase_id": "discovery"})
+        conn.commit()
+    since = rows(f)[-1]["id"]
+    f.ok(f.decide(out["approval"]["id"], "reject", note="again"))
+    sent = next(r for r in rows(f, since) if r["action"] == "sent back discovery")  # the person's own act
+    assert (sent["actor_type"], sent["actor_id"], sent["detail"].get("approved_by")) == ("human", "po", None)
