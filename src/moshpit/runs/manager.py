@@ -98,7 +98,7 @@ MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then on
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
-    "you need a decision, and call moshpit_done with a summary when the task is finished."
+    "you need a decision (always with its kind), and call moshpit_done with a summary when the task is finished."
     "\n\nKeep every chat message to a few lines. Never restate the brief, the task or the sources; "
     "no reminders, no sign-offs."
 )
@@ -483,7 +483,10 @@ class _Live:
     ending: bool = False  # that end has begun: the run takes no more messages
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
+    kind_asked: set[str] = field(default_factory=set)  # questions handed back once for a kind (questions.needs_kind)
+    filed_batch: dict[str, int] = field(default_factory=dict)  # batch questions filed by this run, never dropped
     cut_by_person: bool = False  # a person interrupted a turn and did not write since: no turn end finishes anything
+    cut_noted: bool = False  # that cut is stored
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
@@ -2276,7 +2279,7 @@ class RunManager:
                 lv.entry.refs = lv.entry.refs + given
                 try:
                     if any(m.get("person") for m in queued):
-                        self._person_wrote(lv)
+                        self._take_back_cut(lv)
                     await self._send(lv, "\n\n".join([RESUME_PROMPT, *(m["text"] for m in queued)]))
                     if queued:
                         self._event(lv, None, "system", {"event": "message_delivered", "ids": [m["id"] for m in queued]})
@@ -2435,6 +2438,7 @@ class RunManager:
             await self.adapter.stop(live.run_handle, "stopped")
 
     async def _finish(self, live: _Live) -> None:
+        self._note_cut(live)  # before the run counts as over: the next step of the flow reads it
         try:
             await self._finish_steps(live)
         finally:  # every end path tells the flow, also when a step above raised. Each hook is guarded on its own.
@@ -2777,7 +2781,7 @@ class RunManager:
         given = _refs(items)
         live.entry.refs = live.entry.refs + given
         if any(m.get("person") for m in items):
-            self._person_wrote(live)
+            self._take_back_cut(live)
         try:
             await self._send(live, "\n\n".join(m["text"] for m in items))
         except Exception as ex:  # kept in the queue: reported as undelivered when the run ends
@@ -2807,20 +2811,27 @@ class RunManager:
                                            "position": len(live.outbox)})
         return m
 
-    def _note_cut(self, live: _Live, action: str) -> None:
-        """A cut turn is kept (`autopilot.cut`): the run can end or the server restart before a person goes on."""
+    def _note_cut(self, live: _Live) -> None:
+        """Keep the cut (`autopilot.cut`): the run can end or the server restart before a person goes on. Called when
+        the cut worked, or when the run ends while the cut is still on its way. One row for each cut."""
+        if live.cut_by_person and not live.cut_noted:
+            live.cut_noted = self._cut_row(live, "cut a turn")
+
+    def _take_back_cut(self, live: _Live) -> None:
+        """A person's text goes out now, or the cut failed. moshpit's own texts take nothing back."""
+        if live.cut_noted:
+            self._cut_row(live, "went on after a cut turn")
+        live.cut_by_person = live.cut_noted = False
+
+    def _cut_row(self, live: _Live, action: str) -> bool:
         try:
             with self._db() as c:
                 audit.record(c, live.project_id, action, "run", live.run_id, {})
                 c.commit()
+            return True
         except Exception:  # the cut or the message itself matters more
             log.exception("'%s' of run %s could not be stored", action, live.run_id)
-
-    def _person_wrote(self, live: _Live) -> None:
-        """A person's text goes out now: that takes back their cut. moshpit's own texts do not."""
-        if live.cut_by_person:
-            self._note_cut(live, "went on after a cut turn")
-            live.cut_by_person = False
+            return False
 
     async def _send(self, live: _Live, text: str) -> None:
         live.turn_active = True
@@ -2871,7 +2882,7 @@ class RunManager:
             return self._queue(lv, text, refs, person=person)
         lv.entry.refs = lv.entry.refs + refs
         if person:
-            self._person_wrote(lv)
+            self._take_back_cut(lv)
         try:
             await self._send(lv, text)
         except BaseException as ex:  # not sent: its refs must not count with a later answer
@@ -2901,10 +2912,16 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
+        was = lv.cut_by_person
         if lv.turn_active:
             lv.cut_by_person = True
-            self._note_cut(lv, "cut a turn")
-        await self.adapter.interrupt(lv.run_handle)
+        try:
+            await self.adapter.interrupt(lv.run_handle)
+        except BaseException:  # nothing was cut
+            if not was:
+                self._take_back_cut(lv)
+            raise
+        self._note_cut(lv)
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
@@ -2915,16 +2932,18 @@ class RunManager:
             await self.send_message(pid, run_id, text, person=True)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
-        lv.cut_by_person = True
-        self._note_cut(lv, "cut a turn")
+        was, lv.cut_by_person = lv.cut_by_person, True
         message = self._queue(lv, text, person=True)  # first: a turn end that comes with the cut must find it
         try:
             await self.adapter.interrupt(lv.run_handle)
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
+            if not was:
+                self._take_back_cut(lv)
             if message in lv.outbox:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             raise
+        self._note_cut(lv)
         if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
                 and message in lv.outbox:
             await self._flush_outbox(lv)
@@ -3259,6 +3278,8 @@ class _Tools:
             return reply
         task: Any = lv.asks.get(question)  # moshpit puts bookkeeping attributes on the task
         if task is None:
+            if questions_mod.needs_kind(kind, question, lv.kind_asked):
+                return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
             self.m._event(lv, None, "question", {"via": "moshpit_ask", "question": question, "options": options})
             task = asyncio.create_task(self.m._ask_gate(
                 lv, "stuck", {"question": question, "options": options, "recommendation": recommendation, "kind": kind}))
@@ -3301,6 +3322,8 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the PO")
+        if questions_mod.needs_kind(kind, question, lv.kind_asked):
+            return f"Not asked: {questions_mod.KIND_ASK}, and send the question again."
         out = self.m.flow.ask_po(lv.project_id, lv.agent_id, lv.run_id, lv.task_id, lv.role_id, question,
                                  context, options, recommendation, blocking, kind) if self.m.flow else None
         if out is None:
@@ -3326,16 +3349,35 @@ class _Tools:
         lv = self.lv
         if lv.role_id == "fetcher":
             raise PermissionError("the source fetcher does not ask the human")
-        items = questions_mod.check_batch(questions)
-        with self.m._db() as c:
-            made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, items, role=lv.role_id,
-                                             agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
+        send, back, already, made = [], [], [], []
+        for n, it in enumerate(questions_mod.check_batch(questions), 1):
+            key = questions_mod.question_key(it["question"])
+            if key in lv.filed_batch:  # an agent often sends the whole list again
+                already.append(f"Q-{lv.filed_batch[key]}")
+            elif questions_mod.needs_kind(it["kind"], it["question"], lv.kind_asked):
+                back.append(str(n))
+            else:
+                send.append(it)
+        if send:
+            with self.m._db() as c:
+                made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, send, role=lv.role_id,
+                                                 agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
         nums = [a["payload"]["number"] for a in made]
-        self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,
-                                              "approval_ids": [a["id"] for a in made]})
-        span = f"Q-{nums[0]}" if len(nums) == 1 else f"Q-{nums[0]} to Q-{nums[-1]}"
-        return (f"{len(nums)} question{'s' * (len(nums) != 1)} filed as {span} in Open questions. Go on with your "
-                "suggested answers; each answer comes to you as a message. Do not repeat the questions in the chat.")
+        lv.filed_batch.update({questions_mod.question_key(it["question"]): n for it, n in zip(send, nums, strict=True)})
+        out = []
+        if nums:
+            self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,
+                                                  "approval_ids": [a["id"] for a in made]})
+            span = f"Q-{nums[0]}" if len(nums) == 1 else f"Q-{nums[0]} to Q-{nums[-1]}"
+            out.append(f"{len(nums)} question{'s' * (len(nums) != 1)} filed as {span} in Open questions. Go on with "
+                       "your suggested answers; each answer comes to you as a message. Do not repeat the questions "
+                       "in the chat.")
+        if already:
+            out.append(f"Filed before, not asked again: {', '.join(already)}.")
+        if back:
+            out.append(f"Not filed: question {', '.join(back)} of this call. For each, {questions_mod.KIND_ASK}, and "
+                       "send only those again.")
+        return " ".join(out)
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
                       changes: str, confidence: str) -> str:
