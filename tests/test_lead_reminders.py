@@ -123,7 +123,11 @@ def test_a_supervised_project_has_no_reminder_and_keeps_its_gate(world):
     assert world.runs.sent == [] and world.row(aid)["mode"] == "lead"
 
 
-def test_the_card_says_the_lead_is_deciding_the_specs(world):
+def test_the_card_says_the_lead_is_deciding_the_specs(world, monkeypatch):
+    monkeypatch.setattr(next_action.buildstart, "setup_text", lambda *a: None)  # the project has no test command
+    world.conn.execute("UPDATE project SET current_phase = 'build'")
+    world.conn.execute("INSERT INTO task (project_id, uid, id, phase_id, title, status, branch, created_by, created_at)"
+                       " VALUES ('demo', 'u1', 'T-1', 'build', 'Planned', 'spec', 'task/t-1', 'A-01', 'now')")
     world.gate("spec")
     world.gate("spec")
 
