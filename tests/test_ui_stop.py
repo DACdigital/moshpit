@@ -183,3 +183,79 @@ def test_a_stopped_worker_is_started_again_from_its_run_page(browser, server, tm
         page.screenshot(path=str(tmp_path / "worker-resumed-phone.png"))
     finally:
         close_page(page)
+
+
+def test_the_run_page_says_a_stop_of_a_starting_run_was_taken(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    tid = e.task("one")
+    up, gate = threading.Event(), threading.Event()
+    real_start = e.mgr.adapter.start
+
+    async def slow_start(spec):  # the process is not up until the test lets it
+        up.set()
+        while not gate.is_set():
+            await asyncio.sleep(0.02)
+        return await real_start(spec)
+
+    e.mgr.adapter.start = slow_start
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+
+    def statuses() -> list[str]:
+        return [r["status"] for r in page.request.get(f"{base}/v1/projects/demo/runs").json()["items"]]
+
+    try:
+        page.goto(f"{base}/#/p/demo")
+        page.evaluate("body => { fetch('/v1/projects/demo/runs', {method: 'POST', body,"  # answers only once it is up
+                      " headers: {'Content-Type': 'application/json'}}) }", f'{{"agent_id": "A-05", "task_id": "{tid}"}}')
+        until(up.is_set, "the start is under way")
+        page.goto(f"{base}/#/p/demo/runs/A-05.1")
+        note = page.get_by_text("Stop taken. The run is ending.")
+        page.route("**/runs/A-05.1/stop", lambda route: route.fulfill(status=500, body="no"))
+        page.get_by_role("button", name="Stop", exact=True).click()
+        with page.expect_response("**/runs/A-05.1/stop"):
+            page.get_by_role("button", name="Stop run").click()
+        page.locator(".card", has=page.get_by_label("Message to the agent")).get_by_role("alert").wait_for()
+        assert note.count() == 0  # a refused stop was not taken
+        page.unroute("**/runs/A-05.1/stop")
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        note.wait_for()
+        page.set_viewport_size({"width": 390, "height": 844})
+        note.scroll_into_view_if_needed()
+        page.screenshot(path=str(tmp_path / "stop-taken-phone.png"))
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.screenshot(path=str(tmp_path / "stop-taken.png"))
+        gate.set()
+        page.get_by_role("button", name="Resume run").wait_for()
+        note.wait_for(state="detached")  # the run has ended: nothing is still ending
+        assert statuses() == ["interrupted"]
+        page.get_by_role("button", name="Resume run").click()
+        page.get_by_role("heading", name=re.compile(r"Run (?!A-05\.1$)A-05")).wait_for()
+        page.get_by_role("button", name="Interrupt").and_(page.locator(":enabled")).wait_for()
+        assert note.count() == 0  # the note belongs to the stopped run, not to the one that goes on from it
+    finally:
+        gate.set()
+        close_page(page)
+
+
+def test_stop_on_the_page_of_a_queued_run_takes_it_out_of_the_queue(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    one, two = e.task("one"), e.task("two")
+    e.conn.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")  # the second run waits
+    e.conn.commit()
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+
+    def listed() -> dict:
+        return {r["id"]: r["state"] for r in page.request.get(f"{base}/v1/projects/demo/runs").json()["items"]}
+
+    try:
+        for agent, tid in (("A-05", one), ("A-06", two)):
+            page.request.post(f"{base}/v1/projects/demo/runs", data={"agent_id": agent, "task_id": tid})
+        assert listed()["A-06.1"] == "queued"
+        page.goto(f"{base}/#/p/demo/runs/A-06.1")
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        page.get_by_text("Stop taken. Run A-06.1 left the queue.").wait_for()
+        assert "A-06.1" not in listed()
+    finally:
+        close_page(page)

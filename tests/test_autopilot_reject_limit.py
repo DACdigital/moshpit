@@ -74,6 +74,9 @@ def test_the_third_reject_in_a_row_ends_the_rounds(crew):
     f = crew
     limit(f)
     quiet(f)
+    assert "that was the last round. The lead's last words: Too wide" in gave_up(f)[0]
+    card = f.get("/next").json()["action"]
+    assert card["title"] == "moshpit stopped trying" and "last words: Too wide" in card["detail"]
     advance(f)
     assert len(gave_up(f)) == 1 and "3 times" in gave_up(f)[0] and "last round" in gave_up(f)[0]
     assert notes(f) == 2 and len(gates(f)) == 3 and count(f, "design") == 0
@@ -133,8 +136,8 @@ def test_without_the_flow_every_reject_starts_a_round(flow, monkeypatch, off):
     assert gave_up(f) == []
 
 
-@pytest.mark.parametrize("who,said", [("lead", "The lead"), ("person rejects", "A person"),
-                                      ("person sends back", "A person")])
+@pytest.mark.parametrize("who,said", [("lead", "The lead agent"), ("person rejects", "The human"),
+                                      ("person sends back", "The human")])
 def test_the_crew_is_told_who_sent_discovery_back(crew, who, said):
     f = crew
     if who == "lead":
@@ -186,7 +189,7 @@ def test_an_outside_agents_reject_does_not_count_and_is_named(crew):
     f.until(lambda: notes(f) == 1, "the crew got the note")
     assert count(f) == 0
     assert next(t for r, t in f.script.calls if r == "analyst" and "sent Discovery back" in t).startswith(
-        "An outside agent sent Discovery back")
+        "Po agent helper sent Discovery back")
 
 
 def test_a_crew_at_work_is_said_to_work_after_the_limit(crew):
