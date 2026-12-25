@@ -3,6 +3,7 @@
 import asyncio
 import threading
 
+import anyio
 import pytest
 import uvicorn
 from fastapi import FastAPI
@@ -30,8 +31,12 @@ def through_from_import():
     return run(seven())
 
 
-@pytest.mark.parametrize("call", [lambda: asyncio.run(seven()), through_from_import, through_new_loop],
-                         ids=["asyncio-run", "imported-run", "new-loop"])
+def through_anyio():
+    return anyio.run(seven)
+
+
+@pytest.mark.parametrize("call", [lambda: asyncio.run(seven()), through_from_import, through_new_loop, through_anyio],
+                         ids=["asyncio-run", "imported-run", "new-loop", "anyio-run"])
 def test_a_second_loop_is_refused_only_while_a_client_is_open(call):
     assert call() == 7
     with TestClient(FastAPI()) as client:

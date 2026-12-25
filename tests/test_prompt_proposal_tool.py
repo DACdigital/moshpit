@@ -22,6 +22,7 @@ class OnLoop:
     """`portal.call` for a server that runs in a thread of its own, as in a UI test: run on that server's loop."""
 
     def __init__(self, loop):
+        assert loop is not None, "the app's loop is known only after its first background step"
         self.loop = loop
 
     def call(self, fn, *args):

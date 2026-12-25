@@ -84,8 +84,10 @@ def one_event_loop():
     """While a TestClient is open (`with client:`) or a uvicorn server serves in a thread, the app lives on that loop. A
     test that runs a second loop leaves the app's background work on a loop that closes, and the server stop then fails
     at random. Such a call fails here."""
+    import anyio
     import uvicorn
     from fastapi.testclient import TestClient
+    runners = (asyncio.runners.__file__, str(Path(anyio.__file__).parent))  # asyncio.run and anyio.run
     enter, leave, serve, apps = TestClient.__enter__, TestClient.__exit__, uvicorn.Server.serve, []
 
     async def serving(self, sockets=None):
@@ -95,10 +97,10 @@ def one_event_loop():
         finally:
             apps.remove(self)
 
-    def guarded(real, through):  # `through`: the file between the caller and `real` that does not count
+    def guarded(real, through=()):  # `through`: what may stand between the caller and `real`
         def run(self, main, **kw):
             frame = sys._getframe(1)
-            while frame.f_code.co_filename == through:
+            while frame.f_code.co_filename.startswith(through):
                 frame = frame.f_back
             if apps and Path(frame.f_code.co_filename).is_relative_to(Path(__file__).parent):
                 if inspect.iscoroutine(main):
@@ -114,9 +116,9 @@ def one_event_loop():
         patch.setattr(TestClient, "__enter__", lambda self: (enter(self), apps.append(self))[0])
         patch.setattr(TestClient, "__exit__", lambda self, *a: (apps.remove(self), leave(self, *a))[1])
         patch.setattr(uvicorn.Server, "serve", serving)
-        patch.setattr(asyncio.Runner, "run", guarded(asyncio.Runner.run, asyncio.runners.__file__))  # asyncio.run too
+        patch.setattr(asyncio.Runner, "run", guarded(asyncio.Runner.run, runners))
         loop = asyncio.BaseEventLoop
-        patch.setattr(loop, "run_until_complete", guarded(loop.run_until_complete, None))
+        patch.setattr(loop, "run_until_complete", guarded(loop.run_until_complete))
         yield
 
 
