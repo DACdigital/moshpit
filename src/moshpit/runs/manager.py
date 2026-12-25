@@ -1764,9 +1764,10 @@ class RunManager:
             n_def = c.execute("SELECT synced_commit FROM project WHERE id = ?", (e.project_id,)).fetchone()[0]
             c.execute(
                 "INSERT INTO run (project_id, id, uid, agent_id, mode, status, resumed_from, handoff_from,"
-                " handoff_note_ref, definition_commit, model, started_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " handoff_note_ref, definition_commit, model, started_at, created_at, task_id)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (e.project_id, e.run_id, db.new_uid(), e.agent_id, setup["mode"], "running", e.resumed_from,
-                 e.handoff_from, e.handoff_note_ref, n_def, setup["model"], db.now(), db.now()))
+                 e.handoff_from, e.handoff_note_ref, n_def, setup["model"], db.now(), db.now(), e.task_id))
             audit.record(c, e.project_id, "started run", "run", e.run_id,
                          {"agent": e.agent_id, "seat": seat.user_id, "auth_mode": seat.auth, "model": setup["model"]},
                          actor_type="moshpit", actor_id="moshpit")
@@ -1824,9 +1825,9 @@ class RunManager:
             else:
                 c.execute(
                     "INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
-                    " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    " created_at, task_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (e.project_id, e.run_id, db.new_uid(), e.agent_id, "build", "failed", kind, db.now(), db.now(),
-                     db.now()))
+                     db.now(), e.task_id))
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
         if e.lead:
@@ -2864,8 +2865,13 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
+        was = lv.cut_by_person
         lv.cut_by_person = lv.turn_active
-        await self.adapter.interrupt(lv.run_handle)
+        try:
+            await self.adapter.interrupt(lv.run_handle)
+        except BaseException:  # nothing was cut
+            lv.cut_by_person = lv.cut_by_person and was
+            raise
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
@@ -2876,11 +2882,12 @@ class RunManager:
             await self.send_message(pid, run_id, text)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
-        lv.cut_by_person = True
+        was, lv.cut_by_person = lv.cut_by_person, True
         message = self._queue(lv, text)  # first: a turn end that comes with the cut must find it
         try:
             await self.adapter.interrupt(lv.run_handle)
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
+            lv.cut_by_person = lv.cut_by_person and was
             if message in lv.outbox:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
