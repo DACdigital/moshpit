@@ -92,7 +92,7 @@ def test_blocking_question_pauses_only_its_task_and_the_answer_becomes_a_decisio
     assert out["known"]["id"] == "D-1"
     assert len(f.get("/inbox").json()["questions"]) == 1
     # every new task prompt and the lead digest carry the decisions
-    assert "D-1 (question): " + Q in f.get("/lead/digest").json()["digest"]
+    assert "D-1 (question, by human): " + Q in f.get("/lead/digest").json()["digest"]
 
 
 def test_autonomous_lead_answers_non_blocking_and_the_po_can_override(build):
