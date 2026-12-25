@@ -5,6 +5,8 @@ from itertools import product
 
 import pytest
 
+from moshpit import gitsafe
+from moshpit.flow import github_main
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
@@ -105,6 +107,39 @@ def test_a_card_goes_away_when_github_takes_the_change_back(k):
     assert k.has(sha) and k.cards() == [] and len(k.cards("withdrawn")) == 1 and k.page() == []
 
 
+@pytest.mark.parametrize("why", ["copy", "folder"])
+def test_a_look_that_does_not_get_to_the_change_leaves_the_card(k, monkeypatch, why):
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    card = k.card()
+    k.on_github(SETUP, '{"x": 1}\n')
+
+    def broken(*args, **kw):
+        raise gitsafe.RunnerError("FAKE")
+    with monkeypatch.context() as m:
+        if why == "copy":
+            m.setattr(gitsafe, "fetch_to_project", broken)
+        else:
+            uncommitted(k)
+        k.look_now()
+    assert k.card()["id"] == card["id"] and k.cards("withdrawn") == [] and SETUP not in one(k.page())
+
+
+def test_a_yes_during_a_look_raises_no_second_card(k, monkeypatch):
+    sha = k.on_github(SETUP, "{}\n")
+    k.look_now()
+    card, ask = k.card(), github_main._ask_person
+
+    def late(*args, **kw):  # the look saw an open card; the person decides before the look writes
+        monkeypatch.setattr(github_main, "_ask_person", ask)
+        k.f.ok(k.f.decide(card["id"]))
+        return ask(*args, **kw)
+    monkeypatch.setattr(github_main, "_ask_person", late)
+    k.look_now()
+    k.idle()
+    assert k.has(sha) and k.cards() == [] and k.cards("withdrawn") == [] and k.page() == []
+
+
 def test_an_approval_counts_only_for_the_change_the_person_saw(k):
     """The same commit on GitHub, but the project changed another line of that file since: the result is another."""
     lines = [f"line {n}\n" for n in range(9)]
@@ -166,6 +201,15 @@ def test_no_gate_rule_and_no_mode_decides_the_card(k, rule):
             approvals.decide(c, None, "demo", card["id"], outcome, decider_kind=kind, decider_id="A-01", note="x", reason="x")
         assert e.value.code == "HUMAN_ONLY", (autonomy, kind, outcome)
     assert k.card()["id"] == card["id"] and k.main() == before
+
+
+def test_a_recorded_decision_does_not_decide_it(k, monkeypatch):
+    """A decision that covers a merge answers other gates at once. Here even one that would match is not asked."""
+    monkeypatch.setattr(approvals, "_covered", lambda *a, **kw: ({"id": "D-1", "question": "q", "answer": "yes"}, "merge"))
+    before = k.main()
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    assert k.card()["mode"] == "human" and "covered_by" not in k.card()["payload"] and k.main() == before
 
 
 def test_the_card_is_for_a_person_also_without_a_list_of_files():
