@@ -25,6 +25,13 @@ def flow(tmp_path, repo, monkeypatch):
         yield f
 
 
+@pytest.fixture(autouse=True)
+def no_reminders(monkeypatch):
+    """This file is about the gate itself: with nobody to remind, a quiet crew is a give-up at once. The reminders
+    that come first have their own file."""
+    monkeypatch.setattr(autopilot, "_owed", lambda *args: {})
+
+
 def autonomous(f):
     f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "autonomous"}))
 

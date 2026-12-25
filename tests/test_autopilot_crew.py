@@ -53,7 +53,8 @@ def test_an_idle_run_is_reminded_three_times_then_one_give_up(slow_analyst):
     for n in (1, 2, 3):
         step(f)
         assert len(reminded(f)) == n and gave_up(f) == []
-    assert "not marked ready" in reminded(f)[0] and reminded(f, "architect") == []
+    assert "not marked ready" in reminded(f)[0] and "Your brief lacks required sections" in reminded(f)[0]
+    assert reminded(f, "architect") == []
     for _ in range(3):
         step(f)
     assert len(reminded(f)) == 3 and len(gave_up(f)) == 1 and "analyst" in gave_up(f)[0]
@@ -254,3 +255,54 @@ def test_without_the_flow_nobody_is_reminded(flow, monkeypatch, off):
     f.ok(f.post("/discovery/messages", {"text": "Go on."}), 202)
     nothing_on_its_way(f)
     assert reminded(f) == [] and f.sql("SELECT id FROM audit_event WHERE action LIKE 'started discovery%'") == []
+
+
+def test_a_missing_challenge_is_asked_for(flow, monkeypatch):
+    f = flow
+
+    async def no_challenge(client, text, tools):
+        if not text.startswith("Challenge round"):
+            await _analyst_script(client, text, tools)
+
+    f.script.on["analyst"] = no_challenge
+    autonomous(f)
+    switch_on(monkeypatch)
+    talk(f, "challenge")
+    step(f)
+    assert "Challenge round" in reminded(f)[0] and reminded(f, "architect") == []
+
+
+def test_a_fix_round_counts_anew_and_carries_the_leads_note(flow, monkeypatch):
+    f = flow
+
+    async def not_yet(client, text, tools):
+        if "Discovery verdict" in text:
+            await tools.verdict_write(False, "Name the users.", ["none"])
+
+    async def quiet_after_the_note(client, text, tools):
+        if "The lead says not yet" not in text and autopilot.REMINDER not in text:
+            await _analyst_script(client, text, tools)
+
+    f.script.on.update({"lead": not_yet, "analyst": quiet_after_the_note})
+    autonomous(f)
+    switch_on(monkeypatch)
+    with f.c.app.state.flow.conn() as c:  # three reminders used before the round
+        for n in range(3):
+            autopilot.try_failed(c, "demo", "discovery_analyst", f"old {n}", "reminded")
+        c.commit()
+    f.ok(f.post("/discovery/messages", {"text": "A tiny add function."}), 202)
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'opened fix round'"), "fix round")
+    nothing_on_its_way(f)
+    step(f)
+    assert "Name the users." in reminded(f)[-1] and gave_up(f) == []
+
+
+def test_an_open_ask_of_a_role_means_no_reminder(slow_analyst):
+    f = slow_analyst
+    live = next(v for v in f.c.app.state.runs.live.values() if v.role_id == "analyst")
+    live.asks["waits"] = None
+    try:
+        advance(f)
+        assert f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'") == [] and gave_up(f) == []
+    finally:
+        live.asks.clear()
