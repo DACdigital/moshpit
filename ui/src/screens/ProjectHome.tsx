@@ -106,8 +106,10 @@ export default function ProjectHome() {
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
   const target = act?.screen  // a card shown on this screen has no button to it
+  // Not `nextQ.loading`: it is true again on each reload after a failure, which would take the passes away.
+  const nextLate = !nextQ.data && !nextQ.error
   // The header and the next-step block grow with these two answers: a button shown below them would move under a click.
-  const frameLate = anyway !== pid && (nextQ.loading || overviewLoading)
+  const frameLate = anyway !== pid && (nextLate || overviewLoading)
 
   return (
     <>
@@ -128,7 +130,7 @@ export default function ProjectHome() {
           <p className="detail">Agents of this project can read it. Look in <code>.git/config</code> for an address with a name or password before the <code>@</code>. Replace it with one without (for a remote: <code>git remote set-url</code>, with <code>--push</code> for a push address), use an SSH key or a credential helper, and revoke the token.</p>
         </section>
       )}
-      {nextQ.loading && !next && <Loading />}
+      {nextLate && <Loading />}
       {nextQ.error && !next && !isMissing(nextQ.error) && <ErrorBox error={nextQ.error} what="Could not load your move." />}
       {act && (
         <section className={`card hi move ${quiet ? 'quiet' : ''}`} aria-label="Your move">
@@ -167,16 +169,16 @@ export default function ProjectHome() {
           </div>
         </section>
       )}
-      {!act && !nextQ.loading && (
+      {!act && !nextLate && (
         <Empty icon="disc" title="No next step yet" action={<Link to={`/p/${pid}/discovery`} className="btn btn-go">Open Discovery</Link>}>
           The next step for this project shows here as one big button once the backend can tell it. Start with Discovery.
         </Empty>
       )}
 
-      {(!appr.data || passes.length > 0 || asks.length > 0) && <>
+      {(appr.error || passes.length > 0 || asks.length > 0) && <>
         <h2 className="sec">Backstage passes waiting <small>{passes.length}</small></h2>
         {frameLate && <p><button className="btn btn-line" onClick={() => setAnyway(pid)}>Show approvals now</button></p>}
-        <Guard loading={appr.loading || frameLate} error={appr.error} what="passes">
+        <Guard loading={frameLate} error={appr.error} what="passes">
           {asks.length > 0 && <p className="note"><Link to={`/p/${pid}/questions`}>{asks.length} agent {asks.length === 1 ? 'question waits' : 'questions wait'} for your answer in Open questions</Link></p>}
           <div className="stack">{passes.slice(0, 4).map((a) => <PassCard key={a.id} a={a} d={detail} pid={pid} onDone={appr.reload} />)}
             {passes.length > 4 && <Link to={`/p/${pid}/approvals`} className="btn btn-line">All {passes.length} passes</Link>}</div>
