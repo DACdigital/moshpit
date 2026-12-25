@@ -2892,9 +2892,9 @@ def test_the_reason_a_failed_switch_reports_from_the_note_builder_has_no_home_pa
     assert home not in message and "<path>" in message and len(message) <= 300
 
 
-FRESH_BEARER, FRESH_KEY = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", "sk-ant-FAKEabcdefghijklmnop"
-FRESH_LEAK = f"cannot open /tmp/zz/secret.txt Bearer {FRESH_BEARER} {FRESH_KEY}"
-FRESH_SECRETS = ("/tmp/zz", "secret.txt", FRESH_BEARER, FRESH_KEY)  # whole: a random temp path can hold a short prefix
+FRESH_LEAK = ("cannot open /tmp/zz/secret.txt Bearer AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 "
+              "sk-ant-FAKEabcdefghijklmnop")
+FRESH_SECRETS = ("/tmp/zz", "secret.txt", "AbCdEfGhIjKl", "sk-ant", "FAKEabc")
 
 
 def test_the_switch_scrubs_a_recorded_error_itself_even_when_the_adapter_event_is_raw(env, monkeypatch):
