@@ -283,6 +283,7 @@ def test_a_silent_run_says_since_when_and_keeps_its_controls(browser, server, tm
         page.get_by_text(re.compile("^no sign of life since ")).wait_for()
         page.goto(f"{base}/#/p/demo/runs/A-05.1")
         page.get_by_label(re.compile("^running, no sign of life since ")).wait_for()
+        page.get_by_text("moshpit stops the run after 30 minutes without one").wait_for()
         assert page.get_by_role("button", name="Interrupt").is_enabled()
         page.screenshot(path=str(tmp_path / "silent-run.png"))
     finally:

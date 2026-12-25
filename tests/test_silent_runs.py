@@ -1,14 +1,16 @@
 """A live run with a turn on that sends no worker event for 15 minutes says "no sign of life since hh:mm" on its
-card, in the runs list and on its page. It stays a running run. A run that waits for a person or for its usage
-limit never says it."""
+card, in the runs list and on its page. It stays a running run. After 30 minutes moshpit stops it, marks its task
+stuck and tells the lead. A run that waits for a person or for its usage limit is left alone."""
 
 import asyncio
+import contextlib
 
 import pytest
 
 from moshpit.api import project_detail
 from moshpit.runs.routes import list_runs_data
 from moshpit.workers.base import WorkerEvent
+from tests.fakes import FakeClient
 from tests.run_env import Env
 from tests.test_runs import hang_behavior, run
 
@@ -23,6 +25,19 @@ def env(tmp_path, repo, monkeypatch):
     e.close()
 
 
+class Flow:
+    """The part of the flow a run end reaches: what the lead is told."""
+
+    def __init__(self):
+        self.told = []
+
+    def _later(self, fn, *args):
+        fn(*args)
+
+    def run_silent(self, pid, tid, reason):
+        self.told.append((tid, reason))
+
+
 async def started(e, agent="A-05"):
     tid = e.task()
     r = await e.mgr.start_run("demo", agent, tid)
@@ -33,6 +48,16 @@ async def started(e, agent="A-05"):
 
 async def event(e, live, kind, **data):
     await e.mgr._on_event_safe(live, WorkerEvent(live.run_id, 99, "2026-01-01T00:00:00+00:00", kind, data))
+
+
+async def check(e, minutes):
+    e.now += minutes * 60
+    await e.mgr.end_silent()
+    await e.settle()
+
+
+async def ended(e, *keys):
+    await e.until(lambda: not set(keys) & set(e.mgr.live) and not e.mgr._finishing, what="the run ends")
 
 
 async def cleanup(e):
@@ -176,3 +201,128 @@ def test_a_message_sent_to_the_run_starts_the_clock_new(env):
         return note
 
     assert run(go()) is None
+
+
+def test_a_run_silent_for_30_minutes_is_stopped_and_the_lead_told_once(env):
+    e = env
+
+    async def go():
+        tid, _ = await started(e)
+        e.mgr.flow = flow = Flow()
+        await check(e, 29)
+        assert KEY in e.mgr.live
+        await check(e, 2)
+        await ended(e, KEY)
+        await check(e, 30)
+        return tid, flow
+
+    tid, flow = run(go())
+    row, agent = e.run("A-05.1"), e.agent("A-05")
+    assert (row["status"], row["exit_reason"]) == ("failed", "silent")
+    assert agent["status"] == "failed" and "no sign of life since" in agent["step"]
+    assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] == "stuck"
+    assert [t for t, _ in flow.told] == [tid] and "no sign of life since" in flow.told[0][1]
+
+
+def test_a_persons_stop_is_not_reported_as_silent(env):
+    e = env
+
+    async def go():
+        tid, live = await started(e)
+        e.mgr.flow = flow = Flow()
+        e.now += 3600
+        await e.mgr.stop("demo", "A-05.1")
+        await check(e, 0)
+        await ended(e, KEY)
+        return flow
+
+    flow = run(go())
+    assert e.run("A-05.1")["exit_reason"] == "stopped" and flow.told == []
+
+
+def test_an_error_on_one_run_does_not_keep_the_others_running(env):
+    e = env
+
+    async def go():
+        _, first = await started(e, "A-05")
+        _, second = await started(e, "A-06")
+        real = e.mgr._silent_for
+
+        def broken(live):
+            if live is first:
+                raise RuntimeError("boom")
+            return real(live)
+
+        e.mgr._silent_for = broken
+        await check(e, 31)
+        await ended(e, ("demo", "A-06.1"))
+        left = KEY in e.mgr.live
+        e.mgr._silent_for = real
+        await cleanup(e)
+        return left
+
+    assert run(go())
+    assert e.run("A-06.1")["exit_reason"] == "silent"
+
+
+def test_a_start_that_never_returns_is_ended(env):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+
+    async def never(spec):
+        up.set()
+        await asyncio.Event().wait()
+
+    e.mgr.adapter.start = never
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        await check(e, 31)
+        with contextlib.suppress(Exception):
+            await starter
+        await ended(e, KEY)
+
+    run(go())
+    assert (e.run("A-05.1")["status"], e.run("A-05.1")["exit_reason"]) == ("failed", "silent")
+    assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] == "stuck"
+
+
+def test_the_watch_loop_checks_again_and_again(env, monkeypatch):
+    e = env
+    calls = []
+
+    async def fake():
+        calls.append(1)
+
+    monkeypatch.setattr(e.mgr, "end_silent", fake)
+
+    async def go():
+        t = asyncio.create_task(e.mgr.watch_silent(every_s=0))
+        await e.until(lambda: len(calls) > 2, what="the loop checks")
+        t.cancel()
+
+    run(go())
+
+
+def test_a_hung_connect_leaves_no_cli_behind(env, monkeypatch):
+    e = env
+    tid = e.task()
+
+    async def hang(client):
+        client.connected = True
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(FakeClient, "connect", hang)
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(lambda: e.sdk.clients and e.client().connected, what="the CLI is being connected")
+        await check(e, 31)
+        with contextlib.suppress(Exception):
+            await starter
+        await ended(e, KEY)
+
+    run(go())
+    assert e.client().disconnected

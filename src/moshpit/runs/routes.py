@@ -303,11 +303,12 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
 
     async def start_task_watch() -> None:
         app.state.task_watch = asyncio.create_task(app.state.runs.watch_tasks())
+        app.state.silent_watch = asyncio.create_task(app.state.runs.watch_silent())
 
     async def stop_task_watch() -> None:
-        task = getattr(app.state, "task_watch", None)
-        if task:
-            task.cancel()
+        for name in ("task_watch", "silent_watch"):
+            if task := getattr(app.state, name, None):
+                task.cancel()
 
     app.router.on_startup.append(start_task_watch)
     app.router.on_shutdown.append(stop_task_watch)

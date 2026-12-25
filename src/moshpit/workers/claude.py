@@ -1119,7 +1119,12 @@ class ClaudeAdapter:
         await self._require_new_cli(options)
         await self._require_key_in_use(options)
         sess.client = self._factory(options)
-        await sess.client.connect()
+        try:
+            await sess.client.connect()
+        except asyncio.CancelledError:  # a start that hung is given up: no CLI is left behind
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(sess.client.disconnect(), timeout=STOP_GRACE_S)
+            raise
         self._sessions[spec.run_id] = sess
         if spec.prompt:
             self._start_turn(sess, spec.prompt)

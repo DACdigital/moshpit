@@ -96,8 +96,9 @@ HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
 SILENT_SHOW_S = 900  # no worker event for this long while a turn is on: "no sign of life"
+SILENT_STOP_S = 1800  # ... and for this long: the run is stopped
 OPEN_CALL_S = 7200  # an open tool call keeps a run from counting as silent for this long (connector tools and
-OPEN_CALL_QUIET_S = 1800  # subagents have no time limit of their own); after it, only with this long of quiet
+# subagents have no time limit of their own); after it, only with SILENT_STOP_S of quiet
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
@@ -505,6 +506,7 @@ class _Live:
     t0: float = 0.0
     last_event: float = 0.0  # the manager's clock at the last worker event, send or end of a wait
     open_calls: dict[str, tuple[str, float]] = field(default_factory=dict)  # tool call id -> (tool, since)
+    silent_note: str = ""  # why the watch ended it
     local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
 
     @property
@@ -765,7 +767,8 @@ class RunManager:
                 self._give_back(project_id, agent_id, task_id, run_id, before)
             raise
 
-    def _stick_task(self, c, e_pid: str, task_id: str | None, agent_id: str, reason: str) -> dict | None:
+    def _stick_task(self, c, e_pid: str, task_id: str | None, agent_id: str, reason: str,
+                    what: str = "start failed") -> dict | None:
         """A start failed: a task still building for this agent goes to stuck, with the reason in its history. A task
         that moved on, or that another agent took meanwhile, is left alone. No commit; returns the task or None.
         Why stuck: the dispatcher starts every ready task again, so a start that keeps failing would loop there;
@@ -776,7 +779,7 @@ class RunManager:
         if not row or row["status"] != "building" or row["agent_id"] != agent_id:
             return None
         return gate_tasks.apply_transition(c, e_pid, task_id, "stuck", actor_type="moshpit", actor_id="moshpit",
-                                           note=f"start failed: {_short_reason(reason)}", via="moshpit")
+                                           note=f"{what}: {_short_reason(reason)}", via="moshpit")
 
     def _tell_lead_stuck(self, pid: str, task: dict | None, reason: str) -> None:
         """A start failure marked `task` stuck: the flow writes the audit row and tells the lead once. `task` is None
@@ -1939,7 +1942,8 @@ class RunManager:
                 live.began = True
                 await self._on_event_safe(live, ev)
         except Exception as ex:  # a broken driver must not leave the run hanging
-            if not (live.exit_reason == "stopped" and (live.shadow or self._switch_pending(live))):
+            if live.exit_reason != "silent" and not (
+                    live.exit_reason == "stopped" and (live.shadow or self._switch_pending(live))):
                 live.exit_reason = "crashed"  # else a stop is final, however the stopped fresh run ends
             message = _start_failure(ex)  # scrubbed once; the event, the task note and the agent step all use it
             if live.shadow or self._switch_pending(live):  # a switch in progress reports it once, with the real reason
@@ -2008,7 +2012,7 @@ class RunManager:
             return None
         now = self._clock()
         quiet = now - live.last_event
-        if live.open_calls and (quiet < OPEN_CALL_QUIET_S or
+        if live.open_calls and (quiet < SILENT_STOP_S or
                                 now - min(since for _, since in live.open_calls.values()) < OPEN_CALL_S):
             return None
         return quiet
@@ -2021,6 +2025,49 @@ class RunManager:
         since = datetime.fromtimestamp(live.last_event).astimezone()
         names = sorted({name for name, _ in live.open_calls.values()})
         return f"no sign of life since {since:%H:%M}" + (f" (open call: {', '.join(names)})" if names else "")
+
+    async def watch_silent(self, every_s: float = 60.0) -> None:
+        while True:
+            await asyncio.sleep(every_s)
+            await self.end_silent()
+
+    async def end_silent(self) -> None:
+        """Stop the live runs that had no sign of life for SILENT_STOP_S."""
+        for live in list(self.live.values()):
+            try:
+                await self._end_if_silent(live)
+            except Exception:  # one run's error must not leave the others running
+                log.exception("the silent run check of %s failed", live.run_id)
+
+    async def _end_if_silent(self, live: _Live) -> None:
+        quiet = self._silent_for(live)
+        if quiet is None or quiet < SILENT_STOP_S:
+            return
+        live.silent_note = self.silent_note(live) or ""
+        live.exit_reason = "silent"  # before the stop is awaited: a person's stop after this still wins
+        self._event(live, None, "error", {"kind": "silent", "message": live.silent_note})
+        if live.handle:
+            await self.adapter.stop(live.run_handle, "stopped")
+        elif live.driver:  # the start never returned
+            live.driver.cancel()
+
+    async def _stick_silent(self, live: _Live) -> None:
+        """The watch ended a task's run: the task leaves building with the reason, and the lead is told once."""
+        for attempt in range(10):
+            try:
+                with self._db() as c:
+                    db.begin_write(c)
+                    stuck = self._stick_task(c, live.project_id, live.task_id, live.agent_id, live.silent_note,
+                                             what="run stopped")
+                    c.commit()
+                break
+            except sqlite3.OperationalError:
+                await asyncio.sleep(self.db_retry_s * (attempt + 1))
+        else:
+            return
+        self._publish_task(live.project_id, stuck)
+        if stuck and self.flow is not None:
+            self.flow._later(self.flow.run_silent, live.project_id, stuck["id"], live.silent_note)
 
     async def _on_event_safe(self, live: _Live, ev: WorkerEvent) -> None:
         """A busy database must not kill the event pump: then the run would stay "running" forever with no
@@ -2511,12 +2558,15 @@ class RunManager:
                 # else the agent row belongs to another run; a fresh run's end before it takes over never becomes the
                 # agent's state, and an old lead that ends while the fresh one is live leaves the row to the fresh run
                 if not (live.successor or live.shadow or old or self._switch_pending(live) or self._fresh_owns_row(live)):
-                    self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=ended_at)
+                    said = {"step": f"stopped by moshpit: {live.silent_note}"} if reason == "silent" else {}
+                    self._set_agent(live.project_id, live.agent_id, status=agent_status, ended_at=ended_at, **said)
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
         if reason == "crashed" and not live.began and live.task_id and not live.shadow:
             await self._stick_failed_start(live)  # the worker never spoke: a failed start, not a run's crash
+        if reason == "silent" and live.task_id and live.role_id != "reviewer" and not live.shadow:
+            await self._stick_silent(live)  # a reviewer's end goes through the review hook
         try:
             self._fill_from_transcript(live)
             if live.local:

@@ -399,6 +399,7 @@ export function RunView() {
                   {!live && run.exit_reason === 'stopped' && <button className="btn btn-go" disabled={act.busy} onClick={resume} title="Start this agent again where it was stopped">Resume run</button>}
                 </div>
                 {queued > 0 && <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>{queued} message{queued > 1 ? 's' : ''} queued. Delivered when the current turn ends.</p>}
+                {run.silent && <p role="status" style={{ fontSize: 12.5, margin: '8px 0 0' }}>No sign of life. moshpit stops the run after 30 minutes without one.</p>}
                 {ghost && <p role="status" style={{ fontSize: 12.5, margin: '8px 0 0' }}>No process is behind this run. Stop ends it.</p>}
                 {stopTaken === rid && live && <p role="status" style={{ fontSize: 12.5, margin: '8px 0 0' }}>Stop taken. The run is ending.</p>}
                 {act.error && <div style={{ marginTop: 8 }}><ErrorBox error={act.error} /></div>}
