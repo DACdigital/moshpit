@@ -459,6 +459,7 @@ class _Live:
     driver: asyncio.Task | None = None
     done: bool = False
     note_path: str | None = None
+    team_notes: tuple[str, list[str]] = ("", [])  # the block for the run that takes over, and its ids
     handoff_wanted: bool = False
     handoff_attempts: int = 0
     note_builder: Callable[[], str] | None = None  # moshpit builds the handoff file at the switch, not before
@@ -637,8 +638,58 @@ class RunManager:
 
     # start -----------------------------------------------------------------------------------
 
+    async def _team_notes(self, pid: str, role_id: str | None, task_id: str,
+                          before_wait: Callable[[sqlite3.Connection], None] = lambda c: None) -> tuple[str, list[str]]:
+        """The team findings block and its ids for one builder start. It runs git, so off the event loop. It waits
+        for nothing when the role or the task gets none, and a failure gives none: it never blocks a start. `before_wait`
+        runs right before the wait, and only when there is one."""
+        try:
+            if not team_findings.enabled(self.data_dir, pid, role_id):
+                return "", []
+            with self._db() as c:
+                row = c.execute("SELECT p.repo_path, p.main_branch, t.owns FROM task t JOIN project p ON p.id ="
+                                " t.project_id WHERE p.id = ? AND t.id = ?",
+                                (pid, task_id)).fetchone()
+                if not row or not (owns := json.loads(row["owns"] or "[]")):
+                    return "", []
+                before_wait(c)
+
+            def read() -> tuple[str, list[str]]:
+                with self._db() as c:  # a connection of that thread
+                    return team_findings.block(c, row["repo_path"], row["main_branch"], pid, task_id, owns)
+
+            return await asyncio.to_thread(read)
+        except Exception:  # noqa: BLE001
+            log.exception("moshpit: team findings for task %s were not read", task_id)
+            return "", []
+
+    def _log_shown(self, pid: str, run_id: str, ids: list[str]) -> None:
+        """Which findings a run was given, so that a bad one can be traced to its readers."""
+        if ids:
+            with contextlib.suppress(sqlite3.Error):
+                self._event(pid, run_id, "system", {"event": "team_findings_shown", "ids": ids})
+
+    def _start_state(self, c, pid: str, task_id: str) -> tuple[str | None, bool]:
+        """What a caller of `start_run` checked before the start: the task's status, and its item not in a replan."""
+        row = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?", (pid, task_id)).fetchone()
+        read = getattr(self.flow, "replan_state", None)
+        replan = read(c, pid) if read else None
+        return row["status"] if row else None, bool(replan and row and row["item_id"] in replan["items"])
+
     async def start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None = None,
                         actor_id: str = "human", manual: bool = False) -> dict:
+        with stops.decision(stops.decided(self._kills)):  # a Kill during the read below still stops this start
+            with self._db() as c:
+                asked = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?",
+                                  (project_id, agent_id)).fetchone()
+            seen: list[tuple[str | None, bool]] = []  # filled only when the read below waits
+            # read before every check: from the checks to the enqueue nothing may wait, or a second start gets in
+            notes = await self._team_notes(project_id, asked["role_id"] if asked else None, task_id,
+                                           lambda c: seen.append(self._start_state(c, project_id, task_id)))
+            return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes, seen)
+
+    async def _start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None, actor_id: str,
+                         manual: bool, notes: tuple[str, list[str]], seen: list[tuple[str | None, bool]]) -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
@@ -663,6 +714,8 @@ class RunManager:
             why = self._blocked(project_id, task_id, agent_id, lead, manual or stops.asked())
             if why:  # before the task moves or a worktree is made
                 raise RunError(409, *why)
+            if seen and self._start_state(c, project_id, task_id) != seen[0]:  # after the stop rules: they say more
+                raise RunError(409, "TASK_CHANGED", f"task {task_id} changed while its start was prepared")
             if not task["worktree_path"]:
                 task = self._make_worktree(c, project, task, actor_id)
             before = (task["status"], task["agent_id"], agent["task_id"])
@@ -673,16 +726,20 @@ class RunManager:
                 c.execute("UPDATE task SET agent_id = ? WHERE project_id = ? AND id = ?", (agent_id, project_id, task_id))
             c.commit()
         decisions = decisions_block(project["repo_path"])
+        shown: list[str] = []
         if task["status"] in ("ready", "building"):  # a builder start: the one prompt, with the findings from the db
+            shown = notes[1]
             with self._db() as c:
-                text = builder_prompt(c, task, prompt, decisions)
+                text = builder_prompt(c, task, prompt, decisions, team_notes=notes[0])
         else:  # the reviewer's start, with the text its caller made
             text = (prompt + ("\n\n" + decisions if decisions else "")) if prompt else build_prompt(task, decisions=decisions)
         entry: _Entry | None = None
         try:
             entry = self._entry(project_id, agent_id, run_id, text, task, lead, agent)
             entry.manual = manual or entry.manual
-            return await self._enqueue(entry, setup["mode"])
+            run = await self._enqueue(entry, setup["mode"])
+            self._log_shown(project_id, run_id, shown)
+            return run
         except Exception as ex:  # RunError or not: nothing started, so the task goes back
             if entry is not None and (project_id, run_id) not in self.live and self._has_run_row(project_id, run_id):
                 self._fail_start(entry, "start", _start_failure(ex))  # the launch got as far as its run row: it failed
@@ -2545,7 +2602,8 @@ class RunManager:
                 repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (live.project_id,)).fetchone()[0]
             if task["status"] in ("ready", "building"):  # a builder: the one prompt, with the findings from the db
                 with self._db() as c:
-                    prompt = builder_prompt(c, task, None, decisions_block(repo), handoff=note)
+                    prompt = builder_prompt(c, task, None, decisions_block(repo), handoff=note,
+                                            team_notes=live.team_notes[0])
             else:  # a reviewer
                 prompt = build_prompt(task, note, decisions_block(repo))
         elif live.lead:  # the lead: a fresh digest plus its own note
@@ -2570,6 +2628,7 @@ class RunManager:
             e.predecessor = live.run_id
         self._event(live, None, "system", {"event": "handoff", "to": e.run_id, "note": live.note_path})
         await self._enqueue(e, live.setup["mode"])
+        self._log_shown(live.project_id, e.run_id, live.team_notes[1])
         return e.run_id
 
     async def _flush_outbox(self, live: _Live) -> None:
@@ -3159,6 +3218,8 @@ class _Tools:
             raise ValueError(f"the note has {words} words; the limit is {HANDOFF_MAX_WORDS}. Shorten it.")
         path = self.m.data_dir / "handoff" / (self.lv.task_id or f"lead-{self.lv.project_id}") / f"{self.lv.run_id}.md"
         self.m._write_note(path, note)
+        # read now, while this run is live and holds its task and agent: the switch itself must not wait on git
+        self.lv.team_notes = await self.m._team_notes(self.lv.project_id, self.lv.role_id, self.lv.task_id or "")
         self.lv.note_path = str(path)
         self.m._event(self.lv, None, "system", {"event": "handoff_note", "path": str(path), "words": words})
         return "saved"
