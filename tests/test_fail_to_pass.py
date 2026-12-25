@@ -336,6 +336,81 @@ def test_every_exempt_test_gets_an_exempt_line_whatever_its_base_outcome(base):
     assert code == 0 and "Suspect" not in report
 
 
+def skip_on(side, name="test_maybe"):
+    """A test that passes on the source it runs on, except where `side` says it is skipped."""
+    when = {"both": "True", "base": "add(1, 2) != 3", "head": "add(1, 2) == 3", "never": "False"}[side]
+    return (f"\n\ndef {name}():\n    import pytest\n    if {when}:\n        pytest.skip('no browser here')\n"
+            "    assert add(1, 0) == 1\n")
+
+
+def test_a_test_skipped_on_both_sides_is_listed_as_not_run_and_the_check_stays_green(repo, capsys):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD + skip_on("both")})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "| `tests/test_calc.py::test_maybe` | skipped | skipped |" in out
+    assert "- Not run here: `tests/test_calc.py::test_maybe`: no browser here" in out
+    assert "2 tests; 1 failed on base; 0 suspect; 0 fail by import; 0 exempt; 0 fail on head; 1 not run here." in out
+
+
+@pytest.mark.parametrize("side, other, row", [
+    ("base", "head", "| skipped | passed |"),
+    ("head", "base", "| PASSED (suspect) | skipped |"),
+], ids=["on base", "on head"])
+def test_a_test_skipped_on_one_side_only_is_suspect(repo, capsys, side, other, row):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + skip_on(side)})
+    code, out = check(repo, capsys)
+    assert code == 1, out
+    assert row in out
+    assert f"**Suspect:** `tests/test_calc.py::test_maybe` skipped on {side} only (no browser here)" in out
+    assert "1 suspect" in out and "0 fail on head; 0 not run here." in out and "Not run here:" not in out
+
+
+def test_a_test_that_fails_on_base_and_is_skipped_on_head_is_suspect(repo, capsys):
+    test = ("\n\ndef test_maybe():\n    import pytest\n    if add(1, 2) == 3:\n        pytest.skip('never ran')\n"
+            "    assert False\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 1, out
+    assert "| failed (good) | skipped |" in out
+    assert "**Suspect:** `tests/test_calc.py::test_maybe` skipped on head only (never ran)" in out
+    assert "Fails on head" not in out
+
+
+def test_an_exemption_covers_a_one_sided_skip(repo, capsys):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + skip_on("base")})
+    code, out = check(repo, capsys, "fail-to-pass exempt: tests/test_calc.py::test_maybe: needs the new sum\n")
+    assert code == 0, out
+    assert "- Exempt: `tests/test_calc.py::test_maybe`: needs the new sum" in out
+
+
+@pytest.mark.parametrize("module_skip", [
+    'pytest.skip("no browser here", allow_module_level=True)',
+    'pytest.importorskip("no_such_module_here", reason="no browser here")',
+], ids=["skip", "importorskip"])
+def test_a_module_that_skips_as_a_whole_is_not_run_here(repo, capsys, module_skip):
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_browser.py":
+                  f"import pytest\n\n{module_skip}\n\n\ndef test_page():\n    pass\n"})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "- Not run here: `tests/test_browser.py::test_page`: no browser here" in out
+
+
+def test_a_parametrized_test_with_a_case_that_ran_is_judged_by_that_case(repo, capsys):
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [pytest.param(0, marks=pytest.mark.skip), 2],"
+            " ids=['off', 'on'])\ndef test_cases(b):\n    assert add(1, b) == 1 + b\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 0, out
+    assert "| `tests/test_calc.py::test_cases` | failed (good) | passed |" in out
+
+
+def test_an_expected_failure_ran_so_it_is_not_reported_as_skipped(repo, capsys):
+    test = "\n\nimport pytest\n\n\n@pytest.mark.xfail(reason='known')\ndef test_known():\n    assert False\n"
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 1 and "| `tests/test_calc.py::test_known` | PASSED (suspect) | passed |" in out
+
+
 def test_the_report_says_what_detection_does_not_see(repo, capsys):
     commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + GOOD})
     _, out = check(repo, capsys)
