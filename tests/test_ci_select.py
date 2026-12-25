@@ -182,15 +182,28 @@ def test_only_plain_files_under_docs_count_as_docs(changed, docs):
 
 @pytest.mark.parametrize(("base", "path", "said"), [
     ("base", "docs/new.md", "true"), ("base", "src/moshpit/plain.py", "false"), ("base", "moved", "false"),
-    ("no-such-ref", "docs/new.md", "false"), ("base", "link", "false"), ("base", "submodule", "false")],
-    ids=["docs", "code", "code moved into docs", "no diff", "a link", "a submodule"])
+    ("no-such-ref", "docs/new.md", "false"), ("base", "link", "false"), ("base", "submodule", "false"),
+    ("base", "a deleted link", "false"), ("base", "a hidden submodule moved", "false")],
+    ids=["docs", "code", "code moved into docs", "no diff", "a link", "a submodule", "a deleted link",
+         "a submodule git is told to ignore"])
 def test_the_job_is_told_whether_only_docs_changed(repo, tmp_path_factory, monkeypatch, base, path, said):
     git(repo, "init", "-q", "-b", "base")
+    (repo / "docs").mkdir()
+    if path == "a deleted link":
+        (repo / "docs" / "link.md").symlink_to("../src/moshpit/plain.py")
+    elif path == "a hidden submodule moved":
+        (repo / ".gitmodules").write_text('[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n')
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},lib")
+        (repo / "lib").mkdir()
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "one")
     git(repo, "switch", "-qc", "change")
-    (repo / "docs").mkdir()
-    if path == "moved":
+    if path == "a deleted link":
+        (repo / "docs" / "link.md").unlink()
+    elif path == "a hidden submodule moved":  # with a text beside it, which alone would count as docs
+        git(repo, "update-index", "--cacheinfo", f"160000,{'2' * 40},lib")
+        (repo / "docs" / "new.md").write_text("text\n")
+    elif path == "moved":
         git(repo, "mv", "src/moshpit/plain.py", "docs/plain.md")
     elif path == "link":
         (repo / "docs" / "link.md").symlink_to("../src/moshpit/plain.py")
