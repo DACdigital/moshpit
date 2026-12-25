@@ -222,7 +222,7 @@ export default function Shell() {
                 <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
               </Link>
             )}
-            <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
+            <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
             <Meter seats={meter} />
             <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>

@@ -48,7 +48,7 @@ export default function Home() {
               </div>
               <div className="stats">
                 <span title="Approvals waiting for you (backstage passes)"><Icon name="ticket" className="" /> <b>{p.pending_approvals}</b> waiting</span>
-                <span title="Agents now. Idle: its run waits for a message."><Icon name="zap" /> <b>{agentWords([p])}</b> · {p.agents_total} agents</span>
+                <span title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" /> <b>{agentWords([p])}</b> · {p.agents_total} agents</span>
                 {split && <span title="Your share of the agent slots while other projects are busy too">{split}</span>}
               </div>
               <div className="next">
