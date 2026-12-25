@@ -2,14 +2,14 @@
 
 Run in CI: python3 -m tools.ci_select --base origin/BASE [--repo DIR]
 
-Writes to $GITHUB_OUTPUT `files=` (the test files, space separated; empty means every test), `picked=` (one line
-saying which it is) and `one_job=` (`true` when the job runs them unsplit: a choice of at most ONE_JOB_FILES files;
-`false` splits them into the parts of the whole suite), and that line to $GITHUB_STEP_SUMMARY. The files are those tools/select_tests.py maps the diff
-to, the tests that import a changed test file (at every level), always the guard tests (the list in
-scripts/prepush.sh, and EXTRA_GUARDS), and every UI test when ui/ changed: test_ui_* and the tests that import one.
-Every test runs when a changed path is on RUNS_ALL, is a file of tests/ that is not a test, or is a file of src/ no
-test is found for, when a helper of tests/ imports a changed test, when more than half of the test files would run, and
-whenever the choice cannot be made.
+Writes to $GITHUB_OUTPUT `files=` (the test files, space separated; empty means every test), `picked=` (one line saying
+which it is) and `one_job=` (`true` when the job runs them unsplit: a choice of at most ONE_JOB_FILES files; `false`
+splits them into the parts of the whole suite), and that line to $GITHUB_STEP_SUMMARY. The files are those
+tools/select_tests.py maps the diff to, the tests that import a changed test file (at every level), always the guard
+tests (the list in scripts/prepush.sh, and EXTRA_GUARDS), and every UI test when ui/ changed: test_ui_* and the tests
+that import one. Every test runs when a changed path is on RUNS_ALL, is a file of tests/ that is not a test, or is a
+file of src/ no test is found for, when a helper of tests/ imports a changed test, when more than half of the test
+files would run, and whenever the choice cannot be made.
 """
 
 import argparse
