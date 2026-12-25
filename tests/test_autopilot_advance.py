@@ -9,9 +9,10 @@ import pytest
 
 from moshpit import stops
 from moshpit.flow import autopilot
+from moshpit.gates import approvals
 from moshpit.workers.base import AuthStatus
 from tests.flow_env import MOCKUP, make_api
-from tests.test_approvals import set_rules
+from tests.test_approvals import LEAD, set_rules
 from tests.waiting import hold_open
 
 
@@ -87,18 +88,6 @@ def test_it_starts_the_designer_once(auto):
     assert designers(f) == 1
     assert rows(f, "autopilot gave up") == []
     assert f.sql("SELECT 1 FROM audit_event WHERE action = 'started design'") == []  # not a person's start
-
-
-def test_two_calls_at_once_start_one_designer(auto):
-    f = auto
-    flow = f.c.app.state.flow
-
-    async def both():
-        await asyncio.gather(autopilot.advance(flow, "demo"), autopilot.advance(flow, "demo"))
-
-    f.c.portal.call(both)
-    idle(f)
-    assert designers(f) == 1
 
 
 @pytest.mark.parametrize("path", ["design/start", "design/request-changes", "planning/start"])
@@ -345,3 +334,50 @@ def test_a_persons_approve_clears_a_gate_give_up(auto):
         set_rules(c, "demo", ("phase", "human", None, None), autonomy="autonomous")
     f.ok(f.post("/design/approve"), 201)
     assert rows(f, "autopilot give-up cleared") == [("design_gate", {})]
+
+
+def finished(f):
+    f.script.on["designer"] = draws
+    advance(f)
+    idle(f)
+
+
+@pytest.mark.parametrize("hold", ["killed", "dispatch paused"])
+def test_no_gate_for_a_finished_version_while_starts_are_held(auto, hold):
+    f = auto
+    finished(f)
+    if hold == "killed":
+        assert f.c.post("/v1/stop-all").status_code == 200
+    else:
+        f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
+    advance(f)
+    assert gates(f) == []
+
+
+def test_a_gate_the_lead_rejected_is_not_raised_again_as_it_is(auto):
+    f = auto
+    finished(f)
+    advance(f)
+    with f.c.app.state.flow.conn() as c:
+        aid = c.execute("SELECT id FROM approval WHERE project_id = 'demo' AND status = 'open'").fetchone()["id"]
+        approvals.decide(c, f.c.app.state.bus, "demo", aid, "reject", decider_kind="lead", decider_id=LEAD,
+                         note="tighten the spacing")
+        c.commit()
+    advance(f)
+    assert [g["status"] for g in gates(f)] == ["rejected"]
+
+
+def test_it_waits_for_the_project_lock(auto):
+    f = auto
+    flow = f.c.app.state.flow
+
+    async def both():
+        async with autopilot.lock(flow, "demo"):
+            step = asyncio.create_task(autopilot.advance(flow, "demo"))
+            done, _ = await asyncio.wait({step}, timeout=0.5)
+            early = bool(done)
+        await step
+        return early
+
+    assert f.c.portal.call(both) is False
+    assert designers(f) == 1
