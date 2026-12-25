@@ -1,7 +1,8 @@
 """A stop must never leave a run shown as running: the DB can say `running` while the run manager holds no entry
 for it and no process exists. Per-run stop and kill the amps end such a run (the row goes interrupted with
-exit_reason stopped, the agent pauses saying so, a building task is left alone); queued and starting runs keep
-their behaviour, and a second stop of the same run gives the normal not-active error."""
+exit_reason stopped, the agent pauses saying so, a building task is left alone); queued runs keep their
+behaviour, a starting run takes the stop and ends, and a second stop of the same dead run gives the normal not-active
+error."""
 
 import asyncio
 
@@ -203,7 +204,8 @@ def test_a_settled_row_with_the_same_id_in_another_project_does_not_hide_a_dead_
     assert agent["status"] == "paused"  # demo2's own agent is released
 
 
-def test_a_starting_run_is_not_ended_as_a_dead_run(env):
+def test_a_starting_run_takes_the_stop_and_ends_once_up(env):
+    """A starting run is not a dead run: its row is not ended under it. The stop is taken and remembered."""
     e = env
     tid = e.task()
     up, gate = asyncio.Event(), asyncio.Event()
@@ -215,23 +217,65 @@ def test_a_starting_run_is_not_ended_as_a_dead_run(env):
         return await real_start(spec)
 
     e.mgr.adapter.start = slow_start
+    e.sdk.behavior = hang_behavior()  # only the stop can end it
 
     async def go():
         starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
         await e.until(up.is_set, what="the start is under way")
-        await e.until(lambda: ("demo", "A-05.1") in e.mgr.live and e.mgr.live[("demo", "A-05.1")].handle is None,
-                      what="the run is live but has no handle")
-        with pytest.raises(RunError) as err:
-            await e.mgr.stop("demo", "A-05.1")  # today's behaviour: a run that still starts is not active
-        res = await e.mgr.kill_all()
-        gate.set()  # the start completes; the stopped flag ends the run as usual
+        await e.mgr.stop("demo", "A-05.1")
+        held = e.run("A-05.1")["status"]
+        gate.set()
         await starter
         await e.until(lambda: e.run("A-05.1")["status"] != "running", what="the run ends")
-        return err.value, res
+        return held
 
-    err, res = run(go())
-    assert (err.status, err.code) == (409, "RUN_NOT_ACTIVE")
-    assert res["stopped"] == []  # a run that still starts is not listed as stopped
+    held = run(go())
+    assert held == "running"  # the row is left to the run itself while it starts
+    row = e.run("A-05.1")
+    assert (row["status"], row["exit_reason"]) == ("interrupted", "stopped")
+    assert e.q("SELECT work FROM stop_work WHERE project_id='demo'")[0]["work"] == tid
+
+
+@pytest.mark.parametrize("who", ["worker", "lead"])
+def test_a_stop_before_the_run_has_a_row_refuses_the_start(env, who):
+    """The start still waits for its seat check: no row and no live entry yet. The stop is kept and no worker starts.
+    The same run id in another project is not touched."""
+    e = env
+    tid = e.task()
+    agent, rid = ("A-05", "A-05.1") if who == "worker" else ("A-01", "A-01.1")
+    up, gate = asyncio.Event(), asyncio.Event()
+    real_check, started = e.mgr.adapter.check, []
+
+    async def slow_check(seat):
+        up.set()
+        await gate.wait()
+        return await real_check(seat)
+
+    async def no_start(spec):
+        started.append(spec.run_id)
+        raise AssertionError("a stopped start must not reach the worker")
+
+    e.mgr.auth_check, e.mgr.adapter.check, e.mgr.adapter.start = True, slow_check, no_start
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", agent, tid) if who == "worker"
+                                      else e.mgr.start_lead("demo", manual=True))
+        await e.until(up.is_set, what="the start is under way")
+        with pytest.raises(RunError):
+            await e.mgr.stop("demo2", rid)
+        await e.mgr.stop("demo", rid)
+        gate.set()
+        with pytest.raises(RunError) as err:
+            await starter
+        return err.value
+
+    err = run(go())
+    assert (err.status, err.code) == (409, "START_STOPPED")
+    assert not started and not e.q("SELECT id FROM run WHERE project_id='demo'")
+    if who == "worker":
+        assert e.q("SELECT work FROM stop_work WHERE project_id='demo'")[0]["work"] == tid
+    else:
+        assert e.q("SELECT scope FROM start_stop WHERE project_id='demo'")[0]["scope"] == "lead"
 
 
 # a task that was building on the agent is left alone, as recover leaves it ------------------------

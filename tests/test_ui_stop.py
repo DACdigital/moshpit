@@ -183,3 +183,41 @@ def test_a_stopped_worker_is_started_again_from_its_run_page(browser, server, tm
         page.screenshot(path=str(tmp_path / "worker-resumed-phone.png"))
     finally:
         close_page(page)
+
+
+def test_the_run_page_says_a_stop_of_a_starting_run_was_taken(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    tid = e.task("one")
+    up, gate = threading.Event(), threading.Event()
+    real_start = e.mgr.adapter.start
+
+    async def slow_start(spec):  # the process is not up until the test lets it
+        up.set()
+        while not gate.is_set():
+            await asyncio.sleep(0.02)
+        return await real_start(spec)
+
+    e.mgr.adapter.start = slow_start
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+
+    def statuses() -> list[str]:
+        return [r["status"] for r in page.request.get(f"{base}/v1/projects/demo/runs").json()["items"]]
+
+    try:
+        page.goto(f"{base}/#/p/demo")
+        page.evaluate("body => { fetch('/v1/projects/demo/runs', {method: 'POST', body,"  # answers only once it is up
+                      " headers: {'Content-Type': 'application/json'}}) }", f'{{"agent_id": "A-05", "task_id": "{tid}"}}')
+        until(up.is_set, "the start is under way")
+        page.goto(f"{base}/#/p/demo/runs/A-05.1")
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        note = page.get_by_text("Stop taken. The run is ending.")
+        note.wait_for()
+        page.screenshot(path=str(tmp_path / "stop-taken.png"))
+        gate.set()
+        page.get_by_role("button", name="Resume run").wait_for()
+        note.wait_for(state="detached")  # the run has ended: nothing is still ending
+        assert statuses() == ["interrupted"]
+    finally:
+        gate.set()
+        close_page(page)

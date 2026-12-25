@@ -248,6 +248,7 @@ export function RunView() {
   const [follow, setFollow] = useState(true)
   const [msg, setMsg] = useState('')
   const [stopAsk, setStopAsk] = useState(false)
+  const [stopTaken, setStopTaken] = useState('') // the run whose stop the server took: a starting run ends only once up
   const act = useAction()
   const navigate = useNavigate()
   const log = useRef<HTMLDivElement>(null)
@@ -397,6 +398,7 @@ export function RunView() {
                   {!live && run.exit_reason === 'stopped' && <button className="btn btn-go" disabled={act.busy} onClick={resume} title="Start this agent again where it was stopped">Resume run</button>}
                 </div>
                 {queued > 0 && <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>{queued} message{queued > 1 ? 's' : ''} queued. Delivered when the current turn ends.</p>}
+                {stopTaken === rid && live && <p role="status" style={{ fontSize: 12.5, margin: '8px 0 0' }}>Stop taken. The run is ending.</p>}
                 {act.error && <div style={{ marginTop: 8 }}><ErrorBox error={act.error} /></div>}
               </div>
             </div>
@@ -424,7 +426,7 @@ export function RunView() {
         )}
         {!run && q.loading && <Loading />}
       </Guard>
-      {stopAsk && <Confirm danger title="Stop this run?" ok="Stop run" text="The agent stops now. Its work stays in its branch and you can resume the run later." onCancel={() => setStopAsk(false)} onOk={() => { setStopAsk(false); act.run(() => api.runStop(pid!, rid!)).then(q.reload) }} />}
+      {stopAsk && <Confirm danger title="Stop this run?" ok="Stop run" text="The agent stops now. Its work stays in its branch and you can resume the run later." onCancel={() => setStopAsk(false)} onOk={() => { setStopAsk(false); act.run(() => api.runStop(pid!, rid!)).then((r) => { if (r !== undefined) setStopTaken(rid!); q.reload() }) }} />}
     </>
   )
 }
