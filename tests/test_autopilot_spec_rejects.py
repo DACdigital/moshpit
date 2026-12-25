@@ -137,7 +137,7 @@ def test_when_every_spec_is_approved_the_next_planning_starts_at_zero(build):
     rejected(f, "R-1")
     for item in ("R-1", "R-2", "R-3"):
         lead_decides(f, gate(f, item), "approve")
-    assert rounds(f) == 2  # one spec still waits
+    assert rounds(f) == 0  # no other spec was sent back
     lead_decides(f, gate(f, "R-4"), "approve")
     assert rounds(f) == 0
     f.c.portal.call(f.c.app.state.flow.start_planning, "demo", "rejected the spec of R-3")  # the next planning
@@ -405,19 +405,70 @@ def test_an_approved_spec_does_not_count_as_sent_back(build, monkeypatch):
         assert approvals.specs_sent_back(c, "demo") == []
 
 
-def test_one_pass_over_the_tasks_of_one_spec_is_one_round(build, monkeypatch):
-    f = build
-    first = FOUR["milestones"][0]["items"][0]
-    task = first["tasks"][0]
-    monkeypatch.setitem(first, "spec", first["spec"] + "\n2. Part 1 is tested.\n3. Part 1 is described.")
-    monkeypatch.setitem(first, "tasks", [{**task, "title": f"Step {n}", "owns": [f"s{n}.py"], "covers": str(n)}
-                                         for n in (1, 2, 3)])
-    planned_project(f, gates=6)
-    for aid in [r["id"] for r in f.sql("SELECT id FROM approval WHERE gate = 'spec' AND"
-                                       " json_extract(payload, '$.item_id') = 'R-1' ORDER BY rowid")]:
-        lead_decides(f, aid, "reject")
-    f.c.portal.call(asyncio.sleep, 0.3)
+def spec_of(item, n, writing):
+    """A spec with n tasks, one criterion for each; every writing has other words."""
+    lines = "\n".join(f"{k}. {item} part {k} works." for k in range(1, n + 1))
+    return {"id": item, "title": f"Part {item}", "spec": f"Context: a toy.\n\n{lines}\n\nWriting {writing}.",
+            "tasks": [{"title": f"Build {item} part {k}", "owns": [f"{item.lower()}_{k}.py"], "description": "Write it.",
+                       "role": "backend-dev", "covers": str(k)} for k in range(1, n + 1)]}
+
+
+def written_with(f, tasks):
+    """A planner that writes every spec anew in each run. `tasks`: spec -> its number of tasks in each writing."""
+    writings = []
+
+    async def planner(client, text, tools):
+        writings.append(text)
+        n = len(writings)
+        await tools.plan_write({"milestones": [{"id": "M1", "name": "Core", "items": [
+            spec_of(item, per[min(n, len(per)) - 1], n) for item, per in tasks.items()]}]})
+    with f.c.app.state.flow.conn() as c:
+        set_rules(c, "demo", ("spec", "lead", None, None), autonomy="autonomous")
+    f.script.on["planner"] = planner
+    advance(f)
+    f.until(lambda: len(f.approvals("spec")) == sum(per[0] for per in tasks.values()), "spec gates")
     over(f)
-    assert rounds(f) == 1 and gave_up(f) == []
-    rejected(f, "R-1")  # of the next writing: the second round
-    assert rounds(f) == 2 and gave_up(f) == []
+
+
+def lead_pass(f, approve=()):
+    """The lead decides all that is open, in order; `approve`: the places in that order it approves."""
+    ids = [r["id"] for r in f.sql("SELECT id FROM approval WHERE gate = 'spec' AND status = 'open' ORDER BY rowid")]
+    for n, aid in enumerate(ids):
+        lead_decides(f, aid, "approve" if n in approve else "reject")
+    f.c.portal.call(asyncio.sleep, 0.5)
+    over(f)
+    return len(ids)
+
+
+@pytest.mark.parametrize("tasks", [{"R-1": [1]}, {"R-1": [2]}, {"R-1": [3]}, {"R-1": [2], "R-2": [3]},
+                                   {"R-1": [1, 2]}, {"R-1": [2, 3]}, {"R-1": [3, 2]}],
+                         ids=["1 task", "2 tasks", "3 tasks", "two specs", "1 task, then 2", "2 tasks, then 3", "3 tasks, then 2"])
+def test_one_pass_of_the_lead_over_a_spec_counts_once(build, tasks):
+    f = build
+    written_with(f, tasks)
+    for n in (1, 2):
+        assert lead_pass(f) and rounds(f) == n and gave_up(f) == []
+    lead_pass(f)
+    f.until(lambda: gave_up(f), "gave up")
+    assert rounds(f) == 3 and len(gave_up(f)) == 1 and card(f)["title"] == "moshpit stopped trying"
+
+
+@pytest.mark.parametrize("approve", [(0, 1), (1, 2), (0, 2)], ids=["rejects the last", "rejects the first", "rejects the middle"])
+def test_one_of_three_tasks_rejected_counts_and_the_approved_ones_do_not_clear_it(build, approve):
+    f = build
+    written_with(f, {"R-1": [3]})
+    assert lead_pass(f, approve=approve) == 3 and rounds(f) == 1
+    for n in (2, 3):
+        assert lead_pass(f) and rounds(f) == n
+    f.until(lambda: gave_up(f), "gave up")
+    assert len(gave_up(f)) == 1
+
+
+def test_an_approved_spec_starts_at_zero_and_the_other_keeps_its_count(build):
+    f = build
+    planned_project(f)
+    for item in ("R-1", "R-1", "R-2"):
+        rejected(f, item)
+    assert rounds(f) == 2
+    lead_decides(f, gate(f, "R-1"), "approve")
+    assert rounds(f) == 1

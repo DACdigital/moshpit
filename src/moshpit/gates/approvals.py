@@ -445,10 +445,6 @@ def _approve_spec(conn, pid: str, item: str) -> None:
     repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
     conn.execute("UPDATE spec SET status = 'approved', approved_commit = ? WHERE project_id = ? AND item_id = ?",
                  (_head(repo), pid, item))
-    if not conn.execute("SELECT 1 FROM spec s JOIN roadmap_item i ON i.project_id = s.project_id AND i.id = s.item_id"
-                        " WHERE s.project_id = ? AND s.status != 'approved'", (pid,)).fetchone():
-        audit.record(conn, pid, "approved all specs", "roadmap", "roadmap", {}, actor_type="moshpit",
-                     actor_id="moshpit")  # this planning is over: see lead_spec_rounds
 
 
 def _head(repo: str) -> str | None:
@@ -543,39 +539,50 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
 
 
 def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None, str | None]:
-    """In how many rounds the lead sent the same spec back since a person decided a spec or started the planner, or
-    since every spec was approved: the most rounds of one spec. A spec has an approval for each task, so a new round
-    begins only with an approval that was raised after the first reject of the round before. Also how many specs have
-    that many when the newest reject made it so, else 0, and the spec and note of the newest reject of such a spec. A
-    set of acceptance scenarios is not a spec."""
+    """In how many passes the lead sent the same spec back since a person decided a spec or started the planner: the
+    most passes of one spec. A spec has an approval for each task, so a new pass
+    begins only with an approval that was raised after the first decision of the pass before, and it counts once if
+    anything in it was rejected. A pass without a reject sets the spec to zero. Also how many specs have that many when
+    the newest reject made it so, else 0, and the spec and note of the newest reject of such a spec. A set of
+    acceptance scenarios is not a spec."""
     rows = conn.execute(
         "SELECT e.id, e.action, e.actor_type, e.detail, json_extract(a.payload, '$.item_id') AS item,"
         " (SELECT MIN(r.id) FROM audit_event r WHERE r.project_id = e.project_id AND r.object_type = 'approval' AND"
         " r.object_id = a.id AND r.action = 'raised approval') AS raised"
         " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
-        " AND a.id = e.object_id WHERE e.project_id = ? AND (e.action IN ('started planning', 'approved all specs')"
+        " AND a.id = e.object_id WHERE e.project_id = ? AND (e.action = 'started planning'"
         " OR (a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
         " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
         " ORDER BY e.id DESC", (pid,))
-    rejects = []  # newest first
+    since = []  # what the lead decided, newest first
     for r in rows:
-        if r["actor_type"] == "human" or r["action"] == "approved all specs":
+        if r["actor_type"] == "human":
             break
-        detail = json.loads(r["detail"] or "{}")
-        if r["action"] == "rejected approval" and detail.get("decider_kind") == "lead":
-            rejects.append((r["item"], detail.get("note"), r["raised"] or 0, r["id"]))
-    if not rejects:
+        since.append(r)
+    before: dict[str, int] = {}  # passes with a reject before the spec's latest pass
+    began: dict[str, int] = {}  # the first decision of the spec's latest pass
+    notes: dict[str, str | None] = {}  # of the latest pass, if it has a reject; the spec rejected last at the end
+    new = None  # the spec of the newest reject, when that reject is the first one of its pass
+    for r in reversed(since):
+        item, detail = r["item"], json.loads(r["detail"] or "{}")
+        rejected = r["action"] == "rejected approval" and detail.get("decider_kind") == "lead"
+        if not rejected and r["action"] != "approved approval":
+            continue
+        if (r["raised"] or 0) > began.get(item, -1):
+            before[item] = before[item] + 1 if item in notes else 0
+            began[item] = r["id"]
+            notes.pop(item, None)
+        if rejected:
+            new = None if item in notes else item
+            notes.pop(item, None)
+            notes[item] = detail.get("note")
+    if not notes:
         return 0, 0, None, None
-    rounds: dict[str, int] = {}
-    began: dict[str, int] = {}  # the first reject of the spec's latest round
-    new = False
-    for item, _, raised, event in reversed(rejects):
-        new = raised > began.get(item, -1)
-        if new:
-            rounds[item], began[item] = rounds.get(item, 0) + 1, event
-    most = max(rounds.values())
-    at_most = list(rounds.values()).count(most) if new and rounds[rejects[0][0]] == most else 0
-    return most, at_most, *next((i, note) for i, note, *_ in rejects if rounds[i] == most)
+    passes = {item: before[item] + 1 for item in notes}
+    most = max(passes.values())
+    at_most = list(passes.values()).count(most) if new and passes.get(new) == most else 0
+    spec = next(i for i in reversed(notes) if passes[i] == most)
+    return most, at_most, spec, notes[spec]
 
 
 def specs_sent_back(conn, pid: str) -> list[str]:
