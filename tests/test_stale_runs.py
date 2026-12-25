@@ -7,7 +7,7 @@ import pytest
 
 from moshpit import db
 from moshpit.api import project_detail
-from moshpit.flow import next_action
+from moshpit.flow import buildstart, next_action
 from moshpit.runs.routes import list_runs_data
 from tests.run_env import Env
 from tests.test_runs import hang_behavior, run
@@ -101,8 +101,9 @@ def test_an_agent_with_another_run_in_the_queue_is_not_stale(env):
     assert run(go()) == set()
 
 
-def test_with_no_open_work_a_stale_agent_does_not_make_the_home_card_wait(env):
+def test_with_no_open_work_a_stale_agent_does_not_make_the_home_card_wait(env, monkeypatch):
     e = env
+    monkeypatch.setattr(buildstart, "setup_text", lambda c, pid: None)  # a project whose checks can run
     e.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
     e.conn.commit()
     idle = next_action.compute(e.conn, "demo", e.mgr)["action"]
