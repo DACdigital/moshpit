@@ -657,6 +657,8 @@ class FlowService:
             if r["kind"] == "assistant":
                 items.append({**base, "from": "agent", **tag, "text": d.get("text", "")})
             elif r["kind"] == "question":
+                if d.get("handed_back"):  # nobody was asked; what the agent asks instead shows on its own
+                    continue
                 qs = d.get("questions") or [{"text": d.get("question", ""), "options": d.get("options", [])}]
                 items.append({**base, "from": "agent", **tag, "type": "question", "questions": qs,
                               "text": " ".join(q.get("text", "") for q in qs)})
