@@ -440,6 +440,7 @@ class _Entry:
     kills: int = 0  # Kill the amps presses seen when the start was asked for: a later press refuses it
     refs: list[str] = field(default_factory=list)  # chat messages given to the worker, not answered yet
     dropped: bool = False  # moshpit no longer wants this run: it stops as soon as it is up
+    stopped: bool = False  # a stop came while it was starting, before it was live: the start is refused
 
     def order(self) -> tuple:
         return (0 if self.lead else 1, 0 if self.resuming else 1, self.task_created, self.seq)
@@ -822,6 +823,39 @@ class RunManager:
             c.commit()
         if self.bus:
             self.bus.publish({"project_id": pid, "run_id": None, "kind": "task", "task_id": task_id, "status": status})
+
+    def _no_review(self, e: _Entry) -> None:
+        """A start was stopped before its run was up. A reviewer's: the task must not wait in review with no one on it,
+        so the review step failed and can be retried, as when a live reviewer is stopped."""
+        if not self.flow or not e.task_id:
+            return
+        with self._db() as c:
+            role = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?",
+                             (e.project_id, e.agent_id)).fetchone()
+        if role and role["role_id"] == "reviewer":
+            self.flow.on_review_run_ended(e.project_id, e.task_id, e.run_id, "stopped")
+
+    def _ready_again(self, e: _Entry) -> None:
+        """A queued start was stopped before its run had a row: a task still building for it is ready again, so a
+        person can start it. One set aside as stuck, or in review, stays."""
+        if not e.task_id:
+            return
+        with self._db() as c:
+            db.begin_write(c)
+            row = c.execute("SELECT status, agent_id FROM task WHERE project_id = ? AND id = ?",
+                            (e.project_id, e.task_id)).fetchone()
+            if not row or (row["status"], row["agent_id"]) != ("building", e.agent_id):
+                return
+            c.execute("UPDATE task SET status = 'ready', agent_id = NULL WHERE project_id = ? AND id = ?",
+                      (e.project_id, e.task_id))
+            c.execute("UPDATE agent SET task_id = NULL WHERE project_id = ? AND id = ?", (e.project_id, e.agent_id))
+            audit.record(c, e.project_id, "changed task status", "task", e.task_id,
+                         {"from": "building", "to": "ready", "note": "stopped before it started", "via": "moshpit"},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+        if self.bus:
+            self.bus.publish({"project_id": e.project_id, "run_id": None, "kind": "task", "task_id": e.task_id,
+                              "status": "ready"})
 
     async def start_lead(self, project_id: str, prompt: str | None = None, manual: bool = False) -> dict:
         """Start the lead agent: a long-lived run without a task. Its first prompt is the project digest."""
@@ -1365,7 +1399,7 @@ class RunManager:
         """The one check before a start. A start asked for before a Kill the amps never happens; otherwise `stops`
         says whether a stop or a pause holds it."""
         why = self._why_blocked(e)
-        killed = e.kills != self._kills
+        killed = e.stopped or e.kills != self._kills
         if why or killed:
             if killed and e.lead:  # it was neither live nor queued at the Kill, so only this says it will not run
                 self._lead_gone(e.project_id, stopped=True, dropped=True)
@@ -1375,16 +1409,18 @@ class RunManager:
         """Try the queued runs again: a person resumed dispatch."""
         await self._drain()
 
-    def _note_stop(self, pid: str, run_id: str) -> None:
+    def _note_stop(self, pid: str, run_id: str, starting: _Entry | None = None) -> None:
         """A person stopped a run. The lead's: no lead starts on its own until a person starts it. A worker's: nothing
-        starts on its work until a person does; its task stays as it is."""
+        starts on its work until a person does; its task stays as it is. `starting`: the run has no row yet."""
         with self._db() as c:
             db.begin_write(c)
             row = c.execute("SELECT a.id, a.task_id, a.role_id = p.lead_role AS lead FROM run r JOIN agent a ON"
                             " a.project_id = r.project_id AND a.id = r.agent_id JOIN project p ON p.id = r.project_id"
                             " WHERE r.project_id = ? AND r.id = ?", (pid, run_id)).fetchone()
-            if row and row["lead"]:
+            if starting.lead if starting else row and row["lead"]:
                 stops.stop(c, pid, stops.LEAD)
+            elif starting:
+                stops.stop_work(c, pid, starting.task_id or starting.agent_id)
             elif row:
                 lv = self.live.get((pid, run_id))
                 stops.stop_work(c, pid, (lv.entry.task_id if lv else row["task_id"]) or row["id"])
@@ -1561,6 +1597,7 @@ class RunManager:
             except Exception as e:  # a RunError for one agent must not stop the others
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
+                    self._ready_again(nxt)
                     continue
                 if getattr(e, "code", None) == stops.HELD:  # held since: it waits again
                     self.queue.append(nxt)
@@ -1688,6 +1725,10 @@ class RunManager:
             self._launching_tasks[key] = self._launching_tasks.get(key, 0) + 1  # no await before this
         try:
             await self._launch_inner(e)
+        except RunError:
+            if e.stopped:
+                self._no_review(e)
+            raise
         finally:
             self._launching -= 1
             del self._starting[id(e)]
@@ -2959,14 +3000,32 @@ class RunManager:
     async def stop(self, pid: str, run_id: str, *, by_moshpit: bool = False) -> None:
         """A human stop, unless `by_moshpit` (the flow ending a run it no longer wants: nothing is held after it). During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
         shows as running while the manager holds no entry for it has no process behind it: the stop ends it here, so
-        a stop never leaves a run shown as running. A run that still starts (live without a handle) keeps its error."""
+        a stop never leaves a run shown as running. A run that still starts takes the stop: it ends as soon as it is
+        up, or never starts when it is not live yet. A queued run leaves the queue."""
         if (pid, run_id) not in self.live:
+            if q := next((e for e in self.queue if (e.project_id, e.run_id) == (pid, run_id)), None):
+                self.queue.remove(q)  # before anything can fail: it must not start
+                try:
+                    if not by_moshpit:
+                        self._note_stop(pid, run_id, q)
+                finally:
+                    self._set_agent(pid, q.agent_id, status="paused", step=None)
+                    self._ready_again(q)
+                    self._no_review(q)
+                    if q.lead:
+                        self._lead_gone(pid, stopped=True, dropped=True)
+                return
+            if e := next((e for e in self._starting.values() if (e.project_id, e.run_id) == (pid, run_id)), None):
+                e.stopped = True  # first: a stop that cannot be saved still stops the run
+                if not by_moshpit:
+                    self._note_stop(pid, run_id, e)
+                return
             if self._end_untracked_run(pid, run_id) is None:
                 raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is not active")
             if not by_moshpit:
                 self._note_stop(pid, run_id)
             return
-        lv = self._live(pid, run_id)
+        lv = self.live[(pid, run_id)]
         try:
             if not by_moshpit:
                 self._note_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
@@ -2981,7 +3040,8 @@ class RunManager:
                 if nl.handle:
                     with contextlib.suppress(Exception):
                         await self.adapter.stop(nl.run_handle, "stopped")
-        await self.adapter.stop(lv.run_handle, "stopped")
+        if lv.handle:  # still starting: it stops as soon as it is up
+            await self.adapter.stop(lv.run_handle, "stopped")
 
     async def stop_role(self, pid: str, role_id: str) -> None:
         """End a project's runs of one role, by moshpit: a queued one is dropped, a starting or live one stops."""
