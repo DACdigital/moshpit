@@ -118,9 +118,9 @@ def test_a_planner_that_waits_for_an_answer_is_linked_from_the_card(browser, ser
         tools = client.options.mcp_servers["moshpit"]["tools"]
         yield init_msg()
         if tool == "ask_po":
-            await tools.ask_po(QUESTION, "The spec does not say.", ["up", "down"], "up", True)
+            await tools.ask_po(QUESTION, "The spec does not say.", ["up", "down"], "up", True, "what")
         else:
-            await tools.ask(QUESTION, ["up", "down"], "up")
+            await tools.ask(QUESTION, ["up", "down"], "up", "what")
         yield result_msg()
 
     e.sdk.behavior = planner
