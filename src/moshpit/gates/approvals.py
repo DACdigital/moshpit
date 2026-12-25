@@ -276,6 +276,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     payload.pop("prompt", None)
     payload.pop("lead_rounds", None)  # moshpit's count, see _lead_rounds
     payload.pop("lead_note", None)
+    payload.pop("round", None)
     crew_question = is_crew_question(gate, payload)
     if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
         payload["kind"] = known_kind(payload.get("kind"))
@@ -286,6 +287,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
             and decision.mode in ("lead", "human")):  # an auto or deny rule stays as written
         count, note = _lead_rounds(conn, project_id)
+        payload["round"] = count + 1
         if count >= LEAD_REJECTIONS:
             payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected the design {count} times")
     if human_only(gate, payload):
