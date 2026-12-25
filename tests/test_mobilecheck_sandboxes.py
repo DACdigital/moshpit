@@ -1,11 +1,13 @@
 """Two sandboxes beside each other (sandbox.run_beside): a private loopback, and nothing else of one in the other."""
 
 import contextlib
+import io
 import json
 import os
 import shutil
 import socket
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -60,6 +62,9 @@ def test_the_app_sees_only_its_own_processes_and_descriptors(tmp_path, monkeypat
     '{"status": "pass", "findings": [], "nonce": "NONCE"}',
     '{"status": "pass", "message": "", "findings": {}, "nonce": "NONCE"}',
     '{"status": "pass", "message": "", "findings": ["x"], "nonce": "NONCE"}',
+    *('{"status": "fail", "message": "m", "findings": [%s], "nonce": "NONCE"}'
+      % json.dumps({k: "v" for k in ("url", "kind", "where", "detail") if k != missing})
+      for missing in ("url", "kind", "where", "detail")),
     '{"status": "pass", "message": "", "findings": [], "nonce": "NONCE"}\n{}',
     '{}\n{"status": "pass", "message": "", "findings": [], "nonce": "NONCE"}',
 ])
@@ -166,3 +171,49 @@ def test_what_is_refused_starts_nothing_and_leaves_nothing_open(tmp_path, monkey
     else:
         assert why != "kind" and r.limit == "unavailable" and r.reason, r
     assert not started and len(os.listdir("/proc/self/fd")) == before
+
+
+def _drive(check: str, timeout: float = 30, app: str | None = None):
+    """The driver with plain programs for the two sandboxes."""
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+    serve = f"import http.server as h; h.ThreadingHTTPServer(('127.0.0.1', {port}), h.SimpleHTTPRequestHandler).serve_forever()"
+    mobilecheck.drive({"app": [sys.executable, "-c", app or serve], "check": [sys.executable, "-c", check],
+                       "app_fds": [], "check_fds": [], "base": f"http://127.0.0.1:{port}/", "nonce": "n",
+                       "urls": [], "viewports": [], "chrome": "", "timeout": timeout})
+
+
+LINE = """print('{"status": "pass", "message": "", "findings": [], "nonce": "n"}', flush=True)\n"""
+
+
+def test_a_check_that_ran_out_of_time_says_so(capsys):
+    _drive(LINE + "import time; time.sleep(600)", timeout=3)
+    res = json.loads(capsys.readouterr().out)
+    assert res["status"] == "fail" and res["message"] == "the mobile check timed out after 3s" and res["nonce"] == "n"
+
+
+@pytest.mark.parametrize("then, said", [
+    ("raise SystemExit(3)", "exit code 3"),
+    ("import sys; sys.stderr.write('it broke\\n'); raise SystemExit(1)", "it broke"),
+    (f"print('x' * {sandbox.DEFAULT_MAX_OUTPUT + 1})", "output over"),
+])
+def test_the_line_of_a_check_that_did_not_end_by_itself_does_not_count(capsys, then, said):
+    _drive(LINE + then)
+    out = capsys.readouterr()
+    assert not out.out and said in out.err.splitlines()[-1], out.err[-300:]
+
+
+def test_the_output_of_the_app_goes_to_no_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    app = ("import os\nfor _ in range(5000): print('x' * 1000)\n"
+           "print('files:', os.listdir(os.environ['TMPDIR'])); print('the end'); raise SystemExit(1)")
+    _drive("pass", app=app)
+    message = json.loads(capsys.readouterr().out)["message"]
+    assert message.endswith("files: []\nthe end") and len(message) < 3200, message[-300:]
+
+
+def test_only_the_tail_of_the_output_of_the_app_is_kept():
+    tail = bytearray()
+    mobilecheck.keep_tail(io.BytesIO(b"a" * 1_000_000 + b"the end"), tail)
+    assert len(tail) == mobilecheck.LOG_BYTES and tail.endswith(b"the end")
