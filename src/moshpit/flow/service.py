@@ -1614,12 +1614,13 @@ class FlowService:
         if not passed and auto:
             with self.conn() as c:
                 command, wt = commands.get(c, pid, "test") or [], tasks.get(c, pid, tid).get("worktree_path")
+                first = buildstart.merge_first(self.project(c, pid)["main_branch"])
             rebase = buildstart.missing_in_branch(results, command, wt)  # main's command needs a file this branch lacks
             restarted = await self._send_back(pid, tid, ("The test command needs a file this branch does not have: "
-                                                         f"{buildstart.MERGE_FIRST}, then run the tests again.\n" if rebase else "")
+                                                         f"{first}, then run the tests again.\n" if rebase else "")
                                               + "tests failed:\n" + "\n".join(
                 f"[{r['kind']}] {r['outcome']}\n{r['log_tail']}" for r in results if r["outcome"] != "pass"),
-                                              stuck_note=f"{buildstart.MERGE_FIRST}: the test command needs a file the branch lacks"
+                                              stuck_note=f"{first}: the test command needs a file the branch lacks"
                                               if rebase else None)
         return {"passed": passed, "results": results, "next": restarted}
 
@@ -2049,8 +2050,7 @@ class FlowService:
         except GateError as e:
             if e.code in ("MERGE_CHECK", "MERGE_HYGIENE"):
                 await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
-                                      f"({e.code}):\n\n{e.message}\n\nRebase on main or fix it, rerun the tests, and "
-                                      "call moshpit_done again.")
+                                      f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
                 return
             if e.code in MERGE_WAITS:  # nothing failed: a person or another request is on it, or scenarios are pending
                 with self.conn() as c:
