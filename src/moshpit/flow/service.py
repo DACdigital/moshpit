@@ -986,8 +986,9 @@ class FlowService:
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
         if a.get("decider_kind") == "human":  # like send back: the fix rounds count again from here
-            audit.record(c, p["id"], "sent back discovery", "discovery", p["id"],
-                         {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor, own=True)
+            with audit.approved(None, None):  # the person's own act, not a step that follows it
+                audit.record(c, p["id"], "sent back discovery", "discovery", p["id"],
+                             {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
         who = self._who(a, "The human")

@@ -25,7 +25,8 @@ def approver(decider_kind: str | None, decided_by: str | None) -> dict | None:
 def approved(decider_kind: str | None, decided_by: str | None) -> Iterator[None]:
     """The rows written inside are steps moshpit takes because of this decision: moshpit is the actor and the decider
     is named in `detail.approved_by`. A step that is moshpit's own (actor moshpit) stays as it is, unless the policy
-    decided. With an unknown decider nothing changes."""
+    decided. With an unknown decider nothing changes, so `approved(None, None)`
+    keeps a row the decider's own inside an outer block."""
     by = approver(decider_kind, decided_by)
     holder = [by] if by else []
     token = _decision.set(holder)
@@ -51,10 +52,9 @@ def record(
     detail: dict | None = None,
     actor_type: str = "human",
     actor_id: str = "local",
-    own: bool = False,  # the decider's own act: it keeps its actor inside `approved`
 ) -> None:
     held = _decision.get()
-    if held and not own and (actor_type != "moshpit" or held[0]["kind"] == "policy"):
+    if held and (actor_type != "moshpit" or held[0]["kind"] == "policy"):
         detail = {**(detail or {}), "approved_by": held[0]}
         actor_type = actor_id = "moshpit"
     ts = now()
