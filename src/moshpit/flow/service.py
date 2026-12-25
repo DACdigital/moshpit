@@ -3225,7 +3225,7 @@ class FlowService:
         """The lead proposes a new or changed role. The `role` gate decides; returns the approval."""
         with self.conn() as c:
             db.begin_write(c)  # the checks and the new gate are one step
-            new = role_edit.proposal(c, pid, agent_id, definition)
+            new = role_edit.proposal(c, pid, agent_id, definition, self.get_mgr().data_dir)
             known = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'role' AND status = 'open'"
                               " AND json_extract(payload, '$.new_role.id') = ?", (pid, new["id"])).fetchone()
             if known:
