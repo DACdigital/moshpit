@@ -78,4 +78,15 @@ def test_agents_and_project_commands_still_cannot_read_the_folder_in_home(home, 
     project = {"id": "demo", "repo_path": str(tmp_path / "repo")}
     denied = deny_read(conn, project, app.state.runs.data_dir)
     assert str(home / ".moshpit") in denied and str(db_path.parent) in denied
-    assert home / ".moshpit" in sandbox.secret_paths(None)
+    hidden = sandbox.secret_paths(None)
+    assert home / ".moshpit" in hidden and db_path.parent in hidden
+
+
+def test_a_push_key_named_only_in_the_old_settings_stays_denied(home, tmp_path, conn):
+    (home / ".moshpit").mkdir()
+    key = tmp_path / "keys" / "deploy"
+    (home / ".moshpit" / OLD).write_text(f"demo:\n  push:\n    key: {key}\n")
+    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('demo', 'u', 'Demo', ?, 'now')",
+                 (str(tmp_path / "repo"),))
+    project = {"id": "demo", "repo_path": str(tmp_path / "repo")}
+    assert str(key) in deny_read(conn, project, tmp_path / "own")

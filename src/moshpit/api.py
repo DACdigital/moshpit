@@ -286,6 +286,18 @@ def list_project_rows(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# What a server with its own database kept in ~/.moshpit while run files did not follow the database.
+RUN_FILES = ("integrations.yaml", "handoff", "evidence", "tests")
+
+
+def _say_unread_files(data_dir: Path | None) -> None:
+    """One line at start when ~/.moshpit holds run files this server does not read. They stay where they are."""
+    old = Path.home() / ".moshpit"
+    if data_dir and data_dir != old.resolve() and any((old / name).exists() for name in RUN_FILES):
+        log.warning("integrations.yaml, handoff notes, evidence and test logs in %s are no longer read by this server:"
+                    " it uses %s, the folder of its database", old, data_dir)
+
+
 def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                meter_poll_s: float | None = None, ui_dist: Path | str | None = None,
                dispatch_auto: bool = False) -> FastAPI:
@@ -298,6 +310,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     conn0 = db.connect(path)  # the first point where the projects are known, before any agent or project command
     try:
         startup.refuse_github_token_env(conn0)
+        data_dir = integrations_config.data_dir_of(conn0)  # one folder for run files and settings, as for push
     finally:
         conn0.close()
     app = FastAPI(title="moshpit", version=moshpit.__version__)
@@ -307,12 +320,14 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.state.actor = neutral_actor(os.environ.get("MOSHPIT_ACTOR"))
     app.state.db_path = path
     project_sandbox.protect(path.parent, db_path=path)  # database, tokens and keys: no project command may see this dir
+    project_sandbox.protect(Path.home() / ".moshpit")  # also with a database elsewhere
+    _say_unread_files(data_dir)
     sandbox = sandbox_status()
     if not sandbox["ok"]:  # say it at start, not at the first run
         log.warning("%s", sandbox["message"])
     install_gate_routes(app)
     app.state.gate_client = EngineGate(path, app.state.bus)  # workers ask the real gate engine
-    install_run_routes(app, lead_auto=lead_auto, meter_poll_s=meter_poll_s)
+    install_run_routes(app, data_dir=data_dir, lead_auto=lead_auto, meter_poll_s=meter_poll_s)
     install_flow_routes(app, dispatch_auto=dispatch_auto)
     app.include_router(roadmap_view_router)
     app.include_router(command_router)

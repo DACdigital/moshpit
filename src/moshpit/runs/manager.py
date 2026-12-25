@@ -317,7 +317,8 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # step uses them, not the run.
     # The token files are named too, so they stay denied when the data dir is skipped below (a repo inside it).
     cands = [Path(data_dir).resolve(), Path(data_dir).resolve() / "mcp.token",
-             Path(db.default_db_path()).resolve().parent, *sandbox.private_home_paths()]
+             Path(db.default_db_path()).resolve().parent, (Path.home() / ".moshpit").resolve(),
+             *sandbox.private_home_paths()]
     # The private entries of every Claude config dir: transcripts, the login file, history and caches (the notes,
     # settings and skills stay readable).
     cands += sandbox.hidden_config_paths([r[0] for r in c.execute("SELECT claude_config_dir FROM user")])
@@ -327,7 +328,7 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
     # dir entry above is ever narrowed.
     cands.append(Path(data_dir).resolve() / "forge")
-    cands += _deploy_keys(c, data_dir)
+    cands += _deploy_keys(c, data_dir) + _deploy_keys(c, Path.home() / ".moshpit")
     if (src / "pyproject.toml").is_file():
         cands.append(src)
     cands += [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project WHERE id != ?",

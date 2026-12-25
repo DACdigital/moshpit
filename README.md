@@ -74,7 +74,7 @@ if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/appar
 - **Claude:** agents run as Claude Code sessions on your Claude account (moshpit calls it the seat). Sign in with the `claude` command before you start moshpit. moshpit never asks for or stores your login.
 - **GitHub or GitLab:** not needed to try moshpit. A token is only for posting reviews on pull requests, and a deploy key only for pushing branches. Both are optional. The forge and push settings are in `integrations.yaml`, and the token is in a file under `~/.moshpit/forge/` (see Integrations). Without them nothing is posted or pushed.
 
-The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
+The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`. Its folder is the data dir: `integrations.yaml`, handoff notes, test logs and evidence are there too. Agents and project commands cannot read it, or `~/.moshpit`.
 
 Each agent run gets its own temporary folder (`TMPDIR`) under `<data dir>-scratch` (by default `~/.moshpit-scratch`). moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep the data dir near the top of your home.
 
