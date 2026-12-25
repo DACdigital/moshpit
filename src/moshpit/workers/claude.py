@@ -883,11 +883,11 @@ class ClaudeAdapter:
             start_new_session=True)  # its own group, so its children can be ended with it
         try:
             out, err = await proc.communicate()
-        finally:
-            if proc.returncode is None:  # the caller gave up: nothing may stay behind
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        except asyncio.CancelledError:  # the caller gave up: nothing in the group may stay, also after claude ended
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            await proc.wait()
+            raise
         try:
             data = json.loads(out)
         except json.JSONDecodeError:

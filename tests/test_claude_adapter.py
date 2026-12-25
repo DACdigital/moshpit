@@ -1056,17 +1056,20 @@ def test_no_edit_tool_writes_git_metadata_even_when_the_role_may_edit(tmp_path, 
     assert isinstance(refused, PermissionResultDeny) and ".git" in refused.message
 
 
-def test_a_login_check_that_is_given_up_leaves_no_process_behind(tmp_path, monkeypatch):
+@pytest.mark.parametrize("last", ["wait", "exit"], ids=["claude waits", "claude ended"])
+def test_a_login_check_that_is_given_up_leaves_no_process_behind(tmp_path, monkeypatch, last):
     pids = tmp_path / "pids"
     fake = tmp_path / "bin" / "claude"
     fake.parent.mkdir()
-    fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\nwait\n")
+    fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\n{last}\n")
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
 
     async def go():
         check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
         await until_async(pids.exists, what="the check is waiting")
+        if last == "exit":
+            await until_async(lambda: not _alive(int(pids.read_text().split()[0])), what="claude has ended")
         check.cancel()
         with pytest.raises(asyncio.CancelledError):
             await check
