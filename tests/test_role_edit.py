@@ -119,3 +119,10 @@ def test_a_role_file_that_cannot_be_trusted_is_refused(api, tmp_path):  # noqa: 
     f.unlink()
     run_git(api.repo, "checkout", "-q", "-b", "side")
     assert code(lambda: propose(api)) == "NOT_ON_MAIN"
+
+
+def test_a_role_that_would_not_change_or_lost_its_file_is_refused(api):  # noqa: F811
+    with conn(api) as c:
+        assert code(lambda: role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev"})) == "ROLE_SAME"
+    (api.repo / ".moshpit" / "roles" / "backend-dev.md").unlink()
+    assert code(lambda: propose(api, id="backend-dev")) == "ROLE_UNREADABLE"
