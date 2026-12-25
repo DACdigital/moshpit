@@ -245,7 +245,11 @@ def test_a_stop_between_the_review_and_its_post_only_delays_it(build_flow, data_
     for _ in range(2):  # a second replay posts nothing more
         f.c.portal.call(flow._replay_held)
         f.until(lambda: not flow.background, "the steps are over")
-    assert len(gh.reviews) == 1 and f.sql("SELECT 1 FROM held_step") == []
+    [sent] = gh.reviews
+    assert f.sql("SELECT 1 FROM held_step") == []
+    if during < 4:  # the branch can have a newer commit by now: the review names the one it is for
+        head = json.loads(f.sql("SELECT detail FROM audit_event WHERE action = 'started review'")[0]["detail"])["commit"]
+        assert sent["commit_id"] == head and sent["body"].startswith(f"Verdict for commit {head[:12]} only: approved\n")
 
 
 def test_a_reply_that_a_kill_held_goes_out_once_when_the_lead_starts(build_flow, data_dir):  # noqa: F811

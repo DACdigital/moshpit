@@ -52,10 +52,12 @@ def late(proj, tmp_path):  # noqa: F811
         def round(self, uid, review, host, commit=SHA):
             """A review of `commit` that ends now: stored, and posted on `host` as the flow does."""
             proj.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
-                         " VALUES ('p', ?, 'T-1', ?, ?, ?, ?, 'now')",
-                         (uid, f"R-{uid}", review["verdict"], review["summary"], db.dumps(review["findings"])))
+                         " VALUES ('p', ?, 'T-1', ?, ?, ?, ?, ?)",
+                         (uid, f"R-{uid}", review["verdict"], review["summary"], db.dumps(review["findings"]), db.now()))
             audit.record(proj, "p", "started review", "task", "T-1", {"run": f"R-{uid}", **({"commit": commit} if commit else {})})
             proj.commit()
+            if host == "cut off":  # moshpit ended before it noted anything of the post
+                return None
             return review_post.post_round(proj, self.data, "p", "T-1", uid, review, "feat", host)["outcome"]
 
         def later(self, host, after=0):
@@ -154,6 +156,61 @@ def test_a_late_post_that_the_server_did_not_survive_is_looked_for_first(late):
     assert gh.posts == 1 and late.conn.execute("SELECT 1 FROM review_post").fetchone()
 
 
+def test_a_late_post_is_noted_for_good_before_the_host_is_asked(late):
+    """A row that is not committed is lost with the process, and holds the write lock while the host answers."""
+    seen, path = [], late.conn.execute("PRAGMA database_list").fetchone()["file"]
+
+    class Watched(Host):
+        def look(self):
+            other = db.connect(path)
+            seen.append((late.conn.in_transaction, other.execute(
+                "SELECT COUNT(*) FROM audit_event WHERE action = 'posting review later'").fetchone()[0]))
+            other.close()
+
+        def find_pr(self, *a):
+            self.look()
+            return super().find_pr(*a)
+
+        def find_posted(self, *a):
+            self.look()
+            return super().find_posted(*a)
+
+        def post_review(self, *a, **kw):
+            self.look()
+            return super().post_review(*a, **kw)
+    late.round("u1", CHANGES, Host(pr=None))
+    assert late.later(Watched()) == ["Fix it."] and seen == [(False, 1)] * 3
+
+
+def test_a_first_post_that_the_server_did_not_survive_is_looked_for_and_posted(late):
+    late.round("u1", CHANGES, "cut off")
+    host = Host()
+    assert late.later(host, 200) == [] and late.later(host, 400) == late.later(host, LATER) == ["Fix it."]
+    late.round("u2", APPROVE, "cut off")
+    down = Host(down=answer(502))
+    for _ in range(4):
+        late.later(down, LATER)
+    assert late.not_posted() == 4 and "it failed 3 times" in late.page()[0]  # one for u1, and the cut-off one counts
+
+
+def test_a_late_round_makes_no_call_it_does_not_need(late):
+    late.round("u1", CHANGES, Host(pr=None))
+    calls = []
+
+    def gh(argv, stdin=None, **kw):
+        calls.append(argv[2].rsplit("/", 1)[-1] + (" POST" if stdin else ""))
+        no = subprocess.CompletedProcess(argv, 1, "", "HTTP 422")
+        return no if stdin else subprocess.CompletedProcess(argv, 0, '[{"number": 5}]' if argv[1] == "pr" else "[[]]", "")
+    late.later(scoped_github(gh))
+    assert calls == ["list", "reviews", "reviews POST"]  # no list of files, and the same text is not sent twice
+
+
+def test_the_page_speaks_of_the_newest_round(late):
+    late.round("u1", CHANGES, Host(pr=None))
+    late.round("u2", {**APPROVE, "summary": "gh" + "p_" + "Fake0" * 8}, Host())
+    assert late.later(Host()) == ["Fix it."] and "has a credential" in late.page()[0]
+
+
 def test_moshpit_that_ends_in_each_try_stops_after_three(late):
     late.round("u1", CHANGES, Host(pr=None))
     for _ in range(3):
@@ -232,11 +289,12 @@ def test_github_gets_the_reviewed_commit_and_a_text_that_covers_no_newer_one(lat
     assert sent["comments"] == [] and "`a.py:2` Rename it." in sent["body"]  # its line can be another one by now
 
 
-def test_a_late_approval_does_not_resolve_the_threads_of_a_newer_round(late):
+def test_a_late_approval_resolves_the_threads_of_older_rounds_only(late):
     host = Host()
+    late.round("u0", CHANGES, host)
     late.round("u1", APPROVE, Host(pr=None))
     late.round("u2", CHANGES, host)
-    assert late.later(host) == ["Fix it.", "Good now."] and host.resolved == []
+    assert late.later(host) == ["Fix it.", "Fix it.", "Good now."] and host.resolved == [(5, [501])]
 
 
 def test_a_new_round_takes_the_waiting_one_along_and_in_front(build_flow):  # noqa: F811
