@@ -89,10 +89,10 @@ def test_an_agent_with_another_run_in_the_queue_is_not_stale(env):
     e = env
     e.sdk.behavior = hang_behavior()
     tid = e.task()
-    e.mgr.seats["default"] = {"windows": {}, "paused_until": e.now + 9999}
+    e.mgr.seats[e.mgr._seat_key(e.conn, e.agent("A-05"))] = {"windows": {}, "paused_until": e.now + 9999}
 
     async def go():
-        assert (await e.mgr.start_run("demo", "A-05", tid))["status"] == "queued"
+        assert (await e.mgr.start_run("demo", "A-05", tid))["state"] == "queued"
         dead_run(e, "demo", "A-05.9", "A-05")
         seen = e.mgr.stale_agents(e.conn, "demo")
         await e.mgr.stop_all()
