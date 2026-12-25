@@ -179,6 +179,14 @@ class LeadAgent:
             self.escalate_run_ended(project_id, dropped=True)  # no lead will come: the person has its questions
             return None
 
+    def _gave_up_on_silence(self, project_id: str) -> bool:
+        """Then only a person starts a lead. The approval stays open for it, and the answer timeout still runs."""
+        conn = db.connect(self.db_path)
+        try:
+            return silent_give_up_line(conn, project_id) is not None
+        finally:
+            conn.close()
+
     # approvals -------------------------------------------------------------------------------
 
     async def start(self) -> None:
@@ -220,7 +228,7 @@ class LeadAgent:
         """An approval now waits for the lead. Message the running lead, or start one (its digest lists it)."""
         mgr = self.get_mgr()
         if not mgr.lead_runs(project_id):
-            if not self.auto_start:
+            if not self.auto_start or self._gave_up_on_silence(project_id):
                 return
             await self._ensure_unasked(project_id)
             return
@@ -243,7 +251,7 @@ class LeadAgent:
             runs = mgr.lead_runs(project_id)
             if not runs:  # the lead ended: a fresh one gets the digest, which lists what is open
                 self._pending[project_id].clear()
-                if self.auto_start:
+                if self.auto_start and not self._gave_up_on_silence(project_id):
                     await self._ensure_unasked(project_id)
                 return
             text = "\n\n".join(self._pending[project_id])
