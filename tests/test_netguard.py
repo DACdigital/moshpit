@@ -37,14 +37,16 @@ def test_this_computer_is_refused_however_it_is_written(host):
     assert refusal(host) == netguard.OWN_HOST_DENY
 
 
-@pytest.mark.parametrize("address", netguard.own_addresses())
-def test_every_address_of_this_computer_is_refused_also_with_a_zone(address):
-    assert refusal(address) == netguard.OWN_HOST_DENY
-    if ":" in address:
-        assert refusal(f"[{address}%1]:80") == netguard.OWN_HOST_DENY
+# one test for all: each CI machine has other addresses, and every part must collect the same tests
+def test_every_address_of_this_computer_is_refused_also_with_a_zone():
+    for address in netguard.own_addresses():
+        assert refusal(address) == netguard.OWN_HOST_DENY, address
+        if ":" in address:
+            assert refusal(f"[{address}%1]:80") == netguard.OWN_HOST_DENY, address
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "127.9.9.9", "::1", "0.0.0.0", "::ffff:127.0.0.1", LAN4])
+@pytest.mark.parametrize("address", ["127.0.0.1", "127.9.9.9", "::1", "0.0.0.0", "::ffff:127.0.0.1", LAN4],
+                         ids=["loopback", "loopback-range", "loopback-v6", "unspecified", "mapped", "network"])
 def test_a_name_that_resolves_here_is_refused(address):
     assert refusal("dev.example", answers(ELSEWHERE, address)) == netguard.OWN_HOST_DENY
 
