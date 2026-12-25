@@ -168,10 +168,9 @@ def test_the_message_box_stays_in_place_when_an_empty_chat_loads_on_a_phone(brow
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         page.locator(CHAT).get_by_role("status").wait_for()
         box = page.get_by_label("Message")
-        card = page.locator(CHAT)
 
-        def place():  # inside the chat card: the page above it loads on its own
-            return box.bounding_box()["y"] - card.bounding_box()["y"]
+        def place():  # inside the chat card, read in one go: the page above the card loads on its own
+            return box.evaluate(f"e => e.getBoundingClientRect().y - e.closest('{CHAT}').getBoundingClientRect().y")
 
         before = place()
         until(lambda: held, "the chat request is held", pump=pump(page))
