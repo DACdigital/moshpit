@@ -94,6 +94,13 @@ def _context_text(f: Path, fallback: str) -> str:
         return fallback
 
 
+# What a reviewer does with a file outside the task's owns. A change that belongs cannot be taken out, so asking
+# for changes would send the builder round for ever. A project's own copy of the reviewer role may be older.
+OUTSIDE_RULE = ("A change that belongs in this task: nit, the lead decides it at the merge gate; one that does not "
+                "belong: blocking; a real defect in that file is a separate finding with its own severity. This "
+                "replaces older role text.")
+
+
 def _severity(raw: Any) -> str:
     """A finding's severity: blocking, should-fix, nit, or the older advisory (counts as a nit). Spelling variants
     ("should fix", "Should-fix") are accepted. Anything else fails closed: it counts as blocking."""
@@ -1967,8 +1974,8 @@ class FlowService:
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
                   + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
-                      "give one finding with that file and a one-line verdict: does the change belong in this task "
-                      "(should-fix) or not (blocking)? A report without them is refused.\n") if outside else "")
+                      f"give one finding with that file and a one-line verdict. {OUTSIDE_RULE} "
+                      "A report without them is refused.\n") if outside else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
                   + (f"AI attribution in commit messages (`git log {main_sha}..{head_sha}`: Co-Authored-By, "
@@ -2025,8 +2032,7 @@ class FlowService:
             missing = [x for x in outside if x not in named]
             if missing:
                 raise ValueError("give one finding for each file outside the task's owns, with the file and a "
-                                 "one-line verdict (belongs in this task: should-fix; does not: blocking): "
-                                 + ", ".join(missing))
+                                 f"one-line verdict. {OUTSIDE_RULE} Missing: " + ", ".join(missing))
         uid = db.new_uid()
         with self.conn() as c:
             c.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at,"
@@ -2180,7 +2186,7 @@ class FlowService:
                              actor_type="moshpit", actor_id="moshpit")
             if merged.get("mobile_checked"):
                 payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
-            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, (json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []))
+            outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
@@ -2446,6 +2452,7 @@ class FlowService:
         head_sha, main_sha = branch_sha(repo, t["branch"]), branch_sha(repo, p["main_branch"])  # ids, not names
         rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, head_sha))
         deps = hygiene.dependency_files(repo, main_sha, head_sha)
+        outside = hygiene.outside_owns(repo, main_sha, head_sha, hygiene.task_owns(t))
         same = approved == head_sha
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
                                    "same_commit": same, "note": f"{why}."}
@@ -2457,6 +2464,8 @@ class FlowService:
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
             payload["dependency_files"] = deps
+        if outside:
+            payload["outside_owns"] = outside
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
         # a second caller waits here, then sees the first one's gate.
         if not c.in_transaction:
@@ -2468,7 +2477,8 @@ class FlowService:
                 return open_gate
             res = approvals.raise_gate(c, self.bus, pid, "merge",
                                        f"Merge {t['branch']}: {t['title']} "
-                                       + ("(needs a new approval)" if same else "(new commit after approval)"),
+                                       + ("(needs a new approval)" if same else "(new commit after approval)")
+                                       + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
                                        task_id=tid, role=t["role_id"], payload=payload)  # commits
         finally:
             if c.in_transaction:
