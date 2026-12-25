@@ -461,8 +461,16 @@ def test_a_hung_start_that_a_person_stopped_is_ended(env, how):
         await e.until(up.is_set, what="the start is under way")
         e.mgr.flow = flow = Flow()  # after the take-over, which this stand-in does not do
         await (e.mgr.stop("demo", "A-05.1") if how == "stop" else e.mgr.kill_all())
+        finish, slow = e.mgr._finish, asyncio.Event()
+
+        async def slow_finish(live):
+            await slow.wait()
+            await finish(live)
+
+        e.mgr._finish = slow_finish
         await check(e, 31)
         await check(e, 1)  # a second look does not cancel the end that is under way
+        slow.set()
         await ended(e, KEY)
         await asyncio.wait([starter])
         return flow
