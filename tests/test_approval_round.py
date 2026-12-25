@@ -603,6 +603,7 @@ def test_the_lead_reads_the_changes_as_quoted_text(one):
     assert json.dumps(SINCE["diff"]) in shown and '["c.py", "d.py"]' in shown and f"git diff {A} {B}" in shown
     assert "could not be worked out" in unknown and f"git diff {A} {B}" in unknown
     assert "since the review" not in none
+    one.execute("UPDATE approval SET mode = 'lead'")
     fresh = digest.build_digest(one, "p")  # a lead that was not running gets this instead
     lines = {n: next(x for x in fresh.split("\n") if x.startswith(f"- AP-{n} ")) for n in (1, 2, 3)}
     assert f"git diff {A} {B}" in lines[1] and "b.py" in lines[1] and f"git diff {A} {B}" in lines[2] and "not known" in lines[2]
