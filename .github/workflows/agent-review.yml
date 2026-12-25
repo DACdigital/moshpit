@@ -106,8 +106,9 @@ jobs:
           esac
   verdict:
     # Two ways in, one code path. (1) A review event: only when the reviewer job found write access. (2) A pull_request
-    # event for synchronize, ready_for_review or reopened on a same-repo PR: the status is recomputed from the reviews. The reviewer job is skipped then, so this job must say it runs anyway (!cancelled()); nothing in the
-    # recompute depends on who triggered it, because only writers' reviews count.
+    # event for synchronize, ready_for_review or reopened on a same-repo PR: the status is recomputed from the reviews.
+    # The reviewer job is skipped then, so this job must say it runs anyway (!cancelled()); nothing in the recompute
+    # depends on who triggered it, because only writers' reviews count.
     # One verdict run at a time per pull request, because each of them writes the head's status. A queued run may be
     # replaced by a later one: the later one reads the head and the reviews when it runs, so the head is not lost.
     needs: reviewer
