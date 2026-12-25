@@ -33,6 +33,13 @@ def raise_gate(client, base, gate="spec", **kw):
     return r.json()
 
 
+def test_no_request_can_raise_a_gate(client, project):
+    """Only moshpit's own code raises a gate; the API lists, reads and decides them."""
+    r = client.post(f"{project}/approvals", json={"gate": "merge", "title": "Merge feat/x", "payload": {"branch": "feat/x"}})
+    assert r.status_code == 405, r.text
+    assert client.get(f"{project}/approvals").json()["items"] == []
+
+
 def test_raise_get_and_list(client, project):
     out = raise_gate(client, project, "spec", agent_id=DEV, payload={"a": 1})
     aid = out["id"]
