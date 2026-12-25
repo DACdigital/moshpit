@@ -6,8 +6,10 @@ import asyncio
 import contextlib
 
 import pytest
+from fastapi.testclient import TestClient
 
-from moshpit.api import project_detail
+from moshpit.api import create_app, project_detail
+from moshpit.runs import manager
 from moshpit.runs.routes import list_runs_data
 from moshpit.workers.base import WorkerEvent
 from tests.fakes import FakeClient
@@ -398,3 +400,153 @@ def test_no_task_is_marked_stuck_and_nobody_told_for(env, case):
     assert e.run("A-05.1")["exit_reason"] == "silent" and flow.told == []
     assert ran.done() and ran.exception() is None  # the run's end went through to its last step
     assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] != "stuck"
+
+
+def test_a_run_that_only_just_began_to_start_is_not_silent(env):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+
+    async def never(spec):
+        up.set()
+        await asyncio.Event().wait()
+
+    e.mgr.adapter.start = never
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        e.now += 60
+        early = e.mgr.silent_runs("demo")
+        e.now += 16 * 60
+        late = e.mgr.silent_runs("demo")
+        e.mgr.live[KEY].driver.cancel()
+        await asyncio.wait([starter])
+        return early, late
+
+    early, late = run(go())
+    assert early == {} and list(late) == ["A-05.1"]
+
+
+def test_a_silent_run_is_noted_only_in_its_own_project(env):
+    e = env
+
+    async def go():
+        await started(e)
+        e.now += 16 * 60
+        seen = list(e.mgr.silent_runs("demo")), e.mgr.silent_runs("demo2")
+        await cleanup(e)
+        return seen
+
+    assert run(go()) == (["A-05.1"], {})
+
+
+def never_starts(e, up):
+    async def never(spec):
+        up.set()
+        await asyncio.Event().wait()
+
+    e.mgr.adapter.start = never
+
+
+@pytest.mark.parametrize("how", ["stop", "kill"])
+def test_a_hung_start_that_a_person_stopped_is_ended(env, how):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+    never_starts(e, up)
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        e.mgr.flow = flow = Flow()  # after the take-over, which this stand-in does not do
+        await (e.mgr.stop("demo", "A-05.1") if how == "stop" else e.mgr.kill_all())
+        finish, slow = e.mgr._finish, asyncio.Event()
+
+        async def slow_finish(live):
+            await slow.wait()
+            await finish(live)
+
+        e.mgr._finish = slow_finish
+        await check(e, 31)
+        await check(e, 1)  # a second look does not cancel the end that is under way
+        slow.set()
+        await ended(e, KEY)
+        await asyncio.wait([starter])
+        return flow
+
+    flow = run(go())
+    row = e.run("A-05.1")
+    assert (row["status"], row["exit_reason"]) == ("interrupted", "stopped") and flow.told == []
+    assert e.mgr._launching == 0
+
+
+def test_the_queue_moves_after_a_hung_start_is_ended(env):
+    e = env
+    one, two = e.task("one"), e.task("two")
+    e.conn.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")
+    e.conn.commit()
+    up = asyncio.Event()
+    real = e.mgr.adapter.start
+
+    async def first_hangs(spec):
+        if spec.run_id == "A-05.1":
+            up.set()
+            await asyncio.Event().wait()
+        return await real(spec)
+
+    e.mgr.adapter.start = first_hangs
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", one))
+        await e.until(up.is_set, what="the start is under way")
+        assert (await e.mgr.start_run("demo", "A-06", two))["state"] == "queued"
+        await check(e, 31)
+        await asyncio.wait([starter])
+        await e.until(lambda: ("demo", "A-06.1") in e.mgr.live, what="the waiting run starts")
+        await cleanup(e)
+
+    run(go())
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["left alone", "stopped meanwhile"])
+def test_a_seat_check_that_never_answers_is_given_up(env, monkeypatch, stopped):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+    monkeypatch.setattr(manager, "SEAT_CHECK_S", 0.05)
+
+    async def never(seat):
+        up.set()
+        await asyncio.Event().wait()
+
+    e.mgr.auth_check, e.mgr.adapter.check = True, never
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the seat is being checked")
+        if stopped:
+            await e.mgr.stop("demo", "A-05.1")
+        await asyncio.wait([starter])
+        return starter.exception()
+
+    error = run(go())
+    assert e.mgr._launching == 0 and not e.mgr._starting
+    if stopped:
+        assert error.code == "START_STOPPED" and not e.q("SELECT 1 FROM run WHERE project_id='demo'")
+    else:
+        row = e.run("A-05.1")
+        assert row["status"] == "failed" and "gave no answer" in e.agent("A-05")["step"]
+
+
+def test_the_server_runs_the_silent_check(env, monkeypatch):
+    started_watch = []
+
+    async def watch(self, every_s=60.0):
+        started_watch.append(self)
+
+    monkeypatch.setattr(manager.RunManager, "watch_silent", watch)
+    app = create_app(env.db_path)
+    with TestClient(app):
+        pass
+    assert started_watch == [app.state.runs]

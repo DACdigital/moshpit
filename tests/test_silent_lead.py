@@ -5,9 +5,11 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from moshpit import audit, db
-from moshpit.api import project_detail
+from moshpit.api import create_app, project_detail
+from moshpit.flow import buildstart, next_action
 from moshpit.lead import SILENT_GAVE_UP
 from moshpit.workers import claude
 from moshpit.workers.base import WorkerEvent
@@ -148,10 +150,39 @@ def test_which_turns_count_as_work(env, lead, events, stopping, reset):  # noqa:
     assert told == (["demo"] if reset else [])
 
 
-@pytest.mark.parametrize("reason", ["crashed", "silent"])
-def test_the_person_is_told_only_about_a_silent_give_up(env, reason):  # noqa: F811
+def gave_up(env, reason="silent"):
+    """The audit row and the lead run it names, as a give-up leaves them."""
     env.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
                      " VALUES ('demo', 'A-01.1', 'u-lead', ?, 'build', 'failed', ?, ?)", (LEAD, db.now(), db.now()))
     audit.record(env.conn, "demo", "gave up restarting lead", "run", "A-01.1", {"reason": reason})
     env.conn.commit()
+
+
+@pytest.mark.parametrize("reason", ["crashed", "silent"])
+def test_the_person_is_told_only_about_a_silent_give_up(env, reason):  # noqa: F811
+    gave_up(env, reason)
     assert line(env) == (SILENT_GAVE_UP if reason == "silent" else None)
+
+
+def test_after_the_give_up_the_home_card_says_what_is_wrong(env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(buildstart, "setup_text", lambda c, pid: None)  # a project whose checks can run
+    env.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    env.conn.commit()
+    tid = env.task()
+    env.conn.execute("UPDATE task SET status = 'done' WHERE project_id = 'demo' AND id = ?", (tid,))
+    env.conn.commit()
+    assert next_action.compute(env.conn, "demo", env.mgr)["action"]["title"].startswith("All quiet")
+    gave_up(env)
+    action = next_action.compute(env.conn, "demo", env.mgr)["action"]
+    assert (action["title"], action["detail"]) == ("The lead stopped. Start the lead.", SILENT_GAVE_UP)
+
+
+def test_the_app_connects_the_count_and_the_project_list(env):  # noqa: F811
+    gave_up(env)
+    app = create_app(env.db_path)
+    with TestClient(app) as client:
+        app.state.lead._silent_restarts["demo"] = [env.now]
+        app.state.runs.lead_worked_hook("demo")
+        assert "demo" not in app.state.lead._silent_restarts
+        listed = client.get("/v1/overview").json()["projects"]
+    assert [p["stopped"] for p in listed if p["id"] == "demo"] == [SILENT_GAVE_UP]

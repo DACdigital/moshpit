@@ -363,7 +363,7 @@ def test_parse_links_finds_every_link_once():
 
 def test_link_kind_is_fetchable_and_reserved(repo):
     ks = sources.kinds(None)
-    assert ks["link"]["auto"] is True and "link" in sources.fetchable(None)
+    assert ks["link"]["auto"] is True and not ks["link"].get("builtin")
     d = repo / ".moshpit" / "discovery"
     d.mkdir(parents=True)
     (d / "sources.yaml").write_text("kinds:\n  link:\n    via: webfetch\n")

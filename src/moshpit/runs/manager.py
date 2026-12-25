@@ -99,6 +99,7 @@ SILENT_SHOW_S = 900  # no worker event for this long while a turn is on: "no sig
 SILENT_STOP_S = 1800  # ... and for this long: the run is stopped
 OPEN_CALL_S = 7200  # an open tool call keeps a run from counting as silent for this long (connector tools and
 # subagents have no time limit of their own); after it, only with SILENT_STOP_S of quiet
+SEAT_CHECK_S = 120  # a seat login check with no answer: the start fails and gives its slot back
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
@@ -377,14 +378,6 @@ def build_prompt(task: dict, note: str | None = None, decisions: str = "") -> st
     return "\n\n".join(parts)
 
 
-def _env_secs(name: str, default: float) -> float:
-    try:
-        v = float(os.environ.get(name, default))
-    except ValueError:
-        return default
-    return v if v > 0 else default
-
-
 def _env_stale_s() -> float:
     """MOSHPIT_METER_STALE_S: 0 turns the stale rule off, default 900."""
     try:
@@ -507,6 +500,7 @@ class _Live:
     last_event: float = 0.0  # the manager's clock at the last worker event, send or end of a wait
     open_calls: dict[str, tuple[str, float]] = field(default_factory=dict)  # tool call id -> (tool, since)
     silent_note: str = ""  # why the watch ended it
+    given_up: bool = False  # the watch cancelled its start
     worked: bool = False  # this turn has a tool call or an answer
     local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
 
@@ -822,6 +816,28 @@ class RunManager:
             c.commit()
         if self.bus:
             self.bus.publish({"project_id": pid, "run_id": None, "kind": "task", "task_id": task_id, "status": status})
+
+    def _ready_again(self, e: _Entry) -> None:
+        """A queued start was stopped before its run had a row: a task still building for it is ready again, so a
+        person can start it. One set aside as stuck, or in review, stays."""
+        if not e.task_id:
+            return
+        with self._db() as c:
+            db.begin_write(c)
+            row = c.execute("SELECT status, agent_id FROM task WHERE project_id = ? AND id = ?",
+                            (e.project_id, e.task_id)).fetchone()
+            if not row or (row["status"], row["agent_id"]) != ("building", e.agent_id):
+                return
+            c.execute("UPDATE task SET status = 'ready', agent_id = NULL WHERE project_id = ? AND id = ?",
+                      (e.project_id, e.task_id))
+            c.execute("UPDATE agent SET task_id = NULL WHERE project_id = ? AND id = ?", (e.project_id, e.agent_id))
+            audit.record(c, e.project_id, "changed task status", "task", e.task_id,
+                         {"from": "building", "to": "ready", "note": "stopped before it started", "via": "moshpit"},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+        if self.bus:
+            self.bus.publish({"project_id": e.project_id, "run_id": None, "kind": "task", "task_id": e.task_id,
+                              "status": "ready"})
 
     async def start_lead(self, project_id: str, prompt: str | None = None, manual: bool = False) -> dict:
         """Start the lead agent: a long-lived run without a task. Its first prompt is the project digest."""
@@ -1563,6 +1579,7 @@ class RunManager:
             except Exception as e:  # a RunError for one agent must not stop the others
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
+                    self._ready_again(nxt)
                     continue
                 if getattr(e, "code", None) == stops.HELD:  # held since: it waits again
                     self.queue.append(nxt)
@@ -1729,7 +1746,12 @@ class RunManager:
             if auth_mode == "api_key":
                 seat = dataclasses.replace(seat, auth="api_key")
         if self.auth_check and not target and auth_mode == "seat":  # a local or API key run never uses the seat login
-            st = await self.adapter.check(seat)
+            try:
+                st = await asyncio.wait_for(self.adapter.check(seat), SEAT_CHECK_S)
+            except TimeoutError:
+                self._refuse_stopped(e)  # a stop that came meanwhile is what ends this start
+                self._fail_start(e, "auth", f"the seat login check gave no answer in {SEAT_CHECK_S} s")
+                return
             if not st.ok:
                 with self._db() as c:
                     if seat.user_id != "default":
@@ -1931,7 +1953,6 @@ class RunManager:
                 live.turn_active = True
                 live.handle = await self.adapter.start(live.spec)
             live.ready.set()
-            live.last_event = self._clock()
             self._set_run(live.project_id, live.run_id, session_id=live.handle.session_id)
             if live.exit_reason == "stopped":  # a human stop came while it started: it ends, the row stays stopped
                 with contextlib.suppress(Exception):
@@ -1943,8 +1964,13 @@ class RunManager:
             async for ev in self.adapter.events(live.handle):
                 live.began = True
                 await self._on_event_safe(live, ev)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if not live.given_up or not task:
+                raise
+            task.uncancel()  # this cancel was the watch's: the run ends as any other, and the queue moves
         except Exception as ex:  # a broken driver must not leave the run hanging
-            if live.exit_reason != "silent" and not (
+            if live.exit_reason != "silent" and not live.given_up and not (
                     live.exit_reason == "stopped" and (live.shadow or self._switch_pending(live))):
                 live.exit_reason = "crashed"  # else a stop is final, however the stopped fresh run ends
             message = _start_failure(ex)  # scrubbed once; the event, the task note and the agent step all use it
@@ -1954,6 +1980,8 @@ class RunManager:
                 self._event(live, None, "error", {"kind": "crashed", "message": message})
         finally:
             live.ready.set()
+            if live.given_up:
+                await asyncio.sleep(0)  # the launch that waited for this start gives its slot back first
             try:
                 await self._finish(live)
             finally:
@@ -2013,7 +2041,8 @@ class RunManager:
     def _silent_for(self, live: _Live) -> float | None:
         """Seconds with no sign of life, or None when the run is not expected to send anything: no turn on, ending,
         waiting for a person or a usage limit, or a tool call still within its time."""
-        if not live.turn_active or live.done or live.ending or live.exit_reason or live.waiting or live.asks \
+        unstarted = live.exit_reason == "stopped" and not live.handle and not live.given_up  # a stop no worker took
+        if not live.turn_active or live.done or live.ending or live.exit_reason and not unstarted or live.waiting or live.asks \
                 or live.po_wait or live.paused or self.seat_paused(live.seat_key):
             return None
         now = self._clock()
@@ -2029,7 +2058,7 @@ class RunManager:
         if quiet is None or quiet < SILENT_SHOW_S:
             return None
         since = datetime.fromtimestamp(live.last_event).astimezone()
-        names = sorted({name for name, _ in live.open_calls.values()})
+        names = sorted({name for name, _ in list(live.open_calls.values())})  # a worker thread reads this
         return f"no sign of life since {since:%H:%M}" + (f" (open call: {', '.join(names)})" if names else "")
 
     async def watch_silent(self, every_s: float = 60.0) -> None:
@@ -2049,12 +2078,14 @@ class RunManager:
         quiet = self._silent_for(live)
         if quiet is None or quiet < SILENT_STOP_S:
             return
-        live.silent_note = self.silent_note(live) or ""
-        live.exit_reason = "silent"  # before the stop is awaited: a person's stop after this still wins
-        self._event(live, None, "error", {"kind": "silent", "message": live.silent_note})
+        if live.exit_reason != "stopped":  # a person's stop is never reported as silence
+            live.silent_note = self.silent_note(live) or ""
+            live.exit_reason = "silent"  # before the stop is awaited: a person's stop after this still wins
+            self._event(live, None, "error", {"kind": "silent", "message": live.silent_note})
         if live.handle:
             await self.adapter.stop(live.run_handle, "stopped")
         elif live.driver:  # the start never returned
+            live.given_up = True
             live.driver.cancel()
 
     async def _stick_silent(self, live: _Live) -> None:
@@ -2985,8 +3016,19 @@ class RunManager:
         """A human stop, unless `by_moshpit` (the flow ending a run it no longer wants: nothing is held after it). During a lead switch it ends both runs, the old one and the fresh one. A run the DB still
         shows as running while the manager holds no entry for it has no process behind it: the stop ends it here, so
         a stop never leaves a run shown as running. A run that still starts takes the stop: it ends as soon as it is
-        up, or never starts when it is not live yet."""
+        up, or never starts when it is not live yet. A queued run leaves the queue."""
         if (pid, run_id) not in self.live:
+            if q := next((e for e in self.queue if (e.project_id, e.run_id) == (pid, run_id)), None):
+                self.queue.remove(q)  # before anything can fail: it must not start
+                try:
+                    if not by_moshpit:
+                        self._note_stop(pid, run_id, q)
+                finally:
+                    self._set_agent(pid, q.agent_id, status="paused", step=None)
+                    self._ready_again(q)
+                    if q.lead:
+                        self._lead_gone(pid, stopped=True, dropped=True)
+                return
             if e := next((e for e in self._starting.values() if (e.project_id, e.run_id) == (pid, run_id)), None):
                 e.stopped = True  # first: a stop that cannot be saved still stops the run
                 if not by_moshpit:
@@ -3252,13 +3294,13 @@ class RunManager:
 
     def stale_agents(self, c: sqlite3.Connection, pid: str) -> set[str]:
         """Agents with a stale run and no other run that is live, starting or queued."""
-        held = {lv.agent_id for lv in self.live.values() if lv.project_id == pid}
-        held |= {e.agent_id for e in [*self.queue, *self._starting.values()] if e.project_id == pid}
+        held = {lv.agent_id for lv in list(self.live.values()) if lv.project_id == pid}  # a worker thread reads this
+        held |= {e.agent_id for e in [*self.queue, *list(self._starting.values())] if e.project_id == pid}
         return set(self.stale_runs(c, pid).values()) - held
 
     def silent_runs(self, pid: str) -> dict[str, tuple[str, str]]:
         """The live runs without a sign of life: run id -> (agent id, note). They are still running runs."""
-        return {rid: (lv.agent_id, note) for (p, rid), lv in self.live.items()
+        return {rid: (lv.agent_id, note) for (p, rid), lv in list(self.live.items())
                 if p == pid and (note := self.silent_note(lv))}
 
     def get_run(self, pid: str, run_id: str, after_seq: int = 0) -> dict:

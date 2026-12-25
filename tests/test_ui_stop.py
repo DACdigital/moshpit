@@ -306,3 +306,26 @@ def test_the_home_page_says_that_a_silent_lead_was_given_up(browser, server, tmp
         page.screenshot(path=str(tmp_path / "lead-given-up.png"))
     finally:
         close_page(page)
+
+
+def test_stop_on_the_page_of_a_queued_run_takes_it_out_of_the_queue(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    one, two = e.task("one"), e.task("two")
+    e.conn.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")  # the second run waits
+    e.conn.commit()
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+
+    def listed() -> dict:
+        return {r["id"]: r["state"] for r in page.request.get(f"{base}/v1/projects/demo/runs").json()["items"]}
+
+    try:
+        for agent, tid in (("A-05", one), ("A-06", two)):
+            page.request.post(f"{base}/v1/projects/demo/runs", data={"agent_id": agent, "task_id": tid})
+        assert listed()["A-06.1"] == "queued"
+        page.goto(f"{base}/#/p/demo/runs/A-06.1")
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        page.get_by_text("Stop taken. Run A-06.1 left the queue.").wait_for()
+        assert "A-06.1" not in listed()
+    finally:
+        close_page(page)
