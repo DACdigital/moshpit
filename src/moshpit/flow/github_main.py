@@ -189,7 +189,7 @@ def _decided(conn: sqlite3.Connection, pid: str, payload: dict) -> dict | None:
     person has to see: it counts for nothing."""
     asks = {**payload, "main_head": ""}
     for row in conn.execute("SELECT id, status, payload FROM approval WHERE project_id = ? AND gate = 'merge' AND task_id IS NULL"
-                            " AND json_extract(payload, '$.github_main') = ? ORDER BY rowid DESC", (pid, payload["github_main"])):
+                            " ORDER BY rowid DESC", (pid,)):
         if {**json.loads(row["payload"]), "main_head": ""} == asks:
             return {"id": row["id"], "status": row["status"]}
     return None
