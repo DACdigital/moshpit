@@ -56,7 +56,9 @@ MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # 
 KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
 PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
-PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
+PO_SKIPPED = "skipped"
+# background steps that bring Discovery something: while one is there, nothing is reported missing
+ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "_reject_notice")  # _start_po: the item was skipped, nothing started
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -236,11 +238,19 @@ class FlowService:
         if project["current_phase"] != phase:
             raise GateError(409, "WRONG_PHASE", f"the project is in phase '{project['current_phase']}', not '{phase}'")
 
-    def _spawn(self, coro, step: tuple[str, list] | None = None) -> None:
+    def step_on_way(self, pid: str) -> bool:
+        names = {f"{what} {pid}" for what in ON_WAY}
+        return any(t.get_name() in names and not t.done() for t in self.background)
+
+    def _spawn(self, coro, step: tuple[str, list] | None = None, name: str | None = None) -> None:
         # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         self._loop = asyncio.get_running_loop()
         t = stops.dated_task(coro, kills)
+        if step:  # a kept step names its project first, too
+            name = f"{step[0]} {step[1][0]}"
+        if name:
+            t.set_name(name)
         self.background.add(t)
         if step:  # first: once `background` is empty, what was refused is stored
             t.add_done_callback(lambda done: self._keep_refused(done, *step))
@@ -349,7 +359,7 @@ class FlowService:
                                  {"error": short_reason(f"{type(e).__name__}: {e}")},
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
-        self._spawn(run())
+        self._spawn(run(), name=f"{what} {pid}")
 
     def _later(self, coro_fn, *args) -> None:
         """Run a coroutine in the background from sync code: the event loop or any thread of the server.
@@ -954,8 +964,9 @@ class FlowService:
                                payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
                                         "skipped": skipped,
                                         **({"override": True, "override_reason": reason} if reason else {})})
-        autopilot.clear(c, pid, "discovery_gate")  # the gate is there: a give-up is over
-        c.commit()
+        if out["outcome"] != "denied":  # the gate is there: a give-up is over
+            autopilot.clear(c, pid, "discovery_gate")
+            c.commit()
         return out
 
     def send_back_discovery(self, c, pid: str, note: str) -> dict:
@@ -969,6 +980,7 @@ class FlowService:
         if not discovery_next.accepts("send_back", discovery.state(c, p)["stage"]):
             raise GateError(409, "NOT_STARTED", "Discovery has not started")
         audit.record(c, pid, "sent back discovery", "discovery", pid, {"note": note[:2000]}, actor_id=self.actor)
+        autopilot.clear(c, pid, "discovery_gate")
         gate = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
                          " AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone()
         if gate:  # it stays open, and there is no ready verdict behind it any more

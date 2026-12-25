@@ -69,10 +69,10 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
         return None, None
     st = discovery.state(c, p)
     if (st["stage"] == "not_started" or held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate")
-            or _raised_since_verdict(c, pid)):
+            or _gate_stands(c, pid, st)):
         return None, None
     missing = _missing(c, p, st)
-    if busy := [r for r in CREW if mgr.role_busy(pid, r)]:
+    if busy := [r for r in CREW if mgr.role_busy(pid, r, open_asks=False)]:
         return f"{missing or 'Discovery is not settled'}; the {busy[0]} is working", None
     if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate IN ('question', 'stuck')"
                  " AND json_extract(payload, '$.blocking')", (pid,)).fetchone():
@@ -83,6 +83,11 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
         return None, None
     if st["stage"] == "verdict" and not st["lead_silent"] and mgr.role_busy(pid, "lead"):
         return f"{missing}; the lead is working", None
+    for role in (*CREW, "lead"):  # not complete: an answer may be what it needs
+        if question := open_question(c, pid, role):
+            return question[1], None
+    if flow.step_on_way(pid):
+        return f"{missing}; a step is on its way", None
     return missing, missing
 
 
@@ -94,21 +99,24 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
     if not discovery.ready_verdict(st):
         unmarked = [r for r, done in (("analyst", st["ba_ready"]), ("architect", st["architect_ready"])) if not done]
         out.append({
-            "working": f"the {' and the '.join(unmarked)} has not marked the document ready",
+            "working": "not marked ready: " + ", ".join(f"the {r}'s document" for r in unmarked),
             "challenge": "a challenge is missing",
             "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
         }.get(st["stage"], "the lead's last verdict is not yet"))
     return "; ".join(out) or None
 
 
-def _raised_since_verdict(c: sqlite3.Connection, pid: str) -> bool:
-    """A Discovery gate is open, or one was raised after the last verdict: what became of it stands."""
-    return c.execute(
-        "SELECT 1 FROM approval a WHERE a.project_id = ?1 AND a.gate = 'phase' AND"
-        " json_extract(a.payload, '$.phase_id') = 'discovery' AND (a.status = 'open' OR EXISTS (SELECT 1 FROM"
-        " audit_event e WHERE e.project_id = ?1 AND e.action = 'raised approval' AND e.object_id = a.id AND e.id >"
-        " COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ?1 AND action = 'wrote verdict'), 0)))",
-        (pid,)).fetchone() is not None
+def _gate_stands(c: sqlite3.Connection, pid: str, st: dict) -> bool:
+    """The newest Discovery gate holds the step: while it is open, and after a person withdrew it for as long as the
+    ready verdict it was raised on is there."""
+    g = c.execute("SELECT id, status FROM approval WHERE project_id = ? AND gate = 'phase' AND"
+                  " json_extract(payload, '$.phase_id') = 'discovery' ORDER BY rowid DESC LIMIT 1", (pid,)).fetchone()
+    if not g or g["status"] != "withdrawn":
+        return bool(g) and g["status"] == "open"
+    return discovery.ready_verdict(st) and not c.execute(
+        "SELECT 1 FROM audit_event WHERE project_id = ?1 AND action = 'wrote verdict' AND id > (SELECT id FROM"
+        " audit_event WHERE project_id = ?1 AND action = 'raised approval' AND object_id = ?2)",
+        (pid, g["id"])).fetchone()
 
 
 def _moved_since_give_up(c: sqlite3.Connection, pid: str) -> bool:
@@ -188,6 +196,19 @@ def held(conn: sqlite3.Connection, pid: str, step: str) -> str | None:
               or g["status"] == "rejected" and g["decider_kind"] != "lead"):
         return "a person decided the design gate"
     return None
+
+
+def open_question(conn: sqlite3.Connection, pid: str, role: str) -> tuple[str, str] | None:
+    """Who has to answer a question that the role's work waits for ("lead" or "you"), and the line that says so. A
+    question the agent goes on without (not blocking) holds nothing."""
+    row = conn.execute(
+        "SELECT q.mode FROM approval q JOIN agent a ON a.project_id = q.project_id AND a.id = q.agent_id"
+        " WHERE q.project_id = ? AND a.role_id = ? AND q.status = 'open' AND (q.gate = 'stuck' OR q.gate = 'question'"
+        " AND json_extract(q.payload, '$.blocking')) ORDER BY q.mode = 'lead', q.rowid LIMIT 1", (pid, role)).fetchone()
+    if not row:
+        return None
+    who = "lead" if row["mode"] == "lead" else "you"
+    return who, f"The {role}'s question waits for {'the lead' if who == 'lead' else 'your answer'}."
 
 
 def _failed(conn: sqlite3.Connection, pid: str, step: str) -> tuple[int, str]:
