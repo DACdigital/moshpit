@@ -10,6 +10,7 @@ import pytest
 from moshpit import audit, db
 from moshpit.flow import po, retry
 from moshpit.gates import approvals
+from tests.flow_env import PLAN
 from tests.test_approvals import LEAD, set_rules
 from tests.test_flow import build_flow, build_one  # noqa: F401  (fixtures and helper)
 
@@ -155,3 +156,19 @@ def test_an_unknown_decider_changes_nothing_and_a_late_step_is_not_approved(conn
     held.run(audit.record, conn, "demo", "b", "task", "T-1", {}, actor_id="po")
     found = conn.execute("SELECT actor_type, actor_id, detail FROM audit_event ORDER BY id").fetchall()
     assert [(r["actor_type"], r["actor_id"], json.loads(r["detail"])) for r in found] == [("human", "po", {})] * 2
+
+
+@pytest.mark.parametrize("who, said", [("person", "The PO"), ("lead", "The lead agent"), ("po_agent", "Po agent desk")])
+def test_the_planner_hears_who_rejected_the_spec(manual_flow, who, said):
+    f, heard = manual_flow, []
+
+    async def planner(client, text, tools):
+        heard.append(text)
+        await tools.plan_write(PLAN)
+
+    f.script.on["planner"] = planner
+    rule(f, "spec", who)
+    f.ok(f.post("/planning/start"), 201)
+    a = f.until(lambda: f.approvals("spec"), "spec gates")[0]
+    decide(f, a["id"], who, "reject")
+    f.until(lambda: any(f"{said} rejected the spec of" in t for t in heard), "the planner is told")
