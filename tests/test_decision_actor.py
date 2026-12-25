@@ -468,3 +468,10 @@ def test_the_handoff_note_does_not_call_a_covered_gate_the_leads(manual_flow):
     with connection(f) as conn:
         text = handoff.build_handoff(conn, "demo", reason="test")
     assert f"{a['id']} (approved, moshpit (covered by {did}))" in text
+
+
+def test_only_the_gate_moshpit_answered_from_a_decision_is_the_policys():
+    """moshpit stores a covered gate as decided by "lead"; a lead agent has its own id and stays the decider."""
+    gate = {"decider_kind": "lead", "payload": '{"covered_by": "D-1"}'}
+    assert audit.decider_of({**gate, "decided_by": "lead"}) == ("auto", "D-1")
+    assert audit.decider_of({**gate, "decided_by": LEAD}) == ("lead", LEAD)
