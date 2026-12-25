@@ -2,15 +2,18 @@
 there by a fast-forward or a merge commit. The project's main never drops a commit. What a person must decide changes
 nothing: the reason is on the project page (`note`), and the next look tries again."""
 
+import hashlib
 import json
 import sqlite3
 import threading
 from collections.abc import Callable
 
 from moshpit import audit, db, gitsafe, mirror, mirror_remote, push_scan, sandbox, stops
+from moshpit.events import EventBus
 from moshpit.flow import forge_flow, merge, merge_guard
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
 from moshpit.flow.hygiene import GATES_FILE, display_keys
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config, task_push
 from moshpit.privacy import scrub_paths
@@ -21,6 +24,14 @@ KEYS_LISTED = 20
 SEEN_TRIED = 20  # the newest looks that the count tries
 COUNT_S = 5  # one git call of the count
 _HELD = {"outcome": "held", "code": "HELD", "text": ""}
+
+
+class _NeedsPerson(Exception):
+    """GitHub's main has a change that only a person may take, and nobody said yes. `payload` is what the card shows."""
+
+    def __init__(self, payload: dict):
+        super().__init__("NEEDS_PERSON")
+        self.payload = payload
 
 
 class _Held(Exception):
@@ -129,10 +140,12 @@ def _look_for_credentials(conn: sqlite3.Connection, project: dict, sha: str, sto
     conn.commit()
 
 
-def take(conn: sqlite3.Connection, project: dict, *, stopping: threading.Event | None = None) -> dict | None:
+def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None,
+         stopping: threading.Event | None = None) -> dict | None:
     """Look at GitHub's main and join it. None when the project has no forge set up. Else `outcome`: taken, same (nothing
-    new), refused (a person has to do something), failed (GitHub or git could not be read) or held (a stop). Never raises
-    on what git or GitHub does. Call it with no transaction open: it waits for the network."""
+    new), refused (a person has to do something; when only a person may take the change there is a card), failed (GitHub
+    or git could not be read) or held (a stop). Never raises on what git or GitHub does. Call it with no transaction open:
+    it waits for the network."""
     pid = project["id"]
 
     def ask() -> None:
@@ -154,7 +167,9 @@ def take(conn: sqlite3.Connection, project: dict, *, stopping: threading.Event |
     except _Held:
         return dict(_HELD)
     except _Off:
-        return None
+        return _close(conn, bus, pid, None, "moshpit does not take GitHub's main at the moment")
+    except _NeedsPerson as e:
+        return _ask_person(conn, bus, pid, e.payload)
     except GateError as e:
         known = e.code != "GIT_FAILED"  # git's own words can name a path
         out = _out("refused", e.code, sha, scrub_paths(e.message.replace(project["repo_path"], "the project repo")) if known else "git could not read the project repo")
@@ -169,13 +184,99 @@ def take(conn: sqlite3.Connection, project: dict, *, stopping: threading.Event |
     newest = _last(conn, pid, "taken", "same").get("commit")
     if out["outcome"] == "same" and newest and _has(project["repo_path"], str(sha), newest):
         out["commit"] = newest  # GitHub went back to an older commit: the newest one it had stays the mark
+    if out["code"] in _NO_CARD:
+        return _close(conn, bus, pid, out, "GitHub's main does not need this card any more")
     _record(conn, pid, out)
     return out
 
 
-def _out(outcome: str, code: str, sha: str | None, why: str = "") -> dict:
+def _close(conn: sqlite3.Connection, bus: EventBus | None, pid: str, out: dict | None, note: str) -> dict | None:
+    """Close the open card and record `out`, in one write: a person's yes lands before it and stays, or finds the card closed."""
+    db.begin_write(conn)
+    try:
+        closed = approvals.withdraw_github_main(conn, pid, note=note)
+        if out:
+            _record(conn, pid, out)
+        conn.commit()
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
+    for card in closed:
+        approvals.publish(bus, "decided", card)
+    return out
+
+
+def _decided(conn: sqlite3.Connection, pid: str, payload: dict) -> dict | None:
+    """The last card for this commit that shows this very change, all of it. The same commit is another change once main
+    has it in part; an unrelated commit in main changes only `main_head`. A card raised some other way can lack what a
+    person has to see: it counts for nothing."""
+    asks = {**payload, "main_head": ""}
+    for row in conn.execute("SELECT id, status, payload FROM approval WHERE project_id = ? AND gate = 'merge' AND task_id IS NULL"
+                            " ORDER BY rowid DESC", (pid,)):
+        if {**json.loads(row["payload"]), "main_head": ""} == asks:
+            return {"id": row["id"], "status": row["status"]}
+    return None
+
+
+def _parts(payload: dict, *, files: bool = True) -> str:
+    """What the card asks about, in words, with the names of the files."""
+    parts = (("the project setup", display_keys(payload.get("config_changed", []))),
+             ("the dependencies", payload.get("dependency_files", [])))  # cleaned and cut already
+    return " and ".join(name + (f" ({', '.join(names)})" if files else "") for name, names in parts if names)
+
+
+def _ask_person(conn: sqlite3.Connection, bus: EventBus | None, pid: str, payload: dict) -> dict:
+    """The card for this change, once, and the note that names it: one write. A card for another change is closed."""
+    events: list = []
+    db.begin_write(conn)
+    try:
+        card = _decided(conn, pid, payload)
+        if card and card["status"] == "approved":  # decided since the check: the look that follows the yes takes it
+            return _out("refused", "NEEDS_PERSON", payload["github_main"])
+        if card is None or card["status"] not in ("open", "rejected"):
+            closed = approvals.withdraw_github_main(conn, pid, note="GitHub's main has another change now")
+            raised = approvals.raise_gate(conn, bus, pid, "merge", f"Take the change of {_parts(payload, files=False)} from GitHub's main",
+                                          payload=payload, defer=events).approval
+            assert raised is not None  # for a person only, so never denied
+            card = raised
+        else:
+            closed = []
+        what = _parts(payload)
+        why, then = ((f"a person rejected its change of {what} in {card['id']}", _AFTER_A_NO) if card["status"] == "rejected" else
+                     (f"it changes {what}, and only a person may take that", f" Decide {card['id']}."))
+        out = _out("refused", "NEEDS_PERSON", payload["github_main"], why, then)
+        _record(conn, pid, out)
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
+    for card in closed:
+        approvals.publish(bus, "decided", card)
+    for event, raised in events:
+        approvals.publish(bus, event, raised)
+    return out
+
+
+def withdrawn(conn: sqlite3.Connection, card: dict) -> None:
+    """A person closed the card without a decision: the page no longer says to decide it, unless a look since then
+    raised the next card and its note."""
+    pid = card["project_id"]
+    db.begin_write(conn)
+    try:
+        if not approvals.github_main_open(conn, pid):
+            _record(conn, pid, _out("refused", "NEEDS_PERSON", card["payload"]["github_main"], f"a person withdrew {card['id']}"))
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
+
+
+_NO_CARD = ("OK", "SAME", "CONFLICT", "MERGE_HYGIENE")  # what these found needs no card; any other look leaves it open
+_AGAIN = " moshpit tries again at its next look."
+_AFTER_A_NO = " To take it after all, push another commit to GitHub's main, or merge it in the project repo yourself."
+
+
+def _out(outcome: str, code: str, sha: str | None, why: str = "", then: str = _AGAIN) -> dict:
     return {"outcome": outcome, "code": code, "commit": sha,
-            "text": f"GitHub's main is not in the project's main: {why}. moshpit tries again at its next look." if why else ""}
+            "text": f"GitHub's main is not in the project's main: {why}.{then}" if why else ""}
 
 
 def _record(conn: sqlite3.Connection, pid: str, out: dict) -> None:
@@ -221,13 +322,15 @@ def _join(conn: sqlite3.Connection, project: dict, sha: str, ask: Callable[[], N
 
 
 def _only_a_person(conn: sqlite3.Connection, project: dict, main_sha: str, sha: str, seen: merge_guard.Preview) -> dict:
-    """What of this change only a person may take, by the rules of a local merge (`merge.only_a_person`), without what a
-    person approved before: the same content of a file that the merge gate of a task showed. An approval ends when its
-    commit is in the project's main: what comes after that is a new change. {} when nothing is left."""
+    """What of this change only a person may take, by the rules of a local merge (`merge.only_a_person`), as the payload of
+    the card. Without what a person approved before: the same content of a file that a merge gate showed, of a task or of
+    GitHub's main. An approval ends when its commit is in the project's main: what comes after that is a new change. {}
+    when nothing is left. `github_digest` names the exact content that is asked about."""
     repo = project["repo_path"]
     left = {c.path: c for c in seen.changes}
     for row in conn.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'merge' AND status = 'approved'"
-                            " AND decider_kind = 'human' ORDER BY rowid DESC", (project["id"],)).fetchall():
+                            " AND decider_kind = 'human' AND json_extract(payload, '$.github_main') IS NOT ? ORDER BY rowid DESC",
+                            (project["id"], sha)).fetchall():  # not this commit's own card: `_decided` compares all of it
         gate = json.loads(row["payload"] or "{}")
         shown = {*(gate.get("dependency_files") or []), *(gate.get("config_changed") or [])}
         mine, head = [c for c in left.values() if {_name(c), *display_keys([_name(c)])} & shown], gate.get("head")
@@ -240,7 +343,13 @@ def _only_a_person(conn: sqlite3.Connection, project: dict, main_sha: str, sha: 
     deps = [f for f in found.pop("dependency_files", []) if f in names]
     if GATES_FILE not in names:
         found.pop("gates_changed", None)
-    return found | ({"dependency_files": deps} if deps else {})
+    if deps:
+        found["dependency_files"] = display_keys(deps)  # a name that is not listed asks again with the next commit
+    if not found:
+        return {}
+    raw = [found.get("config_digest", "").encode(), *(b" ".join((c.new, c.content, c.path)) for c in left.values() if _name(c) in deps)]
+    return found | {"github_main": sha, "head": sha, "main_head": main_sha,
+                    "github_digest": hashlib.sha256(b"\0".join(raw)).hexdigest()}
 
 
 def _name(c: merge_guard.Change) -> str:
@@ -256,14 +365,13 @@ def _merge(conn: sqlite3.Connection, project: dict, sha: str) -> dict:
     seen = merge_guard.preview(repo, main_sha, sha)
     if own := merge_guard.moshpit_paths(seen.changes, project["worktree_dir"]):
         raise GateError(409, "MERGE_HYGIENE", f"it has files in a folder of moshpit: {', '.join(display_keys(own))}")
-    if seen.conflict:
+    if seen.conflict:  # before the card: a yes would not help
         raise GateError(409, "CONFLICT", f"both changed {', '.join(display_keys(seen.files))}. Merge it into {main} in the "
                         "project repo yourself")
     if asks := _only_a_person(conn, project, main_sha, sha, seen):
-        what = [f"{name} ({', '.join(display_keys(asks[key]))})" for key, name in
-                (("config_changed", "the project setup"), ("dependency_files", "the dependencies")) if asks.get(key)]
-        raise GateError(409, "NEEDS_PERSON", f"it changes {' and '.join(what)}, and only a person may take that. Look at the "
-                        f"change, then merge it into {main} in the project repo yourself")
+        card = _decided(conn, project["id"], asks)
+        if card is None or card["status"] != "approved":
+            raise _NeedsPerson(asks)
     if paths := merge_guard.in_the_way(repo, main_sha, seen.changes):
         raise GateError(409, "MERGE_BLOCKED", "the project folder has files that git does not track where it writes: "
                         f"{', '.join(display_keys(paths))}. Move them somewhere else")
