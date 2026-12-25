@@ -1,5 +1,5 @@
-"""The loader refusals that tests/test_loader.py does not cover: one case per problem text, the numeric
-limits at their bound (accepted) and just over it (refused), and two bad files at once. No gate merging here."""
+"""Loader refusals beyond tests/test_loader.py: project.yaml, front matter, agents and phase ids by their problem
+text, numeric limits accepted at one bound and refused past it, and two bad files at once."""
 
 import pytest
 
@@ -38,7 +38,8 @@ def test_role_front_matter_not_closed(repo, proj):
 def test_role_front_matter_invalid_yaml(repo, proj):
     # the YAML error text is the library's; only the loader's own prefix is stable
     (proj / "roles" / "extra.md").write_text("---\nid: [oops\n---\nbody\n")
-    assert any(p.startswith("roles/extra.md: invalid YAML in front matter") for p in problems(repo))
+    [p] = problems(repo)
+    assert p.startswith("roles/extra.md: invalid YAML in front matter")
 
 
 def test_role_front_matter_not_a_mapping(repo, proj):
