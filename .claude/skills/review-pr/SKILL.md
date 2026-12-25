@@ -1,13 +1,13 @@
 ---
 name: review-pr
-description: Use to review a moshpit pull request, a fix-round delta, or a pre-merge check.
+description: Use to review a moshpit pull request, or a fix-round delta.
 ---
 
 # Review a pull request
 You review. You do not commit, push, comment, approve or merge. You send the review to the lead,
 and the lead posts it.
 
-Non-security PRs are reviewed on Sonnet in every round, whole-diff and pre-merge included.
+Non-security PRs are reviewed on Sonnet in every round.
 Security PRs (anything touching permissions, the sandbox, secrets, HTTP auth or file access)
 are reviewed on Opus. One model per PR: it keeps the model of its first review round, even if
 a later round adds a security surface. The lead tags a PR as security when unclear; after such
@@ -17,7 +17,8 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
 ## 1. Before you start
 - The PR must be ready, not draft. A draft: send a `[blocked]` message ("PR is a draft") and
   stop. The in-app reviewer just stops.
-- **CI must be green on the head.** Red or pending: do not start, unless the lead says so.
+- **Do not wait for CI.** Start when the PR is ready and the author's `scripts/prepush.sh` passed.
+  CI runs next to the review: read its logs, do not rerun its tests. Only the merge needs green CI.
 - Read the "Class ledger" section of the PR body first: class, instances, guard, closing test.
 - Read the spec or design note of this round. You judge the PR against it.
 - **Start from the builder's "Self-check"** (the [finish-task](../finish-task/SKILL.md) answers;
@@ -27,7 +28,7 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
   is test quality, so blocking).
 
 ## 2. How to review
-- **Whole diff** in round 1, after each redesign, and before merge: read every changed file, not
+- **Whole diff** in round 1 and after each redesign: read every changed file, not
   only the new lines. Deltas miss what fixes did to the rest.
 - **Later rounds are deltas:** review what changed since the last reviewed commit (named first),
   and check that the round changed nothing outside the review's items. Check the ledger for
@@ -57,7 +58,7 @@ whole-diff pass may be a fresh reviewer of the same model. Never Haiku or Qwen f
   test that passes on `main` is fixed or deleted.
 - **Sweeps:** grep that proves every changed call site is covered; quote it.
 - **Partial review does not count:** name the unreviewed parts and unrun checks. The lead lists
-  the unreviewed parts on the PR; they get a full review before merge.
+  the unreviewed parts on the PR; they are reviewed before you give an approval.
 
 ## 3. What to check
 Take the surface tags from the PR body, add any the diff touches, and answer every question for
@@ -107,8 +108,7 @@ finding with a severity, and it sets the verdict, however small the fix is.
 If the fix of such a problem is small and in the area the PR works on (same file, same module,
 or the same kind of problem elsewhere), list it under **Fix here too** (H1, H2, ...), not as a
 numbered finding. It does not change the verdict and costs no extra round: the builder fixes it,
-with a test, together with the other findings, or with the nits after an approve. If that fix
-changes guard, sandbox, auth or push code, the same reviewer reads only that delta before merge.
+with a test, together with the other findings, or with the nits after an approve.
 
 It is not fixed in this PR only when:
 
@@ -173,10 +173,11 @@ numbered findings, then the sections **Body fixes**, **Fix here too** and **requ
 finding** if there is anything for them, then what you did not run.
 
 **Approve with only nits is the last round.** The builder fixes its nits and **Fix here too**
-items, and the lead applies its body fixes; no re-review follows, except the delta read of guard,
-sandbox, auth or push code (section 5). After an approve, the lead does not raise a nit to a should-fix; a real bug found later is a new finding with its evidence.
-A merge of main with an empty `git show --remerge-diff` needs no review round. The pre-merge
-whole-diff pass reports only blocking and should-fix findings, plus **Fix here too** items.
+items, the lead reads that change and applies the body fixes; no re-review follows. Only new
+product code that the review did not ask for, or a conflict resolved by hand in guard, sandbox,
+auth or push code, goes back to the same reviewer, who reads only that part. After an approve, the
+lead does not raise a nit to a should-fix; a real bug found later is a new finding with its evidence.
+A merge of main with an empty `git show --remerge-diff` needs no review round.
 
 ## 8. After the review
 Send the full review as your `[done]` message; only the lead posts it. The posting protocol is in
