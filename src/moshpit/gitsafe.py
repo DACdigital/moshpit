@@ -402,14 +402,14 @@ def _own_folder_files(top: Path) -> Iterator[tuple[str, str]]:
         yield "`.git/info/attributes` of the task folder", read((".git", "info"), "attributes")
 
 
-def _folder_lfs_problem(repo: Path, top: Path, env: Mapping[str, str]) -> str | None:
+def _folder_lfs_problem(repo: Path, top: Path) -> str | None:
     """Why the config of the task folder `top`, which has its own git dir, does not pass as holding the git-lfs entries
     of `LFS_ENTRIES`; None when it does. git gets the bytes of that one file, read following no link, and reads no other
     for it: a config that points to more config is refused."""
     data = read_bytes_under(top, (".git",), "config", max_bytes=1_000_000)
     try:
         r = subprocess.run(["git", "-C", str(repo), *NO_PROGRAMS, "config", "--file", "-", "--no-includes", "-z",
-                            "--list"], input=data, capture_output=True, env=env, check=True,
+                            "--list"], input=data, capture_output=True, env=host_env(repo), check=True,
                            timeout=FOLDER_CONFIG_TIMEOUT)
     except subprocess.TimeoutExpired:
         return "where reading the task folder's git config takes too long."
@@ -559,7 +559,7 @@ def check_filters(repo: Path | str, main_branch: str, branch: str | None = None,
                            "config, if there is one. Leave your user git config as it is. Only git-lfs works.")
         # whatever is named now: a run can add `lfs` attributes, and the folder would store those files as they are
         if own and lfs_ready and worktree and os.path.lexists(worktree):
-            why = _folder_lfs_problem(repo, Path(worktree), env)
+            why = _folder_lfs_problem(repo, Path(worktree))
             if why:
                 refuse(why)
     except (OSError, ValueError, subprocess.CalledProcessError):  # ValueError: a ReadError too
