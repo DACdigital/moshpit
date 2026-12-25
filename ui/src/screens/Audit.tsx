@@ -4,24 +4,41 @@ import { api, type AuditEvent } from '../api'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
 import { RoleTag } from '../lib/avatar'
-import { Empty, Guard, Modal, PageHead } from '../ui'
+import { Empty, ErrorBox, Guard, Modal, PageHead, useAction } from '../ui'
+
+/** Every loaded page merged into one list, newest first and no row twice. A live event refetches the first page; the
+ * rows older pages brought must stay where they are, so all loaded pages go through here: a refetched row is not
+ * added twice, and a row the shift pushed off the first page is not lost. */
+function withoutTwice(...pages: AuditEvent[][]): AuditEvent[] {
+  const seen = new Set<number>()
+  const out: AuditEvent[] = []
+  for (const page of pages) for (const e of page) if (!seen.has(e.id)) { seen.add(e.id); out.push(e) }
+  return out.sort((a, b) => b.id - a.id)
+}
 
 export default function Audit() {
   const { pid, tick, detail } = useProject()
-  const [more, setMore] = useState<AuditEvent[]>([])
+  // Every row the page holds, tagged with the project it was loaded for: rows of another project are ignored instead
+  // of showing until the first fetch of the new one lands.
+  const [loaded, setLoaded] = useState<{ pid: string; rows: AuditEvent[] } | null>(null)
   const [open, setOpen] = useState<AuditEvent | null>(null)  // the row whose detail is opened in full
   const [cursor, setCursor] = useState<number | null | undefined>(undefined)
-  const q = useAsync(async () => { const r = await api.audit(pid!, undefined, 100); setMore([]); setCursor(r.nextCursor); return r }, [pid], tick)
+  const load = useAction()  // busy and error of "Load older"; a failed load must show and stay retryable
+  const merge = (items: AuditEvent[]) => setLoaded((old) => {
+    const keep = old && old.pid === pid ? old.rows : []
+    return { pid: pid!, rows: withoutTwice(items, keep) }
+  })
+  const q = useAsync(async () => { const r = await api.audit(pid!, undefined, 100); merge(r.items); setCursor(r.nextCursor); return r }, [pid], tick)
   const [actor, setActor] = useState('')
   const [obj, setObj] = useState('')
   const [text, setText] = useState('')
-  const all = useMemo(() => [...(q.data?.items ?? []), ...more], [q.data, more])
+  const all = loaded && loaded.pid === pid ? loaded.rows : []
   const actors = useMemo(() => Array.from(new Set(all.map((e) => e.actor_type))), [all])
   const objs = useMemo(() => Array.from(new Set(all.map((e) => e.object_type))).sort(), [all])
   if (!pid) return <Navigate to="/" replace />
   const rows = all.filter((e) => (!actor || e.actor_type === actor) && (!obj || e.object_type === obj)
     && (!text || `${e.action} ${e.object_id} ${e.actor_id} ${JSON.stringify(e.detail)}`.toLowerCase().includes(text.toLowerCase())))
-  const loadMore = async () => { if (cursor) { const r = await api.audit(pid, cursor, 100); setMore((m) => [...m, ...r.items]); setCursor(r.nextCursor) } }
+  const loadMore = () => { if (!cursor) return; void load.run(async () => { const r = await api.audit(pid, cursor, 100); merge(r.items); setCursor(r.nextCursor) }) }
   return (
     <>
       <PageHead title="Audit" sub="Everything that happened, newest first" />
@@ -34,23 +51,26 @@ export default function Audit() {
               <input type="search" aria-label="Search" placeholder="Search" value={text} onChange={(e) => setText(e.target.value)} style={{ maxWidth: 260 }} />
               <span className="plain">{rows.length} of {all.length}</span>
             </div>
-            <div className="card" style={{ padding: 6 }}>
-              <table className="t">
-                <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Object</th><th>Detail</th></tr></thead>
-                <tbody>
-                  {rows.map((e) => (
-                    <tr key={e.id}>
-                      <td style={{ whiteSpace: 'nowrap' }}>{new Date(e.ts).toLocaleString()}</td>
-                      <td><Actor type={e.actor_type} id={e.actor_id} detail={detail} /></td>
-                      <td>{e.action}</td>
-                      <td>{e.object_type} <code>{e.object_id}</code></td>
-                      <td className="muted" style={{ maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><Detail e={e} onOpen={setOpen} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {cursor && <div style={{ marginTop: 12 }}><button className="btn btn-line" onClick={loadMore}>Load older</button></div>}
+            {rows.length === 0 ? <Empty icon="file" title="No rows match">The filters hide every row on the record. Clear the search or widen the filters.</Empty> : (
+              <div className="card" style={{ padding: 6 }}>
+                <table className="t">
+                  <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Object</th><th>Detail</th></tr></thead>
+                  <tbody>
+                    {rows.map((e) => (
+                      <tr key={e.id}>
+                        <td style={{ whiteSpace: 'nowrap' }}>{new Date(e.ts).toLocaleString()}</td>
+                        <td><Actor type={e.actor_type} id={e.actor_id} detail={detail} /></td>
+                        <td>{e.action}</td>
+                        <td>{e.object_type} <code>{e.object_id}</code></td>
+                        <td className="muted" style={{ maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><Detail e={e} onOpen={setOpen} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {load.error && <div style={{ marginTop: 12 }}><ErrorBox error={load.error} what="Could not load older rows." /></div>}
+            {cursor && <div style={{ marginTop: 12 }}><button className="btn btn-line" onClick={loadMore} disabled={load.busy}>Load older</button></div>}
           </>
         )}
       </Guard>
