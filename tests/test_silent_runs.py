@@ -399,7 +399,7 @@ def test_a_driver_that_fails_while_it_is_closed_still_ends_as_silent(env):
 
 
 @pytest.mark.parametrize("case", ["a reviewer", "a task that moved on"])
-def test_no_task_is_marked_stuck_and_nobody_told_for(env, case):
+def test_no_task_is_marked_stuck_and_nobody_told_for(env, case, caplog):
     e = env
 
     async def go():
@@ -416,4 +416,5 @@ def test_no_task_is_marked_stuck_and_nobody_told_for(env, case):
 
     tid, flow = run(go())
     assert e.run("A-05.1")["exit_reason"] == "silent" and flow.told == []
+    assert not [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] or case == "a reviewer"
     assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] != "stuck"
