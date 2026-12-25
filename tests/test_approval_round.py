@@ -349,6 +349,7 @@ AFTER = {  # what happens after the approval -> whether it still counts
     "nothing": (lambda c: None, True),
     "moshpit sends it back": (lambda c: moved(c, "review", "building", "moshpit", "checks"), True),
     "the builder is done": (lambda c: moved(c, "building", "review", "agent"), True),
+    "a person starts the build that moshpit sent back": (lambda c: moved(c, "ready", "building", "human"), True),
     "it is stuck": (lambda c: moved(c, "review", "stuck", "human", "stop"), True),
     "a person retries the step": (lambda c: moved(c, "stuck", "building", "human", "retry review"), True),
     "a person resumes a stopped run": (lambda c: moved(c, "stuck", "building", "human", "resume"), True),
