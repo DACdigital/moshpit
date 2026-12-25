@@ -5,7 +5,6 @@ import asyncio
 import pytest
 
 from moshpit.gates.engine import Policy, Rule, decide_mode, match_every_command
-from moshpit.shellwords import is_cd
 from moshpit.workers import claude as c
 from moshpit.workers.claude import ClaudeAdapter, tool_allowed
 from moshpit.workers.readonly import rule_pattern_match
@@ -361,6 +360,7 @@ def test_an_auto_rule_and_a_cover_end_a_word_where_a_role_rule_does(command):
 
 
 def test_is_cd_parts_words_at_blanks_only():
+    from moshpit.shellwords import is_cd
     assert is_cd("cd\ta")
     assert not is_cd("cd\xa0d/y")
 
