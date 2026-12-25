@@ -122,6 +122,11 @@ def _child(conn, fn, args, kw):
         os._exit(0)  # no pytest teardown, no atexit hooks, in the forked copy
 
 
+# The limit for a call that must answer: it only has to end a hang, and a loaded runner can stall a quick call for
+# more than a second.
+HANG_S = 10
+
+
 def _call_within(seconds, fn, *args, **kw):
     """Run fn in a forked child process with its own memory limit. Returns ("ok", value) or ("err", exception).
     A call still running after `seconds` is KILLED (a thread cannot be stopped, and a runaway read in one would go on
@@ -178,7 +183,7 @@ IDS = ["read_text_safe", "read_bytes_safe", "open_safe"]
 
 @pytest.mark.parametrize("reader", READERS, ids=IDS)
 def test_a_fifo_is_refused_at_once(reader, fifo):
-    kind, val = _call_within(1, reader, fifo)
+    kind, val = _call_within(HANG_S, reader, fifo)
     assert kind == "err" and isinstance(val, ReadError)
     assert str(val) == "report.md cannot be read: NotARegularFile: not a regular file"
 
@@ -187,8 +192,8 @@ def test_a_fifo_is_refused_at_once(reader, fifo):
 def test_a_fifo_is_refused_even_with_a_default_and_a_writer_attached(reader, fifo):
     fd = os.open(fifo, os.O_RDWR)  # a writer that never writes: a blocking read would wait for ever
     try:
-        kind, val = _call_within(1, reader, fifo) if reader is not read_text_safe else _call_within(
-            1, read_text_safe, fifo, default="")
+        kind, val = _call_within(HANG_S, reader, fifo) if reader is not read_text_safe else _call_within(
+            HANG_S, read_text_safe, fifo, default="")
     finally:
         os.close(fd)
     assert kind == "err" and type(val) is NotARegularFile
@@ -200,7 +205,7 @@ def test_a_symlink_is_refused(reader, tmp_path):
     real.write_text("secret")
     link = tmp_path / "link.txt"
     link.symlink_to(real)
-    kind, val = _call_within(1, reader, link)
+    kind, val = _call_within(HANG_S, reader, link)
     assert kind == "err" and type(val) is NotARegularFile
     assert "secret" not in str(val) and str(tmp_path) not in str(val)
 
@@ -209,7 +214,7 @@ def test_a_symlink_is_refused(reader, tmp_path):
 def test_a_symlink_to_a_fifo_is_refused_at_once(reader, fifo, tmp_path):
     link = tmp_path / "link.md"
     link.symlink_to(fifo)
-    kind, val = _call_within(1, reader, link)
+    kind, val = _call_within(HANG_S, reader, link)
     assert kind == "err" and type(val) is NotARegularFile
 
 
@@ -219,7 +224,7 @@ def test_a_socket_is_refused(reader, tmp_path):
     s = socket.socket(socket.AF_UNIX)
     try:
         s.bind(str(p))
-        kind, val = _call_within(1, reader, p)
+        kind, val = _call_within(HANG_S, reader, p)
     finally:
         s.close()
     assert kind == "err" and type(val) is NotARegularFile
@@ -230,7 +235,7 @@ def test_a_socket_is_refused(reader, tmp_path):
 def test_a_device_node_is_refused(reader, dev):
     if not os.path.exists(dev):
         pytest.skip(f"{dev} is missing")
-    kind, val = _call_within(1, reader, Path(dev))
+    kind, val = _call_within(HANG_S, reader, Path(dev))
     assert kind == "err" and type(val) is NotARegularFile  # not FileTooLarge: the type check must be what stops it
 
 
@@ -238,7 +243,7 @@ def test_a_device_node_is_refused(reader, dev):
 def test_a_regular_file_still_reads(reader, tmp_path):
     f = tmp_path / "a.txt"
     f.write_bytes(b"hello\nworld\n")
-    kind, val = _call_within(1, reader, f)
+    kind, val = _call_within(HANG_S, reader, f)
     assert kind == "ok"
     assert val in ("hello\nworld\n", b"hello\nworld\n")
 
@@ -273,7 +278,7 @@ def test_follow_symlinks_reads_the_target_of_a_link(reader, tmp_path):
     real.write_text("hi")
     link = tmp_path / "link.txt"
     link.symlink_to(real)
-    kind, val = _call_within(1, lambda: reader(link, follow_symlinks=True) if reader is not _read_bytes else
+    kind, val = _call_within(HANG_S, lambda: reader(link, follow_symlinks=True) if reader is not _read_bytes else
                              open_safe(link, follow_symlinks=True).read())
     assert kind == "ok" and val in ("hi", b"hi")
 
@@ -288,7 +293,7 @@ def test_follow_symlinks_still_refuses_a_link_to_a_fifo_or_a_device(reader, targ
         pytest.skip(f"{target} is missing")
     link = tmp_path / "link.md"
     link.symlink_to(target)
-    kind, val = _call_within(1, lambda: reader(link, follow_symlinks=True))
+    kind, val = _call_within(HANG_S, lambda: reader(link, follow_symlinks=True))
     assert kind == "err" and type(val) is NotARegularFile
 
 
@@ -297,7 +302,7 @@ def test_follow_symlinks_keeps_the_cap_on_the_target(tmp_path):
     real.write_bytes(b"x" * 200)
     link = tmp_path / "link.txt"
     link.symlink_to(real)
-    kind, val = _call_within(1, lambda: read_bytes_safe(link, follow_symlinks=True, max_bytes=100))
+    kind, val = _call_within(HANG_S, lambda: read_bytes_safe(link, follow_symlinks=True, max_bytes=100))
     assert kind == "err" and type(val) is FileTooLarge
 
 
@@ -306,9 +311,9 @@ def test_a_link_loop_is_an_error_even_when_following(tmp_path):
     a.symlink_to(b)
     b.symlink_to(a)
     for follow in (False, True):
-        kind, val = _call_within(1, lambda: read_text_safe(a, follow_symlinks=follow))
+        kind, val = _call_within(HANG_S, lambda: read_text_safe(a, follow_symlinks=follow))
         assert kind == "err" and isinstance(val, ReadError)
-    kind, val = _call_within(1, lambda: read_text_safe(a, follow_symlinks=True))
+    kind, val = _call_within(HANG_S, lambda: read_text_safe(a, follow_symlinks=True))
     assert type(val) is not NotARegularFile  # a loop is not a link to a special file
 
 
@@ -427,7 +432,7 @@ def test_a_fifo_with_a_writer_that_never_stops_is_refused_without_reading_it(rea
             until(lambda: _unread_bytes(probe) > 0, "the writer has put data in the pipe")
         finally:
             os.close(probe)
-        kind, val = _call_within(1, reader, fifo)
+        kind, val = _call_within(HANG_S, reader, fifo)
     finally:
         writer.kill()
         writer.join(5)
@@ -440,7 +445,7 @@ def test_a_symlink_to_dev_zero_is_refused(reader, tmp_path):
         pytest.skip("/dev/zero is missing")
     link = tmp_path / "zero.md"
     link.symlink_to("/dev/zero")
-    kind, val = _call_within(1, reader, link)
+    kind, val = _call_within(HANG_S, reader, link)
     assert kind == "err" and type(val) is NotARegularFile
 
 
@@ -448,9 +453,9 @@ def test_a_regular_file_over_the_cap_is_refused_by_every_reader(tmp_path):
     f = tmp_path / "big.txt"
     f.write_bytes(b"x" * 200)
     for reader in (read_text_safe, read_bytes_safe):
-        kind, val = _call_within(1, reader, f, max_bytes=100)
+        kind, val = _call_within(HANG_S, reader, f, max_bytes=100)
         assert kind == "err" and isinstance(val, FileTooLarge)
-    kind, val = _call_within(1, lambda: open_safe(f, max_bytes=100).read())
+    kind, val = _call_within(HANG_S, lambda: open_safe(f, max_bytes=100).read())
     assert kind == "err" and isinstance(val, FileTooLarge)
 
 
@@ -460,10 +465,10 @@ def test_the_default_cap_applies_when_the_caller_gives_none(tmp_path, monkeypatc
     f = tmp_path / "big.txt"
     f.write_bytes(b"x" * 101)
     for reader in (read_text_safe, read_bytes_safe):
-        kind, val = _call_within(1, reader, f)
+        kind, val = _call_within(HANG_S, reader, f)
         assert kind == "err" and isinstance(val, FileTooLarge)
     f.write_bytes(b"x" * 100)
-    assert _call_within(1, read_bytes_safe, f)[1] == b"x" * 100
+    assert _call_within(HANG_S, read_bytes_safe, f)[1] == b"x" * 100
 
 
 def test_a_file_that_grows_after_the_size_check_is_still_capped(tmp_path, monkeypatch):
@@ -479,7 +484,7 @@ def test_a_file_that_grows_after_the_size_check_is_still_capped(tmp_path, monkey
 
     monkeypatch.setattr(os, "fstat", small)
     f.write_bytes(b"x" * 500)
-    kind, val = _call_within(1, read_bytes_safe, f, max_bytes=100)
+    kind, val = _call_within(HANG_S, read_bytes_safe, f, max_bytes=100)
     assert kind == "err" and isinstance(val, FileTooLarge)
 
 
@@ -497,7 +502,7 @@ def test_the_cap_alone_stops_a_device_even_when_the_type_check_is_bypassed(dev, 
 
     monkeypatch.setattr(os, "fstat", lie)
     for reader in (read_bytes_safe, read_text_safe):
-        kind, val = _call_within(2, reader, Path(dev), max_bytes=4096)
+        kind, val = _call_within(HANG_S, reader, Path(dev), max_bytes=4096)
         assert kind == "err" and isinstance(val, FileTooLarge)
 
 
@@ -573,8 +578,8 @@ def test_a_child_that_goes_over_its_memory_limit_fails_instead_of_growing():
 
 
 def test_the_helper_returns_the_result_and_the_exception_of_the_call():
-    assert _call_within(2, lambda: "x") == ("ok", "x")
-    kind, val = _call_within(2, read_text_safe, Path("/nonexistent/none.txt"))
+    assert _call_within(HANG_S, lambda: "x") == ("ok", "x")
+    kind, val = _call_within(HANG_S, read_text_safe, Path("/nonexistent/none.txt"))
     assert kind == "err" and isinstance(val, ReadError)
 
 

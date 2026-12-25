@@ -243,11 +243,27 @@ def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, ra
     return closed
 
 
+def github_main_open(conn, project_id: str) -> list:
+    """The open card of GitHub's main: its row, or none."""
+    return conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND task_id IS NULL AND gate = 'merge' AND status = 'open'"
+        " AND json_extract(payload, '$.github_main') IS NOT NULL ORDER BY rowid", (project_id,)).fetchall()
+
+
+def withdraw_github_main(conn, project_id: str, *, note: str) -> list[dict]:
+    """Close the open card of GitHub's main, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, github_main_open(conn, project_id), note)
+
+
 def withdraw_merge_gates(conn, project_id: str, task_id: str, *, note: str) -> list[dict]:
     """Close every merge gate of the task that is open or approved, whoever raised or decided it, inside the caller's
     transaction (no commit). Returns the gates it closed; the caller publishes them after its commit."""
-    rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
-                        " AND status IN ('open', 'approved') ORDER BY rowid", (project_id, task_id)).fetchall()
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+        " AND status IN ('open', 'approved') ORDER BY rowid", (project_id, task_id)).fetchall(), note)
+
+
+def _withdraw(conn, project_id: str, rows: list, note: str) -> list[dict]:
     for r in rows:
         _update(conn, project_id, r["id"], status="withdrawn", decided_by="moshpit", decision_note=note,
                 decided_at=db.now())
@@ -282,7 +298,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
-    outside = gate == "merge" and bool(payload.get("outside_owns"))  # someone looks at these files: no auto, no cover
+    # someone looks at these files, or at a gate raised again: no auto, no cover
+    outside = gate == "merge" and bool(payload.get("outside_owns") or payload.get("reopened"))
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
     if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
@@ -497,7 +514,7 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 # ---- decide ----
 
 # What a merge gate can carry that only a person may decide
-MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "reopened", "mobile_checked")
+MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "github_main")
 LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
 
 
@@ -537,7 +554,8 @@ def human_only(gate: str, payload: dict) -> bool:
         return bool((payload.get("prompt") or {}).get("human"))
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
-            or (gate == "merge" and any(payload.get(k) for k in MERGE_HUMAN_KEYS)))
+            or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS)
+                                     or bool(payload.get("reopened")) and payload.get("lead_may") is not True)))
 
 
 def _check_open(conn, bus, a: dict) -> None:

@@ -39,7 +39,7 @@ NOT_LEAD = ("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id 
 
 def stop_live_runs(f):
     """Stop every run that will end. The lead's run (a notice starts it) lives for ever and is left alone."""
-    for r in f.sql(NOT_LEAD):  # the planner's run lingers in the fixture
+    for r in f.sql(NOT_LEAD):
         f.ok(f.post(f"/runs/{r['id']}/stop"))
     f.until(lambda: not f.sql(NOT_LEAD), "no run is live")
 
@@ -341,9 +341,10 @@ def test_the_flow_steps_that_move_a_task_on_count_as_in_flight(flow, monkeypatch
 def test_one_pass_runs_when_the_last_live_run_ends(flow):
     f = flow
     svc = f.c.app.state.flow
+    f.ok(f.post("/advisor", {}), 201)  # a run that stays until it is stopped, so the planner's end is not the last
     ready_task(f)
     before = svc.stall_passes
-    assert f.sql("SELECT 1 FROM run WHERE status = 'running'")  # the planner's run is live
+    assert f.sql("SELECT 1 FROM run WHERE status = 'running'")
     stop_live_runs(f)
     f.until(lambda: svc.stall_passes == before + 1, "one pass after the last run ended")
     f.c.portal.call(svc.drain_start_queue)  # an event round trip; nothing else must have run a pass

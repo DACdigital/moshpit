@@ -26,7 +26,7 @@ _CI = {("gh", "pr", "checks"), ("gh", "run", "watch"), ("gh", "run", "view"), ("
 _SETUP = {"set", "export", "source", ".", "mkdir", "rm", "pushd", "popd", "exit"}
 _BUILD_TOOLS = _PACKAGE_MANAGERS | {"uv", "pip", "pip3", "poetry", "bundle", "composer", "cargo", "go", "make", "mvn",
                                     "gradle", "gradlew", "dotnet"}
-_BUILD_WORDS = set("install i ci sync add build download fetch restore compile package".split())  # arguments, no call
+_BUILD_WORDS = set("install i sync add build download fetch restore compile package".split())  # arguments, no call
 # May stand beside a wait without making it work; the second set may also be what a wait loop looks at.
 _FILLER = {"cd", "echo", "true", "done", "fi", "break", "date", "tail", "head", "grep", "jq"}
 _CONDITIONS = {"[", "test", "curl", "ls", "cat", "pgrep"}
@@ -102,6 +102,8 @@ def _sets_up(words: list[str]) -> bool:
     plain = [a for a in words[1:] if not a.startswith(("-", "+"))]
     if not plain:
         return name in _PACKAGE_MANAGERS or name == "make"  # a bare `yarn` installs, a bare `make` builds
+    if name == "npm" and plain[:1] == ["ci"]:  # npm's own install; `make ci` and `npm run ci` are checks
+        return True
     return name in _BUILD_TOOLS and any(a.split(":")[0] in _BUILD_WORDS for a in plain[:3])
 
 

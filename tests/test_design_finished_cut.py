@@ -46,7 +46,7 @@ def test_a_turn_a_person_cut_marks_nothing_and_the_next_one_does(flow, cut):
 
 
 def test_a_redirect_whose_turn_end_comes_first_marks_nothing(flow):
-    """The cut turn can end before the message is queued: then nothing waits in the outbox at its end."""
+    """The cut turn can end before the redirect returns: its message is queued first and starts the next turn."""
     f = flow
     autonomous(f)
     mgr = f.c.app.state.runs
@@ -65,7 +65,7 @@ def test_a_redirect_whose_turn_end_comes_first_marks_nothing(flow):
     async def over_at_once(handle):  # the adapter is the boundary: its turn end is handled before it returns
         await real(handle)
         release.set()
-        while mgr.live[("demo", run)].turn_active:
+        while mgr.live[("demo", run)].turn_active and len(held) < 2:  # over, or the next one runs
             await asyncio.sleep(0.01)
 
     mgr.adapter.interrupt = over_at_once
