@@ -39,6 +39,7 @@ class _Session:
     ctx_mark: int | None = None  # context size of a consumed context trigger: only a larger one is a new event
 STOPPING_WAIT_S = 10.0  # longer than a stop waits for the turn to end
 REMINDERS = 2  # times an idle lead is told again of an open approval before it goes to the human
+LONGEST_WAIT = 3  # times the timeout: then the person gets it, however busy the lead is
 REMIND_AFTER_S = 300  # idle time before a reminder; a sixth of the project's timeout when that is shorter
 STILL_OPEN = "Still open, you have not decided it. "
 
@@ -62,6 +63,7 @@ class LeadAgent:
         self._backoff: dict[str, float] = {}  # no handoff before this time after a failed start
         self._handoffs: dict[str, list[float]] = defaultdict(list)
         self._timeout_audited: dict[str, set[str]] = defaultdict(set)  # answer-timeout fallbacks audited per project
+        self._told_all: dict[str, float] = {}  # per project: when the lead was last told of all that waits
         self._quiet_since: dict[str, float] = {}  # the lead's idle time counts from here
         self._held: set[str] = set()  # projects a stop or pause held at the last look
         self.restart_base_s, self.restart_window_s, self.max_restarts = 10.0, 1800.0, 3
@@ -425,6 +427,9 @@ class LeadAgent:
         digest. Nothing while a stop or pause holds the project. Autonomous projects only."""
         for pid, waiting in self._unanswered(flow_gates=True).items():
             if project_id in (None, pid) and self._autonomous(pid) and not self._holds(pid):
+                self._quiet_since[pid] = self._told_all[pid] = self.clock()
+                if not self.get_mgr().lead_runs(pid):
+                    waiting = waiting[:1]  # one start: the new lead's digest lists the rest
                 for approval_id, _ in waiting:
                     with contextlib.suppress(Exception):  # one bad row must not cost the others their message
                         await self.on_lead_approval(pid, approval_id)
@@ -493,7 +498,8 @@ class LeadAgent:
                     conn.commit()
                 finally:
                     conn.close()
-                await self.on_lead_approval(pid, approval_id, again=True)
+                with contextlib.suppress(Exception):  # one bad row must not cost the others their reminder
+                    await self.on_lead_approval(pid, approval_id, again=True)
                 done.append(approval_id)
             if due:
                 self._quiet_since[pid] = self.clock()
@@ -501,10 +507,17 @@ class LeadAgent:
 
     def _may_give_up(self, project_id: str, approval_id: str, raised_at: float) -> bool:
         """In an autonomous project an approval goes to the human only after the lead was reminded of it and stayed
-        idle again, unless there is no lead to remind."""
-        if not self._autonomous(project_id) or not self.get_mgr() or not self.get_mgr().lead_runs(project_id):
+        idle again, unless there is no lead to remind. Never while a stop or pause holds. A lead that is never idle
+        keeps it LONGEST_WAIT times the timeout, counted from the last time it was told of all that waits."""
+        if not self._autonomous(project_id) or not self.get_mgr():
             return True
-        return (self._reminders(project_id, approval_id, raised_at) >= REMINDERS and not self._holds(project_id)
+        if self._holds(project_id):
+            return False
+        since = max(raised_at, self._told_all.get(project_id, 0))
+        if not self.get_mgr().lead_runs(project_id) or (
+                self.clock() - since >= LONGEST_WAIT * self._answer_timeout_min(project_id) * 60):
+            return True
+        return (self._reminders(project_id, approval_id, raised_at) >= REMINDERS
                 and self._idle(project_id) and self._quiet_long_enough(project_id))
 
     def _tell_lead_gone(self, project_id: str, approval_id: str) -> None:
@@ -584,7 +597,9 @@ class LeadAgent:
             rows = conn.execute(
                 "SELECT a.project_id, a.id, a.lead_at, a.created_at FROM approval a JOIN project p ON p.id ="
                 " a.project_id WHERE a.status = 'open' AND a.mode = 'lead' AND (a.gate IN ('stuck', 'question') OR"
-                " (? AND p.autonomy = 'autonomous' AND (a.gate != 'phase' OR ?)))",
+                " (? AND p.autonomy = 'autonomous' AND (a.gate != 'phase' OR ?)"
+                " AND NOT (a.gate = 'risky' AND EXISTS (SELECT 1 FROM run r WHERE r.project_id = a.project_id AND"
+                " r.id = a.run_id AND r.ended_at IS NOT NULL))))",
                 (flow_gates, autopilot.AUTOPILOT)).fetchall()
         finally:
             conn.close()

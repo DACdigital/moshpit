@@ -123,6 +123,150 @@ def test_a_supervised_project_has_no_reminder_and_keeps_its_gate(world):
     assert world.runs.sent == [] and world.row(aid)["mode"] == "lead"
 
 
+def wake(world):
+    async def go():
+        await world.lead.wake()
+        await asyncio.gather(*world.lead._senders.values())
+
+    asyncio.run(go())
+
+
+def test_a_tool_approval_of_an_agent_that_has_ended_is_not_handed_on(world):
+    aid = world.gate("risky")["id"]
+    world.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
+                       " VALUES ('demo', 'A-02.1', 'r1', 'A-02', 'build', 'interrupted', 'now', 'now', 'now')")
+    world.conn.execute("UPDATE approval SET run_id = 'A-02.1'")
+    world.conn.commit()
+
+    assert step(world, 5) == ([], [])
+    assert step(world, 24 * 60) == ([], [])
+    assert world.row(aid)["mode"] == "lead" and world.runs.sent == []
+
+
+@pytest.mark.parametrize("hold", [
+    "INSERT INTO dispatch_state (project_id, paused_at) VALUES ('demo', 'now')",
+    "INSERT INTO start_stop (project_id, scope, stopped_at) VALUES ('demo', 'project', 'now')"])
+def test_a_stop_or_pause_with_no_live_lead_hands_nothing_to_the_person(world, hold):
+    aid = world.gate("spec")["id"]
+    world.runs.live.clear()
+    world.conn.execute(hold)
+    world.conn.commit()
+
+    assert step(world, 24 * 60) == ([], [])
+    wake(world)  # a server start during the stop tells nobody either
+    world.runs.live.append(LEAD)
+    wake(world)
+
+    assert world.runs.sent == [] and world.row(aid)["mode"] == "lead"
+
+
+def test_with_no_live_lead_one_start_covers_every_waiting_approval(world, monkeypatch):
+    ids = [world.gate("spec")["id"] for _ in range(3)]
+    world.runs.live.clear()
+    told = []
+
+    async def on_lead_approval(pid, approval_id, **_):
+        told.append(approval_id)
+
+    monkeypatch.setattr(world.lead, "on_lead_approval", on_lead_approval)
+    wake(world)
+
+    assert told == ids[:1]
+
+
+def test_an_overdue_approval_at_a_restart_goes_to_the_new_lead_first(world, monkeypatch):
+    aid = world.gate("spec")["id"]
+    world.runs.live.clear()
+    world.runs.idle = False
+
+    async def on_lead_approval(pid, approval_id, **_):
+        world.runs.live.append(LEAD)
+
+    monkeypatch.setattr(world.lead, "on_lead_approval", on_lead_approval)
+    world.minutes_after(24 * 60)
+    world.lead = LeadAgent(lambda: world.runs, world.db_path, world.bus, clock=world.clock, auto_start=True,
+                           tick_s=3600)  # start() itself: the hand-over at start-up is part of it
+    monkeypatch.setattr(world.lead, "on_lead_approval", on_lead_approval)
+
+    async def go():
+        await world.lead.start()
+        for _ in range(500):
+            if world.runs.live:
+                break
+            await asyncio.sleep(0.01)
+        await world.lead.stop()
+
+    asyncio.run(go())
+    assert world.row(aid)["mode"] == "lead"
+
+    assert step(world, 24 * 60 + 1) == ([], [])
+    assert step(world, 24 * 60 + 90) == ([], [aid])
+
+
+def test_a_lead_told_again_at_a_restart_has_five_minutes_before_the_next_word(world):
+    aid = world.gate("spec")["id"]
+    step(world, 5)
+    step(world, 10)
+    world.lead = LeadAgent(lambda: world.runs, world.db_path, world.bus, clock=world.clock)
+    world.minutes_after(40)
+    wake(world)
+
+    assert step(world, 41) == ([], [])
+    assert step(world, 45) == ([], [aid])
+
+
+@pytest.mark.parametrize("gate", ["spec", "stuck"])
+def test_a_lead_that_is_never_idle_keeps_it_at_most_three_timeouts(world, gate):
+    aid = world.gate(gate)["id"]
+    world.runs.idle = False
+
+    assert step(world, 89) == ([], [])
+    assert step(world, 90) == ([], [aid])
+    assert world.row(aid)["status"] == "open"
+
+
+def test_a_supervised_question_gets_no_reminder_and_goes_to_the_person_on_time(world):
+    aid = world.gate("stuck")["id"]
+    world.conn.execute("UPDATE project SET autonomy = 'supervised'")
+    world.conn.commit()
+
+    assert step(world, 5) == ([], [])
+    assert step(world, 10) == ([], [])
+    wake(world)
+    assert world.runs.sent == []
+    assert step(world, 30) == ([], [aid])
+
+
+def test_the_hand_over_itself_asks_for_both_reminders_and_an_idle_lead(world):
+    aid = world.gate("spec")["id"]
+    world.minutes_after(30)
+    assert world.lead.escalate_unanswered() == []  # nothing was said to the lead yet
+
+    step(world, 31)
+    step(world, 36)
+    world.runs.idle = False
+    world.minutes_after(42)
+    assert world.lead.escalate_unanswered() == []  # it started a turn since the last look
+
+    world.runs.idle = True
+    assert world.lead.escalate_unanswered() == [aid]
+
+
+def test_one_reminder_that_cannot_be_made_does_not_cost_the_others_theirs(world, monkeypatch):
+    ids = [world.gate("spec")["id"], world.gate("spec")["id"]]
+    told = []
+
+    async def on_lead_approval(pid, approval_id, **_):
+        if approval_id == ids[0]:
+            raise RuntimeError("no text")
+        told.append(approval_id)
+
+    monkeypatch.setattr(world.lead, "on_lead_approval", on_lead_approval)
+
+    assert step(world, 5) == (ids, [])
+    assert told == ids[1:]
+
+
 def test_the_card_says_the_lead_is_deciding_the_specs(world, monkeypatch):
     monkeypatch.setattr(next_action.buildstart, "setup_text", lambda *a: None)  # the project has no test command
     world.conn.execute("UPDATE project SET current_phase = 'build'")
@@ -145,6 +289,11 @@ def test_the_server_tells_the_lead_at_start_and_its_ticker_reminds(world):
         world.minutes_after(5)
         await world.lead.start()
         for _ in range(500):
+            if world.runs.sent:
+                break
+            await asyncio.sleep(0.01)
+        world.minutes_after(10)
+        for _ in range(500):
             if len(world.runs.sent) >= 2:
                 break
             await asyncio.sleep(0.01)
@@ -160,7 +309,10 @@ def test_the_run_manager_says_when_the_lead_has_nothing_to_do(build_flow):  # no
     f = build_flow
     got = []
 
+    busy = []
+
     async def lead(client, text, tools):
+        busy.append(mgr.lead_idle(*mgr.lead_runs("demo")[0]))
         got.append(text)
 
     f.script.on["lead"] = lead
@@ -168,4 +320,5 @@ def test_the_run_manager_says_when_the_lead_has_nothing_to_do(build_flow):  # no
     run = f.ok(f.post("/lead"), 201)["run_id"]
     f.until(lambda: got and mgr.lead_idle("demo", run), "idle after its turn")
 
+    assert busy == [False]  # in its turn it has something to do
     assert not mgr.lead_idle("demo", "A-01.99")
