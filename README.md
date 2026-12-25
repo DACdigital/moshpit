@@ -409,6 +409,7 @@ What prepush does not cover, and how it tells you:
 
 ```
 scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; --full for the long version)
+scripts/prepush.sh --ci-set            # when more than 10 runs wait on GitHub: run here the tests CI would pick
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
 scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI
