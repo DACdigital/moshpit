@@ -1,0 +1,104 @@
+"""A handoff that gives no fresh run, a count that cannot be stored, and a turn that ends in an error after a screen."""
+
+import asyncio
+import threading
+from pathlib import Path
+import pytest
+from tests.fakes import result_msg
+from tests.test_autopilot_advance import advance, auto, designers, draws, flow  # noqa: F401
+from tests.waiting import hold_open
+from tests.test_autopilot_failed_runs import crashes
+from tests.test_autopilot_turns import status, tries
+
+
+def over(f):
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')"
+                          " AND ended_at IS NOT NULL"), "run over")
+    f.c.portal.call(asyncio.sleep, 0.2)
+
+
+def sql_now(f, *statements):
+    with f.c.app.state.flow.conn() as c:
+        for s in statements:
+            c.execute(s)
+        c.commit()
+
+
+@pytest.mark.parametrize("why, counted", [("unreadable note", 1), ("error", 1), ("a person stopped the designer", 0)])
+def test_a_handoff_with_no_fresh_run_is_a_try_unless_a_person_stopped_it(auto, why, counted):
+    f = auto
+    mgr = f.c.app.state.runs
+    f.sdk.contexts = [{"totalTokens": 90_000, "maxTokens": 100_000, "percentage": 90.0}]  # the context is full
+    if why == "error":
+        sql_now(f, "CREATE TRIGGER no_handoff BEFORE INSERT ON run_event WHEN NEW.payload LIKE '%handoff%'"
+                   " AND NEW.payload LIKE '%\"to\"%' BEGIN SELECT RAISE(ABORT, 'boom'); END")
+
+    async def hands_off(client, text, tools):
+        await tools.handoff("goal: x. done: y. next: z.")
+        if why == "unreadable note":
+            for lv in mgr.live.values():
+                if lv.note_path:
+                    Path(lv.note_path).write_bytes(b"\xff\xfe")
+        elif why == "a person stopped the designer":
+            sql_now(f, "INSERT OR IGNORE INTO stop_work (project_id, work, stopped_at) SELECT 'demo', id,"
+                       " '2026-01-01T00:00:00+00:00' FROM agent WHERE project_id = 'demo' AND role_id = 'designer'")
+
+    f.script.on["designer"] = hands_off
+    advance(f)
+    over(f)
+    assert f.sql("SELECT exit_reason FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')"
+                 )[0]["exit_reason"] == "handoff"
+    assert len(tries(f)) == counted and designers(f) == 1
+
+
+def test_a_count_that_cannot_be_stored_does_not_stop_the_run_from_ending(auto):
+    f = auto
+    sql_now(f, "CREATE TRIGGER no_try BEFORE INSERT ON audit_event WHEN NEW.action = 'autopilot try failed'"
+               " BEGIN SELECT RAISE(ABORT, 'boom'); END")
+    f.script.on["designer"] = crashes
+    advance(f)
+    over(f)
+    assert status(f) == "failed" and tries(f) == []
+
+
+def test_an_error_turn_with_a_screen_is_a_try_not_a_finished_version(auto):
+    f = auto
+    script = f.sdk.behavior
+
+    async def ends_in_error(client, text):
+        async for m in script(client, text):
+            if type(m).__name__ == "ResultMessage":
+                m = result_msg(subtype="error_during_execution", is_error=True)
+            yield m
+
+
+    f.sdk.behavior = ends_in_error
+    f.script.on["designer"] = draws
+    advance(f)
+    over(f)
+    assert len(tries(f)) == 1
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'finished design version'") == []
+
+
+def test_the_queue_goes_on_when_a_count_cannot_be_stored(auto):
+    f = auto
+    mgr = f.c.app.state.runs
+    sql_now(f, "CREATE TRIGGER no_try BEFORE INSERT ON audit_event WHEN NEW.action = 'autopilot try failed'"
+               " BEGIN SELECT RAISE(ABORT, 'boom'); END")
+    release = threading.Event()
+
+    async def fails_when_released(client, text, tools):
+        await hold_open(release)
+        raise RuntimeError("the worker fell over")
+
+    f.script.on["designer"] = fails_when_released
+    agent = f.sql("SELECT id FROM agent WHERE role_id = 'architect'")[0]["id"]
+    for (project, run) in [k for k, lv in list(mgr.live.items()) if lv.agent_id == agent]:
+        f.ok(f.post(f"/runs/{run}/stop"), 202)
+        f.until(lambda: (project, run) not in mgr.live, "old run over")
+    advance(f)
+    mgr.global_cap = len(mgr.live)  # full: the next run waits in the queue
+    f.c.portal.call(mgr.start_phase_run, "demo", agent, "go")
+    assert mgr.queue
+    release.set()
+    f.until(lambda: not mgr.queue, "the queue went on")
