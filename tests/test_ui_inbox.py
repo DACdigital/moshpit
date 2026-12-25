@@ -25,7 +25,7 @@ Q_CARD = 'article[aria-label^="Question:"]'
 P_CARD = 'article[aria-label^="Proposal:"]'
 INBOX_URL = re.compile(r"/inbox$")
 DECIDE_URL = re.compile(r"/approvals/[^/]+/decide$")
-CALL_URL = re.compile(r"/approvals/[^/]+/(decide|reverse|take-over)$")  # every call a pass card button sends
+CALL_URL = re.compile(r"/approvals/[^/]+/(decide|reverse|take-over)$|/tasks/[^/]+/merge$")  # every call a pass card button sends
 LIST_URL = {"approvals": re.compile(r"/approvals(\?[^/]*)?$"), "spec-review": re.compile(r"/spec-review$")}
 
 
@@ -258,11 +258,57 @@ def test_an_approved_pass_takes_no_second_call_while_the_list_reloads(browser, s
         card.get_by_role("button", name="Approve").click(force=True)
         assert len(sent) == 1
         assert row(path, made["id"])["status"] == "approved"
-        held.pop(0).continue_()  # the reload lands: the decided card can be reversed, and only once
-        card.get_by_role("button", name="Reverse").click()
+    finally:
+        close_page(page)
+
+
+def test_a_reversed_decision_takes_no_second_call_while_the_list_reloads(browser, serve):
+    base_url, path, _made = serve()
+    made = gate(path, "risky", "Delete the old data", {"action": "delete"})
+    conn = db.connect(path)
+    conn.execute("UPDATE approval SET status = 'approved', decider_kind = 'lead' WHERE id = ?", (made["id"],))
+    conn.commit()
+    conn.close()
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        open_list(page, base_url, "approvals")
+        held, sent = hold_list(page, "approvals")
+        reverse = pass_card(page, "Delete the old data").get_by_role("button", name="Reverse")
+        reverse.click()
         page.get_by_role("dialog", name="Reverse this decision").get_by_role("button", name="Reverse").click()
-        until(lambda: held, "the second reload is on its way", pump=pump(page))
-        assert card.get_by_role("button", name="Reverse").is_disabled(), "Reverse can be clicked again"
+        until(lambda: held, "the reload is on its way", pump=pump(page))
+        assert reverse.is_disabled(), "Reverse can be clicked again"
+        reverse.click(force=True)
+        assert len(sent) == 1
+    finally:
+        close_page(page)
+
+
+def test_a_retried_merge_can_be_retried_again_once_the_list_has_reloaded(browser, serve):
+    base_url, path, _made = serve()
+    made = gate(path, "merge", "Merge the gift cards", {})
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+
+    def still_to_merge(route):  # an approved merge that stays unmerged, whatever is retried
+        body = route.fetch().json()
+        for item in body["items"]:
+            if item["id"] == made["id"]:
+                item.update(status="approved", merge_retry=True, task_id="T-1")
+        route.fulfill(json=body)
+
+    try:
+        page.route(LIST_URL["approvals"], still_to_merge)
+        page.route(re.compile(r"/tasks/T-1/merge$"), lambda route: route.fulfill(json={}))
+        open_list(page, base_url, "approvals")
+        held, sent = hold_list(page, "approvals")
+        retry = pass_card(page, "Merge the gift cards").get_by_role("button", name="Retry merge")
+        retry.click()
+        until(lambda: held, "the reload is on its way", pump=pump(page))
+        assert retry.is_disabled(), "Retry merge can be clicked again"
+        retry.click(force=True)
+        assert len(sent) == 1
+        still_to_merge(held.pop(0))  # the reload lands with the merge still open
+        until(retry.is_enabled, "Retry merge works again", pump=pump(page))
     finally:
         close_page(page)
 

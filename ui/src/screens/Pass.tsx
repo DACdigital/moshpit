@@ -76,9 +76,13 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
   const act = useAction()
   const [dlg, setDlg] = useState<null | 'reject' | 'reverse' | 'withdraw'>(null)
   const [answer, setAnswer] = useState('')
+  // A card whose call went through takes no second one while the list reloads. The reload brings a new `a`, and
+  // with it the card is usable again, also when nothing changed (a merge that has to be retried once more).
+  const [sentFor, setSentFor] = useState<Approval | null>(null)
+  const busy = act.busy || sentFor === a
   const open = a.status === 'open'
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
-  const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSentFor(a) }); onDone() }
   // From the approval itself, so it shows after a reload, in another tab and for another person.
   const notices = open || !a.decision_warning ? [] : [a.decision_warning]
   const waitingLead = open && a.mode !== 'human'
@@ -120,10 +124,10 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
               </Link>
             )}
             {!readOnly && a.merge_retry && a.task_id && (
-              <button className="btn btn-go" disabled={act.busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
+              <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
             )}
             {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && (
-              <button className="btn btn-no btn-sm" onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
+              <button className="btn btn-no btn-sm" disabled={busy} onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
             )}
           </div>
         )}
@@ -137,10 +141,10 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             )}
             <div className="acts">
               {a.gate === 'stuck'
-                ? <button className="btn btn-go" disabled={act.busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
-                : <button className="btn btn-go" disabled={act.busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
-              <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
-              <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('withdraw')} title="Raised by mistake: close it with no other effect"><Icon name="undo" />Withdraw</button>
+                ? <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
+                : <button className="btn btn-go" disabled={busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('withdraw')} title="Raised by mistake: close it with no other effect"><Icon name="undo" />Withdraw</button>
             </div>
             {canRemember && (
               <div className="remember">
@@ -153,7 +157,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {waitingLead && !readOnly && (
           <div className="acts">
             <span className="detail" style={{ margin: 0 }}>The lead agent is deciding.</span>
-            <button className="btn btn-no btn-sm" disabled={act.busy} onClick={() => go(() => api.takeOver(pid, a.id))} title="Take the decision away from the lead agent"><Icon name="user" />Take over</button>
+            <button className="btn btn-no btn-sm" disabled={busy} onClick={() => go(() => api.takeOver(pid, a.id))} title="Take the decision away from the lead agent"><Icon name="user" />Take over</button>
           </div>
         )}
         {act.error && <ErrorBox error={act.error} />}
