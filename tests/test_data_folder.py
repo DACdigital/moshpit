@@ -1,13 +1,17 @@
 """The run manager's data folder is the database's folder, as for the push and pull request settings. A server with the
 default database keeps ~/.moshpit. HOME is a temporary folder in every test."""
 
+import asyncio
 import logging
+from pathlib import Path
 
 import pytest
 
 from moshpit import sandbox
-from moshpit.api import create_app
+from moshpit.api import RUN_FILES, create_app
+from moshpit.runs import scratch, uvcache
 from moshpit.runs.manager import deny_read
+from tests.run_env import Env
 
 OLD = "integrations.yaml"
 
@@ -90,3 +94,59 @@ def test_a_push_key_named_only_in_the_old_settings_stays_denied(home, tmp_path, 
                  (str(tmp_path / "repo"),))
     project = {"id": "demo", "repo_path": str(tmp_path / "repo")}
     assert str(key) in deny_read(conn, project, tmp_path / "own")
+
+
+@pytest.mark.parametrize("name", ["integrations.yaml", "read-programs.json", "handoff", "evidence", "tests"])
+def test_start_names_each_old_file_that_is_left_alone(home, tmp_path, caplog, name):
+    (home / ".moshpit").mkdir()
+    (home / ".moshpit" / name).write_text("x\n")
+    (tmp_path / "own").mkdir()
+    with caplog.at_level(logging.WARNING):
+        create_app(tmp_path / "own" / "m.db")
+    lines = [r.getMessage() for r in caplog.records if "no longer read" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].startswith(f"{name} in ") and "Copy them there" in lines[0]
+    assert name in RUN_FILES
+
+
+def test_a_default_folder_that_is_a_link_gives_no_warning(home, tmp_path, caplog):
+    (tmp_path / "disk").mkdir()
+    (home / ".moshpit").symlink_to(tmp_path / "disk")
+    (tmp_path / "disk" / OLD).write_text("{}\n")
+    with caplog.at_level(logging.WARNING):
+        create_app()
+    assert not [r for r in caplog.records if "no longer read" in r.getMessage()]
+
+
+def test_a_database_in_a_folder_with_a_read_only_parent_still_gets_its_run_folders(home, tmp_path):
+    own = tmp_path / "srv" / "moshpit"
+    own.mkdir(parents=True)
+    own.parent.chmod(0o555)
+    try:
+        mgr = create_app(own / "m.db").state.runs
+        tmp, lock = scratch.create(mgr.run_dir)
+        cache, held = uvcache.open_task(mgr.run_dir, "demo", "T-1")
+    finally:
+        own.parent.chmod(0o755)
+    assert mgr.data_dir == own
+    assert tmp.parent == home / ".moshpit-scratch" and cache.parent == home / ".moshpit-uv-cache"
+
+
+def test_a_run_gets_its_scratch_and_cache_beside_the_run_dir(tmp_path, repo, monkeypatch):
+    monkeypatch.setenv("MOSHPIT_ACTOR", "FAKE-owner")
+    env = Env(tmp_path, repo, monkeypatch, run_dir=tmp_path / "home" / ".moshpit")
+    (tmp_path / "home").mkdir()
+    seen = []
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", env.task())
+        await env.settle()
+        seen.extend((Path(lv.spec.scratch), Path(lv.spec.uv_cache)) for lv in env.mgr.live.values())
+        await env.mgr.stop_all()
+
+    try:
+        asyncio.run(go())
+    finally:
+        env.close()
+    tmp, cache = seen[0]
+    assert tmp.parent == tmp_path / "home" / ".moshpit-scratch"
+    assert cache.parent == tmp_path / "home" / ".moshpit-uv-cache"
