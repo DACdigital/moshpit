@@ -121,8 +121,12 @@ class Dispatcher:
     async def _ticker(self) -> None:
         while True:
             await asyncio.sleep(self.tick_s)
-            for pid in self._projects():
-                self.poke(pid)
+            try:
+                await self.flow.go_on()  # the safety net of the autonomous flow: no event may have told of a change
+                for pid in self._projects():
+                    self.poke(pid)
+            except Exception:  # a database that is busy now must not end the ticks
+                log.exception("dispatcher: the tick failed")
 
     def state(self, pid: str) -> _State:
         return self._state.setdefault(pid, _State())

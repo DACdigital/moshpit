@@ -1083,6 +1083,22 @@ class FlowService:
                          (pid, agent_id)).fetchone():
                 autopilot.try_failed(c, pid, "design", run_id, reason)
                 c.commit()
+        self._later(self._advance, pid)  # a start that failed has no run end
+
+    async def go_on(self) -> None:
+        """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
+        if not autopilot.AUTOPILOT:
+            return
+        with self.conn() as c:
+            pids = [r["id"] for r in c.execute("SELECT id FROM project WHERE autonomy = 'autonomous' ORDER BY id")]
+        for pid in pids:
+            self._later(self._advance, pid)
+
+    async def _advance(self, pid: str) -> None:
+        try:
+            await autopilot.advance(self, pid)
+        except Exception:  # the next call tries again; the step is read from the database, so it is not stored
+            log.exception("the next step of %s failed", pid)
 
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""
@@ -1916,6 +1932,7 @@ class FlowService:
         """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
+        self._later(self.go_on)
 
     def pick_up_left_work(self) -> None:
         """A stop is lifted: the queue and one stalled pass, for work the stop left in building or review with nothing
@@ -1935,6 +1952,7 @@ class FlowService:
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
         self._later(self._look_at_every_main)
+        self._later(self.go_on)
 
     async def _after_run_end(self) -> None:
         await self.drain_start_queue()
