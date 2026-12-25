@@ -24,6 +24,8 @@ from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
+from moshpit.workers import runspace
+from moshpit.worktree import review_key
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
@@ -314,12 +316,23 @@ class FlowService:
         except RunError as e:
             raise GateError(e.status, e.code, e.message)
 
-    async def _wait_run_end(self, pid: str, run_id: str) -> None:
+    async def _wait_run_end(self, pid: str, run_id: str) -> bool:
+        """Wait until the run is gone, and stop it when it takes too long: a builder that said done may go on.
+        False: it is still live, so nothing may read its folder."""
         mgr = self.get_mgr()
         loop = asyncio.get_running_loop()
-        end = loop.time() + self.wait_run_s
-        while (pid, run_id) in mgr.live and loop.time() < end:
-            await asyncio.sleep(0.02)
+
+        async def gone() -> bool:
+            end = loop.time() + self.wait_run_s
+            while (pid, run_id) in mgr.live and loop.time() < end:
+                await asyncio.sleep(0.02)
+            return (pid, run_id) not in mgr.live
+
+        if await gone():
+            return True
+        if live := mgr.live.get((pid, run_id)):
+            await mgr.adapter.stop(live.run_handle, "completed")
+        return await gone()
 
     # Discovery -------------------------------------------------------------------------------
 
@@ -1372,6 +1385,15 @@ class FlowService:
             self._refuse_held(task_push.waits_for_task(c, pid, tid, sha))
         self._spawn(self._push_task(pid, tid, run_id, sha))
 
+    async def _run_left(self, pid: str, tid: str) -> bool:
+        """Is a process of an earlier run of this task still alive? It could change what is read now."""
+        held = getattr(self.get_mgr().adapter, "held", None)  # only an adapter that runs processes has it
+        if not held:
+            return False
+        with self.conn() as c:
+            folder = tasks.get(c, pid, tid).get("worktree_path")
+        return await held(folder, review_key(folder)) if folder else False
+
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
         def commit() -> str | None:
             with self.conn() as c:
@@ -1379,6 +1401,10 @@ class FlowService:
 
                 def is_last() -> bool:
                     return self.get_mgr().task_run.get((pid, tid), run_id) == run_id
+                if left:  # nothing is taken from a folder a process can still write to
+                    task_push.not_taken_over(c, p, tid, run_id=run_id, code="RUN_NOT_ENDED", text=runspace.NOT_ENDED,
+                                             is_last=is_last)
+                    return None
                 try:
                     self._take_over(c, p, tid)  # also when the push is off: later steps read the branch too
                 except GateError as e:
@@ -1399,6 +1425,7 @@ class FlowService:
                                                  runner=self.pr_runner, stopping=self._stopping)
                 return tasks.get(c, pid, tid) if out else None
         try:
+            left = not sha and await self._run_left(pid, tid)  # a held push has its commit: no folder is read
             sha = sha or await _in_daemon_thread(commit)  # before any wait: the branch can get a newer run's commits
             if sha is None:
                 return
@@ -1560,7 +1587,9 @@ class FlowService:
 
     async def _after_build_step(self, pid: str, tid: str, run_id: str) -> None:
         try:
-            await self._wait_run_end(pid, run_id)
+            if not await self._wait_run_end(pid, run_id):
+                await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
+                return
             await self._check_and_review(pid, tid)
         except Exception as e:  # noqa: BLE001 - any failure of the step must show, never only reach a log
             await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
@@ -1568,6 +1597,9 @@ class FlowService:
     async def _check_and_review(self, pid: str, tid: str) -> None:
         """The review step: run the checks, and when they pass start the reviewer (or queue it for a free one).
         A builder's done goes through it, and so does a retry."""
+        if await self._run_left(pid, tid):
+            await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
+            return
         out = await self.run_checks(pid, tid, auto=True)
         if out["passed"]:
             try:
