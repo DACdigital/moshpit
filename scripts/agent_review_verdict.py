@@ -17,9 +17,9 @@ Two more modes pick the newest verdict among the reviews of a pull request (all 
   winner REVIEWS_FILE SHA ALLOWED_FILE     print the id of the newest verdict review on SHA by an allowed login
   result REVIEWS_FILE SHA ALLOWED_FILE     print `state<TAB>description` of that review, from its body in the list
 Dismissed reviews do not count.
-With INHERIT=1 in the environment (the workflow sets it when SHA is the head of the pull request) and no such verdict
-on SHA, `candidates` lists the authors on every commit, and `result` answers `success` if the newest allowed verdict of
-the whole pull request is an approval.
+With INHERIT=1 in the environment, `candidates` lists the authors on every commit. `result` (the workflow sets it for
+the head of the pull request only), with no such verdict on SHA, answers `success` if the newest allowed verdict of the
+whole pull request is an approval.
 REVIEWS_FILE is the JSON of `gh api --paginate --slurp .../reviews`. ALLOWED_FILE has one login per line.
 Nothing is printed when there is no such review.
 """
