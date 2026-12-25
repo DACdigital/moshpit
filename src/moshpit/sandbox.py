@@ -24,8 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe, neutral
+from moshpit.integrations import config as integrations_config
 from moshpit.privacy import short_reason
-from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
 BIND_REFUSED = "a bind source was refused (see the server log)"  # the detail can hold a path: it stays in the log
@@ -439,6 +439,15 @@ class BindRefused(ValueError):
     """A bind source the sandbox must not bind: a symlink, HOME, the root, or a tree that is or holds a secret."""
 
 
+class SecretsUnknown(BindRefused):
+    """A file to hide cannot be told. `message` is moshpit's own text: it names the config file or key, never a
+    value."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
 def _unsafe_source(p: Path, home: Path, secrets: Sequence[Path], *, holds_secret: bool = False,
                    inside_secret: bool = False) -> str | None:
     """Why the resolved tree `p` must not be bound, or None. HOME, the root and a tree above HOME are never bound.
@@ -585,18 +594,11 @@ def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
 
 
 def _push_keys(data_dir: Path) -> list[Path]:
-    """The `push.key` paths of integrations.yaml (best effort: an unreadable file hides nothing more)."""
-    import yaml
+    """The `push.key` paths of integrations.yaml. SecretsUnknown when one cannot be told: nothing may start then."""
     try:
-        data = yaml.safe_load(read_text_safe(data_dir / "integrations.yaml", max_bytes=1_000_000))
-    except (OSError, ValueError, yaml.YAMLError):
-        return []
-    keys = []
-    for proj in (data.values() if isinstance(data, dict) else ()):
-        push = proj.get("push") if isinstance(proj, dict) else None
-        if isinstance(push, dict) and push.get("key"):
-            keys.append(Path(str(push["key"])).expanduser())
-    return keys
+        return integrations_config.push_keys(data_dir)
+    except integrations_config.ConfigError as e:
+        raise SecretsUnknown(e.message) from None
 
 
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
@@ -958,6 +960,8 @@ def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeo
             plain = build_bwrap(inner, cwd=Path(cwd), kind=kind, env=env,
                                 data_dir=Path(data_dir) if data_dir else None, hide=hide, ro=ro, rw=rw,
                                 cwd_rw=cwd_rw, fds=fds, repo=repo)
+        except SecretsUnknown as e:
+            return RunResult(None, limit="unavailable", reason=e.message)
         except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
             log.warning("a bind source was refused: %s", e)
             return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
@@ -998,6 +1002,8 @@ def run_beside(app: Sequence[str], check: Sequence[str], launcher: Callable[[dic
                                         own_network=False),
                    "app_fds": app_fds, "check_fds": check_fds}
             here = neutral.folder()
+        except SecretsUnknown as e:
+            return RunResult(None, limit="unavailable", reason=e.message)
         except BindRefused as e:
             log.warning("a bind source was refused: %s", e)
             return RunResult(None, limit="unavailable", reason=BIND_REFUSED)

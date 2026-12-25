@@ -24,7 +24,11 @@ def data_dir_of(conn: sqlite3.Connection) -> Path | None:
 
 
 class ConfigError(ValueError):
-    pass
+    """`message` is the text moshpit raised it with."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 def _reason(e: Exception) -> str:
@@ -128,6 +132,35 @@ def project_strict(data_dir: Path | str | None, project_id: str) -> dict | None:
     if proj is not None and not isinstance(proj, dict):
         raise ConfigError(f"{FILE}: {project_id} must be a mapping, not a {type(proj).__name__}")
     return proj
+
+
+def push_keys(data_dir: Path | str | None) -> list[Path]:
+    """The `push.key` file of every project. The sandbox and the runs hide these files, so this raises ConfigError
+    when one of them cannot be told for sure. A missing file, project, section or key means there is none."""
+    found, doc = _read(data_dir)
+    if not found or doc is None:
+        return []
+    if not isinstance(doc, dict):
+        raise ConfigError(f"{FILE} must be a mapping of project ids, not a {type(doc).__name__}")
+    keys = []
+    for pid, proj in doc.items():
+        if proj is None:
+            continue
+        if not isinstance(proj, dict):
+            raise ConfigError(f"{FILE}: {pid} must be a mapping, not a {type(proj).__name__}")
+        push = proj.get("push")
+        if push is None:
+            continue
+        if not isinstance(push, dict):
+            raise ConfigError(f"{FILE}: {pid}.push must be a mapping, not a {type(push).__name__}")
+        key = push.get("key")
+        if key is None or key == "":
+            continue
+        path = Path(key).expanduser() if isinstance(key, str) else None
+        if path is None or not path.is_absolute():  # ssh reads a relative path from git's folder, not from ours
+            raise ConfigError(f"{FILE}: {pid}.push.key must be an absolute path (or start with ~/)")
+        keys.append(path)
+    return keys
 
 
 def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool:

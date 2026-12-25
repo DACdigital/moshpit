@@ -1507,6 +1507,8 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
         try:
             boxed = sandbox.build_bwrap(inner, cwd=root, kind="git", data_dir=Path(data_dir), fds=fds, repo=root,
                                         **agent_mounts("upload", root, mirror if into_project else None))
+        except sandbox.SecretsUnknown as e:
+            raise SandboxUnavailable(e.message) from None
         except (sandbox.BindRefused, ValueError):
             raise AgentRepoRefused from None
         with _scratch_dir(None) as sc, _scratch_dir(None) as plan:  # HOME stays empty; the command sits beside it

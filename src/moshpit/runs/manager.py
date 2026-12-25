@@ -287,19 +287,18 @@ def ignored_env_files(repo: Path, worktree_dir: str, task_folders: list[str]) ->
     return tuple(out)
 
 
-def _deploy_keys(c, data_dir) -> list[Path]:
-    """The `push.key` path of every project in integrations.yaml (a config that cannot be read gives none)."""
+def _deploy_keys(data_dir) -> list[Path]:
+    """The `push.key` path of every project in integrations.yaml. RunError when one cannot be told."""
+    try:
+        keys = config.push_keys(data_dir)
+    except config.ConfigError as e:
+        raise RunError(409, "PUSH_KEYS_UNKNOWN", e.message) from None
     out = []
-    for r in c.execute("SELECT id FROM project"):
+    for key in keys:
         try:
-            push = config.section(data_dir, r["id"], "push") or {}
-            key = push.get("key") if isinstance(push, dict) else None
-            if key and str(key).strip():
-                path = Path(str(key)).expanduser()
-                if path.is_absolute():  # a relative key means a different file to ssh than to moshpit: it is refused
-                    out.append(path.resolve())  # at the forge config, and no guess is added here
-        except Exception:  # a broken file must not stop a run from starting: the data dir entry still holds
-            continue
+            out.append(key.resolve())
+        except (OSError, RuntimeError):  # a link loop: the name stays on the list
+            out.append(key)
     return out
 
 
@@ -333,7 +332,7 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
     # dir entry above is ever narrowed.
     cands.append(Path(data_dir).resolve() / "forge")
-    cands += _deploy_keys(c, data_dir) + _deploy_keys(c, Path.home() / ".moshpit")
+    cands += _deploy_keys(data_dir) + _deploy_keys(Path.home() / ".moshpit")
     if (src / "pyproject.toml").is_file():
         cands.append(src)
     cands += [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project WHERE id != ?",
