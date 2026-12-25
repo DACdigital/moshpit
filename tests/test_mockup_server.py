@@ -5,6 +5,7 @@ import contextlib
 import http.server
 import json
 import os
+import secrets
 import socket
 import struct
 import subprocess
@@ -240,7 +241,7 @@ def test_a_server_that_cannot_start_fails_the_render_without_a_host_path(tmp_pat
 
 
 def test_the_render_stops_chrome_and_the_server_when_chrome_times_out(tmp_path, monkeypatch):
-    marker = "31.53"  # a sleep no other test starts: its /proc cmdline finds it
+    marker = f"31.53{secrets.randbelow(10**9):09d}"  # this run's own sleep: sleepers() searches the whole machine
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake_chrome(tmp_path, f"sleep {marker}\n")))
     monkeypatch.setattr(render, "TIMEOUT_S", 1)
     repo = make_mockup(tmp_path)

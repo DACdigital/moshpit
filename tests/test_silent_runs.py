@@ -199,3 +199,42 @@ def test_the_clock_starts_new_when_a_usage_limit_is_over(env):
         return note
 
     assert run(go()) is None
+
+
+def test_a_run_that_only_just_began_to_start_is_not_silent(env):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+
+    async def never(spec):
+        up.set()
+        await asyncio.Event().wait()
+
+    e.mgr.adapter.start = never
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        e.now += 60
+        early = e.mgr.silent_runs("demo")
+        e.now += 16 * 60
+        late = e.mgr.silent_runs("demo")
+        e.mgr.live[KEY].driver.cancel()
+        await asyncio.wait([starter])
+        return early, late
+
+    early, late = run(go())
+    assert early == {} and list(late) == ["A-05.1"]
+
+
+def test_a_silent_run_is_noted_only_in_its_own_project(env):
+    e = env
+
+    async def go():
+        await started(e)
+        e.now += 16 * 60
+        seen = list(e.mgr.silent_runs("demo")), e.mgr.silent_runs("demo2")
+        await cleanup(e)
+        return seen
+
+    assert run(go()) == (["A-05.1"], {})

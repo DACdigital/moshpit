@@ -101,14 +101,30 @@ def test_an_agent_with_another_run_in_the_queue_is_not_stale(env):
     assert run(go()) == set()
 
 
-def test_with_no_open_work_a_stale_agent_does_not_make_the_home_card_wait(env, monkeypatch):
+def test_with_no_open_work_the_home_card_asks_to_stop_the_stale_run(env, monkeypatch):
     e = env
     monkeypatch.setattr(buildstart, "setup_text", lambda c, pid: None)  # a project whose checks can run
     e.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
     e.conn.commit()
-    idle = next_action.compute(e.conn, "demo", e.mgr)["action"]
+    tid = e.task()
+    e.conn.execute("UPDATE task SET status = 'done' WHERE project_id = 'demo' AND id = ?", (tid,))
+    e.conn.commit()
+    assert next_action.compute(e.conn, "demo", e.mgr)["action"]["title"].startswith("All quiet")
     ghost(e)
-    assert next_action.compute(e.conn, "demo", e.mgr)["action"] == idle
+    action = next_action.compute(e.conn, "demo", e.mgr)["action"]
+    assert (action["title"], action["screen"]) == ("A-05's run has no process. Stop it.", "runs")
+
+
+@pytest.mark.parametrize("where", ["live", "queue", "_starting"])
+def test_the_same_agent_id_in_another_project_does_not_hide_a_stale_one(env, where):
+    e = env
+    ghost(e)
+    other = SimpleNamespace(project_id="demo2", agent_id="A-05", run_id="A-05.1")
+    held = getattr(e.mgr, where)
+    held.append(other) if where == "queue" else held.__setitem__(("demo2", "A-05.1"), other)
+    seen = e.mgr.stale_agents(e.conn, "demo")
+    held.clear()
+    assert seen == {"A-05"}
 
 
 def test_the_home_card_does_not_count_a_stale_agent_as_working(env):
