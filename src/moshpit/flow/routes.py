@@ -11,11 +11,12 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, design, discovery, plan, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, plan, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
 from moshpit.flow.service import FlowService
+from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 
@@ -302,7 +303,9 @@ def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
 
 @router.post("/design/start", status_code=201, dependencies=PERSON)
 async def start_design(pid: str, request: Request):
-    return await _flow(request).start_design(pid)
+    flow = _flow(request)
+    async with autopilot.lock(flow, pid):
+        return await flow.start_design(pid)
 
 
 @router.get("/design")
@@ -348,13 +351,20 @@ def patch_comment(pid: str, uid: str, body: CommentStatus, request: Request, c: 
 @router.post("/design/request-changes", status_code=201, dependencies=PERSON)
 async def request_changes(pid: str, request: Request, body: ChangeRequest | None = None):
     """Send the open comments to the designer and start the next version."""
-    return await _flow(request).request_changes(pid, body.note if body else None)
+    flow = _flow(request)
+    async with autopilot.lock(flow, pid):
+        return await flow.request_changes(pid, body.note if body else None)
 
 
 @router.post("/design/approve", status_code=201)
 def approve_design(pid: str, request: Request, body: ApproveDesign | None = None, c: sqlite3.Connection = Conn):
     """Raise the phase exit gate of Design for a version (default: the latest)."""
-    return _flow(request).approve_design(c, pid, body.version if body else None)
+    out = _flow(request).approve_design(c, pid, body.version if body else None)
+    if out["outcome"] != "denied":  # a gate is raised: both design steps are answered
+        autopilot.clear(c, pid, "design")
+        autopilot.clear(c, pid, "design_gate")
+        c.commit()
+    return out
 
 
 # Build --------------------------------------------------------------------------------------
@@ -366,7 +376,9 @@ class PlanNote(BaseModel):
 @router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
-    return await _flow(request).start_planning(pid, note=body.note if body else None)
+    flow = _flow(request)
+    async with autopilot.lock(flow, pid):
+        return await flow.start_planning(pid, note=body.note if body else None)
 
 
 @router.put("/roadmap/{kind}/{target}/after")
@@ -496,14 +508,14 @@ def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn
 
 @router.get("/acceptance")
 def acceptance_list(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals}]}.
+    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals, warning}]}.
     status: writing | review | approved | skipped. totals: {pass, fail, not_run}, counted over the scenarios."""
     p = _proj(request, c, pid)
     data_dir = request.app.state.runs.data_dir
     items = [acceptance.item_view(c, data_dir, pid, r["item_id"]) for r in
              c.execute("SELECT item_id FROM scenario_set WHERE project_id = ? ORDER BY item_id", (pid,))]
     return {"enabled": acceptance.settings(p)["on"],
-            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals")} for i in items]}
+            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals", "warning")} for i in items]}
 
 
 @router.get("/acceptance/items/{item}")
@@ -542,6 +554,16 @@ def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqli
     Returns {item_id, status: "waived", decision}."""
     _proj(request, c, pid)
     return _flow(request).waive_acceptance(c, pid, item, body.note)
+
+
+@router.post("/acceptance/items/{item}/retry", status_code=202, dependencies=PERSON)
+async def acceptance_retry(pid: str, item: str, request: Request, c: sqlite3.Connection = Conn):
+    """A person starts the po-agent again on an item whose scenarios are not being written. Only from moshpit's own
+    UI. Returns {item_id}. Errors: NOT_WAITING, AGENT_BUSY, the code that refused the start (409)."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return await _flow(request).retry_scenarios(pid, item)
 
 
 class _FileStream(StreamingResponse):

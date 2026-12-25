@@ -4,6 +4,7 @@ take, and what it leaves alone. Real repos as in test_github_main.py. Keys and t
 import asyncio
 import os
 import sqlite3
+import subprocess
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -561,6 +562,21 @@ def test_a_task_merge_that_could_not_write_leaves_no_merge_behind(gate, monkeypa
     lock.unlink()
     assert merge_state(f.repo) == [] and run_git(f.repo, "rev-parse", "main") == main and f.task(tid)["status"] == "stuck"
     merge.require_checkout(str(f.repo), "main")  # the next merge can start
+
+
+def test_with_a_failing_git_status_the_merge_state_stays(g, monkeypatch):  # noqa: F811
+    """No list of changed files is not the same as no changed file."""
+    g.commit({"plan.md": "plan\n"})
+    g.on_github({"a.txt": "a\n"})
+    lock, real = locked_merge(monkeypatch, g.work), merge.git
+
+    def git(where, *args, **kw):
+        if args[0] == "status" and merge_state(where):
+            return subprocess.CompletedProcess(args, 128, "", "fatal: FAKE")
+        return real(where, *args, **kw)
+    monkeypatch.setattr(merge, "git", git)
+    assert g.take()["code"] == "MERGE_FAILED" and "MERGE_HEAD" in merge_state(g.work)
+    lock.unlink()
 
 
 def test_a_persons_merge_of_the_same_commit_is_not_undone(g, monkeypatch):  # noqa: F811
