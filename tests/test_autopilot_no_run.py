@@ -102,3 +102,22 @@ def test_the_queue_goes_on_when_a_count_cannot_be_stored(auto):
     assert mgr.queue
     release.set()
     f.until(lambda: not mgr.queue, "the queue went on")
+
+
+@pytest.mark.parametrize("drawn", [False, True])
+def test_a_designer_that_writes_no_handoff_note_is_stopped_and_judged(auto, drawn):
+    f = auto
+    f.sdk.contexts = [{"totalTokens": 90_000, "maxTokens": 100_000, "percentage": 90.0}]  # the context is full
+    asked = []
+
+    async def never_hands_off(client, text, tools):
+        asked.append(text)
+        if drawn and len(asked) == 1:
+            await draws(client, text, tools)
+
+    f.script.on["designer"] = never_hands_off
+    advance(f)
+    over(f)
+    assert len(asked) == 3 and status(f) == "stopped"  # the prompt and two requests for the note
+    assert len(tries(f)) == (0 if drawn else 1)
+    assert bool(f.sql("SELECT 1 FROM audit_event WHERE action = 'design version finished'")) is drawn

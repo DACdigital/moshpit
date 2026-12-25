@@ -2329,6 +2329,7 @@ class RunManager:
             else:
                 live.handoff_wanted = False
                 self._event(live, None, "error", {"kind": "handoff", "message": "no handoff note written"})
+                self._design_turn_over(live, settled, failed)  # no fresh run will come: the turn is judged
             return
         if live.role_id == "planner" and self.flow is not None and not live.lead:
             try:  # what was kept for the planner reaches this run before it may end

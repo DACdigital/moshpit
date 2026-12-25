@@ -124,3 +124,15 @@ def test_no_run_is_started_beside_one_that_is_counted_and_still_ending(auto, mon
         assert designers(f) == 1
     finally:
         release.set()
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE ended_at IS NOT NULL AND agent_id = (SELECT id FROM agent WHERE"
+                          " role_id = 'designer')"), "run ended")
+    again = threading.Event()
+
+    async def works(client, text, tools):
+        await hold_open(again)
+
+    f.script.on["designer"] = works
+    advance(f)
+    advance(f)  # the next try is at work: no third run
+    assert designers(f) == 2
+    again.set()
