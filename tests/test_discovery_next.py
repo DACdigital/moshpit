@@ -3,7 +3,6 @@
 Real app, fake SDK client. The agent texts are read where moshpit sends them (patched `_deliver` and `_ask_lead`).
 """
 
-import asyncio
 import itertools
 import re
 import threading
@@ -174,7 +173,7 @@ def svc(flow, monkeypatch):
     s = flow.c.app.state.flow
     s.sent, s.lead_texts = [], []
 
-    async def deliver(pid, role, text, *, fresh=True):
+    async def deliver(pid, role, text, *, fresh=True, person=False):
         s.sent.append((role, text))
 
     async def ask_lead(pid, text):
@@ -211,10 +210,10 @@ def test_a_guard_refuses_what_the_table_does_not_accept(flow, svc, monkeypatch):
     project_state(flow, stage="verdict")
     monkeypatch.setitem(ACCEPTS, "verdict_write", ("working",))
     with pytest.raises(GateError):
-        asyncio.run(svc.verdict_write(PID, "A-01", True, "s", []))
+        flow.c.portal.call(svc.verdict_write, PID, "A-01", True, "s", [])
     monkeypatch.setitem(ACCEPTS, "challenge_write", ("ready",))
     with pytest.raises(GateError):
-        asyncio.run(svc.challenge_write(PID, "A-01", "analyst", "t", "ok"))
+        flow.c.portal.call(svc.challenge_write, PID, "A-01", "analyst", "t", "ok")
     project_state(flow, stage="working")
     monkeypatch.setitem(ACCEPTS, "send_back", ())
     assert flow.post("/discovery/send-back", {"note": "x"}).status_code == 409
@@ -308,7 +307,7 @@ def test_ask_lead_giving_up_shows_lead_did_not_answer(flow, monkeypatch):
     s = flow.c.app.state.flow
     project_state(flow, stage="verdict", **DONE)
     make_lead_busy(s, monkeypatch)
-    asyncio.run(s._start_verdict(PID))
+    flow.c.portal.call(s._start_verdict, PID)
     assert project_state(flow)["lead_silent"] is True
     n = nxt(flow)
     assert n == {"actor": "human", "text": "Lead did not answer. Waiting for you: Send back or Sign", "can_act": True}
@@ -319,7 +318,7 @@ def test_a_verdict_asked_of_a_stopped_lead_waits_for_the_human(flow):
     s = flow.c.app.state.flow
     project_state(flow, stage="verdict", **DONE)
     flow.c.post("/v1/stop-all")
-    asyncio.run(s._start_verdict(PID))
+    flow.c.portal.call(s._start_verdict, PID)
     assert project_state(flow)["lead_silent"] is True and nxt(flow)["actor"] == "human"
 
 
@@ -330,7 +329,7 @@ def silent_verdict(f):
 
 def test_the_verdict_landing_clears_lead_did_not_answer(flow, svc):
     silent_verdict(flow)
-    asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
+    flow.c.portal.call(svc.verdict_write, PID, "A-01", True, "good", [])
     assert project_state(flow)["lead_silent"] is False
     assert nxt(flow)["text"] == "Waiting for you: Send back or Sign"
 
@@ -352,7 +351,7 @@ def test_a_rejected_gate_clears_lead_did_not_answer(flow, svc):
 
 def test_a_new_verdict_round_clears_lead_did_not_answer(flow, svc):
     silent_verdict(flow)
-    asyncio.run(svc._start_verdict(PID))
+    flow.c.portal.call(svc._start_verdict, PID)
     assert project_state(flow)["lead_silent"] is False and nxt(flow)["text"] != "Lead did not answer"
 
 
@@ -361,22 +360,22 @@ def test_a_new_verdict_round_clears_lead_did_not_answer(flow, svc):
 def test_discovery_ready_reply_names_who_acts_next(flow, svc):
     complete(flow)
     project_state(flow, stage="working")
-    reply = asyncio.run(svc.discovery_ready(PID, "A-01", "analyst", "done"))
+    reply = flow.c.portal.call(svc.discovery_ready, PID, "A-01", "analyst", "done")
     assert reply.endswith("Who acts next: Stuck: the architect is not running. Waiting for you: Send back or Sign.")
 
 
 def test_discovery_ready_reply_when_both_are_ready_names_the_challenge(flow, svc):
     complete(flow)
     project_state(flow, stage="working", architect_ready=True)
-    reply = asyncio.run(svc.discovery_ready(PID, "A-01", "analyst", "done"))
+    reply = flow.c.portal.call(svc.discovery_ready, PID, "A-01", "analyst", "done")
     assert reply.endswith("Who acts next: Analyst and architect challenging.")
 
 
 def test_challenge_write_replies_name_who_acts_next(flow, svc):
     project_state(flow, stage="challenge", ba_ready=True, architect_ready=True)
-    first = asyncio.run(svc.challenge_write(PID, "A-01", "analyst", "text", "ok"))
+    first = flow.c.portal.call(svc.challenge_write, PID, "A-01", "analyst", "text", "ok")
     assert first.endswith("Who acts next: Stuck: the architect is not running. Waiting for you: Send back or Sign.")
-    last = asyncio.run(svc.challenge_write(PID, "A-02", "architect", "text", "ok"))
+    last = flow.c.portal.call(svc.challenge_write, PID, "A-02", "architect", "text", "ok")
     assert last.endswith("Who acts next: Lead judging.")
 
 
@@ -390,10 +389,10 @@ def test_challenge_prompt_names_who_acts_next(flow, svc):
 def test_start_verdict_texts_name_the_lead(flow, svc):
     complete(flow)
     project_state(flow, stage="challenge", **DONE)
-    asyncio.run(svc.challenge_write(PID, "A-01", "analyst", "a", "ok"))
-    asyncio.run(svc.challenge_write(PID, "A-02", "architect", "b", "ok"))
+    flow.c.portal.call(svc.challenge_write, PID, "A-01", "analyst", "a", "ok")
+    flow.c.portal.call(svc.challenge_write, PID, "A-02", "architect", "b", "ok")
     svc.sent.clear()
-    asyncio.run(svc._start_verdict(PID))
+    flow.c.portal.call(svc._start_verdict, PID)
     assert sorted(r for r, _ in svc.sent) == BOTH
     for _, text in svc.sent:
         assert text.endswith("Who acts next: Lead judging.")
@@ -402,7 +401,7 @@ def test_start_verdict_texts_name_the_lead(flow, svc):
 
 def test_verdict_write_reply_names_the_human(flow, svc):
     project_state(flow, stage="verdict", **DONE)
-    reply = asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
+    reply = flow.c.portal.call(svc.verdict_write, PID, "A-01", True, "good", [])
     assert reply.endswith("Who acts next: Waiting for you: Send back or Sign.")
 
 
@@ -410,7 +409,7 @@ def test_verdict_write_reply_names_the_lead_in_autonomous_mode(flow, svc):
     complete(flow)
     assert flow.c.put(flow.p + "/autonomy", json={"autonomy": "autonomous"}).status_code == 200
     project_state(flow, stage="verdict", **DONE)
-    reply = asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
+    reply = flow.c.portal.call(svc.verdict_write, PID, "A-01", True, "good", [])
     assert flow.approvals("phase") and reply.endswith("Who acts next: Lead deciding the Discovery gate.")
     assert nxt(flow)["actor"] == "lead"
 
@@ -419,7 +418,7 @@ def test_verdict_write_reply_names_the_human_when_the_lead_could_not_sign(flow, 
     """Autonomous, but the documents are incomplete so no gate was raised: the human has the move."""
     assert flow.c.put(flow.p + "/autonomy", json={"autonomy": "autonomous"}).status_code == 200
     project_state(flow, stage="verdict", **DONE)
-    reply = asyncio.run(svc.verdict_write(PID, "A-01", True, "good", []))
+    reply = flow.c.portal.call(svc.verdict_write, PID, "A-01", True, "good", [])
     assert not flow.approvals("phase") and reply.endswith("Who acts next: Waiting for you: Send back or Sign.")
 
 
@@ -486,7 +485,7 @@ def test_next_action_and_the_discovery_view_agree_while_runs_start_and_end(flow,
 
 def test_the_reject_note_names_who_acts_next(flow, svc):
     project_state(flow, stage="working")
-    asyncio.run(svc._reject_notice(PID, "Fix it"))
+    flow.c.portal.call(svc._reject_notice, PID, "Fix it")
     assert sorted(r for r, _ in svc.sent) == BOTH
     for _, text in svc.sent:
         assert "Fix it" in text and text.endswith("Who acts next: Analyst and architect working.")

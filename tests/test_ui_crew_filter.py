@@ -6,15 +6,13 @@ installs chromium)."""
 
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
 
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -50,8 +48,6 @@ def _serve(tmp_path, states, retired=False):
     then has no crew at all."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
@@ -67,35 +63,26 @@ def _serve(tmp_path, states, retired=False):
         conn.commit()
     finally:
         conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    conn = db.connect(path)
-    try:
-        stage = {r["id"]: r["stage_name"] for r in
-                 conn.execute("SELECT id, stage_name FROM agent WHERE project_id = ? AND def_status != 'retired'",
-                              (DEMO_ID,))}
-        for aid in stage:
-            status, step = states.get(aid, ("done", None))
-            conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
-                         (status, step, db.now() if aid in states else None, DEMO_ID, aid))
-        conn.commit()
-    finally:
-        conn.close()
-    expected = {state: [] for state in STATES}
-    expected["All"] = sorted(stage.values())
-    expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in states)
-    for aid, name in stage.items():
-        if aid in states:
-            expected[BUCKET[states[aid][0]]].append(name)
-    yield f"http://127.0.0.1:{port}", expected
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        conn = db.connect(path)
+        try:
+            stage = {r["id"]: r["stage_name"] for r in
+                     conn.execute("SELECT id, stage_name FROM agent WHERE project_id = ? AND def_status != 'retired'",
+                                  (DEMO_ID,))}
+            for aid in stage:
+                status, step = states.get(aid, ("done", None))
+                conn.execute("UPDATE agent SET status = ?, step = ?, started_at = ? WHERE project_id = ? AND id = ?",
+                             (status, step, db.now() if aid in states else None, DEMO_ID, aid))
+            conn.commit()
+        finally:
+            conn.close()
+        expected = {state: [] for state in STATES}
+        expected["All"] = sorted(stage.values())
+        expected["Idle"] = sorted(name for aid, name in stage.items() if aid not in states)
+        for aid, name in stage.items():
+            if aid in states:
+                expected[BUCKET[states[aid][0]]].append(name)
+        yield base, expected
 
 
 @pytest.fixture

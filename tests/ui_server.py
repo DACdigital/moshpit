@@ -1,0 +1,73 @@
+"""Serve an app on a local port for a test.
+
+The port is bound once and the open socket goes to uvicorn, so no other process can take it in between.
+"""
+
+import contextlib
+import logging
+import socket
+import threading
+from collections.abc import Iterator
+
+import uvicorn
+
+from tests.waiting import until
+
+
+def bound_socket() -> socket.socket:
+    """A socket that holds a free local port from now on."""
+    sock = socket.socket()
+    try:
+        sock.bind(("127.0.0.1", 0))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+class _Errors(logging.Handler):
+    """The errors uvicorn logs: a failed app startup is only there, the exception it raises is a bare exit."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+@contextlib.contextmanager
+def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) -> Iterator[str]:
+    """Run `app` in a thread and give its base URL; on exit stop it. `sock` is a socket from `bound_socket`."""
+    sock = sock or bound_socket()
+    base = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    errors, raised = _Errors(), []
+    log = logging.getLogger("uvicorn.error")
+    log.addHandler(errors)  # after Config, which sets up logging anew
+
+    def run() -> None:
+        try:
+            server.run(sockets=[sock])
+        except BaseException as e:  # uvicorn ends a failed startup with SystemExit
+            raised.append(e)
+
+    thread = threading.Thread(target=run, daemon=True)
+    try:
+        try:
+            thread.start()
+            until(lambda: server.started or not thread.is_alive(), "the test server started",
+                  observe=lambda: f"started={server.started}")
+        finally:
+            log.removeHandler(errors)
+        if not server.started:
+            reason = "\n".join(errors.messages) or repr(raised[0] if raised else None)
+            raise AssertionError(f"the test server did not start: {reason}") from (raised[0] if raised else None)
+        yield base
+    finally:
+        server.should_exit = True
+        thread.join(join_timeout)
+        if not thread.is_alive():
+            sock.close()
+    if raised:
+        raise AssertionError(f"the test server failed: {raised[0]!r}") from raised[0]
