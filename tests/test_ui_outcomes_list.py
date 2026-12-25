@@ -79,9 +79,10 @@ def test_a_row_with_a_warning_shows_the_warning(browser, base_url, viewport):
         ctx.close()
 
 
-@pytest.mark.parametrize("item, action, detail, why", WARNINGS, ids=["restarted", "could-not-start"])
+@pytest.mark.parametrize("row", WARNINGS, ids=["restarted", "could-not-start"])
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
-def test_a_writing_row_shows_its_warning_without_the_button_wording(browser, base_url, viewport, item, why):
+def test_a_writing_row_shows_its_warning_without_the_button_wording(browser, base_url, viewport, row):
+    item, _, _, why = row  # the table also carries the audit action and detail the fixture inserts
     ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}/outcomes", viewport)
     try:
         shown = page.locator("main.content").inner_text()
