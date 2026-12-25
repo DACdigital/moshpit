@@ -1,8 +1,9 @@
 """Append-only audit log. Call record() inside the same transaction as the change."""
 
+import asyncio
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -54,7 +55,7 @@ def approved(decider_kind: str | None, decided_by: str | None) -> Iterator[None]
 @contextmanager
 def outside(caller: str) -> Iterator[None]:
     """The rows written inside come from a call of an outside agent: one that would be a person's is booked as
-    mcp/<caller>. Who decided stays in `detail.approved_by`. Work started inside drops the mark when the block ends."""
+    mcp/<caller>. Who decided stays in `detail.approved_by`. Work started inside drops the mark when the block ends, unless it was started with `lasting_task`."""
     holder = [caller]
     token = _outside.set(holder)
     try:
@@ -62,6 +63,22 @@ def outside(caller: str) -> Iterator[None]:
     finally:
         holder.clear()
         _outside.reset(token)
+
+
+def lasting_task(start: Callable[[], asyncio.Task]) -> asyncio.Task:
+    """The task that `start` makes, for a step that may go on after the call that asked for it: it has the caller's
+    mark until it ends."""
+    caller = _outside.get()
+    if not caller:
+        return start()
+    holder = [caller[0]]
+    token = _outside.set(holder)
+    try:
+        task = start()  # a task copies the context of its maker
+    finally:
+        _outside.reset(token)
+    task.add_done_callback(lambda _: holder.clear())
+    return task
 
 
 def words(decider_kind: str | None, decided_by: str | None, person: str) -> str:

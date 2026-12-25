@@ -248,7 +248,7 @@ class FlowService:
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         self._loop = asyncio.get_running_loop()
         with audit.approved(None, None):  # work started while a decision is carried out begins without its decider
-            t = stops.dated_task(coro, kills)
+            t = audit.lasting_task(lambda: stops.dated_task(coro, kills))
         self.background.add(t)
         if step:  # first: once `background` is empty, what was refused is stored
             t.add_done_callback(lambda done: self._keep_refused(done, *step))
