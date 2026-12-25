@@ -3,6 +3,7 @@
 from moshpit import stops
 from moshpit.gates import approvals
 from tests.test_ask_batch import PLAN1, build, item, start  # noqa: F401  (build is a fixture)
+from tests.test_po import asker
 
 TOLD = "told the lead of a late answer"
 DUE = "late answer for the lead"
@@ -121,17 +122,12 @@ def test_a_stopped_project_keeps_the_notice_for_later(build):
     assert len(notices(f)) == 1
 
 
-def test_a_question_the_run_waits_for_tells_the_lead_nothing(build):
+def test_a_question_that_is_not_one_of_a_list_tells_the_lead_nothing(build):
     f = build
-
-    async def asks(client, text, tools):
-        if text.startswith("Task"):
-            await tools.ask("Which port?", ["80", "8080"], "80", "how")
-
-    f.script.on["backend-dev"] = asks
+    f.script.on["backend-dev"] = asker(False, kind="how")  # goes on with "Yes, ..."; only list answers are followed up
     f.plan_and_approve_specs(PLAN1)
     f.ok(f.post("/build/dispatch"))
     q = f.until(lambda: f.get("/inbox").json()["questions"], "asked")[0]
-    f.ok(f.decide(q["id"], "answer", answer="8080"))
+    f.ok(f.decide(q["id"], "answer", answer="No"))
     settled(f)
     assert rows(f, DUE) == []
