@@ -110,7 +110,7 @@ def test_a_pull_request_that_a_person_closed_is_named_and_not_asked_for_again(p,
     assert p.ready() is None and readies(p.gh) == 1
     assert p.conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == rows
     assert [n["text"] for n in p.notes()] == [
-        "The pull request is closed on GitHub. moshpit does not open another one or change this one."]
+        "The pull request is closed on GitHub. moshpit does not open another one or change this one. If you open it again, mark it ready there."]
 
 
 WHY = {
