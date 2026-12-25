@@ -16,7 +16,7 @@ from tests.conftest import run_git
 from tests.test_merge_guard import FILE, commit
 from tests.test_ui_sign_checks import DIST, browser  # noqa: F401  (fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, wait_for_frame
 from tests.waiting import until
 
 ROLE = ".moshpit/roles/backend-dev.md"
@@ -92,6 +92,7 @@ def test_the_card_shows_the_changed_lines_as_plain_text(browser, served, tmp_pat
     page = browser.new_page(viewport=SIZES[size])
     try:
         page.goto(f"{url}/#/p/{DEMO_ID}/approvals")
+        wait_for_frame(page)
         page.locator("article.pass", has_text="Merge task T-2").get_by_role("button", name="Approve").click()
         card = page.locator("article.pass", has_text="needs a new approval")
         diff = card.locator("pre.diff")
@@ -120,6 +121,7 @@ def test_a_line_that_is_left_out_is_announced_next_to_approve(browser, served, t
     page = browser.new_page(viewport=SIZES[size])
     try:
         page.goto(f"{url}/#/p/{DEMO_ID}/approvals")
+        wait_for_frame(page)
         page.locator("article.pass", has_text="Merge task T-2").get_by_role("button", name="Approve").click()
         card = page.locator("article.pass", has_text="needs a new approval")
         note = card.locator(".note", has_text="Some lines are not shown")
@@ -145,6 +147,7 @@ def test_the_card_names_the_setup_files_and_says_why_a_person_must_look(browser,
     page = browser.new_page(viewport=SIZES[size])
     try:
         page.goto(f"{url}/#/p/{DEMO_ID}/approvals")
+        wait_for_frame(page)
         page.locator("article.pass", has_text="Merge task T-2").get_by_role("button", name="Approve").click()
         card = page.locator("article.pass", has_text="needs a new approval")
         card.wait_for()
@@ -168,12 +171,14 @@ def test_a_refused_merge_is_shown_and_can_be_retried(browser, served, tmp_path, 
     page = browser.new_page(viewport=SIZES[size])
     try:
         page.goto(f"{url}/#/p/{DEMO_ID}{screen}")
+        wait_for_frame(page)
         card = page.locator("article.pass", has_text="Merge task T-2")
         card.get_by_role("button", name="Approve").click()
         note = card.get_by_role("alert").filter(has_text="approved, but not merged")
         note.wait_for()
         assert "cart.txt" in note.inner_text() and str(repo) not in note.inner_text()
         page.reload()
+        wait_for_frame(page)
         note.wait_for()
         button = card.get_by_role("button", name="Retry merge")
         button.scroll_into_view_if_needed()
