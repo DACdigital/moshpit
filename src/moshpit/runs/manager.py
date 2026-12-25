@@ -507,6 +507,7 @@ class _Live:
     last_event: float = 0.0  # the manager's clock at the last worker event, send or end of a wait
     open_calls: dict[str, tuple[str, float]] = field(default_factory=dict)  # tool call id -> (tool, since)
     silent_note: str = ""  # why the watch ended it
+    worked: bool = False  # this turn has a tool call or an answer
     local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
 
     @property
@@ -615,6 +616,7 @@ class RunManager:
         self.lead_exit_hook: Callable | None = None  # async (project, run, reason); the LeadAgent restarts the lead
         # (project, stopped=, dropped=): a lead ended or was dropped and no lead is left or on its way
         self.lead_gone_hook: Callable = lambda project_id, **how: None
+        self.lead_worked_hook: Callable = lambda project_id: None  # the lead finished a turn in which it did something
         self._restarting: dict[str, str] = {}  # exit hook key -> project, while the hook may still start a new lead
         self._closing = False  # the server is stopping: the next start looks at what the lead runs left
 
@@ -1999,6 +2001,10 @@ class RunManager:
             live.open_calls.pop(str(ev.data.get("id")), None)
         elif ev.kind == "turn_end":
             live.open_calls.clear()
+            if live.lead and live.worked and not ev.data.get("is_error") and not live.exit_reason:
+                self.lead_worked_hook(live.project_id)
+            live.worked = False
+        live.worked = live.worked or ev.kind in ("tool_call", "assistant_text")
 
     def _restart_clock(self, live: _Live) -> None:
         live.last_event = self._clock()

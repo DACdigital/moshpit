@@ -1,0 +1,124 @@
+"""A lead that goes silent is stopped and started again, but not for ever: after 3 starts in 4 hours the person is
+told and has to start it. A turn in which the lead did something, or a person's start, begins the count again."""
+
+import asyncio
+
+import pytest
+
+from moshpit.api import project_detail
+from moshpit.lead import SILENT_GAVE_UP
+from moshpit.workers import claude
+from tests.fakes import init_msg, result_msg, text_msg
+from tests.test_lead import env  # noqa: F401  (env is a fixture)
+from tests.test_lead_run_ended import wire
+
+LEAD = "A-01"
+
+
+@pytest.fixture(autouse=True)
+def short_grace(monkeypatch):
+    monkeypatch.setattr(claude, "STOP_GRACE_S", 0.1)  # the fake CLI never ends an interrupted turn
+
+
+def silent_lead(env, answers=0):
+    """Each lead run answers `answers` turns, then says nothing more."""
+    left = {}
+
+    async def behavior(client, text):
+        yield init_msg()
+        left.setdefault(client, answers)
+        if left[client]:
+            left[client] -= 1
+            yield text_msg("on it")
+            yield result_msg()
+            return
+        await asyncio.Event().wait()
+
+    env.sdk.behavior = behavior
+
+
+def runs(env):
+    return [r["id"] for r in env.q("SELECT id FROM run WHERE agent_id = ? ORDER BY rowid", LEAD)]
+
+
+def line(env):
+    return project_detail(env.conn, "demo", env.mgr.data_dir, env.mgr)["stopped"]
+
+
+async def go_silent(env):
+    """35 quiet minutes: the watch stops the live lead, and its restart, if any, comes up."""
+    n = len(runs(env))
+    env.now += 35 * 60
+    await env.mgr.end_silent()
+    await env.until(lambda: env.run(runs(env)[n - 1])["status"] != "running" and not env.mgr._restarting,
+                    what="the silent lead ended")
+    await env.settle()
+
+
+def started(env, **kw):
+    lead = wire(env, auto_start=True, clock=lambda: env.now, **kw)
+    lead.restart_base_s = 0.0
+    return lead
+
+
+def test_a_lead_that_stays_silent_is_not_restarted_for_ever(env):  # noqa: F811
+    silent_lead(env)
+
+    async def go():
+        lead = started(env)
+        await lead.ensure("demo")
+        await env.settle()
+        for _ in range(3):
+            assert line(env) is None
+            await go_silent(env)
+        assert len(runs(env)) == 4
+        await go_silent(env)
+        given_up = len(runs(env)), line(env)
+        await lead.ensure("demo", manual=True)
+        await env.settle()
+        after = line(env)
+        await go_silent(env)  # a person's start: the count began again
+        more = len(runs(env))
+        await env.mgr.stop_all()
+        return given_up, after, more
+
+    given_up, after, more = asyncio.run(go())
+    assert given_up == (4, SILENT_GAVE_UP)
+    assert after is None and more == 6
+
+
+def test_a_lead_that_worked_in_between_starts_the_silent_count_new(env):  # noqa: F811
+    silent_lead(env, answers=1)
+
+    async def go():
+        lead = started(env)
+        env.mgr.lead_worked_hook = lead.lead_worked
+        await lead.ensure("demo")
+        await env.settle()
+        for _ in range(5):  # every run answers its first message, then hangs on the next one
+            await env.mgr.send_message("demo", runs(env)[-1], "next")
+            await env.settle()
+            await go_silent(env)
+        n = len(runs(env))
+        await env.mgr.stop_all()
+        return n
+
+    assert asyncio.run(go()) == 6
+    assert line(env) is None
+
+
+def test_silent_ends_older_than_four_hours_do_not_count(env):  # noqa: F811
+    silent_lead(env)
+
+    async def go():
+        lead = started(env)
+        await lead.ensure("demo")
+        await env.settle()
+        for _ in range(5):
+            env.now += 4 * 3600
+            await go_silent(env)
+        n = len(runs(env))
+        await env.mgr.stop_all()
+        return n
+
+    assert asyncio.run(go()) == 6

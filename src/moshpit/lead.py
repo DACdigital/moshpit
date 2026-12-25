@@ -7,6 +7,8 @@ lead never answered to the human once the project's `lead.answer_timeout_min` ha
 
 import asyncio
 import contextlib
+import json
+import sqlite3
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -40,6 +42,23 @@ class _Session:
 STOPPING_WAIT_S = 10.0  # longer than a stop waits for the turn to end
 
 
+SILENT_GAVE_UP = ("The lead stopped: it showed no sign of life again and again, so moshpit did not start it again. "
+                  "Press Start the lead on the project page.")
+
+
+def silent_give_up_line(conn: sqlite3.Connection, project_id: str) -> str | None:
+    """What to tell the person while moshpit has given up on a silent lead and no lead run came after, else None."""
+    r = conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'gave up restarting lead'"
+                     " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+    if not r or json.loads(r["detail"]).get("reason") != "silent":
+        return None
+    later = conn.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                         " JOIN project p ON p.id = r.project_id WHERE r.project_id = ? AND a.role_id = p.lead_role"
+                         " AND r.rowid > (SELECT rowid FROM run WHERE project_id = r.project_id AND id = ?)",
+                         (project_id, r["object_id"])).fetchone()
+    return None if later else SILENT_GAVE_UP
+
+
 class LeadAgent:
     def __init__(self, get_mgr: Callable[[], RunManager], db_path: Path | str, bus: EventBus, *,
                  auto_start: bool = False, daily_s: float = DAY_S, tick_s: float = 60.0,
@@ -60,16 +79,25 @@ class LeadAgent:
         self._handoffs: dict[str, list[float]] = defaultdict(list)
         self._timeout_audited: dict[str, set[str]] = defaultdict(set)  # answer-timeout fallbacks audited per project
         self.restart_base_s, self.restart_window_s, self.max_restarts = 10.0, 1800.0, 3
+        self._silent_restarts: dict[str, list[float]] = defaultdict(list)
+        self.silent_window_s = 4 * 3600.0  # a silent lead takes 30 minutes to be stopped: a window of its own
 
     # crash restart ---------------------------------------------------------------------------
 
+    def lead_worked(self, project_id: str) -> None:
+        """A lead that did something in between is not stuck in a silent loop: the silent count starts new."""
+        self._silent_restarts.pop(project_id, None)
+
     async def on_lead_exit(self, project_id: str, run_id: str, reason: str) -> bool:
         """The lead run failed (crash, error). Start a fresh lead with a new digest, after a backoff.
-        At most `max_restarts` in `restart_window_s`; after that the human must start it."""
+        At most `max_restarts` in `restart_window_s` (`silent_window_s` for a silent lead, which is counted apart);
+        after that the human must start it."""
         if not self.auto_start:
             return False
         now = self.clock()
-        recent = [t for t in self._restarts[project_id] if now - t < self.restart_window_s]
+        restarts, window = (self._silent_restarts, self.silent_window_s) if reason == "silent" \
+            else (self._restarts, self.restart_window_s)
+        recent = [t for t in restarts[project_id] if now - t < window]
         conn = db.connect(self.db_path)
         try:
             if len(recent) >= self.max_restarts:
@@ -79,7 +107,7 @@ class LeadAgent:
                 return False
         finally:
             conn.close()
-        self._restarts[project_id] = [*recent, now]
+        restarts[project_id] = [*recent, now]
         await asyncio.sleep(self.restart_base_s * 2 ** len(recent))
         ensured = await self._ensure_unasked(project_id)
         if ensured is None:  # stopped during the backoff, or before it
@@ -119,6 +147,7 @@ class LeadAgent:
         person asked, which also lifts a stop."""
         mgr = self.get_mgr()
         if manual:  # a lead a stop is ending is not a lead: wait for its end, then start a fresh one
+            self.lead_worked(project_id)  # a person's start gets the full count again
             loop = asyncio.get_running_loop()
             end = loop.time() + STOPPING_WAIT_S
             while mgr.lead_stopping(project_id):

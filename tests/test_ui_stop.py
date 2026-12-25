@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from moshpit import db
+from moshpit import audit, db
 from moshpit.gates import approvals
 from moshpit.runs import manager
 from moshpit.workers.base import AuthStatus
@@ -286,5 +286,23 @@ def test_a_silent_run_says_since_when_and_keeps_its_controls(browser, server, tm
         page.get_by_text("moshpit stops the run after 30 minutes without one").wait_for()
         assert page.get_by_role("button", name="Interrupt").is_enabled()
         page.screenshot(path=str(tmp_path / "silent-run.png"))
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_the_home_page_says_that_a_silent_lead_was_given_up(browser, server, tmp_path, size):  # noqa: F811
+    base, e, _, _ = server
+    e.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
+                   " VALUES ('demo', 'A-01.1', 'u-lead', 'A-01', 'build', 'failed', ?, ?, ?)", (db.now(),) * 3)
+    audit.record(e.conn, "demo", "gave up restarting lead", "run", "A-01.1", {"reason": "silent", "restarts": 3},
+                 actor_type="moshpit", actor_id="moshpit")
+    e.conn.commit()
+    page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+    try:
+        page.goto(f"{base}/#/p/demo")
+        page.get_by_text("The lead stopped: it showed no sign of life").wait_for()
+        assert page.get_by_role("button", name="Start the lead").is_enabled()
+        page.screenshot(path=str(tmp_path / "lead-given-up.png"))
     finally:
         close_page(page)
