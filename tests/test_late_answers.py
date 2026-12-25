@@ -54,6 +54,7 @@ def test_the_suggestion_with_a_note_is_told_with_the_note(build):
 
 def test_the_leads_own_answer_is_not_told_back_to_it(build):
     f = build
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "autonomous"}))  # a "how" question is then the lead's
     q = start(f, batch=ASKED)[0]
     with f.c.app.state.flow.conn() as c:
         lead = c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'").fetchone()["id"]

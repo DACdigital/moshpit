@@ -3299,7 +3299,7 @@ class FlowService:
             row = c.execute("SELECT agent_id, run_id FROM approval WHERE project_id = ? AND id = ?",
                             (p["id"], kw["approval_id"])).fetchone()
         title = cut_words(" ".join((d["question"] or "").split()), 120, d["id"])
-        title += f". Answer{' (a decision of the person)' if d['by'] == 'human' else ''}: " + _cut_answer(
+        title += f". Answer{' (a decision of the person)' if d['by'].startswith('human,') else ''}: " + _cut_answer(
             d["answer"], d["id"], "ask the same question with moshpit_ask_po")
         skip = {row["agent_id"]} if row and row["agent_id"] else set()
         skip_runs = {row["run_id"]} if row and row["run_id"] else set()
