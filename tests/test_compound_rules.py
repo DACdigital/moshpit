@@ -415,3 +415,38 @@ def test_a_command_word_that_cannot_be_named_is_not_auto_beside_a_stricter_rule(
     assert _mode(policy, command, "autonomous") in ("lead", "deny")
     assert _mode(_policy(("auto", "Bash")), command) == "auto"
     assert _mode(policy, "[ -f x ] && git add x") == "auto"  # a test bracket is a name like any other
+
+
+# A wider `auto` rule holds beside a stricter one only when the command word of every part is certain.
+UNCERTAIN = [
+    "{cat,x}", "ca{t,}", "{fd}>z cat y", "coproc X { cat y; }", "coproc X while cat y; do x; done",
+    "function f { cat y; }; f",
+    "eval cat y", "builtin eval cat y", "trap cat EXIT", "builtin <f - cat y", "alias a=cat", "source x", ". ./x",
+    "env -u X cat y", "nice -n 5 cat y", "timeout -s KILL 5 cat y", "exec -a n cat y", "env - cat y",
+    "bash -lc cat", "sh -ec cat", "sh -c - cat", "sh -c '$x y'", "/usr/bin/env -u X cat y",
+    "x=cat; git add \\ #; $x y", "x=cat; git add \\ # > z; $x y", "git add x; git add \\ #; =cat y",
+    "if [[ -n x ]] cat y", "[ -n x ] cat y",
+]
+COMMON = ["for f in *; do git add $f; done", "[ -f x ] && npm test", "X=1 npm test 2>&1 | tail -5", "./run.sh",
+          "! grep -q x f", "git add x && git commit -m 'a # b'", "sh -c 'git add x'", "timeout 5 npm test",
+          "git add x\\ ", "git add x\\ ; git add y"]
+
+
+@pytest.mark.parametrize("command", UNCERTAIN)
+def test_an_uncertain_command_word_is_not_auto_beside_a_stricter_rule(command):
+    policy = _policy(("auto", "Bash"), ("deny", "Bash(cat*)"))
+    for checked in (policy, Policy(rules=[policy.rules[1]], default_mode="auto")):
+        assert _mode(checked, command) in ("human", "deny")
+        assert _mode(checked, command, "autonomous") in ("lead", "deny")
+
+
+@pytest.mark.parametrize("command", ["/bin/cat y", "git add x && /usr/bin/cat y", "! 2> \\ # cat y", "sh -c '/bin/cat y'"])
+def test_a_deny_rule_finds_a_name_behind_a_path_or_an_escaped_blank(command):
+    assert _mode(_policy(("auto", "Bash"), ("deny", "Bash(cat*)")), command) == "deny"
+    # only what restricts looks behind a path: no `auto` pattern gets wider
+    assert _mode(_policy(("auto", "Bash(cat*)")), command) == "human"
+
+
+@pytest.mark.parametrize("command", COMMON)
+def test_common_commands_stay_auto_beside_a_deny_rule(command):
+    assert _mode(_policy(("auto", "Bash"), ("deny", "Bash(cat*)")), command) == "auto"

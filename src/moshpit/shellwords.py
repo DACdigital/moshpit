@@ -16,6 +16,8 @@ _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")  # also `X+=
 _KEYWORDS = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc", "noglob", "nocorrect", "-"}
 _REDIRECT_OPERATOR = re.compile(r"[<>&|]*[<>][<>&|]*")
 _SHELLS = {"sh", "bash", "zsh", "dash"}
+_NAME = re.compile(r"[A-Za-z0-9_./][A-Za-z0-9_./+-]*")  # a command word that is what it says
+_RUNS_ITS_ARGUMENTS = {"eval", "builtin", "trap", "function", "alias", "source", ".", "coproc"}  # or defines a command
 _PUNCTUATION = ";&|()<>\n"
 # The operators inside one run of punctuation: redirections first, so `>&` and `>|` do not split a command.
 _OPERATORS = re.compile(r"<<<|<<-?|&>>|&>|>>|>&|<&|>\||<>|[<>]|&&|\|\||\|&|;;|[;&|()\n]")
@@ -141,10 +143,10 @@ class _LinearShlex(shlex.shlex):
         return None if result is None else str(result)
 
 
-def _lex(text: str) -> list[str]:
+def _lex(text: str, *, comments: bool = True) -> list[str]:
     """The words and operators of `text`. shlex gives adjacent operators as one token (`;\\n`), so those are cut
-    apart here. Raises ValueError on an open quote."""
-    lx = _LinearShlex(strip_comments(text), posix=True, punctuation_chars=_PUNCTUATION)
+    apart here. comments=False: `text` is known to hold none. Raises ValueError on an open quote."""
+    lx = _LinearShlex(strip_comments(text) if comments else text, posix=True, punctuation_chars=_PUNCTUATION)
     lx.commenters = ""
     lx.whitespace = " \t\r"
     lx.whitespace_split = True
@@ -212,18 +214,31 @@ def simple_commands(command: str, _depth: int = 0) -> list[list[str]]:
     return out
 
 
-def command_strings(command: str) -> list[str]:
-    """Each simple command as text, as written and without leading wrappers, for pattern matching."""
-    out: list[str] = []
+def _part_words(part: str) -> list[str]:
+    """The words of a part that `read_strictly` cut: it holds no comment, separator or heredoc."""
+    if (len(part) - len(part.rstrip("\\"))) % 2:
+        part += " "  # the reader trims blanks, also one that was escaped
+    return _lex(part, comments=False)
+
+
+def command_strings(command: str, _depth: int = 0) -> list[str]:
+    """Each simple command as text, as written and without leading wrappers, for pattern matching. The parts are those
+    of `read_strictly`; for text it cannot read, those a loose split finds."""
+    read = read_strictly(command)
     try:
-        parsed = simple_commands(command)
+        parsed = simple_commands(command) if read is None else [_part_words(p) for p in read.parts]
     except CommandTooLong:
         return []  # nothing to match: no rule covers a command that is not parsed
+    out: list[str] = []
     for words in parsed:
-        for form in (words, _unwrap(words)):
+        inner = _unwrap(words)
+        for form in (words, inner):
             s = " ".join(form)
             if s and s not in out:
                 out.append(s)
+        if read is not None and _depth < 3 and len(inner) >= 3 and inner[0].rsplit("/", 1)[-1] in _SHELLS \
+                and inner[1] == "-c":
+            out.extend(s for s in command_strings(inner[2], _depth + 1) if s not in out)
     return out
 
 
@@ -401,11 +416,30 @@ def loose_pieces(command: str) -> list[str]:
     return [p for piece in _LOOSE_CUT.split(command.replace("\\\n", "")) if (p := piece.strip())]
 
 
-def unnamed_command(command: str) -> bool:
-    """True when some command word is made by the shell (`$x`, `=name`, a glob): no rule can name it."""
-    try:
-        parsed = simple_commands(command)
-    except CommandTooLong:
-        return True
-    return any(w[0] not in ("[", "[[") and (w[0].startswith("=") or any(c in w[0] for c in "$*?[`"))
-               for words in parsed if (w := _unwrap(words)))
+def certain_commands(command: str, _depth: int = 0) -> bool:
+    """True when the command word of every part is known to name what runs, so that a rule can be matched against it.
+    A positive list: whatever is not plainly a name is not certain."""
+    read = read_strictly(command)
+    return read is not None and all(_certain(_part_words(p), _depth) for p in read.parts)
+
+
+def _certain(words: list[str], depth: int) -> bool:
+    rest = _unwrap(words)
+    dropped = words[:len(words) - len(rest)]
+    if "coproc" in dropped or any(w in _WRAPPERS | {"timeout"} and after.startswith("-")
+                                  for w, after in zip(dropped, dropped[1:] + rest[:1], strict=False)):
+        return False  # it may name the job, or take the next word as the value of an option
+    if not rest:
+        return True  # assignments and redirections only
+    word = rest[0]
+    if word in ("[", "[["):
+        return rest[-1] == {"[": "]", "[[": "]]"}[word]  # zsh reads a command after the closing bracket
+    name = word.rsplit("/", 1)[-1]
+    if not _NAME.fullmatch(word) or name in _RUNS_ITS_ARGUMENTS | _WRAPPERS:
+        return False
+    if name in _SHELLS:
+        if any(w.startswith(("-", "+")) and w != "-c" for w in rest[1:]):
+            return False
+        if len(rest) >= 3 and rest[1] == "-c":
+            return depth < 3 and certain_commands(rest[2], depth + 1)
+    return True

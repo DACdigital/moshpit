@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 
-from moshpit.shellwords import command_strings, covered_parts, is_compound, loose_pieces, read_strictly, unnamed_command
+from moshpit.shellwords import certain_commands, command_strings, covered_parts, is_compound, loose_pieces, read_strictly
 
 # Stricter first: deny > human > lead > reviewer > auto.
 STRICTNESS = {"deny": 4, "human": 3, "lead": 2, "reviewer": 1, "auto": 0}
@@ -57,10 +57,11 @@ def _tool(action: str) -> str:
 
 
 def match_action(pattern: str, action: str | None, *, whole_text: bool = False,
-                 commands: Callable[[str], list[str]] | None = None) -> bool:
+                 commands: Callable[[str], list[str]] | None = None, behind_path: bool = False) -> bool:
     """Claude Code permission syntax. `Bash` matches any Bash call, `Bash(git push*)` uses * wildcards.
     whole_text: also match the full text as before (deny rules use it, so they never match less).
-    commands: `command_strings`, or a cache of it for a caller that asks about one text many times."""
+    commands: `command_strings`, or a cache of it for a caller that asks about one text many times.
+    behind_path: `/bin/rm x` also matches as `rm x` (rules that restrict)."""
     if action is None:
         return False
     if "(" not in pattern:
@@ -70,7 +71,11 @@ def match_action(pattern: str, action: str | None, *, whole_text: bool = False,
         # match each simple command, not the whole text, so a heredoc body or a quoted message
         # cannot trigger a rule, and `cd x && git push` still meets the `git push` rule.
         inner = _inner_glob(pattern)
-        if any(_glob_fullmatch(inner, c) for c in (commands or command_strings)(action[len("Bash("):-1])):
+        found = (commands or command_strings)(action[len("Bash("):-1])
+        if behind_path:
+            found = [*found, *(f"{name.rsplit('/', 1)[-1]}{gap}{rest}" for name, gap, rest in (c.partition(" ") for c in found)
+                               if "/" in name)]
+        if any(_glob_fullmatch(inner, c) for c in found):
             return True
         if whole_text or any(sep in pattern for sep in ("&&", "||", ";", "|")):
             return whole
@@ -152,7 +157,8 @@ def _resolve_one(policy: Policy, rules: list[Rule], role: str | None, action: st
         pattern = r.action_pattern or ""
         if r.mode == "auto" and written is not None and "(" in pattern:
             return _tool(pattern) == "Bash" and _allow_fullmatch(_inner_glob(pattern), written)
-        return match_action(pattern, action, whole_text=r.mode == "deny", commands=commands)
+        return match_action(pattern, action, whole_text=r.mode == "deny", commands=commands,
+                            behind_path=r.mode != "auto")
 
     steps = (
         (1, [r for r in rules if r.role_id and r.role_id == role and r.action_pattern and hit(r)]),
@@ -197,7 +203,8 @@ def _resolve(policy: Policy, gate: str, role: str | None, action: str | None) ->
         found = [one(rules, f"Bash({p})", p) for p in parts]
         # a rule that only the whole text matches, such as one that spans two parts
         spanning = [r for r in stricter if r.action_pattern and not any(
-            match_action(r.action_pattern, f"Bash({p})", whole_text=r.mode == "deny", commands=commands) for p in parts)]
+            match_action(r.action_pattern, f"Bash({p})", whole_text=r.mode == "deny", commands=commands,
+                         behind_path=r.mode != "auto") for p in parts)]
         hit = one(spanning, action)
         if hit[1] in (1, 2):
             found.append(hit)
@@ -212,14 +219,14 @@ def _resolve(policy: Policy, gate: str, role: str | None, action: str | None) ->
                 found.append(hit)
     if read is None:
         found.extend(hit for p in dict.fromkeys(loose_pieces(text)) if (hit := one(deny, f"Bash({p})"))[1] in (1, 2))
-    if read is None or unnamed_command(text):
+    if not certain_commands(text):
         found.extend(_floor(rules, role, exact=bool(exact)))
     return max(found, key=lambda f: STRICTNESS[f[0]])
 
 
 def _floor(rules: list[Rule], role: str | None, *, exact: bool) -> list[tuple[str, int, str | None]]:
-    """For text that cannot be read for certain, or with a command word the shell makes: while a stricter Bash rule applies to the role, no wider rule makes the
-    command `auto`."""
+    """For text that cannot be read for certain, or with a command word that is not certain: while a stricter Bash
+    rule applies to the role, no wider rule makes the command `auto`."""
     guarded = any(r.mode != "auto" and r.action_pattern and _tool(r.action_pattern) == "Bash"
                   and r.role_id in (None, role) for r in rules)
     # an exact rule skips it: a person wrote the whole text (a deny rule on a piece of it still holds)
