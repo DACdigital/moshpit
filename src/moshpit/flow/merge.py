@@ -206,19 +206,30 @@ class MergeStopped(Exception):
         self.files, self.cause = files, cause
 
 
+def _undo_merge(repo: str) -> None:
+    """Undo the merge that moshpit's own call began. While another git holds the index, git 2.43 writes the merge state,
+    changes no file and ends, and the abort cannot run either: then only the state goes. With files changed it stays: it
+    tells the person what they are."""
+    if git_bytes(repo, "merge", "--abort").returncode != 0:
+        r = git(repo, "status", "--porcelain", "--untracked-files=no", check=False)
+        if r.returncode == 0 and not r.stdout.strip():
+            git_bytes(repo, "merge", "--quit")
+
+
 def merge_checked(repo: str, main: str, sha: str, seen: merge_guard.Preview, *how: str) -> str:
     """`git merge <how> <sha>` into the checked out main, whose result must be the one the guard looked at (`seen`). The
     one merge call of moshpit. Returns main's new commit. Raises MergeStopped, and GateError when main is not, or not
     for sure, what was checked. Call it under REPO_LOCK, after `require_checkout`. Only a merge that this call started is
     undone. Output is read as bytes: a file name need not be text."""
     _refuse_commondir(repo)  # again: the preview takes a while
+    started = not os.path.lexists(os.path.join(repo, ".git", "MERGE_HEAD"))  # else a person did, a moment ago
     r = git_bytes(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost",
                   "-c", f"branch.{main}.mergeOptions=", "merge", *how, sha)  # an option like `-s ours` would drop content
     if r.returncode != 0:
         _refuse_commondir(repo)  # git may have failed because of the file: say so, and leave the task in review
         files = git_bytes(repo, "diff", "--name-only", "-z", "--diff-filter=U").stdout.decode(errors="replace").split("\0")
-        if head(repo, "MERGE_HEAD") == sha:  # else it is a merge of a person
-            git_bytes(repo, "merge", "--abort")
+        if started and head(repo, "MERGE_HEAD") == sha:  # else it is a merge of a person
+            _undo_merge(repo)
         out = (r.stderr + b"\n" + r.stdout).decode(errors="replace")
         lines = [ln for ln in out.splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
         cause = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
