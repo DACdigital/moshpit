@@ -397,7 +397,7 @@ def two_rejections_while_the_slot_is_taken(f):
     f.ok(f.post("/planning/start"), 201)
     f.until(ended(f, "planner", 1), "planner run ended")
     free = held_slot(f)
-    for q, answer in zip(sorted(open_questions(f), key=lambda a: a["payload"]["number"]), ("NOTE-ONE", "NOTE-TWO")):
+    for q, answer in zip(sorted(open_questions(f), key=lambda a: a["payload"]["number"]), ("NOTE-ONE", "NOTE-TWO"), strict=True):
         f.ok(f.decide(q["id"], "answer", answer=answer))
     f.until(lambda: len(kept(f)) == 2, "both are kept")
     return prompts, free
