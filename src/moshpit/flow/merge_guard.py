@@ -270,13 +270,17 @@ def since_review(repo: Path | str, main_sha: str, reviewed: str | None, head: st
         if not reviewed:
             raise GateError(409, "MERGE_CHECK_ERROR", "the reviewed commit is not stored")
         base = _read(repo, "merge-base", main_sha, head)[1].decode().strip()
-        before = preview(repo, base, reviewed).tree
+        merged = preview(repo, base, reviewed)
+        before = merged.tree
         changes = _changes(repo, before, head)
         diff, cut, hidden = _diff(repo, before, head, changes)
     except GateError:
         return {"since_review": {"unknown": True, "reviewed": reviewed}}
-    return {"since_review": {"files": _names(changes), "diff": diff, "cut": cut, "hidden": hidden,
-                             "reviewed": reviewed}} if changes else {}
+    if not changes and not merged.conflict:
+        return {}
+    # git can leave one side of a conflict in place, without marks: whoever took that side has decided it all the same
+    return {"since_review": {"files": _names(changes) or display_keys(merged.files), "diff": diff, "cut": cut,
+                             "hidden": hidden, "reviewed": reviewed}}
 
 
 def same_in(repo: Path | str, commit: str, changes: list[Change]) -> list[Change]:
