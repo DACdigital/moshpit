@@ -122,13 +122,15 @@ def test_an_open_tool_call_counts_only_after_two_hours_and_half_an_hour_of_quiet
     assert young is None and talking is None and "(open call: mcp__docs__search)" in quiet
 
 
-def test_a_returned_call_no_longer_holds_the_clock(env):
+@pytest.mark.parametrize("closed_by", ["tool_result", "turn_end"])
+def test_a_call_that_is_over_no_longer_holds_the_clock(env, closed_by):
     e = env
 
     async def go():
         _, live = await started(e)
         await event(e, live, "tool_call", id="t1", name="Bash", input={})
-        await event(e, live, "tool_result", id="t1", ok=True, summary="")
+        await event(e, live, closed_by, **({"id": "t1", "ok": True} if closed_by == "tool_result" else {"is_error": True}))
+        live.turn_active = True  # after a turn end: the next turn
         e.now += 16 * 60
         note = e.mgr.silent_note(live)
         await cleanup(e)
@@ -177,23 +179,6 @@ def test_a_message_sent_to_the_run_starts_the_clock_new(env):
         return note
 
     assert run(go()) is None
-
-
-def test_a_turn_end_closes_the_calls_that_never_returned(env):
-    e = env
-
-    async def go():
-        _, live = await started(e)
-        await event(e, live, "tool_call", id="t1", name="Bash", input={})
-        await event(e, live, "turn_end", is_error=True)
-        live.turn_active = True  # the next turn
-        e.now += 16 * 60
-        note = e.mgr.silent_note(live)
-        await cleanup(e)
-        return note
-
-    note = run(go())
-    assert note and "Bash" not in note
 
 
 def test_the_clock_starts_new_when_a_usage_limit_is_over(env):
