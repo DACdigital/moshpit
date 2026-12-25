@@ -58,6 +58,22 @@ def criteria_numbers(spec: str) -> list[int]:
     return [int(m.group(1)) for m in CRITERION_RE.finditer(spec or "")]
 
 
+def criteria_texts(spec: str) -> dict[int, str]:
+    """Number -> text of each numbered acceptance criterion, with the indented lines that continue it."""
+    out: dict[int, str] = {}
+    current = None
+    for line in (spec or "").splitlines():
+        if m := re.match(r"\s*(\d+)[.)]\s+(\S.*)", line):
+            current = int(m.group(1)) if int(m.group(1)) not in out else None
+            if current is not None:
+                out[current] = m.group(2).strip()
+        elif current is not None and line[:1].isspace() and line.strip():
+            out[current] += " " + line.strip()
+        else:
+            current = None
+    return out
+
+
 def _criteria_names(iid: str, spec: str, names) -> dict[int, str]:
     """The optional short names of an item's acceptance criteria, by criterion number."""
     if names is None:
@@ -249,6 +265,11 @@ def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
                 todo.extend(direct.get(x, ()))
         out[i] = seen
     return out
+
+
+def in_a_loop(ms: list[dict]) -> set[str]:
+    """Items that wait for themselves: a plan from before loops were refused can hold some."""
+    return {i for i, waits in _waits_for(ms).items() if i in waits}
 
 
 def _check_owners(ms: list[dict]) -> None:
