@@ -278,13 +278,14 @@ def require_token(token: str | None) -> str:
 
 
 def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, token: str | None,
-             data_dir: Path | str | None) -> subprocess.CompletedProcess:
+             data_dir: Path | str | None, as_it_is: bool = False) -> subprocess.CompletedProcess:
     """Every gh and glab call goes through here: the token is required, the child gets the fixed env of `tool_env`
     and runs in a NEUTRAL cwd, an empty 0700 dir of moshpit that is also its HOME and is removed after the call. It
     never runs in a clone: the tool would read the repository and host from the clone's git config.
 
     Text is posted only as JSON on stdin, where `_quiet` neutralises it; text in the arguments is refused. A credential in
-    it is refused too (CredentialFound)."""
+    it is refused too (CredentialFound). `as_it_is`: the text holds a person's own words, so it is not neutralised; the
+    caller has cleaned what moshpit adds to it."""
     token = require_token(token)
     if not _no_text_in(argv):
         raise ForgeError("text is posted as JSON input only")
@@ -294,7 +295,7 @@ def run_tool(runner: Runner, tool: str, argv: list[str], *, stdin: str | None, t
         except ValueError:
             raise ForgeError("the input of a forge call is not JSON")
         refuse_credential(payload)
-        stdin = json.dumps(_quiet(payload))
+        stdin = json.dumps(payload if as_it_is else _quiet(payload))
     root = _private_dir(Path(data_dir) if data_dir is not None else None)
     with tempfile.TemporaryDirectory(prefix="moshpit-gh-", dir=root) as home:
         return runner([tool, *argv], stdin=stdin, cwd=home, env=tool_env(tool, token, home, str(root)))
@@ -602,14 +603,16 @@ def pr_title(task: dict) -> str:
     return neutralise(_ABS_PATH.sub("<path>", clean(f"{task['id']}: {task['title']}")).replace("\n", " "))[:TITLE_MAX].rstrip()
 
 
-def pr_body(task: dict, criteria: list[str] | None = None) -> str:
-    """The task summary and its acceptance criteria, scrubbed of absolute paths and AI attribution, without a
+def pr_body(task: dict, criteria: list[str] | None = None, about: str = "") -> str:
+    """`about` as it is (flow/pr_text.py), then the task summary and its acceptance criteria, scrubbed of absolute paths and AI attribution, without a
     closing keyword or a mention, and shorter than BODY_MAX."""
     parts = [clean(task.get("description"))]
     items = [c for c in (clean(c) for c in criteria or []) if c]
     if items:
         parts.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in items))
-    return neutralise(_ABS_PATH.sub("<path>", "\n\n".join(p for p in parts if p)))[:BODY_MAX]
+    text = neutralise(_ABS_PATH.sub("<path>", "\n\n".join(p for p in parts if p)))
+    text = text.replace("moshpit:changes", "moshpit\u200d:changes")  # the markers of `about` (flow/pr_text.py) stay the only ones
+    return "\n\n".join(p for p in (about, text) if p)[:BODY_MAX]
 
 
 def _classify(e: Exception) -> str:
@@ -622,8 +625,8 @@ class GitHubPulls:
     def __init__(self, owner_repo: str, token: str, runner: Runner = default_runner, data_dir: Path | None = None):
         self.repo, self.token, self.run, self.data_dir = owner_repo, token, runner, data_dir
 
-    def _gh(self, *argv: str, stdin: str | None = None):
-        r = run_tool(self.run, "gh", list(argv), stdin=stdin, token=self.token, data_dir=self.data_dir)
+    def _gh(self, *argv: str, stdin: str | None = None, as_it_is: bool = False):
+        r = run_tool(self.run, "gh", list(argv), stdin=stdin, token=self.token, data_dir=self.data_dir, as_it_is=as_it_is)
         if r.returncode != 0:
             raise ForgeError(f"gh {argv[0]} failed: {safe_reason(r.stderr or r.stdout, self.token)}",
                              http_status(f"{r.stderr}\n{r.stdout}"))
@@ -659,12 +662,31 @@ class GitHubPulls:
             raise
         return {"number": int(made["number"]), "url": made.get("html_url", ""), "created": True}
 
+    def change_body(self, number: int, change: Callable[[str], str | None]) -> str:
+        """Write the text that `change` makes of the present one, all of it as it is. Returns what happened. Nothing is
+        written when the pull request is closed, `change` gives None or the same, or the text would be too long."""
+        pr = self._gh("api", f"repos/{self.repo}/pulls/{number}")
+        if pr.get("state") != "open":
+            return CLOSED
+        old = str(pr.get("body") or "")
+        new = change(old)
+        if new is None:
+            return "not written: the text does not have both markers of moshpit once and in order"
+        if new == old:
+            return "no change"
+        if len(new) > BODY_MAX:
+            return "not written: the text would be too long"
+        self._gh("api", f"repos/{self.repo}/pulls/{number}", "--method", "PATCH", "--input", "-",
+                 stdin=json.dumps({"body": new}), as_it_is=True)
+        return "changed"
+
     def mark_ready(self, number: int) -> None:
         self._gh("pr", "ready", str(number), "-R", self.repo)
 
 
 def _audit_pr(conn, project: dict, task: dict, step: str, outcome: str, reason: str) -> None:
-    audit.record(conn, project["id"], "forge pr", "task", task["id"],
+    action = "forge pr text" if step == "text" else "forge pr"  # the page reads the last "forge pr" row
+    audit.record(conn, project["id"], action, "task", task["id"],
                  {"task": task["id"], "step": step, "outcome": outcome, "reason": reason},
                  actor_type="moshpit", actor_id="moshpit")
     conn.commit()
@@ -712,20 +734,31 @@ def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, ca
 
 
 def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_runner,
-            criteria: list[str] | None = None, draft: bool = True) -> dict:
+            criteria: list[str] | None = None, about: str = "", draft: bool = True) -> dict:
     """Find or create the task's pull request (head `task/<id>`, base the project's main branch). Returns
     {ok: True, number, url, created} or {ok: False, kind: unreachable|refused|unsupported|in_transaction, reason}.
     in_transaction: the caller has a database write open; nothing was called or committed. A credential in the text
     is a refusal before any call."""
     def call(gh: GitHubPulls) -> dict:
         # The text as written: the cleaning only removes and replaces, so it can hide a key from the check, not make one.
-        raw = "\n".join([task["title"], task.get("description") or "", *(criteria or [])])
+        raw = "\n".join([task["title"], task.get("description") or "", *(criteria or []), about])
         if kind := push_scan.credential_in(raw):
             raise ForgeError(f"{CREDENTIAL} ({kind})")
         return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], pr_title(task),
-                            pr_body(task, criteria), draft)
+                            pr_body(task, criteria, about), draft)
     return _guarded(conn, project, task, cfg, "create", runner, call,
                     lambda got: "created" if got["created"] else "reused an open pull request")
+
+
+def change_text(conn, project: dict, task: dict, cfg, number: int, about: str, change: Callable[[str], str | None], *,
+                runner: Runner = default_runner) -> dict:
+    """Write the text of the task's pull request again, as `change` makes it with `about`, which is
+    clean already. Returns {ok, what} or {ok: False, kind, reason}."""
+    def call(gh: GitHubPulls) -> dict:
+        if kind := push_scan.credential_in(about):
+            raise ForgeError(f"{CREDENTIAL} ({kind})")
+        return {"what": gh.change_body(number, change)}
+    return _guarded(conn, project, task, cfg, "text", runner, call, lambda got: got["what"])
 
 
 CLOSED = "the pull request is closed on GitHub"  # or merged

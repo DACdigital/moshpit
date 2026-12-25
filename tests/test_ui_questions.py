@@ -264,7 +264,7 @@ def s_reason(page, path, made):
     cards = page.locator("article.pass")
     legal, plain = cards.nth(0).inner_text(), cards.nth(1).inner_text()
     assert "Needs you because: it is a legal matter: only the owner may decide it" in legal
-    assert "Needs you because: not classified" in plain
+    assert "Needs you because: the agent did not say what kind of question this is" in plain
 
 
 def crew_decides(path, agent_id):

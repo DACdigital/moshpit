@@ -110,7 +110,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             <span className="detail" style={{ margin: 0, whiteSpace: 'pre-line' }}>
-              by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}
+              by {coveredBy && a.decided_by === 'lead' ? `moshpit (covered by ${coveredBy})`
+                : <>{a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decided_by && a.decider_kind !== 'human' ? ` (${a.decided_by})` : ''}</>}
               {a.decision_note ? `. Why: ${a.decision_note}` : a.answer ? `. Answer: ${answerText(a.answer)}` : '. No reason given.'}
             </span>
             {coveredBy && (

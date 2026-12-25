@@ -127,7 +127,7 @@ def test_a_turn_that_waits_for_the_po_marks_nothing(flow):
 
     async def asks(client, text, tools):
         await draws(client, text, tools)
-        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True)
+        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal")
 
     f.script.on["designer"] = asks
     start(f)

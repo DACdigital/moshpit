@@ -370,7 +370,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         audit.record(conn, project_id, "approved approval", "approval", aid,
                      {"decider_kind": kind, **({"covered_by": covered[0]["id"]} if covered else {})},
                      actor_type="moshpit", actor_id="moshpit")
-        _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
+        with audit.approved(*audit.decider_of(a)):
+            _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
     if defer is not None:
         defer.append(("created", a))
         if auto:
@@ -638,6 +639,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             raise GateError(403, "NOT_READY", "Discovery has no ready verdict; only a human can sign it")
         if gap and decider_kind == "human" and not a["payload"].get("override"):  # a gate left from before
             show_verdict(conn, project_id, approval_id, a["payload"].get("verdict"), gap)
+    if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "design":
+        _check_design_screens(conn, project_id, a["payload"].get("version"))
     status = OUTCOMES[outcome]
     was = {"status": "open", "mode": "lead"} if decider_kind == "lead" else {"status": "open"}
     if not _update_if(conn, project_id, approval_id, was, status=status, decided_by=decider_id, decider_kind=decider_kind,
@@ -648,16 +651,27 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
                  {"decider_kind": decider_kind, "note": note,
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
-    if status == "approved":
-        _side_effects_approved(conn, bus, a, **actor)
-    elif status == "rejected":
-        _side_effects_rejected(conn, a, **actor)
-    after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
+    with audit.approved(decider_kind, decider_id):
+        if status == "approved":
+            _side_effects_approved(conn, bus, a, **actor)
+        elif status == "rejected":
+            _side_effects_rejected(conn, a, **actor)
+        after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
     conn.commit()
     if after:
         after()
     _announce_decided(conn, bus, a, effects)
     return a
+
+
+def _check_design_screens(conn, pid: str, version: int | None) -> None:
+    """A gate outlives a change of its files: what is approved must still have screens."""
+    from moshpit.flow import design  # not at import time: it imports the gates
+
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
+    v = version or design.current_version(conn, pid) or 0
+    if not design.read_screens(repo, v):
+        raise GateError(409, "NO_DESIGN", f"design v{v} has no screens now: nothing to approve. Reject or withdraw it.")
 
 
 # ---- reverse, take over, escalate, expire ----

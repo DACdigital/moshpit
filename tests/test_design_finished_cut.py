@@ -166,7 +166,7 @@ def test_a_turn_with_an_unanswered_question_marks_nothing(flow):
 
     async def asks(client, text, tools):
         await draws(client, text, tools)
-        await tools.ask("Which grid?", ["a", "b"], "a")
+        await tools.ask("Which grid?", ["a", "b"], "a", "legal")
 
     f.script.on["designer"] = asks
     run = start(f)
@@ -228,7 +228,7 @@ def test_a_cut_that_fails_after_the_next_turn_began_does_not_cut_that_turn(flow,
         release.set()
         if cut == "interrupt":
             await until_async(lambda: not mgr.live[("demo", run)].turn_active, "the cut turn is over")
-            await mgr.send_message("demo", run, "go on")
+            await mgr.send_message("demo", run, "go on", person=True)
         await until_async(lambda: len(held) == 2, "the next turn runs")
         raise RuntimeError("no")
 

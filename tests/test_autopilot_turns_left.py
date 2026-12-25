@@ -18,9 +18,9 @@ def test_a_turn_that_waits_or_was_cut_is_left_alone(auto, who):
     async def works(client, text, tools):
         held.append(text)
         if who == "question to the PO":
-            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True)
+            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal")
         elif who == "open question":
-            await tools.ask("Which grid?", ["a", "b"], "a")
+            await tools.ask("Which grid?", ["a", "b"], "a", "legal")
         else:
             await hold_open(release)
 

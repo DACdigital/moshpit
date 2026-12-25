@@ -1,5 +1,5 @@
 """A crew question is closed by an answer or a rejection, never by a bare approval: the asker would get nothing."""
-import asyncio
+from functools import partial
 
 import pytest
 
@@ -32,7 +32,7 @@ def approval(f, aid) -> dict:
 
 
 def lead_decides(f, aid, outcome):
-    return asyncio.run(f.c.app.state.gate_client.decide(aid, outcome, "fine", "A-01", project_id="demo"))
+    return f.c.portal.call(partial(f.c.app.state.gate_client.decide, aid, outcome, "fine", "A-01", project_id="demo"))
 
 
 def person_approves(f, aid):

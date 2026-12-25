@@ -318,7 +318,8 @@ async def start_design(pid: str, request: Request):
 
 @router.get("/design")
 def get_design(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    return design.get_design(c, _proj(request, c, pid))
+    return {**design.get_design(c, _proj(request, c, pid)),
+            "start_refused": _flow(request).design_start_refused(c, pid)}
 
 
 @router.get("/design/v{version}/{name}")

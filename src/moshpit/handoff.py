@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from moshpit import db, models
+from moshpit import audit, db, models
 from moshpit.gates import routing
 from moshpit.integrations.config import FILE, ConfigError
 from moshpit.privacy import scrub_paths
@@ -158,10 +158,10 @@ def build_handoff(conn: sqlite3.Connection, project_id: str, *, reason: str, not
         out.append(f"- {len(steps) - STEP_LIMIT} more next steps not shown.")
 
     decided = conn.execute(
-        "SELECT id, status, decider_kind FROM approval WHERE project_id = ? AND decided_by IS NOT NULL"
+        "SELECT id, status, decider_kind, decided_by, payload FROM approval WHERE project_id = ? AND decided_by IS NOT NULL"
         " AND decider_kind IN ('lead','human') ORDER BY rowid DESC LIMIT ?", (project_id, DECISION_LIMIT)).fetchall()
     out += ["", "## Decisions", "Product decisions: .moshpit/decisions.md in the project repo (newest first).",
-            "Last approvals decided: " + (", ".join(f"{a['id']} ({a['status']}, {a['decider_kind']})" for a in decided)
+            "Last approvals decided: " + (", ".join(f"{a['id']} ({a['status']}, {_decider(dict(a))})" for a in decided)
                                           or "none") + ". Details: moshpit audit log."]
     body = scrub_paths("\n".join(out))
     if len(body) > TEXT_CHARS:
@@ -169,6 +169,12 @@ def build_handoff(conn: sqlite3.Connection, project_id: str, *, reason: str, not
     if notes and notes.strip():
         body += "\n\n## Notes from the previous session\n" + scrub_paths(cap_words(notes))
     return body + "\n"
+
+
+def _decider(approval: dict) -> str:
+    """A gate that a recorded decision covers is stored as the lead's; the lead never saw it."""
+    kind, by = audit.decider_of(approval)
+    return f"moshpit (covered by {by})" if kind == "auto" else str(kind)
 
 
 def clip(line: str, limit: int = LINE_CHARS) -> str:

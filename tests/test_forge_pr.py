@@ -35,12 +35,19 @@ class FakeGh:
             raise subprocess.TimeoutExpired(argv, 60)
         line = " ".join(argv)
         verb = "create" if "--method POST" in line else "ready" if "ready" in line else "find"
+        if "--method PATCH" in line or line.split("?")[0].rsplit("/", 1)[-1].isdigit():  # one pull request: its text
+            verb = "text"
         if verb in self.fail and self.fail[verb][1] > 0:
             err, n = self.fail[verb]
             self.fail[verb] = (err, n - 1)
             return subprocess.CompletedProcess(argv, 1, "", err)
         if verb == "find":
             return subprocess.CompletedProcess(argv, 0, json.dumps([p for p in self.prs if p["state"] == "open"]), "")
+        if verb == "text":
+            pr = next(p for p in self.prs if f"/pulls/{p['number']}" in line)
+            if stdin:
+                pr["sent"]["body"] = json.loads(stdin)["body"]
+            return subprocess.CompletedProcess(argv, 0, json.dumps({**pr, "body": pr["sent"]["body"]}), "")
         if verb == "create":
             body = json.loads(stdin)
             pr = {"number": len(self.prs) + 7, "html_url": f"https://github.com/acme/repo/pull/{len(self.prs) + 7}",

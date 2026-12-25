@@ -338,6 +338,8 @@ def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypa
     service.max_tries, service.poll_s = 10, 0.01
     start(f, lead_says(False))
     f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'fix note not delivered'")) == 2, "both rows")
+    by = f.sql("SELECT actor_type, actor_id FROM audit_event WHERE action = 'fix note not delivered'")[0]
+    assert by == {"actor_type": "moshpit", "actor_id": "moshpit"}
     detail = f.sql("SELECT detail FROM audit_event WHERE action = 'fix note not delivered'")[0]["detail"]
     assert json.loads(detail) == {"round": 1, "tries": 10}
     assert disc(f)["next"]["text"] == ("Fix round 1: Stuck: the analyst and architect did not get the note. "

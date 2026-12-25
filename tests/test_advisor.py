@@ -68,7 +68,7 @@ def test_on_demand_advice_becomes_a_po_proposal_never_a_lead_one(build):
     assert len(props) == 3 and all(p["mode"] == "human" for p in props)      # the PO, also in autonomous mode
     assert props[0]["payload"]["effect_cost"] == "About 8 h less" and props[0]["payload"]["confidence"] == "medium"
     for k in ("## Challenge round", "## Verdict", "## Progress", "## Test and review results",
-              "## PO decisions", "moshpit_advisor_report", "risks to accountability", "a pivot option"):
+              "## Recorded decisions", "moshpit_advisor_report", "risks to accountability", "a pivot option"):
         assert k in adv.prompt, k
     view = f.get("/advisor").json()
     assert len(view["proposals"]) == 3 and view["triggers"][0]["kind"] == "demand"
@@ -289,7 +289,8 @@ def test_phase_runs_get_the_po_decisions(build):
         c.commit()
     plan(f)
     prompt = next(t for r, t in f.script.calls if r == "planner" and t.startswith("Build planning"))
-    assert "Decisions already made by the PO" in prompt and "a review gate after the proofs" in prompt
+    assert "Decisions already made;" in prompt
+    assert "- D-1 (question, by human): Gate after phase 0? -> Yes, a review gate after the proofs" in prompt
     assert "There is already a plan" not in prompt
     f.ok(f.post("/planning/start"), 201)                                   # planning again keeps the plan's tasks
     again = f.until(lambda: [t for r, t in f.script.calls if r == "planner" and t.startswith("Build planning")][1:],

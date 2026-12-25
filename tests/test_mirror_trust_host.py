@@ -4,6 +4,7 @@ is skipped where there is no sshd. Keys and tokens here are FAKE or made for the
 
 import asyncio
 import base64
+import contextlib
 import getpass
 import hashlib
 import io
@@ -16,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -23,7 +25,6 @@ import pytest
 from moshpit import cli, db, gitsafe, mirror, mirror_remote
 from moshpit.api import create_app
 from moshpit.workers.mcp import tool_names
-from tests import waiting
 
 PID = "toy"
 HOST = "forge.example"
@@ -321,12 +322,6 @@ def test_only_the_command_line_can_trust_a_host(tmp_path):
 # ---------------------------------------------------------------- a real sshd
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _keygen(path: Path) -> str:
     """A throwaway ed25519 key at `path`; returns its fingerprint as ssh-keygen prints it (what a forge publishes)."""
     subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)], check=True)
@@ -335,37 +330,48 @@ def _keygen(path: Path) -> str:
     return out.split()[1]
 
 
-def _listening(port: int) -> bool:
-    with socket.socket() as s:
-        return s.connect_ex(("127.0.0.1", port)) == 0
-
-
 class Sshd:
+    """A real sshd behind a socket that the test holds: the port is bound once, by port 0, and read back, so nothing
+    else can take it, also not between two host keys. Each connection gets its own `sshd -i`."""
+
     def __init__(self, tmp: Path, user_key_pub: Path):
         self.dir = tmp / "sshd"
         self.dir.mkdir(mode=0o700)
-        self.port = _free_port()
+        self.conf = self.dir / "sshd_config"
         shutil.copy(user_key_pub, self.dir / "authorized_keys")
-        self.proc: subprocess.Popen | None = None
+        self.procs: list[subprocess.Popen] = []
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve)
 
     def start(self, host_key: str) -> str:
-        """(Re)start with a new host key and return its fingerprint."""
-        self.stop()
+        """Serve with a new host key from the next connection on, and return its fingerprint."""
         fingerprint = _keygen(self.dir / host_key)
-        conf = self.dir / "sshd_config"
-        conf.write_text(f"ListenAddress 127.0.0.1\nPort {self.port}\nHostKey {self.dir / host_key}\n"
-                        f"AuthorizedKeysFile {self.dir / 'authorized_keys'}\nStrictModes no\nUsePAM no\n"
-                        "PasswordAuthentication no\nPidFile none\n")
-        self.proc = subprocess.Popen([SSHD, "-D", "-e", "-f", str(conf)], stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL)
-        waiting.until(lambda: _listening(self.port), what="sshd listens")
+        self.conf.write_text(f"HostKey {self.dir / host_key}\nAuthorizedKeysFile {self.dir / 'authorized_keys'}\n"
+                             "StrictModes no\nUsePAM no\nPasswordAuthentication no\n")
+        if not self.thread.is_alive():
+            self.thread.start()
         return fingerprint
 
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:  # stop() shut the listener down
+                return
+            with conn:
+                self.procs.append(subprocess.Popen([SSHD, "-i", "-e", "-f", str(self.conf)], stdin=conn, stdout=conn,
+                                                   stderr=subprocess.DEVNULL))
+
     def stop(self) -> None:
-        if self.proc:
-            self.proc.terminate()
-            self.proc.wait(timeout=20)
-            self.proc = None
+        with contextlib.suppress(OSError):  # macOS refuses it on a listening socket; there close() wakes accept()
+            self.listener.shutdown(socket.SHUT_RDWR)  # on Linux only this wakes accept()
+        self.listener.close()
+        if self.thread.ident:
+            self.thread.join()
+        for proc in self.procs:
+            proc.terminate()
+            proc.wait(timeout=20)
 
 
 def _in_terminal(forge: Forge, *answers: str, keyscan: Path | None = None) -> tuple[int, str]:

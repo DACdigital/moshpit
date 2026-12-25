@@ -19,7 +19,13 @@ _RESERVED_REASONS = {
 }
 OWNER_RESERVED = frozenset(_RESERVED_REASONS)
 
-NOT_CLASSIFIED = "not classified"
+NOT_CLASSIFIED = "the agent did not say what kind of question this is"
+
+# what an agent is told each kind means; one text for the tool descriptions and the refusal
+KINDS_TEXT = ("how (a technical choice), what (what to build) or why (its purpose), which the lead can answer; or "
+              "outward (sending or publishing outside the project), budget_limits (a budget or a limit), goal_change "
+              "(changing the goal), security_exception (an exception to a security rule), legal (a legal matter) or "
+              "irreversible (a step that cannot be undone), which only the owner may decide")
 
 
 @dataclass(frozen=True)
