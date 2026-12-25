@@ -55,11 +55,9 @@ def as_list(findings: object) -> object:
     """A string that holds a JSON list is that list; anything else stays as it is."""
     if isinstance(findings, str):
         try:
-            read = json.loads(findings)
+            return json.loads(findings)
         except (ValueError, RecursionError):
-            return findings
-        if isinstance(read, list):
-            return read
+            pass
     return findings
 
 

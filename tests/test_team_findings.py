@@ -224,11 +224,11 @@ def send(f, *sends, between=None):
 
 @pytest.mark.parametrize("wrong, why", [
     ("add() takes ints only, checked with check.py", "not a list"),
-    ('{"fact": "f"}', "not a list"),
+    ("{}", "not a list"),
     (["a string"], "#1: not an object"),
     ([{"fact": "f", "files": ["add.py"]}], "checked is missing or not a string"),
     ([{**GOOD, "files": "add.py"}], "files is missing or not a list of strings"),
-], ids=["string", "json-object", "entry-string", "no-checked", "files-string"])
+], ids=["string", "empty-object", "entry-string", "no-checked", "files-string"])
 def test_a_wrong_form_gets_one_more_try(flow, wrong, why):
     switch_on(flow)
     tid, answers, reviews, takes = send(flow, wrong, [GOOD], [GOOD])
