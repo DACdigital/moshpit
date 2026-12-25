@@ -454,7 +454,7 @@ def test_the_next_write_gives_an_old_decisions_file_the_neutral_header(manual_fl
 
 def test_a_question_an_agent_rejects_without_a_note_is_not_left_by_the_po(manual_flow):
     f = manual_flow
-    a = open_gate(f.c.app, gate="stuck", title="Question", agent_id="A-05", run_id="A-05.9",
+    a = open_gate(f.c.app, gate="question", title="Question", agent_id="A-05", run_id="A-05.9",
                   payload={"question": "Which list first?", "kind": "how"})
     decide(f, a["id"], "po_agent", "reject", note="")
     assert po.list_decisions(f.repo)[0]["answer"] == "Not answered: it is left to you"

@@ -32,7 +32,7 @@ CHECKLIST = {"value": "business value vs cost", "users": "what users will actual
              "cut": "what to cut", "missing": "what is missing", "pivot": "a pivot option"}
 # What the advisor must read before it answers; its report says what it took from each.
 SOURCES = {"brief": "the brief", "architecture": "the architecture", "challenge": "the challenge round",
-           "verdict": "the verdict", "decisions": "the PO decisions", "progress": "progress (phases and tasks)",
+           "verdict": "the verdict", "decisions": "the recorded decisions", "progress": "progress (phases and tasks)",
            "tests": "test and review results"}
 MIN_REASON = 30  # with no proposals, each checklist item needs a real reason, not "ok"
 FAILS = 3

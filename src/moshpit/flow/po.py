@@ -211,9 +211,11 @@ def live_decision(repo: Path | str, did: str, pattern: str, also: tuple[str, ...
 
 
 def prompt_line(d: dict) -> str:
-    """A decision as the lists for agents show it: who made it is the "Answered by" line without its time."""
+    """A decision as the lists for agents show it: who made it is the "Answered by" line without its time, before the
+    text, so that an answer cannot pass for it."""
     who = d["by"].rsplit(", ", 1)[0]
-    return f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}" + (f" [by: {who}]" if who else "")
+    by = f", by {who}" if who else ""
+    return f"- {d['id']} ({d['kind']}{by}): {d['question']} -> {d['answer']}"
 
 
 def prompt_block(repo: Path | str, limit: int = MAX_PROMPT) -> str:

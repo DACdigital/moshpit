@@ -2961,7 +2961,7 @@ class FlowService:
         if a["status"] == "answered":
             answer = po.answer_text(a["answer"])
         else:
-            answer = "Not answered: " + (a["decision_note"] or "the PO leaves it to you") + \
+            answer = "Not answered: " + (a["decision_note"] or "it is left to you") + \
                 (f". Go with the recommendation: {pl['recommendation']}" if pl.get("recommendation") else "")
         by = po.answered_by(a)
         asked = f"{a['agent_id'] or 'moshpit'}" + (f" on {a['task_id']}" if a["task_id"] else "") + \
