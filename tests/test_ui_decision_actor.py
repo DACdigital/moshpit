@@ -1,4 +1,4 @@
-"""The Audit page names who approved a step; a row that does not say names nobody.
+"""The Audit page names who decided a step, and the inbox who decided a decision; nobody is named when nothing says so.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
@@ -8,11 +8,17 @@ import threading
 import pytest
 
 from moshpit import audit, db
+from moshpit.flow import po
 from tests.test_ui_audit import DIST
 from tests.test_ui_mobile import PHONE, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
 from tests.waiting import until
+
+
+# the "Answered by" of a decision, and the label its card shows
+SIGNED = [("human", "Decided by you"), ("lead (autonomous)", "Decided by the lead"),
+          ("po agent desk", "Decided by po agent desk"), ("", "Decided")]
 
 
 @pytest.fixture(scope="module")
@@ -33,6 +39,10 @@ def server(tmp_path_factory):
         with audit.approved("lead", "A-01"):
             audit.record(conn, DEMO_ID, "merged task", "task", "T-1", {}, actor_id="po")
         conn.commit()
+        project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+        for by, _ in SIGNED:
+            po.add(conn, project, f"Question by {by or 'nobody'}?", "Yes", by=by)
+            conn.commit()
     finally:
         conn.close()
     with socket.socket() as s:
@@ -56,8 +66,22 @@ def test_the_who_column_names_the_approver(browser, server, viewport):
         page.goto(f"{server}/#/p/{DEMO_ID}/audit")
         step = page.locator("table.t tbody tr", has_text="merged task")
         step.wait_for()
-        assert "moshpit" in step.inner_text() and "approved by the lead agent (A-01)" in step.inner_text()
-        assert "approved by" not in page.locator("table.t tbody tr", has_text="old step").inner_text()
+        assert "moshpit" in step.inner_text() and "decided by the lead agent (A-01)" in step.inner_text()
+        assert "decided by" not in page.locator("table.t tbody tr", has_text="old step").inner_text()
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_decision_card_names_who_decided(browser, server):
+    ctx = browser.new_context(viewport=PHONE)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{server}/#/p/{DEMO_ID}/inbox")
+        for by, label in SIGNED:
+            card = page.locator(".card", has_text=f"Question by {by or 'nobody'}?")
+            card.wait_for()
+            assert card.locator(".rl").nth(1).text_content().strip() == label
     finally:
         close_page(page)
         ctx.close()

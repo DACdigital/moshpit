@@ -1,6 +1,7 @@
 """The records name who decided. The decider's own row keeps its actor; the steps moshpit takes because of the
 decision name moshpit as the actor and the decider in `detail.approved_by`."""
 
+import asyncio
 import contextlib
 import contextvars
 import json
@@ -110,6 +111,8 @@ def test_a_phase_gate_names_who_signed(manual_flow, who):
     decide(f, out["approval"]["id"], who, note="Take the second option")
     found = rows(f, since)
     check_steps(found, who, "advanced phase", *([] if who == "policy" else ["recorded decision"]))
+    if who != "policy":
+        assert po.list_decisions(f.repo)[0]["by"].split(",")[0] == DECIDERS[who][3]
 
 
 @pytest.fixture
@@ -190,3 +193,129 @@ def test_a_persons_cover_rule_and_send_back_say_who(manual_flow):
     f.ok(f.decide(out["approval"]["id"], "reject", note="again"))
     sent = next(r for r in rows(f, since) if r["action"] == "sent back discovery")  # the person's own act
     assert (sent["actor_type"], sent["actor_id"], sent["detail"].get("approved_by")) == ("human", "po", None)
+
+
+def test_work_started_during_a_decision_begins_without_a_decider(manual_flow):
+    flow = manual_flow.c.app.state.flow
+
+    async def step():
+        with flow.conn() as c:
+            audit.record(c, "demo", "agent step", "task", "T-1", {}, actor_type="agent", actor_id="A-05")
+            c.commit()
+
+    async def decision():
+        with audit.approved("human", "po"):
+            flow._later(step)  # the way every effect of a decision starts its work
+            while not manual_flow.sql("SELECT 1 FROM audit_event WHERE action = 'agent step'"):
+                await asyncio.sleep(0)
+
+    asyncio.run(decision())
+    (row,) = [r for r in rows(manual_flow) if r["action"] == "agent step"]
+    assert (row["actor_type"], row["actor_id"], row["detail"]) == ("agent", "A-05", {})
+
+
+@pytest.mark.parametrize("who, left", [("person", 0), ("lead", 2), ("po_agent", 2), ("policy", 2)])
+def test_only_a_persons_approval_gives_the_lead_its_retries_back(manual_flow, who, left):
+    kind, by, _, _ = DECIDERS[who]
+    with connection(manual_flow) as conn:
+        task_in_review(conn, "T-9")
+        for _ in range(2):
+            audit.record(conn, "demo", "review retried", "task", "T-9", {}, actor_type="agent", actor_id=LEAD)
+        with audit.approved(kind, by):
+            audit.record(conn, "demo", "changed task status", "task", "T-9", {}, actor_id=by)
+        assert retry.lead_retries(conn, "demo", "T-9") == left
+
+
+def test_a_gate_covered_by_a_recorded_decision_is_the_policys_not_the_leads(manual_flow):
+    f = manual_flow
+    with connection(f) as conn:
+        cover = po.add(conn, dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()),
+                       "Merge T-9?", "Yes", kind="gate", by="human", covers="merge T-9")
+        audit.record(conn, "demo", "recorded decision", "decision", cover["id"], {"covers": cover["covers"]})
+        conn.commit()
+    since = rows(f)[-1]["id"]
+    with connection(f) as conn:
+        out = f.c.app.state.flow._raise_gate(conn, "demo", "merge", "Merge T-9: exception: scope",
+                                             payload={"branch": "task/t", "outside_owns": []})
+        conn.commit()
+    assert out["approval"]["payload"]["covered_by"] == cover["id"]
+    with connection(f) as conn:
+        f.c.app.state.flow.after_decision(conn, {**out["approval"], "decision_note": "exception: scope"})
+        conn.commit()
+    (row,) = [r for r in rows(f, since) if r["action"] == "recorded decision"]
+    assert row["detail"]["approved_by"] == {"kind": "policy", "id": cover["id"]}
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_merge_pressed_again_names_who_approved_the_gate(build_flow, data_dir):
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    hook = f.repo / ".git" / "hooks" / "commit-msg"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    rule(f, "merge", "lead")
+    res = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+    assert decide(f, res["approval"]["id"], "lead")["merge"]["outcome"] == "failed"
+    hook.unlink()
+    since = rows(f)[-1]["id"]
+    f.ok(f.post(f"/tasks/{tid}/merge"))
+    check_steps(rows(f, since), "lead", "merged task", "branch deleted")
+
+
+@pytest.mark.parametrize("payload, outcome, kw", [
+    ({"question": "Which list first?"}, "answer", {"answer": "Names"}),
+    ({"question": "Which list first?", "number": 1, "suggested_answer": "Names"}, "reject", {}),
+], ids=["answered", "rejected of a batch"])
+def test_the_decisions_file_names_a_po_agent_for_an_agents_question(manual_flow, payload, outcome, kw):
+    f = manual_flow
+    a = open_gate(f.c.app, gate="stuck", title="Question", agent_id="A-05", run_id="A-05.9", payload=payload)
+    decide(f, a["id"], "po_agent", outcome, **kw)
+    assert po.list_decisions(f.repo)[0]["by"].split(",")[0] == "po agent desk"
+
+
+def test_discovery_sent_back_names_who_sent_it(manual_flow):
+    f, heard = manual_flow, []
+
+    async def analyst(client, text, tools):
+        heard.append(text)
+
+    f.script.on["analyst"] = f.script.on["architect"] = analyst
+    with connection(f) as conn:
+        conn.execute("UPDATE phase SET status = 'active' WHERE id = 'discovery'")
+        out = f.c.app.state.flow._raise_gate(conn, "demo", "phase", "Exit discovery", payload={"phase_id": "discovery"})
+        conn.commit()
+    decide(f, out["approval"]["id"], "po_agent", "reject")
+    f.until(lambda: any("Po agent desk sent Discovery back" in t for t in heard), "the notice")
+
+
+def test_the_asking_planner_and_the_other_discovery_role_hear_who_answered(manual_flow):
+    f, heard = manual_flow, []
+
+    async def planner(client, text, tools):
+        heard.append(text)
+
+    async def architect(client, text, tools):
+        heard.append(text)
+
+    f.script.on["planner"], f.script.on["architect"] = planner, architect
+    f.ok(f.post("/planning/start"), 201)
+    run = f.until(lambda: f.sql("SELECT r.id, r.agent_id FROM run r JOIN agent a ON a.project_id = r.project_id AND"
+                                " a.id = r.agent_id WHERE a.role_id = 'planner'"), "planner run")[0]
+    a = f.c.app.state.flow.ask_po("demo", run["agent_id"], run["id"], None, "planner", "Which first?", "", [], None,
+                                  False, "how")["approval"]
+    decide(f, a["id"], "po_agent", "answer", answer="Names")
+    f.until(lambda: any("Po agent desk answered your question" in t for t in heard), "the asker is told")
+    with connection(f) as conn:
+        conn.execute("UPDATE project SET current_phase = 'discovery' WHERE id = 'demo'")
+        conn.commit()
+    analyst = f.sql("SELECT id FROM agent WHERE role_id = 'analyst'")[0]["id"]
+    b = open_gate(f.c.app, gate="stuck", title="Question", agent_id=analyst, payload={"question": "Who signs?"})
+    decide(f, b["id"], "po_agent", "answer", answer="Sam")
+    f.until(lambda: any("FYI: po agent desk answered the analyst" in t for t in heard), "the other role is told")
