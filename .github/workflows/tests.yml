@@ -33,22 +33,33 @@ jobs:
         run: python3 tools/check_schema_versions.py --base "origin/$BASE_REF"
   pick-tests:
     # A pull request: choose the tests once, so that every part gets the same files and the number of parts can follow
-    # their number. No result here (a red or missing job) means three parts and every test.
+    # their number. A pull request and a queue entry: say whether only files under docs/ changed, and then no test job
+    # runs. No result here (a red or missing job) means three parts and every test.
     name: pick tests
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       files: ${{ steps.pick.outputs.files }}
       picked: ${{ steps.pick.outputs.picked }}
       one_job: ${{ steps.pick.outputs.one_job }}
+      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0  # the choice reads the diff with the base
           persist-credentials: false
+      - name: Only docs changed?
+        id: docs
+        env:
+          BASE: >-
+            ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha
+            || format('origin/{0}', github.event.pull_request.base.ref) }}
+        # a failure leaves the output empty, and then every test job runs
+        run: python3 -m tools.ci_select --docs-only --base "$BASE" || echo "the docs question did not run"
       - name: Pick the tests
         id: pick
+        if: github.event_name == 'pull_request'  # the merge queue runs the whole suite
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         # a failure leaves the outputs empty, and then every test runs
@@ -60,7 +71,8 @@ jobs:
     # A pull request runs the tests tools/ci_select.py picks, in one job when they are few and in the three parts
     # otherwise, and no git matrix: the whole suite runs in the merge queue and on a push to main.
     needs: [pick-tests]
-    if: ${{ !cancelled() }}  # pick-tests is skipped off a pull request, and its failure must not skip the tests
+    # pick-tests is skipped on a push to main, and its failure must not skip the tests
+    if: ${{ !cancelled() && needs.pick-tests.outputs.docs_only != 'true' }}
     name: pytest part ${{ matrix.part }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -189,25 +201,33 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      - name: "Not run: only docs changed"
+        if: needs.pick-tests.outputs.docs_only == 'true'
+        run: echo "No test ran, only files under docs/ changed." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Every part succeeded
+        if: needs.pick-tests.outputs.docs_only != 'true'
         env:
           RESULT: ${{ needs.pytest-part.result }}
         run: |
           echo "parts: $RESULT"
           test "$RESULT" = success
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: needs.pick-tests.outputs.docs_only != 'true'
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.pick-tests.outputs.docs_only != 'true'
         with:
           pattern: pytest-part-*
           path: reports
       - name: The parts ran every collected test
+        if: needs.pick-tests.outputs.docs_only != 'true'
         run: |
           files=()
           for k in $(seq "$PARTS"); do files+=("reports/pytest-part-$k/part.json"); done
           python3 -m tools.check_parts --parts "$PARTS" "${files[@]}"
       - name: Say which tests this was
+        if: needs.pick-tests.outputs.docs_only != 'true'
         env:
           PICKED: ${{ needs.pick-tests.outputs.picked }}
         run: echo "${PICKED:-all tests}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -249,7 +269,8 @@ jobs:
     # runner's own git; this job pins the range. A skipped test would hide a git difference, so the `git matrix` job
     # fails on any skipped test that ALLOWED_SKIPS does not list exactly (one "node id: reason" entry per skip).
     name: git matrix part (${{ matrix.git }}, ${{ matrix.part }})
-    if: github.event_name != 'pull_request'
+    needs: [pick-tests]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.pick-tests.outputs.docs_only != 'true' }}
     # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
     container:
@@ -375,7 +396,7 @@ jobs:
     name: >-
       ${{ github.event_name == 'pull_request' && github.base_ref != 'main'
       && format('git matrix not run off main ({0})', matrix.git) || format('git matrix ({0})', matrix.git) }}
-    needs: [git-matrix-part]
+    needs: [pick-tests, git-matrix-part]
     if: always() && (github.event_name != 'pull_request' || github.base_ref == 'main')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -386,35 +407,38 @@ jobs:
       matrix:
         git: ["2.43", "latest"]
     steps:
+      - name: "Not run: only docs changed"
+        if: needs.pick-tests.outputs.docs_only == 'true'
+        run: echo "No test ran, only files under docs/ changed." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Not run on a pull request
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && needs.pick-tests.outputs.docs_only != 'true'
         env:
           LEG: ${{ matrix.git }}
         run: echo "git $LEG not run on a pull request. The merge queue runs the whole suite on it." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Every part succeeded
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && needs.pick-tests.outputs.docs_only != 'true'
         env:
           RESULT: ${{ needs.git-matrix-part.result }}
         run: |
           echo "parts: $RESULT"
           test "$RESULT" = success
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && needs.pick-tests.outputs.docs_only != 'true'
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && needs.pick-tests.outputs.docs_only != 'true'
         with:
           pattern: ${{ env.PREFIX }}*
           path: reports
       - name: The parts ran every collected test
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && needs.pick-tests.outputs.docs_only != 'true'
         run: |
           files=()
           for k in $(seq "$PARTS"); do files+=("reports/$PREFIX$k/part.json"); done
           python3 -m tools.check_parts --parts "$PARTS" "${files[@]}"
       - name: No skipped test outside the allow list
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && needs.pick-tests.outputs.docs_only != 'true'
         env:
           # Only the allow list may skip. Root: the job runs as root in the container, where permission tests
           # cannot fail. The live smoke test needs a real model and a flag; the pytest job skips it too.
