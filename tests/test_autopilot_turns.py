@@ -12,10 +12,6 @@ def status(f, role="designer"):
     return f.sql("SELECT status FROM agent WHERE role_id = ?", role)[0]["status"]
 
 
-def run_over(f):
-    f.until(lambda: not f.c.app.state.flow.live_run("demo", "designer"), "designer run over")
-
-
 def tries(f):
     return [json.loads(r["detail"])["reason"] for r in f.sql(
         "SELECT detail FROM audit_event WHERE action = 'autopilot try failed' ORDER BY id")]
@@ -54,11 +50,11 @@ def test_a_turn_without_a_finished_version_is_a_try(auto, ends):
         f.script.on["designer"] = done
     advance(f)
     f.until(lambda: tries(f) and status(f) != "waiting", "counted")
-    run_over(f)
+    run = f.until(lambda: f.sql("SELECT status FROM run WHERE ended_at IS NOT NULL AND agent_id = (SELECT id FROM agent"
+                                " WHERE role_id = 'designer')"), "run ended")  # the row is written after the run is gone
     assert len(tries(f)) == 1
     if ends == "done without a screen":  # moshpit does not stop a run that ended itself
-        assert f.sql("SELECT status FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')"
-                     )[0]["status"] == "finished"
+        assert run[0]["status"] == "finished"
 
 
 @pytest.mark.parametrize("off", ["switch off", "supervised"])
