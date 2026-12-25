@@ -6,6 +6,7 @@ error."""
 
 import asyncio
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -524,9 +525,12 @@ def test_only_a_building_task_goes_back_to_ready(env):
         await e.mgr.start_run("demo", "A-05", tid)
         e.conn.execute("UPDATE task SET status = 'review' WHERE id = ?", (tid,))
         e.conn.commit()
+        e.mgr.flow = SimpleNamespace(on_review_run_ended=lambda *a: told.append(a))  # a builder is no reviewer
         await e.mgr.stop("demo", "A-05.1")
 
+    told = []
     run(go())
+    assert not told
     assert e.q("SELECT status FROM task WHERE id = ?", tid)[0]["status"] == "review"
 
 
