@@ -58,7 +58,7 @@ KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMA
 PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
-PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
+PLANNER_NOTE = stall.PLANNER_NOTE
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
@@ -1286,7 +1286,7 @@ class FlowService:
         finally:
             self._build_notices.discard(key)
 
-    async def start_planning(self, pid: str, note: str | None = None) -> dict:
+    async def start_planning(self, pid: str, note: str | None = None, *, to_open: bool = False) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
         task. A replan the PO asks for passes its note: every planner start goes through here."""
         with self.conn() as c:
@@ -1328,6 +1328,14 @@ class FlowService:
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
+        run = self.live_run(pid, "planner") if to_open else None
+        mgr = self.get_mgr()
+        if run and not mgr.turn_active(pid, run):  # a person's start: its run is still open
+            try:
+                await mgr.send_message(pid, run, "\n".join(prompt))
+            except RunError as e:
+                raise GateError(e.status, e.code, e.message)
+            return {"id": run}
         return await self._start(pid, "planner", "\n".join(prompt))
 
     def replan_state(self, c, pid: str) -> dict | None:
@@ -1384,7 +1392,7 @@ class FlowService:
                 run = await self.assign(pid, tid)
                 started.append({"task_id": tid, "run_id": run["id"], "agent_id": run["agent_id"]})
             except GateError as e:
-                waiting.append({"task_id": tid, "code": e.code})
+                waiting.append({"task_id": tid, "code": e.code, "reason": e.message})
         return {"started": started, "waiting": waiting}
 
     # review: checks then reviewer ------------------------------------------------------------

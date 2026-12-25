@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import commands
+from moshpit import audit, commands
 from moshpit.events import EventBus
 from moshpit.flow import next_action
 from moshpit.gates import approvals, questions, tasks
@@ -136,6 +136,14 @@ def _waiting_setup(conn):
     commands.propose(conn, "demo", "setup", "make setup", None, None, "from the repository")
 
 
+def _lead_gate(conn):
+    """A spec approval that the lead decides, with no run of the lead."""
+    _task(conn, "done")
+    conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, status, configured_mode, mode, payload,"
+                 " created_at) VALUES ('demo', 'AP-L1', 'ul1', 'spec', 'Approve spec', 'open', 'lead', 'lead', '{}',"
+                 " '2026-01-01T00:00:00Z')")
+
+
 # kind -> how to reach it. "pin" kinds already had a button to another screen before the rule: the case pins it.
 CARD_CASES = {
     "start": (lambda c: _phase(c, "discovery"), "pin"),
@@ -151,6 +159,7 @@ CARD_CASES = {
     "stuck": (lambda c: _task(c, "stuck"), "new"),
     "accept_command": (_waiting_setup, "new"),
     "setup": (lambda c: clear(c, "test"), "new"),
+    "lead_waits": (lambda c: _lead_gate(c), "new"),
 }
 # Kinds that need a running crew, a finished document or a design with screens: reaching them here would fake the
 # whole flow. They go through the same act() as the rest, which is the one place the rule is kept.
@@ -162,17 +171,96 @@ def test_the_table_lists_every_card_kind_next_action_can_return():
     assert kinds == set(CARD_CASES) | NOT_REACHED
 
 
+# cards of the home screen whose button does the thing itself: kind -> what it does
+DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan", "setup": "sync", "draft_spec": "spec_gate"}
+
+
+def assert_the_card_can_be_acted_on(act):
+    """Every "your move" card has a way to do it: a button that does it (`do`), a screen to open, or the words that
+    make the page show the "Show the command" button."""
+    if act.get("do"):
+        assert act["primary"]
+    elif act["screen"] is None:
+        assert act["primary"] is None and "Commands to review" in act["detail"]
+    else:
+        assert act["screen"] != "home" and act["primary"]
+
+
 @pytest.mark.parametrize("kind", sorted(CARD_CASES))
-def test_a_card_button_never_leads_to_the_screen_the_card_is_shown_on(conn, pid, kind):
+def test_every_card_that_is_your_move_can_be_acted_on(conn, pid, kind):
     setup, _ = CARD_CASES[kind]
     setup(conn)
     conn.commit()
+    card = next_action.compute(conn, pid)
+    act = card["action"]
+    assert act["kind"] == kind and card["waiting_on"] == "you"
+    assert_the_card_can_be_acted_on(act)
+    assert act.get("do") == DOES.get(kind)
+
+
+def test_a_setup_card_with_a_command_to_accept_leads_to_it(conn, pid):
+    clear(conn, "test")
+    commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
+    conn.commit()
     act = next_action.compute(conn, pid)["action"]
-    assert act["kind"] == kind
-    if act["screen"] is None:
-        assert act["primary"] is None  # no other screen: no button
-    else:
-        assert act["screen"] != "home" and act["primary"]
+    assert act["kind"] == "setup" and "do" not in act
+    assert_the_card_can_be_acted_on(act)
+
+
+def _agent_at_work(conn, role):
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = ?", (role,))
+    conn.commit()
+
+
+def test_the_lead_card_does_not_cover_others_at_work(conn, pid):
+    _lead_gate(conn)
+    _agent_at_work(conn, "lead")
+    _agent_at_work(conn, "backend-dev")
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "wait" and "are on it" in act["title"], act
+
+
+def test_no_second_button_while_agents_work(conn, pid):
+    clear(conn, "test")
+    _agent_at_work(conn, "backend-dev")
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "setup" and "also" not in act, act
+
+
+def test_a_lead_that_is_running_is_said_to_be_deciding(conn, pid):
+    _lead_gate(conn)
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = 'lead'")
+    conn.commit()
+    card = next_action.compute(conn, pid)
+    assert (card["action"]["title"], card["waiting_on"]) == ("The lead is deciding", "agents")
+
+
+@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous"])
+def test_the_setup_card_also_starts_the_planner_while_nothing_is_planned(conn, pid, monkeypatch, command):
+    clear(conn, "test")
+    if command == "waits for acceptance":
+        commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
+    if command == "planned":
+        _task(conn, "done")
+    if command == "autonomous":
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+        conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    conn.commit()
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "setup"
+    offered = command in ("none", "waits for acceptance")
+    assert act.get("also") == ({"do": "plan", "primary": "Start planning"} if offered else None)
+
+
+def test_planning_that_moshpit_gave_up_on_can_be_started_by_a_person(conn, pid, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+    conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    audit.record(conn, "demo", "autopilot gave up", "autopilot", "planning", {"reason": "the planner failed"},
+                 actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+    act = next_action.compute(conn, pid)["action"]
+    assert (act["kind"], act["do"], act["primary"]) == ("stuck", "plan", "Start planning")
+
 
 
 def test_a_stuck_task_ranks_above_a_task_that_is_only_stalled(conn, pid):

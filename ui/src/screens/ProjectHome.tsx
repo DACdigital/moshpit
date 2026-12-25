@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { api, isMissing, type AdvisorReport, type Next } from '../api'
+import { api, isMissing, type AdvisorReport, type Next, type NextAction } from '../api'
 import { useAsync } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
@@ -88,8 +88,14 @@ export default function ProjectHome() {
   const nav = useNavigate()
   const { overview } = useStore()
   const [listed, setListed] = useState(false)  // the command cards below are on the page
+  // what the card's button did. `left`: how many more cards it is read under, as the card it was on can be gone
+  const [said, setSaid] = useState({ pid: '', text: '', card: '', left: 0 })
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
   const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
+  const drawn = nextQ.data ? `${nextQ.data.action.kind} ${nextQ.data.action.title}` : ''
+  useEffect(() => {
+    setSaid((s) => !s.text || !drawn || s.card === drawn ? s : s.left ? { ...s, card: drawn, left: s.left - 1 } : { ...s, text: '' })
+  }, [drawn])
   if (!pid) return <Navigate to="/" replace />
 
   // /next may not exist yet: use the overview card as a fallback.
@@ -135,8 +141,11 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.do && <MoveButton key={act.do} pid={pid} act={act} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
+          {!act.do && act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.also && <MoveButton key="also" pid={pid} act={{ ...act, ...act.also }} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
           <ToCommands detail={act.detail} listed={listed} />
+          {said.pid === pid && said.text && <p role="status" style={{ gridColumn: '1 / -1' }}>{said.text}</p>}
         </section>
       )}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
@@ -193,6 +202,37 @@ export default function ProjectHome() {
   )
 }
 
+
+/** The card's button when it does the thing itself. */
+function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string, left?: number) => void }) {
+  const nav = useNavigate()
+  const run = useAction()
+  const go = async () => {
+    onSaid('')
+    const done = await run.run(async () => {
+      if (act.do === 'plan') await api.planningStart(pid)
+      if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
+      if (act.do === 'dispatch') {
+        const r = await api.dispatch(pid)
+        if (!r.started.length && r.waiting.length) onSaid(`No task started. ${r.waiting.map((w) => `${w.task_id}: ${w.reason}`).join('; ')}`, 0)
+      }
+      if (act.do === 'spec_gate') {
+        const { outcome } = await api.askForSpec(pid, act.item!)
+        if (outcome === 'approved') onSaid(`The project's rule approved the spec of ${act.item} without a reader.`)
+        else if (outcome === 'denied') onSaid(`The project's rule denies spec approvals, so none was opened for ${act.item}. Change the rule under Gates, then ask again.`)
+        else nav(screenPath(pid, 'spec-review'))
+      }
+      return true
+    })
+    if (done) onDone()
+  }
+  return (
+    <>
+      <button className="btn btn-go btn-big" disabled={run.busy} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+      {run.error && <div style={{ gridColumn: '1 / -1' }}><ErrorBox error={run.error} /></div>}
+    </>
+  )
+}
 
 /** A task whose review step failed goes through the step again. The server refuses anything else and says why. */
 function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone: () => void }) {

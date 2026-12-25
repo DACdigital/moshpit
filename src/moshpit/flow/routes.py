@@ -386,7 +386,11 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
-        return await flow.start_planning(pid, note=body.note if body else None)
+        run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
+        with flow.conn() as c:
+            autopilot.clear(c, pid, "planning")  # a person took the step again
+            c.commit()
+        return run
 
 
 @router.put("/roadmap/{kind}/{target}/after")
@@ -419,6 +423,13 @@ def get_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = C
     if not row:
         raise GateError(404, "SPEC_NOT_FOUND", f"no spec for item '{item_id}'")
     return dict(row)
+
+
+@router.post("/specs/{item_id}/ask", status_code=201, dependencies=PERSON)
+def ask_for_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """Put a draft spec that blocks tasks, with no approval open for it, on the Spec review page."""
+    _proj(request, c, pid)
+    return plan.ask_for_draft(c, _flow(request).bus, pid, item_id, request.app.state.actor, request.app.state.runs)
 
 
 @router.post("/build/dispatch", dependencies=PERSON)

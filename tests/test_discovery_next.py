@@ -456,6 +456,9 @@ class FakeMgr:
     def active_task_ids(self, pid):
         return set()  # Discovery runs belong to no task
 
+    def busy_agents(self, pid):
+        return {aid for p, aid in self.live if p == pid}
+
 
 def test_next_action_and_the_discovery_view_agree_while_runs_start_and_end(flow, monkeypatch):
     from moshpit.flow import next_action

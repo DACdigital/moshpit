@@ -265,7 +265,7 @@ def test_a_task_waits_for_the_setup_command_and_is_not_a_failed_run(f):
     tid = ready(f)
     offer(f, "setup", "touch ran")
     out = f.ok(f.post("/build/dispatch"))
-    assert out == {"started": [], "waiting": [{"task_id": tid, "code": "COMMAND_NOT_ACCEPTED"}]}
+    assert out["started"] == [] and [(w["task_id"], w["code"]) for w in out["waiting"]] == [(tid, "COMMAND_NOT_ACCEPTED")]
     code, message = error(f.post(f"/tasks/{tid}/worktree"))
     assert (code, message) == ("COMMAND_NOT_ACCEPTED", f"The setup command {WAITS}.")
     task = f.task(tid)
