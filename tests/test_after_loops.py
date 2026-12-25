@@ -2,8 +2,8 @@
 
 import pytest
 
-from moshpit.flow import plan
-from moshpit.gates.errors import GateError
+from tests.test_flow import build_flow, flow  # noqa: F401  (fixtures)
+from tests.test_plan_coverage import tasks_of, write
 
 
 def item(iid, after=None):
@@ -24,11 +24,10 @@ LOOPS = {
 
 
 @pytest.mark.parametrize("phases", LOOPS.values(), ids=LOOPS.keys())
-def test_a_plan_with_a_loop_is_refused(phases):
-    with pytest.raises(GateError) as e:
-        plan._check({"milestones": phases}, {"backend-dev": "active"})
-    assert e.value.code == "AFTER_LOOP"
-    assert "R-1 waits for" in e.value.message and "could ever start" in e.value.message
+def test_a_plan_with_a_loop_is_refused(build_flow, phases):
+    out = write(build_flow, [{"milestones": phases}])
+    assert out[0].startswith("ERROR") and "R-1 waits for" in out[0] and "could ever start" in out[0]
+    assert tasks_of(build_flow) == {}
 
 
 @pytest.fixture
