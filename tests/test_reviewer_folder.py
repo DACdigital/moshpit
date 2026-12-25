@@ -13,6 +13,7 @@ import pytest
 from moshpit import sandbox
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
+from moshpit.worktree import WorktreeError, WorktreeManager
 from tests import command_store
 from tests.conftest import run_git
 from tests.test_flow import manual  # noqa: F401  (fixture)
@@ -255,3 +256,17 @@ def test_a_review_start_as_the_loop_closes_leaves_no_thread_that_keeps_the_proce
 
     assert done.returncode == 0, done.stderr
     assert "taken over True" in done.stdout
+
+
+def test_a_folder_that_could_not_be_made_takes_no_branch_with_it(t):
+    """Also a task branch at main's commit, which the clean-up of a builder's folder would delete."""
+    run_git(t.f.repo, "update-ref", f"refs/heads/task/{t.id}", "main")
+    (t.f.repo / ".git" / "moshpit").mkdir(exist_ok=True)
+    (t.f.repo / ".git" / "moshpit" / "new").write_text("")  # the folder's git dir cannot be built
+    folders = WorktreeManager(t.f.repo, t.project["worktree_dir"], t.project["main_branch"])
+
+    with pytest.raises(WorktreeError):
+        folders.review_folder(t.id)
+
+    assert t.in_project() == run_git(t.f.repo, "rev-parse", "main")
+    assert not (t.folder.parent / f"{t.id}.review").exists()
