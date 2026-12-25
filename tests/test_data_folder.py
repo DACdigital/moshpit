@@ -10,7 +10,7 @@ import pytest
 from moshpit import sandbox
 from moshpit.api import RUN_FILES, create_app
 from moshpit.runs import scratch, uvcache
-from moshpit.runs.manager import RunError, deny_read, extra_read_paths
+from moshpit.runs.manager import RunError, deny_read
 from moshpit.workers import claude
 from tests.run_env import Env
 
