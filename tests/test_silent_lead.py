@@ -2,12 +2,15 @@
 told and has to start it. A turn in which the lead did something, or a person's start, begins the count again."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
+from moshpit import audit, db
 from moshpit.api import project_detail
 from moshpit.lead import SILENT_GAVE_UP
 from moshpit.workers import claude
+from moshpit.workers.base import WorkerEvent
 from tests.fakes import init_msg, result_msg, text_msg
 from tests.test_lead import env  # noqa: F401  (env is a fixture)
 from tests.test_lead_run_ended import wire
@@ -122,3 +125,33 @@ def test_silent_ends_older_than_four_hours_do_not_count(env):  # noqa: F811
         return n
 
     assert asyncio.run(go()) == 6
+
+
+@pytest.mark.parametrize("lead, events, stopping, reset", [
+    (True, ["tool_call", "turn_end"], None, True),
+    (True, ["assistant_text", "turn_end"], None, True),
+    (True, ["turn_end"], None, False),
+    (True, ["tool_call", "turn_end", "turn_end"], None, True),
+    (True, ["tool_call", "failed_turn_end"], None, False),
+    (True, ["tool_call", "turn_end"], "silent", False),
+    (False, ["tool_call", "turn_end"], None, False),
+], ids=["a call", "an answer", "nothing done", "once only", "a failed turn", "a stopped turn", "not the lead"])
+def test_which_turns_count_as_work(env, lead, events, stopping, reset):  # noqa: F811
+    told = []
+    env.mgr.lead_worked_hook = told.append
+    live = SimpleNamespace(project_id="demo", lead=lead, worked=False, open_calls={}, last_event=0.0,
+                           exit_reason=stopping)
+    for kind in events:
+        data = {"is_error": True} if kind == "failed_turn_end" else {}
+        env.mgr._note_activity(live, WorkerEvent("A-01.1", 1, "2026-01-01T00:00:00+00:00",
+                                                 kind.removeprefix("failed_"), data))
+    assert told == (["demo"] if reset else [])
+
+
+@pytest.mark.parametrize("reason", ["crashed", "silent"])
+def test_the_person_is_told_only_about_a_silent_give_up(env, reason):  # noqa: F811
+    env.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, created_at)"
+                     " VALUES ('demo', 'A-01.1', 'u-lead', ?, 'build', 'failed', ?, ?)", (LEAD, db.now(), db.now()))
+    audit.record(env.conn, "demo", "gave up restarting lead", "run", "A-01.1", {"reason": reason})
+    env.conn.commit()
+    assert line(env) == (SILENT_GAVE_UP if reason == "silent" else None)
