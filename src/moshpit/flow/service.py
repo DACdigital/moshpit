@@ -903,7 +903,9 @@ class FlowService:
             return f"ok. The verdict is saved. Fix round {n} is open. {line}"
         with self.conn() as c:
             st = discovery.state(c, self.project(c, pid))
-            if auto and discovery.ready_verdict(st):  # the lead decides the gate in autonomous mode: raise it now
+            if autopilot.AUTOPILOT:
+                autopilot.discovery_gate(self, c, pid)
+            elif auto and discovery.ready_verdict(st):  # the lead decides the gate in autonomous mode: raise it now
                 with contextlib.suppress(GateError):
                     self.sign_discovery(c, pid)
             line = self.next_line(c, pid, ("lead",))  # after the gate: the line names who decides it
@@ -948,10 +950,13 @@ class FlowService:
         reason = discovery.override_reason(st)
         if reason:  # committed with the gate by raise_gate
             audit.record(c, pid, "raised override sign gate", "discovery", pid, {"reason": reason}, actor_id=self.actor)
-        return self._raise_gate(c, pid, "phase", discovery.GATE_TITLE,
-                                payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
-                                         "skipped": skipped,
-                                         **({"override": True, "override_reason": reason} if reason else {})})
+        out = self._raise_gate(c, pid, "phase", discovery.GATE_TITLE,
+                               payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
+                                        "skipped": skipped,
+                                        **({"override": True, "override_reason": reason} if reason else {})})
+        autopilot.clear(c, pid, "discovery_gate")  # the gate is there: a give-up is over
+        c.commit()
+        return out
 
     def send_back_discovery(self, c, pid: str, note: str) -> dict:
         """The PO sends Discovery back to fix: ready, challenge and verdict reset, the note goes to both roles,
@@ -1036,6 +1041,7 @@ class FlowService:
     def tell_lead_gave_up(self, pid: str, step: str, reason: str) -> None:
         """The one notice to the lead that moshpit stopped trying a step of the autonomous flow."""
         what, waits = {
+            "discovery_gate": ("the Discovery gate", "It waits for the person to send Discovery back or to sign."),
             "design": ("the design", "It waits for the person's start."),
             "design_gate": ("the design gate", "It waits for the person to approve the design or ask for changes; a"
                                                " gate rule that refuses it must change first."),

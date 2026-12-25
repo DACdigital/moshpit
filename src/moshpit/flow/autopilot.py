@@ -11,6 +11,7 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 from moshpit import audit, stops
+from moshpit.flow import discovery
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
 
@@ -22,6 +23,7 @@ TRIES = 3
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
                         "PHASE_NOT_ACTIVE"})
+CREW = ("analyst", "architect", "fetcher")  # who writes Discovery; the lead judges it
 
 
 def lock(flow: "FlowService", pid: str) -> asyncio.Lock:
@@ -35,7 +37,87 @@ async def advance(flow: "FlowService", pid: str) -> None:
         return
     async with lock(flow, pid):
         with stops.by_moshpit():  # a call made inside a person's request does not pass a stop or a pause
+            with flow.conn() as c:
+                discovery_gate(flow, c, pid)
             await _design(flow, pid)
+
+
+def discovery_gate(flow: "FlowService", c: sqlite3.Connection, pid: str) -> str | None:
+    """The gate at the end of Discovery: raise it once everything for it is there. Returns what is missing, else
+    None. When nobody works on what is missing, moshpit gives up with it as the reason. `c` has no transaction open.
+    A person who signs at the same moment is refused or refuses this call: `sign_discovery` allows one open gate."""
+    if gave_up(c, pid, "discovery_gate") and _moved_since_give_up(c, pid):
+        clear(c, pid, "discovery_gate")
+        c.commit()
+    try:
+        missing, stuck = _discovery(flow, c, pid)
+    except GateError as e:
+        missing = stuck = None if e.code in WAIT_CODES else e.message
+    finally:
+        if c.in_transaction:  # a refused sign leaves its write transaction open
+            c.rollback()
+    if stuck:
+        give_up(flow, pid, "discovery_gate", stuck, 0)
+    return missing
+
+
+def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[str | None, str | None]:
+    """(what is missing, why nobody will bring it)."""
+    mgr = flow.get_mgr()
+    p = flow.project(c, pid)
+    if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "discovery":
+        return None, None
+    st = discovery.state(c, p)
+    if (st["stage"] == "not_started" or held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate")
+            or _raised_since_verdict(c, pid)):
+        return None, None
+    missing = _missing(c, p, st)
+    if busy := [r for r in CREW if mgr.role_busy(pid, r)]:
+        return f"{missing or 'Discovery is not settled'}; the {busy[0]} is working", None
+    if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate IN ('question', 'stuck')"
+                 " AND json_extract(payload, '$.blocking')", (pid,)).fetchone():
+        return "a blocking question is open", None
+    if not missing:
+        if flow.sign_discovery(c, pid)["outcome"] == "denied":
+            return "a gate rule refuses the Discovery gate", "a gate rule refuses the Discovery gate"
+        return None, None
+    if st["stage"] == "verdict" and not st["lead_silent"] and mgr.role_busy(pid, "lead"):
+        return f"{missing}; the lead is working", None
+    return missing, missing
+
+
+def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
+    """What the gate still needs, in one line."""
+    out = [f"the {doc} lacks {', '.join(m)}" for doc in discovery.DOCS if (m := discovery.missing_required(c, p, doc))]
+    if discovery.read_estimate(p["repo_path"]) is None:
+        out.append("there is no estimate")
+    if not discovery.ready_verdict(st):
+        unmarked = [r for r, done in (("analyst", st["ba_ready"]), ("architect", st["architect_ready"])) if not done]
+        out.append({
+            "working": f"the {' and the '.join(unmarked)} has not marked the document ready",
+            "challenge": "a challenge is missing",
+            "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
+        }.get(st["stage"], "the lead's last verdict is not yet"))
+    return "; ".join(out) or None
+
+
+def _raised_since_verdict(c: sqlite3.Connection, pid: str) -> bool:
+    """A Discovery gate is open, or one was raised after the last verdict: what became of it stands."""
+    return c.execute(
+        "SELECT 1 FROM approval a WHERE a.project_id = ?1 AND a.gate = 'phase' AND"
+        " json_extract(a.payload, '$.phase_id') = 'discovery' AND (a.status = 'open' OR EXISTS (SELECT 1 FROM"
+        " audit_event e WHERE e.project_id = ?1 AND e.action = 'raised approval' AND e.object_id = a.id AND e.id >"
+        " COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ?1 AND action = 'wrote verdict'), 0)))",
+        (pid,)).fetchone() is not None
+
+
+def _moved_since_give_up(c: sqlite3.Connection, pid: str) -> bool:
+    """Somebody wrote something in Discovery after the last give-up of its gate."""
+    return c.execute(
+        "SELECT 1 FROM audit_event WHERE project_id = ?1 AND action IN ('updated discovery section', 'wrote estimate',"
+        " 'marked document ready', 'wrote challenge', 'wrote verdict', 'sent back discovery') AND id > (SELECT MAX(id)"
+        " FROM audit_event WHERE project_id = ?1 AND action = 'autopilot gave up' AND object_id = 'discovery_gate')",
+        (pid,)).fetchone() is not None
 
 
 async def _design(flow: "FlowService", pid: str) -> None:
@@ -86,11 +168,17 @@ def _gate(conn: sqlite3.Connection, pid: str, version: int | None = None) -> sql
 
 def held(conn: sqlite3.Connection, pid: str, step: str) -> str | None:
     """Why moshpit leaves this step alone for now, else None: a stop, a pause, or a person in charge."""
+    roles = ["analyst", "architect"] if step == "discovery_gate" else ["designer"]
     agents = [r["id"] for r in conn.execute(
-        "SELECT id FROM agent WHERE project_id = ? AND role_id = 'designer' AND def_status = 'active'", (pid,))]
+        "SELECT id FROM agent WHERE project_id = ? AND role_id IN (SELECT value FROM json_each(?)) AND def_status ="
+        " 'active'", (pid, json.dumps(roles)))]
     for agent in agents or [""]:  # with no agent, a Kill and a pause still hold
         if why := stops.blocked(conn, pid, task_id=None, agent_id=agent, lead=False, person=False, handoff=False):
             return why[1]
+    if step == "discovery_gate":
+        reopened = conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = 'discovery' AND status = 'reopened'",
+                                (pid,)).fetchone()
+        return "a person reopened Discovery" if reopened else None
     if conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = 'design' AND status = 'reopened'",
                     (pid,)).fetchone():
         return "a person reopened Design"
