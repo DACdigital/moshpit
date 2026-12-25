@@ -194,6 +194,10 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
         for a in p["agents"]:
             if a["id"] in stale and a["status"] in ("starting", "running", "waiting"):
                 a["status"] = "stale"
+        silent = dict(runs.silent_runs(pid).values())
+        for a in p["agents"]:
+            if a["id"] in silent:
+                a["silent"] = silent[a["id"]]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
     p["stopped"] = stops.line(conn, pid)

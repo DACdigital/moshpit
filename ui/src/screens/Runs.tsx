@@ -31,7 +31,7 @@ export default function Runs() {
                     <tr key={r.id}>
                       <td><Link to={`/p/${pid}/runs/${encodeURIComponent(r.id)}`}><code>{r.id}</code></Link></td>
                       <td><div className="row">{ag && <Avatar spec={specFor(role, ag)} size={28} />}<span>{ag?.stage_name ?? r.agent_id}</span>{role && <RoleTag role={role} />}</div></td>
-                      <td><span className={`pill ${state === 'running' ? 'cyan' : state === 'failed' ? 'bad' : state === 'queued' || state === 'stale' ? 'warn' : ''}`}>{state}{r.position ? ` #${r.position}` : ''}</span></td>
+                      <td><span className={`pill ${state === 'running' ? 'cyan' : state === 'failed' ? 'bad' : state === 'queued' || state === 'stale' ? 'warn' : ''}`}>{state}{r.position ? ` #${r.position}` : ''}</span>{r.silent && <div className="muted" style={{ fontSize: 12 }}>{r.silent}</div>}</td>
                       <td>{r.mode ?? ''}</td>
                       <td className="num">{r.context_label ?? (r.context_used != null ? `${ctxPct(r.context_used)}%` : '')}{r.context_age_s != null && <div className="muted" style={{ fontSize: 12 }}>{lastSeen(r.context_age_s)}</div>}</td>
                       <td className="num">{r.calls ?? ''}</td>
@@ -298,7 +298,7 @@ export function RunView() {
   // paused (waiting for the PO). A held run names its state, shows no amber, and nothing counts up.
   const held = state === 'waiting' || state === 'paused' || state === 'queued'
     || (live && (ag?.status === 'waiting' || ag?.status === 'paused'))
-  const label = held ? ((state === 'running' ? (ag?.step?.trim() || ag?.status) : state) ?? undefined) : 'Doing now'
+  const label = run?.silent ? `running, ${run.silent}` : held ? ((state === 'running' ? (ag?.step?.trim() || ag?.status) : state) ?? undefined) : 'Doing now'
   // useAsync keeps the last error until the next success: with data on screen, a failed refresh means the page is
   // stale — the timer stops and the pinned line says so instead of counting an elapsed time it cannot trust
   const stale = run != null && q.error != null

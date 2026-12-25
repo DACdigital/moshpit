@@ -95,6 +95,9 @@ PLAN_IDLE_PROMPT = ("You got a message after you saved the plan. If it changes t
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
+SILENT_SHOW_S = 900  # no worker event for this long while a turn is on: "no sign of life"
+OPEN_CALL_S = 7200  # an open tool call keeps a run from counting as silent for this long (connector tools and
+OPEN_CALL_QUIET_S = 1800  # subagents have no time limit of their own); after it, only with this long of quiet
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
@@ -500,6 +503,8 @@ class _Live:
     began: bool = False  # the worker sent its first event: a crash after that is a run's crash, not a failed start
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
     t0: float = 0.0
+    last_event: float = 0.0  # the manager's clock at the last worker event, send or end of a wait
+    open_calls: dict[str, tuple[str, float]] = field(default_factory=dict)  # tool call id -> (tool, since)
     local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
 
     @property
@@ -1784,6 +1789,7 @@ class RunManager:
             self._set_agent(e.project_id, e.agent_id, status="starting", step=None, started_at=db.now(), ended_at=None)
         if self.poll_on_start and not target:
             self._poll_soon(e.seat_key)
+        live.last_event = self._clock()
         self.live[(e.project_id, e.run_id)] = live
         if e.task_id and live.role_id != "reviewer":  # before the worker starts: see task_push.run_commit
             self.task_run[(e.project_id, e.task_id)] = e.run_id
@@ -1920,6 +1926,7 @@ class RunManager:
                 live.turn_active = True
                 live.handle = await self.adapter.start(live.spec)
             live.ready.set()
+            live.last_event = self._clock()
             self._set_run(live.project_id, live.run_id, session_id=live.handle.session_id)
             if live.exit_reason == "stopped":  # a human stop came while it started: it ends, the row stays stopped
                 with contextlib.suppress(Exception):
@@ -1978,9 +1985,47 @@ class RunManager:
         finally:
             self.bus.unsubscribe(q)
 
+    # a run with no sign of life -------------------------------------------------------------
+
+    def _note_activity(self, live: _Live, ev: WorkerEvent) -> None:
+        live.last_event = self._clock()
+        if ev.kind == "tool_call":
+            live.open_calls[str(ev.data.get("id"))] = (str(ev.data.get("name")), live.last_event)
+        elif ev.kind == "tool_result":
+            live.open_calls.pop(str(ev.data.get("id")), None)
+        elif ev.kind == "turn_end":
+            live.open_calls.clear()
+
+    def _restart_clock(self, live: _Live) -> None:
+        live.last_event = self._clock()
+        live.open_calls = {k: (name, live.last_event) for k, (name, _) in live.open_calls.items()}
+
+    def _silent_for(self, live: _Live) -> float | None:
+        """Seconds with no sign of life, or None when the run is not expected to send anything: no turn on, ending,
+        waiting for a person or a usage limit, or a tool call still within its time."""
+        if not live.turn_active or live.done or live.ending or live.exit_reason or live.waiting or live.asks \
+                or live.po_wait or live.paused or self.seat_paused(live.seat_key):
+            return None
+        now = self._clock()
+        quiet = now - live.last_event
+        if live.open_calls and (quiet < OPEN_CALL_QUIET_S or
+                                now - min(since for _, since in live.open_calls.values()) < OPEN_CALL_S):
+            return None
+        return quiet
+
+    def silent_note(self, live: _Live) -> str | None:
+        """What the screens show for a run without a sign of life, else None."""
+        quiet = self._silent_for(live)
+        if quiet is None or quiet < SILENT_SHOW_S:
+            return None
+        since = datetime.fromtimestamp(live.last_event).astimezone()
+        names = sorted({name for name, _ in live.open_calls.values()})
+        return f"no sign of life since {since:%H:%M}" + (f" (open call: {', '.join(names)})" if names else "")
+
     async def _on_event_safe(self, live: _Live, ev: WorkerEvent) -> None:
         """A busy database must not kill the event pump: then the run would stay "running" forever with no
         more events, while its tools still work. Retry, then drop the one event and go on."""
+        self._note_activity(live, ev)
         for attempt in range(5):
             try:
                 await self._on_event(live, ev)
@@ -2058,6 +2103,7 @@ class RunManager:
             return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
         finally:
             live.waiting -= 1
+            self._restart_clock(live)  # the time a person took never counts
             if not live.waiting and not live.paused:
                 self._set_agent(live.project_id, live.agent_id, status="running", step=None)
 
@@ -2261,6 +2307,7 @@ class RunManager:
                 continue
             if lv.paused:
                 lv.paused = False
+                self._restart_clock(lv)
                 self._set_agent(lv.project_id, lv.agent_id, status="running", step=None)
                 self._event(lv, None, "rate_limit", {"status": "resumed"})
             if lv.outbox and not lv.cut and not lv.turn_active and not lv.exit_reason:
@@ -2777,7 +2824,7 @@ class RunManager:
         return m
 
     async def _send(self, live: _Live, text: str) -> None:
-        live.turn_active, live.cut_by_person = True, False
+        live.turn_active, live.cut_by_person, live.last_event = True, False, self._clock()
         live.wrote_plan = False  # the new turn may change the plan
         try:
             await self.adapter.send(live.run_handle, text)
@@ -3153,6 +3200,11 @@ class RunManager:
         held |= {e.agent_id for e in [*self.queue, *self._starting.values()] if e.project_id == pid}
         return set(self.stale_runs(c, pid).values()) - held
 
+    def silent_runs(self, pid: str) -> dict[str, tuple[str, str]]:
+        """The live runs without a sign of life: run id -> (agent id, note). They are still running runs."""
+        return {rid: (lv.agent_id, note) for (p, rid), lv in self.live.items()
+                if p == pid and (note := self.silent_note(lv))}
+
     def get_run(self, pid: str, run_id: str, after_seq: int = 0) -> dict:
         with self._db() as c:
             row = c.execute("SELECT * FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
@@ -3168,6 +3220,7 @@ class RunManager:
                              " WHERE project_id = ? AND run_id = ?", (pid, run_id)).fetchone()["m"]
             stale = run_id in self.stale_runs(c, pid)
         out["state"] = self.run_state(pid, run_id) or ("stale" if stale else out["status"])
+        out["silent"] = self.silent_runs(pid).get(run_id, ("", None))[1]
         out["cost_estimate_usd_micro"] = cost
         out["events"] = [{k: v for k, v in ev.items() if k not in ("uid", "created_at")} for ev in events]
         return out

@@ -101,6 +101,7 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
             " COALESCE(SUM(tokens_out), 0) AS tout, COALESCE(SUM(context_sum), 0) AS csum,"
             " COALESCE(MAX(context_max), 0) AS cmax FROM usage_record WHERE project_id = ? GROUP BY run_id", (pid,))}
         stale = mgr.stale_runs(c, pid)
+        silent = mgr.silent_runs(pid)
         items = []
         for r in rows:
             u = use.get(r["id"])
@@ -108,7 +109,7 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
             items.append({**r, "context_label": context_label(r["context_used"], r["context_tokens"], r["context_window"]),
                           "context_age_s": context_age_s(mgr, c, pid, r["id"]),
                           "state": mgr.run_state(pid, r["id"]) or ("stale" if r["id"] in stale else r["status"]),
-                          "calls": calls,
+                          "silent": silent.get(r["id"], ("", None))[1], "calls": calls,
                           "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
                           "avg_context": round(u["csum"] / calls) if u and calls else 0,
                           "max_context": u["cmax"] if u else 0})
