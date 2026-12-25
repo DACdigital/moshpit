@@ -401,6 +401,11 @@ DIFF_LIKE = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-f
 PLAIN_DIFF = ("--no-ext-diff", "--no-textconv")
 
 
+# Variables that point git at another repository, index or object store. moshpit started with one of them (from a hook,
+# say) would otherwise work there. A call that needs one sets it itself, after `git_env`.
+GIT_LOCATION_VARS = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
+
 # In every env that moshpit builds for a git call on the host: git-lfs then downloads no file and leaves the pointer.
 # Set after anything inherited, so a `0` from outside does not count. The two settings beat every config file:
 # - `lfs.url` is an address that reaches nothing, as some git-lfs versions connect before they read the variable;
@@ -419,7 +424,7 @@ def git_env(base: dict | None = None) -> dict:
     Forge tokens are dropped too: a git hook or filter is code of the project."""
     # GIT_CONFIG_* can set user.name or user.email too, on the path where no -c identity is passed.
     env = {k: v for k, v in forge_free_env(base).items()
-           if k not in GIT_IDENTITY_ENV and not k.startswith("GIT_CONFIG_")}
+           if k not in GIT_IDENTITY_ENV and k not in GIT_LOCATION_VARS and k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
     # An agent that can write .git can `git replace` a commit; with this set, a commit id always means that commit.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     # A path from an agent or a user is a file name, never a pattern: `a*` must not also match `ab`, and `:(top)` or
@@ -432,6 +437,9 @@ def git_env(base: dict | None = None) -> dict:
     env["GIT_ALLOW_PROTOCOL"] = ""
     env["MOSHPIT_OFF"] = "false"  # the values `gitsafe.no_programs` gives a switch with `--config-env`
     env["MOSHPIT_DIRTY"] = "dirty"
+    # The global config is not read: it names programs and settings that moshpit's calls do not need. What a call on a
+    # project does need of it, `gitsafe.host_env` passes on.
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env.update(NO_LFS_DOWNLOAD)
     # No ssh: a call that needs it (the push) sets its own command after this.
     env.update({"GIT_SSH_COMMAND": "/bin/false"})

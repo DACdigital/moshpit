@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import gitsafe
+from moshpit import gitsafe, neutral
 from moshpit.privacy import short_reason
 from moshpit.safe_read import read_text_safe
 
@@ -120,8 +120,8 @@ class _Capture(threading.Thread):
         except (OSError, ValueError):
             pass
 
-    def text(self) -> str:
-        return b"".join(self.buf).decode(errors="replace")
+    def text(self, encoding: str = "utf-8") -> str:
+        return b"".join(self.buf).decode(encoding, errors="replace")
 
 
 def _feed(proc: subprocess.Popen, data: bytes) -> None:
@@ -171,18 +171,18 @@ def _interrupt_held() -> Iterator[list[bool]]:
 
 
 def run_host_group(argv: Sequence[str], *, cwd, env: Mapping[str, str], timeout: float, max_output: int,
-                   input_data: bytes | None = None, pass_fds: Sequence[int] = ()) -> RunResult:
+                   input_data: bytes | None = None, pass_fds: Sequence[int] = (), encoding: str = "utf-8") -> RunResult:
     """A host process (no sandbox) in its own process group: killed with all its helpers at the timeout or at
     `max_output` bytes on a stream. For moshpit's own git and ssh runs (gitsafe) and the agent CLI's `--version`
     (workers/claude.py); `env` is used as given.
     `pass_fds`: the bind fds of a build_bwrap command that a child of `argv` starts."""
     return _run_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=max_output, input_data=input_data,
-                      pass_fds=pass_fds)
+                      pass_fds=pass_fds, encoding=encoding)
 
 
 def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeout: float, max_output: int,
                term_grace: float = 0, input_devnull: bool = True, pass_fds: Sequence[int] = (),
-               input_data: bytes | None = None) -> RunResult:
+               input_data: bytes | None = None, encoding: str = "utf-8") -> RunResult:
     """Run `argv` in its own session and process group. At the timeout or output cap the whole group is killed.
     `pass_fds`: the bind fds of build_bwrap, inherited by `argv`; the caller closes its own. `input_data` is written to
     stdin, which is then closed (else stdin is /dev/null). The group is in its own session, so a terminal's Ctrl-C
@@ -239,7 +239,7 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
                 limit = "output"
             reason = {"timeout": f"timed out after {int(timeout)}s",
                       "output": f"output over {max_output} bytes", "stopped": "moshpit is stopping", None: ""}[limit]
-            return RunResult(None if limit else proc.returncode, readers[0].text(), readers[1].text(), limit, reason)
+            return RunResult(None if limit else proc.returncode, readers[0].text(encoding), readers[1].text(), limit, reason)
 
         return held_run()
 
@@ -383,9 +383,14 @@ def available() -> tuple[bool, str]:
     exe = shutil.which("bwrap")
     if not exe:
         return False, "bubblewrap (bwrap) is not installed: no project command runs without it"
+    exe = os.path.abspath(exe)  # found through a relative PATH entry too: the probe starts in another folder
     if exe not in _probe:
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            return False, e.reason
         r = subprocess.run([exe, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--die-with-parent", "true"],
-                           capture_output=True, text=True,
+                           capture_output=True, text=True, cwd=here,
                            stdin=subprocess.DEVNULL, timeout=20)
         _probe[exe] = None if r.returncode == 0 else (
             "Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. It cannot "
@@ -395,7 +400,7 @@ def available() -> tuple[bool, str]:
             try:
                 r = subprocess.run([exe, "--ro-bind", "/", "/", "--ro-bind-fd", str(fd), "/usr", "--unshare-pid",
                                     "--unshare-net", "--die-with-parent", "true"], capture_output=True, text=True,
-                                   stdin=subprocess.DEVNULL, timeout=20, pass_fds=(fd,))
+                                   stdin=subprocess.DEVNULL, timeout=20, pass_fds=(fd,), cwd=here)
             finally:
                 os.close(fd)
             _probe[exe] = None if r.returncode == 0 else NO_BIND_FD
@@ -411,11 +416,16 @@ def nested_available() -> tuple[bool, str]:
         return True, ""  # nothing to check with; a missing bwrap has its own refusal
     key = f"nested {bwrap}"
     if key not in _probe:
+        bwrap, unshare = os.path.abspath(bwrap), os.path.abspath(unshare)
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            return False, e.reason
         kept = ["--cap-add", "CAP_SETFCAP"] if os.geteuid() == 0 else []  # as the CLI does, to map root again
         r = subprocess.run([bwrap, "--new-session", "--die-with-parent", "--unshare-user", "--unshare-net",
                             "--unshare-pid", "--cap-drop", "ALL", *kept, "--ro-bind", "/", "/", "--dev", "/dev", "--proc",
                             "/proc", "--", unshare, "--user", "--map-root-user", "--mount", "--pid", "--fork", "true"],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20)
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20, cwd=here)
         _probe[key] = None if r.returncode == 0 else short_reason(r.stderr)
     why = _probe[key]
     return (True, "") if why is None else (False, why)
@@ -518,6 +528,36 @@ def _git_dirs(cwd: str, dot_git_fd: int, repo: Path | str | None) -> tuple[str, 
     return str(want), str(Path(repo).resolve() / ".git")
 
 
+def borrowed_objects(cwd: Path | str, repo: Path | str | None) -> str | None:
+    """The project's `objects` folder, when `cwd` is a task folder with its own `.git`: a folder inside the project that
+    the project does not list as a worktree. Read from the project, never from the folder. BindRefused for a link on
+    the way to `objects`."""
+    if repo is None:
+        return None
+    root, here = Path(repo).resolve(), Path(cwd).resolve()
+    objects = root / ".git" / "objects"
+    if here == root or not here.is_relative_to(root) or not objects.is_dir():
+        return None
+    try:
+        gitsafe.registered_gitdir(root, here)
+    except ValueError:
+        if os.path.realpath(objects) != str(objects):
+            raise BindRefused("the project's objects folder is reached through a link") from None
+        return str(objects)
+    return None
+
+
+def borrowed_lfs(objects: str) -> str | None:
+    """The project's LFS files, beside the `objects` folder a task folder borrows: git-lfs looks for them there. None
+    when the project has none. BindRefused for a link on the way."""
+    lfs = os.path.join(os.path.dirname(objects), "lfs", "objects")
+    if not os.path.isdir(lfs):
+        return None
+    if os.path.realpath(lfs) != lfs:
+        raise BindRefused("the project's LFS folder is reached through a link")
+    return lfs
+
+
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
                  config_paths: Sequence[Path] | None = None) -> list[Path]:
     """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
@@ -610,7 +650,7 @@ def _ids(paths: Sequence[Path]) -> set[tuple[int, int]]:
 def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None,
                  data_dir: Path | None, hide: Sequence[Path | str], ro: Sequence[Path | str],
                  rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None) -> list[str]:
-    exe = shutil.which("bwrap") or "bwrap"
+    exe = os.path.abspath(found) if (found := shutil.which("bwrap")) else "bwrap"  # as `available` asks it
     home = Path.home()
     config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
     secrets = secret_paths(data_dir, hide, config_paths)
@@ -701,6 +741,9 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
         git = _git_dirs(cwd_s, dot_git_fd, repo)
     # The main checkout: its files are not bound, so a PATH dir inside it (outside this worktree) is not either.
     checkouts = [Path(git[1]).parent] if git and Path(git[1]).name == ".git" else []
+    borrowed = borrowed_objects(cwd, repo)  # an own `.git` borrows these; the rest of the project stays hidden
+    if borrowed:
+        checkouts = [Path(borrowed).parents[1]]
     visible_path = []
     for d in os.environ.get("PATH", DEFAULT_PATH).split(":"):
         if not d.startswith("/"):
@@ -735,6 +778,8 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     if git:  # from the `.git` file, which an agent wrote: HOME, the root, a secret or the data dir itself, and a tree
         # inside a HOME secret, are refused. A repo the operator keeps under the data dir is bound, as its worktree is.
         bind_fd(git[1], source="git common dir", writable=False, refuse=True)
+    if borrowed:
+        bind_fd(borrowed, source="git common dir", writable=False, refuse=True)
     bind_fd(cwd_s, source="cwd", writable=cwd_rw, refuse=True)
     for rw_tree in rw:
         bind_fd(agent_path(rw_tree), source="rw", writable=True, refuse=True, inside_secret=True)

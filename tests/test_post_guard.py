@@ -209,6 +209,13 @@ def app(f, data, key, runner):
     return f.c.app.state.flow
 
 
+def reviewed(f):
+    """The reviewer's run is over, and so are the steps it started: what was not posted by now is not posted."""
+    f.until(lambda: f.sql("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                          " WHERE a.role_id = 'reviewer' AND r.status != 'running'") and not f.c.app.state.flow.background,
+            "the review and its steps are over")
+
+
 @pytest.mark.parametrize("during", [1, 2, 3, 4])
 @pytest.mark.parametrize(("hold", "lift"), HOLDS.values(), ids=HOLDS)
 def test_a_stop_between_the_review_and_its_post_only_delays_it(build_flow, data_dir, hold, lift, during):  # noqa: F811
@@ -228,8 +235,8 @@ def test_a_stop_between_the_review_and_its_post_only_delays_it(build_flow, data_
         return out
     flow = app(f, data_dir, "/no/such/key", runner)
     tid = build_one(f)[0]
-    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = 'post_held'"), "the step waits")
-    f.until(lambda: not flow.background, "the steps are over")
+    reviewed(f)
+    assert len(f.sql("SELECT 1 FROM held_step WHERE step = 'post_held'")) == 1
     assert n.calls == n.at_stop == during  # no call after the stop
     assert len(gh.reviews) == (1 if during == 4 else 0)
     with flow.conn() as c:
@@ -247,7 +254,8 @@ def test_a_reply_that_a_kill_held_goes_out_once_when_the_lead_starts(build_flow,
     asked_for = []
     flow.forge_for = lambda project, task: asked_for.append(task) or host
     tid = build_one(f)[0]
-    f.until(lambda: host.posted and not flow.background, "the approval is posted")
+    reviewed(f)
+    assert host.posted
     with flow.conn() as c:
         review_post._save(c, "demo", tid, "u0", 5, 70, {0: 501}, [])  # an earlier round with one comment
         stops.stop(c, "demo", stops.PROJECT)
@@ -273,7 +281,7 @@ def test_the_project_page_shows_a_review_that_was_not_posted(build_flow, data_di
         await tools.review_report("approve", f"see {KEY}", [])
     f.script.on["reviewer"] = reviewer
     tid = build_one(f)[0]
-    f.until(lambda: f.get("/next").json()["not_pushed"], "the note")
+    reviewed(f)
     [note] = f.get("/next").json()["not_pushed"]
     assert note["id"] == tid and "The review was not posted" in note["text"] and KEY not in note["text"]
     assert gh.reviews == [] and len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 1
