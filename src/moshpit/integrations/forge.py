@@ -39,6 +39,7 @@ class ForgeError(Exception):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status  # the HTTP status the host answered, when the error text showed one
+        self.rate_limited = "rate limit" in message.lower()  # GitHub says so with a 403 too
 
 
 class CredentialFound(ForgeError):
@@ -161,7 +162,9 @@ def split_findings(review: dict, root: str | Path | None = None,
                    diff: dict[str, set[int]] | None = None) -> tuple[list[dict], list[dict]]:
     """(inline comments, findings for the body). A finding is inline when it has a repo path and a line, and, when
     `diff` is known, that line is in the PR diff (GitHub rejects the whole review otherwise). `index` is the
-    finding's place in the review."""
+    finding's place in the review. A late round has no inline comments: the lines can be others by now."""
+    if review.get("late"):
+        return [], list(review.get("findings") or [])
     inline, rest = [], []
     for i, f in enumerate(review.get("findings") or []):
         path = repo_path(f.get("file"), root)
@@ -176,10 +179,13 @@ def split_findings(review: dict, root: str | Path | None = None,
 def review_body(review: dict, rest: list[dict] | None = None, root: str | Path | None = None,
                 uid: str | None = None) -> str:
     """The verdict, the summary and the findings that are not inline comments. With `uid` the body ends with the
-    round's hidden marker."""
+    round's hidden marker. A late round (`late`: the reviewed commit) says that it covers no newer commit."""
     if rest is None:
         rest = split_findings(review, root)[1]
-    out = [f"Verdict: {VERDICTS.get(review.get('verdict', ''), 'comment')}", "", clean(review.get("summary"))]
+    verdict, late = VERDICTS.get(review.get("verdict", ""), "comment"), review.get("late")
+    out = [f"Verdict: {verdict}", "", clean(review.get("summary"))]
+    if late:
+        out[0] = f"Verdict for commit {late[:12]} only: {verdict}\nThis review was posted later. It does not cover any newer commit."
     if rest:
         lines = []
         for f in rest:
@@ -386,9 +392,11 @@ class GitHub:
         except ValueError as e:
             raise ForgeError(f"gh {argv[0]} gave no JSON: {e}")
 
-    def _list(self, endpoint: str) -> list[dict]:
-        """Every item of a list endpoint, all pages."""
+    def _list(self, endpoint: str, strict: bool = False) -> list[dict]:
+        """Every item of a list endpoint, all pages. `strict`: an answer that is no list, also an empty one, is an error."""
         pages = self._gh("api", endpoint, "--paginate", "--slurp")
+        if strict and not isinstance(pages, list):
+            raise ForgeError("gh api gave no list")
         out: list[dict] = []
         for page in pages if isinstance(pages, list) else [pages]:
             out += [x for x in (page if isinstance(page, list) else [page]) if isinstance(x, dict) and x]
@@ -403,13 +411,15 @@ class GitHub:
         cs, rest = split_findings(review, self.cwd, diff)
         payload = {"event": "COMMENT", "body": review_body(review, rest, self.cwd, uid),
                    "comments": [{k: c[k] for k in ("path", "line", "side", "body")} for c in cs]}
+        if review.get("late"):  # without it GitHub shows the review on the newest commit
+            payload["commit_id"] = review["late"]
         rid = self._gh("api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", "--method", "POST", "--input", "-",
                        stdin=json.dumps(payload))["id"]
         return rid, cs
 
     def find_posted(self, pr: int, review: dict, uid: str, known: dict[int, int]) -> dict | None:
         """The review of round `uid` when the pull request has it (its body holds the marker), else None."""
-        for r in self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews"):
+        for r in self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", strict=True):
             if ends_with_marker(r.get("body"), uid):
                 return self._with_comments(pr, r["id"], split_findings(review, self.cwd)[0])
         return None
@@ -420,14 +430,16 @@ class GitHub:
         the review is posted again with every finding in the body, so the round is always posted. The body ends with
         the round's marker. Returns {review_id, comments: {finding index: comment id}}; when the comment list cannot
         be read afterwards the review still counts as posted, with comments {} and unknown_comments True."""
+        diff: dict[str, set[int]] | None = None
         try:
-            diff: dict[str, set[int]] | None = diff_lines(self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/files"))
+            if not review.get("late"):  # it has no inline comments
+                diff = diff_lines(self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/files"))
         except ForgeError:
-            diff = None  # the 422 retry below covers it
+            pass  # the 422 retry below covers it
         try:
             rid, cs = self._send(pr, review, diff, uid)
         except ForgeError as e:
-            if e.status != 422:
+            if e.status != 422 or review.get("late"):  # a late round has them all in the body already
                 raise
             rid, cs = self._send(pr, review, {}, uid)  # an empty diff: every finding goes in the body
         return self._with_comments(pr, rid, cs)

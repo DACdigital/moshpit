@@ -13,6 +13,8 @@ from tests.conftest import init_repo
 from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg, tool_msg,
                          tool_result_msg)
 from tests.sandbox_seam import without_bash_sandbox
+from tests.test_tmpfolder import _alive
+from tests.waiting import until_async
 
 
 # What the hook answers for a Bash call it does not deny in a read-only run: on to the permission callback.
@@ -1052,3 +1054,22 @@ def test_no_edit_tool_writes_git_metadata_even_when_the_role_may_edit(tmp_path, 
 
     refused = asyncio.run(go())
     assert isinstance(refused, PermissionResultDeny) and ".git" in refused.message
+
+
+def test_a_login_check_that_is_given_up_leaves_no_process_behind(tmp_path, monkeypatch):
+    pids = tmp_path / "pids"
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\nwait\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+
+    async def go():
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await until_async(pids.exists, what="the check is waiting")
+        check.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await check
+        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left")
+
+    asyncio.run(go())

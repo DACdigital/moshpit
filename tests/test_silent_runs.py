@@ -479,6 +479,8 @@ def test_a_hung_start_that_a_person_stopped_is_ended(env, how):
     row = e.run("A-05.1")
     assert (row["status"], row["exit_reason"]) == ("interrupted", "stopped") and flow.told == []
     assert e.mgr._launching == 0
+    task = e.q("SELECT status, agent_id FROM task WHERE id = ?", tid)[0]
+    assert (task["status"], task["agent_id"]) == (("ready", None) if how == "stop" else ("stuck", "A-05"))
 
 
 def test_the_queue_moves_after_a_hung_start_is_ended(env):
