@@ -179,6 +179,33 @@ def test_an_approval_that_comes_after_its_round_has_ended_does_not_count_for_the
     assert r.built == 2 and len(r.reviews()) == 3 and new["payload"]["head"] == r.head()
 
 
+def test_a_reject_while_a_reviewer_is_being_started_ends_the_round_it_reads(build_flow):  # noqa: F811
+    r = Round(build_flow)
+    gate, mgr = r.gate(), r.f.c.app.state.flow.get_mgr()
+    start, up, go = mgr.start_run, [], []
+
+    async def slow(pid, agent, tid, prompt, **kw):
+        run = await start(pid, agent, tid, prompt, **kw)
+        if prompt.startswith("Review task") and not up:
+            up.append(1)
+            while not go:
+                await asyncio.sleep(0.01)
+        return run
+
+    mgr.start_run = slow
+    go2, seen, hold = holding()
+    r.on_review = hold
+    asked = r.f.c.portal.start_task_soon(r.f.c.app.state.flow.start_review, "demo", r.tid)
+    r.f.until(lambda: up and seen, "the reviewer reads and its start is not stored")
+    r.f.ok(r.f.decide(gate["id"], "reject", note="name it better"))
+    go.append(1)
+    asked.result()
+    r.on_review = None
+    go2.append(1)
+    r.open_gate()
+    assert r.built == 2 and len(r.reviews()) == 3
+
+
 @pytest.mark.parametrize("by", ["human", "lead"])
 def test_a_yes_from_before_a_new_round_merges_nothing(build_flow, by):  # noqa: F811
     r = Round(build_flow, by)
@@ -374,7 +401,7 @@ def started(c, run, commit, **before):
               " created_at) VALUES ('p', ?, ?, 'A-1', 'build', 'finished', ?, ?, 't', 't')",
               (run, run, before.get("resumed_from"), before.get("handoff_from")))
     if commit:
-        audit.record(c, "p", "started review", "task", "T-1", {"run": run, "commit": commit})
+        audit.record(c, "p", "started review", "task", "T-1", {"run": run, "commit": commit, **({"after": before["after"]} if "after" in before else {})})
 
 
 def report(c, run, verdict="approve"):
@@ -440,6 +467,8 @@ ROUNDS = {  # what happens in this order -> whether there is an approval that co
     "the next round has not reported": ("start r1 A, report r1, reject, start r2 B", None),
     "the late one comes after the next round": ("start r1 A, reject, start r2 B, report r2, report r1", B),
     "the late one comes before the next round": ("start r1 A, reject, start r2 B, report r1, report r2", B),
+    "a reject while the reviewer is started": ("read r1, reject, start r1 A, report r1", None),
+    "the late one comes after changes": ("start r1 A, reject, start r2 B, report r2 changes, report r1", None),
     "its start is not stored": ("report r1", "not known"),
     "its start is not stored, and a reject before": ("reject, report r1", None),
 }
@@ -447,8 +476,11 @@ ROUNDS = {  # what happens in this order -> whether there is an approval that co
 
 @pytest.mark.parametrize("events, commit", ROUNDS.values(), ids=ROUNDS)
 def test_an_approval_belongs_to_the_round_its_review_was_started_in(one, events, commit):
+    before: dict = {}
     for what, *args in (e.split() for e in events.split(", ")):
-        if what == "reject":
+        if what == "read":  # the commit is read, and the agent is not up yet
+            before["after"] = one.execute("SELECT COALESCE(MAX(id), 0) FROM audit_event").fetchone()[0]
+        elif what == "reject":
             decided(one, "rejected")
         elif what == "report":
             report(one, *args)
@@ -457,7 +489,7 @@ def test_an_approval_belongs_to_the_round_its_review_was_started_in(one, events,
         elif args[0] == "r2" and one.execute("SELECT 1 FROM run WHERE id = 'r2'").fetchone():
             audit.record(one, "p", "started review", "task", "T-1", {"run": "r2", "commit": B})
         else:
-            started(one, args[0], {"A": A, "B": B}[args[1]])
+            started(one, args[0], {"A": A, "B": B}[args[1]], **before)
     assert reviewed.approved(one, "p", "T-1") is bool(commit)
     if commit in (A, B):
         assert reviewed.reviewed_commit(one, "p", "T-1") == commit
@@ -565,7 +597,10 @@ def test_every_conflict_that_was_solved_by_hand_is_shown(tmp_path, before, ours,
     with pytest.raises(subprocess.CalledProcessError):
         run_git(repo, "merge", "-q", "main")
     commit(solved)
-    assert since(repo, sha)["files"] == ["x"]
+    got = since(repo, sha)
+    assert got["files"] == ["x"] and got["solved"] == ["x"]
+    commit_in(repo, {"y": "later\n"}, "later")
+    assert sorted(since(repo, sha)["files"]) == ["x", "y"]
 
 
 @pytest.mark.parametrize("sha", [None, "c" * 40], ids=["not stored", "gone"])
@@ -601,6 +636,10 @@ def test_the_lead_reads_the_changes_as_quoted_text(one):
         approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": B, "main_head": A, **payload})
     shown, unknown, none = (digest.approval_message(one, "p", f"AP-{n}") for n in (1, 2, 3))
     assert json.dumps(SINCE["diff"]) in shown and '["c.py", "d.py"]' in shown and f"git diff {A} {B}" in shown
+    approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={
+        "head": B, "main_head": A, "since_review": {"files": ["x"], "diff": "", "cut": [], "hidden": [], "solved": ["x"], "reviewed": A}})
+    solved = digest.approval_message(one, "p", "AP-4")  # git left no marks, so there are no lines
+    assert 'A conflict with main was solved by hand in ["x"]' in solved and f"git diff {A} {B}" in solved and ': ""' not in solved
     assert "could not be worked out" in unknown and f"git diff {A} {B}" in unknown
     assert "since the review" not in none
     one.execute("UPDATE approval SET mode = 'lead'")
