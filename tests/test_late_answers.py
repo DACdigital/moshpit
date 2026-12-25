@@ -59,7 +59,7 @@ def test_the_leads_own_answer_is_not_told_back_to_it(build):
     f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "autonomous"}))  # a "how" question is then the lead's
     q = start(f, batch=ASKED)[0]
     lead = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'")[0]["id"]
-    gate = f.c.app.state.runs.gate  # the path of the lead's moshpit_answer tool
+    gate = f.c.app.state.gate_client  # the path of the lead's moshpit_answer tool
     f.c.portal.call(partial(gate.answer, q["id"], "Port 8080", "the port is taken", lead, project_id="demo"))
     f.until(lambda: rows(f, "recorded decision"), "the lead answered")
     settled(f)
