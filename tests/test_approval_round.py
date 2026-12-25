@@ -330,9 +330,9 @@ def test_an_approval_that_is_faster_than_the_step_that_started_it_waits_for_the_
     mgr = flow.get_mgr()
     start, flow.auto_merge_request = mgr.start_run, True
 
-    async def slow(pid, agent, tid, prompt, **kw):
-        run = await start(pid, agent, tid, prompt, **kw)
-        if prompt.startswith("Review task"):
+    async def slow(*args, **kw):
+        run = await start(*args, **kw)
+        if "Review task" in str(args):
             for _ in range(300):  # long enough for a gate that does not wait
                 if build_flow.approvals("merge"):
                     break

@@ -208,7 +208,7 @@ def test_a_new_commit_gets_its_gate_only_with_green_checks(f, late, merged):
     async def again(client, text, tools):
         told.append(text)
 
-    f.script.on["backend-dev"] = again
+    f.script.on["agentic-engineer"] = again
     wt = Path(f.task(tid)["worktree_path"])
     (wt / "add.py").write_text(late)
     run_git(wt, "commit", "-qam", "late")
