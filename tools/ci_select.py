@@ -1,14 +1,15 @@
-"""Which tests the `pytest` job of a pull request runs.
+"""Which tests the `pytest` jobs of a pull request run.
 
 Run in CI: python3 -m tools.ci_select --base origin/BASE [--repo DIR]
 
-Writes to $GITHUB_OUTPUT `files=` (the test files, space separated; empty means every test) and `picked=` (one line
-saying which it is), and that line to $GITHUB_STEP_SUMMARY. The files are those tools/select_tests.py maps the diff
-to, the tests that import a changed test file (at every level), always the guard tests (the list in
-scripts/prepush.sh, and EXTRA_GUARDS), and every UI test when ui/ changed: test_ui_* and the tests that import one.
-Every test runs when a changed path is on RUNS_ALL, is a file of tests/ that is not a test, or is a file of src/ no
-test is found for, when a helper of tests/ imports a changed test, when more than half of the test files would run, and
-whenever the choice cannot be made.
+Writes to $GITHUB_OUTPUT `files=` (the test files, space separated; empty means every test), `picked=` (one line saying
+which it is) and `one_job=` (`true` when the job runs them unsplit: a choice of at most ONE_JOB_FILES files; `false`
+splits them into the parts of the whole suite), and that line to $GITHUB_STEP_SUMMARY. The files are those
+tools/select_tests.py maps the diff to, the tests that import a changed test file (at every level), always the guard
+tests (the list in scripts/prepush.sh, and EXTRA_GUARDS), and every UI test when ui/ changed: test_ui_* and the tests
+that import one. Every test runs when a changed path is on RUNS_ALL, is a file of tests/ that is not a test, or is a
+file of src/ no test is found for, when a helper of tests/ imports a changed test, when more than half of the test
+files would run, and whenever the choice cannot be made.
 """
 
 import argparse
@@ -23,6 +24,9 @@ from tools import select_tests
 RUNS_ALL = (".github/workflows/*", ".python-version", "pyproject.toml", "uv.lock", "*conftest.py", "scripts/test.sh",
             "tools/ci_select.py", "tools/select_tests.py")  # `*` matches across folders
 EXTRA_GUARDS = ("tests/test_guard_mutation.py",)  # a guard test too slow for the local prepush list
+# One job with this many test files has taken up to 14 minutes, about as long as one of the three parts of the whole
+# suite (9 to 13 minutes); 92 files and more have taken up to 21.
+ONE_JOB_FILES = 80
 SAFE_NAME = re.compile(r"tests/[\w./-]+")  # the job passes the names through a shell
 
 
@@ -96,9 +100,10 @@ def main(argv: list[str] | None = None) -> int:
         files, why, total = [], f"the choice failed: {type(e).__name__}", 0
     said = f"all tests: {why}" if why else f"selected tests only: {len(files)} of {total} test files"
     said = " ".join(said.split())  # one line: a file name must not add a line to the output file
+    one_job = "true" if not why and len(files) <= ONE_JOB_FILES else "false"
     print(said)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-        out.write(f"files={' '.join(files)}\npicked={said}\n")
+        out.write(f"files={' '.join(files)}\npicked={said}\none_job={one_job}\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as out:
             out.write(said + "\n")

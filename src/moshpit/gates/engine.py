@@ -240,12 +240,15 @@ def _over_cap(cap: dict | None, amount: dict | None) -> list[str]:
 
 
 def decide_mode(policy: Policy, gate: str, *, role: str | None = None, action: str | None = None,
-                autonomy: str = "supervised", amount: dict | None = None) -> Decision:
-    """Who decides. `role` is the role of the requesting agent (None for a human or moshpit)."""
+                autonomy: str = "supervised", amount: dict | None = None, no_auto: bool = False) -> Decision:
+    """Who decides. `role` is the role of the requesting agent (None for a human or moshpit). With `no_auto` someone
+    must decide: `auto` counts as `human`."""
     configured, level, reviewer = _resolve(policy, gate, role, action)
     if configured == "deny":
         return Decision("deny", "deny", level, reason="denied by rule")
     mode = "human" if configured == "reviewer" else configured  # v0: reviewer is treated as human
+    if no_auto and mode == "auto":
+        mode = "human"
     is_lead = role is not None and role == policy.lead_role
     autonomous = autonomy == "autonomous"
 

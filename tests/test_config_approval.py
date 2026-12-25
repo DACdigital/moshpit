@@ -20,6 +20,7 @@ from tests.flow_env import GOOD_ADD, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.test_gates_changed import _raw_merge_gate, _to_merge_request
 from tests.test_merge_guard import FILE, LINK, SUBMODULE, Case, commit
+from tests.raised_gates import open_gate
 
 PROJECT, ROLE, AGENT, RULE = (f".moshpit/{p}" for p in
                               ("project.yaml", "roles/backend-dev.md", "agents/A-01.md", "rules/process.md"))
@@ -465,8 +466,12 @@ def test_the_new_gate_says_if_the_commit_is_another_one(build_flow, late, same):
     f = build_flow
     tid = _reviewed(f, {ROLE: _more})
     t = f.task(tid)
-    a = f.ok(f.post("/approvals", {"gate": "merge", "title": "merge", "task_id": tid, "role": t["role_id"], "payload": {
-        "branch": t["branch"], "head": f.git("rev-parse", t["branch"]).strip()}}), 201)
+    a = open_gate(f.c.app, gate="merge",
+                  title="merge",
+                  task_id=tid,
+                  role=t["role_id"],
+                  payload={
+        "branch": t["branch"], "head": f.git("rev-parse", t["branch"]).strip()})
     if late:
         commit_in(t["worktree_path"], {"late.py": "x = 1\n"}, "late")
     f.ok(f.decide(a["id"]))  # a person, who was not told about the role
@@ -543,8 +548,12 @@ def test_a_gate_for_the_right_commit_that_hides_a_dependency_change_reopens(buil
     f = build_flow
     tid = _reviewed(f, {"requirements.txt": lambda text: "fake-package\n"})
     t = f.task(tid)
-    a = f.ok(f.post("/approvals", {"gate": "merge", "title": "merge", "task_id": tid, "role": t["role_id"], "payload": {
-        "branch": t["branch"], "head": f.git("rev-parse", t["branch"]).strip()}}), 201)
+    a = open_gate(f.c.app, gate="merge",
+                  title="merge",
+                  task_id=tid,
+                  role=t["role_id"],
+                  payload={
+        "branch": t["branch"], "head": f.git("rev-parse", t["branch"]).strip()})
     f.ok(f.decide(a["id"]))
     assert f.task(tid)["status"] == "review"
     assert f.approvals("merge")[0]["payload"]["dependency_files"] == ["requirements.txt"]

@@ -19,6 +19,7 @@ from tests.conftest import run_git
 from tests.test_prompt_edit import (AGENT, KEY, ROLE_FILE, api, audit_rows, in_thread, log,  # noqa: F401
                                     refused, role_in_use, save, sent_prompt, view, write_lock_held)
 from tests.waiting import until
+from tests.raised_gates import open_gate
 
 P = "/v1/projects/demo"
 WORKER, LEAD = "A-05", "A-01"  # a backend-dev, the lead
@@ -150,13 +151,13 @@ def test_the_approval_must_come_from_the_ui(api):  # noqa: F811
     assert view(api, AGENT)["text"] == "Use tabs."
 
 
-def test_a_gate_raised_by_hand_carries_no_prompt_change(api):  # noqa: F811
-    """Only a checked proposal does: any local process can raise a gate with a payload of its own."""
+def test_a_gate_raised_with_a_payload_of_its_own_carries_no_prompt_change(api):  # noqa: F811
+    """Only a checked proposal does: a caller's payload cannot bring one."""
     set_gate(api, "auto")
     old = view(api)
     forged = {"kind": "role", "id": "backend-dev", "text": TEXT, "base": old["base"], "reason": "x", "human": False}
-    r = api.post(f"{P}/approvals", json={"gate": "role", "title": "x", "agent_id": LEAD, "payload": {"prompt": forged}})
-    assert r.status_code == 201 and "prompt" not in r.json()["payload"]
+    a = open_gate(api.app, "role", "x", agent_id=LEAD, payload={"prompt": forged})
+    assert "prompt" not in a["payload"]
     assert view(api) == old
 
 

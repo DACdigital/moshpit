@@ -4,9 +4,11 @@ fail, and do not skip, on a machine without the sandbox tools."""
 import asyncio
 import dataclasses
 import hashlib
+import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -43,7 +45,8 @@ def disk():
 
 
 def drive(folder, commands, path_front=None, client=None, main_checkout=False, api_key="fake-key", keys=None,
-          mode="build", work=None, repo=None, sandbox_hosts=None, network=False, allow=("Bash",), asked=None):
+          mode="build", work=None, repo=None, sandbox_hosts=None, network=False, more_env=None, allow=("Bash",),
+          asked=None):
     """One run of the real CLI in `folder/work` (or `work`): the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
     work, config = work or folder / "work", folder / "config"
@@ -53,7 +56,7 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, a
 
     async def go(url, short):
         env = {"ANTHROPIC_BASE_URL": url, "TMPDIR": short,
-               "CLAUDE_CODE_TMPDIR": short, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+               "CLAUDE_CODE_TMPDIR": short, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", **(more_env or {})}
         # None: a run without a product key, as on a local endpoint.
         env |= {"ANTHROPIC_API_KEY": api_key} if api_key else {"ANTHROPIC_AUTH_TOKEN": "fake-token"}
         if path_front:
@@ -353,3 +356,52 @@ def test_a_task_run_finishes_a_conflicted_merge_without_an_editor(disk, monkeypa
     # only the control, a command with no entry, was asked about: the three entries answer for the merge commands
     assert len(asked) == 1 and "git merge nothing" in asked[0], (asked, full)
     assert len(run_git(folder, "rev-list", "--parents", "-1", "HEAD").split()) == 3, full
+
+
+@pytest.fixture
+def tls_listener(disk):
+    """The listener with TLS, and the certificate a run must trust: WebFetch asks over https only."""
+    cert, key = disk / "cert.pem", disk / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=test",
+                    "-addext", f"subjectAltName=IP:127.0.0.1,IP:{LAN4}", "-keyout", key, "-out", cert],
+                   check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server = _Listener()
+    # the handshake runs in the handler's thread, so a connection counts also when it fails
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield server, cert
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+@pytest.mark.parametrize("allowed", [False, True], ids=["a-person-says-yes", "allowed-by-the-role"])
+@pytest.mark.parametrize("checked", [True, False], ids=["with-moshpit", "control-without-the-hook"])
+def test_web_fetch_does_not_connect_to_this_computer(disk, tls_listener, checked, allowed):
+    listener, cert = tls_listener
+
+    def client(options):
+        # no domain check at api.anthropic.com: the test sends nothing off this machine
+        settings = json.dumps({**json.loads(options.settings), "skipWebFetchPreflight": True})
+        changes = {"settings": settings} | ({} if checked else {"hooks": {}})
+        if allowed:
+            changes["allowed_tools"] = [*options.allowed_tools, "WebFetch"]
+        return ClaudeSDKClient(dataclasses.replace(options, **changes))
+
+    hosts = ["127.0.0.1", "127.1", "2130706433", LAN4]
+    fetches = [("WebFetch", {"url": f"https://{host}:{listener.server_port}/{n}", "prompt": "x"})
+               for n, host in enumerate(hosts)]
+
+    events, ran, full = drive(disk, [*fetches, IN_SANDBOX], client=client, more_env={"NODE_EXTRA_CA_CERTS": str(cert)})
+
+    asked = [e for e in events if e.kind == "permission_request"]
+    assert ran == ["1"], full
+    if checked:
+        assert listener.peers == [] and asked == [], full
+    else:
+        assert set(listener.peers) == {"127.0.0.1", LAN4} and bool(asked) is not allowed, full
