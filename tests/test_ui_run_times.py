@@ -664,3 +664,25 @@ def test_a_run_that_waits_for_a_message_is_idle_on_its_page_and_in_the_list(run_
     finally:
         close_page(page)
 
+
+def test_a_run_that_waits_for_the_po_still_says_what_it_waits_for(run_server, browser, tmp_path, monkeypatch):
+    """A live run that asked the PO: the run is not paused itself, only its agent is, and the server says "paused" for
+    it. The pinned line keeps the agent's step."""
+    monkeypatch.setattr(RunManager, "run_state", lambda self, pid, run_id: "running" if run_id == "R-slow" else None)
+    step = "waiting for the PO: sign the brief"
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        conn.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND role_id = 'analyst'",
+                     (step, DEMO_ID))
+        conn.commit()
+    finally:
+        conn.close()
+    page = browser.new_page(viewport=DESKTOP)
+    try:
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
+        page.locator("dt:text-is('State') + dd", has_text="paused").wait_for()
+        line = page.locator(f"{NOWLINE} .lbl")
+        until(lambda: line.text_content() == step, "the line says what the run waits for", observe=line.text_content)
+    finally:
+        close_page(page)
+

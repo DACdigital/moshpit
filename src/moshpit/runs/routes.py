@@ -203,7 +203,7 @@ async def get_run(pid: str, rid: str, request: Request, after_seq: int = 0):
 
 @router.post("/projects/{pid}/runs/{rid}/messages", status_code=202)
 async def send_message(pid: str, rid: str, body: Message, request: Request):
-    queued = await _mgr(request).send_message(pid, rid, body.text)
+    queued = await _mgr(request).send_message(pid, rid, body.text, person=True)
     return {"run_id": rid, "accepted": True, "queued": queued is not None, "message_id": (queued or {}).get("id")}
 
 
