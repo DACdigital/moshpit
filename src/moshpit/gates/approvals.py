@@ -281,8 +281,9 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
+    outside = gate == "merge" and bool(payload.get("outside_owns"))  # someone looks at these files: no auto, no cover
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
-                           amount=payload.get("requested") if gate == "budget" else None)
+                           amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
     if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
             # an auto or deny rule stays as written, and so does a lead rule of a supervised project
             and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
@@ -319,7 +320,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         phase_id = phases.prepare_exit(conn, project_id, payload)
         payload["phase_id"] = phase_id
     covered = None
-    if decision.mode in ("human", "lead") and not human_only(gate, payload):
+    if decision.mode in ("human", "lead") and not human_only(gate, payload) and not outside:
         covered = _covered(conn, project_id, gate, action, task_id, payload)
         if covered:
             payload["covered_by"] = covered[0]["id"]
