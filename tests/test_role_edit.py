@@ -117,6 +117,7 @@ BAD = {
     "no-model": {"model": " "},
     "no-endpoint": {"model": "local:nowhere/x"},
     "half-local": {"model": "local:nowhere"},
+    "local-worker": {"worker": "local"},
 }
 
 
@@ -235,19 +236,36 @@ def test_the_settings_of_the_agent_count_and_a_new_role_starts_from_them(api):  
         assert line in new["text"], line
 
 
-CHANGED = {
-    "model": ({"model": "haiku"}, "changes the model from sonnet to haiku"),
-    "worker": ({"worker": "local"},
-               "changes the worker type from claude to local: project text then goes to the local model"),
+def endpoints(api):  # noqa: F811
+    d = api.app.state.runs.data_dir
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "integrations.yaml").write_text(
+        "demo: {models: {endpoints: {box: {url: 'http://127.0.0.1:1'}, rack: {url: 'http://127.0.0.1:2'}}}}\n")
+
+
+MODELS = {
+    "cheaper": ("sonnet", "haiku", ""),
+    "to-endpoint": ("sonnet", "local:box/x", ": project text then goes to the endpoint box"),
+    "to-claude": ("local:box/x", "sonnet", ": project text then goes to the Claude provider"),
+    "other-endpoint": ("local:box/x", "local:rack/x", ": project text then goes to the endpoint rack"),
+    "same-endpoint": ("local:box/x", "local:box/y", ""),
 }
 
 
-@pytest.mark.parametrize("field", CHANGED)
-def test_a_new_model_or_worker_type_of_a_role_needs_a_person(api, field):  # noqa: F811
-    assert propose(api, **CHANGED[field][0])["why_person"] == []  # a new role has no value to change
-    in_repo(api, propose(api)["text"])
+@pytest.mark.parametrize("name", MODELS)
+def test_a_new_model_of_a_role_needs_a_person_who_reads_where_the_text_goes(api, name):  # noqa: F811
+    old, new, goes = MODELS[name]
+    endpoints(api)
+    assert propose(api, model=new)["why_person"] == []  # a new role has no value to change
+    in_repo(api, propose(api, model=old)["text"])
     assert api.post("/v1/projects/demo/sync").status_code == 200
-    assert propose(api, **CHANGED[field][0])["why_person"] == [CHANGED[field][1]]
+    assert propose(api, model=new)["why_person"] == [f"changes the model from {old} to {new}{goes}"]
+
+
+def test_a_new_worker_type_of_a_role_needs_a_person(api):  # noqa: F811
+    in_repo(api, propose(api)["text"].replace("worker: claude", "worker: local"))
+    assert api.post("/v1/projects/demo/sync").status_code == 200
+    assert propose(api, worker="claude")["why_person"] == ["changes the worker type from local to claude"]
 
 
 def test_a_deleted_role_file_that_is_still_loaded_is_refused(api):  # noqa: F811

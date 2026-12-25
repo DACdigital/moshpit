@@ -122,6 +122,14 @@ def _rights(conn: sqlite3.Connection, pid: str, agent_id: str) -> RoleDef | None
     return RoleDef.model_validate({**_from_row(row).model_dump(), **resolve_setup(dict(row), dict(agent))})
 
 
+def _text_goes(old: str, new: str) -> str:
+    """Where project text goes after a change of the model, when that moves. The model alone decides it."""
+    before, after = ((found := models.parse(m)) and found[0] for m in (old, new))
+    if before == after:
+        return ""
+    return f": project text then goes to {f'the endpoint {after}' if after else 'the Claude provider'}"
+
+
 def needs_person(conn: sqlite3.Connection, pid: str, agent_id: str, role: RoleDef) -> list[str]:
     """Why only a person may approve this role for this proposing agent; empty when the gate rules decide."""
     if not (own := _rights(conn, pid, agent_id)):
@@ -133,10 +141,9 @@ def needs_person(conn: sqlite3.Connection, pid: str, agent_id: str, role: RoleDe
         if now.status != "active":
             why.append(f"makes a {now.status} role active")
         if role.model != now.model:  # also for a cheaper one: the person in charge picks the model
-            why.append(f"changes the model from {now.model} to {role.model}")
+            why.append(f"changes the model from {now.model} to {role.model}{_text_goes(now.model, role.model)}")
         if role.worker != now.worker:
-            goes = "the local model" if role.worker == "local" else "another provider"
-            why.append(f"changes the worker type from {now.worker} to {role.worker}: project text then goes to {goes}")
+            why.append(f"changes the worker type from {now.worker} to {role.worker}")
     lead = conn.execute("SELECT lead_role FROM project WHERE id = ?", (pid,)).fetchone()[0]
     shipped = {f.name.removesuffix(".md") for f in resources.files("moshpit").joinpath("template", "default", "roles").iterdir()}
     if role.id == lead or role.id in shipped:
@@ -172,6 +179,8 @@ def _limits(role: RoleDef) -> None:
 
 
 def _model_runs(pid: str, role: RoleDef, data_dir: Path | str) -> None:
+    if role.worker != "claude":  # a run refuses it (WORKER_UNSUPPORTED)
+        raise _bad("worker: only claude can run; for a local model, give it as the model: local:<endpoint>/<model>")
     if not role.model.strip():
         raise _bad("model: name a model")
     try:
