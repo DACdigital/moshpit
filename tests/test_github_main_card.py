@@ -222,6 +222,19 @@ def test_what_a_person_approved_on_the_card_is_not_asked_again_with_a_later_comm
     assert k.has(sha) and k.cards() == [] and k.page() == []
 
 
+@pytest.mark.parametrize("name", [SETUP, "package.json"])
+def test_a_yes_ends_when_its_commit_is_in_main(k, name):
+    k.on_github(name, '{"a": 1}\n')
+    k.look_now()
+    k.decide(k.card())
+    k.on_github(name, '{"a": 2}\n')
+    k.look_now()
+    k.decide(k.card())
+    before, sha = k.main(), k.on_github(name, '{"a": 1}\n')  # the text of the first yes again
+    k.look_now()
+    assert k.card()["payload"]["github_main"] == sha and k.main() == before
+
+
 # ---------------------------------------------------------------- only a person
 
 
