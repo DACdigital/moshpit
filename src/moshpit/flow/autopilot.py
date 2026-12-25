@@ -11,6 +11,8 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 from moshpit import audit, stops
+from moshpit.flow import discovery
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
 
@@ -19,12 +21,15 @@ if TYPE_CHECKING:
 
 AUTOPILOT = False
 TRIES = 3
+DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
                         "PHASE_NOT_ACTIVE"})
 # Per step: the roles whose stop holds it, and the phase whose reopening does.
-HELD_ROLES = {"design": ("designer",), "design_gate": ("designer",), "planning": ("planner",)}
-HELD_PHASE = {"design": "design", "design_gate": "design", "planning": "build"}
+HELD_ROLES = {"design": ("designer",), "design_gate": ("designer",), "planning": ("planner",),
+              "discovery_gate": ("analyst", "architect")}
+HELD_PHASE = {"design": "design", "design_gate": "design", "planning": "build", "discovery_gate": "discovery"}
+CREW = ("analyst", "architect", "fetcher")  # who writes Discovery; the lead judges it
 
 
 def lock(flow: "FlowService", pid: str) -> asyncio.Lock:
@@ -39,6 +44,8 @@ async def advance(flow: "FlowService", pid: str) -> None:
     async with lock(flow, pid):
         flow.store_tries(pid)  # first: a failed try that is not stored would make the tries endless
         with stops.by_moshpit():  # a call made inside a person's request does not pass a stop or a pause
+            with flow.conn() as c:
+                discovery_gate(flow, c, pid)
             await _design(flow, pid)
             await _planning(flow, pid)
 
@@ -68,6 +75,103 @@ async def _planning(flow: "FlowService", pid: str) -> None:
 def planned(conn: sqlite3.Connection, pid: str) -> bool:
     """A plan has a task. A cancelled one counts: a person or a replan cancelled it, so planning again is theirs."""
     return conn.execute("SELECT 1 FROM task WHERE project_id = ?", (pid,)).fetchone() is not None
+
+
+def discovery_gate(flow: "FlowService", c: sqlite3.Connection, pid: str) -> str | None:
+    """The gate at the end of Discovery: raise it once everything for it is there. Returns what is missing, else
+    None. When nobody works on what is missing, moshpit gives up with it as the reason. `c` has no transaction open.
+    A person who signs at the same moment is refused or refuses this call: `sign_discovery` allows one open gate."""
+    if gave_up(c, pid, "discovery_gate") and _moved_since_give_up(c, pid) and not rejected_out(c, pid):
+        clear(c, pid, "discovery_gate")
+        c.commit()
+    try:
+        missing, stuck = _discovery(flow, c, pid)
+    except GateError as e:
+        missing = stuck = None if e.code in WAIT_CODES else e.message
+    finally:
+        if c.in_transaction:  # a refused sign leaves its write transaction open
+            c.rollback()
+    if stuck:
+        give_up(flow, pid, "discovery_gate", stuck, 0)
+    return missing
+
+
+def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[str | None, str | None]:
+    """(what is missing, why nobody will bring it)."""
+    mgr = flow.get_mgr()
+    p = flow.project(c, pid)
+    if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "discovery":
+        return None, None
+    if held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate"):
+        return None, None
+    if rejected_out(c, pid) and not c.execute(  # an open gate here is one a person raised
+            "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase' AND"
+            " json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
+        why = f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
+        return why, why
+    st = discovery.state(c, p)
+    if st["stage"] == "not_started" or _gate_stands(c, pid, st):
+        return None, None
+    missing = _missing(c, p, st)
+    if busy := [r for r in CREW if mgr.role_busy(pid, r, open_asks=False)]:
+        return f"{missing or 'Discovery is not settled'}; the {busy[0]} is working", None
+    if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate IN ('question', 'stuck')"
+                 " AND json_extract(payload, '$.blocking')", (pid,)).fetchone():
+        return "a blocking question is open", None
+    if not missing:
+        if flow.sign_discovery(c, pid)["outcome"] == "denied":
+            return "a gate rule refuses the Discovery gate", "a gate rule refuses the Discovery gate"
+        return None, None
+    if st["stage"] == "verdict" and not st["lead_silent"] and mgr.role_busy(pid, "lead"):
+        return f"{missing}; the lead is working", None
+    for role in (*CREW, "lead"):  # not complete: an answer may be what it needs
+        if question := open_question(c, pid, role):
+            return question[1], None
+    if flow.step_on_way(pid):
+        return f"{missing}; a step is on its way", None
+    return missing, missing
+
+
+def rejected_out(c: sqlite3.Connection, pid: str) -> bool:
+    """The lead has used up its rejects of the Discovery gate: only a person takes the next step."""
+    return approvals.lead_rejects(c, pid, "discovery")[0] >= DISCOVERY_REJECTS
+
+
+def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
+    """What the gate still needs, in one line."""
+    out = [f"the {doc} lacks {', '.join(m)}" for doc in discovery.DOCS if (m := discovery.missing_required(c, p, doc))]
+    if discovery.read_estimate(p["repo_path"]) is None:
+        out.append("there is no estimate")
+    if not discovery.ready_verdict(st):
+        unmarked = [r for r, done in (("analyst", st["ba_ready"]), ("architect", st["architect_ready"])) if not done]
+        out.append({
+            "working": "not marked ready: " + ", ".join(f"the {r}'s document" for r in unmarked),
+            "challenge": "a challenge is missing",
+            "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
+        }.get(st["stage"], "the lead's last verdict is not yet"))
+    return "; ".join(out) or None
+
+
+def _gate_stands(c: sqlite3.Connection, pid: str, st: dict) -> bool:
+    """The newest Discovery gate holds the step: while it is open, and after a person withdrew it for as long as the
+    ready verdict it was raised on is there."""
+    g = c.execute("SELECT id, status FROM approval WHERE project_id = ? AND gate = 'phase' AND"
+                  " json_extract(payload, '$.phase_id') = 'discovery' ORDER BY rowid DESC LIMIT 1", (pid,)).fetchone()
+    if not g or g["status"] != "withdrawn":
+        return bool(g) and g["status"] == "open"
+    return discovery.ready_verdict(st) and not c.execute(
+        "SELECT 1 FROM audit_event WHERE project_id = ?1 AND action = 'wrote verdict' AND id > (SELECT id FROM"
+        " audit_event WHERE project_id = ?1 AND action = 'raised approval' AND object_id = ?2)",
+        (pid, g["id"])).fetchone()
+
+
+def _moved_since_give_up(c: sqlite3.Connection, pid: str) -> bool:
+    """Somebody wrote something in Discovery after the last give-up of its gate."""
+    return c.execute(
+        "SELECT 1 FROM audit_event WHERE project_id = ?1 AND action IN ('updated discovery section', 'wrote estimate',"
+        " 'marked document ready', 'wrote challenge', 'wrote verdict', 'sent back discovery') AND id > (SELECT MAX(id)"
+        " FROM audit_event WHERE project_id = ?1 AND action = 'autopilot gave up' AND object_id = 'discovery_gate')",
+        (pid,)).fetchone() is not None
 
 
 async def _design(flow: "FlowService", pid: str) -> None:
@@ -124,12 +228,12 @@ def held(conn: sqlite3.Connection, pid: str, step: str) -> str | None:
     for agent in agents or [""]:  # with no agent, a Kill and a pause still hold
         if why := stops.blocked(conn, pid, task_id=None, agent_id=agent, lead=False, person=False, handoff=False):
             return why[1]
-    for role in HELD_ROLES.get(step, ()):
+    phase = HELD_PHASE.get(step, "")
+    for role in () if phase == "discovery" else HELD_ROLES.get(step, ()):  # Discovery reads its questions itself
         if cut(conn, pid, role):
             return f"You cut the {role}'s turn. It waits for your message or your start."
         if question := open_question(conn, pid, role):
             return question[1]
-    phase = HELD_PHASE.get(step, "")
     if conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = ? AND status = 'reopened'",
                     (pid, phase)).fetchone():
         return f"a person reopened {phase.capitalize()}"
