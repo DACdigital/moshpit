@@ -1072,6 +1072,8 @@ class FlowService:
             p = self.project(c, pid)
             self.require_phase(p, "design")
             v = design.current_version(c, pid)
+            if v and self.get_mgr().role_ending(pid, "designer"):
+                raise GateError(409, "DESIGN_STARTED", "the designer's last run is just ending; try again in a moment")
             if why := self.design_start_refused(c, pid):
                 raise GateError(409, "DESIGN_STARTED", why)
             design._ensure_row(c, pid, v or 1)
@@ -1125,22 +1127,23 @@ class FlowService:
 
         self._bg(tell(), "autopilot notice", pid)
 
-    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False, said: str = "") -> None:
+    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False,
+                           said: str = "") -> None:
         """A designer turn ended on its own. In an autonomous project the latest version, if screens were written
-        into it and the turn had no error, is finished. With the autonomous flow on, moshpit then stops the run; a
-        version that is not finished is a failed try."""
+        into it and the turn had no error, is finished; not when the run is done with its question open (`asking`).
+        With the autonomous flow on, moshpit then stops the run; a version that is not finished is a failed try."""
         with self.conn() as c:
             v = design.current_version(c, pid)
             if not v or self.project(c, pid)["autonomy"] != "autonomous":
                 return
-            if not failed and c.execute(
+            if not (failed or asking) and c.execute(
                     "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
                     (pid, f"v{v}/%")).fetchone():
                 design.record_finished(c, pid, v, run_id)
             if not autopilot.AUTOPILOT:
                 return
             if not design.finished(c, pid, v):
-                why = "with an error" if failed else "without a screen"
+                why = "with an error" if failed else "with its question still open" if asking else "without a screen"
                 if said:  # its own words, such as "Blocked: ...": cleaned like other agent text
                     why += f". It said: {agent_text(said)}"
                 autopilot.try_failed(c, pid, "design", run_id, f"the designer's turn ended {why}")
@@ -1163,6 +1166,16 @@ class FlowService:
                          (pid, agent_id)).fetchone():
                 autopilot.try_failed(c, pid, "design", run_id, reason)
                 c.commit()
+        self._later(self.go_on)  # a start that failed has no run end
+
+    async def go_on(self) -> None:
+        """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
+        if not autopilot.AUTOPILOT:
+            return
+        with self.conn() as c:
+            pids = [r["id"] for r in c.execute("SELECT id FROM project WHERE autonomy = 'autonomous' ORDER BY id")]
+        for pid in pids:
+            self._later(self._advance, pid)
 
     async def _advance(self, pid: str) -> None:
         try:
@@ -1189,7 +1202,7 @@ class FlowService:
             v = design.current_version(c, pid)
             if p["current_phase"] != "design" or not v or not design.read_screens(p["repo_path"], v):
                 return
-            if not self.get_mgr().role_busy(pid, "designer"):
+            if not self.get_mgr().role_busy(pid, "designer") or self.get_mgr().role_ending(pid, "designer"):
                 run = c.execute("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                                 " WHERE r.project_id = ? AND a.role_id = 'designer' ORDER BY r.created_at DESC, r.rowid DESC"
                                 " LIMIT 1", (pid,)).fetchone()
@@ -1316,7 +1329,7 @@ class FlowService:
                 run_id = (await self._start(pid, "designer", prompt))["id"]
                 break
             try:
-                await self.get_mgr().send_message(pid, live, text)
+                await self.get_mgr().send_message(pid, live, text, person=stops.asked())
                 run_id = live
                 break
             except RunError as e:
@@ -2034,6 +2047,7 @@ class FlowService:
         """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
+        self._later(self.go_on)
 
     def pick_up_left_work(self) -> None:
         """A stop is lifted: the queue and one stalled pass, for work the stop left in building or review with nothing
@@ -2053,6 +2067,7 @@ class FlowService:
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
         self._later(self._look_at_every_main)
+        self._later(self.go_on)
         self._later(self.retry_posts)
 
     async def _after_run_end(self) -> None:

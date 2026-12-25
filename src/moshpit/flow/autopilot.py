@@ -142,6 +142,10 @@ def held(conn: sqlite3.Connection, pid: str, step: str) -> str | None:
     for agent in agents or [""]:  # with no agent, a Kill and a pause still hold
         if why := stops.blocked(conn, pid, task_id=None, agent_id=agent, lead=False, person=False, handoff=False):
             return why[1]
+    if cut(conn, pid, "designer"):
+        return "You cut the designer's turn. Send it a message; once its run is over, start it."
+    if question := open_question(conn, pid, "designer"):
+        return question[1]
     if conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = 'design' AND status = 'reopened'",
                     (pid,)).fetchone():
         return "a person reopened Design"
@@ -151,6 +155,33 @@ def held(conn: sqlite3.Connection, pid: str, step: str) -> str | None:
               or g["status"] == "rejected" and g["decider_kind"] != "lead"):
         return "a person decided the design gate"
     return None
+
+
+def cut(conn: sqlite3.Connection, pid: str, role: str) -> bool:
+    """A person cut a turn of the role's newest run, and no person sent it a message since and no new run started."""
+    row = conn.execute(
+        "SELECT e.action FROM audit_event e WHERE e.project_id = ? AND e.object_type = 'run' AND e.action IN"
+        " ('cut a turn', 'went on after a cut turn') AND e.object_id = (SELECT r.id FROM run r JOIN agent a ON"
+        " a.project_id = r.project_id AND a.id = r.agent_id WHERE r.project_id = ? AND a.role_id = ?"
+        " ORDER BY r.rowid DESC LIMIT 1) ORDER BY e.id DESC LIMIT 1", (pid, pid, role)).fetchone()
+    return bool(row) and row["action"] == "cut a turn"
+
+
+def open_question(conn: sqlite3.Connection, pid: str, role: str) -> tuple[str, str] | None:
+    """Who has to answer a question that the role's work waits for ("lead" or "you"), and the line that says so. A
+    question the agent goes on without (not blocking) holds nothing. One that another role asked first holds too, once
+    a run of this role asked the same. It looks at the role, not at the task: right for a role with one piece of work
+    (designer, planner), too wide for the Build crew, where one builder's question would hold every task."""
+    row = conn.execute(
+        "SELECT q.mode FROM approval q WHERE q.project_id = ? AND EXISTS (SELECT 1 FROM agent a WHERE"
+        " a.project_id = q.project_id AND a.role_id = ? AND (a.id = q.agent_id OR a.id IN (SELECT r.agent_id FROM run r"
+        " JOIN json_each(q.payload, '$.folded_runs') f ON f.value = r.id WHERE r.project_id = q.project_id)))"
+        " AND q.status = 'open' AND (q.gate = 'stuck' OR q.gate = 'question'"
+        " AND json_extract(q.payload, '$.blocking')) ORDER BY q.mode = 'lead', q.rowid LIMIT 1", (pid, role)).fetchone()
+    if not row:
+        return None
+    who = "lead" if row["mode"] == "lead" else "you"
+    return who, f"The {role}'s question waits for {'the lead' if who == 'lead' else 'your answer'}."
 
 
 def _failed(conn: sqlite3.Connection, pid: str, step: str) -> tuple[int, str]:
