@@ -224,6 +224,27 @@ def test_a_lead_moshpit_gave_up_on_is_not_reminded_until_a_person_starts_it(quie
     assert len(reminded(f, "lead")) == 1 and card(f) != shown
 
 
+def test_the_silent_give_up_is_not_the_card_while_the_crew_owes_its_part(quiet_lead):
+    f = quiet_lead
+    gives_up(f, "silent")
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        discovery.set_state(c, flow.project(c, "demo"), flow.bus, stage="working")
+    assert card(f)[1] != SILENT_GAVE_UP
+
+
+def test_the_cost_give_up_of_another_role_does_not_hold_the_leads_reminder(quiet_lead):
+    f = quiet_lead
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        run_id = c.execute("SELECT id FROM run WHERE agent_id = ?", (agent(f, "architect"),)).fetchone()["id"]
+        c.execute("UPDATE agent SET status = 'stuck', step = ? WHERE id = ?", (COST_LINE, agent(f, "architect")))
+        append_run_event(c, flow.bus, "demo", run_id, "error", {"kind": "cost_gave_up", "message": COST_LINE})
+        c.commit()
+    step(f)
+    assert len(reminded(f, "lead")) == 1
+
+
 @pytest.mark.parametrize("asker", ["lead", "analyst", "analyst, escalated by the lead"])
 @pytest.mark.parametrize("gate, payload", [("question", {"blocking": False}), ("stuck", {"number": 1})],
                          ids=["not blocking", "in a list"])

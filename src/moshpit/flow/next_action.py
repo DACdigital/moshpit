@@ -339,7 +339,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             # supervised now, after the lead's last reject: the crew got no note
             if autopilot.rejected_out(conn, pid) and (why := _gave_up(conn, pid, phase)):
                 return act("stuck", "moshpit stopped trying", why, "discovery", "Open")
-            if st["stage"] == "verdict" and not busy and (gave_up := silent_give_up_line(conn, pid)):
+            if st["stage"] == "verdict" and (gave_up := silent_give_up_line(conn, pid)):
                 return act("stuck", "The lead stopped. Start the lead.", gave_up, "home", "Open")
             n = discovery_next.for_project(conn, p, mgr)
             if n["actor"] == "human":
