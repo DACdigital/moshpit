@@ -172,7 +172,10 @@ export default function Discovery() {
   const sending = useRef(false)
   const items = m.data?.items ?? []
   const own = items.filter((i) => i.from === 'human').length
-  const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own, detail], own)  // detail: the role tags make the rows taller
+  // The names and role tags make the rows taller. By content, not by object: every project event loads `detail` again,
+  // and a reload that brings nothing new must not move the reader.
+  const tags = JSON.stringify([detail?.roles, detail?.agents.map((a) => [a.id, a.role_id, a.stage_name])])
+  const stick = useStickToBottom(log, [items.length, m.data?.pending_questions.length, own, tags], own)
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data

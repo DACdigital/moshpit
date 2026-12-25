@@ -49,6 +49,11 @@ def chat(tmp_path):
 
         for i in range(30):  # enough to scroll
             say(f"Earlier message {i}")
+
+        def reload_without_news():  # any project event makes the page load the project again
+            app.state.bus.publish({"kind": "project", "project_id": DEMO_ID})
+
+        say.reload_without_news = reload_without_news
         yield base, say, say_as_human
     conn.close()
 
@@ -75,19 +80,14 @@ ROLES = re.compile(rf"/v1/projects/{DEMO_ID}$")  # the request for the roles and
 DOC = re.compile(rf"/v1/projects/{DEMO_ID}/discovery$")  # the discovery document that draws the chat; the messages are another one
 
 
-def open_chat(browser, base_url, roles_answered=None):
+def open_chat(browser, base_url):
     """Open the Discovery chat and wait until it has its final height. The messages draw first; the roles and agents
     (a second request) add a role tag to every row a moment later, which makes the chat taller. The webfonts land
     after the tags on a slow machine: until they do, every row is drawn in a fallback face, and when they land every
     row changes height — a reflow that moves a chat held near the bottom. Wait for the fonts too, like
-    open_chat_with_the_messages_first does.
-
-    `roles_answered`, when given, is a list that receives the url of every roles response, so a test can wait for the
-    project reload that useAsync schedules on a timer after the mount before it holds the chat."""
+    open_chat_with_the_messages_first does."""
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
-    if roles_answered is not None:
-        page.on("response", lambda r: roles_answered.append(r.url) if ROLES.search(r.url) else None)
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
     page.get_by_text("Earlier message 29").wait_for()
     page.locator(f"{LOG} .rl").first.wait_for()
@@ -161,6 +161,17 @@ def gap_to_bottom(page):
 def next_frames(page):
     """Let the page draw two frames, so a scroll that comes one frame late has happened before the test looks."""
     page.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def hold_above_the_bottom(page):
+    """Scroll the chat to 30 px above its bottom: still near enough that the page follows new messages."""
+    next_frames(page)
+    page.evaluate("""(sel) => {
+        const el = document.querySelector(sel)
+        el.scrollTop = el.scrollHeight - el.clientHeight - 30
+    }""", LOG)
+    until(lambda: gap_to_bottom(page) == 30, "the chat held 30 px above the bottom",
+          observe=lambda: gap_to_bottom(page), pump=pump(page))
 
 
 def assert_follows_to_the_bottom(page):
@@ -384,21 +395,26 @@ def test_a_redraw_without_new_content_does_not_move_the_reader(browser, chat):
     redraw: the chat's watched values do not change, but the screen commits. The appearing-log effect runs after
     every commit and must not scroll when the element is the one it already followed."""
     base_url, _, _ = chat
-    roles = []
-    ctx, page = open_chat(browser, base_url, roles)
+    ctx, page = open_chat(browser, base_url)
     try:
-        # useAsync reloads the project once on a timer after the mount (hooks.ts): the reload hands the stick a new
-        # detail object, and a reload that commits after the hold re-pins the chat to the bottom. Wait for that reload
-        # to have answered — the second roles response — and for its commit, then hold.
-        until(lambda: len(roles) >= 2, "the project reloaded once after the mount", observe=lambda: len(roles), pump=pump(page))
-        next_frames(page)
-        page.evaluate("""(sel) => {
-            const el = document.querySelector(sel)
-            el.scrollTop = el.scrollHeight - el.clientHeight - 30
-        }""", LOG)
-        until(lambda: gap_to_bottom(page) == 30, "the chat held 30 px above the bottom",
-              observe=lambda: gap_to_bottom(page), pump=pump(page))
+        hold_above_the_bottom(page)
         page.get_by_role("tab", name="Architecture").click()
+        next_frames(page)
+        assert gap_to_bottom(page) == 30
+    finally:
+        ctx.close()
+
+
+def test_a_reload_that_brings_nothing_new_does_not_move_the_reader(browser, chat):
+    """Every project event loads the project again. Held a little above the bottom, the reader stays there when the
+    answer holds the same roles and agents."""
+    base_url, say, _ = chat
+    ctx, page = open_chat(browser, base_url)
+    try:
+        hold_above_the_bottom(page)
+        with page.expect_response(ROLES) as reload:
+            say.reload_without_news()
+        reload.value.finished()
         next_frames(page)
         assert gap_to_bottom(page) == 30
     finally:
