@@ -326,7 +326,7 @@ def _no_text_in(argv: list[str]) -> bool:
 
 
 # Keys of a payload that hold a name or a place, not text. Every other string is text, so a new field is covered.
-_NOT_TEXT = {"commit_id", "head", "base", "path", "old_path", "new_path", "side", "event", "position_type", "base_sha",
+_NOT_TEXT = {"head", "base", "path", "old_path", "new_path", "side", "event", "position_type", "base_sha",
              "start_sha", "head_sha"}
 
 
@@ -429,14 +429,16 @@ class GitHub:
         the review is posted again with every finding in the body, so the round is always posted. The body ends with
         the round's marker. Returns {review_id, comments: {finding index: comment id}}; when the comment list cannot
         be read afterwards the review still counts as posted, with comments {} and unknown_comments True."""
+        diff: dict[str, set[int]] | None = None
         try:
-            diff: dict[str, set[int]] | None = diff_lines(self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/files"))
+            if not review.get("late"):  # it has no inline comments
+                diff = diff_lines(self._list(f"repos/{{owner}}/{{repo}}/pulls/{pr}/files"))
         except ForgeError:
-            diff = None  # the 422 retry below covers it
+            pass  # the 422 retry below covers it
         try:
             rid, cs = self._send(pr, review, diff, uid)
         except ForgeError as e:
-            if e.status != 422:
+            if e.status != 422 or review.get("late"):  # a late round has them all in the body already
                 raise
             rid, cs = self._send(pr, review, {}, uid)  # an empty diff: every finding goes in the body
         return self._with_comments(pr, rid, cs)

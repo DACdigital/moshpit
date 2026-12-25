@@ -2178,7 +2178,8 @@ class FlowService:
                 data_dir = integrations_config.data_dir_of(c)
                 if data_dir:
                     self._post_waiting(c, data_dir, p, t)  # in front of this round
-                    text = review or forge.load_review(forge.review_path(data_dir, pid, tid, uid))
+                    text = review or {**forge.load_review(forge.review_path(data_dir, pid, tid, uid)),  # a stop held it
+                                      "late": review_post.reviewed_commit(c, uid)}
                     out = review_post.post_round(c, data_dir, pid, tid, uid, text, t["branch"], self.forge_for(p, tid))
                     self._refuse_held(out["outcome"] == "held")
         async with self._post_lock(pid, tid):
