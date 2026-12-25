@@ -138,6 +138,13 @@ def _decision_note(note: str, limit: int) -> str:
     return head + sep + cut_words(question, limit) + arrow + answer
 
 
+def _decider(kind: str | None, by: str | None) -> str:
+    """The decider as a digest line names it. A policy with a decision's number is a covered gate."""
+    if kind == "policy" and str(by).startswith("D-"):
+        return f"moshpit (covered by {by})"
+    return f"{kind} {by}"
+
+
 def _who(conn, pid: str, agent_id: str | None) -> str:
     if not agent_id:
         return "moshpit"
@@ -255,18 +262,24 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
         " ORDER BY rowid DESC LIMIT ?", (project_id, DECISION_LIMIT)).fetchall()
     if decided:
         out += ["", "## Recent decisions"]
-        out += [f"- {a['id']} {a['status']} by {a['decider_kind']} {a['decided_by']}: "
-                f"{_decision_note(a['decision_note'] or 'no reason', 120)}" for a in decided]
+        for a in decided:
+            kind, by = audit.decider_of(dict(a))
+            who = _decider("policy" if kind == "auto" else kind, by)
+            out.append(f"- {a['id']} {a['status']} by {who}: {_decision_note(a['decision_note'] or 'no reason', 120)}")
 
-    from moshpit.flow import po  # the PO decisions file of the project repo
+    from moshpit.flow import po  # the decisions file of the project repo
     block = po.prompt_block(p["repo_path"]) if p["repo_path"] else ""
     if block:
-        out += ["", "## PO decisions", *block.split("\n")]
+        out += ["", "## Recorded decisions", *block.split("\n")]
 
     events, _ = audit.list_events(conn, project_id, None, AUDIT_LIMIT)
     out += ["", "## Recent audit (newest first)"]
-    out += [f"- {e['ts']} {e['actor_type']}:{e['actor_id']} {e['action']} {e['object_type']} {e['object_id']}"
-            for e in events] or ["- empty"]
+    for e in events:
+        by = e["detail"].get("approved_by")
+        out.append(f"- {e['ts']} {e['actor_type']}:{e['actor_id']} {e['action']} {e['object_type']} {e['object_id']}"
+                   + (f" decided by {_decider(by['kind'], by['id'])}" if by else ""))
+    if not events:
+        out.append("- empty")
     return "\n".join(_line(x) for x in out)
 
 

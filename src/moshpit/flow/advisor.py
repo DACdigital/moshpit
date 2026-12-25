@@ -32,7 +32,7 @@ CHECKLIST = {"value": "business value vs cost", "users": "what users will actual
              "cut": "what to cut", "missing": "what is missing", "pivot": "a pivot option"}
 # What the advisor must read before it answers; its report says what it took from each.
 SOURCES = {"brief": "the brief", "architecture": "the architecture", "challenge": "the challenge round",
-           "verdict": "the verdict", "decisions": "the PO decisions", "progress": "progress (phases and tasks)",
+           "verdict": "the verdict", "decisions": "the recorded decisions", "progress": "progress (phases and tasks)",
            "tests": "test and review results"}
 MIN_REASON = 30  # with no proposals, each checklist item needs a real reason, not "ok"
 FAILS = 3
@@ -246,8 +246,8 @@ def prompt(conn, project: dict, triggers: list[dict], note: str | None = None) -
     out.append("- reviews: " + (", ".join(f"{n} {k}" for k, n in sorted(reviews.items())) or "none yet"))
     out += [f"- failures on {k}: {v}" for k, v in sorted(failures(conn, pid).items())]
     decisions = [d for d in po.list_decisions(repo) if d["kind"] != "reorder"]  # roadmap moves are not for agents
-    out += ["", "## PO decisions and earlier proposals"]
-    out += [f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}" for d in decisions[:80]] or ["(none yet)"]
+    out += ["", "## Recorded decisions and earlier proposals"]
+    out += [po.prompt_line(d) for d in decisions[:80]] or ["(none yet)"]
     open_ = [r["title"] for r in conn.execute("SELECT title FROM approval WHERE project_id = ? AND gate = 'proposal'"
                                              " AND status = 'open'", (pid,))]
     if open_:
