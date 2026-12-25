@@ -162,3 +162,40 @@ def test_the_job_gets_the_files_and_one_line_that_says_what_runs(repo, tmp_path_
 
     assert (out / "output").read_text() == f"files={files}\npicked={said}\none_job={one_job}\n"
     assert (out / "summary").read_text() == said + "\n"
+
+
+@pytest.mark.parametrize(("changed", "docs"), [
+    (["docs/a.md"], True), (["docs/a.md", "docs/img/b.png"], True), ([], False), (["README.md"], False),
+    (["docs/a.md", "src/moshpit/plain.py"], False), (["DOCS/a.md"], False), (["ui/docs/a.md"], False),
+    (["src/moshpit/template/default/roles/lead.md"], False), ([".claude/skills/s/SKILL.md"], False),
+    ([".github/workflows/tests.yml"], False), (["docs/AGENTS.md"], False), (["docs/x/CLAUDE.md"], False),
+    (["docs/s/SKILL.md"], False), (["docs/.claude/rules/r.md"], False), (["docs/tool.py"], False),
+], ids=["a text", "a text and a picture", "nothing found", "a root file", "docs and code", "another case",
+        "a nested docs folder", "a role text", "a skill", "a workflow", "agent notes", "agent notes below",
+        "a skill under docs", "a settings folder", "code under docs"])
+def test_only_plain_files_under_docs_count_as_docs(changed, docs):
+    assert ci_select.docs_only(changed) is docs
+
+
+@pytest.mark.parametrize(("base", "path", "said"), [
+    ("base", "docs/new.md", "true"), ("base", "src/moshpit/plain.py", "false"), ("base", "moved", "false"),
+    ("no-such-ref", "docs/new.md", "false")], ids=["docs", "code", "code moved into docs", "no diff"])
+def test_the_job_is_told_whether_only_docs_changed(repo, tmp_path_factory, monkeypatch, base, path, said):
+    git(repo, "init", "-q", "-b", "base")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "one")
+    git(repo, "switch", "-qc", "change")
+    (repo / "docs").mkdir()
+    if path == "moved":
+        git(repo, "mv", "src/moshpit/plain.py", "docs/plain.md")
+    else:
+        (repo / path).write_text("x = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "two")
+    out = tmp_path_factory.mktemp("out") / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+    assert ci_select.main(["--base", base, "--repo", str(repo), "--docs-only"]) == 0
+
+    assert out.read_text() == f"docs_only={said}\n"

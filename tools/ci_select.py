@@ -10,6 +10,9 @@ tests (the list in scripts/prepush.sh, and EXTRA_GUARDS), and every UI test when
 that import one. Every test runs when a changed path is on RUNS_ALL, is a file of tests/ that is not a test, or is a
 file of src/ no test is found for, when a helper of tests/ imports a changed test, when more than half of the test
 files would run, and whenever the choice cannot be made.
+
+With --docs-only it chooses nothing and writes `docs_only=`: `true` when every changed file is a plain file under
+docs/, and then CI runs no test. The merge queue asks this too.
 """
 
 import argparse
@@ -23,6 +26,7 @@ from tools import select_tests
 
 RUNS_ALL = (".github/workflows/*", ".python-version", "pyproject.toml", "uv.lock", "*conftest.py", "scripts/test.sh",
             "tools/ci_select.py", "tools/select_tests.py")  # `*` matches across folders
+AGENT_NOTES = ("AGENTS.md", "CLAUDE.md", "SKILL.md")
 EXTRA_GUARDS = ("tests/test_guard_mutation.py",)  # a guard test too slow for the local prepush list
 # One job with this many test files has taken up to 14 minutes, about as long as one of the three parts of the whole
 # suite (9 to 13 minutes); 92 files and more have taken up to 21.
@@ -55,6 +59,29 @@ def importers(repo: Path, paths: list[str]) -> set[str]:
         found |= new
         todo += new
     return found
+
+
+def docs_only(changed: list[str]) -> bool:
+    """True when the tests may be left out: every changed path is a plain file under docs/. Agent notes, skills and
+    settings folders are not docs wherever they are, and Python code there is still linted."""
+    def plain(path: str) -> bool:
+        parts = path.split("/")
+        return (parts[0] == "docs" and not any(part.startswith(".") for part in parts) and not path.endswith(".py")
+                and parts[-1] not in AGENT_NOTES)
+
+    return bool(changed) and all(map(plain, changed))
+
+
+def ask_docs_only(repo: Path, base: str) -> None:
+    """Writes `docs_only=` to $GITHUB_OUTPUT: `false` whenever the changed files cannot be listed."""
+    try:
+        said = docs_only(select_tests.changed_files(repo, base, "HEAD"))
+    except Exception as e:  # noqa: BLE001  (whatever goes wrong, the tests run)
+        print(f"the changed files could not be listed: {type(e).__name__}")
+        said = False
+    print(f"docs_only={str(said).lower()}")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        out.write(f"docs_only={str(said).lower()}\n")
 
 
 def pick(repo: Path, changed: list[str]) -> tuple[list[str], str]:
@@ -91,8 +118,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--base", required=True)
     ap.add_argument("--repo", default=".")
+    ap.add_argument("--docs-only", action="store_true", help="say only whether the diff is all under docs/")
     a = ap.parse_args(argv)
     repo = Path(a.repo).resolve()
+    if a.docs_only:
+        ask_docs_only(repo, a.base)
+        return 0
     try:
         files, why = pick(repo, select_tests.changed_files(repo, a.base, "HEAD"))
         total = len(list((repo / "tests").rglob("test_*.py")))
