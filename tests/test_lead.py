@@ -181,7 +181,7 @@ def test_a_covered_decision_note_keeps_the_answer_whole_in_the_digest(env):
     assert r.approval["decision_note"].endswith(answer)  # stored whole
     digest = build_digest(env.conn, "demo")
     line = next(ln for ln in digest.splitlines() if ln.startswith("- AP-") and "covered by" in ln)
-    field = line.split("lead lead: ", 1)[1]
+    field = line.split("by moshpit (covered by D-1): ", 1)[1]
     qpart, ans = field.split(" -> ", 1)
     assert ans == answer and answer in digest  # the answer is whole in the line, never cut
     head, qtext = qpart.split("): ", 1)

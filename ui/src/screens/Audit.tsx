@@ -59,7 +59,7 @@ export default function Audit() {
                     {rows.map((e) => (
                       <tr key={e.id}>
                         <td style={{ whiteSpace: 'nowrap' }}>{new Date(e.ts).toLocaleString()}</td>
-                        <td><Actor type={e.actor_type} id={e.actor_id} detail={detail} /></td>
+                        <td><Actor type={e.actor_type} id={e.actor_id} detail={detail} /><DecidedBy by={e.detail?.approved_by} /></td>
                         <td>{e.action}</td>
                         <td>{e.object_type} <code>{e.object_id}</code></td>
                         <td className="muted" style={{ maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><Detail e={e} onOpen={setOpen} /></td>
@@ -99,6 +99,14 @@ function Detail({ e, onOpen }: { e: AuditEvent; onOpen: (e: AuditEvent) => void 
 }
 
 /** An agent actor shows as stage name plus role chip and band name; others as type and id. */
+const APPROVER: Record<string, string> = { person: 'a person', lead: 'the lead agent', po_agent: 'a PO agent', policy: 'gate policy' }
+
+function DecidedBy({ by }: { by?: { kind: string; id?: string | null } }) {
+  if (!by || !APPROVER[by.kind]) return null  // old rows name nobody: say nothing
+  const covered = by.kind === 'policy' && by.id?.startsWith('D-')  // a gate that a recorded decision covers
+  return <div className="muted" style={{ fontSize: 12 }}>decided by {covered ? `moshpit (covered by ${by.id})` : <>{APPROVER[by.kind]}{by.id && ` (${by.id})`}</>}</div>
+}
+
 function Actor({ type, id, detail }: { type: string; id: string; detail: ReturnType<typeof useProject>['detail'] }) {
   const ag = type === 'agent' ? detail?.agents.find((a) => a.id === id) : undefined
   const role = ag ? detail?.roles.find((r) => r.id === ag.role_id) : undefined
