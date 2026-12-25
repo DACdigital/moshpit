@@ -488,7 +488,7 @@ class _Live:
     cut_by_person: bool = False  # a person interrupted a turn and did not write since: no turn end finishes anything
     cut_noted: bool = False  # that cut is stored
     cutting: int = 0  # cuts on their way to the worker
-    cut_kept: bool = False  # a cut stood before those, or one of them worked: a failed one takes nothing back
+    cut_kept: bool = False  # a cut worked and stands: one that fails takes nothing back
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
@@ -2919,8 +2919,6 @@ class RunManager:
     async def _cut(self, lv: _Live) -> None:
         """Interrupt the turn for a person. When several cuts overlap, one that worked is enough; only when the last
         of them failed too, and no cut stood before, nothing was cut."""
-        if not lv.cutting:
-            lv.cut_kept = lv.cut_by_person
         if lv.turn_active:
             lv.cut_by_person = True
         lv.cutting += 1
