@@ -73,3 +73,9 @@ def test_an_agent_whose_run_has_no_process_is_not_counted(env):
     env.conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = 'A-05'")
     dead_run(env, "demo", "A-05.1", "A-05")
     assert counts(env) == only()
+
+
+def test_a_retired_agent_is_not_counted(env):
+    env.conn.execute("UPDATE agent SET status = 'stopped', def_status = 'retired' WHERE project_id = 'demo' AND id = 'A-05'")
+    env.conn.commit()
+    assert counts(env) == only()
