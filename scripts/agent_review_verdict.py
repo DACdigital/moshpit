@@ -17,6 +17,9 @@ Two more modes pick the newest verdict among the reviews of a pull request (all 
   winner REVIEWS_FILE SHA ALLOWED_FILE     print the id of the newest verdict review on SHA by an allowed login
   result REVIEWS_FILE SHA ALLOWED_FILE     print `state<TAB>description` of that review, from its body in the list
 Dismissed reviews do not count.
+With INHERIT=1 in the environment (the workflow sets it when SHA is the head of the pull request) and no such verdict
+on SHA, `candidates` lists the authors on every commit, and `result` answers `success` if the newest allowed verdict of
+the whole pull request is an approval.
 REVIEWS_FILE is the JSON of `gh api --paginate --slurp .../reviews`. ALLOWED_FILE has one login per line.
 Nothing is printed when there is no such review.
 """
@@ -56,15 +59,16 @@ def _flatten(reviews: list) -> list[dict]:
     return out
 
 
-def _verdict_reviews(reviews: list, sha: str) -> list[tuple[str, int, str, tuple[str, str]]]:
-    """(submitted_at, id, lower-case login, verdict) of every live review on sha with a verdict and a usable login."""
+def _verdict_reviews(reviews: list, sha: str | None) -> list[tuple[str, int, str, tuple[str, str]]]:
+    """(submitted_at, id, lower-case login, verdict) of every live review on sha (None: on any commit) with a verdict
+    and a usable login."""
     found = []
     for r in _flatten(reviews):
         user = r.get("user")
         login = user.get("login") if isinstance(user, dict) else None
         rid, when = r.get("id"), r.get("submitted_at")
         verdict = parse(r.get("body") or "") if isinstance(r.get("body") or "", str) else None
-        if (r.get("commit_id") != sha or r.get("state") == "DISMISSED" or not isinstance(login, str) or LOGIN.fullmatch(login) is None
+        if ((sha is not None and r.get("commit_id") != sha) or r.get("state") == "DISMISSED" or not isinstance(login, str) or LOGIN.fullmatch(login) is None
                 or not isinstance(rid, int) or isinstance(rid, bool) or not isinstance(when, str) or not when
                 or verdict is None):
             continue
@@ -72,12 +76,12 @@ def _verdict_reviews(reviews: list, sha: str) -> list[tuple[str, int, str, tuple
     return found
 
 
-def candidate_authors(reviews: list, sha: str) -> list[str]:
+def candidate_authors(reviews: list, sha: str | None) -> list[str]:
     """The distinct logins that have a verdict review on sha: the ones whose permission must be looked up."""
     return sorted({login for _, _, login, _ in _verdict_reviews(reviews, sha)})
 
 
-def _winner(reviews: list, allowed: set[str], sha: str) -> tuple[str, int, str, tuple[str, str]] | None:
+def _winner(reviews: list, allowed: set[str], sha: str | None) -> tuple[str, int, str, tuple[str, str]] | None:
     allowed = {a.lower() for a in allowed}
     ranked = [r for r in _verdict_reviews(reviews, sha) if r[2] in allowed]
     return max(ranked, key=lambda r: (r[0], r[1])) if ranked else None
@@ -89,10 +93,17 @@ def winning_review(reviews: list, allowed: set[str], sha: str) -> int | None:
     return w[1] if w else None
 
 
-def winning_verdict(reviews: list, allowed: set[str], sha: str) -> tuple[str, str] | None:
-    """(state, description) of the newest verdict review on sha by an allowed author, else None."""
+def winning_verdict(reviews: list, allowed: set[str], sha: str, inherit: bool = False) -> tuple[str, str] | None:
+    """(state, description) of the newest verdict review on sha by an allowed author, else None.
+
+    With inherit, a sha without such a review takes an approval over from the newest verdict on any commit."""
     w = _winner(reviews, allowed, sha)
-    return w[3] if w else None
+    if w:
+        return w[3]
+    last = _winner(reviews, allowed, None) if inherit else None
+    if last and last[3][0] == "success":
+        return "success", "approved on an earlier commit"
+    return None
 
 
 def _read_json(path: str) -> list:
@@ -102,8 +113,10 @@ def _read_json(path: str) -> list:
 
 def selection(argv: list[str]) -> int:
     mode = argv[0]
+    # From the environment, not an argument: an older copy of this script ignores it instead of failing.
+    inherit = os.environ.get("INHERIT") == "1"
     if mode == "candidates" and len(argv) == 3:
-        print("\n".join(candidate_authors(_read_json(argv[1]), argv[2])))
+        print("\n".join(candidate_authors(_read_json(argv[1]), None if inherit else argv[2])))
         return 0
     if mode == "winner" and len(argv) == 4:
         allowed = set(open(argv[3], encoding="utf-8").read().split())
@@ -113,7 +126,7 @@ def selection(argv: list[str]) -> int:
         return 0
     if mode == "result" and len(argv) == 4:
         allowed = set(open(argv[3], encoding="utf-8").read().split())
-        found = winning_verdict(_read_json(argv[1]), allowed, argv[2])
+        found = winning_verdict(_read_json(argv[1]), allowed, argv[2], inherit)
         if found is not None:
             print(f"{found[0]}\t{found[1]}")
         return 0
