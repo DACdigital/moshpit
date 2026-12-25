@@ -1,31 +1,33 @@
 """The Outcomes list says what is true: a row whose API answer has a warning shows that warning and not a
-status that contradicts it, a project with scenarios off shows only the off note, and an enabled empty
-project looks as before. Skipped without playwright, a browser or ui/dist."""
+status that contradicts it, a row never repeats the wording of a button the list does not have, a project with
+scenarios off shows only the off note, and an enabled empty project looks as before. Skipped without
+playwright, a browser or ui/dist."""
 
 import json
-import socket
-import threading
 
 import pytest
 
 from moshpit import db
 from tests.test_ui_mobile import DIST, PHONE, browser, open_page  # noqa: F401  (browser is a fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DESKTOP = {"width": 1280, "height": 900}
 OFF = "off-shop"       # acceptance: false in its repo file, no scenario sets
 PLAIN = "plain-shop"   # no repo file (acceptance on by default), no scenario sets
 SCENARIOS = [{"id": "S1", "title": "The cart totals", "covers": [1],
               "given": "a shop", "when": "an order runs", "then": "the totals pass"}]
+WARNINGS = [  # item, audit action, audit detail, the warning the API sends for the writing item
+    ("R-3", "po-agent gave up", {"restarts": 3}, "The PO agent was restarted 3 times and saved no scenarios."),
+    ("R-4", "scenarios not started", {"code": "POOL_EMPTY", "gave_up": True},
+     "The PO agent could not be started (POOL_EMPTY)."),
+]
 
 
 @pytest.fixture(scope="module")
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("outcomes-list")
@@ -48,20 +50,21 @@ def base_url(tmp_path_factory):
                          " note, path, approval_id, test_task_id, exempt, updated_at)"
                          " VALUES (?,?,?,?, '[]', 0, NULL, NULL, NULL, ?, '[]', ?)",
                          (DEMO_ID, item, status, json.dumps(SCENARIOS), test_task, db.now()))
+        # Writing items whose API warning ends with "Press Try again.", a button the list does not have.
+        for item, action, detail, _ in WARNINGS:
+            conn.execute("INSERT INTO scenario_set (project_id, item_id, status, scenarios, uncovered, no_criteria,"
+                         " note, path, approval_id, test_task_id, exempt, updated_at)"
+                         " VALUES (?,?,?,?, '[]', 0, NULL, NULL, NULL, ?, '[]', ?)",
+                         (DEMO_ID, item, "writing", "[]", None, db.now()))
+            conn.execute("INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type,"
+                         " object_id, detail, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (db.new_uid(), DEMO_ID, db.now(), "moshpit", "moshpit", action, "scenarios", item,
+                          json.dumps(detail), db.now()))
         conn.commit()
     finally:
         conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "o.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "o.db", ui_dist=DIST)) as url:
+        yield url
 
 
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
@@ -72,6 +75,18 @@ def test_a_row_with_a_warning_shows_the_warning(browser, base_url, viewport):
         assert "The acceptance tests of R-1 never ran" in shown  # the warning of the API answer, on the row
         assert "Tests written; each build runs them." not in shown  # not the status that contradicts it
         assert "The scenarios wait for your approval." in shown  # a row without a warning keeps its status
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("item, action, detail, why", WARNINGS, ids=["restarted", "could-not-start"])
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_writing_row_shows_its_warning_without_the_button_wording(browser, base_url, viewport, item, why):
+    ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}/outcomes", viewport)
+    try:
+        shown = page.locator("main.content").inner_text()
+        assert why in shown  # the warning of the API answer, on the row
+        assert "Press Try again." not in shown  # the list has no such button; the item page is one tap away
     finally:
         ctx.close()
 

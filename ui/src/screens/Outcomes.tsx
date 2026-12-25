@@ -33,7 +33,7 @@ function AllItems({ pid, tick }: { pid: string; tick: number }) {
             <Link key={it.item_id} to={`/p/${pid}/outcomes/${encodeURIComponent(it.item_id)}`} className="card outcome-row">
               <span className="t">{it.item_id}</span>
               <Totals it={it} />
-              <span className="detail">{it.warning || statusText(it)}</span>
+              <span className="detail">{it.warning?.replace(" Press Try again.", "") || statusText(it)}</span>
             </Link>
           ))}</div>}
       </Guard>
