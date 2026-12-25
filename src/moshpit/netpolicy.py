@@ -31,11 +31,10 @@ def listed(host: str, hosts: Sequence[str]) -> bool:
 
 
 async def _may_reach(address: str, accepted: bool) -> bool:
-    """May this address be let out? Never this computer (netguard), a link-local, metadata, unspecified, multicast or
-    reserved one. A private one only for a host of a list a person accepted."""
+    """May this address be let out? Never this computer or the unspecified address (netguard), a link-local, metadata,
+    multicast or reserved one. A private one only for a host of a list a person accepted."""
     ip = ipaddress.ip_address(address.partition("%")[0])
-    ip = getattr(ip, "ipv4_mapped", None) or ip
-    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved or ip in _METADATA:
+    if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip in _METADATA:
         return False
     return (accepted or ip.is_global) and await netguard.refusal(str(ip)) is None
 
