@@ -420,6 +420,9 @@ def _env_cap() -> int | None:
 
 
 ANSWERED = ("assistant_text", "tool_call", "question", "permission_request")  # the worker read what it was given
+# Claude's own question tool carries no kind of question, so only a person could answer it
+ASK_WITH_KIND = ("Not asked: this project runs in autonomous mode. Use moshpit_ask with a kind instead, one call for "
+                 "each question.")
 
 
 def _refs(messages: list[dict]) -> list[str]:
@@ -2032,8 +2035,17 @@ class RunManager:
 
     # gates -----------------------------------------------------------------------------------
 
+    def _autonomous(self, project_id: str) -> bool:
+        with self._db() as c:
+            row = c.execute("SELECT autonomy FROM project WHERE id = ?", (project_id,)).fetchone()
+        return bool(row) and row[0] == "autonomous"
+
     async def _gate_request(self, live: _Live, ev: WorkerEvent) -> None:
         d = ev.data
+        if ev.kind == "question" and self._autonomous(live.project_id):  # read now: the mode can change in a run
+            with contextlib.suppress(UnknownRequest):
+                await self.adapter.answer(live.run_handle, d["request_id"], Decision(False, ASK_WITH_KIND))
+            return
         if ev.kind == "question":
             point, action = "stuck", {"questions": d["questions"]}
         elif d["tool"] == "ExitPlanMode":
