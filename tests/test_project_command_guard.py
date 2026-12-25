@@ -29,7 +29,7 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
 FIXED_PROGRAMS = {"git"}
 # The runner's own low-level starters: only the mobile check and render drivers (which run inside the sandbox) may
 # use one.
-RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
+RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
 RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
