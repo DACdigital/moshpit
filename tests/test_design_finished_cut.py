@@ -207,6 +207,39 @@ def test_a_cut_that_fails_changes_nothing(flow, monkeypatch, cut, earlier):
     assert markers(f) == ([] if earlier == "cut before" else [("v1", run)])
 
 
+@pytest.mark.parametrize("cut", ["interrupt", "redirect"])
+def test_a_cut_that_fails_after_the_next_turn_began_does_not_cut_that_turn(flow, monkeypatch, cut):
+    f = flow
+    autonomous(f)
+    mgr = f.c.app.state.runs
+    release, second, held = threading.Event(), threading.Event(), []
+
+    async def slow(client, text, tools):
+        await draws(client, text, tools)
+        held.append(text)
+        await hold_open(release if len(held) == 1 else second)
+
+    f.script.on["designer"] = slow
+    run = start(f)
+    assert f.until(lambda: held, "turn held")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)  # cut before
+
+    async def boom(handle):  # the adapter is the boundary: it fails only after the cut turn gave way to the next
+        release.set()
+        if cut == "interrupt":
+            await until_async(lambda: not mgr.live[("demo", run)].turn_active, "the cut turn is over")
+            await mgr.send_message("demo", run, "go on")
+        await until_async(lambda: len(held) == 2, "the next turn runs")
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(mgr.adapter, "interrupt", boom)
+    with pytest.raises(RuntimeError):
+        f.c.portal.call(mgr.interrupt, "demo", run) if cut == "interrupt" else \
+            f.c.portal.call(mgr.redirect, "demo", run, "stop that")
+    second.set()
+    f.until(lambda: markers(f), "the next turn marks it")
+
+
 def test_a_designer_that_is_redirected_after_it_called_done_marks_nothing(flow):
     f = flow
     autonomous(f)

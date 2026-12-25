@@ -9,6 +9,8 @@ from moshpit import audit, stops
 from moshpit.flow import discovery
 from moshpit.gates.approvals import GateError
 from moshpit.runs.manager import RunError
+from moshpit.workers.base import AuthStatus
+from tests.flow_env import make_api
 from tests.test_discovery_next import DONE, PID, flow, make_lead_busy, nxt, project_state  # noqa: F401  (flow is a fixture)
 
 PROPOSAL = ("cut", "Cut the list", "too big", "smaller", "lower", "low", "drop the list", "high")
@@ -133,3 +135,110 @@ def test_a_stuck_notice_that_raises_is_written_down_too(flow, monkeypatch):
     monkeypatch.setattr(flow.c.app.state.flow, "_ask_lead", broken)
     asyncio.run(flow.c.app.state.flow._tell_lead_stuck(PID, "T-1", "it stopped", "Why.", "X"))
     assert audits(flow, "could not tell the lead") == [("task", {"code": "X"})]
+
+
+async def login_expired(*args):
+    return AuthStatus(False, detail="login expired")
+
+
+def lead_that_cannot_start(f, monkeypatch, how):
+    mgr = f.c.app.state.runs
+    if how == "the run fails":  # the adapter is the boundary: the run is written as failed, nothing is raised
+        mgr.auth_check = True
+        monkeypatch.setattr(mgr.adapter, "check", login_expired)
+    else:
+        async def refused(*args, **kw):
+            raise RunError(422, "UNKNOWN_MCP_SERVER", "no such server")
+
+        monkeypatch.setattr(mgr, "start_lead", refused)
+
+
+def lead_runs_written(f):
+    return f.sql("SELECT r.status FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                 " JOIN project p ON p.id = r.project_id WHERE a.role_id = p.lead_role")
+
+
+def settle(f):
+    f.until(lambda: not f.c.app.state.flow.background, "the background steps ended")
+
+
+FAILS = ["the run fails", "the start is refused"]
+
+
+@pytest.mark.parametrize("how", FAILS)
+def test_a_proposal_to_a_lead_that_cannot_start_is_written_down(flow, monkeypatch, how):
+    lead_that_cannot_start(flow, monkeypatch, how)
+    aid = accept_a_proposal(flow)
+    rows = flow.until(lambda: flow.sql("SELECT object_id FROM audit_event WHERE action = 'could not tell the lead'"),
+                      "written down")
+    assert [r["object_id"] for r in rows] == [aid]
+
+
+@pytest.mark.parametrize("how", FAILS)
+def test_a_stuck_notice_to_a_lead_that_cannot_start_is_written_down(flow, monkeypatch, how):
+    lead_that_cannot_start(flow, monkeypatch, how)
+    flow.c.portal.call(flow.c.app.state.flow._tell_lead_stuck, PID, "T-1", "it stopped", "Why.", "X")
+    assert audits(flow, "could not tell the lead") == [("task", {"code": "X"})]
+
+
+@pytest.mark.parametrize("how", FAILS)
+def test_a_verdict_a_lead_cannot_start_for_waits_for_the_person_at_once(flow, monkeypatch, how):
+    lead_that_cannot_start(flow, monkeypatch, how)
+    project_state(flow, stage="verdict", **DONE)
+    s = flow.c.app.state.flow
+    with pytest.raises(GateError):
+        flow.c.portal.call(s._start_verdict, PID)
+    assert nxt(flow)["text"] == "Lead did not answer. Waiting for you: Send back or Sign"
+    assert audits(flow, "lead did not answer") == [("discovery", {"tries": s.max_tries, "asks": 1})]
+    assert len(lead_runs_written(flow)) == (1 if how == "the run fails" else 0)
+
+
+def test_no_ask_after_the_discovery_was_signed(flow, monkeypatch):
+    s = flow.c.app.state.flow
+
+    def sign():
+        with s.conn() as c:
+            c.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (PID,))
+            c.commit()
+
+    sends = lead_that_answers_after(flow, monkeypatch, 100, sign)
+    ask_verdict(flow)
+    assert len(sends) == 3 and audits(flow, "lead did not answer") == []
+
+
+@pytest.mark.parametrize("moved", ["sent back", "signed"])
+def test_no_first_ask_when_the_round_ended_during_the_challenges(flow, monkeypatch, moved):
+    s, asked = flow.c.app.state.flow, []
+
+    async def ask(pid, text):
+        asked.append(text)
+        return False
+
+    async def deliver(pid, role, text, *, fresh=True):
+        with s.conn() as c:
+            if moved == "signed":
+                c.execute("UPDATE project SET current_phase = 'design' WHERE id = ?", (PID,))
+                c.commit()
+            else:
+                discovery.set_state(c, s.project(c, PID), s.bus, stage="working")
+
+    challenge = {"verdict": "partly", "text": "Check this."}
+    monkeypatch.setattr(discovery, "read_challenge", lambda repo: {"architect_on_brief": challenge,
+                                                                   "ba_on_architecture": None})
+    monkeypatch.setattr(s, "_deliver", deliver)
+    monkeypatch.setattr(s, "_ask_lead", ask)
+    ask_verdict(flow)
+    assert asked == [] and audits(flow, "lead did not answer") == []
+
+
+@pytest.mark.parametrize("stage, silent", [("verdict", True), ("working", False)])
+def test_a_restart_during_the_verdict_tells_the_person_to_act(tmp_path, repo, monkeypatch, stage, silent):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        project_state(f, stage=stage, **DONE)
+    client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
+    with client:
+        assert project_state(f)["lead_silent"] is silent
+        if silent:
+            assert nxt(f)["text"] == "Lead did not answer. Waiting for you: Send back or Sign"
