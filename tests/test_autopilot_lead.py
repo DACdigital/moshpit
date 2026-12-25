@@ -487,7 +487,7 @@ def test_a_persons_start_that_has_to_wait_ends_the_give_up_and_the_kept_proposal
         with flow.conn() as c:
             c.execute("UPDATE project SET max_parallel_agents = 4 WHERE id = 'demo'")
             c.commit()
-        mgr._schedule_drain()
+        await mgr._drain()
 
     f.c.portal.call(free_a_slot)
     f.until(lambda: mgr.lead_runs("demo") and not f.sql(kept), "the lead is up and was told")
