@@ -14,9 +14,10 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from moshpit import prompt_edit
+from moshpit import models, prompt_edit
 from moshpit.flow.gitio import REPO_LOCK, GitReadError, head_blob
 from moshpit.gates.errors import GateError
+from moshpit.integrations.config import ConfigError
 from moshpit.loader import RoleDef
 from moshpit.safe_read import ReadError, read_bytes_under
 
@@ -107,18 +108,31 @@ def _more(role: RoleDef, than: RoleDef, who: str) -> list[str]:
     return why
 
 
+def _rights(conn: sqlite3.Connection, pid: str, agent_id: str) -> RoleDef | None:
+    """What the agent may do: its role with its own settings on top, as a run starts it."""
+    from moshpit.runs.manager import resolve_setup  # the run manager imports the flow, which imports this module
+    agent = conn.execute("SELECT * FROM agent WHERE project_id = ? AND id = ?", (pid, agent_id)).fetchone()
+    row = agent and conn.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, agent["role_id"])).fetchone()
+    if not row:
+        return None
+    return RoleDef.model_validate({**_from_row(row).model_dump(), **resolve_setup(dict(row), dict(agent))})
+
+
 def needs_person(conn: sqlite3.Connection, pid: str, agent_id: str, role: RoleDef) -> list[str]:
     """Why only a person may approve this role for this proposing agent; empty when the gate rules decide."""
-    own = conn.execute("SELECT r.* FROM agent a JOIN role r ON r.project_id = a.project_id AND r.id = a.role_id"
-                       " WHERE a.project_id = ? AND a.id = ?", (pid, agent_id)).fetchone()
-    if not own:
+    if not (own := _rights(conn, pid, agent_id)):
         return ["the proposing agent has no role to compare with"]
-    why = _more(role, _from_row(own), "the proposer")
+    why = _more(role, own, "the proposer")
     if row := conn.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, role.id)).fetchone():
         now = _from_row(row)  # a change: also against the role itself, so two small steps gain nothing
         why += _more(role, now, "the role now")
         if now.status != "active":
             why.append(f"makes a {now.status} role active")
+        if role.model != now.model:  # also for a cheaper one: the person in charge picks the model
+            why.append(f"changes the model from {now.model} to {role.model}")
+        if role.worker != now.worker:
+            goes = "the local model" if role.worker == "local" else "another provider"
+            why.append(f"changes the worker type from {now.worker} to {role.worker}: project text then goes to {goes}")
     lead = conn.execute("SELECT lead_role FROM project WHERE id = ?", (pid,)).fetchone()[0]
     shipped = {f.name.removesuffix(".md") for f in resources.files("moshpit").joinpath("template", "default", "roles").iterdir()}
     if role.id == lead or role.id in shipped:
@@ -137,8 +151,8 @@ def _current(conn: sqlite3.Connection, pid: str, oid: str, text: str | None) -> 
     seen = None if file is None else file.model_copy(update={"eval_command": None, "prompt": prompt_edit._lines(file.prompt)})
     held = None if row is None else _from_row(row)
     if seen != (held and held.model_copy(update={"prompt": prompt_edit._lines(held.prompt)})):
-        raise GateError(409, "ROLE_NOT_SYNCED", f"{_rel(oid)} and the loaded role differ. A person has to sync the "
-                                                "project first.")
+        raise GateError(409, "ROLE_NOT_SYNCED", f"{_rel(oid)} and the loaded role differ. A person first runs "
+                                                "`moshpit init <project folder>`, which reads the files again.")
     return file
 
 
@@ -153,13 +167,24 @@ def _limits(role: RoleDef) -> None:
             raise _bad(f"{key}: give a number above 0 and at most 1")
 
 
-def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+def _model_runs(pid: str, role: RoleDef, data_dir: Path | str) -> None:
+    if not role.model.strip():
+        raise _bad("model: name a model")
+    try:
+        ends = models.endpoints(data_dir, pid) if models.parse(role.model) else {}
+        problem = models.check(role.model, role.id, ends)
+    except ConfigError as e:
+        problem = str(e)
+    if problem:
+        raise _bad(f"model: {problem}")
+
+
+def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str, Any],
+             data_dir: Path | str) -> dict[str, Any]:
     """A checked role for the payload of a `role` gate. Writes nothing. For a role that exists, the given fields
     replace its fields. `base` is the hash of the file the proposal was made for."""
     project = prompt_edit._project(conn, pid)
-    own = conn.execute("SELECT r.tools, r.budget, r.rule_sets FROM agent a JOIN role r ON r.project_id = a.project_id AND"
-                       " r.id = a.role_id WHERE a.project_id = ? AND a.id = ?", (pid, agent_id)).fetchone()
-    if not own:
+    if not (own := _rights(conn, pid, agent_id)):
         raise GateError(404, "AGENT_NOT_FOUND", f"agent '{agent_id}' not found")
     try:  # the id names a file: check it before anything is read
         oid = RoleDef.model_validate({"id": fields.get("id"), "name": "x", "label": "x", "model": "x", "purpose": "x",
@@ -172,10 +197,9 @@ def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str
     current = _current(conn, pid, oid, old)
     if current is None:
         now: dict[str, Any] = {
-            "name": oid, "label": oid.upper(), "model": "sonnet", "budget": json.loads(own["budget"]),
+            "name": oid, "label": oid.upper(), "model": "sonnet", "budget": own.budget.model_dump(exclude_none=True),
             "avatar_family": {"base": "shield", "color": "cyan", "glyph": "server"},
-            "tools": {"allow": [], "deny": json.loads(own["tools"]).get("deny", [])},
-            "rule_sets": json.loads(own["rule_sets"]),
+            "tools": {"allow": [], "deny": own.tools.deny}, "rule_sets": own.rule_sets, "context": own.context.model_dump(),
             "created_by": f"agent:{agent_id}"}
         before: dict[str, Any] = {}
     else:
@@ -190,6 +214,7 @@ def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str
         raise _bad("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())[:500]) from None
     _rule_sets_exist(conn, pid, role)
     _limits(role)
+    _model_runs(pid, role, data_dir)
     role = role.model_copy(update={"prompt": prompt_edit._lines(role.prompt)})
     text = _render(role)
     if not role.prompt:
