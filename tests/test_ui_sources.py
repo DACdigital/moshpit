@@ -4,8 +4,6 @@ clears it, and the kind sent is the kind the select shows. Phone 390 px and desk
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import json
-import socket
-import threading
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -14,6 +12,7 @@ import pytest
 from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -36,23 +35,12 @@ MODES = [("Notes", NOTES), ("Search or id", REF), ("Links", LINKS)]
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("sources")
     seed_demo(tmp / "m.db", tmp / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 def open_form(browser, base_url, tab, viewport, *, mobile):
@@ -201,5 +189,39 @@ def test_the_kind_sent_is_the_kind_the_select_shows(browser, base_url, viewport,
         held.pop(0).fulfill(status=201, content_type="application/json", body=SAVED)
         chosen = json.loads(posts[1].post_data)
         assert chosen["kind"] == "gmail", f"the chosen kind went as {chosen['kind']!r}"
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("viewport,mobile,label", VIEWPORTS, ids=[v[2] for v in VIEWPORTS])
+def test_the_hint_is_the_one_of_the_shown_kind(browser, base_url, viewport, mobile, label):
+    """The kinds arrive after the first paint: the hint in the field belongs to the kind the select shows."""
+    ctx, page, card, form, posts = open_form(browser, base_url, "Search or id", viewport, mobile=mobile)
+    try:
+        _, shown = kinds_of(page, form)
+        listed = page.request.get(f"{base_url}{BASE}/discovery/sources").json()["kinds"]
+        hint = next(k["hint"] for k in listed if k["id"] == shown)
+        assert form.get_by_label("Search or id", exact=True).get_attribute("placeholder") == hint
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("viewport,mobile,label", VIEWPORTS, ids=[v[2] for v in VIEWPORTS])
+@pytest.mark.parametrize("tab,value", [m for m in MODES if m[0] != "Notes"], ids=["ref", "links"])
+def test_a_saved_source_whose_fetch_did_not_start_clears_the_form_and_says_why(browser, base_url, tab, value,
+                                                                               viewport, mobile, label):
+    """The source is saved, so nothing is left to press again; the reason the fetcher did not start is shown."""
+    ctx, page, card, form, posts = open_form(browser, base_url, tab, viewport, mobile=mobile)
+    try:
+        held = hold_adds(page, posts)
+        fill(form, tab, value)
+        form.get_by_role("button", name="Add").click()
+        until(lambda: held, "the add is on its way", pump=pump(page))
+        held.pop(0).fulfill(status=201, content_type="application/json", body=json.dumps(
+            {**json.loads(SAVED), "added": [], "skipped": [], "fetch": None, "fetch_error": "no free fetcher"}))
+        alert = card.get_by_role("alert")
+        alert.wait_for()
+        assert "Saved, but the fetch did not start: no free fetcher" in alert.inner_text()
+        until(lambda: typed(form) == {}, "the form is cleared", pump=pump(page), observe=lambda: typed(form))
     finally:
         close_page(page)
