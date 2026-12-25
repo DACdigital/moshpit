@@ -180,7 +180,7 @@ def _still_draft(conn: sqlite3.Connection, pid: str, task: dict, last: dict, pus
     """Why the pull request did not leave draft although it was tried, or although the merge gate is open. Else ""."""
     if task["forge_error"] == PR_FAILED:
         if last.get("reason") == forge.CLOSED:
-            return "The pull request is closed on GitHub. moshpit does not open another one or change this one."
+            return "The pull request is closed on GitHub. moshpit does not open another one or change this one. If you open it again, mark it ready there."
         return f"The pull request is still a draft{_failure(last.get('reason') or '', 'mark it ready', READY_AGAIN)}"
     if _gate_commit(conn, pid, task["id"]) in (None, pushed):
         return ""
