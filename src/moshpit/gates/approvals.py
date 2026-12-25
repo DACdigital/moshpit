@@ -370,7 +370,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         audit.record(conn, project_id, "approved approval", "approval", aid,
                      {"decider_kind": kind, **({"covered_by": covered[0]["id"]} if covered else {})},
                      actor_type="moshpit", actor_id="moshpit")
-        with audit.approved(kind, by):
+        with audit.approved(*audit.decider_of(a)):
             _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
     if defer is not None:
         defer.append(("created", a))

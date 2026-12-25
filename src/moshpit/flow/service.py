@@ -240,7 +240,8 @@ class FlowService:
         # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         self._loop = asyncio.get_running_loop()
-        t = stops.dated_task(coro, kills)
+        with audit.approved(None, None):  # work started while a decision is carried out begins without its decider
+            t = stops.dated_task(coro, kills)
         self.background.add(t)
         if step:  # first: once `background` is empty, what was refused is stored
             t.add_done_callback(lambda done: self._keep_refused(done, *step))
@@ -863,7 +864,7 @@ class FlowService:
             with self.conn() as c:
                 discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
                 audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries},
-                             actor_id=self.actor)
+                             actor_type="moshpit", actor_id="moshpit")
                 c.commit()
 
     async def verdict_write(self, pid: str, agent_id: str, best: bool, summary: str, tradeoffs: list[str]) -> str:
@@ -925,7 +926,7 @@ class FlowService:
             if run is None:  # not delivered: the stage line says so and the human decides
                 with self.conn() as c:
                     audit.record(c, pid, "fix note not delivered", "discovery", role,
-                                 {"round": n, **why}, actor_id=self.actor)
+                                 {"round": n, **why}, actor_type="moshpit", actor_id="moshpit")
                     c.commit()
                     discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
 
@@ -2800,7 +2801,7 @@ class FlowService:
 
     def merge(self, c, pid: str, tid: str) -> dict:
         """Merge a task whose merge gate is approved. When it does not happen, the approval says why."""
-        gate = c.execute("SELECT a.id, a.status, a.decider_kind, a.decided_by, t.branch FROM approval a JOIN task t ON t.project_id = a.project_id AND"
+        gate = c.execute("SELECT a.id, a.status, a.decider_kind, a.decided_by, a.payload, t.branch FROM approval a JOIN task t ON t.project_id = a.project_id AND"
                          " t.id = a.task_id WHERE a.project_id = ? AND a.task_id = ? AND a.gate = 'merge' AND"
                          " t.status = 'review' ORDER BY a.rowid DESC LIMIT 1", (pid, tid)).fetchone()
         approved = bool(gate and gate["status"] == "approved")
@@ -2813,7 +2814,7 @@ class FlowService:
                 if approvals.get(c, pid, gate["id"])["status"] != "approved":
                     raise GateError(409, "BRANCH_REWRITTEN", f"task {tid}: the task branch was rewritten, so the "
                                     "approval is withdrawn; ask for the merge again")
-            with audit.approved(*(gate["decider_kind"], gate["decided_by"]) if approved else (None, None)):
+            with audit.approved(*audit.decider_of(dict(gate)) if approved else (None, None)):
                 return self._merge(c, pid, tid)
         except GateError as e:
             if approved:
@@ -3444,7 +3445,7 @@ class FlowService:
         """Called after an approval was approved, rejected or answered (over HTTP, by the lead or an agent, or at once
         by gate policy): do what the flow needs next, and record an exception an approval granted as a decision of
         its own."""
-        with audit.approved(a.get("decider_kind"), a.get("decided_by")):
+        with audit.approved(*audit.decider_of(a)):
             return self._decision_effects(c, a)
 
     def _decision_effects(self, c, a: dict) -> dict:

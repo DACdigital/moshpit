@@ -5,16 +5,20 @@ import asyncio
 import contextlib
 import contextvars
 import json
+import threading
 
 import pytest
 
 from moshpit import audit, db
 from moshpit.flow import po, retry
 from moshpit.gates import approvals
+from tests.conftest import run_git
 from tests.flow_env import PLAN
 from tests.raised_gates import open_gate
 from tests.test_approvals import LEAD, set_rules
+from tests.test_discovery import flow  # noqa: F401  (fixture: a project at Discovery)
 from tests.test_flow import build_flow, build_one  # noqa: F401  (fixtures and helper)
+from tests.waiting import hold_open
 
 # decider -> (decider_kind, id, approved_by, the "Answered by" of a decision)
 DECIDERS = {
@@ -230,23 +234,20 @@ def test_a_gate_covered_by_a_recorded_decision_is_the_policys_not_the_leads(manu
     f = manual_flow
     with connection(f) as conn:
         cover = po.add(conn, dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()),
-                       "Merge T-9?", "Yes", kind="gate", by="human", covers="merge T-9")
+                       "Allow npm install?", "Yes", kind="gate", by="human", covers="risky Bash(npm install*)")
         audit.record(conn, "demo", "recorded decision", "decision", cover["id"], {"covers": cover["covers"]})
         conn.commit()
+    a = open_gate(f.c.app, gate="risky", title="Allow npm install", role="frontend-dev",
+                  action="Bash(npm install left-pad)")
+    assert a["status"] == "approved" and a["payload"]["covered_by"] == cover["id"]
     since = rows(f)[-1]["id"]
-    with connection(f) as conn:
-        out = f.c.app.state.flow._raise_gate(conn, "demo", "merge", "Merge T-9: exception: scope",
-                                             payload={"branch": "task/t", "outside_owns": []})
-        conn.commit()
-    assert out["approval"]["payload"]["covered_by"] == cover["id"]
-    with connection(f) as conn:
-        f.c.app.state.flow.after_decision(conn, {**out["approval"], "decision_note": "exception: scope"})
+    with connection(f) as conn:  # the effects, as the flow runs them for a gate approved at once
+        f.c.app.state.flow.after_decision(conn, {**a, "decision_note": "exception: scope"})
         conn.commit()
     (row,) = [r for r in rows(f, since) if r["action"] == "recorded decision"]
     assert row["detail"]["approved_by"] == {"kind": "policy", "id": cover["id"]}
 
 
-@pytest.mark.usefixtures("repo_hooks_run")
 def test_a_merge_pressed_again_names_who_approved_the_gate(build_flow, data_dir):
     f = build_flow
 
@@ -256,22 +257,19 @@ def test_a_merge_pressed_again_names_who_approved_the_gate(build_flow, data_dir)
     f.script.on["reviewer"] = reviewer
     tid = build_one(f)[0]
     f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
-    hook = f.repo / ".git" / "hooks" / "commit-msg"
-    hook.parent.mkdir(parents=True, exist_ok=True)
-    hook.write_text("#!/bin/sh\nexit 1\n")
-    hook.chmod(0o755)
     rule(f, "merge", "lead")
     res = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+    run_git(f.repo, "checkout", "-q", "-b", "elsewhere")  # the merge is refused until main is checked out again
     assert decide(f, res["approval"]["id"], "lead")["merge"]["outcome"] == "failed"
-    hook.unlink()
+    run_git(f.repo, "checkout", "-q", "main")
     since = rows(f)[-1]["id"]
     f.ok(f.post(f"/tasks/{tid}/merge"))
     check_steps(rows(f, since), "lead", "merged task", "branch deleted")
 
 
 @pytest.mark.parametrize("payload, outcome, kw", [
-    ({"question": "Which list first?"}, "answer", {"answer": "Names"}),
-    ({"question": "Which list first?", "number": 1, "suggested_answer": "Names"}, "reject", {}),
+    ({"question": "Which list first?", "kind": "how"}, "answer", {"answer": "Names"}),
+    ({"question": "Which list first?", "kind": "how", "number": 1, "suggested_answer": "Names"}, "reject", {}),
 ], ids=["answered", "rejected of a batch"])
 def test_the_decisions_file_names_a_po_agent_for_an_agents_question(manual_flow, payload, outcome, kw):
     f = manual_flow
@@ -295,16 +293,13 @@ def test_discovery_sent_back_names_who_sent_it(manual_flow):
     f.until(lambda: any("Po agent desk sent Discovery back" in t for t in heard), "the notice")
 
 
-def test_the_asking_planner_and_the_other_discovery_role_hear_who_answered(manual_flow):
+def test_the_asking_planner_hears_who_answered(manual_flow):
     f, heard = manual_flow, []
 
     async def planner(client, text, tools):
         heard.append(text)
 
-    async def architect(client, text, tools):
-        heard.append(text)
-
-    f.script.on["planner"], f.script.on["architect"] = planner, architect
+    f.script.on["planner"] = planner
     f.ok(f.post("/planning/start"), 201)
     run = f.until(lambda: f.sql("SELECT r.id, r.agent_id FROM run r JOIN agent a ON a.project_id = r.project_id AND"
                                 " a.id = r.agent_id WHERE a.role_id = 'planner'"), "planner run")[0]
@@ -312,10 +307,26 @@ def test_the_asking_planner_and_the_other_discovery_role_hear_who_answered(manua
                                   False, "how")["approval"]
     decide(f, a["id"], "po_agent", "answer", answer="Names")
     f.until(lambda: any("Po agent desk answered your question" in t for t in heard), "the asker is told")
-    with connection(f) as conn:
-        conn.execute("UPDATE project SET current_phase = 'discovery' WHERE id = 'demo'")
-        conn.commit()
-    analyst = f.sql("SELECT id FROM agent WHERE role_id = 'analyst'")[0]["id"]
-    b = open_gate(f.c.app, gate="stuck", title="Question", agent_id=analyst, payload={"question": "Who signs?"})
-    decide(f, b["id"], "po_agent", "answer", answer="Sam")
-    f.until(lambda: any("FYI: po agent desk answered the analyst" in t for t in heard), "the other role is told")
+
+
+def test_the_other_discovery_role_hears_who_answered(flow):  # noqa: F811
+    f, release = flow, threading.Event()
+
+    async def asker(client, text, tools):
+        if not text.startswith("FYI"):
+            await tools.ask("Who signs off releases?", [], None, "how")
+
+    async def waiter(client, text, tools):
+        await hold_open(release)  # stays live so the FYI is sent to it
+
+    f.script.on["analyst"], f.script.on["architect"] = asker, waiter
+    try:
+        f.ok(f.post("/discovery/messages", {"text": "go"}), 202)
+        q = f.until(lambda: (a := f.approvals("stuck")) and a[-1], "question")
+        decide(f, q["id"], "po_agent", "answer", answer="Sam")
+        runs = f.c.app.state.runs
+        f.until(lambda: any("FYI: po agent desk answered the analyst" in m["text"]
+                            for (pid, rid), lv in list(runs.live.items()) if lv.role_id == "architect"
+                            for m in runs.outbox(pid, rid)), "the other role is told")
+    finally:
+        release.set()

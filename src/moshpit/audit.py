@@ -21,6 +21,18 @@ def approver(decider_kind: str | None, decided_by: str | None) -> dict | None:
     return {"kind": kind, "id": decided_by} if kind else None
 
 
+def decider_of(approval: dict) -> tuple[str | None, str | None]:
+    """(decider_kind, decided_by) as the records name them. A gate that a recorded decision covers was approved by a
+    rule, not by the lead: the policy, with that decision's number."""
+    kind, by = approval.get("decider_kind"), approval.get("decided_by")
+    if (kind, by) != ("lead", "lead"):  # moshpit stores a covered gate so; a lead agent has its own id
+        return kind, by
+    payload = approval.get("payload") or {}
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    return ("auto", payload["covered_by"]) if payload.get("covered_by") else (kind, by)
+
+
 @contextmanager
 def approved(decider_kind: str | None, decided_by: str | None) -> Iterator[None]:
     """The rows written inside are steps moshpit takes because of this decision: moshpit is the actor and the decider
