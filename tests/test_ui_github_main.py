@@ -74,19 +74,22 @@ def test_the_reject_dialog_says_what_a_no_does(browser, app_url, tmp_path, width
         conn.close()
 
 
-def test_a_task_card_shows_the_cleaned_names_only(browser, app_url, tmp_path):  # noqa: F811
+def test_a_task_card_shows_the_names_cleaned_and_cut(browser, app_url, tmp_path):  # noqa: F811
+    """The payload of a task's card has the names whole, because the merge compares them."""
     base_url, _ = app_url
     conn = db.connect(tmp_path / "m.db")
     title = "Merge a task with dependencies"
-    approvals.raise_gate(conn, None, DEMO_ID, "merge", title, payload={
-        "branch": "task/x", "head": SHA, "dependency_files": ["raw\nname/package.json"],
-        "dependencies_shown": ["raw?name/package.json"]})
+    names = ["raw\n\u202ename/package.json", "\u017c\u00f3\u0142w/package.json", "a" * 200, *(f"{n}/package.json" for n in range(20))]
+    approvals.raise_gate(conn, None, DEMO_ID, "merge", title, payload={"branch": "task/x", "head": SHA, "dependency_files": names})
     page = browser.new_page(viewport={"width": 390, "height": 900})
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
         card = page.locator("article", has_text=title)
-        card.get_by_text("raw?name/package.json").wait_for()
-        assert "raw\nname" not in card.inner_text() and "on the branch task/x" in card.inner_text()
+        card.get_by_text("raw??name/package.json").wait_for()
+        text = card.inner_text()
+        assert "\u017c\u00f3\u0142w/package.json" in text and "a" * 77 + "..." in text and "a" * 78 not in text
+        assert "16/package.json" in text and "17/package.json" not in text and "and 3 more" in text
+        assert "on the branch task/x" in text and page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         close_page(page)
         conn.close()

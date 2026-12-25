@@ -548,13 +548,3 @@ def test_a_gate_for_the_right_commit_that_hides_a_dependency_change_reopens(buil
     f.ok(f.decide(a["id"]))
     assert f.task(tid)["status"] == "review"
     assert f.approvals("merge")[0]["payload"]["dependency_files"] == ["requirements.txt"]
-    assert f.approvals("merge")[0]["payload"]["dependencies_shown"] == ["requirements.txt"]
-
-
-def test_the_card_has_the_dependency_names_cleaned_and_the_check_has_them_whole(build_flow):  # noqa: F811
-    f, name = build_flow, "a[b]/requirements.txt"
-    tid = _reviewed(f, {name: lambda text: "fake-package\n"})
-    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
-    assert a["payload"]["dependencies_shown"] == ["a?b?/requirements.txt"] and a["payload"]["dependency_files"] == [name]
-    f.ok(f.decide(a["id"]))
-    assert f.task(tid)["status"] == "done"

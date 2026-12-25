@@ -207,7 +207,8 @@ def test_a_withdrawn_card_comes_back_at_the_next_look_and_not_before(k):
     k.look_now()
     old = k.card()
     k.decide(old, "withdraw")
-    assert k.cards() == []
+    said = one(k.page())
+    assert k.cards() == [] and f"a person withdrew {old['id']}" in said and "Decide" not in said and "next look" in said
     k.look_now()
     assert k.card()["id"] != old["id"]
 
@@ -284,6 +285,7 @@ def test_a_card_that_a_yes_would_not_help_is_closed(k, code):
     k.look_now()
     assert k.cards() == [] and [c["id"] for c in k.cards("withdrawn")] == [card["id"]]
     assert [c["id"] for c in k.f.approvals("merge", "open")] == [other["id"]]
+    assert ("does not take GitHub's main at the moment" in one(k.cards("withdrawn"))["decision_note"]) == (code is None)
     if code:
         assert json.loads(k.f.sql("SELECT detail FROM audit_event WHERE action = 'github main' ORDER BY rowid DESC")[0]["detail"])["code"] == code
 
