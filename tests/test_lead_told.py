@@ -1,0 +1,126 @@
+"""A lead that does not take a message: the verdict is asked again, and a notice that was not delivered is written down."""
+
+import asyncio
+import json
+
+import pytest
+
+from moshpit import audit, stops
+from moshpit.flow import discovery
+from moshpit.gates.approvals import GateError
+from moshpit.runs.manager import RunError
+from tests.test_discovery_next import DONE, PID, flow, make_lead_busy, nxt, project_state  # noqa: F401  (flow is a fixture)
+
+PROPOSAL = ("cut", "Cut the list", "too big", "smaller", "lower", "low", "drop the list", "high")
+
+
+def audits(f, action):
+    return [(r["object_type"], json.loads(r["detail"])) for r in
+            f.sql("SELECT object_type, detail FROM audit_event WHERE action = ? ORDER BY rowid", action)]
+
+
+def lead_that_answers_after(f, monkeypatch, refusals, then=lambda: None):
+    """A lead that refuses `refusals` sends and takes the next one. `then` runs on the last refusal."""
+    s = f.c.app.state.flow
+    make_lead_busy(s, monkeypatch)
+    sends = []
+
+    async def send(pid, run_id, text):
+        sends.append(text)
+        if len(sends) == refusals:
+            then()
+        if len(sends) <= refusals:
+            raise RunError(409, "TURN_RUNNING", "busy")
+
+    monkeypatch.setattr(s.get_mgr(), "send_message", send)
+    return sends
+
+
+def ask_verdict(f):
+    project_state(f, stage="verdict", **DONE)
+    asyncio.run(f.c.app.state.flow._start_verdict(PID))
+
+
+def test_the_verdict_is_asked_again_and_the_lead_takes_it(flow, monkeypatch):
+    sends = lead_that_answers_after(flow, monkeypatch, 4)  # the first ask (3 sends) gives up
+    ask_verdict(flow)
+    assert len(sends) == 5 and project_state(flow)["lead_silent"] is False
+    assert audits(flow, "lead did not answer") == []
+
+
+def test_three_asks_then_it_waits_for_the_person_and_says_so(flow, monkeypatch):
+    sends = lead_that_answers_after(flow, monkeypatch, 100)
+    ask_verdict(flow)
+    assert len(sends) == 9
+    assert nxt(flow)["text"] == "Lead did not answer. Waiting for you: Send back or Sign"
+    assert audits(flow, "lead did not answer") == [("discovery", {"tries": 3, "asks": 3})]
+
+
+@pytest.mark.parametrize("moved", ["sent back", "a new fix round", "verdict written"])
+@pytest.mark.parametrize("when", [3, 9])
+def test_a_round_that_is_over_is_not_asked_again(flow, monkeypatch, moved, when):
+    s = flow.c.app.state.flow
+
+    def move():
+        with s.conn() as c:
+            if moved == "a new fix round":
+                audit.record(c, PID, "opened fix round", "discovery", "fix", {}, actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+            else:
+                stage = "working" if moved == "sent back" else "ready"
+                discovery.set_state(c, s.project(c, PID), s.bus, stage=stage)
+
+    sends = lead_that_answers_after(flow, monkeypatch, 100, lambda: None)
+    real = s.get_mgr().send_message
+
+    async def send(pid, run_id, text):
+        if len(sends) == when - 1:
+            move()
+        await real(pid, run_id, text)
+
+    monkeypatch.setattr(s.get_mgr(), "send_message", send)
+    ask_verdict(flow)
+    assert len(sends) == when and project_state(flow)["lead_silent"] is False
+    assert audits(flow, "lead did not answer") == []
+
+
+def test_a_stopped_lead_is_asked_once(flow, monkeypatch):
+    asks = []
+
+    async def held(pid, text):
+        asks.append(text)
+        raise GateError(409, stops.STOPPED, "stopped")
+
+    monkeypatch.setattr(flow.c.app.state.flow, "_ask_lead", held)
+    ask_verdict(flow)
+    assert len(asks) == 1 and project_state(flow)["lead_silent"] is True
+
+
+@pytest.mark.parametrize("refusals, rows", [(100, [("task", {"code": "X"})]), (0, [])])
+def test_a_stuck_task_the_lead_was_not_told_of_is_written_down(flow, monkeypatch, refusals, rows):
+    lead_that_answers_after(flow, monkeypatch, refusals)
+    asyncio.run(flow.c.app.state.flow._tell_lead_stuck(PID, "T-1", "it stopped", "Why.", "X"))
+    assert audits(flow, "could not tell the lead") == rows
+
+
+def accept_a_proposal(f):
+    a = f.c.app.state.flow.propose(PID, "advisor", None, *PROPOSAL)
+    f.ok(f.decide(a["id"]))
+    return a["id"]
+
+
+@pytest.mark.parametrize("refusals", [100, 0])
+def test_an_accepted_proposal_the_lead_did_not_get_is_written_down(flow, monkeypatch, refusals):
+    sends = lead_that_answers_after(flow, monkeypatch, refusals)
+    aid = accept_a_proposal(flow)
+    flow.until(lambda: len(sends) == min(refusals + 1, 3) and not flow.c.app.state.flow.background, "sent")
+    rows = flow.sql("SELECT object_id FROM audit_event WHERE action = 'could not tell the lead'")
+    assert [r["object_id"] for r in rows] == ([aid] if refusals else [])
+
+
+def test_an_accepted_proposal_a_stop_holds_is_kept_for_later(flow):
+    flow.c.post("/v1/stop-all")
+    accept_a_proposal(flow)
+    held = flow.until(lambda: flow.sql("SELECT step, args FROM held_step"), "kept")
+    assert [r["step"] for r in held] == ["_tell_lead_proposal"]
+    assert audits(flow, "could not tell the lead") == []

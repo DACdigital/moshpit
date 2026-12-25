@@ -172,3 +172,56 @@ def test_a_turn_with_an_unanswered_question_marks_nothing(flow):
     run = start(f)
     turn_ended(f, run)
     assert markers(f) == []
+
+
+@pytest.mark.parametrize("cut", ["interrupt", "redirect"])
+@pytest.mark.parametrize("earlier", ["nothing cut before", "cut before"])
+def test_a_cut_that_fails_changes_nothing(flow, monkeypatch, cut, earlier):
+    f = flow
+    autonomous(f)
+    mgr = f.c.app.state.runs
+    release, held = threading.Event(), []
+
+    async def slow(client, text, tools):
+        await draws(client, text, tools)
+        held.append(text)
+        await hold_open(release)
+
+    f.script.on["designer"] = slow
+    run = start(f)
+    assert f.until(lambda: held, "turn held")
+    real = mgr.adapter.interrupt
+
+    async def boom(handle):
+        raise RuntimeError("no")
+
+    if earlier == "cut before":
+        f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    monkeypatch.setattr(mgr.adapter, "interrupt", boom)
+    with pytest.raises(RuntimeError):
+        f.c.portal.call(mgr.interrupt, "demo", run) if cut == "interrupt" else \
+            f.c.portal.call(mgr.redirect, "demo", run, "stop that")
+    monkeypatch.setattr(mgr.adapter, "interrupt", real)
+    release.set()
+    turn_over(f)
+    assert markers(f) == ([] if earlier == "cut before" else [("v1", run)])
+
+
+def test_a_designer_that_is_redirected_after_it_called_done_marks_nothing(flow):
+    f = flow
+    autonomous(f)
+    release, held = threading.Event(), []
+
+    async def finishes(client, text, tools):
+        await draws(client, text, tools)
+        await tools.done("drawn", [])
+        held.append(text)
+        await hold_open(release)
+
+    f.script.on["designer"] = finishes
+    run = start(f)
+    assert f.until(lambda: held, "done called")
+    f.ok(f.post(f"/runs/{run}/redirect", {"text": "stop that"}), 202)
+    release.set()
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE id = ? AND project_id = 'demo' AND ended_at IS NOT NULL", run), "over")
+    assert markers(f) == []
