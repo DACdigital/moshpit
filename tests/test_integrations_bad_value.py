@@ -71,3 +71,12 @@ def test_the_project_page_names_the_key_instead_of_failing(client, repo):
 
     assert r.status_code == 200, r.text
     assert "demo.forge.approved.at is not a valid value" in r.json()["config_error"]
+
+
+def test_broken_yaml_does_not_quote_the_line_to_the_handoff(tmp_path):
+    write(tmp_path, f"demo:\n  push: {{token: {SECRET}\n")
+
+    with pytest.raises(config.ConfigError) as e:
+        handoff.read_config(tmp_path, "demo")
+
+    assert "cannot be read" in str(e.value) and SECRET not in str(e.value)
