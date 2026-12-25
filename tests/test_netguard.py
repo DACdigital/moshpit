@@ -7,15 +7,12 @@ import pytest
 
 from moshpit import netguard
 
-# "" when there is none, so the module still loads and the test of the addresses says what is missing
-LAN4 = next((a for a in netguard.own_addresses() if "." in a and not a.startswith("127.")), "")
 # documentation ranges (RFC 5737, RFC 3849): no machine has them
 ELSEWHERE = "192.0.2.10"
 
 OWN = ("localhost", "LocalHost.", "api.localhost", "*", "", "127.0.0.1", "127.0.0.2", "127.200.3.4", "127.1",
        "2130706433", "0x7f.1", "0.0.0.0", "0", "0.1.2.3", "::1", "[::1]", "::", "::ffff:127.0.0.1",
-       "0:0:0:0:0:0:0:1", "localhost:8000", "127.0.0.1:80", "[::1]:80", LAN4, f"{LAN4}:80", f"::ffff:{LAN4}",
-       f"[::ffff:{LAN4}]:443")
+       "0:0:0:0:0:0:0:1", "localhost:8000", "127.0.0.1:80", "[::1]:80")
 
 
 def answers(*addresses):
@@ -37,16 +34,30 @@ def test_this_computer_is_refused_however_it_is_written(host):
     assert refusal(host) == netguard.OWN_HOST_DENY
 
 
-@pytest.mark.parametrize("address", netguard.own_addresses())
-def test_every_address_of_this_computer_is_refused_also_with_a_zone(address):
-    assert refusal(address) == netguard.OWN_HOST_DENY
-    if ":" in address:
-        assert refusal(f"[{address}%1]:80") == netguard.OWN_HOST_DENY
+# Test ids are fixed text: what this machine has is read inside a test, never while the module loads.
+def network_address():
+    return next(a for a in netguard.own_addresses() if "." in a and not a.startswith("127."))
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "127.9.9.9", "::1", "0.0.0.0", "::ffff:127.0.0.1", LAN4])
+@pytest.mark.parametrize("form", ["{}", "{}:80", "::ffff:{}", "[::ffff:{}]:443"])
+def test_the_network_address_is_refused_however_it_is_written(form):
+    assert refusal(form.format(network_address())) == netguard.OWN_HOST_DENY
+
+
+def test_every_address_of_this_computer_is_refused_also_with_a_zone():
+    for address in netguard.own_addresses():
+        assert refusal(address) == netguard.OWN_HOST_DENY, address
+        if ":" in address:
+            assert refusal(f"[{address}%1]:80") == netguard.OWN_HOST_DENY, address
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "127.9.9.9", "::1", "0.0.0.0", "::ffff:127.0.0.1"])
 def test_a_name_that_resolves_here_is_refused(address):
     assert refusal("dev.example", answers(ELSEWHERE, address)) == netguard.OWN_HOST_DENY
+
+
+def test_a_name_that_resolves_to_the_network_address_is_refused():
+    assert refusal("dev.example", answers(ELSEWHERE, network_address())) == netguard.OWN_HOST_DENY
 
 
 @pytest.mark.parametrize("host", ["example.org", "example.org:443", "sub.localhost.example", ELSEWHERE,
@@ -84,7 +95,7 @@ def test_an_address_the_kernel_binds_is_refused_also_when_no_interface_lists_it(
 
 def test_the_addresses_of_this_computer_include_loopback_and_a_network_address():
     found = netguard.own_addresses()
-    assert "127.0.0.1" in found and LAN4 in found and len(found) == len(set(found))
+    assert "127.0.0.1" in found and network_address() in found and len(found) == len(set(found))
 
 
 @pytest.mark.parametrize("status, said", [(-1, "getifaddrs failed"), (0, "no loopback address")],
