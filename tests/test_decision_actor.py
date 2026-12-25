@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from moshpit import audit, db, digest
+from moshpit import audit, db, digest, handoff
 from moshpit.flow import advisor, po, retry
 from moshpit.gates import approvals
 from tests.conftest import run_git
@@ -349,7 +349,8 @@ def test_the_decision_lists_for_agents_name_who_made_each_decision(manual_flow):
         assert "by the PO" not in text and "PO decisions and" not in text and "## PO decisions" not in text, name
         for by, said in SAID.items():
             (line,) = [x for x in text.splitlines() if x.startswith(f"- {ids[by]} (")]
-            assert line.endswith(f"-> Yes [by: {said}]" if said else "-> Yes"), (name, line)
+            tag = f", by {said}" if said else ""  # before the text, so that an answer cannot pass for it
+            assert line.startswith(f"- {ids[by]} (question{tag}): Question ") and line.endswith("-> Yes"), (name, line)
 
 
 @pytest.mark.parametrize("who", ["person", "lead", "po_agent"])
@@ -449,3 +450,21 @@ def test_the_next_write_gives_an_old_decisions_file_the_neutral_header(manual_fl
     head = old.read_text().split("###")[0]
     assert "Decisions of this project, each with who made it." in head and "product owner" not in head
     assert [d["question"] for d in po.list_decisions(f.repo)] == ["New?", "Old?"]
+
+
+def test_a_question_an_agent_rejects_without_a_note_is_not_left_by_the_po(manual_flow):
+    f = manual_flow
+    a = open_gate(f.c.app, gate="stuck", title="Question", agent_id="A-05", run_id="A-05.9",
+                  payload={"question": "Which list first?", "kind": "how"})
+    decide(f, a["id"], "po_agent", "reject", note="")
+    assert po.list_decisions(f.repo)[0]["answer"] == "Not answered: it is left to you"
+
+
+def test_the_handoff_note_does_not_call_a_covered_gate_the_leads(manual_flow):
+    f = manual_flow
+    did = covering(f, "risky Bash(npm install*)")
+    a = open_gate(f.c.app, gate="risky", title="Allow npm install", role="frontend-dev",
+                  action="Bash(npm install left-pad)")
+    with connection(f) as conn:
+        text = handoff.build_handoff(conn, "demo", reason="test")
+    assert f"{a['id']} (approved, moshpit (covered by {did}))" in text
