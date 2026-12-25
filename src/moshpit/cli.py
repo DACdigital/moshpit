@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import moshpit
-from moshpit import db
+from moshpit import db, neutral
 from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
@@ -235,6 +235,7 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    neutral.use(Path(args.db or db.default_db_path()).parent)  # before any host program: it starts in the data dir
     if args.cmd == "mirror":
         path = args.db or db.default_db_path()
         if args.mirror_cmd == "trust-host":

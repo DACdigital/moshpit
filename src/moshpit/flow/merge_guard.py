@@ -254,6 +254,17 @@ def config_changes(repo: Path | str, main_sha: str, seen: Preview) -> ConfigChan
     return ConfigChange(_names(config + others), hashlib.sha256(raw).hexdigest(), *_diff(repo, main_sha, seen.tree, config + others))
 
 
+def same_in(repo: Path | str, commit: str, changes: list[Change]) -> list[Change]:
+    """Those of `changes` whose new content the commit has too: the same bytes and mode, or no such file in both."""
+    there = {}
+    for line in _read(repo, "ls-tree", "-r", "-z", commit)[1].split(b"\0")[:-1]:
+        meta, path = line.split(b"\t", 1)
+        mode, _, blob = meta.split()
+        there[path] = (mode, blob)
+    return [c for c in changes if (c.path not in there if c.new == ABSENT
+                                   else there.get(c.path) == (c.new, c.content.split()[1]))]
+
+
 def in_the_way(repo: Path | str, main_sha: str, found: list[Change]) -> list[str]:
     """The paths on disk that main does not track and the merge would replace. Reads only, follows no link."""
     tracked: set[bytes] = set()

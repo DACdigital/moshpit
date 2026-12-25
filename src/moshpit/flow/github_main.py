@@ -2,27 +2,31 @@
 there by a fast-forward or a merge commit. The project's main never drops a commit. What a person must decide changes
 nothing: the reason is on the project page (`note`), and the next look tries again."""
 
+import hashlib
 import json
 import sqlite3
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 
-from moshpit import audit, db, gitsafe, mirror, mirror_remote, sandbox, stops
+from moshpit import audit, db, gitsafe, mirror, mirror_remote, push_scan, sandbox, stops
 from moshpit.events import EventBus
 from moshpit.flow import forge_flow, merge, merge_guard
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
+from moshpit.flow.hygiene import GATES_FILE, display_keys
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config, task_push
 from moshpit.privacy import scrub_paths
-from moshpit.flow.hygiene import display_keys
 
 ACTION = "github main"  # the audit action of a look that found something new
+KEY_ACTION = "github main credential"  # one row for each credential found there
+KEYS_LISTED = 20
 _HELD = {"outcome": "held", "code": "HELD", "text": ""}
 
 
 class _NeedsPerson(Exception):
-    """GitHub's main changes the project's setup, and no person said yes to that. `payload` is what the card shows."""
+    """GitHub's main has a change that only a person may take, and nobody said yes. `payload` is what the card shows."""
 
     def __init__(self, payload: dict):
         super().__init__("NEEDS_PERSON")
@@ -31,6 +35,10 @@ class _NeedsPerson(Exception):
 
 class _Held(Exception):
     """A person stopped or paused the project, or the server stops: main stays where it is."""
+
+
+class _Off(Exception):
+    """A person switched the way back off during the look."""
 
 
 def settings(conn: sqlite3.Connection, pid: str) -> task_push._Settings | None:
@@ -53,42 +61,96 @@ def note(conn: sqlite3.Connection, pid: str) -> str:
 
 
 def on_page(conn: sqlite3.Connection, project: dict) -> list[dict]:
-    """The note as an entry of the project page's list of work that did not arrive: it belongs to no task."""
-    text = note(conn, project["id"]) if forge_flow._wanted(conn, project) else ""
-    return [{"id": "", "title": "GitHub's main", "text": text}] if text else []
+    """The note, and a warning about credentials, as entries of the project page's list of work that did not arrive: they
+    belong to no task."""
+    if not forge_flow._wanted(conn, project):
+        return []
+    return [{"id": "", "title": "GitHub's main", "text": text}
+            for text in (note(conn, project["id"]), _warning(conn, project["id"])) if text]
+
+
+def _warning(conn: sqlite3.Connection, pid: str) -> str:
+    """The credentials found on GitHub's main. Shown until a later commit from there is taken."""
+    rows = [json.loads(r["detail"]) for r in conn.execute(
+        "SELECT detail FROM audit_event k WHERE project_id = ? AND action = ? AND NOT EXISTS (SELECT 1 FROM audit_event t"
+        " WHERE t.project_id = k.project_id AND t.action = ? AND t.rowid > k.rowid"
+        " AND json_extract(t.detail, '$.outcome') = 'taken'"
+        " AND json_extract(t.detail, '$.commit') != json_extract(k.detail, '$.at')) ORDER BY rowid",
+        (pid, KEY_ACTION, ACTION))]
+    found = [r["text"] for r in rows if r["kind"]]
+    more = f", and {len(found) - KEYS_LISTED} more" if len(found) > KEYS_LISTED else ""
+    why = "moshpit takes the commit all the same, because it is already on that server"
+    return " ".join(
+        ([f"GitHub's main has what looks like a credential: {', '.join(found[:KEYS_LISTED])}{more}. {why}. Replace the key at "
+          "its provider: a commit that removes it does not help."] if found else [])
+        + [f"GitHub's main was not fully checked for credentials: {r['text']}. {why}." for r in rows if not r["kind"]][-1:])
+
+
+def _look_for_credentials(conn: sqlite3.Connection, project: dict, sha: str) -> None:
+    """One row for each credential in what the project's main does not have yet, once. The value is in no row."""
+    pid, repo = project["id"], project["repo_path"]
+    new: dict[tuple[str, str], dict] = {}
+    try:
+        for f in push_scan.credentials_in_clone(repo, branch_sha(repo, project["main_branch"]), sha):
+            secret_name = f.in_name or push_scan.credential_in(f.file)
+            file = "" if secret_name else display_keys([f.file])[0] if f.file else ""
+            where = file or ("in a file name" if secret_name else "in a commit message")
+            new.setdefault((where, f.pattern), {"commit": f.commit, "file": file, "kind": f.pattern, "at": sha,
+                                                "text": f"{where} ({f.pattern})"})
+    except push_scan.ScanFailed as e:
+        new["", ""] = {"commit": sha, "file": "", "kind": "", "at": sha, "text": e.reason}
+    known = {(d["commit"], d["text"]) for r in conn.execute(
+        "SELECT detail FROM audit_event WHERE project_id = ? AND action = ?", (pid, KEY_ACTION)) for d in [json.loads(r["detail"])]}
+    for d in new.values():
+        if (d["commit"], d["text"]) not in known:
+            audit.record(conn, pid, KEY_ACTION, "project", pid, d, actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
 
 
 def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None,
          stopping: threading.Event | None = None) -> dict | None:
     """Look at GitHub's main and join it. None when the project has no forge set up. Else `outcome`: taken, same (nothing
-    new), refused (a person has to do something; for a change of the setup there is a card), failed (GitHub or git could
-    not be read) or held (a stop). Never raises on what git or GitHub does. Call it with no transaction open: it waits for the network."""
-    pid, mode = project["id"], forge_flow._wanted(conn, project)
-    if mode is None or not mode.on:
-        return None
+    new), refused (a person has to do something; when only a person may take the change there is a card), failed (GitHub
+    or git could not be read) or held (a stop). Never raises on what git or GitHub does. Call it with no transaction open:
+    it waits for the network."""
+    pid = project["id"]
 
     def ask() -> None:
-        if stops.holds_posts(conn, pid) or (stopping and stopping.is_set()):
+        mode = forge_flow._wanted(conn, project)
+        if mode is None or not mode.on:
+            raise _Off
+        if stopped() or stops.holds_posts(conn, pid):
             raise _Held
+
+    def stopped() -> bool:
+        return stopping is not None and stopping.is_set()
     sha = None
     try:
         ask()
         with sandbox.stoppable(stopping or threading.Event()):
             sha = _fetched(conn, project)
+            _look_for_credentials(conn, project, sha)
         out = _join(conn, project, sha, ask)
     except _Held:
         return dict(_HELD)
+    except _Off:
+        return None
     except _NeedsPerson as e:
         return _ask_person(conn, bus, pid, e.payload)
     except GateError as e:
         known = e.code != "GIT_FAILED"  # git's own words can name a path
-        out = _out("refused", e.code, sha, scrub_paths(e.message) if known else "git could not read the project repo")
+        out = _out("refused", e.code, sha, scrub_paths(e.message.replace(project["repo_path"], "the project repo")) if known else "git could not read the project repo")
     except task_push._Stop as e:
         out = _out("failed", e.code, sha, e.text)
     except mirror.MirrorUnavailable as e:
         out = _out("failed", e.category.upper(), sha, mirror.MESSAGES[e.category])
     except (gitsafe.RunnerError, config.ConfigError):
         out = _out("failed", "GIT_FAILED", sha, "git could not copy it into the project repo")
+    if out["outcome"] == "failed" and stopped():  # the stop killed the git call: no failure, the look is stored
+        return dict(_HELD)
+    newest = _last(conn, pid, "taken", "same").get("commit")
+    if out["outcome"] == "same" and newest and _has(project["repo_path"], str(sha), newest):
+        out["commit"] = newest  # GitHub went back to an older commit: the newest one it had stays the mark
     if out["code"] in _NO_CARD:
         closed = approvals.withdraw_github_main(conn, pid, note="GitHub's main does not need this card any more")
     else:
@@ -102,9 +164,15 @@ def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None
 def _decided(conn: sqlite3.Connection, pid: str, payload: dict) -> dict | None:
     """The last card for this commit with this very change. The same commit is another change once main has moved."""
     row = conn.execute("SELECT id, status FROM approval WHERE project_id = ? AND gate = 'merge' AND task_id IS NULL"
-                       " AND json_extract(payload, '$.github_main') = ? AND json_extract(payload, '$.config_digest') = ?"
-                       " ORDER BY rowid DESC LIMIT 1", (pid, payload["github_main"], payload["config_digest"])).fetchone()
+                       " AND json_extract(payload, '$.github_main') = ? AND json_extract(payload, '$.github_digest') = ?"
+                       " ORDER BY rowid DESC LIMIT 1", (pid, payload["github_main"], payload["github_digest"])).fetchone()
     return dict(row) if row else None
+
+
+def _parts(payload: dict, *, files: bool = True) -> str:
+    """What the card asks about, in words, with the names of the files."""
+    return " and ".join(name + (f" ({', '.join(display_keys(payload[key]))})" if files else "") for key, name in
+                        (("config_changed", "the project setup"), ("dependency_files", "the dependencies")) if payload.get(key))
 
 
 def _ask_person(conn: sqlite3.Connection, bus: EventBus | None, pid: str, payload: dict) -> dict:
@@ -117,16 +185,15 @@ def _ask_person(conn: sqlite3.Connection, bus: EventBus | None, pid: str, payloa
             return _out("refused", "NEEDS_PERSON", payload["github_main"])
         if card is None or card["status"] not in ("open", "rejected"):
             closed = approvals.withdraw_github_main(conn, pid, note="GitHub's main has another change now")
-            raised = approvals.raise_gate(conn, bus, pid, "merge", "Take the change of the project setup from GitHub's main",
+            raised = approvals.raise_gate(conn, bus, pid, "merge", f"Take the change of {_parts(payload, files=False)} from GitHub's main",
                                           payload=payload, defer=events).approval
             assert raised is not None  # for a person only, so never denied
             card = raised
         else:
             closed = []
-        files = ", ".join(payload["config_changed"])
-        why, then = ((f"a person rejected its change of the project setup in {card['id']} ({files})", "")
-                     if card["status"] == "rejected" else
-                     (f"it changes the project setup ({files}), and only a person may take that", f" Decide {card['id']}."))
+        what = _parts(payload)
+        why, then = ((f"a person rejected its change of {what} in {card['id']}", "") if card["status"] == "rejected" else
+                     (f"it changes {what}, and only a person may take that", f" Decide {card['id']}."))
         out = _out("refused", "NEEDS_PERSON", payload["github_main"], why, then)
         _record(conn, pid, out)
     finally:
@@ -162,14 +229,15 @@ def _fetched(conn: sqlite3.Connection, project: dict) -> str:
     if data_dir is None or push is None:
         raise task_push._Stop("skipped", "SETTINGS_CHANGED", "the push settings changed")
     sha = mirror_remote.fetch_main(data_dir, pid, main, remote=push.remote, key=push.key)
-    if _has(repo, sha, branch_sha(repo, main)):
+    have = branch_sha(repo, main)
+    if _has(repo, sha, have):
         return sha
     seen = _last(conn, pid, "taken", "same").get("commit")
     if seen and not mirror_remote.contains(data_dir, pid, main, sha=sha, older=seen):
         raise GateError(409, "REWRITTEN", "it no longer has a commit that moshpit took from it, so somebody rewrote it. "
                         f"Look at it, then merge it into {main} in the project repo yourself")
     with mirror.opened(data_dir, pid, main) as m:
-        if gitsafe.fetch_to_project(m, repo, sha).returncode != 0:
+        if gitsafe.fetch_to_project(m, repo, sha, have).returncode != 0:
             raise gitsafe.RunnerError("the copy failed")
     return sha
 
@@ -189,6 +257,38 @@ def _join(conn: sqlite3.Connection, project: dict, sha: str, ask: Callable[[], N
         conn.rollback()  # nothing was written
 
 
+def _only_a_person(conn: sqlite3.Connection, project: dict, main_sha: str, sha: str, seen: merge_guard.Preview) -> dict:
+    """What of this change only a person may take, by the rules of a local merge (`merge.only_a_person`), as the payload of
+    the card. Without what a person approved before: the same content of a file that a merge gate showed, of a task or of
+    GitHub's main. {} when nothing is left. `github_digest` names the exact content that is asked about."""
+    repo, folder = project["repo_path"], project["worktree_dir"]
+    left = {c.path: c for c in seen.changes}
+    for row in conn.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'merge' AND status = 'approved'"
+                            " AND decider_kind = 'human' ORDER BY rowid DESC", (project["id"],)).fetchall():
+        gate = json.loads(row["payload"] or "{}")
+        shown = {*(gate.get("dependency_files") or []), *(gate.get("config_changed") or [])}
+        mine = [c for c in left.values() if {_name(c), *display_keys([_name(c)])} & shown]
+        if mine and gate.get("head") and _has(repo, gate["head"], gate["head"]):
+            for c in merge_guard.same_in(repo, gate["head"], mine):
+                del left[c.path]
+    found = merge.only_a_person(repo, main_sha, sha, replace(seen, changes=list(left.values())), folder)
+    names = {_name(c) for c in left.values()}  # a file that main has with the same content is no change here
+    deps = [f for f in found.pop("dependency_files", []) if f in names]
+    if GATES_FILE not in names:
+        found.pop("gates_changed", None)
+    if deps:
+        found["dependency_files"] = deps
+    if not found:
+        return {}
+    raw = [found.get("config_digest", "").encode(), *(b" ".join((c.new, c.content, c.path)) for c in left.values() if _name(c) in deps)]
+    return found | {"github_main": sha, "head": sha, "main_head": main_sha,
+                    "github_digest": hashlib.sha256(b"\0".join(raw)).hexdigest()}
+
+
+def _name(c: merge_guard.Change) -> str:
+    return c.path.decode(errors="replace")
+
+
 def _merge(conn: sqlite3.Connection, project: dict, sha: str) -> dict:
     repo, main = project["repo_path"], project["main_branch"]
     main_sha = branch_sha(repo, main)
@@ -197,21 +297,20 @@ def _merge(conn: sqlite3.Connection, project: dict, sha: str) -> dict:
     merge.require_checkout(repo, main)
     seen = merge_guard.preview(repo, main_sha, sha)
     if own := merge_guard.moshpit_paths(seen.changes, project["worktree_dir"]):
-        raise GateError(409, "MERGE_HYGIENE", f"it has files in a folder of moshpit: {', '.join(own)}")
+        raise GateError(409, "MERGE_HYGIENE", f"it has files in a folder of moshpit: {', '.join(display_keys(own))}")
     if seen.conflict:  # before the card: a yes would not help
         raise GateError(409, "CONFLICT", f"both changed {', '.join(display_keys(seen.files))}. Merge it into {main} in the "
                         "project repo yourself")
-    if setup := merge_guard.config_changes(repo, main_sha, seen).payload():
-        card = _decided(conn, project["id"], setup | {"github_main": sha})
+    if asks := _only_a_person(conn, project, main_sha, sha, seen):
+        card = _decided(conn, project["id"], asks)
         if card is None or card["status"] != "approved":
-            raise _NeedsPerson(setup | {"github_main": sha, "main_head": main_sha})
+            raise _NeedsPerson(asks)
     if paths := merge_guard.in_the_way(repo, main_sha, seen.changes):
         raise GateError(409, "MERGE_BLOCKED", "the project folder has files that git does not track where it writes: "
                         f"{', '.join(display_keys(paths))}. Move them somewhere else")
     how = ["--ff-only"] if _has(repo, main_sha, sha) else ["--no-ff", "-m", f"Merge {main} from GitHub"]
-    r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", *how, sha, check=False)
-    if r.returncode != 0:
-        git(repo, "merge", "--abort", check=False)
-    if r.returncode != 0 or not _has(repo, sha, branch_sha(repo, main)):
-        raise GateError(409, "MERGE_FAILED", "git could not merge it. Look at `git status` in the project repo")
+    try:
+        merge.merge_checked(repo, main, sha, seen, *how)
+    except merge.MergeStopped:
+        raise GateError(409, "MERGE_FAILED", "git could not merge it. Look at `git status` in the project repo") from None
     return _out("taken", "OK", sha)

@@ -1,6 +1,7 @@
 """Merge check collisions, and background work that starts after the commit."""
 
 import asyncio
+import gc
 import sqlite3
 import subprocess
 import threading
@@ -9,13 +10,15 @@ import time
 import anyio
 import pytest
 
-from moshpit import db, gitsafe
-from moshpit.flow import checks
+from moshpit import db, gitsafe, stops
+from moshpit.flow import checks, merge, merge_guard
 from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD
-from tests.test_flow import manual  # noqa: F401  (fixture)
+from tests.test_exception_decisions_extra import set_policy
+from tests.test_flow import build_flow, build_one, manual  # noqa: F401  (fixtures)
 from tests.waiting import until
 
 
@@ -368,3 +371,127 @@ def test_a_message_to_a_run_waits_for_the_commit(later_env):
 
     asyncio.run(main())
     assert got == [("r1", False)]
+
+
+# a step asked for from any thread ---------------------------------------------------------------------------------
+
+async def _plain_thread(fn):
+    t = threading.Thread(target=fn)
+    t.start()
+    await asyncio.to_thread(t.join)
+
+
+async def _on_the_loop(fn):
+    fn()
+
+
+FROM = {"the loop": _on_the_loop, "a thread of a route": _in_worker, "asyncio.to_thread": asyncio.to_thread,
+        "a thread of its own": _plain_thread}
+
+
+@pytest.mark.parametrize("in_a_write", [False, True])
+@pytest.mark.parametrize("run_from", FROM.values(), ids=FROM)
+def test_later_starts_the_step_once_from_every_thread(later_env, run_from, in_a_write):
+    flow, _, path = later_env
+    ran = []
+
+    async def step(pid):
+        ran.append((pid, stops.decided(-1)))
+
+    async def first():
+        """The app has run a background step before, as it does at its start."""
+
+    def ask():
+        c = db.connect(path)
+        with stops.decision(7):
+            if in_a_write:
+                c.execute("INSERT INTO scratch VALUES (1)")
+            flow._later(step, "p")
+            c.commit()
+        c.close()
+
+    async def main():
+        flow._later(first)
+        await run_from(ask)
+        async with asyncio.timeout(5):
+            while flow.background or not ran:
+                await asyncio.sleep(0.01)
+
+    asyncio.run(main(), debug=True)  # debug: a loop that is called from a wrong thread says so
+    assert ran == [("p", 7)]  # and it keeps the decision it was made in
+
+
+@pytest.mark.parametrize("run_from", FROM.values(), ids=FROM)
+@pytest.mark.parametrize(("error", "kept", "logged"), [
+    (RunError(409, stops.STOPPED, "stopped"), [("p", "step", '["p"]')], []),
+    (ValueError("x"), [], ["background step step failed"]),
+], ids=["refused by a stop", "failed"])
+def test_a_step_that_did_not_work_is_kept_or_logged_from_every_thread(later_env, caplog, run_from, error, kept, logged):
+    flow, c, _ = later_env
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at, main_branch) VALUES ('p', 'u', 'P', '/r', 't', 'main')")
+    c.commit()
+    ran = []
+
+    async def step(pid):
+        ran.append(pid)
+        raise error
+
+    async def main():
+        flow._later(asyncio.sleep, 0)
+        await run_from(lambda: flow._later(step, "p"))
+        async with asyncio.timeout(5):
+            while flow.background or not ran:
+                await asyncio.sleep(0.01)
+
+    asyncio.run(main())
+    assert [tuple(r) for r in c.execute("SELECT project_id, step, args FROM held_step")] == kept
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("moshpit")] == logged
+
+
+def test_a_step_without_a_server_is_dropped_quietly(later_env, caplog, recwarn):
+    flow, _, _ = later_env
+
+    async def step(pid):
+        raise AssertionError("never")
+    flow._later(step, "p")
+    gc.collect()
+    assert not flow.background and caplog.records == [] and [str(w.message) for w in recwarn] == []
+
+
+@pytest.mark.parametrize("args", [("p",), ()], ids=["with a project", "without arguments"])
+def test_a_step_after_the_end_of_the_server_is_in_the_log(later_env, caplog, recwarn, args):
+    flow, _, _ = later_env
+
+    async def step(pid=None):
+        raise AssertionError("never")
+
+    async def main():
+        flow._later(asyncio.sleep, 0)
+        await asyncio.sleep(0.01)
+    asyncio.run(main())
+    flow._later(step, *args)
+    gc.collect()
+    assert [str(w.message) for w in recwarn] == []
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "the background step step was not started: the server has stopped"]
+
+
+def test_a_merge_that_a_rule_approved_and_git_refused_goes_back_to_the_builder(build_flow, monkeypatch):  # noqa: F811
+    """The approving review asks for the merge in a thread, and the rule approves it there."""
+    f = build_flow
+    f.c.app.state.flow.auto_merge_request = True
+    set_policy(f, merge_mode="auto")
+    asked = []
+
+    def refused(*a, **k):
+        asked.append(1)
+        raise merge_guard.MoshpitPaths(409, "MERGE_MOSHPIT_PATHS", "The branch changes a path of moshpit.")
+    monkeypatch.setattr(merge, "merge_task", refused)
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: asked, "the merge was tried")
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'changed task status' AND object_id = ?"
+                          " AND json_extract(detail, '$.from') = 'review'", tid), "the task goes back to the builder")

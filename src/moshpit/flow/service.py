@@ -152,6 +152,7 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self.background: set[asyncio.Task] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
         self._merge_lock = threading.Lock()  # makes the check-and-set of self.checking atomic
         self.advisor_auto = True  # start the advisor on triggers (task, test and review events)
@@ -218,6 +219,7 @@ class FlowService:
     def _spawn(self, coro, step: tuple[str, list] | None = None) -> None:
         # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
+        self._loop = asyncio.get_running_loop()
         t = stops.dated_task(coro, kills)
         self.background.add(t)
         if step:  # first: once `background` is empty, what was refused is stored
@@ -317,7 +319,7 @@ class FlowService:
         self._spawn(run())
 
     def _later(self, coro_fn, *args) -> None:
-        """Run a coroutine in the background from sync code: an HTTP worker thread or the event loop.
+        """Run a coroutine in the background from sync code: the event loop or any thread of the server.
         With a write transaction open on this thread it waits for the commit: the coroutine often needs
         the DB, and the loop would block on our lock while we block on the loop. A rollback drops it."""
         if not db.after_commit(lambda: self._later_now(coro_fn, *args)):
@@ -333,9 +335,25 @@ class FlowService:
             pass
         try:
             asyncio.get_running_loop()
+        except RuntimeError:  # a thread that anyio does not know, such as one of asyncio.to_thread
+            self._spawn_from_thread(coro, step)
+        else:
             self._spawn(coro, step)
-        except RuntimeError:
+
+    def _spawn_from_thread(self, coro, step: tuple[str, list] | None) -> None:
+        if self._loop is None:  # no server, as in a command: there is nothing to run it
             coro.close()
+            return
+        kills = stops.decided(getattr(self.get_mgr(), "kills", 0))  # now: the caller's decision ends before the start
+
+        def start() -> None:
+            with stops.decision(kills):
+                self._spawn(coro, step)
+        try:
+            self._loop.call_soon_threadsafe(start)
+        except RuntimeError:  # the loop is closed
+            coro.close()
+            log.warning("the background step %s was not started: the server has stopped", coro.__name__)
 
     def discovery_prompt(self, c, project: dict, role: str, text: str | None = None) -> str:
         """First prompt of an analyst or architect run: project type, question bank, both documents, material."""
@@ -944,6 +962,11 @@ class FlowService:
     def designer_prompt(self, c, project: dict, extra: str | None = None, version: int | None = None) -> str:
         parts = [f"Design for project '{project['name']}'. You are the designer. Save every screen with "
                  "moshpit_design_write (one self-contained HTML page per screen; moshpit renders the pictures).",
+                 "If the product has no user interface (a command line tool, a library, a service), save one page per "
+                 "command or interaction instead, as a terminal transcript: the command, its output and its error "
+                 "cases, as text in a <pre> block that wraps (white-space: pre-wrap; overflow-wrap: anywhere). The "
+                 "pictures show the first screen only, so keep each page to one phone screen and split a longer one. "
+                 "Write < in the text as &lt;.",
                  "", "The signed brief and architecture:", discovery.documents_text(c, project)]
         if version:
             screens = ", ".join(s["id"] for s in design.read_screens(project["repo_path"], version)) or "none yet"
@@ -1309,9 +1332,10 @@ class FlowService:
     async def _take_github_main(self, pid: str) -> None:
         def work() -> tuple[dict | None, bool]:
             with self.conn() as c:
-                before = github_main.note(c, pid)
-                out = github_main.take(c, self.project(c, pid), bus=self.bus, stopping=self._stopping)
-                return out, github_main.note(c, pid) != before
+                p = self.project(c, pid)
+                before = github_main.on_page(c, p)
+                out = github_main.take(c, p, bus=self.bus, stopping=self._stopping)
+                return out, github_main.on_page(c, p) != before
         async with self._push_locks[pid]:
             out, changed = await _in_daemon_thread(work)
         if out is None:
