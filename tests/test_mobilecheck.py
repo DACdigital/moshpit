@@ -808,7 +808,7 @@ def test_each_finding_of_a_check_out_of_time_is_named_once(tmp_path, real_home):
 
 def test_a_page_with_very_many_long_findings_is_still_reported_when_time_runs_out(tmp_path, real_home, monkeypatch):
     """Many script errors of non-ASCII text: its report is far longer than a pipe holds."""
-    errors = "SMALL = \"<script>for (let i = 0; i < 150; i++) setTimeout(() => { throw new Error('\\\\u00e9'.repeat(200)) })</script>\" + "
+    errors = "SMALL = \"<script>for (let i = 0; i < 150; i++) setTimeout(() => { throw new Error('a\\\\n' + '\\\\u00e9'.repeat(200)) })</script>\" + "
     monkeypatch.setattr(sys.modules[__name__], "MOVING_APP", MOVING_APP.replace("SMALL = ", errors))
     r = _moving_check(tmp_path, ["/small", "/meta-never"], ["phone"], 25)
     assert "1 of 2 page checks" in r["message"], r["message"]
