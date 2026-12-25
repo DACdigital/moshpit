@@ -173,3 +173,11 @@ def test_a_reviewer_that_takes_over_by_handoff_is_given_the_results_too(t):
     t.f.until(lambda: len(prompts) > 1, "the fresh reviewer ran")
 
     assert "read half of it" in prompts[-1] and f"Check results for commit {head}" in prompts[-1]
+
+
+def test_the_given_output_has_no_home_path(t):
+    checked(t, SHOW, f"# MARK {Path.home()}/somewhere\n")
+
+    prompt, _ = review(t)
+
+    assert "# MARK ~/somewhere" in prompt and f"{Path.home()}/somewhere" not in prompt
