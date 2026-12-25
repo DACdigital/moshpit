@@ -79,11 +79,8 @@ def _look_for_credentials(conn: sqlite3.Connection, project: dict, sha: str) -> 
     """One row for each credential in what the project's main does not have yet, once. The value is in no row."""
     pid, repo = project["id"], project["repo_path"]
     new: dict[tuple[str, str], dict] = {}
-    main_sha = branch_sha(repo, project["main_branch"])
-    if _has(repo, sha, main_sha):
-        return
     try:
-        for f in push_scan.credentials_in_clone(repo, main_sha, sha):
+        for f in push_scan.credentials_in_clone(repo, branch_sha(repo, project["main_branch"]), sha):
             secret_name = f.in_name or push_scan.credential_in(f.file)
             file = "" if secret_name else display_keys([f.file])[0] if f.file else ""
             where = file or ("in a file name" if secret_name else "in a commit message")
@@ -103,16 +100,14 @@ def take(conn: sqlite3.Connection, project: dict, *, stopping: threading.Event |
     """Look at GitHub's main and join it. None when the project has no forge set up. Else `outcome`: taken, same (nothing
     new), refused (a person has to do something), failed (GitHub or git could not be read) or held (a stop). Never raises
     on what git or GitHub does. Call it with no transaction open: it waits for the network."""
-    pid, mode = project["id"], forge_flow._wanted(conn, project)
-    if mode is None or not mode.on:
-        return None
+    pid = project["id"]
 
     def ask() -> None:
+        mode = forge_flow._wanted(conn, project)
+        if mode is None or not mode.on:
+            raise _Off
         if stopped() or stops.holds_posts(conn, pid):
             raise _Held
-        now = forge_flow._wanted(conn, project)
-        if now is None or not now.on:
-            raise _Off
 
     def stopped() -> bool:
         return stopping is not None and stopping.is_set()
@@ -196,8 +191,6 @@ def _only_a_person(conn: sqlite3.Connection, project: dict, main_sha: str, sha: 
     """What of this change only a person may take, by the rules of a local merge (`merge.only_a_person`), without what a
     person approved before: the same content of a file that the merge gate of a task showed. {} when nothing is left."""
     repo, folder = project["repo_path"], project["worktree_dir"]
-    if not merge.only_a_person(repo, main_sha, sha, seen, folder):
-        return {}
     left = {c.path: c for c in seen.changes}
     for row in conn.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'merge' AND status = 'approved'"
                             " AND decider_kind = 'human' ORDER BY rowid DESC", (project["id"],)).fetchall():
