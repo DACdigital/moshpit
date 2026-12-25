@@ -1,7 +1,9 @@
 """A review round that could not be posted when the review ended is posted once later, and says which commit it is for.
 Fake hosts only: nothing reaches a real one."""
 
+import json
 import subprocess
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -12,11 +14,13 @@ from tests.flow_env import commit_in
 from tests.test_flow import GOOD_ADD, build_flow, build_one  # noqa: F401  (build_flow is a fixture)
 from tests.test_forge_pr import FakeGh
 from tests.test_open_pr import configure
+from tests.test_post_guard import task
 from tests.test_push_caller import forge as pushing, needs_sandbox  # noqa: F401  (pushing is a fixture)
 from tests.test_review_post import APPROVE, CHANGES, FakeForge, StatefulGh, proj  # noqa: F401  (proj is a fixture)
 from tests.waiting import until
 
 SHA = "ab12cd34" * 5
+LATER = 4000  # seconds: longer than any wait between two tries
 
 
 class Host(FakeForge):
@@ -43,6 +47,7 @@ class Host(FakeForge):
 def late(proj, tmp_path):  # noqa: F811
     class Late:
         conn, data = proj, tmp_path / "data"
+        task(proj)
 
         def round(self, uid, review, host, commit=SHA):
             """A review of `commit` that ends now: stored, and posted on `host` as the flow does."""
@@ -53,52 +58,117 @@ def late(proj, tmp_path):  # noqa: F811
             proj.commit()
             return review_post.post_round(proj, self.data, "p", "T-1", uid, review, "feat", host)["outcome"]
 
-        def later(self, host):
-            review_post.post_late(proj, self.data, "p", "T-1", "feat", lambda: host)
-            return [r["summary"] for _, r in host.posted] if host else None
+        def later(self, host, after=0):
+            """The late step, `after` seconds from now."""
+            now = datetime.fromisoformat(db.now()) + timedelta(seconds=after)
+            review_post.post_late(proj, self.data, "p", "T-1", "feat", lambda: host, now)
+            return [r["summary"] for _, r in getattr(host, "posted", [])]
+
+        def page(self):
+            return [n["text"] for n in review_post.not_posted(proj, "p")]
 
         def not_posted(self):
             return proj.execute("SELECT COUNT(*) FROM audit_event WHERE action = 'review not posted'").fetchone()[0]
     return Late()
 
 
-def refused(status):
-    return forge.ForgeError(f"gh api failed: (HTTP {status})", status)
+def answer(status, text=""):
+    return forge.ForgeError(f"gh api failed: {text} (HTTP {status})", status)
 
 
 def test_rounds_without_a_pull_request_are_posted_once_in_order_when_there_is_one(late):
     assert late.round("u1", CHANGES, Host(pr=None)) == late.round("u2", APPROVE, Host(pr=None)) == "no_pr"
     host = Host()
     assert late.later(Host(pr=None)) == [] and late.not_posted() == 3  # one search is enough
-    assert late.later(Host(down=subprocess.TimeoutExpired("gh", 60))) == []  # nothing was sent: tried again
-    assert late.later(host) == ["Fix it.", "Good now."]
-    assert late.later(host) == ["Fix it.", "Good now."]  # not again
+    assert late.later(host) == late.later(host, LATER) == ["Fix it.", "Good now."]  # once
 
 
-@pytest.mark.parametrize(("error", "again"), [
-    (refused(403), True), (refused(422), True), (refused(502), False), (refused(408), False), (forge.ForgeError("no status"), False),
-    (subprocess.TimeoutExpired("gh", 60), False)], ids=["403", "422", "502", "408", "no-status", "timeout"])
-@pytest.mark.parametrize("when", ["first", "late"])
-def test_only_a_post_the_host_refused_is_tried_again(late, error, again, when):
-    host = Host(error=error)
-    if when == "first":
-        assert late.round("u1", CHANGES, host) == "failed"
-    else:
-        late.round("u1", CHANGES, Host(pr=None))
-        assert late.later(host) == []
-    assert late.later(host) == (["Fix it."] if again else [])
-    assert host.tries == (2 if again else 1)
+PASSES = {"502": answer(502), "408": answer(408), "429": answer(429), "rate-limit": answer(403, "secondary rate limit"),
+          "no-status": forge.ForgeError("no status"), "timeout": subprocess.TimeoutExpired("gh", 60)}
 
 
-def test_a_late_post_that_the_server_did_not_survive_is_not_repeated(late):
-    class Dies(Host):
-        def post_review(self, *a, **kw):
-            super().post_review(*a, **kw)
-            raise KeyboardInterrupt  # the process ends after GitHub took the post and before moshpit noted it
+@pytest.mark.parametrize("error", PASSES.values(), ids=PASSES)
+def test_a_failure_that_can_pass_is_tried_three_times_and_then_told_once(late, error):
+    host = Host(down=error)
+    assert late.round("u1", CHANGES, host) == "failed" and late.not_posted() == 1
+    late.later(host, 200)
+    assert late.not_posted() == 1  # too early: GitHub can still be taking the first post
+    late.later(host, 400)
+    late.later(host, 3000)
+    assert late.not_posted() == 2 and late.page() == []  # the second wait is longer
+    for _ in range(3):
+        late.later(host, LATER)
+    assert late.not_posted() == 3 and late.later(Host(), LATER) == []
+    assert late.page() == ["The review was not posted: it failed 3 times. You can read the review in moshpit."]
+
+
+def test_a_failure_that_passed_is_posted_once(late):
+    late.round("u1", CHANGES, Host(error=answer(502)))
+    host = Host()
+    assert late.later(host, LATER) == late.later(host, LATER) == ["Fix it."] and late.page() == []
+
+
+@pytest.mark.parametrize("status", [401, 403, 422])
+def test_a_refusal_is_not_tried_again_and_told(late, status):
+    late.round("u1", CHANGES, Host(error=answer(status)))
+    assert late.later(Host(), LATER) == []
+    assert late.page() == [f"The review was not posted: the host refused it (HTTP {status}). You can read the review in moshpit."]
+
+
+class Lossy(StatefulGh):
+    """GitHub takes the review, and the answer is lost. `look`: what the next searches for it give."""
+
+    def __init__(self, *look, lose=TimeoutError):
+        super().__init__()
+        self.look, self.lose, self.posts = list(look), lose, 0
+
+    def __call__(self, argv, stdin=None, **kw):
+        out = super().__call__(argv, stdin, **kw)
+        if "--method" in argv:
+            self.posts += 1
+            raise self.lose
+        if self.posts and argv[2].endswith("/pulls/5/reviews") and self.look:
+            return subprocess.CompletedProcess(argv, *self.look.pop(0))
+        return out
+
+
+@pytest.mark.parametrize("look", [[], [(1, "", "HTTP 502")], [(0, "", "")]], ids=["seen", "look-fails", "look-is-empty"])
+def test_a_post_whose_answer_was_lost_is_found_and_not_posted_again(late, look):
+    gh = Lossy(*look)
+    assert late.round("u1", CHANGES, scoped_github(gh)) == "failed"
+    for _ in range(3):
+        late.later(scoped_github(gh), LATER)
+    assert gh.posts == len(gh.reviews) == 1 and late.page() == []
+    row = late.conn.execute("SELECT * FROM review_post").fetchone()
+    assert row["github_review_id"] == 71 and json.loads(row["comments"]) == {"0": 671}  # its comment gets its reply
+
+
+def test_a_late_post_that_the_server_did_not_survive_is_looked_for_first(late):
+    gh = Lossy(lose=KeyboardInterrupt)  # the process ends after GitHub took the post and before moshpit noted it
     late.round("u1", CHANGES, Host(pr=None))
     with pytest.raises(KeyboardInterrupt):
-        late.later(Dies())
-    assert late.later(Host()) == []
+        late.later(scoped_github(gh))
+    late.later(scoped_github(gh))
+    assert late.conn.execute("SELECT 1 FROM review_post").fetchone() is None  # too early to look
+    late.later(scoped_github(gh), LATER)
+    assert gh.posts == 1 and late.conn.execute("SELECT 1 FROM review_post").fetchone()
+
+
+def test_moshpit_that_ends_in_each_try_stops_after_three(late):
+    late.round("u1", CHANGES, Host(pr=None))
+    for _ in range(3):
+        with pytest.raises(KeyboardInterrupt):
+            late.later(Host(down=KeyboardInterrupt()), LATER)
+    assert late.later(Host(), LATER) == [] and "it failed 3 times" in late.page()[0]
+
+
+def test_a_round_that_was_posted_but_not_stored_is_found(late):
+    gh = StatefulGh()
+    late.conn.execute("CREATE TRIGGER no_row BEFORE INSERT ON review_post BEGIN SELECT RAISE(ABORT, 'disk'); END")
+    assert late.round("u1", CHANGES, scoped_github(gh)) == "failed"
+    late.conn.execute("DROP TRIGGER no_row")
+    late.later(scoped_github(gh), LATER)
+    assert len(gh.reviews) == 1 and late.conn.execute("SELECT 1 FROM review_post").fetchone()
 
 
 def test_no_other_round_is_ever_posted_later(late):
@@ -113,10 +183,7 @@ def test_no_other_round_is_ever_posted_later(late):
     cfg.write_text("p: {review_posting: {enabled: maybe}}\n")
     assert late.round("bad-config", CHANGES, Host()) == "invalid_config"
     cfg.unlink()
-    late.conn.execute("CREATE TRIGGER no_row BEFORE INSERT ON review_post BEGIN SELECT RAISE(ABORT, 'disk'); END")
-    assert late.round("posted-but-not-stored", CHANGES, Host()) == "failed"
-    late.conn.execute("DROP TRIGGER no_row")
-    assert late.later(Host()) == []
+    assert late.later(Host(), LATER) == []
 
 
 STOPS = {"kill": lambda c: stops.stop(c, "p", stops.PROJECT), "task": lambda c: stops.stop_work(c, "p", "T-1"),
@@ -124,8 +191,9 @@ STOPS = {"kill": lambda c: stops.stop(c, "p", stops.PROJECT), "task": lambda c: 
 
 
 @pytest.mark.parametrize("why", STOPS)
-def test_nothing_is_tried_while_posting_is_off_or_stopped(late, why):
-    late.round("u1", CHANGES, Host(pr=None))
+@pytest.mark.parametrize("first", [{"pr": None}, {"error": answer(502)}], ids=["no-pr", "failed"])
+def test_nothing_is_tried_while_posting_is_off_or_stopped(late, why, first):
+    late.round("u1", CHANGES, Host(**first))
     host = None if why == "no-host" else Host()
     if why == "off":
         (late.data / "integrations.yaml").write_text("p: {review_posting: {enabled: false}}\n")
@@ -133,25 +201,29 @@ def test_nothing_is_tried_while_posting_is_off_or_stopped(late, why):
         STOPS[why](late.conn)
         late.conn.commit()
     rows = late.conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0]
-    assert not late.later(host) and not (host and host.tries)
+    assert not late.later(host, LATER) and not (host and host.tries)
     assert late.conn.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == rows
     (late.data / "integrations.yaml").unlink(missing_ok=True)
     stops.lift(late.conn, "p")
     stops.lift_work(late.conn, "p", "T-1")
-    assert late.later(Host()) == ["Fix it."]
+    assert late.later(Host(), LATER) == ["Fix it."]
 
 
 def test_a_stop_between_two_calls_leaves_the_round_for_later(late):
     late.round("u1", CHANGES, Host(pr=None))
+    now = datetime.fromisoformat(db.now())
+    assert review_post.to_retry(late.conn, now) == []  # only a push can bring its pull request
     assert late.later(Host(error=forge.Stopped())) == []
+    assert review_post.to_retry(late.conn, now) == [("p", "T-1")]
     assert late.later(Host()) == ["Fix it."]
 
 
-def test_github_gets_the_reviewed_commit_and_a_text_that_covers_no_newer_one(late):
+@pytest.mark.parametrize("first", [{"pr": None}, {"error": answer(502)}], ids=["no-pr", "failed"])
+def test_github_gets_the_reviewed_commit_and_a_text_that_covers_no_newer_one(late, first):
     approve = {**APPROVE, "findings": [{"severity": "nit", "file": "a.py", "line": 2, "text": "Rename it."}]}
-    late.round("u1", approve, Host(pr=None))
+    late.round("u1", approve, Host(**first))
     gh = StatefulGh()
-    review_post.post_late(late.conn, late.data, "p", "T-1", "feat", lambda: scoped_github(gh))
+    late.later(scoped_github(gh), LATER)
     [sent] = gh.reviews
     assert sent["commit_id"] == SHA  # without it GitHub shows the review on the newest commit
     first, second = sent["body"].splitlines()[:2]
@@ -213,3 +285,36 @@ def test_the_push_that_opens_the_pull_request_posts_the_waiting_round(pushing): 
     f.until(lambda: reviews.reviews, "the round is posted")
     f.until(lambda: not f.c.app.state.flow.background, "the steps are over")
     assert [r["commit_id"] for r in reviews.reviews] == [pushing.head(tid)]
+
+
+@pytest.mark.parametrize("by", ["start", "tick"])
+def test_the_last_review_whose_post_failed_is_tried_again_with_no_push_or_review_after_it(build_flow, by):  # noqa: F811
+    f, host = build_flow, Host(error=answer(502))
+    flow = f.c.app.state.flow
+    flow.forge_for = lambda project, task: host
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "last", [])
+    f.script.on["reviewer"] = reviewer
+    build_one(f)
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'review not posted'"), "the post failed")
+    f.until(lambda: not flow.background, "the steps are over")
+    real, seen = flow.retry_posts, []
+
+    async def an_hour_later():  # the clock of the step; who calls it is what this test is about
+        seen.append(1)
+        await real(datetime.fromisoformat(db.now()) + timedelta(seconds=LATER))
+    f.c.portal.call(real)
+    f.until(lambda: not flow.background, "the steps are over")
+    assert host.posted == []  # not due yet
+    flow.retry_posts = an_hour_later
+    if by == "start":
+        f.c.portal.call(flow.start_queue_at_boot)
+    else:
+        flow.dispatcher.tick_s = 0.01
+        f.c.portal.call(flow.dispatcher.start)
+    f.until(lambda: host.posted, "the round is posted")
+    f.c.portal.call(flow.dispatcher.stop)
+    f.until(lambda: not flow.background, "the steps are over")
+    [(_, sent)] = host.posted
+    assert sent["summary"] == "last" and len(sent["late"]) == 40 and seen

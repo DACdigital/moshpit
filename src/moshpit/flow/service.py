@@ -13,6 +13,7 @@ import os
 import re
 import threading
 from collections import defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, cast
 
@@ -1863,6 +1864,7 @@ class FlowService:
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
         self._later(self._look_at_every_main)
+        self._later(self.retry_posts)
 
     async def _after_run_end(self) -> None:
         await self.drain_start_queue()
@@ -2182,15 +2184,23 @@ class FlowService:
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)
 
-    def _post_waiting(self, c, data_dir, p: dict, t: dict) -> None:
-        review_post.post_late(c, data_dir, p["id"], t["id"], t["branch"], lambda: self.forge_for(p, t["id"]))
+    def _post_waiting(self, c, data_dir, p: dict, t: dict, now: datetime | None = None) -> None:
+        review_post.post_late(c, data_dir, p["id"], t["id"], t["branch"], lambda: self.forge_for(p, t["id"]), now)
 
-    async def _post_late(self, pid: str, tid: str) -> None:
+    async def retry_posts(self, now: datetime | None = None) -> None:
+        """Try the failed posts that are due again: at server start and at each tick of the dispatcher."""
+        def work() -> list[tuple[str, str]]:
+            with self.conn() as c:
+                return review_post.to_retry(c, now or datetime.now(UTC))
+        for pid, tid in await asyncio.to_thread(work):
+            self._spawn(self._post_late(pid, tid, now))
+
+    async def _post_late(self, pid: str, tid: str, now: datetime | None = None) -> None:
         """Post the rounds that found no pull request, or whose post failed. A stop drops the step: the next push asks again."""
         def work() -> None:
             with self.conn() as c:
                 if data_dir := integrations_config.data_dir_of(c):
-                    self._post_waiting(c, data_dir, self.project(c, pid), tasks.get(c, pid, tid))
+                    self._post_waiting(c, data_dir, self.project(c, pid), tasks.get(c, pid, tid), now)
         async with self._post_lock(pid, tid):
             await asyncio.to_thread(work)
 

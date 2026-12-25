@@ -394,8 +394,10 @@ class GitHub:
     def _list(self, endpoint: str) -> list[dict]:
         """Every item of a list endpoint, all pages."""
         pages = self._gh("api", endpoint, "--paginate", "--slurp")
+        if not isinstance(pages, list):  # also an empty answer: it does not say that the list is empty
+            raise ForgeError("gh api gave no list")
         out: list[dict] = []
-        for page in pages if isinstance(pages, list) else [pages]:
+        for page in pages:
             out += [x for x in (page if isinstance(page, list) else [page]) if isinstance(x, dict) and x]
         return out
 
