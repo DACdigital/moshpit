@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from moshpit.flow.builder_prompt import update_hint
 from moshpit.runs import manager
 from moshpit.runs.manager import HANDOFF_PROMPT, RESUME_PROMPT, RunError
 from moshpit.workers.base import AuthStatus, Decision
@@ -927,7 +928,8 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     r1, r2 = env.run("A-05.1"), env.run("A-05.2")
     assert r1["exit_reason"] == "handoff" and r1["context_used"] == pytest.approx(0.82)
     assert r1["context_peak"] == pytest.approx(0.82)
-    assert env.client(0).prompts == [f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\ntiny", HANDOFF_PROMPT]
+    first = f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\ntiny\n\n{update_hint('main')}"
+    assert env.client(0).prompts == [first, HANDOFF_PROMPT]
     assert r2["handoff_from"] == "A-05.1" and r2["handoff_note_ref"].endswith("A-05.1.md")
     assert r2["session_id"] != r1["session_id"]
     assert "goal: add()" in env.client(1).prompts[0]
@@ -953,7 +955,7 @@ def test_a_handoff_of_a_builder_carries_the_review_findings_and_the_note(env):
 
     run(go())
     fresh = env.client(1).prompts[0]
-    assert "handle zero" in fresh and "goal: add()" in fresh and "git merge origin/main" in fresh
+    assert "handle zero" in fresh and "goal: add()" in fresh and "git merge main" in fresh
 
 
 def test_a_handoff_note_that_cannot_be_read_ends_the_run_with_an_error_and_no_fresh_session(env):

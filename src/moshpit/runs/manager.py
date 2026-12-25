@@ -1711,7 +1711,7 @@ class RunManager:
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
             main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
-            task_root=_task_root(project))
+            task_root=_task_root(project), main_branch=project["main_branch"])
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
