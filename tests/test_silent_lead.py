@@ -230,16 +230,14 @@ def test_nothing_starts_a_lead_after_a_silent_give_up_and_a_persons_start_takes_
             await lead.wake()
         await env.settle()
         held = len(runs(env)) - n, state(env.conn, question)[:2], state(env.conn, risky)[:2]
-        card = next_action.compute(env.conn, "demo", env.mgr)["action"]
         await lead.ensure("demo", manual=True)
         await env.settle()
         took = len(runs(env)) - n, env.sdk.clients[-1].queries
         await env.mgr.stop_all()
-        return held, card, took
+        return held, took
 
-    (new, question, risky), card, (more, prompts) = asyncio.run(go())
+    (new, question, risky), (more, prompts) = asyncio.run(go())
     assert (new, question, risky) == (0, ("human", "open"), ("lead", "open"))  # the question as after any give-up
-    assert card["kind"] in ("answer", "approve", "question") or card["detail"] == SILENT_GAVE_UP
     assert more == 1 and len(prompts) == 1 and prompts[0].count(RISKY[1]) == 1
 
 

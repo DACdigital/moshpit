@@ -937,7 +937,7 @@ class FlowService:
                 return  # the person or a verdict moved Discovery on: nobody waits for this ask
         with self.conn() as c:  # gave up: the stage line says so and the human decides
             discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
-            said, detail = "lead did not answer", {"tries": self.max_tries, "asks": asks}
+            said, detail = "lead did not answer", cast(dict, {"tries": self.max_tries, "asks": asks})
             if unasked:
                 said, detail = "verdict not asked", {"reason": unasked}
             audit.record(c, pid, said, "discovery", pid, detail, actor_type="moshpit", actor_id="moshpit")
