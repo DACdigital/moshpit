@@ -191,15 +191,21 @@ def test_a_name_that_is_not_utf_8_is_refused_and_the_restart_waits(manual, layou
 
 @pytest.mark.parametrize("odd", ["too large", "a pipe", "a folder that cannot be listed", "a linked git dir info",
                                  "a link in place of the folder"])
-def test_what_cannot_be_read_is_refused(repo, folder, tmp_path, odd):
+def test_what_cannot_be_read_is_refused(repo, folder, tmp_path, monkeypatch, odd):
     if odd == "too large":
         (folder / ".gitattributes").write_text("#" * 1_000_001)
     elif odd == "a pipe":
         os.mkfifo(folder / ".gitattributes")
     elif odd == "a folder that cannot be listed":
-        if os.geteuid() == 0:
-            pytest.skip("root reads every folder")
-        (folder / "closed").mkdir(mode=0)
+        (folder / "closed").mkdir()
+        scandir = os.scandir
+
+        def closed(path):  # injected, not by permissions: root lists every folder
+            if str(path) == str(folder / "closed"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", closed)
     elif odd == "a linked git dir info":
         (tmp_path / "info").mkdir()
         (folder / ".git" / "info").rename(tmp_path / "was")
