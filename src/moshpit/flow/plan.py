@@ -599,12 +599,12 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     `guard(conn, items)` runs inside the write transaction, before any write, with the items the change touches."""
     pid, repo = project["id"], Path(project["repo_path"])
     table = {"milestone": "milestone", "item": "roadmap_item"}[kind]
+    db.begin_write(conn)  # the database write lock first, then REPO_LOCK (lock order); the checks read under it
     if not conn.execute(f"SELECT 1 FROM {table} WHERE project_id = ? AND id = ?", (pid, target)).fetchone():
         raise GateError(404, "NOT_FOUND", f"no {kind} {target}")
     items = {r["id"]: r["milestone_id"] for r in conn.execute("SELECT id, milestone_id FROM roadmap_item WHERE project_id = ?", (pid,))}
     own = {i for i, m in items.items() if m == target} if kind == "milestone" else {target}
     _check_after(after, set(items), own, f"{kind} {target}")
-    db.begin_write(conn)  # the database write lock first, then REPO_LOCK (lock order)
     if guard:  # read under the write lock: a state that changes after this point waits for our commit
         guard(conn, {target} if kind == "item" else
               {r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, target))})
