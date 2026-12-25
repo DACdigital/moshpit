@@ -91,3 +91,8 @@ def test_the_discovery_gate_of_an_autonomous_project_has_the_same_timeout(conn, 
     path = conn.execute("PRAGMA database_list").fetchone()["file"]
     LeadAgent(lambda: None, path, bus, clock=lambda: at + 24 * 3600).escalate_unanswered()
     assert approvals.get(conn, "demo", gate["id"])["mode"] == "human"
+
+
+def test_a_caller_cannot_set_the_count_of_lead_rejections(conn, repo, on):
+    gate = design_gate(conn, design_project(conn, repo), 1, lead_rounds=5, lead_note="made up")
+    assert gate["mode"] == "lead" and not {"lead_rounds", "lead_note"} & set(gate["payload"])
