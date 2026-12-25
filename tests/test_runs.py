@@ -127,6 +127,7 @@ def test_auth_failure_pauses_agent(env):
 
     run(go())
     assert env.run("A-05.1")["status"] == "failed" and env.agent("A-05")["status"] == "paused"
+    assert env.run("A-05.1")["task_id"] == tid  # a failed start is time on its task too
     assert env.events("A-05.1", "error")[0]["kind"] == "auth"
     assert not env.sdk.clients
 
