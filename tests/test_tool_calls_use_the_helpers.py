@@ -18,6 +18,7 @@ GIT_OWN_WAY = {
     ("gitsafe.py", "run_bounded"),  # `pinned` gives the settings and the env
     ("gitsafe.py", "_git_version_text"),  # `git --version` reads no repository
     ("gitsafe.py", "run_new"),  # a git dir being made: its env is `git_env` less the location variables, then its own
+    ("gitsafe.py", "run_lfs"),  # runs in the sandbox, on a folder being made: config and env are the sandbox's
     ("integrations/push.py", "_git"),  # pins both git dirs and names its own settings on each call
 }
 TOOL_OWN_WAY = {("integrations/gitlab.py", "_glab")}  # the argv goes to `run_tool` without its first word

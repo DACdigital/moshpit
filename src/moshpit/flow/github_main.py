@@ -7,7 +7,6 @@ import json
 import sqlite3
 import threading
 from collections.abc import Callable
-from dataclasses import replace
 
 from moshpit import audit, db, gitsafe, mirror, mirror_remote, push_scan, sandbox, stops
 from moshpit.events import EventBus
@@ -70,40 +69,47 @@ def on_page(conn: sqlite3.Connection, project: dict) -> list[dict]:
 
 
 def _warning(conn: sqlite3.Connection, pid: str) -> str:
-    """The credentials found on GitHub's main. Shown until a later commit from there is taken."""
+    """The credentials found on GitHub's main. The next commit that is taken brings them in, so they are shown until the
+    one after it."""
     rows = [json.loads(r["detail"]) for r in conn.execute(
-        "SELECT detail FROM audit_event k WHERE project_id = ? AND action = ? AND NOT EXISTS (SELECT 1 FROM audit_event t"
+        "SELECT detail FROM audit_event k WHERE project_id = ? AND action = ? AND (SELECT COUNT(*) FROM audit_event t"
         " WHERE t.project_id = k.project_id AND t.action = ? AND t.rowid > k.rowid"
-        " AND json_extract(t.detail, '$.outcome') = 'taken'"
-        " AND json_extract(t.detail, '$.commit') != json_extract(k.detail, '$.at')) ORDER BY rowid",
-        (pid, KEY_ACTION, ACTION))]
+        " AND json_extract(t.detail, '$.outcome') = 'taken') < 2 ORDER BY rowid", (pid, KEY_ACTION, ACTION))]
     found = [r["text"] for r in rows if r["kind"]]
     more = f", and {len(found) - KEYS_LISTED} more" if len(found) > KEYS_LISTED else ""
     why = "moshpit takes the commit all the same, because it is already on that server"
     return " ".join(
         ([f"GitHub's main has what looks like a credential: {', '.join(found[:KEYS_LISTED])}{more}. {why}. Replace the key at "
           "its provider: a commit that removes it does not help."] if found else [])
-        + [f"GitHub's main was not fully checked for credentials: {r['text']}. {why}." for r in rows if not r["kind"]][-1:])
+        + [f"GitHub's main was not fully checked for credentials: {r['text']}. {why}."
+           for r in [r for r in rows if not r["kind"]][-1:] if r["text"]])
 
 
-def _look_for_credentials(conn: sqlite3.Connection, project: dict, sha: str) -> None:
-    """One row for each credential in what the project's main does not have yet, once. The value is in no row."""
+def _look_for_credentials(conn: sqlite3.Connection, project: dict, sha: str, stopped: Callable[[], bool]) -> None:
+    """One row for each credential in what the project's main does not have yet, once. The value is in no row. A check
+    that could not finish has a row with the reason, and the next one that can has a row without."""
     pid, repo = project["id"], project["repo_path"]
     new: dict[tuple[str, str], dict] = {}
+    failed = ""
     try:
         for f in push_scan.credentials_in_clone(repo, branch_sha(repo, project["main_branch"]), sha):
             secret_name = f.in_name or push_scan.credential_in(f.file)
             file = "" if secret_name else display_keys([f.file])[0] if f.file else ""
             where = file or ("in a file name" if secret_name else "in a commit message")
-            new.setdefault((where, f.pattern), {"commit": f.commit, "file": file, "kind": f.pattern, "at": sha,
+            new.setdefault((where, f.pattern), {"commit": f.commit, "file": file, "kind": f.pattern,
                                                 "text": f"{where} ({f.pattern})"})
     except push_scan.ScanFailed as e:
-        new["", ""] = {"commit": sha, "file": "", "kind": "", "at": sha, "text": e.reason}
-    known = {(d["commit"], d["text"]) for r in conn.execute(
-        "SELECT detail FROM audit_event WHERE project_id = ? AND action = ?", (pid, KEY_ACTION)) for d in [json.loads(r["detail"])]}
-    for d in new.values():
-        if (d["commit"], d["text"]) not in known:
-            audit.record(conn, pid, KEY_ACTION, "project", pid, d, actor_type="moshpit", actor_id="moshpit")
+        if stopped():
+            return
+        failed = e.reason
+    rows = [json.loads(r["detail"]) for r in conn.execute(
+        "SELECT detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY rowid", (pid, KEY_ACTION))]
+    known = {(d["commit"], d["text"]) for d in rows if d["kind"]}
+    add = [d for d in new.values() if (d["commit"], d["text"]) not in known]
+    if failed != next((d["text"] for d in reversed(rows) if not d["kind"]), ""):
+        add.append({"commit": sha, "file": "", "kind": "", "text": failed})
+    for d in add:
+        audit.record(conn, pid, KEY_ACTION, "project", pid, d, actor_type="moshpit", actor_id="moshpit")
     conn.commit()
 
 
@@ -129,7 +135,7 @@ def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None
         ask()
         with sandbox.stoppable(stopping or threading.Event()):
             sha = _fetched(conn, project)
-            _look_for_credentials(conn, project, sha)
+            _look_for_credentials(conn, project, sha, stopped)
         out = _join(conn, project, sha, ask)
     except _Held:
         return dict(_HELD)
@@ -260,18 +266,20 @@ def _join(conn: sqlite3.Connection, project: dict, sha: str, ask: Callable[[], N
 def _only_a_person(conn: sqlite3.Connection, project: dict, main_sha: str, sha: str, seen: merge_guard.Preview) -> dict:
     """What of this change only a person may take, by the rules of a local merge (`merge.only_a_person`), as the payload of
     the card. Without what a person approved before: the same content of a file that a merge gate showed, of a task or of
-    GitHub's main. {} when nothing is left. `github_digest` names the exact content that is asked about."""
-    repo, folder = project["repo_path"], project["worktree_dir"]
+    GitHub's main. An approval ends when its commit is in the project's main: what comes after that is a new change. {}
+    when nothing is left. `github_digest` names the exact content that is asked about."""
+    repo = project["repo_path"]
     left = {c.path: c for c in seen.changes}
     for row in conn.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'merge' AND status = 'approved'"
                             " AND decider_kind = 'human' ORDER BY rowid DESC", (project["id"],)).fetchall():
         gate = json.loads(row["payload"] or "{}")
         shown = {*(gate.get("dependency_files") or []), *(gate.get("config_changed") or [])}
-        mine = [c for c in left.values() if {_name(c), *display_keys([_name(c)])} & shown]
-        if mine and gate.get("head") and _has(repo, gate["head"], gate["head"]):
-            for c in merge_guard.same_in(repo, gate["head"], mine):
+        mine, head = [c for c in left.values() if {_name(c), *display_keys([_name(c)])} & shown], gate.get("head")
+        if mine and head and _has(repo, head, head) and not _has(repo, head, main_sha):
+            for c in merge_guard.same_in(repo, head, mine):
                 del left[c.path]
-    found = merge.only_a_person(repo, main_sha, sha, replace(seen, changes=list(left.values())), folder)
+    approved = frozenset(c.path for c in seen.changes if c.path not in left)
+    found = merge.only_a_person(repo, main_sha, sha, seen, project["worktree_dir"], approved)
     names = {_name(c) for c in left.values()}  # a file that main has with the same content is no change here
     deps = [f for f in found.pop("dependency_files", []) if f in names]
     if GATES_FILE not in names:

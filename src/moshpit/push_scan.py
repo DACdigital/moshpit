@@ -173,10 +173,14 @@ def _findings(git: _Git, base: str | None, sha: str, max_output: int, max_commit
     log = git("log", "-p", "-m", "--text", "--no-renames", "-U0", "--no-color", "--format=%H %P",
                refs=[sha if base is None else f"{base}..{sha}"], max_output=max_output)
     parents: dict[str, int] = {}
-    found: dict[str, list[dict[tuple[str, str], str]]] = {}  # per parent: (pattern, the name or line) and its file
+    found: dict[str, list[dict[tuple[str, str], list[str]]]] = {}  # per parent: (pattern, the name or line) and its files
     for commit, count, diff in _sections(log):
         parents[commit] = count
-        found.setdefault(commit, []).append({(p, text): head for head, text in _new_text(diff) for p in _hits(text)})
+        new: dict[tuple[str, str], list[str]] = {}
+        for head, text in _new_text(diff):
+            for p in _hits(text):
+                new.setdefault((p, text), []).append(head)
+        found.setdefault(commit, []).append(new)
     if log.strip() and not parents:  # an output of another form is no "nothing found"
         raise ScanFailed(ScanFailed.TEXT)
     if len(parents) > max_commits:
@@ -191,5 +195,5 @@ def _findings(git: _Git, base: str | None, sha: str, max_output: int, max_commit
         if len(found[commit]) < count:
             continue  # the merge equals one of its parents: git prints no diff against that one
         for pattern, text in sorted(set.intersection(*(set(new) for new in found[commit]))):
-            head = found[commit][0][pattern, text]
-            yield Finding(pattern, commit, _file(head), text == head)
+            for head in dict.fromkeys(found[commit][0][pattern, text]):
+                yield Finding(pattern, commit, _file(head), text == head)

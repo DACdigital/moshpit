@@ -235,10 +235,10 @@ def _diff(repo: Path | str, main_sha: str, tree: str, changes: list[Change]) -> 
     return "\n".join(out), [], _names(hidden)
 
 
-def config_changes(repo: Path | str, main_sha: str, seen: Preview) -> ConfigChange:
+def config_changes(repo: Path | str, main_sha: str, seen: Preview, approved: frozenset[bytes] = frozenset()) -> ConfigChange:
     """The changes in `seen` (a preview against `main_sha`) that only a person may approve, as names for a card. With a
-    link at a config path, in main or in the merge, any file can be the config, so every change counts. The card names
-    every config file; only the list of the others is cut."""
+    link at a config path, in main or in the merge, any file can be the config, so every change counts; an approved link
+    is still a link. The card names every config file; only the list of the others is cut."""
     links = [c.path for c in seen.changes if c.new == LINK]
     for line in _read(repo, "ls-tree", "-r", "-z", main_sha)[1].split(b"\0")[:-1]:
         meta, path = line.split(b"\t", 1)
@@ -250,6 +250,7 @@ def config_changes(repo: Path | str, main_sha: str, seen: Preview) -> ConfigChan
         (config if _is_config(c.path) else others).append(c)
     if not any(_leads_to_config(p) for p in links):
         others = []
+    config, others = ([c for c in found if c.path not in approved] for found in (config, others))
     raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config + others)
     return ConfigChange(_names(config + others), hashlib.sha256(raw).hexdigest(), *_diff(repo, main_sha, seen.tree, config + others))
 

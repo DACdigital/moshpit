@@ -15,6 +15,7 @@ PR_FAILED = "pr_failed"
 ACTION = "forge pr"  # the audit action of every step
 STOPPED = "stopped: "  # how the reason of a step starts that a stop held back
 AGAIN = "The next push of this task tries again."
+READY_AGAIN = "The next push or merge gate of this task tries again."
 # The closed sets of the forge spec (task columns forge_state and forge_error).
 FORGE_STATES = ("pending", "pushed", "pr_open", "pr_ready", "merging", "merged_on_forge", "synced")
 FORGE_ERRORS = ("push_failed", "pr_failed", "merge_refused", "merge_failed", "sync_failed", "not_approved")
@@ -128,6 +129,27 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
     return ensure_pr(conn, project, task, runner=forge.asked_first(runner, ask))
 
 
+def ready_at_gate(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner) -> dict | None:
+    """Take the task's pull request out of draft once its merge gate opened and GitHub has the commit of that gate. None when
+    there is nothing to do, also while the task has no pull request or its push failed: the step after the push asks again.
+    A pull request that is closed there is not asked for again. Raises forge.Stopped when `runner` does."""
+    mode, task = _wanted(conn, project), _fresh(conn, project, {"id": task_id})
+    if mode is None or not mode.on or task.get("forge_state") != "pr_open" or task["status"] != "review":
+        return None
+    if (task_id, _gate_commit(conn, project["id"], task_id)) not in task_push.pushed(conn, project["id"]):
+        return None
+    if task["forge_error"] == PR_FAILED and _last(conn, project["id"], task_id).get("reason") == forge.CLOSED:
+        return None
+    return mark_pr_ready(conn, project, task, runner=runner)
+
+
+def _gate_commit(conn: sqlite3.Connection, pid: str, task_id: str) -> str | None:
+    """The commit that the task's merge gate is for, while that gate is open or approved."""
+    gate = conn.execute("SELECT status, json_extract(payload, '$.head') AS head FROM approval WHERE project_id = ?"
+                        " AND task_id = ? AND gate = 'merge' ORDER BY rowid DESC LIMIT 1", (pid, task_id)).fetchone()
+    return gate["head"] if gate and gate["status"] in ("open", "approved") else None
+
+
 def _last(conn: sqlite3.Connection, pid: str, task_id: str) -> dict:
     """The last audit row of the task's pull request step."""
     row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?"
@@ -135,7 +157,7 @@ def _last(conn: sqlite3.Connection, pid: str, task_id: str) -> dict:
     return json.loads(row["detail"]) if row else {}
 
 
-def _failure(reason: str) -> str:
+def _failure(reason: str, step: str = "open it", again: str = AGAIN) -> str:
     """The end of the page's sentence for a failed step. Only a reason moshpit wrote is shown as it is; the audit row keeps
     the others."""
     if reason.startswith(STOPPED):  # it says itself when it goes on
@@ -150,13 +172,24 @@ def _failure(reason: str) -> str:
     elif reason.startswith("FileNotFoundError:"):
         why = "moshpit could not start `gh`; is it installed?"
     else:
-        why = "moshpit could not open it; the audit log says why"
-    return f": {why}. {AGAIN}"
+        why = f"moshpit could not {step}; the audit log says why"
+    return f": {why}. {again}"
+
+
+def _still_draft(conn: sqlite3.Connection, pid: str, task: dict, last: dict, pushed: str) -> str:
+    """Why the pull request did not leave draft although it was tried, or although the merge gate is open. Else ""."""
+    if task["forge_error"] == PR_FAILED:
+        if last.get("reason") == forge.CLOSED:
+            return "The pull request is closed on GitHub. moshpit does not open another one or change this one. If you open it again, mark it ready there."
+        return f"The pull request is still a draft{_failure(last.get('reason') or '', 'mark it ready', READY_AGAIN)}"
+    if _gate_commit(conn, pid, task["id"]) in (None, pushed):
+        return ""
+    return f"The pull request is still a draft: the commit at the merge gate is not on GitHub yet. {READY_AGAIN}"
 
 
 def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
-    """For the project page: the task work that is not on the server, and the pushed tasks with no pull request, each with
-    the reason. An entry with no task id says what the setup misses."""
+    """For the project page: the task work that is not on the server, and the pushed tasks with no pull request or with one
+    that could not leave draft, each with the reason. An entry with no task id says what the setup misses."""
     pid = project["id"]
     out = task_push.not_pushed(conn, pid)
     if any(not n["id"] for n in out) or (mode := _wanted(conn, project)) is None:
@@ -172,6 +205,8 @@ def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
         if not task["pr_number"] and last.get("empty") != sha:
             why = _failure(last.get("reason") or "") if task["forge_error"] == PR_FAILED else f". {AGAIN}"
             out.append({"id": tid, "title": task["title"], "text": f"No pull request yet{why}"})
+        elif task["forge_state"] == "pr_open" and (why := _still_draft(conn, pid, task, last, sha)):
+            out.append({"id": tid, "title": task["title"], "text": why})
     return out
 
 

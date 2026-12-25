@@ -146,7 +146,7 @@ Main settings, all optional:
 
 `GET /v1/projects/{id}/next` always gives the one next action for a human.
 
-**Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
+**Gates.** A gate is a point where someone must decide: a risky tool call, a spec, a question, a phase exit or a merge. `gates.yaml` sets who decides each gate (human, lead or auto) and which commands are always refused. An allow rule (`auto`, or a role's Bash pattern) covers a command of several parts only when every part matches one, and nothing that moshpit cannot read for certain, such as a heredoc or `$(...)`; a rule that names a chain counts only for that exact text, without `*`. Beside a `deny` or `human` Bash rule, a command whose name is not written plainly (built by the shell, run through `eval`, a wrapper with options) is not `auto`. A rule names commands, so it cannot see what a program such as `xargs`, `find -exec` or `python -c`, or a shell builtin such as `hash` or `let`, runs for itself. Every decision is audited. Answers to questions are kept in `.moshpit/decisions.md` as numbered decisions (D-1, D-2, ...), and agents see them in their prompts.
 
 Gate rules on Bash commands match each simple command in the text: `Bash(git push*)` also matches `cd web && git push`. A heredoc body or a quoted argument, such as a commit message, does not count.
 
@@ -244,7 +244,7 @@ my-project:
   - Any invalid value is reported in the audit log, and nothing is posted.
   - A file that exists but cannot be read or parsed also disables posting, with an audit entry. Only a missing file means on.
 - **Git LFS:** a git call of moshpit on your machine downloads no LFS file. In a project that uses git-lfs, task worktrees, check folders and files that a merge brought into your project folder hold LFS pointers. To get the files, run `git lfs pull` in that folder.
-- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task.
+- **Pull requests of tasks (GitHub only):** in autonomous mode, moshpit opens one draft pull request per task, from `task/<id>` to the project's main branch, after a push of that task. It is marked ready when the merge gate of the task opens.
   - It needs `push.remote` on github.com, an approved `forge` section and its token file. The project page says what is missing.
   - A later push updates the same pull request. If a person closes it, moshpit opens no other one.
   - The title and the description of the task are sent. A credential in them stops the step.
@@ -254,6 +254,7 @@ my-project:
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
   - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
+  - A project that uses git-lfs (its own git config sets it up, or an attributes file names `lfs`) is not pushed, task branches neither: push it yourself.
   - It never uses force options.
   - Every attempt is audited.
 - **Plane:** a one-way sync, from moshpit to Plane.
@@ -393,11 +394,11 @@ uv run pre-commit install
 
 `pre-commit install` runs ruff and mypy before each commit. CI runs the same checks before the tests. Some rules and modules are switched off in `pyproject.toml` because of old hits; fix them and remove them from the lists. `ruff format` is not enforced yet. Do not put tracker ids (`MOSH-n`) in code, comments or tests; a hook and CI fail on them.
 
-GitHub Actions runs the full pytest suite on every push to `main`, on every pull request into `main` and in the merge queue (`.github/workflows/tests.yml`). Each suite runs as three parallel jobs on a push to `main` and in the merge queue; the `pytest` and `git matrix (...)` checks are green only when the parts they stand for succeeded and together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. The `git matrix` checks cover two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA. On a push to `main` and in the merge queue each runs the whole suite in three parts. On a pull request, to keep the number of jobs down, git 2.43 runs it in two parts, and `git matrix (latest)` judges the `pytest` parts when the git they ran on has the major.minor of the latest stable (the run's summary says so); otherwise the latest git runs it in two parts of its own (`tools/git_latest.py`). That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The checks also fail on any skipped test outside its short allow list.
+GitHub Actions runs the full pytest suite in the merge queue and on every push to `main` (`.github/workflows/tests.yml`). Each suite runs there as three parallel jobs; the `pytest` and `git matrix (...)` checks are green only when the parts they stand for succeeded and together ran each test once. The Python version comes from `.python-version` and `pyproject.toml`. The `git matrix` checks cover two gits: the apt git 2.43 of Ubuntu 24.04 and the latest stable from the git-core PPA, each with the whole suite. That range, 2.43 and newer, is the supported one; older gits are not tested and may break. The checks also fail on any skipped test outside its short allow list.
 
-A pull request whose base is not `main` runs less: one `pytest` job with the tests `tools/ci_select.py` picks from the diff (the mapped tests, the guard tests, and every UI test when `ui/` changed), and no git matrix. Its summary says `selected tests only: N of M test files`, or why every test ran: a changed workflow, `.python-version`, `pyproject.toml`, `uv.lock`, `conftest.py`, `scripts/test.sh`, selection tool or helper in `tests/`, a source file no test is mapped to, more than half of the test files chosen, or a choice that could not be made. Its checks have other names than the required ones, so after the base moves to `main` the pull request waits for a new run: push to it, or close and reopen it.
+A pull request runs less: one `pytest` job with the tests `tools/ci_select.py` picks from the diff (the mapped tests, the guard tests, and every UI test when `ui/` changed). Its summary says `selected tests only: N of M test files`, or why every test ran: a changed workflow, `.python-version`, `pyproject.toml`, `uv.lock`, `conftest.py`, `scripts/test.sh`, selection tool or helper in `tests/`, a source file no test is mapped to, more than half of the test files chosen, or a choice that could not be made. The git matrix does not run on a pull request: on one into `main` the `git matrix (...)` checks pass with a note that says so, and the whole suite on both gits runs in the merge queue, before the merge. This needs the merge queue on `main`; without it a pull request merges after the selected tests only. A pull request whose base is not `main` has checks with other names than the required ones, so after the base moves to `main` it waits for a new run: push to it, or close and reopen it.
 
-Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs all three (the full suite when the base is `main`, and the `fail-to-pass` and `guard-mutation` jobs). It installs nothing beyond `uv sync --locked`.
+Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs `fail-to-pass` and `guard-mutation` as jobs and the selected tests; the merge queue runs the full suite. It installs nothing beyond `uv sync --locked`.
 
 What prepush does not cover, and how it tells you:
 
@@ -409,6 +410,7 @@ What prepush does not cover, and how it tells you:
 
 ```
 scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; --full for the long version)
+scripts/prepush.sh --ci-set            # when more than 10 runs wait on GitHub: run here the tests CI would pick
 scripts/test.sh                        # full suite, no model calls (120 s per test, 6 GB cap when systemd-run works)
 scripts/test.sh tests/test_flow_e2e.py # one project from Discovery to a merged task
 (cd ui && npm run build)             # type check and build the UI

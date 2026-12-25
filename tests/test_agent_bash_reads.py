@@ -187,7 +187,7 @@ def test_tools_behind_a_link_run_and_the_network_helper_works(place, monkeypatch
     place.plant("home/opt/beside", "home/bin/beside")
     commands = ["uv --version", "node --version"]
     if mode == "build":  # a read-only role may run neither of these
-        commands += ["curl -sS -m 5 -w 'answer %{http_code}' -o /dev/null http://not-allowed.invalid",
+        commands += ["curl -sS -m 5 -w 'answer %{http_code}' -o /dev/null http://allowed.invalid",
                      "cat ~/opt/be''side ~/bin/be''side"]
     said = place.run(*commands, mode=mode, sandbox_hosts=("allowed.invalid",))
     assert "uv 0." in said and own in said and ("answer 5" in said) is (mode == "build")  # the proxy: no such host
