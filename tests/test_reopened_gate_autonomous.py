@@ -11,6 +11,7 @@ from moshpit import db
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.flow_env import commit_in
+from tests.test_mobilecheck import CONFIG, fake, settings, to_review  # noqa: F401  (fake is a fixture)
 from tests.test_review_outside_owns import _reviewed
 
 STOPPED = "raised again 3 times in a row"
@@ -91,6 +92,39 @@ def test_in_supervised_mode_a_lead_rule_does_not_get_a_gate_raised_again(build_f
     _owns(f, tid, "other.py")
     f.decide(a["id"])
     assert _reopened(f, a)["mode"] == "human"
+
+
+def test_after_a_new_commit_a_gate_raised_again_stays_with_a_person(build_flow):
+    f = build_flow
+    tid, a = _gate(f)
+    commit_in(f.task(tid)["worktree_path"], {"late.py": "Y = 2\n"})  # no checks and no review ran on it
+    f.decide(a["id"])
+    second = _reopened(f, a)
+    _owns(f, tid, "other.py")
+    f.decide(second["id"])
+    assert _reopened(f, a, second)["mode"] == "human"
+
+
+def test_after_a_mobile_check_a_gate_raised_again_stays_with_a_person(build_flow, fake):  # noqa: F811
+    f = build_flow
+    settings(f, **CONFIG)
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
+    tid = to_review(f, "frontend-dev")
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    _owns(f, tid, "other.py")
+    f.decide(a["id"])
+    assert _reopened(f, a)["mode"] == "human"
+
+
+def test_a_switch_to_supervised_takes_an_open_gate_raised_again_back(build_flow):
+    f = build_flow
+    tid, a = _gate(f)
+    _set(f, "UPDATE gate_rule SET mode = 'lead' WHERE project_id = 'demo' AND gate = 'merge'")
+    _owns(f, tid, "other.py")
+    f.decide(a["id"])
+    assert _reopened(f, a)["mode"] == "lead"
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "supervised"}))
+    assert _open_merge_gates(f)[0]["mode"] == "human"
 
 
 def test_a_deny_rule_added_meanwhile_stops_the_new_gate(build_flow):
