@@ -172,23 +172,28 @@ def active_count(conn: sqlite3.Connection, project_id: str) -> int:
                         (project_id,)).fetchone()[0]
 
 
-def listing(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: str) -> str:
+def listing(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: str,
+            *, budget_s: float = READ_BUDGET_S) -> str:
     """The active findings for the lead, newest first, one line each, framed as data."""
     total = active_count(conn, project_id)
     if not total:
         return "No active team findings."
-    deadline = time.monotonic() + READ_BUDGET_S
-    main = _main(repo, main_branch, READ_BUDGET_S)
+    deadline = time.monotonic() + budget_s
+    main = _main(repo, main_branch, budget_s)
     out = [NOTICE]
     for row in conn.execute("SELECT * FROM team_finding WHERE project_id = ? AND state = 'active'"
                             " ORDER BY rowid DESC LIMIT ?", (project_id, MAX_LISTED)):
         files = json.loads(row["files"])
-        mark = " [not merged]" if row["base_commit"] is None else (
-            "" if _fresh(repo, row, files, main, deadline) else " [stale]")
+        if row["base_commit"] is None:
+            mark = " [not merged]"
+        elif _fresh(repo, row, files, main, deadline):
+            mark = ""
+        else:  # no time left is not the same as out of date: a drop cannot be undone
+            mark = " [stale]" if time.monotonic() < deadline else " [not checked]"
         out.append(f"- {row['id']} ({row['task_id']}, {row['created_at'][:10]}){mark} files {json.dumps(files)}"
                    f" fact {json.dumps(_clean(row['fact']))} checked {json.dumps(_clean(row['checked']))}")
     if total > MAX_LISTED:
-        out.append(f"({total - MAX_LISTED} older not shown: drop or merge some to see them)")
+        out.append(f"({total - MAX_LISTED} older not shown: drop some to see them)")
     return "\n".join(out)
 
 

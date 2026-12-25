@@ -9,7 +9,8 @@ import pytest
 from moshpit.digest import build_digest
 from moshpit.flow import team_findings
 from moshpit.workers.mcp import build_tools, tool_names
-from tests.flow_env import GOOD_ADD, commit_in
+from tests.flow_env import BAD_ADD, PLAN, commit_in
+from tests.test_stuck_review import build_flow  # noqa: F401  (a fixture)
 from tests.test_team_findings_read import add, commit, store  # noqa: F401  (store is a fixture)
 
 TOOLS = {"moshpit_findings_list", "moshpit_finding_drop"}
@@ -209,19 +210,23 @@ def test_the_digest_route_counts(flow):
     assert "1 active" in flow.ok(flow.get("/lead/digest"))["digest"]
 
 
-def test_a_lead_started_by_a_stuck_task_notice_gets_the_count(flow):
+def test_a_lead_started_by_a_stuck_task_notice_gets_the_count(build_flow):  # noqa: F811
+    flow, tries = build_flow, []
     switch_on(flow)
     seed(flow)
     got = lead_texts(flow)
 
-    async def backend(client, text, tools):
-        commit_in(client.options.cwd, {"add.py": GOOD_ADD})
-        await tools.done("implemented", [])
+    async def bad_builder(client, text, tools):
+        if text.startswith("Task"):
+            tries.append(text)
+            commit_in(client.options.cwd, {"add.py": BAD_ADD + f"# try {len(tries)}\n"}, f"try {len(tries)}")
+            await tools.done("done?", [])
 
-    flow.script.on["backend-dev"] = backend  # the reviewer says nothing, so the review step fails
-    tid = flow.plan_and_approve_specs()[0]
+    flow.script.on["backend-dev"] = bad_builder
+    tid = flow.plan_and_approve_specs(PLAN)[0]
     flow.until(lambda: flow.task(tid)["status"] == "ready", "ready")
     flow.ok(flow.post("/build/dispatch"))
+    flow.wait_task(tid, "stuck")
     flow.until(lambda: got, "the lead was told")
     assert "is stuck" in got[0][0] and "1 active" in got[0][0]
 

@@ -3174,9 +3174,14 @@ class _Tools:
 
     async def findings_list(self) -> str:
         self._lead_only()
-        with self.m._db() as c:
-            p = c.execute("SELECT repo_path, main_branch FROM project WHERE id = ?", (self.lv.project_id,)).fetchone()
-            return team_findings.listing(c, p["repo_path"], p["main_branch"], self.lv.project_id)
+        pid = self.lv.project_id
+
+        def read() -> str:  # git takes seconds: off the event loop, with a connection of that thread
+            with self.m._db() as c:
+                p = c.execute("SELECT repo_path, main_branch FROM project WHERE id = ?", (pid,)).fetchone()
+                return team_findings.listing(c, p["repo_path"], p["main_branch"], pid)
+
+        return await asyncio.to_thread(read)
 
     async def finding_drop(self, finding_id: str, reason: str) -> str:
         self._lead_only()
