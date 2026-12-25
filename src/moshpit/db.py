@@ -174,6 +174,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v34 adds review.rework.
     v35 adds team_finding (a new table only).
     v36 adds run.task_id (see migrate_run_tasks).
+    v37 adds run_time (a new table only).
     v38 adds task.covers and roadmap_item.criteria_names."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),

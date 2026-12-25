@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
+from moshpit import audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.events import EventBus, append_run_event
@@ -2407,6 +2407,8 @@ class RunManager:
             self._fill_from_transcript(live)
             if live.local:
                 self._meter_local(live)
+            with self._db() as c:  # last: the recovered calls and usage are in by now
+                run_time_store.store(c, live.project_id, live.run_id)
         except Exception as ex:  # the log stays as it is; ending the run matters more
             print(f"moshpit: transcript check of {live.run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
         if reason == "handoff" and live.successor:
