@@ -4,7 +4,7 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import next_action
-from moshpit.gates import approvals
+from moshpit.gates import approvals, tasks
 from tests.autopilot_world import SWITCH, decide, design_gate, design_project, screen
 from tests.test_approvals import set_rules
 
@@ -86,6 +86,53 @@ def test_another_gate_with_the_lead_is_not_the_design_gate(conn, bus):
     set_rules(conn, "demo", ("spec", "lead", None, None), autonomy="autonomous")
     assert approvals.raise_gate(conn, bus, "demo", "spec", "A spec").approval["mode"] == "lead"
     assert card(conn)["action"]["title"] == "moshpit goes on"
+
+
+def test_after_planning_was_given_up_the_card_is_about_the_tasks_again(conn, bus, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.buildstart.setup_text", lambda c, pid: None)
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    gave_up(conn, "planning", reason="the planner failed 3 times")
+    tasks.create_task(conn, "demo", "A task", actor_id="alex")
+    conn.execute("UPDATE task SET status = 'ready' WHERE project_id = 'demo'")
+    conn.commit()
+    assert card(conn)["action"]["kind"] == "dispatch"
+
+
+def version(conn, repo, n):
+    screen(repo, n)
+    conn.execute("INSERT INTO design_version (project_id, version, created_at) VALUES ('demo', ?, '2024-01-01')", (n,))
+    conn.commit()
+
+
+def test_only_the_gate_of_the_latest_version_counts(conn, repo, bus):
+    version(conn, repo, 1)
+    decide(conn, bus, design_gate(conn, bus, 1), "reject", by="human")
+    version(conn, repo, 2)
+    assert card(conn)["action"]["title"] == "moshpit goes on"
+
+
+def test_the_newest_gate_of_a_version_counts(conn, repo, bus):
+    version(conn, repo, 1)
+    decide(conn, bus, design_gate(conn, bus, 1), "reject")
+    decide(conn, bus, design_gate(conn, bus, 1), "reject", by="human")
+    assert card(conn)["action"]["kind"] == "review_design"
+
+
+@pytest.mark.parametrize("gate,kind", [("phase", "sign"), ("spec", "approve")])
+def test_what_waits_for_the_person_comes_before_a_give_up(conn, bus, gate, kind):
+    set_rules(conn, "demo", (gate, "human", None, None), autonomy="autonomous")
+    conn.execute("UPDATE project SET autonomy = 'supervised' WHERE id = 'demo'")  # raised for the person
+    approvals.raise_gate(conn, bus, "demo", gate, "Yours", payload={"phase_id": "design"} if gate == "phase" else {})
+    conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    gave_up(conn, "design")
+    assert card(conn)["action"]["kind"] == kind
+
+
+def test_the_gate_of_another_phase_is_not_the_leads_step_here(conn, bus):
+    design_gate(conn, bus, 1)
+    conn.execute("UPDATE project SET current_phase = 'discovery' WHERE id = 'demo'")
+    conn.commit()
+    assert card(conn)["action"]["title"] != "The lead is deciding"
 
 
 def test_with_the_switch_off_an_autonomous_project_gets_the_card_of_today(conn, repo, monkeypatch):

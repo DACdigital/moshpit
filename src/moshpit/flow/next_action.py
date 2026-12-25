@@ -165,6 +165,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     def goes_on(screen):
         return act("wait", "moshpit goes on", "It takes the next step by itself.", screen, "Open", waiting_on="agents")
 
+    def planned():
+        return conn.execute("SELECT 1 FROM roadmap_item WHERE project_id = ? UNION ALL"
+                            " SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid, pid)).fetchone() is not None
+
     def pick():
         if no_seat:  # first: whatever else the person decides, no agent can act on it
             return act("accept_command", "Agents are waiting for you to accept the seat owner", no_seat, "home", "Open")
@@ -198,11 +202,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "Approvals are waiting for your decision.", "approvals", "Check", len(rest))
         if auto:
             screen = "home" if phase == "build" else phase
-            if why := _gave_up(conn, pid, phase):
+            # Build stays after its planning step: once there is work, the card is about the work again
+            if (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
                 return act("stuck", "moshpit stopped trying", why, screen, "Open")
             # a phase gate still open here is the lead's: the person's were handled above
-            if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'",
-                            (pid,)).fetchone():
+            if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'"
+                            " AND json_extract(payload, '$.phase_id') = ?", (pid, phase)).fetchone():
                 return act("wait", "The lead is deciding", "You will see a card here if it needs you.", screen, "Open",
                            waiting_on="agents")
         if phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False:
@@ -225,9 +230,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
             return act("setup", "Build cannot check its work yet", setup, "home", "Open")
-        if phase == "build" and not busy and not conn.execute(
-                "SELECT 1 FROM roadmap_item WHERE project_id = ? LIMIT 1", (pid,)).fetchone() and not conn.execute(
-                "SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid,)).fetchone():
+        if phase == "build" and not busy and not planned():
             if auto:
                 return goes_on("home")
             return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home", "Plan")
