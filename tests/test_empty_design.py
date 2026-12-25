@@ -63,7 +63,7 @@ def saves_nothing(f, how):
         if how == "in a turn":
             await hold_open(release)
         elif how == "open ask":
-            await tools.ask("Which grid?", ["a", "b"], "a")
+            await tools.ask("Which grid?", ["a", "b"], "a", "how")
 
     f.script.on["designer"] = works
     if how == "rate limit pause":
@@ -91,6 +91,8 @@ def saves_nothing(f, how):
 @pytest.mark.parametrize("how", ["in a turn", "rate limit pause", "open ask", "idle"])
 def test_no_start_is_offered_while_a_designer_run_is_there(flow, how):
     f = flow
+    if how == "open ask":
+        autonomous(f)  # the question goes to the lead; a person's own would put its card first
     run, release = saves_nothing(f, how)
     try:
         why = f.get("/design").json()["start_refused"]

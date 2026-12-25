@@ -228,6 +228,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if versions and design.read_screens(p["repo_path"], versions):
                 return act("review_design", f"Review design v{versions}", "Pin comments, ask for changes or approve.",
                            "design", "Review")
+            if versions and mgr and mgr.role_busy(pid, "designer"):  # a usage limit or a question: it goes on
+                return act("wait", "The designer is waiting", "It goes on after its usage limit or the answer.",
+                           "runs", "Look", waiting_on="agents")
             if versions and mgr and mgr.role_busy(pid, "designer", or_idle=True):  # a start would be refused
                 return act("idle", "The designer saved no screen", "Send it a message, or stop its run and start again.",
                            "runs", "Look")

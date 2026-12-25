@@ -74,8 +74,11 @@ export default function DesignReview() {
                 : <div className="muted" style={{ marginTop: 6 }}>When a new version is saved, the architect checks it against the architecture and leaves a note here.</div>}
             </div>
             {v.screens.length === 0 ? <Empty icon="image" title="No screens in this version"
-              action={v.version === q.data?.current && phaseIsDesign ? <button className="btn btn-go btn-big" disabled={act.busy} onClick={() => act.run(() => api.designStart(pid)).then(q.reload)}><Icon name="play" />Start the design</button> : undefined}>
-              Nothing to approve yet: screenshots appear when the designer saves screens.</Empty> : (
+              action={v.version !== q.data?.current || !phaseIsDesign ? undefined : q.data.start_refused
+                ? <Link className="btn btn-line btn-big" to={`/p/${pid}/runs`}>Open Runs</Link>
+                : <button className="btn btn-go btn-big" disabled={act.busy} onClick={() => act.run(() => api.designStart(pid)).then(q.reload)}><Icon name="play" />Start the design</button>}>
+              Nothing to approve yet: screenshots appear when the designer saves screens.
+              {v.version === q.data?.current && phaseIsDesign && q.data.start_refused && <div style={{ marginTop: 6 }}>No new start now: {q.data.start_refused}.</div>}</Empty> : (
               <div className="shots">
                 {v.screens.map((s) => {
                   const key = s.id
