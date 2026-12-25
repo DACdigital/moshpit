@@ -208,9 +208,15 @@ def test_the_passes_stay_while_a_next_step_that_failed_is_asked_again(browser, s
         seen = _next_fails_then_hangs(page)
         page.goto(f"{url}/#/p/{DEMO_ID}")
         _wait_until(page, lambda: len(seen) > 1)  # the page asked again
-        _drawn(page)
         _approve(page).wait_for()
+        _drawn(page)
         assert page.get_by_role("button", name="Show approvals now").count() == 0
+        during = _place(page)
+        with page.expect_response(LATE["next"]) as answered:
+            seen[1].fulfill(status=500, body="no")
+        answered.value.finished()
+        _drawn(page)
+        assert _place(page) == during  # nothing above the passes came and went with that request
     finally:
         close_page(page)
 
