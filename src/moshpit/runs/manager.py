@@ -492,7 +492,7 @@ class _Live:
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
     kind_asked: set[str] = field(default_factory=set)  # questions handed back once for a kind (questions.needs_kind)
-    filed_beside: dict[str, int] = field(default_factory=dict)  # filed from a batch that was partly handed back
+    filed_batch: dict[str, int] = field(default_factory=dict)  # batch questions filed by this run, never dropped
     cut_by_person: bool = False  # a person interrupted the current turn: its end finishes nothing
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
@@ -3270,8 +3270,9 @@ class _Tools:
             raise PermissionError("the source fetcher does not ask the human")
         send, back, already, made = [], [], [], []
         for n, it in enumerate(questions_mod.check_batch(questions), 1):
-            if it["question"] in lv.filed_beside:  # sent again with the one that was handed back
-                already.append(f"Q-{lv.filed_beside.pop(it['question'])}")
+            key = questions_mod.question_key(it["question"])
+            if key in lv.filed_batch:  # an agent often sends the whole list again
+                already.append(f"Q-{lv.filed_batch[key]}")
             elif questions_mod.needs_kind(it["kind"], it["question"], lv.kind_asked):
                 back.append(str(n))
             else:
@@ -3281,10 +3282,7 @@ class _Tools:
                 made = questions_mod.raise_batch(c, self.m.bus, lv.project_id, send, role=lv.role_id,
                                                  agent_id=lv.agent_id, run_id=lv.run_id, task_id=lv.task_id)
         nums = [a["payload"]["number"] for a in made]
-        if back:
-            lv.filed_beside.update({it["question"]: n for it, n in zip(send, nums, strict=True)})
-        else:
-            lv.filed_beside.clear()
+        lv.filed_batch.update({questions_mod.question_key(it["question"]): n for it, n in zip(send, nums, strict=True)})
         out = []
         if nums:
             self.m._event(lv, None, "question", {"via": "moshpit_ask_batch", "numbers": nums,

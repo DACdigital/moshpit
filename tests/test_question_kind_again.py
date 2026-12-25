@@ -2,7 +2,7 @@
 the agent filled a field."""
 import pytest
 
-from moshpit.gates import approvals
+from moshpit.gates import approvals, questions
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.workers.base import Decision
 from moshpit.workers import mcp
@@ -70,11 +70,64 @@ def assert_names_the_kinds(sentence):
 
 def test_a_batch_keeps_the_good_questions_and_asks_again_for_the_one_without_a_kind(env):
     good, bad = item("Which database?", kind="how"), item("Which port?")
-    said = agent(env, batch(good, bad), batch(good, item("Which port?", kind="what")))
+    fixed = item("Which port?", kind="what")
+    said = agent(env, batch(good, bad), batch(good, fixed), batch(good, fixed))
     assert "Q-1" in said[0] and "Not filed: question 2 of this call" in said[0]
     assert_names_the_kinds(said[0])
     assert "Q-2" in said[1] and "Filed before, not asked again: Q-1." in said[1]
+    assert said[2] == "Filed before, not asked again: Q-1, Q-2."
     assert filed(env) == [(1, "Which database?", "how"), (2, "Which port?", "what")]
+
+
+A = item("Which database?", kind="how")
+B, B_HOW = item("Which port?"), item("Which port?", kind="how")
+
+
+@pytest.mark.parametrize("sends", [
+    [(A, B), (A, item("And which port?")), (A, item("And which port?", kind="how"))],
+    [(A, B), (A, B_HOW, item("Which host?")), (A, B_HOW, item("Which host?", kind="how"))],
+    [(A, B), (item("Which log level?", kind="how"),), (A, B_HOW)],
+    [(A, B), (item("which   DATABASE", kind="how"), B_HOW)],
+    [(A, B), (A, B), (A, B)],
+], ids=["reworded", "third-added", "other-batch-between", "other-case", "unchanged"])
+def test_a_filed_batch_question_is_not_filed_again(env, sends):
+    agent(env, *(batch(*s) for s in sends))
+    texts = [q.lower().split() for _, q, _ in filed(env)]
+    assert len(texts) == len({" ".join(t).rstrip("?") for t in texts})
+
+
+def test_a_batch_whose_store_failed_keeps_what_was_filed_before(env, monkeypatch):
+    real, calls = questions.raise_batch, []
+
+    def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("disk")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(questions, "raise_batch", fails_once)
+    agent(env, batch(A, B), batch(A, B_HOW), batch(A, B_HOW))
+    assert filed(env) == [(1, "Which database?", "how"), (2, "Which port?", "how")]
+
+
+@pytest.mark.parametrize("tool", ["ask", "ask_po"])
+def test_an_unknown_kind_is_handed_back(env, tool):
+    call = single("how big?", "nonsense") if tool == "ask" else \
+        lambda t: t.ask_po("Which colour?", "", [], None, False, "nonsense")
+    (said,) = agent(env, call)
+    assert said.startswith("Not asked: set kind to ") and not env.gate.calls
+
+
+def test_the_batch_tool_lists_no_fixed_kinds():
+    (tool,) = [t for t in mcp.build_tools(None, role_id="backend-dev") if t.name == "moshpit_ask_batch"]
+    assert tool.input_schema["properties"]["questions"]["items"]["properties"]["kind"] == mcp.KIND
+    assert "enum" not in mcp.KIND
+
+
+def test_the_same_question_in_other_case_or_spacing_counts_as_the_same():
+    asked: set[str] = set()
+    assert questions.needs_kind(None, "How big?", asked)
+    assert not questions.needs_kind(None, "  how   BIG ", asked)
 
 
 def test_a_batch_sent_again_without_a_kind_goes_to_a_person(env):
@@ -117,8 +170,6 @@ def test_the_server_does_not_refuse_a_missing_or_unknown_kind_before_the_handler
 
 
 def test_rewording_cannot_keep_a_question_going_round():
-    from moshpit.gates import questions
-
     asked: set[str] = set()
     handed_back = [questions.needs_kind(None, f"How big, take {i}?", asked) for i in range(12)]
     assert handed_back == [True] * questions.MAX_KIND_ASKS + [False, False]

@@ -87,10 +87,15 @@ def check_batch(raw: object) -> list[dict]:
     return items
 
 
+def question_key(question: str) -> str:
+    """What makes two questions of a run the same one: case, spacing and the closing mark do not count."""
+    return _norm(question).rstrip(" ?.!")
+
+
 def needs_kind(kind: object, question: str, asked: set[str]) -> bool:
     """Whether to hand the question back to the agent for its kind. Once per question: sent again without one, it is
     taken and goes to the human, never to the lead. `asked` belongs to the run."""
-    key = _norm(question).rstrip(" ?.!")
+    key = question_key(question)
     if known_kind(kind) or key in asked or len(asked) >= MAX_KIND_ASKS:
         return False
     asked.add(key)
