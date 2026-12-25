@@ -41,6 +41,10 @@
 .chip.warn { color: var(--amber); }
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
 .top.warn { flex-wrap: wrap; }
+@media (min-width: 901px) {  /* the meter has its own row, after the buttons: a late reading rewraps nothing */
+  .top.warn > .meter { order: 1; flex: 1 0 100%; justify-content: flex-end; }
+  .top.warn > .sandbox-warn { order: 2; }
+}
 .chip .hc { top: 36px; left: 0; width: 240px; }
 .chip:hover .hc, .chip:focus .hc { opacity: 1; transform: none; }
 .chip .hc.seats { width: 280px; text-transform: none; letter-spacing: 0; white-space: normal; }
@@ -400,6 +404,7 @@ pre.diff .del { color: var(--danger); }
   .top > .seg2 { order: 3; }
   .top > .grow { display: none; }
   .top > .chip, .top > .meter { order: 4; }
+  .top > .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
   .menu-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px; border: 2px solid var(--ink-hard); background: var(--panel); color: var(--text); padding: 0; }
   [data-theme="neon"] .menu-btn { border-color: #332C3F; }
   .hc { display: none; }
