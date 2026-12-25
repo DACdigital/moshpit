@@ -50,7 +50,7 @@ async def _design(flow: "FlowService", pid: str) -> None:
         if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "design":
             return
         version = design.current_version(c, pid)
-        g = version and _gate(c, pid, version)
+        g = _gate(c, pid, version) if version else None
         rejected = bool(g) and g["status"] == "rejected" and g["decider_kind"] == "lead"  # the next version is due
         step = "design_gate" if version and not rejected and design.finished(c, pid, version) else "design"
         if held(c, pid, step) or gave_up(c, pid, step) or mgr.role_busy(pid, "designer", or_idle=rejected):
@@ -58,7 +58,7 @@ async def _design(flow: "FlowService", pid: str) -> None:
         if version and design.gated(c, pid, version):
             return  # the version is at its gate or approved
         count, reason = (0, "") if rejected else _failed(c, pid, step)  # a new version counts from zero
-    if step == "design_gate":
+    if step == "design_gate" and version:  # a gate step always has one
         await _gate_step(flow, pid, version)
         return
     if count >= TRIES:
