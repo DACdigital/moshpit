@@ -235,6 +235,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if proposals:
             return act("approve", f"Decide {_plural(len(proposals), 'proposal', 'proposals')}",
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
+        if (gave_up := silent_give_up_line(conn, pid)) and conn.execute(  # what waits for the lead is not decided
+                "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead'", (pid,)).fetchone():
+            return act("stuck", "The lead stopped. Start the lead.", gave_up, "home", "Open")
         if auto:
             screen = "home" if phase == "build" else phase
             # Build stays after its planning step: once there is work, the card is about the work again

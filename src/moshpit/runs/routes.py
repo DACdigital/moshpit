@@ -240,6 +240,7 @@ async def start_lead(pid: str, request: Request):
     """Start the lead agent (a long-lived run with the project digest as its first prompt), if not running. `state`
     says what became of it: a start can also be queued or fail, then with the `reason`."""
     run_id, started = await request.app.state.lead.ensure(pid, manual=True)
+    request.app.state.flow.replay_held()  # what waited for this start goes on
     mgr = _mgr(request)
     state, reason = mgr.get_run(pid, run_id)["state"], None
     if state == "failed":

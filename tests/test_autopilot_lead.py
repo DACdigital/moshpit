@@ -239,6 +239,26 @@ def test_the_verdict_is_not_asked_of_a_lead_moshpit_gave_up_on(quiet_lead):
     write(f, "UPDATE discovery SET lead_silent = 0")
     f.c.portal.call(flow._ask_for_verdict, "demo", "Give your verdict.")
     assert f.c.app.state.runs.lead_runs("demo") == [] and silent_mark(f) == 1
+    said = f.sql("SELECT action FROM audit_event WHERE action IN ('lead did not answer', 'verdict not asked')")
+    assert [r["action"] for r in said] == ["verdict not asked"]
+
+
+def test_a_proposal_the_given_up_lead_was_not_told_of_is_told_after_a_persons_start(quiet_lead):
+    f = quiet_lead
+    gives_up(f, "silent")
+    flow = f.c.app.state.flow
+    text = "Apply proposal P-9."
+
+    async def tell():
+        flow._later(flow._tell_lead_proposal, "demo", "P-9", text)
+
+    f.c.portal.call(tell)
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_tell_lead_proposal'"), "the step is kept")
+    assert f.c.app.state.runs.lead_runs("demo") == []
+    f.ok(f.post("/lead"))
+    f.until(lambda: not f.sql("SELECT 1 FROM held_step WHERE step = '_tell_lead_proposal'"), "the step ran")
+    nothing_on_its_way(f)
+    assert sum(t.count(text) for r, t in f.script.calls if r == "lead") == 1
 
 
 @pytest.mark.parametrize("asker", ["lead", "analyst", "analyst, escalated by the lead"])
