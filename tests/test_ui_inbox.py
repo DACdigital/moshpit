@@ -1,0 +1,208 @@
+"""The PO inbox page in a real browser: a card whose decision went through takes no second call while the list
+reloads again, and a refused call leaves its error on the card with the buttons usable once more.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import re
+import shutil
+import socket
+import threading
+from pathlib import Path
+
+import pytest
+
+from moshpit import db
+from moshpit.events import EventBus
+from moshpit.gates import approvals
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+QUESTION = "Should the shop sell gift cards?"
+PROPOSAL = "Cut the launch date"
+Q_CARD = 'article[aria-label^="Question:"]'
+P_CARD = 'article[aria-label^="Proposal:"]'
+INBOX_URL = re.compile(r"/inbox$")
+DECIDE_URL = re.compile(r"/approvals/[^/]+/decide$")
+
+
+@pytest.fixture
+def serve(tmp_path):
+    """serve() -> (base_url, db path, the question and the proposal). Every call is a new app and database.
+    The port is bound once and the open socket goes to uvicorn, so no other process can take it in between."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    servers: list = []
+
+    def make():
+        tmp = tmp_path / f"s{len(servers)}"
+        path = tmp / "m.db"
+        seed_demo(path, tmp / "repo")
+        conn = db.connect(path)
+        conn.execute("UPDATE approval SET status = 'withdrawn' WHERE status = 'open'")  # leave only our two cards
+        conn.commit()
+        question = approvals.raise_gate(conn, EventBus(), DEMO_ID, "question", f"Question: {QUESTION}",
+                                        payload={"question": QUESTION, "options": ["Yes", "No"]}).approval
+        proposal = approvals.raise_gate(conn, EventBus(), DEMO_ID, "proposal", f"Proposal: {PROPOSAL}",
+                                        payload={"title": PROPOSAL, "kind": "change", "why": "One task too many.",
+                                                 "changes": "Cut the launch date."}).approval
+        conn.close()
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        base = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), log_level="warning"))
+        thread = threading.Thread(target=server.run, daemon=True, kwargs={"sockets": [sock]})
+        thread.start()
+        until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+        servers.append((server, thread, sock))
+        return base, path, {"question": question, "proposal": proposal}
+
+    yield make
+    for server, thread, sock in servers:
+        server.should_exit = True
+        thread.join(timeout=5)
+        sock.close()
+
+
+@pytest.fixture(scope="module")
+def browser():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except Exception:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium")
+            if not chrome:
+                pytest.skip("no browser for playwright")
+            try:
+                b = p.chromium.launch(executable_path=chrome)
+            except Exception as e:
+                pytest.skip(f"cannot start a browser: {e}")
+        yield b
+        b.close()
+
+
+def loaded(page):
+    """The inbox is on screen and settled: every list fetch the page makes while it opens is done — the shell badge
+    and the screen each ask twice, on mount and 250 ms later when the live timer fires — and a card of both kinds
+    is there. Waiting for all four keeps a late timer fetch from being held later as if it were the reload after a
+    decision; then the first held list request can only be the one the card itself asks for once its call is done."""
+    page.get_by_role("heading", name="PO inbox").wait_for()
+    page.wait_for_function(
+        "performance.getEntriesByType('resource').filter(e => /\\/inbox$/.test(e.name)).length >= 4")
+    page.locator(Q_CARD).wait_for()
+    page.locator(P_CARD).wait_for()
+
+
+def row(path, aid):
+    conn = db.connect(path)
+    try:
+        return approvals.get(conn, DEMO_ID, aid)
+    finally:
+        conn.close()
+
+
+def answer_question(page):
+    """Answer the one question card; the decide call goes through. Returns (card, the Answer button)."""
+    card = page.locator(Q_CARD)
+    card.get_by_role("textbox", name="Your answer").fill("Yes, from the shop page")
+    button = card.get_by_role("button", name="Answer")
+    button.click()
+    return card, button
+
+
+def reject_proposal(page):
+    """Reject the one proposal card through its dialog; the decide call goes through. Returns (card, Approve, Reject).
+    The Approve button is never clicked: an accepted proposal starts a lead run, and this test is about the guard."""
+    card = page.locator(P_CARD)
+    card.get_by_role("button", name="Reject").click()
+    dlg = page.get_by_role("dialog", name="Reject this proposal")
+    dlg.get_by_label("Note").fill("Not this quarter")
+    dlg.get_by_role("button", name="Reject").click()
+    return card, card.get_by_role("button", name="Approve"), card.get_by_role("button", name="Reject")
+
+
+def hold_reload(page):
+    """Keep every list request unanswered and count the decide calls. Returns (held, sent)."""
+    held, sent = [], []
+    page.route(INBOX_URL, lambda route: held.append(route))  # the reload after the decision never arrives
+    page.on("request", lambda r: sent.append(r.url) if DECIDE_URL.search(r.url) else None)
+    return held, sent
+
+
+CASES = [  # id, which card is decided, viewport width
+    ("question_desktop", "question", 1280),
+    ("question_phone", "question", 390),
+    ("proposal_desktop", "proposal", 1280),
+    ("proposal_phone", "proposal", 390),
+]
+
+
+@pytest.mark.parametrize("card_kind,width", [(c[1], c[2]) for c in CASES], ids=[c[0] for c in CASES])
+def test_a_decided_inbox_card_takes_no_second_call_while_the_list_reloads(browser, serve, card_kind, width):
+    base_url, path, made = serve()
+    page = browser.new_page(viewport={"width": width, "height": 844 if width < 500 else 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/inbox")
+        loaded(page)
+        held, sent = hold_reload(page)
+        if card_kind == "question":
+            card, first = answer_question(page)
+            others = [card.get_by_role("button", name="Reject")]
+        else:
+            card, first, *others = reject_proposal(page)
+        until(lambda: held, "the reload is on its way", pump=pump(page))
+        # the decision went through and the list is still loading: no button of the card may fire again
+        assert first.is_disabled()
+        for other in others:
+            assert other.is_disabled()
+        first.click(force=True)  # a second click on a disabled button sends nothing
+        assert len(sent) == 1
+        got = row(path, made[card_kind]["id"])
+        assert got["status"] == ("answered" if card_kind == "question" else "rejected")
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("card_kind", ["question", "proposal"], ids=["question", "proposal"])
+def test_a_refused_inbox_call_shows_its_error_and_reenables_the_card(browser, serve, card_kind):
+    base_url, path, made = serve()
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/inbox")
+        loaded(page)
+        aid = made[card_kind]["id"]
+        decided = "answered" if card_kind == "question" else "rejected"  # what a second decide meets on the server
+        page.route(DECIDE_URL, lambda route: route.fulfill(
+            status=409, headers={"content-type": "application/json"},
+            body=f'{{"error": {{"code": "APPROVAL_NOT_OPEN", "message": "approval {aid} is {decided}, not open"}}}}'))
+        sent = []
+        page.on("request", lambda r: sent.append(r.url) if DECIDE_URL.search(r.url) else None)
+        card = page.locator(Q_CARD if card_kind == "question" else P_CARD)
+        primary = card.get_by_role("button", name="Answer" if card_kind == "question" else "Approve")
+        if card_kind == "question":
+            card.get_by_role("textbox", name="Your answer").fill("Yes, from the shop page")
+            primary.click()
+        else:  # the refused call never reaches the server: the Approve dialog is safe to drive here
+            primary.click()
+            page.get_by_role("dialog", name="Approve this proposal").get_by_role("button", name="Approve").click()
+        alert = card.get_by_role("alert")
+        alert.wait_for()
+        assert "not open" in alert.inner_text()  # the server's reason for refusing a second decide
+        reject = card.get_by_role("button", name="Reject")
+        assert not primary.is_disabled() and not reject.is_disabled()  # the card works again
+        # the same button sends a second call from here
+        if card_kind == "question":
+            primary.click()
+        else:
+            primary.click()
+            page.get_by_role("dialog", name="Approve this proposal").get_by_role("button", name="Approve").click()
+        until(lambda: len(sent) == 2, "the second call goes out", pump=pump(page))
+        assert row(path, made[card_kind]["id"])["status"] == "open"  # nothing was decided
+    finally:
+        close_page(page)
