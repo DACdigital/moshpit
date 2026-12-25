@@ -92,7 +92,7 @@ def _design_context(conn, pid: str, payload: dict) -> str:
         more = f" and {len(items) - DESIGN_LIST_LIMIT} more" if len(items) > DESIGN_LIST_LIMIT else ""
         return ", ".join(items[:DESIGN_LIST_LIMIT]) + more if items else "none"
 
-    version = payload.get("version")
+    version = payload["version"]
     repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()[0]
     screens = [f".moshpit/design/v{version}/{s['file']}" for s in design.read_screens(repo, version)]
     comments = [f"{c['screen']}: {quoted(c['text'])}" for c in design.list_comments(conn, pid, version, "open")]
