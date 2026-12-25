@@ -3,6 +3,7 @@ reload. A run that has told no token numbers shows none.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
+import re
 import socket
 import threading
 from pathlib import Path
@@ -20,7 +21,15 @@ DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 DESKTOP = {"width": 1280, "height": 900}
 WIDTHS = pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 
-USAGE = {"tokens_in": 1000, "tokens_out": 300, "cache_read": 40_000, "cache_write": 5000}
+USAGE = {"tokens_in": 1000, "tokens_out": 300, "cache_read": 40_000, "cache_write": 5000, "calls": 2}
+
+
+def call(cid: str, out: int) -> dict:
+    """The progress record of one model call in a running turn."""
+    return {"event": "call_usage", "call": cid, "tokens_in": 500, "tokens_out": out, "cache_read": 20_000,
+            "cache_write": 0}
+
+
 # a turn whose numbers the runtime did not tell: the worker writes zeros
 NOTHING = {"tokens_in": 0, "tokens_out": 0, "cache_read": None, "cache_write": None}
 
@@ -31,6 +40,8 @@ RUNS = {
     "R-turns": ("finished", [("tool_call", {"id": "a", "name": "Read"}), ("usage", USAGE), ("usage", NOTHING),
                              ("usage", {"context_used": 0.4}), ("usage", {**USAGE, "cache_write": None})]),
     "R-silent": ("finished", [("assistant", {"text": "Done"}), ("usage", NOTHING)]),
+    # a turn cut before its total: with no total, the calls' records do not count once the run is over
+    "R-cut": ("interrupted", [("assistant", {"text": "Started"}), ("system", call("m1", 100))]),
 }
 
 
@@ -99,15 +110,34 @@ def open_run(browser, base: str, rid: str, viewport):
 def test_the_numbers_of_a_working_run_grow_without_a_reload(server, browser, viewport):
     base, add = server
     ctx, page = open_run(browser, base, "R-live", viewport)
+
+    def shows(name: str, text: str) -> None:
+        value(page, name).filter(has_text=re.compile(f"^{re.escape(text)}$")).wait_for()
+
     try:
-        value(page, "Tool calls").filter(has_text="2").wait_for()
-        assert value(page, "Tokens").text_content() == "not known yet"
+        shows("Tool calls", "2")
+        shows("Model calls", "0")
+        shows("Tokens", "not known yet")
         page.evaluate("window.sameDocument = true")
         add("R-live", "tool_call", {"id": "c", "name": "Edit"})
-        value(page, "Tool calls").filter(has_text="3").wait_for()
-        add("R-live", "usage", USAGE)
-        value(page, "Tokens").filter(has_text="1k in · 300 out · 45k cache").wait_for()
-        page.get_by_text("Tokens are added when a turn ends.").wait_for()
+        shows("Tool calls", "3")
+        add("R-live", "system", call("m1", 100))
+        shows("Model calls", "1")
+        shows("Tokens", "500 in · 100 out · 20k cache")
+        add("R-live", "system", call("m1", 200))  # the same call again: its numbers are replaced
+        add("R-live", "system", call("m2", 100))
+        shows("Model calls", "2")
+        shows("Tokens", "1k in · 300 out · 40k cache")
+        page.get_by_text("A running turn counts what each model call has reported").wait_for()
+        add("R-live", "usage", USAGE)  # the turn's own total takes the place of its calls
+        shows("Tokens", "1k in · 300 out · 45k cache")
+        shows("Model calls", "2")
+        add("R-live", "system", call("m3", 100))
+        shows("Model calls", "3")
+        add("R-live", "turn_end", {})  # a turn that ended without a total
+        shows("Model calls", "2")
+        shows("Tokens", "1k in · 300 out · 45k cache")
+        assert page.locator(".runlog .ev", has_text="call_usage").count() == 0
         assert page.evaluate("window.sameDocument") is True
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
@@ -118,12 +148,15 @@ def test_the_numbers_of_a_working_run_grow_without_a_reload(server, browser, vie
 @WIDTHS
 def test_a_finished_run_adds_up_its_turns_and_shows_no_number_it_was_not_told(server, browser, viewport):
     base, _ = server
-    for rid, calls, tokens in [("R-turns", "1", "2k in · 600 out · 85k cache"), ("R-silent", "0", "no data")]:
+    cases = [("R-turns", "1", "4", "2k in · 600 out · 85k cache"), ("R-silent", "0", "0", "no data"),
+             ("R-cut", "0", "0", "no data")]
+    for rid, tools, calls, tokens in cases:
         ctx, page = open_run(browser, base, rid, viewport)
         try:
-            value(page, "Tool calls").filter(has_text=calls).wait_for()
+            value(page, "Tool calls").filter(has_text=tools).wait_for()
+            assert value(page, "Model calls").text_content() == calls, rid
             assert value(page, "Tokens").text_content() == tokens, rid
-            assert page.get_by_text("Tokens are added when a turn ends.").count() == 0
+            assert page.get_by_text("A running turn counts").count() == 0
         finally:
             close_page(page)
             ctx.close()
