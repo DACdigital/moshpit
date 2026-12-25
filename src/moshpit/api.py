@@ -51,7 +51,7 @@ from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
-from moshpit.workers.claude import forge_mode_refusal, sandbox_status, stage_wrapper
+from moshpit.workers.claude import sandbox_status, stage_wrapper
 
 log = logging.getLogger(__name__)
 
@@ -189,15 +189,8 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
-    p["blocking_warnings"] = blocking_warnings()
     p["stopped"] = stops.line(conn, pid)
     return p
-
-
-def blocking_warnings() -> list[str]:
-    """Warnings every project shows and that stop forge mode: the Bash sandbox switch is off."""
-    why = forge_mode_refusal()
-    return [why] if why else []
 
 
 async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
@@ -281,7 +274,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
                     "agents_running": sum(1 for (pid, _) in mgr.live if pid == p["id"]),
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
-                    "blocking_warnings": blocking_warnings(), "stopped": mgr.stopped_line(p["id"])})
+                    "stopped": mgr.stopped_line(p["id"])})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},

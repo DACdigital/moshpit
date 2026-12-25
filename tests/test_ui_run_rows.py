@@ -16,6 +16,7 @@ import pytest
 
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import wait_for_frame
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -130,11 +131,12 @@ def browser():
 
 
 def open_run(browser, base_url, rid: str, viewport, *, mobile: bool):
-    """Open one run page and wait until its log has rows."""
+    """Open one run page and wait until its log has rows and the frame around it is filled in."""
     ctx = browser.new_context(viewport=viewport, is_mobile=mobile, has_touch=mobile)
     page = ctx.new_page()
     page.goto(f"{base_url}/#/p/{DEMO_ID}/runs/{rid}")
     page.locator(f"{RUNLOG} .ev").first.wait_for()
+    wait_for_frame(page)
     return ctx, page
 
 

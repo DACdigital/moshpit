@@ -79,7 +79,8 @@ def test_a_file_name_cannot_add_a_line_to_the_output(repo, tmp_path_factory, mon
 
     assert ci_select.main(["--base", "b", "--repo", str(repo)]) == 0
 
-    assert out.read_text().splitlines() == ["files=", "picked=all tests: tests/a files=x.py changed"]
+    assert out.read_text().splitlines() == ["files=", "picked=all tests: tests/a files=x.py changed",
+                                            "one_job=false"]
 
 
 @pytest.mark.parametrize("path", [
@@ -122,16 +123,31 @@ def test_the_guard_list_is_the_prepush_one_and_the_slow_one():
     assert all((ROOT / name).is_file() for name in listed)
 
 
+@pytest.mark.parametrize(("count", "one_job"), [(80, "true"), (81, "false")], ids=["at the limit", "over it"])
+def test_a_choice_over_the_limit_is_split(repo, tmp_path_factory, monkeypatch, count, one_job):
+    chosen = [f"tests/test_n{n}.py" for n in range(count)]
+    monkeypatch.setattr(ci_select.select_tests, "changed_files", lambda *_: ["x"])
+    monkeypatch.setattr(ci_select, "pick", lambda *_: (chosen, ""))
+    out = tmp_path_factory.mktemp("out") / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+    assert ci_select.main(["--base", "b", "--repo", str(repo)]) == 0
+
+    assert out.read_text().splitlines()[-1] == f"one_job={one_job}"
+
+
 def git(repo, *args):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=repo, check=True,
                    capture_output=True)
 
 
-@pytest.mark.parametrize(("base", "files", "said"), [
-    ("base", " ".join(sorted(["tests/test_plain.py", *GUARDS])), "selected tests only: 3 of 10 test files"),
-    ("no-such-ref", "", "all tests: the choice failed: RuntimeError")], ids=["from the diff", "it cannot be made"])
+@pytest.mark.parametrize(("base", "files", "said", "one_job"), [
+    ("base", " ".join(sorted(["tests/test_plain.py", *GUARDS])), "selected tests only: 3 of 10 test files", "true"),
+    ("no-such-ref", "", "all tests: the choice failed: RuntimeError", "false")],
+    ids=["from the diff", "it cannot be made"])
 def test_the_job_gets_the_files_and_one_line_that_says_what_runs(repo, tmp_path_factory, monkeypatch, base, files,
-                                                                 said):
+                                                                 said, one_job):
     git(repo, "init", "-q", "-b", "base")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "one")
@@ -144,5 +160,5 @@ def test_the_job_gets_the_files_and_one_line_that_says_what_runs(repo, tmp_path_
 
     assert ci_select.main(["--base", base, "--repo", str(repo)]) == 0
 
-    assert (out / "output").read_text() == f"files={files}\npicked={said}\n"
+    assert (out / "output").read_text() == f"files={files}\npicked={said}\none_job={one_job}\n"
     assert (out / "summary").read_text() == said + "\n"

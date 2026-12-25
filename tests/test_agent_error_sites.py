@@ -227,6 +227,8 @@ def test_a_failed_render_gives_no_path_in_the_tool_result_or_the_audit(flow, mon
     monkeypatch.setattr(render, "render_png", fail)
     service = flow.c.app.state.flow
     with service.conn() as c:
+        c.execute("UPDATE project SET current_phase = 'design' WHERE id = 'demo'")  # screens are written only in Design
+        c.commit()
         p = service.project(c, "demo")
         written = design.write_mockup(c, service.bus, p, "home", "<p>hi</p>", actor_type="agent", actor_id="a")
         again = design.rerender(c, service.bus, p, written["version"], actor_id="a")

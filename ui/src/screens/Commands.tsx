@@ -68,7 +68,6 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
     <>
       <h2 className="sec">{ACCEPTED} <small>{d.accepted.length} in use</small></h2>
       <section className="card stack cmds" aria-label={ACCEPTED} tabIndex={-1}>
-        {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not removed." />}
         {d.accepted.map((c) => {
           const unchanged = asked?.name === c.name && same([asked.argv, asked.value], [c.argv, c.value])
@@ -84,10 +83,10 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
               <div className="note">Without it, agent shell commands may reach the built-in list: PyPI, npm and GitHub.</div>}
             {asked && unchanged
               ? <div className="row wrap cmd-act">
-                  <button className="btn btn-go" disabled={act.busy || !!d.blocked} onClick={() => remove(asked)}>Yes, remove {title(c.name)}</button>
+                  <button className="btn btn-go" disabled={act.busy} onClick={() => remove(asked)}>Yes, remove {title(c.name)}</button>
                   <button className="btn btn-line" disabled={act.busy} onClick={() => setAsked(null)}>Keep {title(c.name)}</button>
                 </div>
-              : <button className="btn btn-line cmd-act" disabled={act.busy || !!d.blocked} onClick={() => setAsked(c)}>Remove {title(c.name)}</button>}
+              : <button className="btn btn-line cmd-act" disabled={act.busy} onClick={() => setAsked(c)}>Remove {title(c.name)}</button>}
           </div>
           )
         })}
@@ -128,7 +127,6 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
       {review && <>
       <h2 className="sec">{TO_REVIEW} <small>{d.proposals.length} proposed</small></h2>
       <section className="card stack cmds" aria-label={TO_REVIEW} tabIndex={-1}>
-        {d.blocked && <div className="errbox"><Icon name="alert" /><div>{d.blocked}</div></div>}
         {act.error && <ErrorBox error={act.error} what="Not saved." />}
         {inForce && <div className="note" role="status">Saved {title(saved.name)}.</div>}
         {d.proposals.map((latest) => {
@@ -157,7 +155,7 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
               <Exact text={p.reason} />
             </div>
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
-            <button className="btn btn-go cmd-act" disabled={act.busy || !!d.blocked || changed || !!latest.problem} onClick={() => adopt(p)}>
+            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
             </button>
           </div>
