@@ -73,6 +73,7 @@ export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
+  github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {
   /** The line to show while the person's stop holds. */
@@ -187,7 +188,7 @@ export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: nu
 
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
-  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null
+  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null; warning?: string | null
   totals: { pass: number; fail: number; not_run: number }; scenarios?: ScenarioView[]
 }
 export interface SpecReviewItem {
@@ -239,7 +240,7 @@ export interface DesignVersion {
   version: number; accepted: boolean; created_at: string; screens: DesignScreen[]; comments_open: number; comments_total: number
   feasibility?: { verdict: string; notes: string } | null
 }
-export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[] }
+export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null }
 export interface DesignComment { uid: string; screen: string; x: number; y: number; text: string; status: string; version: number; author?: string }
 export interface ProjectType { id: string; name: string; description: string }
 export interface CreateProjectBody {
@@ -269,9 +270,11 @@ export const api = {
   savePrompt: (pid: string, kind: PromptKind, id: string, b: { text: string; base: string; reason: string }) => put<PromptView>(promptPath(pid, kind, id), b),
   projectTypes: () => get<ProjectType[]>('/v1/project-types'),
   next: (pid: string) => get<Next>(`${P(pid)}/next`),
+  lookAtGithub: (pid: string) => post<{ outcome: string; code: string; text: string }>(`${P(pid)}/github-main/look`, {}),
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
+  retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
