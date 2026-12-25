@@ -1,6 +1,9 @@
+import asyncio
+import inspect
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -73,6 +76,47 @@ def _client_on_loopback():
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(TestClient, "__init__", init)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")  # session: also sees a server that a module fixture starts
+def one_event_loop():
+    """While a TestClient is open (`with client:`) or a uvicorn server serves in a thread, the app lives on that loop. A
+    test that runs a second loop leaves the app's background work on a loop that closes, and the server stop then fails
+    at random. Such a call fails here."""
+    import uvicorn
+    from fastapi.testclient import TestClient
+    enter, leave, serve, apps = TestClient.__enter__, TestClient.__exit__, uvicorn.Server.serve, []
+
+    async def serving(self, sockets=None):
+        apps.append(self)
+        try:
+            await serve(self, sockets)
+        finally:
+            apps.remove(self)
+
+    def guarded(real, through):  # `through`: the file between the caller and `real` that does not count
+        def run(self, main, **kw):
+            frame = sys._getframe(1)
+            while frame.f_code.co_filename == through:
+                frame = frame.f_back
+            if apps and Path(frame.f_code.co_filename).is_relative_to(Path(__file__).parent):
+                if inspect.iscoroutine(main):
+                    main.close()
+                raise AssertionError(
+                    f"{frame.f_code.co_filename}:{frame.f_lineno} runs a second event loop while an app runs. Run it on "
+                    "the app's loop: client.portal.call(func, *args), or for a server in a thread "
+                    "asyncio.run_coroutine_threadsafe(coro, its_loop).result()")
+            return real(self, main, **kw)
+        return run
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TestClient, "__enter__", lambda self: (enter(self), apps.append(self))[0])
+        patch.setattr(TestClient, "__exit__", lambda self, *a: (apps.remove(self), leave(self, *a))[1])
+        patch.setattr(uvicorn.Server, "serve", serving)
+        patch.setattr(asyncio.Runner, "run", guarded(asyncio.Runner.run, asyncio.runners.__file__))  # asyncio.run too
+        loop = asyncio.BaseEventLoop
+        patch.setattr(loop, "run_until_complete", guarded(loop.run_until_complete, None))
         yield
 
 
