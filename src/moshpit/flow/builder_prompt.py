@@ -15,9 +15,19 @@ from moshpit.privacy import scrub_paths
 MAX_FINDINGS_CHARS = 8000
 MAX_SCENARIOS_CHARS = 4000
 MAX_SUMMARY_CHARS = 500
-MERGE_MAIN = ("Before you work: run `git merge origin/main` in your branch, fix any conflicts, then go on. "
-              "Your branch may be behind main.")
+
+def merge_main(main: str) -> str:
+    """The line of a later start. The local main: moshpit keeps it current, and agents never fetch."""
+    return (f"Before you work: merge {main} into your branch, do not rebase: run `git merge {main}`, fix any "
+            f"conflicts, then go on. Your branch may be behind {main}.")
+
 _ORDER = {"blocking": 0, "should-fix": 1, "nit": 2, "advisory": 3}
+
+
+def update_hint(main: str) -> str:
+    """The line of a first build. A project's own copy of the rules may still say to rebase."""
+    return (f"To bring your branch up to date, merge {main} into your branch, do not rebase: `git merge {main}`. "
+            "This holds over an older rule that says otherwise.")
 
 
 def _cut_lines(lines: list[str], limit: int) -> tuple[list[str], int]:
@@ -104,6 +114,7 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
         parts.append(decisions)
     if handoff:
         parts.append("You continue earlier work of another session. Its handoff note:\n\n" + handoff)
-    if reviewed or handoff or task.get("status") != "ready":
-        parts.append(MERGE_MAIN)
+    main = c.execute("SELECT main_branch FROM project WHERE id = ?", (pid,)).fetchone()["main_branch"]
+    later = reviewed or handoff or task.get("status") != "ready"
+    parts.append(merge_main(main) if later else update_hint(main))
     return "\n\n".join(parts)

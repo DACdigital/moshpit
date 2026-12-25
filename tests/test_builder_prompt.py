@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow.builder_prompt import MERGE_MAIN, builder_prompt
+from moshpit.flow.builder_prompt import builder_prompt, merge_main, update_hint
 from tests.run_env import Env
 
 HOME = str(Path.home()).rstrip("/")
@@ -82,13 +82,14 @@ def test_the_merge_line_is_given_to_every_start_but_the_first_build(env, status,
     tid = env.task(status=status)
     if reviewed:
         review(env, tid, "approve", "ok")
-    assert (MERGE_MAIN in prompt(env, tid, handoff=handoff)) is line
+    text = prompt(env, tid, handoff=handoff)
+    assert (merge_main("main") in text) is line and (update_hint("main") in text) is not line
 
 
 def test_a_note_alone_does_not_add_the_merge_line_to_a_first_build(env):
     tid = env.task(status="ready")
     text = prompt(env, tid, note="please hurry")
-    assert "please hurry" in text and MERGE_MAIN not in text
+    assert "please hurry" in text and merge_main("main") not in text
 
 
 def test_the_handoff_note_and_the_decisions_are_in_the_prompt(env):
