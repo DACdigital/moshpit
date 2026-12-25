@@ -202,6 +202,56 @@ def test_a_part_that_does_not_exist_is_an_error_and_not_a_pass(repo, capsys, val
     assert code == 2 and "PASS" not in out, out
 
 
+NESTED = (
+    "class Ledger:\n"                                   # 1
+    "    def _check(self, n):\n"                        # 2
+    "        if n < 0:\n"                               # 3
+    "            raise ValueError\n"                    # 4
+    "\n"
+    "    def _add(self, n):\n"
+    "        self._check(n)\n"
+    "\n"
+    "    def post(self, n):\n"
+    "        self._add(n)\n"
+    "\n"
+    "    def other(self):\n"
+    "        pass\n"
+)
+
+
+def test_a_private_function_is_named_with_those_that_lead_to_it():
+    assert guard_mutation.names_near(NESTED, 3) == {"Ledger", "_check", "_add", "post"}
+
+
+@pytest.mark.parametrize(("names", "expected"), [
+    ({"post", "Ledger"}, ["both", "often", "once"]),
+    ({"nowhere"}, ["both", "none", "often", "once", "spare"]),
+    (set(), ["both", "none", "often", "once", "spare"]),
+], ids=["ranked and cut", "no file mentions any", "no name"])
+def test_only_a_wide_list_is_cut_to_the_files_that_mention_the_guard_most(monkeypatch, names, expected):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", 3)
+    texts = {"both": "Ledger().post(1)", "none": "reposted()", "often": "post(); post()", "once": "post()",
+             "spare": "x"}
+
+    assert guard_mutation.narrow(sorted(texts), names, texts.__getitem__) == expected
+
+
+@pytest.mark.parametrize("cap", [1, 2])
+def test_a_survivor_of_a_cut_list_says_how_many_files_ran(repo, capsys, monkeypatch, cap):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
+    idle = "from calc import div\n\n\ndef test_{0}():\n    assert div(4, 2) == 2\n"
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_one.py": idle.format("one"),
+                  "tests/test_two.py": idle.format("two")})
+    run_git(repo, "branch", "-f", "main", "HEAD")  # the tests are not the branch's own
+    run_git(repo, "rm", "-q", "tests/test_calc.py")
+    commit(repo, {"src/calc.py": ONE_GUARD.replace('"b is zero"', '"zero"')})
+
+    code, out = check(repo, capsys)
+
+    survivor, = lines_of(out, "SURVIVED")
+    assert code == 1 and ("(1 of 2 further test files ran)" in survivor) is (cap == 1), out
+
+
 def test_without_time_left_nothing_runs_and_every_guard_is_named(repo, capsys):
     commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
     code, out = check(repo, capsys, "--max-seconds", "0")

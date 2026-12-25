@@ -20,7 +20,10 @@ How a guard is removed: the `raise` or `assert` statement, or the body statement
 
 Which tests run, nearest first, stopping at the first failure: the test functions the branch adds or changes, then
 tests/test_<module>.py of the guard's file (and tests/test_<module>_*.py), then the other files tools/select_tests.py
-picks (tests that import the guard's file or name it). No test at all: the guard is reported as NO TEST. Every mutant
+picks (tests that import the guard's file or name it). Of those other files at most FAR_CAP run: the ones that mention
+the guard's function or class most (for a private function, also the functions of its module that call it). When none
+mentions any, all of them run. A guard only a left-out file would catch is reported as surviving, never as caught; the
+report line says how many of the files ran. No test at all: the guard is reported as NO TEST. Every mutant
 runs on its own through scripts/test.sh; the file is restored between mutants. A failed test counts only if it passes
 in the same run on the unchanged copy (same files, same order); if it does not, the guard is "cannot mutate". The
 changed tests run first for every guard, so they may only add a catch: any other end of theirs is left to the later
@@ -75,6 +78,7 @@ TIMEOUT_MARK = "from pytest-timeout"  # in the message of a test that pytest-tim
 TIME_CAP = "not checked (time cap)"
 MAX_PARTS = 4  # parallel CI jobs
 GUARDS_PER_PART = 3  # fewer guards than this do not pay for another job's setup
+FAR_CAP = 12  # test files run for a guard besides the changed tests and the module's own files
 
 
 class ToolError(Exception):
@@ -257,11 +261,57 @@ def changed_tests(repo: Path, base: str) -> list[str]:
     return ids
 
 
-def stages(path: str, changed: list[str], related: list[str]) -> list[list[str]]:
-    """What to run for a guard of `path`, nearest first: the changed tests, the module's own files, the rest."""
+def names_near(source: str, line: int) -> set[str]:
+    """The names a test of the guard at `line` is likely to use: its function and class, and, while a function is
+    private, the functions of the module that use it."""
+    functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    names: set[str] = set()
+    inner: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    for node in ast.walk(ast.parse(source)):  # outer before inner
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        holds = node.lineno <= line <= (node.end_lineno or node.lineno)
+        if isinstance(node, ast.ClassDef):
+            if holds:
+                names.add(node.name)
+            continue
+        functions.append(node)
+        if holds:
+            inner = node
+    todo = [inner.name] if inner else []
+    while todo:
+        name = todo.pop()
+        if name in names:
+            continue
+        names.add(name)
+        if name.startswith("_"):
+            todo += [f.name for f in functions if any(
+                (isinstance(n, ast.Name) and n.id == name) or (isinstance(n, ast.Attribute) and n.attr == name)
+                for n in ast.walk(f))]
+    return {n for n in names if not n.startswith("__")}
+
+
+def narrow(files: list[str], names: set[str], read: Callable[[str], str]) -> list[str]:
+    """At most FAR_CAP of `files`: those that mention the most of `names`, then mention them most often. All of them
+    when they are few, or when none mentions any."""
+    if len(files) <= FAR_CAP or not names:
+        return files
+    word = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b")
+    found = {f: word.findall(read(f)) for f in files}
+    ranked = sorted((f for f in files if found[f]), key=lambda f: (-len(set(found[f])), -len(found[f]), f))
+    return ranked[:FAR_CAP] or files
+
+
+def stages(path: str, changed: list[str], related: list[str], names: set[str],
+           read: Callable[[str], str]) -> tuple[list[list[str]], str]:
+    """(what to run for a guard of `path`, nearest first: the changed tests, the module's own files, the rest; a note
+    when not all of the rest runs)."""
     stem = Path(path).stem
     own = [f for f in related if Path(f).name == f"test_{stem}.py" or Path(f).name.startswith(f"test_{stem}_")]
-    return [group for group in (changed, own, [f for f in related if f not in own]) if group]
+    far = [f for f in related if f not in own]
+    near = narrow(far, names, read)
+    note = f" ({len(near)} of {len(far)} further test files ran)" if len(near) < len(far) else ""
+    return [group for group in (changed, own, near) if group], note
 
 
 def read_body(args: argparse.Namespace) -> str:
@@ -558,11 +608,12 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                 continue
             if guard.path not in selected:
                 selected[guard.path] = select_tests.select(repo, [guard.path])
-            groups = stages(guard.path, changed, selected[guard.path])
+            original = sources[guard.path].decode("utf-8")
+            groups, left_out = stages(guard.path, changed, selected[guard.path], names_near(original, guard.line),
+                                      lambda f: (repo / f).read_text(encoding="utf-8", errors="replace"))
             if not groups:
                 survived(guard, "NO TEST", "no related test file")
                 continue
-            original = sources[guard.path].decode("utf-8")
             mutated = mutate(original, guard)
             if mutated is None:
                 say("cannot mutate", where, guard.text, "the removal does not parse")
@@ -578,7 +629,7 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                 verdict = found
                 break
             if verdict is None:
-                survived(guard, "SURVIVED", "no related test fails without it")
+                survived(guard, "SURVIVED", "no related test fails without it" + left_out)
             elif verdict[0] == "caught":
                 caught += 1
                 say("caught", where, guard.text)
