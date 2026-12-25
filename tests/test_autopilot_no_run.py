@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 import pytest
 from tests.fakes import result_msg
-from tests.test_autopilot_advance import advance, auto, designers, draws, flow  # noqa: F401
+from tests.test_autopilot_advance import MOCKUP, advance, auto, designers, draws, flow  # noqa: F401
 from tests.waiting import hold_open
 from tests.test_autopilot_failed_runs import crashes
 from tests.test_autopilot_turns import status, tries
@@ -121,3 +121,22 @@ def test_a_designer_that_writes_no_handoff_note_is_stopped_and_judged(auto, draw
     assert len(asked) == 3 and status(f) == "stopped"  # the prompt and two requests for the note
     assert len(tries(f)) == (0 if drawn else 1)
     assert bool(f.sql("SELECT 1 FROM audit_event WHERE action = 'design version finished'")) is drawn
+
+
+def test_done_after_every_save_was_refused_is_a_try_and_the_designer_starts_again(auto):
+    f = auto
+
+    async def blocked(client, text, tools):
+        with pytest.raises(Exception, match="screen id"):
+            await tools.design_write("Home Page", MOCKUP, "Home")
+        await tools.done("Blocked: no screens saved", [])
+
+    f.script.on["designer"] = blocked
+    advance(f)
+    over(f)
+    assert f.sql("SELECT status FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')"
+                 )[0]["status"] == "finished"
+    assert tries(f) == ["the designer's turn ended without a screen"]
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'design version finished'") == []
+    advance(f)
+    assert designers(f) == 2
