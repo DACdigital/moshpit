@@ -21,7 +21,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
@@ -186,6 +186,7 @@ class FlowService:
         self._post_locks: dict[tuple[str, str], list] = {}  # (project, task) -> [post lock, users]; pruned when the last user leaves
         self._po_restarts: dict[tuple[str, str], int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
+        self.step_locks: dict[str, asyncio.Lock] = {}  # autopilot.lock, per project
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -996,7 +997,22 @@ class FlowService:
             design._ensure_row(c, pid, v or 1)
             c.commit()
             prompt = self.designer_prompt(c, p, version=v or 1)
-        return await self._start(pid, "designer", prompt)
+        run = await self._start(pid, "designer", prompt)
+        self._note_design_start(pid)
+        return run
+
+    def _note_design_start(self, pid: str) -> None:
+        if not stops.asked():
+            return
+        with self.conn() as c:
+            autopilot.person_started_design(c, pid, self.actor)
+            c.commit()
+
+    def tell_lead_gave_up(self, pid: str, step: str, reason: str) -> None:
+        """The one notice to the lead that moshpit stopped trying a step of the autonomous flow."""
+        what = {"design": "the design", "design_gate": "the design gate"}.get(step, step)
+        self._bg(self._ask_lead(pid, f"moshpit stopped trying {what}: {reason}. It waits for the person's start."),
+                 "autopilot notice", pid)
 
     def on_design_turn_end(self, pid: str, run_id: str) -> None:
         """A designer turn ended on its own: in an autonomous project the latest version, if screens were written
@@ -1136,6 +1152,7 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         if run_id is None:
             raise GateError(409, "TURN_RUNNING", "the designer is still working; try again in a moment")
+        self._note_design_start(pid)
         return {"version": new, "run_id": run_id, "comments_sent": len(open_c)}
 
     def _next_version(self, pid: str) -> int:

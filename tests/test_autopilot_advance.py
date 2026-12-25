@@ -7,6 +7,7 @@ import threading
 
 import pytest
 
+from moshpit import stops
 from moshpit.flow import autopilot
 from moshpit.workers.base import AuthStatus
 from tests.flow_env import MOCKUP, make_api
@@ -85,6 +86,7 @@ def test_it_starts_the_designer_once(auto):
     advance(f)  # the live designer waits: no second run, and no failed try
     assert designers(f) == 1
     assert rows(f, "autopilot gave up") == []
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'started design'") == []  # not a person's start
 
 
 def test_two_calls_at_once_start_one_designer(auto):
@@ -143,7 +145,7 @@ def test_nothing_is_started(auto, monkeypatch, hold):
     elif hold == "killed":
         assert f.c.post("/v1/stop-all").status_code == 200
     elif hold == "dispatch paused":
-        f.ok(f.post("/build/dispatcher/pause"))
+        f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
     elif hold == "designer stopped":
         advance(f)
         idle(f)
@@ -200,13 +202,8 @@ def test_a_run_that_fails_to_start_is_a_try(auto):
         return AuthStatus(False, None, "not logged in")
 
     mgr.auth_check, mgr.adapter.check = True, refused
-    for _ in range(3):
+    for _ in range(4):
         advance(f)
-        f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "autonomous"}))
-        with f.c.app.state.flow.conn() as c:  # a failed seat login pauses the agent: free it for the next try
-            c.execute("UPDATE agent SET status = 'idle' WHERE project_id = 'demo' AND role_id = 'designer'")
-            c.commit()
-    advance(f)
     assert designers(f) == 3
     assert [(s, d["tries"]) for s, d in rows(f, "autopilot gave up")] == [("design", 3)]
 
@@ -232,3 +229,119 @@ def test_a_gate_that_cannot_be_raised_stops_at_once(auto):
     advance(f)
     assert [(s, d["tries"]) for s, d in rows(f, "autopilot gave up")] == [("design_gate", 0)]
     assert gates(f) == []
+
+
+def status(f, step):
+    with f.c.app.state.flow.conn() as c:
+        return autopilot.held(c, "demo", step)
+
+
+@pytest.mark.parametrize("gate, decider, held", [
+    ("open", None, False), ("rejected", "lead", False), ("rejected", "human", True), ("withdrawn", None, True),
+    ("reversed", "lead", True), ("approved", "lead", True), ("phase reopened", None, True)])
+def test_who_holds_the_design_steps(auto, gate, decider, held):
+    f = auto
+    f.script.on["designer"] = draws
+    advance(f)
+    idle(f)
+    advance(f)
+    with f.c.app.state.flow.conn() as c:
+        if gate == "phase reopened":
+            c.execute("UPDATE phase SET status = 'reopened' WHERE project_id = 'demo' AND id = 'design'")
+        else:
+            c.execute("UPDATE approval SET status = ?, decider_kind = ? WHERE project_id = 'demo' AND gate = 'phase'"
+                      " AND json_extract(payload, '$.phase_id') = 'design'", (gate, decider))
+        c.commit()
+    assert bool(status(f, "design")) == bool(status(f, "design_gate")) == held
+
+
+def test_a_kill_holds_a_project_with_no_designer_agent(auto):
+    f = auto
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND role_id = 'designer'")
+        c.commit()
+    assert f.c.post("/v1/stop-all").status_code == 200
+    advance(f)
+    assert rows(f, "autopilot gave up") == []
+
+
+def test_a_call_inside_a_persons_request_is_not_the_persons_start(auto):
+    f = auto
+    flow = f.c.app.state.flow
+
+    async def inside():
+        with stops.by_person():
+            await autopilot.advance(flow, "demo")
+
+    f.c.portal.call(inside)
+    assert designers(f) == 1
+    assert f.sql("SELECT 1 FROM audit_event WHERE action = 'started design'") == []
+
+
+def test_no_gate_while_the_designer_works_on_a_finished_version(auto):
+    f = auto
+    release, turns = threading.Event(), []
+
+    async def twice(client, text, tools):
+        turns.append(text)
+        if len(turns) == 1:
+            await draws(client, text, tools)
+        else:
+            await hold_open(release)
+
+    f.script.on["designer"] = twice
+    advance(f)
+    idle(f)
+    run = f.sql("SELECT id FROM run WHERE agent_id = (SELECT id FROM agent WHERE role_id = 'designer')")[0]["id"]
+    f.ok(f.post(f"/runs/{run}/messages", {"text": "bigger"}), 202)
+    f.until(lambda: len(turns) == 2, "second turn")
+    try:
+        advance(f)
+        assert gates(f) == []
+    finally:
+        release.set()
+
+
+def test_nothing_happens_while_the_server_stops(auto):
+    f = auto
+    f.c.portal.call(f.c.app.state.runs.stop_all)
+    advance(f)
+    assert designers(f) == 0
+    assert rows(f, "autopilot gave up") == []
+
+
+def test_the_reason_is_one_short_line_without_the_home_folder(auto, tmp_path, monkeypatch):
+    f = auto
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with f.c.app.state.flow.conn() as c:
+        for i in range(3):
+            autopilot.try_failed(c, "demo", "design", f"A-03.{i}", f"broke\nin {tmp_path}/x " + "y" * 400)
+        c.commit()
+    advance(f)
+    reason = rows(f, "autopilot gave up")[0][1]["reason"]
+    assert reason.startswith("broke in ~/x ") and len(reason) == 300
+
+
+def test_a_persons_change_request_counts_the_tries_anew(auto):
+    f = auto
+    f.script.on["designer"] = draws
+    advance(f)
+    idle(f)
+    failed_tries(f, 3)
+    f.ok(f.post("/design/request-changes", {"note": "bigger"}), 201)
+    with f.c.app.state.flow.conn() as c:
+        assert autopilot.tries(c, "demo", "design") == 0
+
+
+def test_a_persons_approve_clears_a_gate_give_up(auto):
+    f = auto
+    f.script.on["designer"] = draws
+    advance(f)
+    idle(f)
+    with f.c.app.state.flow.conn() as c:
+        set_rules(c, "demo", ("phase", "deny", None, None), autonomy="autonomous")
+    advance(f)
+    with f.c.app.state.flow.conn() as c:
+        set_rules(c, "demo", ("phase", "human", None, None), autonomy="autonomous")
+    f.ok(f.post("/design/approve"), 201)
+    assert rows(f, "autopilot give-up cleared") == [("design_gate", {})]

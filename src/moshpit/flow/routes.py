@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, design, discovery, plan, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, plan, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
@@ -302,7 +302,9 @@ def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
 
 @router.post("/design/start", status_code=201, dependencies=PERSON)
 async def start_design(pid: str, request: Request):
-    return await _flow(request).start_design(pid)
+    flow = _flow(request)
+    async with autopilot.lock(flow, pid):
+        return await flow.start_design(pid)
 
 
 @router.get("/design")
@@ -348,13 +350,18 @@ def patch_comment(pid: str, uid: str, body: CommentStatus, request: Request, c: 
 @router.post("/design/request-changes", status_code=201, dependencies=PERSON)
 async def request_changes(pid: str, request: Request, body: ChangeRequest | None = None):
     """Send the open comments to the designer and start the next version."""
-    return await _flow(request).request_changes(pid, body.note if body else None)
+    flow = _flow(request)
+    async with autopilot.lock(flow, pid):
+        return await flow.request_changes(pid, body.note if body else None)
 
 
 @router.post("/design/approve", status_code=201)
 def approve_design(pid: str, request: Request, body: ApproveDesign | None = None, c: sqlite3.Connection = Conn):
     """Raise the phase exit gate of Design for a version (default: the latest)."""
-    return _flow(request).approve_design(c, pid, body.version if body else None)
+    out = _flow(request).approve_design(c, pid, body.version if body else None)
+    autopilot.clear(c, pid, "design_gate")
+    c.commit()
+    return out
 
 
 # Build --------------------------------------------------------------------------------------
@@ -366,7 +373,9 @@ class PlanNote(BaseModel):
 @router.post("/planning/start", status_code=201, dependencies=PERSON)
 async def start_planning(pid: str, request: Request, body: PlanNote | None = None):
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
-    return await _flow(request).start_planning(pid, note=body.note if body else None)
+    flow = _flow(request)
+    async with autopilot.lock(flow, pid):
+        return await flow.start_planning(pid, note=body.note if body else None)
 
 
 @router.put("/roadmap/{kind}/{target}/after")
