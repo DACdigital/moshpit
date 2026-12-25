@@ -191,3 +191,11 @@ def test_a_role_file_that_is_not_loaded_yet_is_refused(api):  # noqa: F811
 def test_a_damaged_role_file_is_refused(api, text):  # noqa: F811
     in_repo(api, text)
     assert code(lambda: propose(api)) == "ROLE_UNREADABLE"
+
+
+def test_a_whole_role_below_other_text_is_refused(api):  # noqa: F811
+    text = propose(api)["text"]
+    in_repo(api, text)
+    assert api.post("/v1/projects/demo/sync").status_code == 200
+    in_repo(api, f"x\n{text}")
+    assert code(lambda: propose(api, purpose="Other.")) == "ROLE_UNREADABLE"
