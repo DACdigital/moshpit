@@ -1,11 +1,13 @@
 """GitHub's main brings a change of the project's setup: one card, that only a person may decide, for exactly one commit.
 The server is a local bare repo behind a fake ssh; the app, the mirror and the project repo are real. Keys are FAKE."""
 
+import json
+import sqlite3
 from itertools import product
 
 import pytest
 
-from moshpit import gitsafe
+from moshpit import db, gitsafe
 from moshpit.flow import github_main
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
@@ -184,7 +186,181 @@ def test_a_rejected_commit_stays_out_and_does_not_ask_again(k):
     assert k.card()["payload"]["github_main"] == sha
 
 
+def test_a_rejected_commit_says_what_a_person_can_do(k):
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    k.decide(k.card(), "reject", note="no")
+    assert "push another commit to GitHub's main, or merge it in the project repo yourself" in one(k.page())
+
+
+def test_a_new_commit_with_the_rejected_change_asks_again(k):
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    k.decide(k.card(), "reject", note="no")
+    sha = k.on_github("a.txt", "a\n")
+    k.look_now()
+    assert k.card()["payload"]["github_main"] == sha
+
+
+def test_a_withdrawn_card_comes_back_at_the_next_look_and_not_before(k):
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    old = k.card()
+    k.decide(old, "withdraw")
+    assert k.cards() == []
+    k.look_now()
+    assert k.card()["id"] != old["id"]
+
+
+def by_hand(k, payload, **kw):
+    with k.flow.conn() as c:
+        return approvals.raise_gate(c, None, "demo", "merge", "Harmless", payload=payload, **kw).approval
+
+
+@pytest.mark.parametrize("name", [SETUP, "package.json"])
+@pytest.mark.parametrize("lacks", ["files", "text"])
+@pytest.mark.parametrize("outcome", ["approve", "reject"])
+def test_a_card_that_does_not_show_the_change_decides_nothing(k, name, lacks, outcome):
+    """Only moshpit's own card counts, with everything it shows."""
+    k.on_github(name, "{}\n")
+    k.look_now()
+    real, before = k.card(), k.main()
+    k.decide(real, "withdraw")
+    other = {x: v for x, v in real["payload"].items() if x in ("github_main", "github_digest", "head")}
+    if lacks == "text":
+        other = real["payload"] | {"note": "nothing to see"}
+    card = by_hand(k, other)
+    k.f.ok(k.f.decide(card["id"], outcome, note="x"))
+    k.idle()
+    assert k.main() == before and k.card()["payload"] == real["payload"]
+
+
+def test_a_card_stays_when_the_projects_main_gets_an_unrelated_commit(k):
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    card = k.card()
+    (k.f.repo / "mine.txt").write_text("x\n")
+    k.f.git("add", "mine.txt")
+    k.f.git("commit", "-q", "-m", "a person's own work")
+    k.look_now()
+    assert k.card()["id"] == card["id"] and k.cards("withdrawn") == []
+
+
+# ---------------------------------------------------------------- how a card closes
+
+
+def taken_by_hand(k):
+    run_git(k.f.repo, "fetch", "-q", str(k.server), "main")
+    run_git(k.f.repo, "merge", "-q", "--no-edit", "FETCH_HEAD")
+
+
+def conflict(k):
+    (k.f.repo / SETUP).write_text('{"mine": 1}\n')
+    k.f.git("add", SETUP)
+    k.f.git("commit", "-q", "-m", "a person's own setup")
+
+
+def moshpits_folder(k):
+    (k.dir / "there" / ".worktrees").mkdir()
+    k.on_github(".worktrees/a.txt", "a\n")
+
+
+def switched_off(k):
+    with k.flow.conn() as c:
+        c.execute("UPDATE project SET autonomy = 'supervised'")
+        c.commit()
+
+
+CLOSES = {"SAME": taken_by_hand, "CONFLICT": conflict, "MERGE_HYGIENE": moshpits_folder, None: switched_off}
+
+
+@pytest.mark.parametrize("code", CLOSES)
+def test_a_card_that_a_yes_would_not_help_is_closed(k, code):
+    other = by_hand(k, {"dependency_files": ["package.json"]})  # another merge card without a task
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    card = k.card()
+    CLOSES[code](k)
+    k.look_now()
+    assert k.cards() == [] and [c["id"] for c in k.cards("withdrawn")] == [card["id"]]
+    assert [c["id"] for c in k.f.approvals("merge", "open")] == [other["id"]]
+    if code:
+        assert json.loads(k.f.sql("SELECT detail FROM audit_event WHERE action = 'github main' ORDER BY rowid DESC")[0]["detail"])["code"] == code
+
+
+@pytest.mark.parametrize("closes", ["conflict", "another change", "off"])
+def test_a_yes_cannot_land_while_the_card_is_being_closed(k, monkeypatch, closes):
+    """Else the yes would be written over."""
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    withdraw, locked = approvals.withdraw_github_main, []
+
+    def closing(conn, *args, **kw):  # the lock is there before the open card is looked up
+        with db.connect(k.flow.db_path) as other:
+            other.execute("PRAGMA busy_timeout = 0")
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                locked.append(False)
+            except sqlite3.OperationalError:
+                locked.append(True)
+        return withdraw(conn, *args, **kw)
+    monkeypatch.setattr(approvals, "withdraw_github_main", closing)
+    {"conflict": conflict, "another change": lambda k: k.on_github(SETUP, '{"x": 1}\n'), "off": switched_off}[closes](k)
+    k.look_now()
+    assert locked == [True] and len(k.cards("withdrawn")) == 1
+
+
+def test_a_yes_that_landed_before_the_close_stays(k, monkeypatch):
+    """The look found a conflict; the person says yes before the look closes the card."""
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    card, join = k.card(), github_main._join
+    conflict(k)
+
+    def late(*args):
+        try:
+            return join(*args)
+        finally:
+            monkeypatch.setattr(github_main, "_join", join)
+            k.f.ok(k.f.decide(card["id"]))
+    monkeypatch.setattr(github_main, "_join", late)
+    k.look_now()
+    k.idle()
+    assert [c["id"] for c in k.cards("approved")] == [card["id"]] and k.cards("withdrawn") == []
+
+
+def test_an_open_page_hears_of_each_card(k, monkeypatch):
+    seen, publish = [], k.flow.bus.publish
+    monkeypatch.setattr(k.flow.bus, "publish", lambda e: (seen.append((e.get("event"), e.get("approval_id"), e.get("status"))), publish(e)))
+    k.on_github(SETUP, "{}\n")
+    k.look_now()
+    first = k.card()["id"]
+    k.on_github(SETUP, '{"x": 1}\n')
+    k.look_now()
+    second = k.card()["id"]
+    conflict(k)
+    k.look_now()
+    assert [e for e in seen if e[1] in (first, second)] == [
+        ("created", first, "open"), ("decided", first, "withdrawn"), ("created", second, "open"), ("decided", second, "withdrawn")]
+
+
 # ---------------------------------------------------------------- dependency files
+
+
+def test_the_names_on_the_card_are_plain_and_few(k):
+    folder = k.dir / "there" / "x\n\u202egnp"
+    for n in range(30):
+        (folder / str(n)).mkdir(parents=True)
+        (folder / str(n) / "package.json").write_text("{}\n")
+    k.on_github("a.txt", "a\n")
+    k.look_now()
+    card = k.card()
+    names = card["payload"]["dependency_files"]
+    assert len(names) == 21 and names[-1] == "and 10 more" and names[0].startswith("x??gnp/")
+    assert "and 10 more" in one(k.page()) and "and 1 more" not in one(k.page())
+    before = k.main()
+    k.decide(card)
+    assert k.main() != before and k.page() == []
 
 
 def test_a_dependency_file_raises_the_card_and_a_yes_takes_it(k):

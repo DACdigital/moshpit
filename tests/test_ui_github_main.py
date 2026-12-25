@@ -55,3 +55,38 @@ def test_a_card_about_dependencies_names_the_files_and_where_to_read_them(browse
     finally:
         close_page(page)
         conn.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_reject_dialog_says_what_a_no_does(browser, app_url, tmp_path, width):  # noqa: F811
+    base_url, _ = app_url
+    conn = db.connect(tmp_path / "m.db")
+    approvals.raise_gate(conn, None, DEMO_ID, "merge", TITLE, payload={
+        "github_main": SHA, "head": SHA, "main_head": "b" * 40, "github_digest": "d", "dependency_files": ["package.json"]})
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
+        page.locator("article", has_text=TITLE).get_by_role("button", name="Reject").click()
+        page.get_by_text("moshpit does not ask again for the same commit").wait_for()
+        assert page.get_by_text("The agent gets your note").count() == 0
+    finally:
+        close_page(page)
+        conn.close()
+
+
+def test_a_task_card_shows_the_cleaned_names_only(browser, app_url, tmp_path):  # noqa: F811
+    base_url, _ = app_url
+    conn = db.connect(tmp_path / "m.db")
+    title = "Merge a task with dependencies"
+    approvals.raise_gate(conn, None, DEMO_ID, "merge", title, payload={
+        "branch": "task/x", "head": SHA, "dependency_files": ["raw\nname/package.json"],
+        "dependencies_shown": ["raw?name/package.json"]})
+    page = browser.new_page(viewport={"width": 390, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
+        card = page.locator("article", has_text=title)
+        card.get_by_text("raw?name/package.json").wait_for()
+        assert "raw\nname" not in card.inner_text() and "on the branch task/x" in card.inner_text()
+    finally:
+        close_page(page)
+        conn.close()
