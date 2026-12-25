@@ -249,7 +249,7 @@ jobs:
     # runner's own git; this job pins the range. A skipped test would hide a git difference, so the `git matrix` job
     # fails on any skipped test that ALLOWED_SKIPS does not list exactly (one "node id: reason" entry per skip).
     name: git matrix part (${{ matrix.git }}, ${{ matrix.part }})
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || github.head_ref == 'develop/probe-root-container'
     # The job runs in an ubuntu:24.04 container: the runner image's own PATH git is newer than 2.43.
     runs-on: ubuntu-24.04
     container:
