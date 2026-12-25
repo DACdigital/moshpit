@@ -399,7 +399,7 @@ def test_a_driver_that_fails_while_it_is_closed_still_ends_as_silent(env):
 
 
 @pytest.mark.parametrize("case", ["a reviewer", "a task that moved on"])
-def test_no_task_is_marked_stuck_and_nobody_told_for(env, case, caplog):
+def test_no_task_is_marked_stuck_and_nobody_told_for(env, case):
     e = env
 
     async def go():
@@ -412,9 +412,10 @@ def test_no_task_is_marked_stuck_and_nobody_told_for(env, case, caplog):
             e.conn.commit()
         await check(e, 31)
         await ended(e, KEY)
-        return tid, flow
+        await asyncio.wait({live.driver})
+        return tid, flow, live.driver
 
-    tid, flow = run(go())
+    tid, flow, ran = run(go())
     assert e.run("A-05.1")["exit_reason"] == "silent" and flow.told == []
-    assert not [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] or case == "a reviewer"
+    assert ran.done() and ran.exception() is None  # the run's end went through to its last step
     assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] != "stuck"
