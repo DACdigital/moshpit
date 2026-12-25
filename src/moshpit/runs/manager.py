@@ -2407,8 +2407,6 @@ class RunManager:
             self._fill_from_transcript(live)
             if live.local:
                 self._meter_local(live)
-            with self._db() as c:  # last: the recovered calls and usage are in by now
-                run_time_store.store(c, live.project_id, live.run_id)
         except Exception as ex:  # the log stays as it is; ending the run matters more
             print(f"moshpit: transcript check of {live.run_id} failed: {type(ex).__name__}: {ex}", file=sys.stderr)
         if reason == "handoff" and live.successor:
@@ -2428,7 +2426,16 @@ class RunManager:
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         if live.lead:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
+        try:  # late: every recovered call is in, and no step above waits for it
+            await asyncio.to_thread(self._store_time, live.project_id, live.run_id)
+        except Exception as ex:  # the first read fills it in
+            print(f"moshpit: time split of {live.run_id} not stored: {type(ex).__name__}: {ex}", file=sys.stderr)
         await self._drain()
+
+    def _store_time(self, pid: str, run_id: str) -> None:
+        """For a thread: a long run takes seconds to split."""
+        with self._db() as c:
+            run_time_store.store(c, pid, run_id)
 
     async def _stick_failed_start(self, live: _Live) -> None:
         """The run crashed before its first event: its task leaves building (see `_stick_task`)."""
