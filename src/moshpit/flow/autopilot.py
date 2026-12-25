@@ -64,7 +64,7 @@ async def _design(flow: "FlowService", pid: str) -> None:
     if count >= TRIES:
         give_up(flow, pid, step, reason, count)
         return
-    if run := flow.live_run(pid, "designer"):  # left open, such as from before the switch to autonomous
+    if rejected and (run := flow.live_run(pid, "designer")):  # left open from before the switch to autonomous
         await flow._stop_designer(pid, run)
         await flow._wait_run_end(pid, run)
     try:

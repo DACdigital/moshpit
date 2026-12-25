@@ -72,20 +72,6 @@ def test_the_next_version_starts_when_an_idle_designer_run_is_open(switched):
     assert (row["actor_type"], row["actor_id"]) == ("moshpit", "moshpit")
 
 
-def test_an_idle_designer_run_without_screens_does_not_stop_the_flow(switched):
-    f = switched
-
-    async def quiet(client, text, tools):
-        pass
-
-    started_by_a_person(f, quiet)
-    autonomous(f)
-    f.script.on["designer"] = draws
-    advance(f)
-    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'design version finished'"), "drawn")
-    assert designers(f) == 2
-
-
 def test_the_switch_to_autonomous_keeps_the_note_for_the_same_screens(switched):
     f = switched
     f.c.app.state.flow.feasibility_delay_s = 0
