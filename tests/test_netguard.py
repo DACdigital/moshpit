@@ -157,7 +157,8 @@ def test_a_url_with_an_address_is_told_without_a_lookup():
         asked.append(host)
         return await answers(ELSEWHERE)(host, port)
 
-    assert [url_refusal(f"https://{host}/", resolve) for host in (ELSEWHERE, "[2001:db8::1]")] == [None, None]
+    hosts = (ELSEWHERE, f"{ELSEWHERE}.", "[2001:db8::1]")
+    assert [url_refusal(f"https://{host}/", resolve) for host in hosts] == [None, None, None]
     assert asked == []
 
 
