@@ -236,6 +236,18 @@ def test_a_card_that_does_not_show_the_change_decides_nothing(k, name, lacks, ou
     assert k.main() == before and k.card()["payload"] == real["payload"]
 
 
+@pytest.mark.parametrize(("name", "key"), [(SETUP, "config_changed"), ("package.json", "dependency_files")])
+@pytest.mark.parametrize("other_commit", [False, True])
+def test_a_request_cannot_raise_a_merge_card(k, name, key, other_commit):
+    """The names of files in a card a person approved count later, so only moshpit writes them."""
+    before, sha = k.main(), k.on_github(name, "{}\n")
+    payload = {"head": sha, key: [name], **({"github_main": "a" * 40} if other_commit else {})}
+    r = k.f.post("/approvals", {"gate": "merge", "title": "Harmless", "payload": payload})
+    assert r.status_code in (404, 405) and k.f.approvals("merge") == []
+    k.look_now()
+    assert k.main() == before and k.card()["payload"][key] == [name]
+
+
 def test_a_card_stays_when_the_projects_main_gets_an_unrelated_commit(k):
     k.on_github(SETUP, "{}\n")
     k.look_now()
