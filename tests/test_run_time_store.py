@@ -122,7 +122,7 @@ def test_an_accepted_project_command_counts_as_tests(env):
     assert stored(env, "r") == [(10, "thinking"), (20, "tests")]
 
 
-def test_a_failure_while_storing_ends_the_run_and_starts_the_next(env, monkeypatch):
+def test_a_failure_while_storing_ends_the_run_and_starts_the_next(env, monkeypatch, capsys):
     env.sdk.behavior = finish_behavior()
     env.conn.execute("UPDATE project SET max_parallel_agents = 1")
     env.conn.commit()
@@ -138,6 +138,8 @@ def test_a_failure_while_storing_ends_the_run_and_starts_the_next(env, monkeypat
         assert second["state"] == "queued"
         await env.until(lambda: env.q("SELECT 1 FROM run WHERE agent_id = 'A-06' AND status = 'finished'"))
         assert env.run(first["id"])["status"] == "finished"
+        said: list[str] = []
+        await env.until(lambda: said.append(capsys.readouterr().err) or "time split of A-05.1 not stored" in "".join(said))
 
     asyncio.run(body())
 

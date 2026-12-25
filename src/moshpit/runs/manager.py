@@ -2369,6 +2369,10 @@ class RunManager:
                     on_end()
                 except Exception:  # the run has ended; a failing hook must not undo that
                     log.exception("run end hook failed after %s", live.run_id)
+        try:  # last, so the flow's hooks do not wait for it; every recovered call is in by now
+            await asyncio.to_thread(self._store_time, live.project_id, live.run_id)
+        except Exception as ex:  # the first read fills it in
+            print(f"moshpit: time split of {live.run_id} not stored: {type(ex).__name__}: {ex}", file=sys.stderr)
 
     async def _finish_steps(self, live: _Live) -> None:
         reason = live.exit_reason or "completed"
@@ -2426,10 +2430,6 @@ class RunManager:
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         if live.lead:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
-        try:  # late: every recovered call is in, and no step above waits for it
-            await asyncio.to_thread(self._store_time, live.project_id, live.run_id)
-        except Exception as ex:  # the first read fills it in
-            print(f"moshpit: time split of {live.run_id} not stored: {type(ex).__name__}: {ex}", file=sys.stderr)
         await self._drain()
 
     def _store_time(self, pid: str, run_id: str) -> None:
