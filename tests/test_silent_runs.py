@@ -74,7 +74,7 @@ def test_a_silent_run_says_since_when_and_stays_running(env):
     assert note == on_card and note.startswith("no sign of life since ")
 
 
-@pytest.mark.parametrize("wait", ["paused", "gate", "question", "po", "turn over", "usage limit"])
+@pytest.mark.parametrize("wait", ["paused", "gate", "question", "po", "turn over", "usage limit", "done", "ending", "exit reason"])
 def test_a_run_that_waits_is_not_silent(env, wait):
     e = env
 
@@ -90,11 +90,18 @@ def test_a_run_that_waits_is_not_silent(env, wait):
             live.po_wait.add("P-1")
         elif wait == "turn over":
             live.turn_active = False
+        elif wait == "done":
+            live.done = True
+        elif wait == "ending":
+            live.ending = True
+        elif wait == "exit reason":
+            live.exit_reason = "stopped"
         else:
             e.mgr.seats.setdefault(live.seat_key, {"windows": {}})["paused_until"] = e.now + 10 ** 6
         e.now += 500 * 60
         note = e.mgr.silent_note(live)
         live.asks.clear()
+        live.done, live.ending, live.exit_reason = False, False, None
         await cleanup(e)
         return note
 
@@ -171,6 +178,43 @@ def test_a_message_sent_to_the_run_starts_the_clock_new(env):
         e.mgr.adapter.send = send
         await e.mgr._send(live, "go on")
         e.mgr.adapter.send = real
+        note = e.mgr.silent_note(live)
+        await cleanup(e)
+        return note
+
+    assert run(go()) is None
+
+
+def test_a_turn_end_closes_the_calls_that_never_returned(env):
+    e = env
+
+    async def go():
+        _, live = await started(e)
+        await event(e, live, "tool_call", id="t1", name="Bash", input={})
+        await event(e, live, "turn_end", is_error=True)
+        live.turn_active = True  # the next turn
+        e.now += 16 * 60
+        note = e.mgr.silent_note(live)
+        await cleanup(e)
+        return note
+
+    note = run(go())
+    assert note and "Bash" not in note
+
+
+def test_the_clock_starts_new_when_a_usage_limit_is_over(env):
+    e = env
+
+    async def no_wait(seconds):
+        return None
+
+    async def go():
+        _, live = await started(e)
+        e.mgr._sleep = no_wait
+        live.paused = True
+        e.mgr.seats[live.seat_key] = {"windows": {}, "paused_until": e.now, "fails": 1}
+        e.now += 3600
+        await e.mgr._resume_seat(live.seat_key)
         note = e.mgr.silent_note(live)
         await cleanup(e)
         return note
