@@ -17,6 +17,7 @@ from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.test_github_main import a, g  # noqa: F401  (fixtures)
+from tests.test_post_guard import HOLDS
 from tests.test_push_caller import forge  # noqa: F401  (fixture)
 from tests.test_push_task import w  # noqa: F401  (fixture)
 
@@ -193,6 +194,17 @@ def test_autonomous_mode_switched_off_during_the_fetch_moves_nothing(g, monkeypa
     after(monkeypatch, mirror_remote, "fetch_main", lambda: g.sql("UPDATE project SET autonomy = 'supervised'"))
     g.on_github({"a.txt": "a\n"})
     assert g.take() is None and g.main() == g.first
+
+
+def test_with_autonomous_mode_off_the_page_says_nothing_and_a_stop_stores_no_look(g):  # noqa: F811
+    g.commit({"README.md": "here\n"})
+    g.on_github({"README.md": "there\n", "settings.txt": f"{TOKEN}\n"})
+    assert g.take()["code"] == "CONFLICT" and len(github_main.on_page(g.conn, g.project)) == 2
+    g.sql("UPDATE project SET autonomy = 'supervised'")
+    assert github_main.on_page(g.conn, g.project) == []
+    HOLDS["kill"][0](g.conn)
+    g.conn.commit()
+    assert g.take() is None
 
 
 # ---------------------------------------------------------------- the copy
