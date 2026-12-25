@@ -9,6 +9,9 @@ Definitions:
 - A period cuts runs at its edges; `previous` is the period of the same length before it (none for "all"). A done
   task belongs to the period in which it was marked done, with all its agent time.
 - The role and model filters take whole runs, so they apply to every figure.
+- Reviews of an agent: of the tasks it built whose first review is in the period. review_rounds is reviews per such
+  task, first_pass the share whose first review approved. Tokens are those of the agent's runs with time in the
+  period: the run's own count, else its usage records; null when neither has any.
 """
 
 import json
@@ -32,6 +35,7 @@ PERIODS = {"24h": 24 * 3600, "7d": 7 * 24 * 3600, "30d": 30 * 24 * 3600}
 
 class Piece(NamedTuple):
     """A segment of a run, without the part an earlier run of the same agent already counted."""
+    run: str
     agent: str
     task: str | None
     work: str
@@ -71,7 +75,7 @@ def _pieces(c: sqlite3.Connection, pid: str, runs: list[sqlite3.Row]) -> list[Pi
             seen = counted.get(r["agent_id"], 0)
             counted[r["agent_id"]] = max(seen, s["ended"])
             if s["ended"] > max(s["started"], seen):
-                out.append(Piece(r["agent_id"], r["task_id"], work, s["kind"], max(s["started"], seen), s["ended"]))
+                out.append(Piece(r["id"], r["agent_id"], r["task_id"], work, s["kind"], max(s["started"], seen), s["ended"]))
     return out
 
 
@@ -83,6 +87,32 @@ def _done_tasks(c: sqlite3.Connection, pid: str) -> dict[str, int]:
         if r["object_id"] in out:
             out[r["object_id"]] = run_time.seconds(r["ts"])
     return out
+
+
+def _reviews(c: sqlite3.Connection, pid: str, built: set[str], since: int, until: int | None) -> dict:
+    firsts, rounds = [], 0
+    for tid in built:
+        rows = c.execute("SELECT verdict, created_at FROM review WHERE project_id = ? AND task_id = ?"
+                         " ORDER BY created_at, rowid", (pid, tid)).fetchall()
+        if rows and (until is None or since <= run_time.seconds(rows[0]["created_at"]) < until):
+            firsts.append(rows[0]["verdict"])
+            rounds += len(rows)
+    n = len(firsts)
+    return {"reviewed_tasks": n, "review_rounds": rounds / n if n else None,
+            "first_pass": sum(v == "approve" for v in firsts) / n if n else None}
+
+
+def _tokens(c: sqlite3.Connection, pid: str, run_ids: set[str]) -> dict:
+    found: list[tuple[int, int]] = []
+    for rid in run_ids:
+        row = c.execute("SELECT tokens_in, tokens_out FROM run WHERE project_id = ? AND id = ?", (pid, rid)).fetchone()
+        if row["tokens_in"] is None and row["tokens_out"] is None:
+            row = c.execute("SELECT SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out FROM usage_record"
+                            " WHERE project_id = ? AND run_id = ?", (pid, rid)).fetchone()
+        if row["tokens_in"] is not None or row["tokens_out"] is not None:
+            found.append((row["tokens_in"] or 0, row["tokens_out"] or 0))
+    return {"tokens_in": sum(i for i, _ in found) if found else None,
+            "tokens_out": sum(o for _, o in found) if found else None}
 
 
 def _summary(pieces: list[Piece], done: dict[str, int], since: int, until: int | None) -> dict:
@@ -127,6 +157,11 @@ def time_statistics(pid: str, period: Literal["24h", "7d", "30d", "all"] = "all"
     length = PERIODS.get(period)
     now = run_time.seconds(db.now())
     current = _summary(pieces, done, now - length if length else 0, now if length else None)
+    def figures(agent: str, since: int, until: int | None) -> dict:
+        mine = [p for p in pieces if p.agent == agent and (until is None or (p.ended > since and p.started < until))]
+        built = {p.task for p in pieces if p.agent == agent and p.task and p.work in ("first_build", "fixes")}
+        return {**_reviews(c, pid, built, since, until), **_tokens(c, pid, {p.run for p in mine})}
+
     who = {r["agent_id"]: {"name": r["stage_name"], "role_id": r["role_id"],
                            "avatar": json.loads(r["avatar"] or "{}")} for r in runs}
     listed: defaultdict[str, list[str]] = defaultdict(list)
@@ -138,7 +173,8 @@ def time_statistics(pid: str, period: Literal["24h", "7d", "30d", "all"] = "all"
         "running": sum(r["status"] == "running" for r in runs),
         "roles": sorted({r["role_id"] for r in every if r["role_id"]}),
         "crew": current["crew"],
-        "agents": [{**a, **who[a["agent_id"]]} for a in current["agents"]],
+        "agents": [{**a, **who[a["agent_id"]], **figures(a["agent_id"], now - length if length else 0,
+                                                          now if length else None)} for a in current["agents"]],
         "tasks": [{"task_id": t, "runs": ids, **current["tasks"].get(t, _sums(Counter()))} for t, ids in listed.items()],
         "previous": before and {"crew": before["crew"], "agents": before["agents"]},
     }

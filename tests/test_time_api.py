@@ -146,3 +146,22 @@ def test_role_and_model_filters_apply_to_every_figure(client):
     assert [a["agent_id"] for a in body["agents"]] == ["A-07"] and body["agents"][0]["role_id"] == "reviewer"
     assert "reviewer" in body["roles"] and len(body["roles"]) == 2
     assert client.get("/v1/projects/demo/time?period=2h").status_code == 422
+
+
+def test_an_agent_has_its_review_rounds_first_approvals_and_tokens(client):
+    for tid, verdicts in (("T-1", ("approve",)), ("T-2", ("changes", "changes", "approve"))):
+        task(client, tid)
+        run(client, f"A-05.{tid}", "A-05", 0 if tid == "T-1" else 10, 10 if tid == "T-1" else 20, tid)
+        for n, verdict in enumerate(verdicts):
+            add(client, "review", uid=f"{tid}-{n}", task_id=tid, verdict=verdict, created_at=at(20 + n))
+    add(client, "usage_record", uid="u", run_id="A-05.T-1", ts=at(5), model="m", tokens_in=100, tokens_out=20,
+        created_at=at(5))
+    client.db.execute("UPDATE run SET tokens_in = 7, tokens_out = 3 WHERE id = 'A-05.T-2'")
+    client.db.commit()
+    run(client, "A-07.1", "A-07", 0, 10, "T-1", "plan")
+    _, agents, _ = get(client)
+    mine = agents["A-05"]
+    assert (mine["reviewed_tasks"], mine["review_rounds"], mine["first_pass"]) == (2, 2, 0.5)
+    assert (mine["tokens_in"], mine["tokens_out"]) == (107, 23)
+    theirs = agents["A-07"]  # a reviewer builds nothing, and nothing recorded its tokens
+    assert (theirs["reviewed_tasks"], theirs["review_rounds"], theirs["first_pass"], theirs["tokens_in"]) == (0, None, None, None)
