@@ -106,6 +106,11 @@ UNSURE = [
     "(git add x",
     "(git add x) git add y",
     "git add x >",
+    "git add x > >y",
+    "git add x > <y z",
+    "git add x >; git add y",
+    "git add x \\",
+    "(git add x) \\a",
     "git add x '",
     'git add "x',
     'git add "`cat y`"',
@@ -426,6 +431,7 @@ UNCERTAIN = [
     "bash -lc cat", "sh -ec cat", "sh -c - cat", "sh -c '$x y'", "/usr/bin/env -u X cat y",
     "x=cat; git add \\ #; $x y", "x=cat; git add \\ # > z; $x y", "git add x; git add \\ #; =cat y",
     "if [[ -n x ]] cat y", "[ -n x ] cat y",
+    "git add x >; git add y",  # a redirection with no file: not read
     "sh $u -c cat", "sh $u$u-c cat", "sh {-c,cat}", "timeout $u 5 cat y", "timeout >z 5 cat y", "repeat $u cat y",
     "if [[ -n x ]] cat ]]", "{ git add x } always { cat y }", "functions[x]=cat; x",
 ]
@@ -452,3 +458,9 @@ def test_a_deny_rule_finds_a_name_behind_a_path_or_an_escaped_blank(command):
 @pytest.mark.parametrize("command", COMMON)
 def test_common_commands_stay_auto_beside_a_deny_rule(command):
     assert _mode(_policy(("auto", "Bash"), ("deny", "Bash(cat*)")), command) == "auto"
+
+
+def test_text_past_the_length_limit_is_not_searched_for_pieces():
+    """No parse of an agent's text may run long on the event loop: a person decides instead."""
+    policy = _policy(("auto", "Bash"), ("deny", "Bash(cat*)"))
+    assert _mode(policy, "git add x; cat y; " + "x" * 9000) == "human"

@@ -253,6 +253,7 @@ _WRITE = re.compile(r"&>>?|>>|>\||>&|>")
 _EXPANSION = re.compile(r"\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*(?![\[A-Za-z0-9_])|[0-9?$!#*@-])")
 # The only input redirection read: `<` and a plain file word. zsh reads `<->` and `<1-9>` as a number pattern.
 _INPUT = re.compile(r"<[ \t]*[A-Za-z0-9_./][A-Za-z0-9_./-]*(?=[ \t\n;&|)]|$)")
+_SINGLE = re.compile(r"'[^']*'")  # a single-quoted string that ends
 _PLAIN_DOLLAR = re.compile(r"\$(?=[ \t\n\"/]|$)")  # a `$` that starts nothing
 _UNREADABLE = re.compile(r"\\\n|[\x00-\x08\x0b-\x1f\x7f]")  # a joined line, a control character
 
@@ -346,10 +347,9 @@ def read_strictly(command: str) -> _Reading | None:
             i += 2
             continue
         elif c == "'":
-            j = command.find("'", i + 1)
-            if j < 0 or not put(command[i:j + 1]):
+            if not (m := _SINGLE.match(command, i)) or not put(m.group(0)):
                 return None
-            i = j + 1
+            i = m.end()
             continue
         elif c == '"':
             j = i + 1
