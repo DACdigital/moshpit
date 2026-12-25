@@ -86,7 +86,10 @@ def test_an_approval_needs_the_ui_and_an_unchanged_file(api):  # noqa: F811
     a = propose(api)
     denied(lambda: propose(api), 409, "DUPLICATE_GATE")
     denied(lambda: as_agent(api, a, kind="mcp", by="outside"), 403, "HUMAN_ONLY")
-    refused(decide(api, a, headers={"origin": "http://evil.example"}), 403, "FOREIGN_ORIGIN")
+    own = dict(api.headers)
+    del api.headers["origin"], api.headers["sec-fetch-site"]  # a program that is no browser
+    refused(decide(api, a), 403, "FOREIGN_ORIGIN")
+    api.headers.update(own)
     (api.repo / FILE).write_text("changed by hand\n")
     refused(decide(api, a), 409, "ROLE_UNCOMMITTED")
     assert status(api, a) == "open" and make_agent(api) == 422
