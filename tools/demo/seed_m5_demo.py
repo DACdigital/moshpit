@@ -49,7 +49,6 @@ def main(base: str, repo: str, db: str) -> None:
         ("t2", "cost", "Spend passed half of the budget", "2026-12-08T09:30:00+00:00"),
         ("t3", "failures", "Two tasks are stuck", "2026-12-08T09:45:00+00:00")])
     c.commit()
-    c.commit()
     print(json.dumps(call(base, "GET", pp + "/inbox"))[:300])
 
 
