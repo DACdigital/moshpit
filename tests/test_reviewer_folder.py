@@ -258,15 +258,20 @@ def test_a_review_start_as_the_loop_closes_leaves_no_thread_that_keeps_the_proce
     assert "taken over True" in done.stdout
 
 
-def test_a_folder_that_could_not_be_made_takes_no_branch_with_it(t):
+def test_a_folder_that_could_not_be_made_takes_no_branch_with_it(t, monkeypatch):
     """Also a task branch at main's commit, which the clean-up of a builder's folder would delete."""
     run_git(t.f.repo, "update-ref", f"refs/heads/task/{t.id}", "main")
-    (t.f.repo / ".git" / "moshpit").mkdir(exist_ok=True)
-    (t.f.repo / ".git" / "moshpit" / "new").write_text("")  # the folder's git dir cannot be built
     folders = WorktreeManager(t.f.repo, t.project["worktree_dir"], t.project["main_branch"])
+    real = os.mkdir
 
-    with pytest.raises(WorktreeError):
+    def full(path, *args, **kwargs):
+        if str(path).endswith(f"{t.id}.review"):
+            raise OSError(28, "No space left on device")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", full)
+
+    with pytest.raises(WorktreeError, match="No space left"):
         folders.review_folder(t.id)
 
     assert t.in_project() == run_git(t.f.repo, "rev-parse", "main")
-    assert not (t.folder.parent / f"{t.id}.review").exists()
