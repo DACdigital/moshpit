@@ -54,6 +54,34 @@ def chat(tmp_path):
             app.state.bus.publish({"kind": "project", "project_id": DEMO_ID})
 
         say.reload_without_news = reload_without_news
+
+        def question(payload):
+            conn.execute("INSERT OR REPLACE INTO approval (project_id, id, uid, gate, title, agent_id, run_id, payload, mode, configured_mode,"
+                         " status, created_at) VALUES (?, 'A-chat', ?, 'stuck', 'A question', ?, 'R-chat', ?, 'human', 'human', 'open', ?)",
+                         (DEMO_ID, db.new_uid(), agent, json.dumps(payload), db.now()))
+            conn.commit()
+
+        def ask_the_lead():  # pending, but nothing the person can answer yet
+            question({})
+
+        def hand_the_question_to_the_person():
+            question({"question": "Which way?"})
+            reload_without_news()
+
+        held = set()
+        app.state.flow._held_refs = lambda: set(held)  # the messages a run still waits to take
+
+        def queue_your_message(text):
+            held.add("chat-1/analyst")
+            append_run_event(conn, app.state.bus, DEMO_ID, "R-chat", "system",
+                             {"event": "human_message", "text": text, "to": "analyst", "id": "chat-1", "roles": ["analyst"]})
+
+        def lose_your_message():
+            held.clear()
+            reload_without_news()
+
+        say.ask_the_lead, say.hand_the_question_to_the_person = ask_the_lead, hand_the_question_to_the_person
+        say.queue_your_message, say.lose_your_message = queue_your_message, lose_your_message
         yield base, say, say_as_human
     conn.close()
 
@@ -417,5 +445,57 @@ def test_a_reload_that_brings_nothing_new_does_not_move_the_reader(browser, chat
         reload.value.finished()
         next_frames(page)
         assert gap_to_bottom(page) == 30
+    finally:
+        ctx.close()
+
+
+def test_a_new_message_is_followed_when_the_chat_already_holds_as_many_as_it_shows(browser, chat):
+    """The chat shows the last 200 messages, so from there on a new one does not change their number."""
+    base_url, say, _ = chat
+    for i in range(180):
+        say(f"Later message {i}")
+    ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.get_by_text("Later message 179").wait_for()
+        page.locator(f"{LOG} .rl").first.wait_for()
+        page.evaluate("() => document.fonts.ready")
+        scroll_to(page, "top")
+        scroll_to(page, "bottom")
+        say("A brand new message")
+        page.get_by_text("A brand new message").wait_for(state="attached")
+        assert_follows_to_the_bottom(page)
+    finally:
+        ctx.close()
+
+
+def test_the_note_about_a_question_that_now_waits_for_you_is_followed(browser, chat):
+    """A question moves from the lead to the person: as many questions are pending as before, and the chat grows."""
+    base_url, say, _ = chat
+    say.ask_the_lead()
+    ctx, page = open_chat(browser, base_url)
+    try:
+        scroll_to(page, "bottom")
+        note = page.locator(f"{LOG} .note", has_text="in Open questions")
+        assert note.count() == 0
+        say.hand_the_question_to_the_person()
+        note.wait_for(state="attached")
+        assert_follows_to_the_bottom(page)
+    finally:
+        ctx.close()
+
+
+def test_a_changed_delivery_line_under_your_message_is_followed(browser, chat):
+    """A queued message that is then not delivered gets more lines and buttons under it."""
+    base_url, say, _ = chat
+    say.queue_your_message("My own question")
+    ctx, page = open_chat(browser, base_url)
+    try:
+        page.get_by_text("Queued for the analyst").wait_for()
+        scroll_to(page, "bottom")
+        say.lose_your_message()
+        page.get_by_text("Not delivered to the analyst").wait_for(state="attached")
+        assert_follows_to_the_bottom(page)
     finally:
         ctx.close()
