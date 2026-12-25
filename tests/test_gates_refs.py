@@ -79,7 +79,8 @@ def test_the_reopened_gate_lists_the_rules_change_under_a_tag_named_main(build_f
     a = _raw_merge_gate(f, tid)
     f.git("tag", "main", f.task(tid)["branch"])
     f.ok(f.decide(a["id"]))  # the human never saw the rules change in this gate
-    assert f.approvals("merge")[0]["payload"]["gates_changed"]
+    p = f.until(lambda: f.approvals("merge"), "the new gate")[0]["payload"]
+    assert p["gates_changed"] and p["reviewed"] is True
 
 
 def test_every_check_gets_commit_ids_not_names(build_flow, monkeypatch):
@@ -118,7 +119,7 @@ def test_a_merge_gate_with_no_head_reopens_and_merges_nothing(build_flow):
     f.ok(f.decide(a["id"]))
     assert f.git("rev-parse", "main").strip() == main_before
     assert f.task(tid)["status"] == "review"
-    reopened = f.approvals("merge")
+    reopened = f.until(lambda: f.approvals("merge"), "the new gate")
     assert len(reopened) == 1 and reopened[0]["payload"]["head"]
 
 
@@ -161,10 +162,13 @@ def test_a_commit_that_lands_during_the_merge_check_is_not_in_the_gate(build_flo
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     assert a["payload"]["head"] == before  # the gate is for the commit that was checked
     main_before = f.git("rev-parse", "main").strip()
+    monkeypatch.setattr(checks, "merged_with_main", real)
+    f.c.app.state.flow.auto_merge_request = True  # the new commit is checked first, then its gate opens
     f.ok(f.decide(a["id"]))  # the branch is ahead of the pin now
     assert f.git("rev-parse", "main").strip() == main_before
-    reopened = f.approvals("merge")
+    reopened = f.until(lambda: f.approvals("merge"), "the new gate")
     assert len(reopened) == 1 and reopened[0]["payload"]["head"] != before
+    assert reopened[0]["payload"]["since_review"]["files"] == ["late.py"]
 
 
 # S5: replace objects -------------------------------------------------------------------------

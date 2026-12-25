@@ -48,8 +48,8 @@ def test_a_reopened_gate_pins_the_branch_head_and_main_when_tags_use_their_names
     f.git("tag", branch, "refs/heads/main")
     f.git("tag", "main", f"refs/heads/{branch}")
     f.ok(f.decide(a["id"]))
-    p = f.approvals("merge")[0]["payload"]
-    assert p["head"] == head and p["main_head"] == main
+    p = f.until(lambda: f.approvals("merge"), "the new gate")[0]["payload"]
+    assert p["head"] == head and p["reviewed"] is True and p["main_head"] == main
     assert p["gates_changed"]
 
 

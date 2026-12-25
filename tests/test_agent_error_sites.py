@@ -18,6 +18,7 @@ from moshpit.sandbox import RunResult
 from moshpit.template import write_template
 from tests.flow_env import GOOD_ADD, builder, make_api
 from tests.test_control_mcp import Mcp
+from tests.raised_gates import approve_review
 from tests.test_flow import manual  # noqa: F401  (fixture)
 from tests.test_lead import Crew, env, lead_agent  # noqa: F401  (env is a fixture)
 from tests.test_review_post import CHANGES, FakeForge, proj  # noqa: F401
@@ -49,6 +50,7 @@ def open_merge_gate(f, autonomy=None) -> str:
     f.ok(f.post(f"/tasks/{tid}/assign"), 201)
     f.wait_task(tid, "review")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approve_review(f, tid)
     if autonomy:
         with f.c.app.state.flow.conn() as c:
             c.execute("UPDATE project SET autonomy = ? WHERE id = 'demo'", (autonomy,))

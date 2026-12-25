@@ -113,7 +113,8 @@ EXITS = [  # (what the request does, the status of the task after, a lead notice
     ("MERGE_HYGIENE", "building", False),
     ("MERGE_CHECK_ERROR", "stuck", True),
     ("CHECKS_REQUIRED", "stuck", True),
-    ("REVIEW_CHANGES", "stuck", True),
+    ("REVIEW_CHANGES", "review", False),  # the review itself sends the task back
+    ("REVIEW_REQUIRED", "review", False),  # the approval of this round asks again
     ("SOMETHING_NEW", "stuck", True),  # a code nobody listed is not silent either
     ("RAISES", "stuck", True),
 ]

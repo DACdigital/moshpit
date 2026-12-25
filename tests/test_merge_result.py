@@ -13,12 +13,22 @@ from tests.flow_env import noop
 from tests.test_flow import build_flow, build_one  # noqa: F401  (fixture and helper)
 
 
+def approved_one(f):
+    """A built task whose review approved it."""
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "the review")
+    return tid
+
+
 @pytest.fixture
 def gate(build_flow):  # noqa: F811
     """(flow, task id, approval id) of an open merge gate."""
     f = build_flow
-    tid = build_one(f)[0]
-    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
+    tid = approved_one(f)
     return f, tid, f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
 
 
@@ -90,10 +100,12 @@ def test_a_newer_merge_gate_takes_the_retry_away(gate):
     f, tid, aid = gate
     f.script.on["backend-dev"] = noop
     run_git(f.repo / ".worktrees" / tid, "commit", "-q", "--allow-empty", "-m", "more")
-    f.ok(f.decide(aid))  # the branch moved: a new gate is open
+    f.c.app.state.flow.auto_merge_request = True
+    f.ok(f.decide(aid))  # the branch moved: a new gate opens after the checks of that commit
+    f.until(lambda: f.approvals("merge"), "the new gate")
     warning, retry = shown(f, aid)
     new = f.approvals("merge")[0]["id"]
-    assert new in warning and not retry
+    assert "it opens when the checks" in warning and not retry
     assert shown(f, new) == (None, False)
 
 
@@ -205,9 +217,7 @@ def test_the_waiting_filter_gives_the_open_gates_and_the_merges_to_retry(gate):
 @pytest.mark.parametrize("during", [True, False], ids=["the entry appears during the merge", "the entry is there before"])
 def test_a_merge_refused_for_a_conditional_include_keeps_its_card_until_it_merges(build_flow, monkeypatch, during):  # noqa: F811
     f = build_flow
-    tid = build_one(f)[0]
-    # the automatic result first: it must not be stored after the one for the new commit
-    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
+    tid = approved_one(f)
     entry = "includeif.onbranch:task/**.path"
     if during:
         real, added = merge.git_bytes, []
