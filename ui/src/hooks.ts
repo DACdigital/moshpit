@@ -34,7 +34,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], live?: unknow
 
 export interface ProjectEvent { kind: string; project_id: string; run_id?: string | null; seq?: number; payload?: Record<string, any>; [k: string]: unknown }
 
-const KINDS = ['run_event', 'approval', 'task', 'agent', 'brief', 'design', 'discovery', 'roadmap', 'plan', 'phase', 'project', 'autonomy', 'queue', 'usage', 'review', 'spec', 'checks', 'commands']
+const KINDS = ['run_event', 'approval', 'task', 'agent', 'brief', 'design', 'discovery', 'roadmap', 'plan', 'phase', 'project', 'autonomy', 'queue', 'usage', 'review', 'spec', 'checks', 'commands', 'push']
 
 /** One SSE stream per project. Calls `onEvent` for every named event. Reconnects by itself (EventSource). */
 export function useProjectEvents(pid: string | undefined, onEvent: (e: ProjectEvent) => void, runId?: string) {
