@@ -1,8 +1,8 @@
 """In autonomous mode a merge gate that is raised again for the same commit, because it showed wrong facts, goes to the
 lead: a person would stop an unattended run. A new commit, and what only a person may approve, still go to a person."""
 
-import asyncio
 import contextlib
+import functools
 import json
 
 import pytest
@@ -50,8 +50,9 @@ def _owns(f, tid: str, *owns: str) -> None:
 
 
 def _lead_approves(f, a: dict) -> None:
+    decide = functools.partial(f.c.app.state.gate_client.decide, a["id"], "approve", "fine", "A-01", project_id="demo")
     with contextlib.suppress(GateError):  # the merge that follows may be refused: the gate is raised again
-        asyncio.run(f.c.app.state.gate_client.decide(a["id"], "approve", "fine", "A-01", project_id="demo"))
+        f.c.portal.call(decide)  # on the server's loop, as the lead's tool does: what follows runs there
 
 
 def _reopened(f, *seen: dict) -> dict:
