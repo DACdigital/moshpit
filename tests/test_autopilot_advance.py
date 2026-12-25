@@ -11,6 +11,7 @@ from moshpit import stops
 from moshpit.flow import autopilot
 from moshpit.gates import approvals
 from moshpit.workers.base import AuthStatus
+from tests.fakes import result_msg
 from tests.flow_env import MOCKUP, make_api
 from tests.test_approvals import LEAD, set_rules
 from tests.waiting import hold_open
@@ -406,8 +407,8 @@ def test_a_design_phase_without_a_gate_stops_at_once(auto):
 def test_a_lead_that_does_not_take_the_notice_leaves_a_row(auto):
     f = auto
     mgr = f.c.app.state.runs
-    f.c.portal.call(mgr.start_lead, "demo", "hello")
-    f.until(lambda: f.sql("SELECT 1 FROM agent WHERE role_id = 'lead' AND status = 'waiting'"), "lead idle")
+    assert mgr.lead_runs("demo")  # the lead of Discovery is still up
+    f.until(lambda: not mgr.live[mgr.lead_runs("demo")[0]].turn_active, "lead idle")
     mgr.seats.setdefault("default", {"windows": {}})["paused_until"] = 4_000_000_000
     f.c.app.state.flow.max_tries = 3
     failed_tries(f, 3)
@@ -418,10 +419,14 @@ def test_a_lead_that_does_not_take_the_notice_leaves_a_row(auto):
 
 def unfinished_give_up(f):
     """The designer saved a screen but never finished, three times."""
+    script = f.sdk.behavior
+
+    async def crashes(client, text):
+        async for m in script(client, text):
+            yield result_msg(subtype="error_during_execution", is_error=True) if type(m).__name__ == "ResultMessage" else m
+
+    f.sdk.behavior = crashes
     finished(f)
-    with f.c.app.state.flow.conn() as c:
-        c.execute("DELETE FROM audit_event WHERE action = 'design version finished'")
-        c.commit()
     failed_tries(f, 3)
     advance(f)
     assert [s for s, _ in rows(f, "autopilot gave up")] == ["design"]
