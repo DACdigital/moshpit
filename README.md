@@ -119,7 +119,7 @@ Main settings, all optional:
 
 | Variable | Meaning |
 |---|---|
-| `MOSHPIT_MAX_AGENTS` | Most runs at once over all projects. No default: unset means no global cap, and the per-project cap (`max_parallel_agents` in project.yaml) still applies. A value that is not a number is ignored, with a warning; one below 1 counts as 1 |
+| `MOSHPIT_MAX_AGENTS` | Most runs at once over all projects. No default: unset means no global cap, and the per-project cap (`max_parallel_agents` in project.yaml) still applies. A value that is not a whole number is ignored, with a warning; one below 1 counts as 1 |
 | `MOSHPIT_WARN_AT` | Warn when the seat's usage window reaches this share (default `0.75`). A value that is not above 0 and at most 1 is ignored |
 | `MOSHPIT_PAUSE_AT` | Pause runs when the seat's usage window reaches this share (for example `0.8`) |
 | `MOSHPIT_MIN_FREE_GB` | Free disk, in GiB, that a new run waits for (default 20). `0` turns the check off |
