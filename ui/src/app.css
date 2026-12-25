@@ -478,3 +478,8 @@ pre.diff .del { color: var(--danger); }
 .scenario.pass { border-left: 4px solid var(--acid); }
 .fail-msg { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--danger); font-size: 0.85em; margin: 6px 0; }
 details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; }
+
+/* time statistics: three tables, one under the other */
+.timeview { display: grid; gap: 18px; }
+.timeview td.num { white-space: nowrap; }
+.timeview table.t td.inner { padding-left: 24px; }

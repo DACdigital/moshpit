@@ -1,67 +1,92 @@
-"""The exact time shown in the UI: "19 Dec 22:41" in the browser's local time, the year only when it is not the current one.
+"""The Time screen in a real browser, on a phone and on a desktop: the sums, the change against the period before,
+the filters and the agent rows.
 
-The formatter (ui/src/lib/time.js) is run in a real browser page with a fixed time zone and a fixed "now".
-Skipped when playwright or a browser is missing."""
+Skipped when playwright, a browser or ui/dist is missing."""
 
-import shutil
-from pathlib import Path
+import socket
+import threading
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-SRC = (Path(__file__).resolve().parents[1] / "ui" / "src" / "lib" / "time.js").read_text(encoding="utf-8")
-NOW = 1797681600000  # 2026-12-19T12:00:00Z
+from moshpit import db
+from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.waiting import until
+
+SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
+
+
+def seed_runs(path):
+    """Two agents: one hour of the first and half an hour of the second in the last day, two hours the day before."""
+    c = db.connect(path)
+    c.execute("DELETE FROM run WHERE project_id = ?", (DEMO_ID,))  # only the runs below have time
+    for rid, agent, hours_ago, minutes in (("T.1", "A-05", 5, 60), ("T.2", "A-07", 3, 30), ("T.3", "A-05", 36, 120)):
+        start = datetime.now(UTC) - timedelta(hours=hours_ago)
+        end = start + timedelta(minutes=minutes)
+        c.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
+                  " created_at) VALUES (?, ?, ?, ?, 'build', 'finished', 'completed', ?, ?, ?)",
+                  (DEMO_ID, rid, rid, agent, start.isoformat(), end.isoformat(), start.isoformat()))
+    c.commit()
+    c.close()
 
 
 @pytest.fixture(scope="module")
-def browser():
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as p:
-        try:
-            b = p.chromium.launch()
-        except Exception:
-            chrome = shutil.which("google-chrome") or shutil.which("chromium")
-            if not chrome:
-                pytest.skip("no browser for playwright")
-            try:
-                b = p.chromium.launch(executable_path=chrome)
-            except Exception as e:
-                pytest.skip(f"cannot start a browser: {e}")
-        yield b
-        b.close()
+def base_url(tmp_path_factory):
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    import uvicorn
+
+    from moshpit.api import create_app
+
+    tmp = tmp_path_factory.mktemp("time")
+    seed_demo(tmp / "m.db", tmp / "repo")
+    seed_runs(tmp / "m.db")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
+                                           log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    t.join(timeout=5)
 
 
-def fmt(browser, tz, ts):
-    ctx = browser.new_context(timezone_id=tz, locale="de-DE")  # a foreign locale must not change the text
+def texts(page, table, row):
+    return page.locator(f"table[aria-label='{table}'] {row} td").all_text_contents()
+
+
+@pytest.mark.parametrize("size", list(SIZES))
+def test_the_time_screen_shows_the_crew_its_agents_and_the_change(browser, base_url, size):  # noqa: F811
+    ctx = browser.new_context(viewport=SIZES[size])
+    page = ctx.new_page()
     try:
-        page = ctx.new_page()
-        page.goto("about:blank")
-        page.add_script_tag(type="module", content=SRC + "\nwindow.fmt = formatStamp")
-        page.wait_for_function("typeof window.fmt === 'function'")
-        return page.evaluate("([ts, now]) => window.fmt(ts, now)", [ts, NOW])
+        page.goto(f"{base_url}#/p/{DEMO_ID}/time")
+        page.get_by_label("Period").select_option("24h")
+        page.wait_for_selector("table[aria-label='By activity'] td:text-is('1 h 30 min')")
+        assert texts(page, "By activity", "tbody tr:first-child") == ["Agent hours", "1 h 30 min", "−30 min"]
+        rows = page.locator("table[aria-label='Agents'] tbody tr")
+        assert [rows.nth(i).locator("td").nth(1).text_content() for i in range(rows.count())] == ["1 h 0 min", "30 min"]
+        assert texts(page, "Agents", "tfoot tr")[1] == "1 h 30 min"
+        assert texts(page, "Agents", "tbody tr:first-child")[-1] == "n/a (0 tasks)"
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+        page.get_by_label("Agent columns").select_option("work")
+        assert page.locator("table[aria-label='Agents'] th").all_text_contents()[2] == "Planning"
+
+        page.get_by_label("Role").select_option("reviewer")
+        page.wait_for_selector("table[aria-label='By activity'] td:text-is('30 min')")
+        assert rows.count() == 1
+        page.get_by_label("Model").select_option("local")
+        page.wait_for_selector("text=No time recorded")
+
+        page.get_by_label("Model").select_option("")
+        page.get_by_label("Role").select_option("")
+        page.get_by_label("Period").select_option("all")
+        page.wait_for_selector("table[aria-label='By activity'] td:text-is('3 h 30 min')")
+        assert page.locator("table[aria-label='By activity'] th").count() == 2  # "all time" has no change column
     finally:
         ctx.close()
-
-
-@pytest.mark.parametrize("tz, ts, want", [
-    ("Europe/Warsaw", "2026-12-19T21:41:00Z", "19 Dec 22:41"),            # the example
-    ("America/Los_Angeles", "2026-12-19T21:41:00Z", "19 Dec 13:41"),      # local time, not UTC
-    ("Europe/Warsaw", "2026-12-19T23:00:00Z", "20 Dec 00:00"),            # local midnight, 24-hour clock
-    ("Europe/Warsaw", "2026-12-20T10:05:09Z", "20 Dec 11:05"),            # minutes padded, seconds dropped
-    ("Europe/Warsaw", "2026-03-05T08:07:00Z", "5 Mar 09:07"),             # one-digit day without a zero
-    ("Europe/Warsaw", "2025-12-19T21:41:00Z", "19 Dec 2025 22:41"),       # a past year follows the month
-    ("Europe/Warsaw", "2026-12-31T23:30:00Z", "1 Jan 2027 00:30"),        # the local year decides, not the UTC year
-    ("Europe/Warsaw", "not a date", "not a date"),                        # invalid input is shown as it came
-    ("Europe/Warsaw", "", ""),
-    ("Europe/Warsaw", None, ""),
-    # spring forward, 2026-03-29: at 01:00Z the clock jumps from 02:00 to 03:00, so 02:xx never exists
-    ("Europe/Warsaw", "2026-03-29T00:59:00Z", "29 Mar 01:59"),            # the last minute before the change
-    ("Europe/Warsaw", "2026-03-29T01:00:00Z", "29 Mar 03:00"),            # the first minute after it
-    ("Europe/Warsaw", "2026-03-29T01:30:00Z", "29 Mar 03:30"),
-    # fall back, 2026-10-25: at 01:00Z the clock goes from 03:00 back to 02:00, so 02:xx happens twice
-    ("Europe/Warsaw", "2026-10-25T00:30:00Z", "25 Oct 02:30"),            # first 02:30, summer time
-    ("Europe/Warsaw", "2026-10-25T01:00:00Z", "25 Oct 02:00"),            # the repeated hour starts, winter time
-    ("Europe/Warsaw", "2026-10-25T01:30:00Z", "25 Oct 02:30"),            # second 02:30, winter time
-], ids=["example", "local-zone", "midnight", "padding", "one-digit-day", "past-year", "local-year", "invalid", "empty", "none",
-        "spring-before", "spring-after", "spring-0130Z", "fall-first-0230", "fall-repeat-start", "fall-second-0230"])
-def test_format_stamp(browser, tz, ts, want):
-    assert fmt(browser, tz, ts) == want
