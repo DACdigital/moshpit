@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import agent_view
-from moshpit.flow.builder_prompt import builder_prompt
+from moshpit.flow.builder_prompt import builder_prompt, merge_main, update_hint
 from moshpit.flow.service import merge_check_message
 from moshpit.runs.manager import bash_hint
 from moshpit.runs.merge_commands import added, merge_commands
@@ -86,15 +86,40 @@ def test_a_gate_rule_on_a_command_wins(env, mode):
     assert get(env) == []
 
 
-def test_a_deny_of_all_risky_calls_wins_and_the_default_mode_does_not_count(env):
-    rule(env, "human", None)
-    rule(env, "auto", "Bash(git merge*)")
-    assert get(env) == lines("main")
-    rule(env, "deny", None, role="backend-dev")
+@pytest.mark.parametrize("pattern", ["Bash(git*)", "Bash(*)", "Bash"])
+@pytest.mark.parametrize("mode", ["deny", "human", "lead"])
+def test_a_wide_gate_rule_wins(env, mode, pattern):
+    rule(env, mode, pattern)
     assert get(env) == []
 
 
-def run_of(env, allow: list[str], *, own: bool) -> object:
+def test_only_a_rule_of_risky_calls_with_a_pattern_that_is_not_auto_counts(env):
+    for mode in ("human", "deny"):
+        rule(env, mode, None)
+        rule(env, mode, None, role="backend-dev")
+    rule(env, "auto", "Bash(git merge*)")
+    env.conn.execute("INSERT INTO gate_rule (project_id, uid, gate, action_pattern, mode, level, created_at) VALUES"
+                     " ('demo', 'x', 'dependency', 'Bash(git*)', 'deny', 2, '2026-01-01T00:00:00Z')")
+    assert get(env) == lines("main")
+
+
+def test_the_projects_lead_gets_none_under_any_role_name(env):
+    env.conn.execute("UPDATE project SET lead_role = 'backend-dev'")
+    assert get(env) == []
+
+
+@pytest.mark.parametrize("deny", ["Bash(git commit*)", "Bash(git commit:*)", "Bash(git commit *)"])
+def test_a_role_that_is_denied_a_commit_gets_none(env, deny):
+    assert get(env, deny=[deny]) == []
+
+
+@pytest.mark.parametrize("allow, may", [("Bash(git commit *)", True), ("Bash(git*)", True), ("Bash", True),
+                                        ("Bash(*)", True), ("Bash(git commit:*)", False), ("Bash(git add*)", False)])
+def test_may_commit_is_what_the_allow_list_says_about_a_commit_call(env, allow, may):
+    assert get(env, allow=[allow]) == (lines("main") if may else [])
+
+
+def run_of(env, allow: list[str], *, own: bool, prompt: str | None = None) -> object:
     """The spec of one run of A-05, whose role has `allow`."""
     env.conn.execute("UPDATE role SET tools = json_object('allow', json(?))", (json.dumps(allow),))
     env.conn.commit()
@@ -112,11 +137,26 @@ def run_of(env, allow: list[str], *, own: bool) -> object:
     env.mgr.adapter.start = spy
 
     async def go():
-        await env.mgr.start_run("demo", "A-05", tid)
+        await env.mgr.start_run("demo", "A-05", tid, prompt=prompt)
         await env.until(lambda: env.run("A-05.1")["status"] != "running")
 
     asyncio.run(go())
     return specs[0]
+
+
+SENT_BACK = "The merge request failed.\n\n" + merge_check_message({"reason": "conflict"}, "main")
+
+
+@pytest.mark.parametrize("allow", [["Read", "Bash(pytest*)"], ["Read", COMMIT]], ids=["cannot commit", "commits"])
+def test_only_the_texts_of_a_role_that_may_commit_name_the_merge_command(env, allow):
+    task_start = "Task T-1: a\n\n" + update_hint("main") + "\n\n" + SENT_BACK + "\n\n" + merge_main("main")
+
+    spec = run_of(env, allow, own=True, prompt=task_start)
+
+    texts = [spec.system_append, spec.prompt]
+    assert [("git merge" in text) for text in texts] == [COMMIT in allow] * 2
+    assert ("git merge" in remote_git_deny("main", COMMIT in allow)) is (COMMIT in allow)
+    assert "never fetch or pull" in spec.prompt and "do not rebase" in spec.system_append
 
 
 @pytest.mark.parametrize("own", [True, False])
