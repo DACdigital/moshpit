@@ -2225,8 +2225,8 @@ class RunManager:
 
     async def _on_turn_end(self, live: _Live, d: dict) -> None:
         live.turn_active = False
-        finishes = not (live.cut_by_person or d.get("is_error"))
-        live.cut_by_person = False
+        # Read only here and cleared by the next send: this handler runs again when the database is busy.
+        finishes = not (live.cut_by_person or live.exit_reason or live.asks or d.get("is_error"))
         ctx = d.get("context")
         if ctx:
             live.context_fraction = ctx["fraction"]
@@ -2687,7 +2687,7 @@ class RunManager:
         return m
 
     async def _send(self, live: _Live, text: str) -> None:
-        live.turn_active = True
+        live.turn_active, live.cut_by_person = True, False
         try:
             await self.adapter.send(live.run_handle, text)
         except Exception:
