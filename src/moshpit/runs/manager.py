@@ -24,6 +24,7 @@ from typing import AbstractSet, Any, Callable, Iterator, cast
 from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
+from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
@@ -1079,7 +1080,7 @@ class RunManager:
         while live.outbox:
             m = live.outbox[0]
             try:
-                await self.send_message(live.project_id, new_id, m["text"])
+                await self.send_message(live.project_id, new_id, m["text"], person=None)
             except Exception as ex:
                 self._event(live, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
                 return
@@ -1101,7 +1102,8 @@ class RunManager:
             project, agent, task, role = self._load(c, project_id, agent_id, None)
             self._check_free(project_id, agent_id)
             n = db.next_id(c, project_id, "run:" + agent_id)
-            text = prompt or "Continue."
+            said = self._to_lead(project["lead_role"] == role["id"], prompt, manual) if prompt else prompt
+            text = said or "Continue."
             if task and role["id"] != "reviewer" and (note := kept_note(c, project_id, task["id"], text)):
                 text += "\n\n" + note  # a resumed builder reads why its task was sent back
             c.commit()
@@ -2804,10 +2806,12 @@ class RunManager:
                 await self._sleep(wait_s)
         return False
 
-    async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None) -> dict | None:
+    async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None,
+                           person: bool | None = False) -> dict | None:
         """Send at once, or queue (and return the queue entry) while a turn runs. A chat message (`ref`) is also
         queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
+        text = self._to_lead(lv.lead, text, person)
         refs = [ref] if ref else []
         if lv.ending:
             raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
@@ -2829,6 +2833,14 @@ class RunManager:
             raise
         self._set_agent(pid, lv.agent_id, status="running", step=None)
         return None
+
+    @staticmethod
+    def _to_lead(lead: bool, text: str, person: bool | None) -> str:
+        """The lead tells a person's words by moshpit's mark. `person`: they are. False: the mark inside is reworded.
+        None: a queued text, already treated."""
+        if not lead or person is None:
+            return text
+        return from_person(text) if person else unmark(text)
 
     def outbox(self, pid: str, run_id: str) -> list[dict]:
         lv = self._live(pid, run_id)
@@ -2852,13 +2864,14 @@ class RunManager:
         lv.cut_by_person = lv.turn_active
         await self.adapter.interrupt(lv.run_handle)
 
-    async def redirect(self, pid: str, run_id: str, text: str) -> dict:
+    async def redirect(self, pid: str, run_id: str, text: str, person: bool = False) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
         lv = self._live(pid, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
+        text = self._to_lead(lv.lead, text, person)
         if not lv.turn_active:
-            await self.send_message(pid, run_id, text)
+            await self.send_message(pid, run_id, text, person=None)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
         lv.cut_by_person = True
@@ -3342,6 +3355,8 @@ class _Tools:
             except KeyError:
                 raise ValueError(f"no approval {approval_id} in this project") from None
         start = max(int(offset), 0)
+        if start >= len(text):
+            raise ValueError(f"{approval_id} ends at {len(text)} characters")
         part, end = text[start:start + READ_LIMIT], start + READ_LIMIT
         if end < len(text):
             part += f"\n({len(text) - end} more characters: moshpit_approval_read({approval_id}, offset={end}))"

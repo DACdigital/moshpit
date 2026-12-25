@@ -2971,7 +2971,7 @@ def test_a_message_that_cannot_be_forwarded_to_the_fresh_run_scrubs_and_cuts_the
     crew = Crew(env)  # noqa: F841
     reason = long_path_reason()
 
-    async def send_message(pid, run_id, text):
+    async def send_message(pid, run_id, text, **_):
         raise RuntimeError(reason)
 
     async def go():
