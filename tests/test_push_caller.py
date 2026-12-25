@@ -14,6 +14,7 @@ import yaml
 
 from moshpit import audit, cli, db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
 from moshpit.flow.gitio import REPO_LOCK
+from moshpit.workers.claude import ClaudeAdapter
 from moshpit.integrations import push, task_push
 from tests.conftest import fake_push_files, run_git
 from tests.flow_env import builder, commit_in
@@ -498,6 +499,24 @@ def test_an_error_around_the_push_is_logged_by_its_type_and_the_next_push_works(
     assert lines == ["the push of a task branch did not run: PermissionError"]
     f.c.portal.call(flow._push_task, "demo", tid, forge.run_of(tid))
     assert forge.branch(tid) == forge.head(tid)
+
+
+@needs_sandbox
+def test_a_push_that_a_live_process_holds_back_is_shown_as_not_pushed(forge, monkeypatch):
+    f, flow = forge.f, forge.f.c.app.state.flow
+    forge.turn(False)
+    tid = build_one(f)[0]
+    forge.runs_ended()
+    forge.turn(True)
+
+    async def held(self, *folders):
+        return True
+
+    monkeypatch.setattr(ClaudeAdapter, "held", held)
+    f.c.portal.call(flow._push_task, "demo", tid, forge.run_of(tid))
+    with flow.conn() as c:
+        [shown] = task_push.not_pushed(c, "demo")
+    assert "could not be ended" in shown["text"] and not forge.branch(tid)
 
 
 @needs_sandbox

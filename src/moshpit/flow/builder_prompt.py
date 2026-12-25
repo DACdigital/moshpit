@@ -15,6 +15,8 @@ from moshpit.privacy import scrub_paths
 MAX_FINDINGS_CHARS = 8000
 MAX_SCENARIOS_CHARS = 4000
 MAX_SUMMARY_CHARS = 500
+BACKGROUND = "Commands that you leave running in the background end with your run."
+
 
 def merge_main(main: str) -> str:
     """The line of a later start. The local main: moshpit keeps it current, and agents never fetch."""
@@ -95,7 +97,7 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
     session; `team_notes` the team findings block, read by the caller (it runs git). A task that is still ready gets
     no merge line and no review findings: it is a first build."""
     pid, tid = task["project_id"], task["id"]
-    parts = [f"Task {tid}: {task['title']}", f"Branch: {task['branch']}"]
+    parts = [f"Task {tid}: {task['title']}", f"Branch: {task['branch']}", BACKGROUND]
     if task.get("description"):
         parts.append(task["description"])
     scenarios = _scenarios(c, pid, task.get("item_id"))

@@ -6,7 +6,8 @@
 #   MOSHPIT_CHILD_CLI   the absolute path of the real CLI (resolved by moshpit, never looked up here)
 #   MOSHPIT_CHILD_KEEP  the names to pass on, separated by spaces; their values are in this env
 # The wrapper rebuilds the env from those names alone with `env -i` and execs the CLI, so its own input and every
-# inherited name are gone. It reads nothing from a file and runs nothing but env. The name check keeps `eval` safe.
+# inherited name are gone. It reads nothing from a file. It runs env and, for the namespace below, bwrap, id and
+# unshare, each by its absolute path. The name check keeps `eval` safe.
 # One name is never passed on: ANTHROPIC_API_KEY. The CLI gives its env to every command an agent starts, so the key
 # goes to the CLI on descriptor 3 instead (a here-document), which the CLI reads before it starts any command.
 # Its own variables all start with _mp_, so a name that is passed on (cli, keep, name, value, count) never collides.
@@ -17,6 +18,17 @@ case $_mp_cli in
 *) echo "moshpit: no absolute path for the CLI" >&2; exit 127 ;;
 esac
 set -- "$_mp_cli" "$@"
+# A run starts inside a PID namespace of its own (runspace.py), so that nothing it starts outlives it.
+if [ -n "${MOSHPIT_CHILD_NS-}" ]; then
+    if [ "$(/usr/bin/id -u)" = 0 ]; then
+        # As root, bwrap covers parts of a /proc it mounts, and the kernel then refuses the /proc of the CLI's own
+        # sandbox. So unshare mounts it.
+        set -- "$MOSHPIT_CHILD_NS" --die-with-parent --unshare-pid --dev-bind / / -- \
+            /usr/bin/unshare --mount-proc -- "$@"
+    else
+        set -- "$MOSHPIT_CHILD_NS" --die-with-parent --unshare-pid --dev-bind / / --proc /proc -- "$@"
+    fi
+fi
 _mp_count=$#
 _mp_key_given=
 for _mp_name in $_mp_keep; do
