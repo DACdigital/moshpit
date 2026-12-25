@@ -87,6 +87,14 @@ def test_median_task_time_is_agent_hours_of_done_tasks_with_its_count(client):
     assert agents["A-04"]["by_work"] == {"planning": 50}
 
 
+def test_a_run_without_a_task_or_not_a_build_is_other_work(client):
+    task(client, "T-1", "building")
+    run(client, "A-05.1", "A-05", 0, 30)
+    run(client, "A-05.2", "A-05", 100, 120, "T-1", "plan")
+    _, agents, _ = get(client)
+    assert agents["A-05"]["by_work"] == {"other": 50}
+
+
 def test_a_running_run_is_counted_apart(client):
     run(client, "A-05.1", "A-05", 0, None)
     body, agents, _ = get(client)
