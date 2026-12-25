@@ -344,12 +344,12 @@ def test_a_task_run_finishes_a_conflicted_merge_without_an_editor(disk, monkeypa
         run_git(at, "commit", "-q", "-m", text.strip())
     allow = [f"Bash({c})" for c in merge_commands("main")]  # what moshpit adds, and what the role itself has
     commands = ["git merge main", "git merge --abort", "git merge main", "git add file",
-                "git merge --continue", "git rebase main"]
+                "git merge --continue", "git merge nothing"]
     asked: list[str] = []
 
     _, _, full = drive(disk, commands, work=folder, repo=repo, asked=asked,
                        allow=[*allow, "Bash(git add*)"])
 
     # only the control, a command with no entry, was asked about: the three entries answer for the merge commands
-    assert len(asked) == 1 and "git rebase main" in asked[0], (asked, full)
+    assert len(asked) == 1 and "git merge nothing" in asked[0], (asked, full)
     assert len(run_git(folder, "rev-list", "--parents", "-1", "HEAD").split()) == 3, full
