@@ -1834,11 +1834,7 @@ class RunManager:
         if not mgr.is_own(task["id"]):
             return task["worktree_path"]
         try:
-            with self._db() as c:
-                mgr.setup = commands.runnable(c, project["id"], "setup")
             return str(mgr.review_folder(task["id"]))
-        except commands.CommandError as e:
-            raise RunError(409, e.code, e.message)
         except WorktreeError as e:  # it can carry git's own words, with a path
             raise RunError(409, "WORKTREE_FAILED", _short_reason(str(e))) from None
 

@@ -4,6 +4,7 @@ import contextlib
 import logging
 import os
 import re
+import threading
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,9 @@ class Worktree:
     branch: str | None
     head: str
     lfs_missing: tuple[str, ...] = ()  # files left as LFS pointers: the project does not have their content
+
+
+_review_locks: dict[tuple[str, str], threading.Lock] = {}
 
 
 def review_key(task_id: str) -> str:
@@ -150,18 +154,20 @@ class WorktreeManager:
 
     def review_folder(self, task_id: str) -> Path:
         """The folder the reviewer of a task works in, apart from the builder's: its own `.git`, at the commit of the
-        task branch in the project. It is kept while that commit stays (a resumed run) and made again when not."""
+        task branch in the project. It is kept while that commit stays (a resumed run) and made again when not. No
+        setup command runs in it: the reviewer reads."""
         _check_task_id(task_id)
         key = review_key(task_id)
         path = self.path_for(key)
-        head = gitsafe.branch_sha(self.repo, self.branch_for(task_id))
-        base = f"refs/moshpit/base/{key}"
-        old = gitsafe.run(self.repo, "rev-parse", "--verify", "--quiet", base).stdout.strip()
-        if old == head and path.is_dir() and not path.is_symlink():
-            return path
-        if old or os.path.lexists(path):
-            self.remove_own(key)
-        return self.create_own(task_id, review=head).path
+        with _review_locks.setdefault((str(self.repo), key), threading.Lock()):  # two starts of one review
+            head = gitsafe.branch_sha(self.repo, self.branch_for(task_id))
+            old = gitsafe.run(self.repo, "rev-parse", "--verify", "--quiet", f"refs/moshpit/base/{key}").stdout.strip()
+            # `.git` comes last, with the checkout done: a folder without it is half made
+            if old == head and (path / ".git").is_dir() and not path.is_symlink():
+                return path
+            if old or os.path.lexists(path):
+                self.remove_own(key)
+            return self.create_own(task_id, review=head).path
 
     def create_own(self, task_id: str, review: str | None = None) -> Worktree:
         """Make the task folder, and the branch in the project. No setup command runs. moshpit runs git on the folder's
@@ -169,7 +175,7 @@ class WorktreeManager:
         error that says something is still there, and keeps the refs it needs.
 
         With `review`, a commit of the task branch: the reviewer's folder at that commit (`review_folder`). No branch
-        is made in the project, the refs have their own key, and the setup command runs in it."""
+        is made in the project, and the refs have their own key."""
         _check_task_id(task_id)
         key = review_key(task_id) if review else task_id
         path = self._new_path(key)
@@ -183,12 +189,13 @@ class WorktreeManager:
             _git(self.repo, "update-ref", "--no-deref", ref, start, "")  # refuses a branch that is there
         made = False
         try:
+            if review:  # before the folder: what a stop leaves can then be removed by the next start
+                self.set_base(key, start)
             os.mkdir(path)
             made = True
             missing = self._fill_own(path, key, branch, start, review)
             if review:
-                self.run_setup(path)
-                self.set_base(key, review)  # last: a folder with this base is complete
+                self.set_base(key, review)
         except BaseException as e:
             try:
                 with contextlib.suppress(FileMissing):
