@@ -103,3 +103,46 @@ def test_a_running_run_is_counted_apart(client):
 
 def test_an_unknown_project_is_refused(client):
     assert client.get("/v1/projects/nope/time").status_code == 404
+
+
+def recent(c, rid, agent, hours_ago, seconds, model=None, task_id=None):
+    start = datetime.now(UTC) - timedelta(hours=hours_ago)
+    add(c, "run", id=rid, uid=rid, agent_id=agent, task_id=task_id, mode="build", status="finished", model=model,
+        exit_reason="completed", started_at=start.isoformat(), ended_at=(start + timedelta(seconds=seconds)).isoformat(),
+        created_at=start.isoformat())
+
+
+def test_a_period_cuts_runs_at_its_edges_and_compares_with_the_period_before(client):
+    recent(client, "A-05.1", "A-05", 36, 100)  # the day before
+    recent(client, "A-05.2", "A-05", 25, 7200)  # one hour on each side of the edge
+    recent(client, "A-05.3", "A-05", 2, 50)
+    body = client.get("/v1/projects/demo/time?period=24h").json()
+    assert body["crew"]["run_seconds"] == pytest.approx(3650, abs=5)
+    assert body["previous"]["crew"]["run_seconds"] == pytest.approx(3700, abs=5)
+    assert client.get("/v1/projects/demo/time").json()["previous"] is None
+
+
+def test_a_done_task_belongs_to_the_period_in_which_it_was_done(client):
+    for tid, hours in (("T-1", 2), ("T-2", 36)):
+        task(client, tid)
+        recent(client, f"A-05.{tid}", "A-05", hours + 1, 100, task_id=tid)
+        add(client, "audit_event", uid=tid, ts=(datetime.now(UTC) - timedelta(hours=hours)).isoformat(),
+            actor_type="human", actor_id="h", action="changed task status", object_type="task", object_id=tid,
+            detail='{"to": "done"}', created_at="t")
+    body = client.get("/v1/projects/demo/time?period=24h").json()
+    assert (body["crew"]["tasks_done"], body["previous"]["crew"]["tasks_done"]) == (1, 1)
+    assert client.get("/v1/projects/demo/time").json()["crew"]["tasks_done"] == 2
+
+
+def test_role_and_model_filters_apply_to_every_figure(client):
+    recent(client, "A-05.1", "A-05", 3, 100)
+    recent(client, "A-05.2", "A-05", 2, 40, "local:box/qwen")
+    recent(client, "A-07.1", "A-07", 1, 10)
+    def total(query):
+        return client.get(f"/v1/projects/demo/time?{query}").json()["crew"]["run_seconds"]
+
+    assert (total(""), total("model=local"), total("model=claude"), total("role=reviewer")) == (150, 40, 110, 10)
+    body = client.get("/v1/projects/demo/time?role=reviewer").json()
+    assert [a["agent_id"] for a in body["agents"]] == ["A-07"] and body["agents"][0]["role_id"] == "reviewer"
+    assert "reviewer" in body["roles"] and len(body["roles"]) == 2
+    assert client.get("/v1/projects/demo/time?period=2h").status_code == 422
