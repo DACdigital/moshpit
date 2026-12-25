@@ -124,3 +124,12 @@ def test_an_accepted_proposal_a_stop_holds_is_kept_for_later(flow):
     held = flow.until(lambda: flow.sql("SELECT step, args FROM held_step"), "kept")
     assert [r["step"] for r in held] == ["_tell_lead_proposal"]
     assert audits(flow, "could not tell the lead") == []
+
+
+def test_a_stuck_notice_that_raises_is_written_down_too(flow, monkeypatch):
+    async def broken(pid, text):
+        raise RuntimeError("no lead")
+
+    monkeypatch.setattr(flow.c.app.state.flow, "_ask_lead", broken)
+    asyncio.run(flow.c.app.state.flow._tell_lead_stuck(PID, "T-1", "it stopped", "Why.", "X"))
+    assert audits(flow, "could not tell the lead") == [("task", {"code": "X"})]
