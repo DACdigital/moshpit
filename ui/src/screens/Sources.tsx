@@ -46,8 +46,9 @@ export const kindName = (kinds: SourceKindInfo[], id: string) => kinds.find((k) 
 type Mode = 'links' | 'ref' | 'text'
 
 /** The add form. Default: paste any number of links; each kind is guessed from the host and a link nobody
- *  claims goes to the fetcher as a plain `link`. Also: one search or id of a chosen kind, or pasted notes. */
-export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKindInfo[]; onAdd: (s: SourceDraft[]) => Promise<unknown> | void; busy?: boolean; have?: string[] }) {
+ *  claims goes to the fetcher as a plain `link`. Also: one search or id of a chosen kind, or pasted notes.
+ *  `onAdd` answers false when the add did not work: the form then keeps what the operator typed. */
+export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKindInfo[]; onAdd: (s: SourceDraft[]) => Promise<boolean | void> | boolean | void; busy?: boolean; have?: string[] }) {
   const list = formKinds(kinds.length ? kinds : FALLBACK_KINDS)
   const refKinds = list.filter((k) => !k.builtin && !k.auto && !k.via)
   const [mode, setMode] = useState<Mode>('links')
@@ -56,6 +57,9 @@ export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKin
   const [ref, setRef] = useState('')
   const [note, setNote] = useState('')
   const [text, setText] = useState('')
+  // The kinds arrive after the first paint, so the chosen one may not be in the list any more. Derive what the
+  // select shows instead of trusting the state: the kind sent is always the kind the operator sees selected.
+  const shownKind = refKinds.find((k) => k.id === kind)?.id || refKinds[0]?.id || kind
   const links = mode === 'links' ? parseLinks(paste) : []
   const fresh = links.filter((u) => !have.includes(u))
   const ok = mode === 'links' ? fresh.length > 0 : mode === 'text' ? text.trim().length > 0 : ref.trim().length > 0
@@ -63,8 +67,8 @@ export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKin
     const n = note.trim()
     const drafts: SourceDraft[] = mode === 'links'
       ? fresh.map((u) => ({ kind: guessKind(u, list) || 'link', ref: u, note: n }))
-      : mode === 'text' ? [{ kind: 'text', ref: n || 'notes', note: n, text }] : [{ kind, ref: ref.trim(), note: n }]
-    await onAdd(drafts)
+      : mode === 'text' ? [{ kind: 'text', ref: n || 'notes', note: n, text }] : [{ kind: shownKind, ref: ref.trim(), note: n }]
+    if ((await onAdd(drafts)) === false) return  // a refused add keeps the typed text: it can be pressed again
     setPaste(''); setRef(''); setNote(''); setText('')
   }
   const tabs: [Mode, string][] = [['links', 'Links'], ['ref', 'Search or id'], ['text', 'Notes']]
