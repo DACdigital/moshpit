@@ -263,7 +263,7 @@ export default function Shell() {
       </nav>
       {killAsk && (
         <Confirm danger title="Kill the amps?" ok="Stop all runs" onOk={kill} onCancel={() => setKillAsk(false)}
-          text={<>This stops every live and queued run in every project (agents now: {agentWords(overview?.projects ?? [])}). Work in progress is saved in its branch. You can start runs again later.</>} />
+          text={<>This stops every live and queued run in every project (agents now: {agentWords(overview?.projects ?? [], true)}). Work in progress is saved in its branch. You can start runs again later.</>} />
       )}
       {toast && <Toast text={toast.text} kind={toast.kind} onDone={() => setToast(null)} />}
     </PC.Provider>
