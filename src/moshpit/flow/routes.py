@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, plan, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
@@ -295,8 +295,16 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 @router.get("/next")
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Your move: the one thing the human should do next in this project."""
-    _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs)
+    p = _proj(request, c, pid)
+    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
+
+
+@router.post("/github-main/look")
+async def look_at_github(pid: str, request: Request):
+    """Look at GitHub's main now and answer with the result. It starts no work, so it does not lift a stop."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    return await _flow(request).look_at_github_now(pid)
 
 
 # Design -------------------------------------------------------------------------------------
@@ -310,7 +318,8 @@ async def start_design(pid: str, request: Request):
 
 @router.get("/design")
 def get_design(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    return design.get_design(c, _proj(request, c, pid))
+    return {**design.get_design(c, _proj(request, c, pid)),
+            "start_refused": _flow(request).design_start_refused(c, pid)}
 
 
 @router.get("/design/v{version}/{name}")
@@ -626,6 +635,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     if gate is not None and hasattr(gate, "flow"):
         gate.flow = flow  # lead decisions trigger the same flow effects as human ones
     app.include_router(router)
+    app.router.on_startup.append(flow.mark_lead_silent_at_boot)
     app.router.on_startup.append(flow.start_watch)
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck

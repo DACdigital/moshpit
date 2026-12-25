@@ -722,10 +722,6 @@ def read_bank(repo: Path | str | None = None) -> list[dict]:
     return (yaml.safe_load(text) or {}).get("types", [])
 
 
-def project_types(repo: Path | str | None = None) -> list[dict]:
-    return [{"id": t["id"], "name": t["name"], "description": t["description"]} for t in read_bank(repo)]
-
-
 def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
     """The question groups of one role for the project's types, as prompt text. Several types give the union:
     a group of the same name is merged, and a question that two types share is asked once."""
@@ -746,5 +742,5 @@ def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> st
     else:
         names = ", ".join(f"'{t['id']}'" for t in found)
         head = f"Question bank for project types {names} (the questions of every type, none twice), your groups:"
-    note = "Put the questions you need in one moshpit_ask_batch call. Do not write them in the chat."
+    note = "Put the questions you need in one moshpit_ask_batch call, each with its kind. Do not write them in the chat."
     return "\n".join([head, *(f"- {name}: " + " ".join(qs) for name, qs in groups.items()), note])

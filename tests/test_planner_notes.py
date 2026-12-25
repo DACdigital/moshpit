@@ -18,7 +18,7 @@ def shorter_waits(monkeypatch):
     monkeypatch.setattr("tests.waiting.WAIT_S", WAIT_S / 3)
 
 
-BATCH = [{"question": "Which colour?", "why": "An invented toy.", "suggested_answer": "Red"}]
+BATCH = [{"question": "Which colour?", "why": "An invented toy.", "suggested_answer": "Red", "kind": "legal"}]
 
 
 def open_questions(f):
@@ -36,7 +36,7 @@ def asking_planner(f, way):
             if way == "batch":
                 await tools.ask_batch(BATCH)
             else:
-                await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", False)
+                await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", False, "legal")
         await tools.plan_write(PLAN)
     f.script.on["planner"] = planner
     f.ok(f.post("/planning/start"), 201)
