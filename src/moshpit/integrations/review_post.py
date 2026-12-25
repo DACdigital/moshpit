@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from moshpit import audit, db, stops
@@ -189,14 +189,17 @@ def _finish(conn, pid, tid, uid, pr, review: dict, branch: str, host: forge.Forg
     return out
 
 
-def not_posted(conn: sqlite3.Connection, pid: str) -> list[dict]:
-    """For the project page: the tasks under work whose newest review round was not posted because of a credential in it, or
-    because the host refused it or every try failed."""
+def not_posted(conn: sqlite3.Connection, pid: str, now: datetime | None = None) -> list[dict]:
+    """For the project page: the tasks whose newest review round was not posted because of a credential in it, or because
+    the host refused it or every try failed. A done task is shown for `DONE_SHOWN`: nothing else would end its notice."""
+    newest = {t.task: t for t in _tries(conn, pid).values()}  # the round noted last wins
+    since = (now or datetime.now(UTC)) - DONE_SHOWN
     marks = ",".join("?" * len(task_push.PUSHABLE))
-    rows = conn.execute(f"SELECT id, title FROM task WHERE project_id = ? AND status IN ({marks}) ORDER BY rowid",
+    rows = conn.execute(f"SELECT id, title, status FROM task WHERE project_id = ? AND status IN ({marks}, 'done') ORDER BY rowid",
                         (pid, *task_push.PUSHABLE)).fetchall()
-    return [{"id": r["id"], "title": r["title"], "text": f"The review was not posted: {why}. You can read the review in moshpit."}
-            for r in rows if (tries := _tries(conn, pid, r["id"])) and (why := list(tries.values())[-1].never)]
+    return [{"id": r["id"], "title": r["title"], "text": f"The review was not posted: {t.never}. You can read the review in moshpit."}
+            for r in rows if (t := newest.get(r["id"])) and t.never
+            and (r["status"] != "done" or datetime.fromisoformat(t.ts) >= since)]
 
 
 def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str, review: dict, branch: str,
@@ -260,6 +263,7 @@ def post_round(conn: sqlite3.Connection, data_dir, pid: str, tid: str, uid: str,
 
 LATE_ACTION = "posting review later"  # written before a late post: one that never ended counts as a failed try
 MAX_TRIES = 3
+DONE_SHOWN = timedelta(days=7)  # how long the project page tells of a done task whose review was not posted
 WAIT_S = (300, 3600)  # after the first and the second failure; a post that was taken shows on the host by then
 
 
@@ -272,6 +276,7 @@ def _can_pass(e: Exception) -> bool:
 @dataclass
 class _Tries:
     """What the audit log says of the posting of one round."""
+    task: str = ""
     failed: int = 0
     open: bool = False  # a late try began and its end is not noted: counted as failed until it is
     outcome: str = ""
@@ -285,13 +290,16 @@ class _Tries:
         return not self.never and (now - datetime.fromisoformat(self.ts)).total_seconds() >= wait
 
 
-def _tries(conn: sqlite3.Connection, pid: str | None = None, tid: str | None = None) -> dict[str, _Tries]:
-    """By review uid, of one task or of all; the round noted first comes first."""
+def _tries(conn: sqlite3.Connection, pid: str, tid: str | None = None) -> dict[str, _Tries]:
+    """By review uid, of one task or of the project; the round noted first comes first. The note of a fix reply that a bad
+    config stopped names no review: it is no try."""
     out: dict[str, _Tries] = {}
-    for r in conn.execute("SELECT action, ts, detail FROM audit_event WHERE action IN ('review not posted', 'posted review', ?)"
-                          " AND (? IS NULL OR project_id = ? AND object_id = ?) ORDER BY id", (LATE_ACTION, pid, pid, tid)):
+    for r in conn.execute("SELECT action, ts, object_id, detail FROM audit_event WHERE action IN ('review not posted', 'posted review', ?)"
+                          " AND project_id = ? AND (? IS NULL OR object_id = ?) ORDER BY id", (LATE_ACTION, pid, tid, tid)):
         detail, late = json.loads(r["detail"]), r["action"] == LATE_ACTION
-        t = out.setdefault(detail["review"], _Tries())
+        if not detail.get("review"):
+            continue
+        t = out.setdefault(detail["review"], _Tries(r["object_id"]))
         outcome = "failed" if late else detail.get("outcome", "posted")
         t.failed += (outcome == "failed") - t.open  # the end of a late try replaces its begin
         t.open, t.outcome, t.ts = late, outcome, r["ts"]
@@ -301,7 +309,7 @@ def _tries(conn: sqlite3.Connection, pid: str | None = None, tid: str | None = N
 
 def _failed(conn: sqlite3.Connection, pid: str, tid: str, uid: str, e: Exception, **more: bool) -> dict:
     """The end of a failed try. `gave_up` says why there is no other one; the project page shows it."""
-    t = _tries(conn, pid, tid).get(uid, _Tries())
+    t = _tries(conn, pid, tid).get(uid, _Tries(tid))
     detail = {"error": _err(e), **more}
     if not _can_pass(e):
         detail["gave_up"] = f"the host refused it (HTTP {getattr(e, 'status', None)})"
@@ -314,42 +322,49 @@ def is_posted(conn: sqlite3.Connection, uid: str) -> bool:
     return bool(conn.execute("SELECT 1 FROM review_post WHERE review_uid = ? AND github_review_id IS NOT NULL", (uid,)).fetchone())
 
 
-def _commits(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
-    """(project, run) -> the commit that the reviewer in that run was told to read."""
-    return {(r["project_id"], r["run"]): r["sha"] for r in conn.execute(
-        "SELECT project_id, json_extract(detail, '$.run') AS run, json_extract(detail, '$.commit') AS sha FROM audit_event"
-        " WHERE action = 'started review' AND sha IS NOT NULL")}
+def _commits(conn: sqlite3.Connection, pid: str) -> dict[str, str]:
+    """Run -> the commit that the reviewer in that run was told to read."""
+    return {r["run"]: r["sha"] for r in conn.execute(
+        "SELECT json_extract(detail, '$.run') AS run, json_extract(detail, '$.commit') AS sha FROM audit_event"
+        " WHERE project_id = ? AND action = 'started review' AND sha IS NOT NULL", (pid,))}
 
 
-def _waiting(conn: sqlite3.Connection, now: datetime, pid: str | None = None, tid: str | None = None) -> list[tuple[sqlite3.Row, str, _Tries]]:
-    """(review, its commit, its tries) of each task, or of one, whose newest round is to be posted now: the last try found no
-    pull request, was stopped, or failed long enough ago. A round with no note at all was cut off in its first try. Not
-    for a cancelled task, and not when the reviewed commit is not known."""
+def _waiting(conn: sqlite3.Connection, now: datetime, pid: str, tid: str | None = None) -> list[tuple[sqlite3.Row, str, _Tries]]:
+    """(review, its commit, its tries) of each task of the project, or of one, whose newest round is to be posted
+    now: the last try found no pull request, was stopped, or failed long enough ago. A round with no note at all was cut
+    off in its first try. Not for a cancelled task, and not when the reviewed commit is not known."""
     rows = conn.execute(
         "SELECT r.*, t.branch FROM review r JOIN task t ON t.project_id = r.project_id AND t.id = r.task_id"
-        " WHERE t.status != 'cancelled' AND (? IS NULL OR r.project_id = ? AND r.task_id = ?) AND r.rowid = (SELECT MAX(n.rowid)"
-        " FROM review n WHERE n.project_id = r.project_id AND n.task_id = r.task_id)", (pid, pid, tid)).fetchall()
-    tries, commits, out = _tries(conn, pid, tid), _commits(conn), []
+        " WHERE t.status != 'cancelled' AND r.project_id = ? AND (? IS NULL OR r.task_id = ?) AND r.rowid = (SELECT MAX(n.rowid)"
+        " FROM review n WHERE n.project_id = r.project_id AND n.task_id = r.task_id)", (pid, tid, tid)).fetchall()
+    tries, commits, out = _tries(conn, pid, tid), _commits(conn, pid), []
     for r in rows:
-        sha, t = commits.get((r["project_id"], r["run_id"])), tries.get(r["uid"]) or _Tries(1, True, "failed", r["created_at"])
+        sha, t = commits.get(r["run_id"]), tries.get(r["uid"]) or _Tries(r["task_id"], 1, True, "failed", r["created_at"])
         if sha and t.due(now) and not is_posted(conn, r["uid"]):
             out.append((r, sha, t))
     return out
 
 
 def to_retry(conn: sqlite3.Connection, now: datetime) -> list[tuple[str, str]]:
-    """The tasks with a round whose failed or stopped post is to be tried again now."""
-    return [(r["project_id"], r["task_id"]) for r, _, t in _waiting(conn, now) if t.outcome != "no_pr"]
+    """The tasks with a round whose failed or stopped post is to be tried again now. A project whose records cannot be
+    read is left out: it must not stop the others."""
+    out = []
+    for p in conn.execute("SELECT id FROM project ORDER BY id").fetchall():
+        try:
+            out += [(p["id"], r["task_id"]) for r, _, t in _waiting(conn, now, p["id"]) if t.outcome != "no_pr"]
+        except Exception:
+            log.exception("the late posts of project %s cannot be read", p["id"])
+    return out
 
 
 def drop_replaced(conn: sqlite3.Connection, pid: str, tid: str) -> None:
     """Only the newest review of a task goes out: an older one that still waits is dropped, with one audit row."""
-    tries, commits = _tries(conn, pid, tid), _commits(conn)
+    tries, commits = _tries(conn, pid, tid), _commits(conn, pid)
     older = conn.execute("SELECT uid, run_id FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET 1",
                          (pid, tid)).fetchall()
     for r in older:
         t = tries.get(r["uid"])
-        waits = t.outcome in ("no_pr", "held", "failed") if t else (pid, r["run_id"]) in commits
+        waits = t.outcome in ("no_pr", "held", "failed") if t else r["run_id"] in commits
         if waits and not is_posted(conn, r["uid"]):
             _skip(conn, pid, tid, r["uid"], "replaced", {})
 

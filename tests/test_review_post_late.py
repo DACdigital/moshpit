@@ -297,6 +297,14 @@ def test_a_project_whose_audit_log_cannot_be_read_does_not_stop_the_retries_of_a
     assert review_post.to_retry(late.conn, datetime.fromisoformat(db.now()) + timedelta(seconds=LATER)) == [("p", "T-1")]
 
 
+def test_two_projects_with_the_same_task_id_do_not_mix(late):
+    late.round("u1", CHANGES, Host(error=answer(403)))
+    copy_project(late.conn, "a")
+    assert len(late.page()) == 1 and review_post.not_posted(late.conn, "a") == []
+    later = datetime.fromisoformat(db.now()) + timedelta(seconds=LATER)
+    assert review_post.to_retry(late.conn, later) == []  # the commit is known for the run of the other project only
+
+
 @pytest.mark.parametrize("why", ["refused", "three times", "credential"])
 def test_the_page_tells_of_a_done_task_too_but_not_for_ever(late, why):
     if why == "credential":
