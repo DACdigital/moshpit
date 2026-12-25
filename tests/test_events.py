@@ -3,17 +3,15 @@
 Every test here breaks one line of events.py and goes red: a full queue drops an event without an
 error, an unsubscribed queue gets nothing, the stream lets through only the events of its project
 and run, it sends a keepalive comment when nothing happens, closing the stream unsubscribes it, and
-sse_format gives project events no id line. Waits are bounded and short: the keepalive is passed as
-an argument (0.05 s), absence waits a third of a second, and everything else waits for a condition
-with tests/waiting.py."""
+sse_format gives project events no id line. No test waits a fixed amount of time: the filter is
+proven by a sentinel event that must be the next chunk, the keepalive is passed short (0.05 s) and
+bounded by WAIT_S from tests/waiting.py, and every other wait answers a condition there."""
 
 import asyncio
 import json
 
-import pytest
-
 from moshpit.events import EventBus, event_stream, sse_format
-from tests.waiting import until_async
+from tests.waiting import WAIT_S, until_async
 
 
 def _run_event(project_id: str = "p1", run_id: str = "r1", seq: int = 1, kind: str = "system") -> dict:
@@ -57,20 +55,22 @@ def test_an_unsubscribed_queue_gets_nothing():
 
 
 def test_event_stream_filters_by_project_and_run():
+    """Events of another project or another run never reach the stream. Proven without time: a
+    second matching event published after the two foreign ones must be the very next chunk, so
+    nothing could have slipped through between them."""
+
     async def run():
         bus = EventBus()
         stream = event_stream(bus, "p1", run_id="r1")
         assert await stream.__anext__() == ": connected\n\n"
-        watch = bus.subscribe()
         match = _run_event(project_id="p1", run_id="r1", seq=1)
+        sentinel = _run_event(project_id="p1", run_id="r1", seq=4)
         bus.publish(match)
         bus.publish(_run_event(project_id="p2", run_id="r1", seq=2))  # another project
         bus.publish(_run_event(project_id="p1", run_id="r2", seq=3))  # another run
-        await until_async(lambda: watch.qsize() == 3, "all three events reach the bus queues")
+        bus.publish(sentinel)
         assert await stream.__anext__() == sse_format(match)
-        # The two filtered events went through the stream and were dropped; nothing else comes.
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(stream.__anext__(), 0.3)
+        assert await stream.__anext__() == sse_format(sentinel)
         await stream.aclose()
 
     asyncio.run(run())
@@ -78,13 +78,14 @@ def test_event_stream_filters_by_project_and_run():
 
 def test_event_stream_sends_a_keepalive():
     """No event for a while: the stream sends a comment line instead of staying silent. The
-    keepalive is passed short (0.05 s) so the test never waits a real second."""
+    keepalive is passed short (0.05 s) so the test never waits a real second; the WAIT_S bound only
+    stops a hang."""
 
     async def run():
         bus = EventBus()
         stream = event_stream(bus, "p1", keepalive=0.05)
         assert await stream.__anext__() == ": connected\n\n"
-        chunk = await asyncio.wait_for(stream.__anext__(), 1.0)
+        chunk = await asyncio.wait_for(stream.__anext__(), WAIT_S)
         assert chunk == ": keepalive\n\n"
         await stream.aclose()
 
