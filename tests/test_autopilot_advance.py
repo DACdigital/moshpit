@@ -61,7 +61,9 @@ def rows(f, action):
 
 
 def idle(f):
-    f.until(lambda: f.sql("SELECT status FROM agent WHERE role_id = 'designer'")[0]["status"] == "waiting", "idle")
+    """The designer's turn is over: the run waits, or moshpit has stopped it."""
+    f.until(lambda: f.sql("SELECT status FROM agent WHERE role_id = 'designer'")[0]["status"] in ("waiting", "stopped")
+            and not f.c.app.state.runs.role_busy("demo", "designer"), "idle")
 
 
 def stop_designer(f):
