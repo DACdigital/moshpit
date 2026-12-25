@@ -260,9 +260,7 @@ def status(f, step):
     ("reversed", "lead", True), ("approved", "lead", True), ("phase reopened", None, True)])
 def test_who_holds_the_design_steps(auto, gate, decider, held):
     f = auto
-    f.script.on["designer"] = draws
-    advance(f)
-    idle(f)
+    finished(f)
     advance(f)
     with f.c.app.state.flow.conn() as c:
         if gate == "phase reopened":
@@ -344,9 +342,7 @@ def test_a_persons_change_request_counts_the_tries_anew(auto):
 
 def test_a_persons_approve_clears_a_gate_give_up(auto):
     f = auto
-    f.script.on["designer"] = draws
-    advance(f)
-    idle(f)
+    finished(f)
     with f.c.app.state.flow.conn() as c:
         set_rules(c, "demo", ("phase", "deny", None, None), autonomy="autonomous")
     advance(f)
