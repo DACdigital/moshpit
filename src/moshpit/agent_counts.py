@@ -7,14 +7,14 @@ KINDS = ("running", "waiting", "paused", "idle", "queued")
 
 
 def kind(status: str, step: str | None) -> str | None:
-    """The word for an agent row, or None for one that is not in a run (done, stuck, failed, stopped)."""
+    """The word for an agent row, or None for one that is done, stuck or failed."""
     if status == "starting" and step == "queued":
         return "queued"
     if status in ("starting", "running"):
         return "running"
     if status == "waiting":  # between turns the run waits for a message, not for an answer
         return "idle" if step == "idle" else "waiting"
-    return "paused" if status == "paused" else None
+    return "paused" if status in ("paused", "stopped") else None  # a stopped one shows as paused on its card
 
 
 def count(conn: sqlite3.Connection, pid: str, stale: set[str]) -> dict[str, int]:

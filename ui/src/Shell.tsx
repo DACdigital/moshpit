@@ -5,6 +5,7 @@ import { useAsync, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
 import { Confirm, Time, Toast } from './ui'
+import { agentWords } from './lib/counts'
 
 interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number }
 const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0 })
@@ -107,8 +108,10 @@ export default function Shell() {
   }, [menu])
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
   const ov = overview?.projects.find((p) => p.id === pid)
-  const totalRunning = overview ? overview.projects.reduce((n, p) => n + p.agents_running, 0) : 0
-  const running = pid ? ov?.agents_running ?? detail.data?.agents.filter((a) => a.status === 'running').length ?? 0 : totalRunning
+  const counted = pid
+    ? [ov ?? { agents_running: detail.data?.agents.filter((a) => a.status === 'running').length ?? 0 }]
+    : overview?.projects ?? []
+  const running = counted.reduce((n, p) => n + (p.agents_running ?? 0), 0)
 
   const kill = async () => {
     setKillAsk(false)
@@ -219,7 +222,7 @@ export default function Shell() {
                 <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
               </Link>
             )}
-            <span className={`chip ${running ? 'live' : ''}`} title="Agents running now"><Icon name="zap" />{running} agent{running === 1 ? '' : 's'} running</span>
+            <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
             <Meter seats={meter} />
             <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
@@ -260,7 +263,7 @@ export default function Shell() {
       </nav>
       {killAsk && (
         <Confirm danger title="Kill the amps?" ok="Stop all runs" onOk={kill} onCancel={() => setKillAsk(false)}
-          text={<>This stops every live and queued run in every project ({totalRunning} agent{totalRunning === 1 ? '' : 's'} running now). Work in progress is saved in its branch. You can start runs again later.</>} />
+          text={<>This stops every live and queued run in every project (agents now: {agentWords(overview?.projects ?? [])}). Work in progress is saved in its branch. You can start runs again later.</>} />
       )}
       {toast && <Toast text={toast.text} kind={toast.kind} onDone={() => setToast(null)} />}
     </PC.Provider>
