@@ -550,8 +550,9 @@ def drive(job: dict) -> int:
             why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
             reader.join(2)  # all the output of an app that has exited
             # no shell runs it: a program that is not there leaves only the sandbox's own line, said in our words
-            if missing := re.fullmatch(r"bwrap: execvp (.+): (.+)\n", bytes(tail).decode(errors="replace")):
-                fail(f"the program {missing[1]} could not start: {missing[2]}", start_failed=True)
+            missing = re.fullmatch(r"bwrap: execvp (.+): (.+)\n", bytes(tail).decode(errors="replace"))
+            if why == "exited" and missing:
+                fail(f"the program {missing[1]} could not start: {missing[2]}"[:3000], start_failed=True)
                 return 0
             last = "\n".join(bytes(tail).decode(errors="replace").splitlines()[-LOG_LINES:])[-3000:]
             fail(f"the app {why} at {job['base']}. Last output of the start command:\n{last}", start_failed=True)
