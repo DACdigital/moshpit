@@ -361,3 +361,13 @@ def test_each_part_is_decided_as_it_would_be_alone():
                                        ("human", "Bash(cd x && git push*)", "cd x && git push")):
         spans = _policy(("auto", "Bash(curl*)"), ("auto", "Bash(sh*)"), ("auto", "Bash(git push*)"), (stricter, pattern))
         assert _mode(spans, command) == stricter  # a rule that only the whole text matches still holds
+
+
+@pytest.mark.parametrize("role", [None, "dev", "planner", "reviewer", "po-agent", "lead"])
+@pytest.mark.parametrize("stricter", ["deny", "human", "lead"])
+def test_text_that_cannot_be_read_never_waits_for_a_person_in_an_autonomous_project(role, stricter):
+    policy = _policy(("auto", "Bash"), (stricter, "Bash(git push*)"))
+    ask = dict(role=role, action="Bash(git add $(x))")
+    assert decide_mode(policy, "risky", **ask).mode == "human"
+    decided = decide_mode(policy, "risky", autonomy="autonomous", **ask)
+    assert decided.mode == ("deny" if role == "lead" else "lead")  # the lead's own request is refused at once
