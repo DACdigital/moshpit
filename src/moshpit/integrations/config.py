@@ -43,6 +43,58 @@ def _reason(e: Exception) -> str:
     return name
 
 
+def parse(text: str) -> object:
+    """The YAML document of integrations.yaml. Raises ConfigError with a reason that never holds a value of the file."""
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{FILE} cannot be read: {_reason(e)}") from e
+    except Exception as e:  # dates, numbers and tagged values are built by plain Python, which raises its own errors
+        key = _bad_key(text)
+        raise ConfigError(f"{FILE}: {key or 'a value'} is not a valid value ({type(e).__name__})") from None
+
+
+def _bad_key(text: str) -> str | None:
+    """The dotted key of the first value that cannot be built, None when it cannot be told."""
+    loader = yaml.SafeLoader(text)
+    seen: set[int] = set()  # an alias shares its node: visit each once
+
+    def fails(node: yaml.Node) -> bool:
+        if not isinstance(node, yaml.ScalarNode):
+            return False
+        try:
+            loader.construct_object(node)
+        except Exception:
+            return True
+        return False
+
+    def find(node: yaml.Node, path: list[str]) -> str | None:
+        if id(node) in seen:
+            return None
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            for k, v in node.value:
+                if fails(k):  # the key is the bad value: name the mapping it is in, never the key
+                    return ".".join(path) or None
+                if found := find(v, [*path, str(k.value) if isinstance(k, yaml.ScalarNode) else "?"]):
+                    return found
+        elif isinstance(node, yaml.SequenceNode):
+            for i, v in enumerate(node.value):
+                if found := find(v, [*path, str(i)]):
+                    return found
+        elif fails(node):
+            return ".".join(path) or None
+        return None
+
+    try:
+        node = loader.get_single_node()
+        return find(node, []) if node else None
+    except Exception:  # the search is only for the message
+        return None
+    finally:
+        loader.dispose()
+
+
 def _read(data_dir: Path | str | None) -> tuple[bool, object]:
     """(found, parsed document). A missing file is (False, None). A file that cannot be read, decoded or parsed
     raises ConfigError naming the file, so no caller sees a bare UnicodeDecodeError, OSError or YAMLError."""
@@ -55,10 +107,7 @@ def _read(data_dir: Path | str | None) -> tuple[bool, object]:
         raise ConfigError(str(e)) from None
     if text is None:
         return False, None
-    try:
-        return True, yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        raise ConfigError(f"{FILE} cannot be read: {_reason(e)}") from e
+    return True, parse(text)
 
 
 def load(data_dir: Path | str | None) -> dict:
@@ -101,7 +150,7 @@ def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool
         raise ConfigError(f"{where} has unknown keys: {', '.join(unknown)} (only 'enabled' is allowed)")
     enabled = val.get("enabled", True)
     if not isinstance(enabled, bool):
-        raise ConfigError(f"{where}.enabled must be true or false, not {enabled!r}")
+        raise ConfigError(f"{where}.enabled must be true or false")
     return enabled
 
 
