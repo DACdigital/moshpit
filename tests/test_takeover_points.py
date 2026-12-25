@@ -11,7 +11,6 @@ import pytest
 from moshpit import sandbox
 from moshpit.flow import acceptance, takeover
 from moshpit.gates.errors import GateError
-from moshpit.runs.manager import RunManager
 from moshpit.worktree import WorktreeManager
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
@@ -73,9 +72,7 @@ def test_the_checks_run_on_the_commit_of_the_task_folder(t):
                          ).fetchone()[0] == head
 
 
-def test_the_review_starts_on_the_commit_of_the_task_folder(t, monkeypatch):
-    # the run start's filter check does not read a folder with its own git dir yet: left out here
-    monkeypatch.setattr(RunManager, "_refuse_filters", staticmethod(lambda project, task: None))
+def test_the_review_starts_on_the_commit_of_the_task_folder(t):
     head = t.commit("more.py", "x = 1\n")
     prompts = []
 
@@ -194,7 +191,6 @@ def test_a_take_over_does_not_run_on_the_event_loop(t, monkeypatch, who):
 
     monkeypatch.setattr(takeover, "take_over", spy)
     if who == "review start":
-        monkeypatch.setattr(RunManager, "_refuse_filters", staticmethod(lambda project, task: None))
         t.f.c.portal.call(t.flow.start_review, "demo", t.id)
     elif who == "the lead":
         with t.flow.conn() as c:
@@ -209,7 +205,7 @@ def test_a_take_over_does_not_run_on_the_event_loop(t, monkeypatch, who):
         done = Mcp(t.f).ok("decide", project_id="demo", approval_id=gate["id"], outcome="approve", reason="tests pass")
         assert done["effects"]["merge"]["outcome"] == "merged"
 
-    assert ran_on == ["a thread"]
+    assert ran_on and set(ran_on) == {"a thread"}  # a review start takes over again as the reviewer launches
     t.f.until(lambda: later, "the work started from the thread ran")
 
 

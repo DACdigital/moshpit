@@ -4,18 +4,28 @@ connection is made, and the permission callback refuses them before it asks anyb
 import asyncio
 import ctypes
 import ipaddress
+import re
 import socket
 import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 # The CLI's name for a network request of the sandbox in the permission callback.
 NETWORK_TOOL = "SandboxNetworkAccess"
 RESOLVE_SECONDS = 5.0
+# A lookup answer that says there is no such name; any other failure leaves the question open.
+_NO_SUCH_NAME = (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME))
+# The last part of a host that a URL parser takes as an IPv4 number.
+_NUMBER = re.compile(r"[0-9]+|0x[0-9a-f]*")
 # What the sandbox denies next to the addresses of the machine.
 ALWAYS_DENIED = ("localhost", "*.localhost", "127.0.0.1", "::1", "0.0.0.0", "::")
 OWN_HOST_DENY = ("moshpit gives a run no network access to this computer, and nobody can approve it. "
                  "Do not try another name or address for it.")
+URL_UNCLEAR = ("moshpit cannot tell which host this URL names, so it refuses it. Write an http or https URL with a plain "
+               "host; write a name with other than ASCII letters in its punycode form.")
+# The part of a URL between `//` and the path that every parser reads alike: name@, host, :port.
+_AUTHORITY = re.compile(r"(?:[^@\\]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::[0-9]*)?")
 
 
 class _Ifaddrs(ctypes.Structure):
@@ -115,9 +125,9 @@ def written_as_own(host: str) -> bool:
 
 
 async def refusal(host: str, resolve: Callable[..., Awaitable[list]] | None = None,
-                  seconds: float = RESOLVE_SECONDS) -> str | None:
+                  seconds: float = RESOLVE_SECONDS, absent_ok: bool = False) -> str | None:
     """Why a run may not reach this host, or None when it is another computer. A name is looked up off the event loop;
-    one that does not resolve is refused."""
+    one that does not resolve is refused, unless `absent_ok` and there is no such name."""
     bare = _bare(host)
     try:
         own = _own()
@@ -125,9 +135,37 @@ async def refusal(host: str, resolve: Callable[..., Awaitable[list]] | None = No
         if known is None:
             try:
                 found = await asyncio.wait_for((resolve or asyncio.get_running_loop().getaddrinfo)(bare, None), seconds)
-            except (OSError, UnicodeError):  # a timeout is an OSError too
+            except (OSError, UnicodeError) as e:  # a timeout is an OSError too
+                if absent_ok and isinstance(e, socket.gaierror) and e.errno in _NO_SUCH_NAME:
+                    return None
                 return f"The name {bare} does not resolve, so moshpit refuses it. Check how it is written."
             known = any(_is_own(info[4][0], own) for info in found)
     except OSError:
         return "moshpit cannot read the addresses of this computer, so it refuses every network request."
     return OWN_HOST_DENY if known else None
+
+
+async def url_refusal(url: str, resolve: Callable[..., Awaitable[list]] | None = None) -> str | None:
+    """Why WebFetch may not ask for this URL, or None. WebFetch follows a redirect between a name and its `www.` form
+    without a new call, so both are checked."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return URL_UNCLEAR
+    authority = _AUTHORITY.fullmatch(parts.netloc)
+    if parts.scheme not in ("http", "https") or not authority:
+        return URL_UNCLEAR
+    host = authority[1].lower().rstrip(".")
+    numbered = _NUMBER.fullmatch(host.rsplit(".", 1)[-1])
+    if numbered:  # the CLI reads it as an address, so it is never looked up as a name
+        try:
+            socket.getaddrinfo(host, None, flags=socket.AI_NUMERICHOST)
+        except (OSError, UnicodeError):
+            return URL_UNCLEAR
+    if why := await refusal(host, resolve):
+        return why
+    if numbered or host.startswith("["):  # an address has no `www.` form
+        return None
+    name = host.removeprefix("www.")
+    twin = name if host != name else f"www.{name}"
+    return await refusal(twin, resolve, absent_ok=True)

@@ -14,6 +14,7 @@ import pytest
 from moshpit import control_mcp
 from moshpit.safe_read import ReadError
 from tests.flow_env import MOCKUP, make_api
+from tests.raised_gates import open_gate
 
 HOST = {"Host": "127.0.0.1:8765"}  # the transport only accepts local host names
 
@@ -67,8 +68,7 @@ def audit_of(f, actor_type=None):
 
 
 def raise_human_gate(f, gate="merge", payload=None):
-    r = f.post("/approvals", {"gate": gate, "title": "Please decide", "payload": payload or {}})
-    return f.ok(r, 201)
+    return open_gate(f.c.app, gate, "Please decide", payload=payload or {})
 
 
 # token -------------------------------------------------------------------------------------------
@@ -733,7 +733,7 @@ def test_decide_is_refused_by_default_on_human_gates_and_po_questions(mc):
     f, m = mc
     merge = raise_human_gate(f)
     q = raise_human_gate(f, "question", {"blocking": True, "question": "Which colour?"})
-    lead = f.ok(f.post("/approvals", {"gate": "spec", "title": "A spec", "action": "x"}), 201)
+    lead = open_gate(f.c.app, gate="spec", title="A spec", action="x")
     for a, outcome in ((merge, "approve"), (q, "answer"), (lead, "approve")):
         err, text = m.call("decide", project_id="demo", approval_id=a["id"], outcome=outcome, reason="looks fine",
                            answer="Blue" if outcome == "answer" else None)

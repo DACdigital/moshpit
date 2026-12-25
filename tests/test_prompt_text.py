@@ -15,6 +15,7 @@ from moshpit.workers.claude import ClaudeAdapter, ClaudeSDKClient, stage_wrapper
 from moshpit.workers.mcp import build_server, tool_names
 from tests.fake_claude_api import Call, serve
 from tests.test_worker_mcp import Recorder
+from tests.sandbox_seam import without_bash_sandbox
 
 BUNDLED_CLI = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
 TURNS = ("first", "later", "resumed")
@@ -22,7 +23,7 @@ TURNS = ("first", "later", "resumed")
 
 @pytest.fixture
 def top(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSHPIT_BASH_SANDBOX", "0")
+    without_bash_sandbox(monkeypatch)
     for name in ("home", "work", "out"):
         (tmp_path / name).mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))

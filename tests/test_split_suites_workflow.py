@@ -1,5 +1,6 @@
 """The tests workflow runs each suite in parts, and one job per required check stands for all the parts of its suite.
-A pull request runs the selected tests alone: the git matrix runs in the merge queue and on a push to main.
+A pull request runs the selected tests alone, in one job when they are few and in the parts otherwise: the git matrix
+runs in the merge queue and on a push to main.
 
 The workflow file is read as data; the gate's own shell step is run as CI runs it."""
 
@@ -36,12 +37,16 @@ def expr(text, context):
     return eval(body, {"fromJSON": json.loads, "format": lambda f, *a: f.format(*a)})  # noqa: S307  (our own file)
 
 
-def context(event, leg, results=None):
-    """What the jobs' expressions read. The event "stacked" is a pull request whose base is not main."""
-    base = {"push": "", "merge_group": "", "pull_request": "main", "stacked": "develop/a-parent"}[event]
-    event = "pull_request" if event == "stacked" else event
+def context(event, leg, results=None, one_job=None):
+    """What the jobs' expressions read. The event "stacked" is a pull request whose base is not main, and "small" one
+    into main whose choice of tests fits one job. Off "small" the pick job gave no such answer."""
+    base = {"push": "", "merge_group": "", "pull_request": "main", "small": "main", "stacked": "develop/a-parent"}[event]
+    one_job = ("true" if event == "small" else "") if one_job is None else one_job
+    event = "pull_request" if event in ("stacked", "small") else event
     results = {"pytest-part": "success", "git-matrix-part": "success", **(results or {})}
     return {"github.event_name": event, "github.base_ref": base, "matrix.git": leg,
+            "needs.pick-tests.outputs.one_job": one_job, "needs.pick-tests.outputs.files": "",
+            "needs.pick-tests.outputs.picked": "",
             **{f"needs.{job}.result": result for job, result in results.items()}}
 
 
@@ -109,7 +114,7 @@ def names_of(job_id, event="push"):
 
 
 def test_each_required_check_name_belongs_to_its_gate_and_to_no_other_job():
-    for event in ("push", "pull_request", "merge_group"):
+    for event in ("push", "pull_request", "small", "merge_group"):
         every = [(name, job_id) for job_id in JOBS for name in names_of(job_id, event)]
         for required, (gate, _) in GATES.items():
             assert [job_id for name, job_id in every if name == required] == [gate]
@@ -120,10 +125,60 @@ def test_a_stacked_pull_request_has_none_of_the_required_check_names_and_no_git_
     every = [name for job_id in JOBS for name in names_of(job_id, "stacked")]
     assert not set(every) & set(GATES)
     assert not expr(f"${{{{ {JOBS['git-matrix']['if']} }}}}", {**context("stacked", "2.43"), "always()": True})
-    for event, parts in (("push", [1, 2, 3]), ("merge_group", [1, 2, 3]), ("pull_request", [1]), ("stacked", [1])):
-        job = JOBS["pytest-part"]
-        assert expr(job["strategy"]["matrix"]["part"], context(event, None)) == parts
-        assert expr(job["env"]["PARTS"], context(event, None)) == str(len(parts))
+
+
+@pytest.mark.parametrize(("event", "one_job", "parts"), [
+    ("push", None, [1, 2, 3]), ("merge_group", None, [1, 2, 3]), ("small", None, [1]), ("stacked", "true", [1]),
+    ("pull_request", "false", [1, 2, 3]), ("stacked", "false", [1, 2, 3]), ("pull_request", "", [1, 2, 3])],
+    ids=["main", "the queue", "a few tests", "a few tests, stacked", "many tests", "many tests, stacked",
+         "the pick job gave nothing"])
+def test_the_number_of_parts_follows_the_choice_and_the_check_expects_the_same(event, one_job, parts):
+    ctx = context(event, None, one_job=one_job)
+    assert expr(JOBS["pytest-part"]["strategy"]["matrix"]["part"], ctx) == parts
+    for job in ("pytest-part", "pytest"):
+        assert expr(JOBS[job]["env"]["PARTS"], ctx) == str(len(parts))
+
+
+def test_a_skipped_or_red_pick_job_does_not_skip_the_tests():
+    job = JOBS["pytest-part"]
+    assert job["needs"] == ["pick-tests"] and job["if"] == "${{ !cancelled() }}"
+    assert JOBS["pytest"]["needs"] == ["pick-tests", "pytest-part"]  # it reads the parts number and the summary line
+
+
+@pytest.mark.parametrize(("event", "picked_files", "ran"), [
+    ("small", "sample/test_a.py sample/test_b.py", 7),
+    ("pull_request", "sample/test_a.py sample/test_b.py", 7),
+    ("pull_request", "", 9)], ids=["a choice in one job", "a choice in parts", "every test in parts"])
+def test_the_jobs_of_a_pull_request_run_each_picked_test_once(tmp_path, event, picked_files, ran):
+    # the run step of every part as the runner runs it, with a real pytest behind scripts/test.sh, then the check
+    (tmp_path / "sample").mkdir()
+    for name, count in (("a", 4), ("b", 3), ("c", 2)):
+        (tmp_path / "sample" / f"test_{name}.py").write_text(
+            "".join(f"def test_{name}{n}():\n    pass\n\n\n" for n in range(count)))
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "test.sh").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m pytest "$@"\n')
+    (tmp_path / "scripts" / "test.sh").chmod(0o755)
+    ctx = {**context(event, None), "needs.pick-tests.outputs.files": picked_files}
+    job = JOBS["pytest-part"]
+    step = next(s for s in job["steps"] if "scripts/test.sh" in s.get("run", ""))
+    parts = expr(job["strategy"]["matrix"]["part"], ctx)
+
+    for part in parts:
+        env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT), "RUNNER_TEMP": str(tmp_path / f"run{part}"),
+               "PARTS": expr(job["env"]["PARTS"], ctx), "PART": str(part),
+               "FILES": expr(step["env"]["FILES"], ctx)}
+        done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True,
+                              timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        (tmp_path / "reports").mkdir(exist_ok=True)
+        (tmp_path / f"run{part}" / "report").rename(tmp_path / "reports" / artifact("pytest-part", None, part))
+
+    done = run_gate_step(tmp_path, "pytest", event, None, "The parts ran every collected test")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    reports = [json.loads(path.read_text()) for path in (tmp_path / "reports").glob("*/part.json")]
+    every = [node for report in reports for node in report["ran"]]
+    assert len(reports) == len(parts) and len(every) == len(set(every)) == ran
 
 
 @pytest.mark.parametrize(("gate", "part"), sorted(set(GATES.values())))
@@ -137,7 +192,8 @@ def test_the_gate_always_runs_after_its_parts(gate, part):
 # (gate, event, git leg or None, the job whose result and reports the check stands for). The git matrix checks of a pull
 # request stand for no job: see the "did not run" test above.
 CHECKS = [("pytest", "push", None, "pytest-part"), ("pytest", "merge_group", None, "pytest-part"),
-          ("pytest", "pull_request", None, "pytest-part"), ("pytest", "stacked", None, "pytest-part"),
+          ("pytest", "pull_request", None, "pytest-part"), ("pytest", "small", None, "pytest-part"),
+          ("pytest", "stacked", None, "pytest-part"),
           *[("git-matrix", event, leg, "git-matrix-part") for event in ("push", "merge_group")
             for leg in ("2.43", "latest")]]
 CASE_IDS = [f"{gate} {leg or ''} on {event}" for gate, event, leg, _ in CHECKS]
@@ -265,7 +321,7 @@ def test_the_pytest_parts_hand_over_their_skips():
                          ids=["every test", "the picked ones"])
 def test_the_run_step_hands_the_picked_files_to_the_test_script(tmp_path, files, expected):
     run = next(s for s in JOBS["pytest-part"]["steps"] if "scripts/test.sh" in s.get("run", ""))
-    assert run["env"]["FILES"] == "${{ steps.pick.outputs.files }}"
+    assert run["env"]["FILES"] == "${{ needs.pick-tests.outputs.files }}"
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "test.sh").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > args\n')
     (tmp_path / "scripts" / "test.sh").chmod(0o755)
@@ -280,9 +336,10 @@ def test_the_run_step_hands_the_picked_files_to_the_test_script(tmp_path, files,
 @pytest.mark.parametrize(("picked", "said"), [("selected tests only: 3 of 10 test files",) * 2, ("", "all tests")],
                          ids=["a selection", "no choice was made"])
 def test_the_required_check_says_which_tests_ran(tmp_path, picked, said):
-    assert JOBS["pytest-part"]["outputs"] == {"picked": "${{ steps.pick.outputs.picked }}"}
+    assert JOBS["pick-tests"]["outputs"] == {name: f"${{{{ steps.pick.outputs.{name} }}}}"
+                                             for name in ("files", "picked", "one_job")}
     step = step_of("pytest", "Say which tests this was")
-    assert step["env"] == {"PICKED": "${{ needs.pytest-part.outputs.picked }}"} and "if" not in step
+    assert step["env"] == {"PICKED": "${{ needs.pick-tests.outputs.picked }}"} and "if" not in step
 
     subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True, timeout=60,
                    env={"PATH": "/usr/bin:/bin", "PICKED": picked, "GITHUB_STEP_SUMMARY": str(tmp_path / "s")})
@@ -291,11 +348,12 @@ def test_the_required_check_says_which_tests_ran(tmp_path, picked, said):
 
 
 def test_tests_are_picked_on_pull_requests_only_and_a_choice_that_does_not_run_leaves_every_test(tmp_path):
-    step = next(s for s in JOBS["pytest-part"]["steps"] if s.get("id") == "pick")
+    job = JOBS["pick-tests"]
+    step = next(s for s in job["steps"] if s.get("id") == "pick")
     for event, picks in (("push", False), ("merge_group", False), ("pull_request", True), ("stacked", True)):
-        assert bool(expr(f"${{{{ {step['if']} }}}}", context(event, None))) is picks
-    checkout = JOBS["pytest-part"]["steps"][0]["with"]["fetch-depth"]
-    assert expr(checkout, context("pull_request", None)) == "0"
+        assert bool(expr(f"${{{{ {job['if']} }}}}", context(event, None))) is picks
+    assert job["steps"][0]["with"]["fetch-depth"] == 0 and "if" not in step
+    assert expr(JOBS["pytest-part"]["steps"][0]["with"]["fetch-depth"], context("pull_request", None)) == "0"
     (tmp_path / "python3").write_text("#!/bin/sh\nexit 3\n")
     (tmp_path / "python3").chmod(0o755)
 
@@ -322,12 +380,6 @@ def test_a_part_may_run_longer_than_the_local_limit_and_ends_before_its_job_does
     tests = next(s for s in JOBS[part]["steps"] if "scripts/test.sh" in s.get("run", ""))
     limit = int(tests["env"]["TEST_SH_TIMEOUT"])
     assert 1800 < limit < JOBS[part]["timeout-minutes"] * 60
-
-
-def test_the_one_job_of_a_pull_request_has_room_for_the_whole_suite():
-    # the whole suite in one job has taken 2318 s; a slow runner and a growing suite need a margin of 40 %
-    tests = next(s for s in JOBS["pytest-part"]["steps"] if "scripts/test.sh" in s.get("run", ""))
-    assert int(tests["env"]["TEST_SH_TIMEOUT"]) >= 2318 * 1.4
 
 
 @pytest.mark.parametrize("part", ["pytest-part", "git-matrix-part"])

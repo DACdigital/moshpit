@@ -83,8 +83,6 @@ def _off_reason(mode: forge_config.ForgeMode, token: str | None) -> str | None:
         return None
     if mode.code == "not_approved":
         return mode.reason  # a whole sentence of its own: no prefix, so no capital in the middle of the line
-    if mode.code == "refused":
-        return f"review posting is off: {mode.reason}"
     if mode.code == "invalid" and not mode.reason.startswith("forge.token"):
         return f"review posting is off: {forge.safe_reason(mode.reason)}"
     return NOTE_OFF

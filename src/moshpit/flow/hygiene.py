@@ -5,6 +5,7 @@ only when the user or the project switches it on; it is off by default.
 Dependency files are not blockers; they make the merge a human-only decision (D-29).
 """
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -128,6 +129,12 @@ def message(found: dict) -> str:
 
 
 __all__ = ["scan", "message", "Path"]
+
+
+def task_owns(task: dict) -> list[str]:
+    """The task's owns list, from a row (JSON text) or a task dict (a list)."""
+    owns = task.get("owns")
+    return (json.loads(owns) if isinstance(owns, str) else owns) or []
 
 
 def outside_owns(repo: str, base: str, branch: str, owns: list[str]) -> list[str]:

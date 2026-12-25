@@ -20,6 +20,7 @@ from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
 from tests.waiting import until
+from tests.raised_gates import open_gate
 
 GATES = ".moshpit/gates.yaml"
 
@@ -495,8 +496,11 @@ def test_the_merge_merges_exactly_the_approved_commit(build_flow):
 
 def _raw_merge_gate(f, tid):
     t = f.task(tid)
-    return f.ok(f.post("/approvals", {"gate": "merge", "title": "merge", "task_id": tid, "role": t["role_id"],
-                                      "payload": {"branch": t["branch"]}}), 201)
+    return open_gate(f.c.app, gate="merge",
+                     title="merge",
+                     task_id=tid,
+                     role=t["role_id"],
+                     payload={"branch": t["branch"]})
 
 
 def test_a_merge_gate_raised_without_gates_changed_cannot_be_approved_by_the_lead(build_flow):
