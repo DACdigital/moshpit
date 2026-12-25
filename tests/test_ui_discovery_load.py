@@ -201,7 +201,7 @@ def test_try_again_in_the_error_loads_the_chat(browser, server, width):
         alert = page.locator(CHAT).get_by_role("alert")
         alert.wait_for()
         state["fail"] = False
-        alert.get_by_role("button", name="Try again").click()
+        alert.get_by_role("button", name="Try again").press("Enter")  # a key: the page above may still shift
         page.get_by_text("The first message.").wait_for()
         assert alert.count() == 0, "the error stays after a good load"
     finally:
