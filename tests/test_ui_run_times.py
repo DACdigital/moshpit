@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import db
+from moshpit.runs.manager import RunManager
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, wait_for_frame
 from tests.ui_server import serve
@@ -109,6 +110,7 @@ def run_server(tmp_path):
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
+    app.state.runs.stale_runs = lambda c, pid: {}  # the seeded runs stand for runs with a process behind them
     with serve(app) as base:
         # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
         conn = db.connect(path)
@@ -630,3 +632,47 @@ def test_a_failed_refresh_shows_not_updating_until_the_next_good_one(run_server,
     finally:
         close_page(page)
         ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_run_that_waits_for_a_message_is_idle_on_its_page_and_in_the_list(run_server, browser, tmp_path,
+                                                                            monkeypatch, viewport):
+    monkeypatch.setattr(RunManager, "run_state", lambda self, pid, run_id: "running" if run_id == "R-slow" else None)
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        conn.execute("UPDATE agent SET status = 'waiting', step = 'idle' WHERE project_id = ? AND role_id = 'analyst'",
+                     (DEMO_ID,))
+        conn.commit()
+    finally:
+        conn.close()
+    page = browser.new_page(viewport=viewport)
+    try:
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
+        page.locator("dt:text-is('State') + dd", has_text="idle").wait_for()
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs")
+        page.get_by_role("row", name=re.compile("R-slow")).locator(".pill", has_text="idle").wait_for()
+    finally:
+        close_page(page)
+
+
+def test_a_run_that_waits_for_the_po_still_says_what_it_waits_for(run_server, browser, tmp_path, monkeypatch):
+    """A live run that asked the PO: the run is not paused itself, only its agent is, and the server says "paused" for
+    it. The pinned line keeps the agent's step."""
+    monkeypatch.setattr(RunManager, "run_state", lambda self, pid, run_id: "running" if run_id == "R-slow" else None)
+    step = "waiting for the PO: sign the brief"
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        conn.execute("UPDATE agent SET status = 'paused', step = ? WHERE project_id = ? AND role_id = 'analyst'",
+                     (step, DEMO_ID))
+        conn.commit()
+    finally:
+        conn.close()
+    page = browser.new_page(viewport=DESKTOP)
+    try:
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
+        page.locator("dt:text-is('State') + dd", has_text="paused").wait_for()
+        line = page.locator(f"{NOWLINE} .lbl")
+        until(lambda: line.text_content() == step, "the line says what the run waits for", observe=line.text_content)
+    finally:
+        close_page(page)
+

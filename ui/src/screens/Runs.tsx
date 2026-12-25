@@ -33,7 +33,7 @@ export default function Runs() {
                     <tr key={r.id}>
                       <td><Link to={`/p/${pid}/runs/${encodeURIComponent(r.id)}`}><code>{r.id}</code></Link></td>
                       <td><div className="row">{ag && <Avatar spec={specFor(role, ag)} size={28} />}<span>{ag?.stage_name ?? r.agent_id}</span>{role && <RoleTag role={role} />}</div></td>
-                      <td><span className={`pill ${state === 'running' ? 'cyan' : state === 'failed' ? 'bad' : state === 'queued' ? 'warn' : ''}`}>{state}{r.position ? ` #${r.position}` : ''}</span></td>
+                      <td><span className={`pill ${state === 'running' ? 'cyan' : state === 'failed' ? 'bad' : state === 'queued' || state === 'stale' ? 'warn' : ''}`}>{state}{r.position ? ` #${r.position}` : ''}</span></td>
                       <td>{r.mode ?? ''}</td>
                       <td className="num">{r.context_label ?? (r.context_used != null ? `${ctxPct(r.context_used)}%` : '')}{r.context_age_s != null && <div className="muted" style={{ fontSize: 12 }}>{lastSeen(r.context_age_s)}</div>}</td>
                       <td className="num">{r.calls ?? ''}</td>
@@ -293,13 +293,16 @@ export function RunView() {
     }
     return open.size
   }, [events])
-  const live = run?.status === 'running' || run?.state === 'running' || run?.state === 'waiting'
+  const ghost = run?.state === 'stale' // the database says running; no process is behind it
+  const live = !ghost && (run?.status === 'running' || run?.state === 'running' || run?.state === 'waiting')
   const state = run?.state ?? run?.status
   // a paused, waiting or queued run is not working; nor is a live run whose agent waits (idle, at a gate) or is
   // paused (waiting for the PO). A held run names its state, shows no amber, and nothing counts up.
   const held = state === 'waiting' || state === 'paused' || state === 'queued'
     || (live && (ag?.status === 'waiting' || ag?.status === 'paused'))
-  const label = held ? ((state === 'running' ? (ag?.step?.trim() || ag?.status) : state) ?? undefined) : 'Doing now'
+  // a paused agent's step says why (the PO question), also when the run itself is only "paused" after its agent
+  const why = state === 'running' || (state === 'paused' && ag?.status === 'paused')
+  const label = held ? ((why ? (ag?.step?.trim() || ag?.status) : state) ?? undefined) : 'Doing now'
   // useAsync keeps the last error until the next success: with data on screen, a failed refresh means the page is
   // stale — the timer stops and the pinned line says so instead of counting an elapsed time it cannot trust
   const stale = run != null && q.error != null
@@ -396,10 +399,11 @@ export function RunView() {
                   <button className="btn btn-go" disabled={!live || act.busy || !msg.trim()} onClick={send}><Icon name="send" />Send</button>
                   <button className="btn btn-line" disabled={!live || act.busy || !msg.trim()} onClick={redirect} title="Cut the current turn, keep the run, and send this as the next turn"><Icon name="send" />Redirect</button>
                   <button className="btn btn-line" disabled={!live || act.busy} onClick={() => act.run(() => api.runInterrupt(pid, rid)).then(q.reload)} title="Interrupt the current turn, keep the run"><Icon name="pause" />Interrupt</button>
-                  <button className="btn btn-kill" disabled={!live || act.busy} onClick={() => setStopAsk(true)} title="Stop the run"><Icon name="power" />Stop</button>
+                  <button className="btn btn-kill" disabled={(!live && !ghost) || act.busy} onClick={() => setStopAsk(true)} title="Stop the run"><Icon name="power" />Stop</button>
                   {!live && run.exit_reason === 'stopped' && <button className="btn btn-go" disabled={act.busy} onClick={resume} title="Start this agent again where it was stopped">Resume run</button>}
                 </div>
                 {queued > 0 && <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>{queued} message{queued > 1 ? 's' : ''} queued. Delivered when the current turn ends.</p>}
+                {ghost && <p role="status" style={{ fontSize: 12.5, margin: '8px 0 0' }}>No process is behind this run. Stop ends it.</p>}
                 {stopTaken === rid && live && <p role="status" style={{ fontSize: 12.5, margin: '8px 0 0' }}>Stop taken. The run is ending.</p>}
                 {act.error && <div style={{ marginTop: 8 }}><ErrorBox error={act.error} /></div>}
               </div>
