@@ -376,6 +376,24 @@ def test_a_test_that_fails_on_base_and_is_skipped_on_head_is_suspect(repo, capsy
     assert "Fails on head" not in out
 
 
+def test_a_test_skipped_on_base_that_fails_on_head_is_listed_once_as_failing(repo, capsys):
+    test = ("\n\ndef test_maybe():\n    import pytest\n    if add(1, 2) != 3:\n        pytest.skip('old sum')\n"
+            "    assert False\n")
+    commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 1 and "**Fails on head:** `tests/test_calc.py::test_maybe`" in out
+    assert "Suspect" not in out and "0 suspect" in out
+
+
+def test_a_test_that_fails_by_import_on_base_and_is_skipped_on_head_is_suspect(repo, capsys):
+    test = "from calc import sub\n\n\ndef test_sub():\n    import pytest\n    pytest.skip(f'never ran {sub}')\n"
+    commit(repo, {"src/calc.py": FIXED_SRC + "\n\ndef sub(a, b):\n    return a - b\n",
+                  "tests/test_calc.py": OLD_TEST + test})
+    code, out = check(repo, capsys)
+    assert code == 1 and "**Suspect:** `tests/test_calc.py::test_sub` skipped on head only" in out
+    assert "A reviewer must look" not in out and "0 fail by import" in out
+
+
 def test_an_exemption_covers_a_one_sided_skip(repo, capsys):
     commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + skip_on("base")})
     code, out = check(repo, capsys, "fail-to-pass exempt: tests/test_calc.py::test_maybe: needs the new sum\n")
@@ -396,8 +414,8 @@ def test_a_module_that_skips_as_a_whole_is_not_run_here(repo, capsys, module_ski
 
 
 def test_a_parametrized_test_with_a_case_that_ran_is_judged_by_that_case(repo, capsys):
-    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [pytest.param(0, marks=pytest.mark.skip), 2],"
-            " ids=['off', 'on'])\ndef test_cases(b):\n    assert add(1, b) == 1 + b\n")
+    test = ("\n\nimport pytest\n\n\n@pytest.mark.parametrize('b', [pytest.param(0, marks=pytest.mark.skip), 2,"
+            " pytest.param(3, marks=pytest.mark.skip)], ids=['off', 'on', 'off too'])\ndef test_cases(b):\n    assert add(1, b) == 1 + b\n")
     commit(repo, {"src/calc.py": FIXED_SRC, "tests/test_calc.py": OLD_TEST + test})
     code, out = check(repo, capsys)
     assert code == 0, out
