@@ -1,11 +1,12 @@
 """Mobile by default. The findings logic runs in a real browser (skipped when there is none); the flow tests
 fake the browser check."""
 
+import contextlib
 import functools
 import http.server
 import json
 import threading
-from urllib.parse import quote, unquote
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import pytest
 import yaml
@@ -597,3 +598,78 @@ def test_the_opt_out_decision_must_say_so_in_words(tmp_path, conn):
     assert decide("Mobile first?", "Yes, mobile first.") is False                   # mentions mobile, no opt-out
     assert decide("Mobile support?", "Not required, desktop only.") is True
     assert decide("Mobile?", "We opt-out of mobile.") is True
+
+
+@pytest.fixture
+def slow_moves():
+    """url(how, host, wait): a page on 127.0.0.1 that moves on by itself (`how`) to a page on `host` that answers
+    after `wait` seconds (None: not before the test ends) and has one small button."""
+    over = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a, **k):
+            pass
+
+        def do_GET(self):
+            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            head, extra, body = "", {}, GOOD
+            if to := q.get("to"):
+                if q["how"] == "meta-refresh":
+                    head = f'<meta http-equiv="refresh" content="0; url={to}">'
+                elif q["how"] == "script-after-load":
+                    head = f"<script>onload = () => location.replace('{to}')</script>"
+                else:
+                    extra = {"Refresh": f"0; url={to}"}
+            else:  # the answer is late on purpose: the check must not look before it is there
+                over.wait(None if q["wait"] == "None" else float(q["wait"]))
+                body = GOOD.replace("<p>Hello there</p>", '<a href="#" style="display:inline-block;width:4px;height:4px">.</a>')
+            raw = body.replace("</head>", head + "</head>").encode()
+            with contextlib.suppress(OSError):
+                self.send_response(200)
+                for key, value in {"Content-Type": "text/html; charset=utf-8", **extra}.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+    servers = [http.server.ThreadingHTTPServer((host, 0), Handler) for host in ("127.0.0.1", "127.0.0.2")]
+    for srv in servers:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    at = {host: f"http://{host}:{srv.server_address[1]}" for host, srv in zip(("127.0.0.1", "127.0.0.2"), servers, strict=True)}
+
+    def url(how: str, host: str, wait: float | None) -> str:
+        to = f"{at[host]}/dest?wait={wait}"
+        return f"{at['127.0.0.1']}/start?how={how}&to={quote(to, safe='')}"
+
+    yield url
+    over.set()
+    for srv in servers:
+        srv.shutdown()
+
+
+MOVES = ["meta-refresh", "refresh-header", "script-after-load"]
+
+
+@pytest.mark.parametrize("how", MOVES)
+def test_a_move_to_another_host_that_answers_late_is_a_redirect_finding(slow_moves, how):
+    if not find_chrome():
+        pytest.skip("no browser")
+    res = mobilecheck.check_pages([slow_moves(how, "127.0.0.2", 7)], "phone")
+    assert [f["kind"] for f in res["findings"]] == ["offsite-redirect"] and "127.0.0.2" in res["findings"][0]["detail"], res
+
+
+@pytest.mark.parametrize("how", MOVES)
+def test_a_page_that_moves_on_to_a_late_page_is_checked_there(slow_moves, how):
+    if not find_chrome():
+        pytest.skip("no browser")
+    res = mobilecheck.check_pages([slow_moves(how, "127.0.0.1", 7)], "phone")
+    assert kinds(res) == {"small-touch-target"}, res
+
+
+@pytest.mark.parametrize("host, kind", [("127.0.0.2", "offsite-redirect"), ("127.0.0.1", "page-load-failed")])
+def test_a_move_that_never_lands_is_a_finding(slow_moves, monkeypatch, host, kind):
+    if not find_chrome():
+        pytest.skip("no browser")
+    monkeypatch.setattr(mobilecheck, "MOVE_WAIT_MS", 2000)
+    res = mobilecheck.check_pages([slow_moves("meta-refresh", host, None)], "phone")
+    assert [f["kind"] for f in res["findings"]] == [kind], res
