@@ -33,4 +33,8 @@ def test_an_automatic_role_has_no_reverse(site, page):  # noqa: F811
     c = card(page, site, "New role: scribe")
     expect(c.locator(".verdict")).to_have_text("approved")
     expect(c.get_by_role("button", name="Reverse")).to_have_count(0)
-    expect(card(page, site, "Change role: backend-dev")).to_contain_text("Role change")
+    change = card(page, site, "Change role: backend-dev")
+    expect(change).to_contain_text("Role change")
+    expect(change).to_contain_text("A run that is live now keeps the old rights until its next session.")
+    expect(change).to_contain_text("comments in them are lost")
+    expect(c).not_to_contain_text("keeps the old rights")  # a new role has no run yet
