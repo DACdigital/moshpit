@@ -375,3 +375,28 @@ def test_a_refused_call_leaves_the_pass_and_the_spec_usable(browser, serve, scre
         assert not approve.is_disabled() and not card.get_by_role("button", name="Reject").is_disabled()
     finally:
         close_page(page)
+
+
+def test_a_list_reload_during_the_call_does_not_free_the_pass(browser, serve):
+    base_url, path, _made = serve()
+    gate(path, "risky", "Delete the old data", {"action": "delete"})
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    try:
+        stream, calls, held = [], [], []
+        page.route("**/events*", stream.append)
+        open_list(page, base_url, "approvals")
+        page.route(DECIDE_URL, lambda route: calls.append(route))
+        approve = pass_card(page, "Delete the old data").get_by_role("button", name="Approve")
+        approve.click()
+        until(lambda: calls and stream, "the call and the live stream are held", pump=pump(page))
+        frame = f'event: approval\ndata: {{"kind": "approval", "project_id": "{DEMO_ID}"}}\n\n'
+        with page.expect_response(LIST_URL["approvals"]) as fresh:
+            stream.pop(0).fulfill(status=200, content_type="text/event-stream", body=frame)
+        fresh.value.finished()
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        page.route(LIST_URL["approvals"], lambda route: held.append(route))
+        calls.pop(0).continue_()
+        until(lambda: held, "the reload after the call is on its way", pump=pump(page))
+        assert approve.is_disabled(), "Approve can be clicked again"
+    finally:
+        close_page(page)
