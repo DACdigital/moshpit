@@ -599,3 +599,11 @@ def test_a_person_who_goes_on_releases_the_turn_they_cut(ready, role, way, relea
     f.until(lambda: len(turns) > 1, "the text reached the run")
     nothing_on_its_way(f)
     assert (held_by(f) is None) == released
+
+
+def test_a_cut_of_an_idle_run_holds_nothing(ready):
+    f = ready
+    mgr, run = f.c.app.state.runs, f.c.app.state.flow.live_run("demo", "analyst")
+    f.until(lambda: not mgr.role_busy("demo", "analyst"), "idle")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    assert held_by(f) is None and not mgr.live["demo", run].cut_by_person
