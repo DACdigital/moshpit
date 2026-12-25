@@ -39,12 +39,12 @@ def gate_of_round(f):
     return f.until(lambda: f.approvals("phase"), "gate")[0]["id"]
 
 
-def lead_rejects(f, aid=None):
+def lead_rejects(f, aid=None, note="Too wide"):
     aid = aid or gate_of_round(f)
     engine = f.c.app.state.runs.gate
     engine.flow = f.c.app.state.flow  # as the app wires it: a lead decision has the same effects as a person's
     lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
-    f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
+    f.c.portal.call(partial(engine.decide, aid, "reject", note, lead, project_id="demo"))
 
 
 def count(f, phase="discovery"):
@@ -61,13 +61,20 @@ def crew(flow, monkeypatch):
     return flow
 
 
-def limit(f):
+def limit(f, note="Too wide"):
     for n in (1, 2):
-        lead_rejects(f)
+        lead_rejects(f, note=note)
         assert count(f) == n
         f.until(lambda: notes(f) == n, "the crew got the note")
-    lead_rejects(f)
+    lead_rejects(f, note=note)
     f.until(lambda: gave_up(f), "gave up")
+
+
+def test_a_long_last_word_of_the_lead_is_cut_between_words(crew):
+    f = crew
+    limit(f, "narrower " * 80)
+    reason = gave_up(f)[0]
+    assert len(reason) <= 300 and reason.endswith("narrower (cut)")
 
 
 def test_the_third_reject_in_a_row_ends_the_rounds(crew):

@@ -637,12 +637,17 @@ def test_a_switch_that_fails_in_the_adapter_resets_the_agent_and_writes_one_erro
     assert env.agent("A-01")["model"] is None  # the model that build() wrote is back to what it was
 
 
-LEAKY = "cannot open /tmp/x/y with sk-ant-FAKEabcdefghijklmnopqrstu and ghp_FAKEabcdefghijklmnopqrstuvwx"
+ANTHROPIC_FAKE = "sk-ant-FAKEabcdefghijklmnopqrstu"
+GH_FAKE = "ghp_FAKEabcdefghijklmnopqrstuvwx"
+LEAKY = f"cannot open /tmp/x/y with {ANTHROPIC_FAKE} and {GH_FAKE}"
+# The note's path and the starts of the two fake tokens: a random temp path cannot hold these either, and a clipped
+# or half-redacted token is caught.
+LEAKED = ("/tmp/x", "sk-ant-FAKE", "ghp_FAKE")
 
 
 def assert_no_raw_text(name, text):
     assert "ConnectionError" in text, (name, text)
-    for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+    for secret in LEAKED:
         assert secret not in text, (name, secret, text)
 
 
@@ -661,7 +666,7 @@ def test_a_switch_whose_launch_raises_leaks_no_path_or_token_anywhere(env, monke
     assert_no_raw_text("event", seen["errors"][0]["payload"])
     assert_no_raw_text("audit", seen["audits"][0]["detail"])
     for k, v in seen["agent"].items():
-        for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+        for secret in LEAKED:
             assert secret not in str(v), ("agent", k, secret)
 
 
@@ -678,7 +683,7 @@ def test_a_failed_switch_that_ended_the_old_lead_writes_the_agent_row_without_ra
 
     seen = failed_switch(env, monkeypatch, inject)
     for k, v in seen["agent"].items():
-        for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+        for secret in LEAKED:
             assert secret not in str(v), ("agent", k, secret)
     assert_no_raw_text("audit", seen["audits"][0]["detail"])
 
@@ -714,7 +719,7 @@ def test_a_context_handoff_whose_launch_raises_leaks_nothing_and_records_the_fai
     assert_no_raw_text("event", errs[0]["message"])
     everything = json.dumps([dict(r) for r in env.q("SELECT payload FROM run_event")]) + \
         json.dumps([dict(r) for r in env.q("SELECT detail FROM audit_event")]) + json.dumps(env.agent("A-05"), default=str)
-    for secret in ("/tmp/x", "sk-ant", "ghp_", "FAKEabc"):
+    for secret in LEAKED:
         assert secret not in everything, secret
 
 

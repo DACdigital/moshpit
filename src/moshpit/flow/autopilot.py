@@ -103,9 +103,13 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     if rejected_out(c, pid) and not c.execute(  # an open gate here is one a person raised
             "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase' AND"
             " json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
-        said = " ".join((approvals.lead_rejects(c, pid, "discovery")[1] or "").split())[:300].rstrip(".")
-        why = (f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
-               + (f". The lead's last words: {said}" if said else ""))
+        why = f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
+        said = " ".join(scrub_paths(approvals.lead_rejects(c, pid, "discovery")[1] or "").split()).rstrip(".")
+        if said:  # cut here, between words: the whole line has room for 300 characters
+            from moshpit.digest import cut_words  # not at import time: the digest imports this module
+
+            why += ". The lead's last words: "
+            why += cut_words(said, 300 - len(why))
         return why, why, {}
     st = discovery.state(c, p)
     if st["stage"] == "not_started" or _cutting(flow, pid) or _gate_stands(c, pid, st):
@@ -208,10 +212,11 @@ def _round_note(c: sqlite3.Connection, pid: str) -> str | None:
     return r and json.loads(r["detail"])["note"]
 
 
-def new_crew_round(conn: sqlite3.Connection, pid: str, actor: str, **note: str) -> None:
-    """A person wrote (no `note`) or a new round starts: the reminders count anew. No commit."""
+def new_crew_round(conn: sqlite3.Connection, pid: str, who: tuple[str, str], **note: str) -> None:
+    """A message came (no `note`) or a new round starts: the reminders count anew. `who` is the (actor type, id) that
+    caused it. No commit."""
     for role in discovery.DOC_OF_ROLE:
-        audit.record(conn, pid, f"started discovery_{role}", "discovery", role, note, actor_id=actor)
+        audit.record(conn, pid, f"started discovery_{role}", "discovery", role, note, actor_type=who[0], actor_id=who[1])
 
 
 def _gate_stands(c: sqlite3.Connection, pid: str, st: dict) -> bool:
