@@ -10,6 +10,7 @@ from moshpit.gates.engine import match_action
 from moshpit.shellwords import command_strings, simple_commands, strip_heredocs
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests.raised_gates import open_gate
 
 
 # ---- shell words ----
@@ -185,7 +186,7 @@ def test_decide_with_covers_records_a_decision_and_answers_the_next_gate(tmp_pat
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
         body = {"gate": "risky", "title": "Allow npm install", "role": "frontend-dev",
                 "action": "Bash(npm install left-pad)"}
-        a1 = f.ok(f.post("/approvals", body), 201)
+        a1 = open_gate(f.c.app, **body)
         assert a1["status"] == "open"
         # too wide: refused before deciding, and the gate stays open
         r = f.decide(a1["id"], covers="risky Bash(npm*)")
@@ -196,9 +197,9 @@ def test_decide_with_covers_records_a_decision_and_answers_the_next_gate(tmp_pat
         assert d["covers"] == "risky Bash(npm install*)" and d["approval_id"] == a1["id"]
         listed = f.get("/decisions").json()["items"][0]
         assert listed["id"] == d["id"] and listed["covers"] == "risky Bash(npm install*)" and not listed["lead"]
-        a2 = f.ok(f.post("/approvals", {**body, "action": "Bash(cd web && npm install zod)"}), 201)
+        a2 = open_gate(f.c.app, **{**body, "action": "Bash(cd web && npm install zod)"})
         assert a2["status"] == "approved" and a2["payload"]["covered_by"] == d["id"]
-        r = f.decide(f.ok(f.post("/approvals", {**body, "action": "Bash(ls)"}), 201)["id"], outcome="reject",
+        r = f.decide(open_gate(f.c.app, **{**body, "action": "Bash(ls)"})["id"], outcome="reject",
                      covers="risky Bash(ls -la*)")
         assert r.status_code == 422 and r.json()["error"]["code"] == "COVERS_ON_APPROVE_ONLY"
 
@@ -215,9 +216,10 @@ def test_spec_review_lists_open_spec_gates_with_diffs(tmp_path, repo, monkeypatc
         spec.write_text("# Cart\n\nAdd and remove items.\n")
         f.git("commit", "-qam", "spec v2")
         for item in ("I-1", "I-2"):
-            f.ok(f.post("/approvals", {"gate": "spec", "title": f"Approve changed spec {item}",
-                                       "payload": {"item_id": item, "spec_path": f".moshpit/specs/{item}.md",
-                                                   "changed": True, "held_tasks": []}}), 201)
+            open_gate(f.c.app, gate="spec",
+                      title=f"Approve changed spec {item}",
+                      payload={"item_id": item, "spec_path": f".moshpit/specs/{item}.md",
+                                                   "changed": True, "held_tasks": []})
         items = f.get("/spec-review").json()["items"]
         assert [i["item_id"] for i in items] == ["I-1", "I-2"]
         assert "-Add items." in items[0]["diff"] and "+Add and remove items." in items[0]["diff"]
