@@ -216,6 +216,7 @@ def test_no_second_run_starts_while_the_end_of_the_first_is_not_stored(goes_on):
     f.c.portal.call(f.c.app.state.flow.go_on)
     go_on(f)
     assert designers(f) == 1
+    assert f.c.app.state.runs.role_busy("demo", "designer")  # what every step asks before it starts a run
     r = f.post("/design/start")
     assert r.status_code == 409 and "just ending; try again" in r.json()["error"]["message"]
     sql_now(f, "DROP TRIGGER busy")
