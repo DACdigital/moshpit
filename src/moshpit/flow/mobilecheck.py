@@ -459,8 +459,7 @@ def drive(job: dict) -> int:
     try:
         if not _wait_for(job["base"], proc, START_WAIT_S):
             why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
-            _stop(proc)
-            reader.join(2)
+            reader.join(2)  # all the output of an app that has exited
             last = "\n".join(bytes(tail).decode(errors="replace").splitlines()[-LOG_LINES:])[-3000:]
             fail(f"the app {why} at {job['base']}. Last output of the start command:\n{last}", start_failed=True)
             return 0
