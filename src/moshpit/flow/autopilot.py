@@ -7,10 +7,11 @@ TRIES times; then moshpit writes why it stopped, tells the lead once and waits f
 
 import asyncio
 import json
+import logging
 import sqlite3
 from typing import TYPE_CHECKING
 
-from moshpit import audit, stops
+from moshpit import audit, db, stops
 from moshpit.flow import discovery
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
@@ -20,12 +21,15 @@ if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
 
 AUTOPILOT = False
+log = logging.getLogger(__name__)
 TRIES = 3
 DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
                         "PHASE_NOT_ACTIVE"})
 CREW = ("analyst", "architect", "fetcher")  # who writes Discovery; the lead judges it
+REMINDER = ("Note from moshpit, not from a person: Discovery is not finished. Do what is left of your part now. If you"
+            " cannot go on without an answer, ask a blocking question.")
 
 
 def lock(flow: "FlowService", pid: str) -> asyncio.Lock:
@@ -41,19 +45,27 @@ async def advance(flow: "FlowService", pid: str) -> None:
         flow.store_tries(pid)  # first: a failed try that is not stored would make the tries endless
         with stops.by_moshpit():  # a call made inside a person's request does not pass a stop or a pause
             with flow.conn() as c:
-                discovery_gate(flow, c, pid)
+                _, remind = _discovery_step(flow, c, pid)
+            await _remind(flow, pid, remind)
             await _design(flow, pid)
 
 
 def discovery_gate(flow: "FlowService", c: sqlite3.Connection, pid: str) -> str | None:
     """The gate at the end of Discovery: raise it once everything for it is there. Returns what is missing, else
-    None. When nobody works on what is missing, moshpit gives up with it as the reason. `c` has no transaction open.
-    A person who signs at the same moment is refused or refuses this call: `sign_discovery` allows one open gate."""
+    None. When nobody works on what is missing and no reminder is left (see `_owed`), moshpit gives up with it as the
+    reason; reminders go out from `advance`. `c` has no transaction open. A person who signs at the same moment is
+    refused or refuses this call: `sign_discovery` allows one open gate."""
+    return _discovery_step(flow, c, pid)[0]
+
+
+def _discovery_step(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[str | None, dict[str, str]]:
+    """(what `discovery_gate` returns, the reminder to send to each role)."""
+    remind: dict[str, str] = {}
     if gave_up(c, pid, "discovery_gate") and _moved_since_give_up(c, pid) and not rejected_out(c, pid):
         clear(c, pid, "discovery_gate")
         c.commit()
     try:
-        missing, stuck = _discovery(flow, c, pid)
+        missing, stuck, remind = _discovery(flow, c, pid)
     except GateError as e:
         missing = stuck = None if e.code in WAIT_CODES else e.message
     finally:
@@ -61,43 +73,59 @@ def discovery_gate(flow: "FlowService", c: sqlite3.Connection, pid: str) -> str 
             c.rollback()
     if stuck:
         give_up(flow, pid, "discovery_gate", stuck, 0)
-    return missing
+    return missing, remind
 
 
-def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[str | None, str | None]:
-    """(what is missing, why nobody will bring it)."""
+async def _remind(flow: "FlowService", pid: str, remind: dict[str, str]) -> None:
+    """Send each role its reminder: to its idle run, else to a new one. The try is stored first."""
+    from moshpit.runs.manager import RunError  # not at import time: the manager imports the gates
+
+    for role, text in remind.items():
+        flow._count_try(pid, f"reminder {db.new_uid()}", f"the {role} was reminded", f"discovery_{role}")
+        flow.store_tries(pid)  # raises when it cannot: then nothing goes out
+        try:
+            await flow._deliver(pid, role, text)
+        except (RunError, GateError):  # the try is used; a later call looks again
+            log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
+
+
+def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[str | None, str | None, dict[str, str]]:
+    """(what is missing, why nobody will bring it, the reminders that are due)."""
     mgr = flow.get_mgr()
     p = flow.project(c, pid)
     if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "discovery":
-        return None, None
+        return None, None, {}
     if held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate"):
-        return None, None
+        return None, None, {}
     if rejected_out(c, pid) and not c.execute(  # an open gate here is one a person raised
             "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase' AND"
             " json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
         why = f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
-        return why, why
+        return why, why, {}
     st = discovery.state(c, p)
     if st["stage"] == "not_started" or _gate_stands(c, pid, st):
-        return None, None
+        return None, None, {}
     missing = _missing(c, p, st)
     if busy := [r for r in CREW if mgr.role_busy(pid, r, open_asks=False)]:
-        return f"{missing or 'Discovery is not settled'}; the {busy[0]} is working", None
+        return f"{missing or 'Discovery is not settled'}; the {busy[0]} is working", None, {}
     if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate IN ('question', 'stuck')"
                  " AND json_extract(payload, '$.blocking')", (pid,)).fetchone():
-        return "a blocking question is open", None
+        return "a blocking question is open", None, {}
     if not missing:
         if flow.sign_discovery(c, pid)["outcome"] == "denied":
-            return "a gate rule refuses the Discovery gate", "a gate rule refuses the Discovery gate"
-        return None, None
+            return "a gate rule refuses the Discovery gate", "a gate rule refuses the Discovery gate", {}
+        return None, None, {}
     if st["stage"] == "verdict" and not st["lead_silent"] and mgr.role_busy(pid, "lead"):
-        return f"{missing}; the lead is working", None
+        return f"{missing}; the lead is working", None, {}
     for role in (*CREW, "lead"):  # not complete: an answer may be what it needs
         if question := open_question(c, pid, role):
-            return question[1], None
+            return question[1], None, {}
     if flow.step_on_way(pid):
-        return f"{missing}; a step is on its way", None
-    return missing, missing
+        return f"{missing}; a step is on its way", None, {}
+    left = {role: text for role, text in _owed(flow, c, p, st).items() if tries(c, pid, f"discovery_{role}") < TRIES}
+    if not left:
+        return missing, missing, {}
+    return missing, None, {r: text for r, text in left.items() if not mgr.role_busy(pid, r)}  # an open ask waits
 
 
 def rejected_out(c: sqlite3.Connection, pid: str) -> bool:
@@ -118,6 +146,40 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
             "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
         }.get(st["stage"], "the lead's last verdict is not yet"))
     return "; ".join(out) or None
+
+
+def _owed(flow: "FlowService", c: sqlite3.Connection, p: dict, st: dict) -> dict[str, str]:
+    """What each of the analyst and the architect still has to bring for the gate, as the text to remind it with."""
+    out = {}
+    for role, doc in discovery.DOC_OF_ROLE.items():
+        ready = st["ba_ready" if role == "analyst" else "architect_ready"]
+        todo = []
+        if sections := discovery.missing_required(c, p, doc):
+            todo.append(f"Your {doc} lacks required sections: {', '.join(sections)}.")
+        if role == "architect" and discovery.read_estimate(p["repo_path"]) is None:
+            todo.append("There is no estimate: write it with moshpit_estimate_write.")
+        if st["stage"] == "working" and not ready:
+            todo.append("Your document is not marked ready. Finish it, then call moshpit_discovery_ready.")
+            if note := _round_note(c, p["id"]):
+                todo.append(f"This round is about: {note}")
+        if st["stage"] == "challenge" and not st["ba_challenged" if role == "analyst" else "architect_challenged"]:
+            todo.append(flow.challenge_prompt(c, p, role))
+        if todo:
+            out[role] = "\n".join([REMINDER, *todo])
+    return out
+
+
+def _round_note(c: sqlite3.Connection, pid: str) -> str | None:
+    """The note that opened the running round: the lead's fix round, a send back or a reject."""
+    r = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'started discovery_analyst' AND"
+                  " json_type(detail, '$.note') IS NOT NULL ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
+    return r and json.loads(r["detail"])["note"]
+
+
+def new_crew_round(conn: sqlite3.Connection, pid: str, actor: str, **note) -> None:
+    """A person wrote (no `note`) or a new round starts: the reminders count anew. No commit."""
+    for role in discovery.DOC_OF_ROLE:
+        audit.record(conn, pid, f"started discovery_{role}", "discovery", role, note, actor_id=actor)
 
 
 def _gate_stands(c: sqlite3.Connection, pid: str, st: dict) -> bool:
