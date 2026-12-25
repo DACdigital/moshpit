@@ -1083,7 +1083,7 @@ class FlowService:
                          (pid, agent_id)).fetchone():
                 autopilot.try_failed(c, pid, "design", run_id, reason)
                 c.commit()
-        self._later(self._advance, pid)  # a start that failed has no run end
+        self._later(self.go_on)  # a start that failed has no run end
 
     async def go_on(self) -> None:
         """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
