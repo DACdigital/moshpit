@@ -184,7 +184,7 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 function SetupChange({ p }: { p: any }) {
   const cut: string[] = Array.isArray(p.config_cut) ? p.config_cut : []
   const hidden: string[] = Array.isArray(p.config_hidden) ? p.config_hidden : []
-  const where = `on the branch ${p.branch} (commit ${String(p.head).slice(0, 12)}) before you approve.`
+  const where = `${p.github_main ? "on GitHub's main" : `on the branch ${p.branch}`} (commit ${String(p.github_main || p.head).slice(0, 12)}) before you approve.`
   return (
     <div className="promptchange">
       <Diff text={String(p.config_diff)} />

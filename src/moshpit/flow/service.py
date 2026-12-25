@@ -1297,6 +1297,9 @@ class FlowService:
     def _look_at_github(self, pid: str) -> None:
         self._spawn(self._take_github_main(pid), ("github_main_held", [pid]))
 
+    async def _look_after_a_decision(self, pid: str) -> None:
+        self._look_at_github(pid)
+
     def github_main_held(self, pid: str) -> None:
         """The held step of a look at GitHub's main. In the background, as `push_held`."""
         with self.conn() as c:
@@ -1307,7 +1310,7 @@ class FlowService:
         def work() -> tuple[dict | None, bool]:
             with self.conn() as c:
                 before = github_main.note(c, pid)
-                out = github_main.take(c, self.project(c, pid), stopping=self._stopping)
+                out = github_main.take(c, self.project(c, pid), bus=self.bus, stopping=self._stopping)
                 return out, github_main.note(c, pid) != before
         async with self._push_locks[pid]:
             out, changed = await _in_daemon_thread(work)
@@ -3064,6 +3067,9 @@ class FlowService:
                             + (" It counts from the next run." if a["status"] == "approved" else "")
                             + (f" {note}" if note else ""))
             return {"prompt": a["status"]}
+        if a["gate"] == "merge" and a["payload"].get("github_main"):  # a yes: take it; a no: the page says so
+            self._later(self._look_after_a_decision, a["project_id"])
+            return {}
         if a["gate"] == "merge" and a["status"] == "rejected" and a["task_id"]:
             return self.merge_rejected(c, a)
         if a["gate"] == "spec" and a["status"] == "rejected":

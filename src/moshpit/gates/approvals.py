@@ -242,11 +242,22 @@ def withdraw_open_for_task(conn, project_id: str, task_id: str, gate: str, *, ra
     return closed
 
 
+def withdraw_github_main(conn, project_id: str, *, note: str) -> list[dict]:
+    """Close the open card of GitHub's main, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND task_id IS NULL AND gate = 'merge' AND status = 'open'"
+        " AND json_extract(payload, '$.github_main') IS NOT NULL ORDER BY rowid", (project_id,)).fetchall(), note)
+
+
 def withdraw_merge_gates(conn, project_id: str, task_id: str, *, note: str) -> list[dict]:
     """Close every merge gate of the task that is open or approved, whoever raised or decided it, inside the caller's
     transaction (no commit). Returns the gates it closed; the caller publishes them after its commit."""
-    rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
-                        " AND status IN ('open', 'approved') ORDER BY rowid", (project_id, task_id)).fetchall()
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+        " AND status IN ('open', 'approved') ORDER BY rowid", (project_id, task_id)).fetchall(), note)
+
+
+def _withdraw(conn, project_id: str, rows: list, note: str) -> list[dict]:
     for r in rows:
         _update(conn, project_id, r["id"], status="withdrawn", decided_by="moshpit", decision_note=note,
                 decided_at=db.now())
@@ -493,7 +504,7 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 # ---- decide ----
 
 # What a merge gate can carry that only a person may decide
-MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "reopened", "mobile_checked")
+MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "reopened", "mobile_checked", "github_main")
 
 
 def human_only(gate: str, payload: dict) -> bool:
