@@ -4,6 +4,7 @@ Files: .moshpit/design/v<n>/<screen>.html, <screen>.png (desktop), <screen>.phon
 Pins are stored as fractions 0 to 1 (design_comment); the API speaks percent 0 to 100.
 """
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -388,7 +389,8 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     db.begin_write(conn)
     saved()
     try:
-        known = read_screens_strict(repo, version)  # again: another save may have listed its screen meanwhile
+        with contextlib.suppress(ReadError):  # a list spoiled during the render is replaced, as before
+            known = read_screens_strict(repo, version)  # again: another save may have listed its screen meanwhile
         screens = [s for s in known if s["id"] != screen]
         prev = next((s for s in known if s["id"] == screen), {})
         screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",

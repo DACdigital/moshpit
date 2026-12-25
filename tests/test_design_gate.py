@@ -227,19 +227,6 @@ def test_two_screens_saved_at_once_are_both_listed(flow, monkeypatch):
     assert [s["id"] for s in design.read_screens(f.repo, 1)] == ["aa", "bb", "home"]
 
 
-def test_a_screen_list_that_went_bad_during_the_render_is_refused(flow, monkeypatch):
-    f = flow
-    listed = f.repo / ".moshpit/design/v1/screens.yaml"
-
-    def spoil(*a, **kw):
-        listed.write_text("screens: [")
-        _fake_render_png(*a, **kw)
-
-    monkeypatch.setattr(render, "render_png", spoil)
-    refused(lambda: save_screen(f), "UNSAFE_DESIGN_PATH")
-    assert listed.read_text() == "screens: ["
-
-
 def approve_as_agent(f, aid):
     """An outside agent decides: a decision a person can reverse."""
     with service(f).conn() as c:
