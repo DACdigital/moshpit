@@ -3235,7 +3235,7 @@ class FlowService:
         if not res.approval:  # an autonomous project, and no rule says who approves what the lead proposes
             raise GateError(403, "ROLE_REFUSED", f"not proposed: {res.decision.reason}. The person in charge can set "
                                                  "the role gate to auto, or add the role file.")
-        return cast(dict, res.approval)
+        return res.approval
 
     def request_dependency(self, pid: str, agent_id: str, run_id: str, task_id: str, package: str, version: str,
                            reason: str, dev: bool) -> dict:
