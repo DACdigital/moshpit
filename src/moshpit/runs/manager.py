@@ -412,6 +412,9 @@ def _env_cap() -> int | None:
 
 
 ANSWERED = ("assistant_text", "tool_call", "question", "permission_request")  # the worker read what it was given
+# Claude's own question tool carries no kind of question, so only a person could answer it
+ASK_WITH_KIND = ("Not asked: this project runs in autonomous mode. Use moshpit_ask with a kind instead, one call for "
+                 "each question.")
 
 
 def _refs(messages: list[dict]) -> list[str]:
@@ -490,6 +493,8 @@ class _Live:
     filed_batch: dict[str, int] = field(default_factory=dict)  # batch questions filed by this run, never dropped
     cut_by_person: bool = False  # a person interrupted a turn and did not write since: no turn end finishes anything
     cut_noted: bool = False  # that cut is stored
+    cutting: int = 0  # cuts on their way to the worker
+    cut_kept: bool = False  # a cut worked and stands: one that fails takes nothing back
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
@@ -2061,13 +2066,16 @@ class RunManager:
         payload = dict(ev.data)
         if kind == "system":
             payload["event"] = ev.kind
+        refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
+        if refusal:
+            payload["handed_back"] = True
         self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
         self._event(live, None, kind, payload)
         d = ev.data
         if ev.kind == "started":
             self._set_run(live.project_id, live.run_id, worker_version=d.get("version"))
         elif ev.kind in ("permission_request", "question"):
-            t = asyncio.create_task(self._gate_request(live, ev))
+            t = asyncio.create_task(self._gate_request(live, ev, refusal))
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
         elif ev.kind == "usage":
@@ -2084,8 +2092,25 @@ class RunManager:
 
     # gates -----------------------------------------------------------------------------------
 
-    async def _gate_request(self, live: _Live, ev: WorkerEvent) -> None:
+    def _autonomy(self, project_id: str) -> str | None:
+        with self._db() as c:
+            row = c.execute("SELECT autonomy FROM project WHERE id = ?", (project_id,)).fetchone()
+        return row and row[0]
+
+    def _question_refusal(self, project_id: str) -> Decision | None:
+        """The answer to the built-in question tool when no person may be asked. Read now: the mode can change."""
+        try:
+            autonomous = self._autonomy(project_id) == "autonomous"
+        except Exception as ex:  # the call is still answered, or the run would wait for ever
+            return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
+        return Decision(False, ASK_WITH_KIND) if autonomous else None
+
+    async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None) -> None:
         d = ev.data
+        if refusal:
+            with contextlib.suppress(UnknownRequest):
+                await self.adapter.answer(live.run_handle, d["request_id"], refusal)
+            return
         if ev.kind == "question":
             point, action = "stuck", {"questions": d["questions"]}
         elif d["tool"] == "ExitPlanMode":
@@ -2867,7 +2892,7 @@ class RunManager:
         """A person's text goes out now, or the cut failed. moshpit's own texts take nothing back."""
         if live.cut_noted:
             self._cut_row(live, "went on after a cut turn")
-        live.cut_by_person = live.cut_noted = False
+        live.cut_by_person = live.cut_noted = live.cut_kept = False
 
     def _cut_row(self, live: _Live, action: str) -> bool:
         try:
@@ -2958,15 +2983,23 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
-        was = lv.cut_by_person
+        await self._cut(lv)
+
+    async def _cut(self, lv: _Live) -> None:
+        """Interrupt the turn for a person. When several cuts overlap, one that worked is enough; only when the last
+        of them failed too, and no cut stood before, nothing was cut."""
         if lv.turn_active:
             lv.cut_by_person = True
+        lv.cutting += 1
         try:
             await self.adapter.interrupt(lv.run_handle)
-        except BaseException:  # nothing was cut
-            if not was:
+        except BaseException:
+            if lv.cutting == 1 and not lv.cut_kept:
                 self._take_back_cut(lv)
             raise
+        finally:
+            lv.cutting -= 1
+        lv.cut_kept = lv.cut_by_person
         self._note_cut(lv)
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
@@ -2978,18 +3011,14 @@ class RunManager:
             await self.send_message(pid, run_id, text, person=True)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
-        was, lv.cut_by_person = lv.cut_by_person, True
         message = self._queue(lv, text, person=True)  # first: a turn end that comes with the cut must find it
         try:
-            await self.adapter.interrupt(lv.run_handle)
+            await self._cut(lv)
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
-            if not was:
-                self._take_back_cut(lv)
             if message in lv.outbox:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             raise
-        self._note_cut(lv)
         if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
                 and message in lv.outbox:
             await self._flush_outbox(lv)
