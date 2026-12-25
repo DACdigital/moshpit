@@ -2845,6 +2845,8 @@ class FlowService:
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
             payload["dependency_files"] = deps
+        if lead_may and earlier[0].get("mobile_checked"):  # it stays the lead's only while the project is autonomous
+            payload["mobile_checked"] = True
         if outside:
             payload["outside_owns"] = outside
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
