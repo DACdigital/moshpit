@@ -215,12 +215,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "Approvals are waiting for your decision.", "approvals", "Check", len(rest))
         if auto:
             screen = "home" if phase == "build" else phase
-            if phase == "build" and not busy and drafts and autopilot.specs_rejected_out(conn, pid):
-                back = approvals.specs_sent_back(conn, pid)
-                a, w = act("stuck", "moshpit stopped trying",
-                           f"The lead sent specs back in {autopilot.SPEC_ROUNDS} rounds (still sent back: "
-                           f"{', '.join(back)}). A person decides now: approve them, send them back, or start planning"
-                           " again.", "spec-review", "Review spec")
+            out = phase == "build" and autopilot.specs_rejected_out(conn, pid)
+            unchanged = (autopilot.unchanged_gave_up(conn, pid) or "") if phase == "build" else ""
+            back = approvals.specs_sent_back(conn, pid) if out or unchanged else []
+            if not busy and drafts and (out or unchanged and back):
+                said = (f"The lead sent specs back in {autopilot.SPEC_ROUNDS} rounds (still sent back: "
+                       f"{', '.join(back)})." if out else f"{unchanged[:1].upper()}{unchanged[1:]}.")
+                a, w = act("stuck", "moshpit stopped trying", f"{said} A person decides now: approve the spec, send it"
+                           " back, or start planning again.", "spec-review", "Review spec")
                 a["item"] = back[0] if back else drafts[0]["item"]
                 return a, w
             # Build stays after its planning step: once there is work, the card is about the work again

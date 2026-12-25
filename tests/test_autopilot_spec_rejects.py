@@ -13,7 +13,7 @@ import pytest
 from moshpit.gates import approvals
 from tests.flow_env import make_api
 from tests.test_autopilot_advance import advance, auto, flow, rows, told  # noqa: F401
-from tests.test_autopilot_planning import build, card, over, planners  # noqa: F401
+from tests.test_autopilot_planning import build, busy_planner, card, over, planners  # noqa: F401
 from tests.test_approvals import set_rules
 
 FOUR = {"milestones": [{"id": "M1", "name": "Core", "items": [
@@ -91,6 +91,8 @@ def test_the_third_round_starts_no_planner_and_waits_for_a_person(build):
     assert [s for s, _ in gave_up(f)] == ["spec_review"]
     assert all(x in gave_up(f)[0][1] for x in ("3 rounds", "R-1", "Too wide"))
     f.until(lambda: told(f), "lead told")
+    steps(f, 3)  # what the lead rejected out is not asked of the planner again
+    assert len(gave_up(f)) == 1 and rows(f, "autopilot try failed") == [] and planners(f) == 3
     a = card(f)
     assert a["title"] == "moshpit stopped trying" and a["item"] == "R-1"
     assert "3 rounds" in a["detail"] and "R-1, R-2" in a["detail"]
@@ -215,3 +217,123 @@ def test_a_rejected_scenario_set_is_not_a_rejected_spec(build):
 def test_each_of_the_modules_that_import_each_other_can_be_imported_first(first):
     r = subprocess.run([sys.executable, "-c", f"import {first}"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def steps(f, times=1):
+    """What the callers do after a run end and at each tick."""
+    for _ in range(times):
+        advance(f)
+        f.c.portal.call(asyncio.sleep, 0.3)
+        over(f)
+
+
+def says(f):
+    async def planner(client, text, tools):
+        pass
+    f.script.on["planner"] = planner
+
+
+def writes_the_same(f):
+    async def planner(client, text, tools):
+        await tools.plan_write(FOUR)
+    f.script.on["planner"] = planner
+
+
+@pytest.mark.parametrize("planner", [says, writes_the_same])
+def test_a_planner_that_leaves_a_rejected_spec_unchanged_gets_three_tries(build, planner):
+    f = build
+    planned_project(f)
+    planner(f)
+    rejected(f, "R-1")
+    assert planners(f) == 2
+    steps(f, 2)
+    assert planners(f) == 4 and gave_up(f) == []
+    steps(f, 3)
+    assert planners(f) == 4 and [s for s, _ in gave_up(f)] == ["spec_review"]
+    assert "R-1" in gave_up(f)[0][1] and "3 times" in gave_up(f)[0][1]
+    f.until(lambda: told(f), "lead told")
+    a = card(f)
+    assert a["title"] == "moshpit stopped trying" and a["item"] == "R-1" and "without changing" in a["detail"]
+    f.ok(f.post("/planning/start"), 201)
+    over(f)
+    assert card(f)["title"] != "moshpit stopped trying"
+    steps(f)
+    assert len(gave_up(f)) == 1 and planners(f) == 5  # the person's planner: theirs, not a try
+
+
+def test_a_spec_written_anew_is_no_try(build):
+    f = build
+    planned_project(f)
+    rejected(f, "R-1")
+    steps(f, 2)
+    assert planners(f) == 2 and rows(f, "autopilot try failed") == []
+
+
+def test_a_run_the_restart_cut_is_no_try(build):
+    f = build
+    planned_project(f)
+    says(f)
+    rejected(f, "R-1")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE run SET exit_reason = 'interrupted by restart' WHERE project_id = 'demo' AND rowid ="
+                  " (SELECT MAX(rowid) FROM run)")
+        c.commit()
+    steps(f)
+    assert planners(f) == 3 and rows(f, "autopilot try failed") == []
+
+
+@pytest.mark.parametrize("off", ["switch off", "supervised"])
+def test_without_the_autonomous_flow_nobody_looks_at_an_unchanged_spec(build, monkeypatch, off):
+    f = build
+    planned_project(f)
+    says(f)
+    rejected(f, "R-1")
+    if off == "switch off":
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
+    else:
+        f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    steps(f, 2)
+    assert planners(f) == 2 and rows(f, "autopilot try failed") == []
+
+
+@pytest.mark.parametrize("wait", ["a pause", "a note on its way"])
+def test_an_unchanged_spec_waits_while_something_holds_it(build, wait):
+    f = build
+    planned_project(f)
+    says(f)
+    rejected(f, "R-1")
+    with f.c.app.state.flow.conn() as c:
+        if wait == "a pause":
+            c.execute("INSERT INTO dispatch_state (project_id, paused_at) VALUES ('demo', '2026-01-01')"
+                      " ON CONFLICT(project_id) DO UPDATE SET paused_at = excluded.paused_at")
+        else:
+            c.execute("INSERT INTO held_step (project_id, step, args, held_at) VALUES ('demo', 'planner_note',"
+                      " '[\"demo\", \"An older note\"]', '2026-01-01')")
+        c.commit()
+    steps(f, 2)
+    assert planners(f) == 2 and rows(f, "autopilot try failed") == []
+
+
+def test_a_planner_still_at_work_is_no_try(build):
+    f = build
+    planned_project(f)
+    release = busy_planner(f)
+    lead_decides(f, gate(f, "R-1"), "reject")
+    f.until(lambda: planners(f) == 2, "the planner of the note")
+    advance(f)
+    assert rows(f, "autopilot try failed") == []
+    release.set()
+    over(f)
+
+
+def test_rounds_that_are_used_up_are_no_tries_before_the_notice_is_written(build, monkeypatch):
+    f = build
+    planned_project(f)
+
+    async def not_yet(pid, reason):
+        pass
+    monkeypatch.setattr(f.c.app.state.flow, "_stop_spec_rounds", not_yet)
+    for _ in range(3):
+        rejected(f, "R-1")
+    steps(f, 2)
+    assert planners(f) == 3 and rows(f, "autopilot try failed") == [] and gave_up(f) == []
