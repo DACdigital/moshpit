@@ -96,6 +96,7 @@ def test_a_verdict_after_a_reminder_ends_the_reminders(quiet_lead):
     f = quiet_lead
     f.script.on["lead"] = _lead_script
     step(f)
+    assert len(reminded(f, "lead")) == 1  # before the wait: without a reminder no verdict comes
     f.until(lambda: f.get("/discovery").json()["stage"] == "ready", "ready")
     nothing_on_its_way(f)
     step(f)
@@ -106,7 +107,8 @@ def test_with_no_lead_run_the_reminder_starts_one(quiet_lead):
     f = quiet_lead
     end_lead(f)
     f.script.on["lead"] = _lead_script
-    advance(f)
+    step(f)
+    assert len(reminded(f, "lead")) == 1
     f.until(lambda: f.get("/discovery").json()["stage"] == "ready", "ready")
     assert len(reminded(f, "lead")) == 1 and gave_up(f) == []
 
