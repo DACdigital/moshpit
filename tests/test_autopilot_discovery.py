@@ -630,3 +630,33 @@ def test_the_lead_rejects_what_the_crew_can_repair(ready):
     f.c.portal.call(partial(engine.decide, f.approvals("phase")[0]["id"], "reject", reason, lead, project_id="demo"))
     f.until(lambda: all(turns.values()), "both are woken")
     assert all(reason in got[0] for got in turns.values())
+
+
+def test_a_cut_on_its_way_holds_the_gate(ready, monkeypatch):
+    f = ready
+    mgr, run = f.c.app.state.runs, f.c.app.state.flow.live_run("demo", "analyst")
+    release, turns = threading.Event(), []
+    reached, answer = threading.Event(), threading.Event()
+
+    async def first_held(client, text, tools):
+        turns.append(text)
+        await hold_open(release)
+
+    f.script.on["analyst"] = first_held
+    real = mgr.adapter.interrupt
+
+    async def slow(handle):
+        reached.set()
+        await hold_open(answer)
+        await real(handle)
+
+    f.ok(f.post("/discovery/messages", {"text": "One more thing.", "to": "analyst"}), 202)
+    f.until(lambda: turns, "the turn")
+    monkeypatch.setattr(mgr.adapter, "interrupt", slow)
+    cut = f.c.portal.start_task_soon(mgr.interrupt, "demo", run)
+    assert reached.wait(10)
+    release.set()  # the turn ends before the CLI has answered the cut
+    f.until(lambda: not mgr.role_busy("demo", "analyst"), "the turn is over")
+    assert step(f) is None and gates(f) == []
+    answer.set()
+    cut.result(10)

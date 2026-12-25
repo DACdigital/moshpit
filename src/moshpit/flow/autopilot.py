@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 AUTOPILOT = False
 TRIES = 3
+DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
                         "PHASE_NOT_ACTIVE"})
@@ -46,7 +47,7 @@ def discovery_gate(flow: "FlowService", c: sqlite3.Connection, pid: str) -> str 
     """The gate at the end of Discovery: raise it once everything for it is there. Returns what is missing, else
     None. When nobody works on what is missing, moshpit gives up with it as the reason. `c` has no transaction open.
     A person who signs at the same moment is refused or refuses this call: `sign_discovery` allows one open gate."""
-    if gave_up(c, pid, "discovery_gate") and _moved_since_give_up(c, pid):
+    if gave_up(c, pid, "discovery_gate") and _moved_since_give_up(c, pid) and not rejected_out(c, pid):
         clear(c, pid, "discovery_gate")
         c.commit()
     try:
@@ -67,9 +68,18 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     p = flow.project(c, pid)
     if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "discovery":
         return None, None
+    if held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate"):
+        return None, None
+    from moshpit.gates import approvals  # not at import time: the gates import this module
+    if rejected_out(c, pid) and not c.execute(  # an open gate here is one a person raised
+            "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase' AND"
+            " json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
+        said = " ".join((approvals.lead_rejects(c, pid, "discovery")[1] or "").split())[:300].rstrip(".")
+        why = (f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
+               + (f". The lead's last words: {said}" if said else ""))
+        return why, why
     st = discovery.state(c, p)
-    if (st["stage"] == "not_started" or held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate")
-            or _gate_stands(c, pid, st)):
+    if st["stage"] == "not_started" or _cutting(flow, pid) or _gate_stands(c, pid, st):
         return None, None
     missing = _missing(c, p, st)
     if busy := [r for r in CREW if mgr.role_busy(pid, r, open_asks=False)]:
@@ -91,18 +101,37 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     return missing, missing
 
 
-def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
-    """What the gate still needs, in one line."""
+def rejected_out(c: sqlite3.Connection, pid: str) -> bool:
+    """The lead has used up its rejects of the Discovery gate: only a person takes the next step."""
+    from moshpit.gates import approvals  # not at import time: the gates import this module
+    return approvals.lead_rejects(c, pid, "discovery")[0] >= DISCOVERY_REJECTS
+
+
+def _cutting(flow: "FlowService", pid: str) -> bool:
+    """A person's cut of the analyst or the architect is on its way: it is stored only once the CLI has answered."""
+    mgr = flow.get_mgr()
+    return any((lv := mgr.live.get((pid, flow.live_run(pid, role)))) and lv.cut_by_person for role in CREW)
+
+
+def lacking(c: sqlite3.Connection, p: dict) -> list[str]:
+    """The required sections and the estimate that the gate still lacks."""
     out = [f"the {doc} lacks {', '.join(m)}" for doc in discovery.DOCS if (m := discovery.missing_required(c, p, doc))]
     if discovery.read_estimate(p["repo_path"]) is None:
         out.append("there is no estimate")
+    return out
+
+
+def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
+    """What the gate still needs, in one line."""
+    out = lacking(c, p)
     if not discovery.ready_verdict(st):
         unmarked = [r for r, done in (("analyst", st["ba_ready"]), ("architect", st["architect_ready"])) if not done]
+        said = " ".join(((st["verdict"] or {}).get("summary") or "").split())[:300].rstrip(".")
         out.append({
             "working": "not marked ready: " + ", ".join(f"the {r}'s document" for r in unmarked),
             "challenge": "a challenge is missing",
             "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
-        }.get(st["stage"], "the lead's last verdict is not yet"))
+        }.get(st["stage"]) or "the lead's last verdict is not yet" + (f": {said}" if said else ""))
     return "; ".join(out) or None
 
 
