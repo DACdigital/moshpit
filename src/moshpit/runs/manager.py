@@ -1681,6 +1681,8 @@ class RunManager:
                         c.commit()
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
+        if task and self.flow is not None:  # first: the filter check and the run read the task branch
+            await asyncio.to_thread(self._take_over, project, task)
         await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
@@ -1814,6 +1816,13 @@ class RunManager:
                            f"MCP server(s) {shown}{more} are not available: repo-defined MCP servers are disabled;"
                            " operator config comes in a later release")
         return {}
+
+    def _take_over(self, project, task) -> None:
+        try:
+            with self._db() as c:
+                self.flow._take_over(c, dict(project), task["id"])
+        except GateError as e:  # as a refused filter check: a start that waits is kept, with this reason
+            raise RunError(e.status, e.code, e.message) from None
 
     @staticmethod
     def _refuse_filters(project, task) -> None:
@@ -3252,12 +3261,14 @@ class _Tools:
             team_findings.drop(c, self.lv.project_id, finding_id, reason, self.lv.agent_id)
         return f"ok. {finding_id} is dropped."
 
-    def _save_findings(self, c, findings) -> str:
+    async def _save_findings(self, c, findings) -> str:
         lv = self.lv
         try:
             task = gate_tasks.get(c, lv.project_id, lv.task_id or "")
-            repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (lv.project_id,)).fetchone()["repo_path"]
-            return team_findings.save(c, repo, task, run_id=lv.run_id, agent_id=lv.agent_id, findings=findings)
+            project = c.execute("SELECT * FROM project WHERE id = ?", (lv.project_id,)).fetchone()
+            if self.m.flow:  # first: a finding names files of the task branch
+                await asyncio.to_thread(self.m._take_over, project, task)
+            return team_findings.save(c, project["repo_path"], task, run_id=lv.run_id, agent_id=lv.agent_id, findings=findings)
         except Exception as e:  # findings never block the report
             c.rollback()
             with contextlib.suppress(Exception):  # the log writes the database too, which may be why the save failed
@@ -3280,9 +3291,14 @@ class _Tools:
             except GateError as e:
                 self.m._event(lv, None, "system", {"event": "task_not_moved", "reason": e.message})
                 return "ok. Stop now."
-            note = self._save_findings(c, findings) if findings is not None and self.team_findings else ""
-        if self.m.flow:
-            self.m.flow.on_task_review(lv.project_id, lv.task_id, lv.agent_id, lv.run_id)
+        note = ""
+        try:
+            if findings is not None and self.team_findings:
+                with self.m._db() as c:
+                    note = await self._save_findings(c, findings)
+        finally:  # the task is in review: its checks start also when this call is cancelled in the wait
+            if self.m.flow:
+                self.m.flow.on_task_review(lv.project_id, lv.task_id, lv.agent_id, lv.run_id)
         return " ".join(filter(None, ["ok. The task is marked ready for review.", note, "Stop now."]))
 
     # project flow tools: the work is in flow/service.py -----------------------------------------
