@@ -4,6 +4,7 @@ import threading
 
 import pytest
 
+from moshpit.gates import approvals
 from moshpit.workers.base import AuthStatus
 from tests.autopilot_world import SWITCH
 from tests.flow_env import make_api
@@ -207,14 +208,182 @@ def test_no_second_run_starts_while_the_end_of_the_first_is_not_stored(goes_on):
     f.c.portal.call(f.c.app.state.flow.go_on)
     advance(f)
     assert designers(f) == 1
+    r = f.post("/design/start")
+    assert r.status_code == 409 and "just ending; try again" in r.json()["error"]["message"]
     sql_now(f, "DROP TRIGGER busy")
     f.until(lambda: gave_up(f), "gave up")
     settled(f)
     assert designers(f) == len(tries(f)) == 3
 
 
-def test_the_whole_way_with_a_restart_ends_in_one_give_up(server):
-    """A turn without a screen, a run the restart cut (no try), a crash and a start that fails: three tries."""
+def asks_and_is_done(how, drawn):
+    async def turn(client, text, tools):
+        if drawn:
+            await draws(client, text, tools)
+        if how == "ask":
+            await tools.ask("Which grid?", ["a", "b"], "a")
+        else:
+            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True)
+        await tools.done("I go on when you answer", [])
+    return turn
+
+
+def answer(f):
+    """A person answers the designer's open question."""
+    [q] = f.sql("SELECT id FROM approval WHERE status = 'open' AND gate IN ('stuck', 'question')")
+    with f.c.app.state.flow.conn() as c:
+        approvals.decide(c, f.c.app.state.flow.bus, "demo", q["id"], "answer", decider_kind="human", decider_id="alex", answer="a")
+
+
+def go_on(f, n=1):
+    for _ in range(n):
+        f.c.portal.call(f.c.app.state.flow.go_on)
+        settled(f)
+
+
+@pytest.mark.parametrize("drawn", [False, True], ids=["no screen", "screen"])
+@pytest.mark.parametrize("how", ["ask", "ask_po"])
+def test_a_designer_done_with_its_question_open_is_a_try_and_waits_for_the_answer(goes_on, how, drawn):
+    f = goes_on
+    f.c.app.state.runs.ask_wait_s = 0.01
+    f.script.on["designer"] = asks_and_is_done(how, drawn)
+    advance(f)
+    for n in range(1, 4):
+        f.until(lambda: len(tries(f)) == n and not f.c.app.state.flow.live_run('demo', 'designer'), f"try {n}")
+        settled(f)
+        go_on(f, 5)
+        assert designers(f) == n and gave_up(f) == []  # nothing starts while the question is open
+        answer(f)
+        go_on(f)
+    f.until(lambda: gave_up(f), "gave up")
+    assert set(tries(f)) == {"the designer's turn ended with its question still open"}
+    assert gave_up(f) == [("design", 3)] and designers(f) == 3 and gates(f) == []
+
+
+@pytest.mark.parametrize("who", ["lead", "human"])
+def test_the_card_says_who_has_to_answer(goes_on, who):
+    f = goes_on
+    f.c.app.state.runs.ask_wait_s = 0.01
+    f.script.on["designer"] = asks_and_is_done("ask", False)
+    advance(f)
+    f.until(lambda: tries(f), "a try")
+    settled(f)
+    sql_now(f, f"UPDATE approval SET mode = '{who}' WHERE gate = 'stuck'")
+    out = card(f)
+    assert out[2] == ("agents" if who == "lead" else "you")
+    if who == "lead":
+        assert out[:2] == ("The lead is deciding", "The designer's question waits for the lead.")
+
+
+def test_a_question_that_blocks_nothing_holds_nothing(goes_on):
+    f = goes_on
+
+    async def goes_ahead(client, text, tools):
+        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", False)
+        await draws(client, text, tools)
+        await tools.done("drawn", [])
+    f.script.on["designer"] = goes_ahead
+    advance(f)
+    f.until(lambda: gates(f), "the design gate")
+    assert tries(f) == [] and designers(f) == 1
+
+
+@pytest.mark.parametrize("then", ["message", "start"])
+@pytest.mark.parametrize("ended", ["done", "restart"])
+def test_a_turn_a_person_cut_stays_theirs(server, ended, then):
+    client, f = server()
+    release, held = threading.Event(), []
+
+    async def works(c, text, tools):
+        held.append(text)
+        if ended == "done":
+            await tools.done("nothing yet", [])
+        await hold_open(release)
+    f.script.on["designer"] = works
+    with client:
+        f.until(lambda: held, "the turn")
+        f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/interrupt"), 202)
+        release.set()
+        if ended == "done":
+            f.until(lambda: not f.c.app.state.flow.live_run("demo", "designer"), "the run is over")
+        settled(f)
+        go_on(f, 3)
+        assert designers(f) == 1 and tries(f) == [] and "You cut the designer's turn" in card(f)[1]
+        if ended == "restart" and then == "message":  # the run is up: a message is enough
+            again = busy_designer(f)
+            f.ok(f.post(f"/runs/{f.c.app.state.flow.live_run('demo', 'designer')}/messages", {"text": "go on"}), 202)
+            assert "You cut" not in card(f)[1]
+            again.set()
+            return
+    client, f = server()
+    again = busy_designer(f)
+    with client:
+        settled(f)
+        go_on(f, 3)
+        assert designers(f) == 1 and "You cut the designer's turn" in card(f)[1]
+        f.ok(f.post("/design/start"), 201)
+        assert designers(f) == 2 and "You cut" not in card(f)[1]
+        again.set()
+
+
+def test_the_end_of_a_run_does_not_wait_for_another_runs_start(goes_on):
+    f = goes_on
+    mgr = f.c.app.state.runs
+    crash, slow = threading.Event(), threading.Event()
+
+    async def crashes_later(client, text, tools):
+        await hold_open(crash)
+        raise RuntimeError("the worker fell over")
+    f.script.on["designer"] = crashes_later
+    advance(f)
+    architect = f.sql("SELECT id FROM agent WHERE role_id = 'architect'")[0]["id"]
+    for project, run in [k for k, lv in list(mgr.live.items()) if lv.agent_id == architect]:
+        f.ok(f.post(f"/runs/{run}/stop"), 202)
+        f.until(lambda: (project, run) not in mgr.live, "the architect is over")
+    settled(f)
+    mgr.global_cap = len(mgr.live)
+    f.c.portal.call(mgr.start_phase_run, "demo", architect, "go")
+    assert mgr.queue
+    real, starting = mgr.adapter.start, []
+
+    async def slow_start(spec, *a, **kw):
+        starting.append(1)
+        if len(starting) == 1:  # the architect's
+            mgr.global_cap = None  # there is room for the designer beside it
+            await hold_open(slow)
+        return await real(spec, *a, **kw)
+    mgr.adapter.start = slow_start
+    crash.set()
+    try:
+        f.until(lambda: starting, "the other run starts slowly")
+        f.c.portal.call(f.c.app.state.flow.go_on)
+        f.until(lambda: designers(f) >= 2, "the next designer")
+    finally:
+        slow.set()
+
+
+def test_screens_of_a_run_that_is_ending_count_when_a_person_switches_to_autonomous(flow, monkeypatch):
+    monkeypatch.setattr(SWITCH, True)
+    f = flow
+    f.c.app.state.runs.db_retry_s = 0.05
+    sql_now(f, "CREATE TRIGGER busy BEFORE UPDATE ON run WHEN NEW.status = 'failed' BEGIN INSERT INTO nowhere VALUES (1); END")
+
+    async def draws_and_falls(client, text, tools):
+        await draws(client, text, tools)
+        raise RuntimeError("the worker fell over")
+    f.script.on["designer"] = draws_and_falls
+    f.ok(f.post("/design/start"), 201)
+    f.until(lambda: not f.c.app.state.flow.live_run("demo", "designer"), "the designer has crashed")
+    autonomous(f)
+    sql_now(f, "DROP TRIGGER busy")
+    f.until(lambda: gates(f), "the design gate")
+    settled(f)
+    assert designers(f) == 1
+
+
+@pytest.mark.parametrize("first", ["no screen", "question"])
+def test_the_whole_way_with_a_restart_ends_in_one_give_up(server, first):
+    """A turn without a screen (or done with its question open), a run the restart cut (no try), a crash and a start that fails: three tries."""
     client, f = server()
     release, turns = threading.Event(), []
 
@@ -222,8 +391,18 @@ def test_the_whole_way_with_a_restart_ends_in_one_give_up(server):
         turns.append(1)
         if len(turns) == 2:
             await hold_open(release)
+        elif first == "question":
+            await asks_and_is_done("ask", False)(c, text, tools)
+    f.c.app.state.runs.ask_wait_s = 0.01
     f.script.on["designer"] = nothing_then_long
     with client:
+        if first == "question":
+            f.until(lambda: tries(f), "the first try")
+            settled(f)
+            go_on(f, 3)
+            assert designers(f) == 1
+            answer(f)
+            go_on(f)
         f.until(lambda: len(turns) == 2, "the second designer is at work")
         assert len(tries(f)) == 1 and designers(f) == 2
         assert card(f)[0] != "moshpit stopped trying"
@@ -277,7 +456,7 @@ def test_the_card_does_not_say_moshpit_goes_on_while_nothing_will_start(goes_on,
     f.until(lambda: not mgr.role_busy("demo", "designer"), "the designer is not at work")
     f.until(lambda: card(f)[0] == "moshpit waits for you", "the card")
     says = {"killed": "Nothing starts until you start the lead", "paused": "dispatch is paused", "designer stopped": "waits until a person starts it",
-            "turn cut": "The designer waits for a message"}[hold]
+            "turn cut": "You cut the designer's turn"}[hold]
     assert says in card(f)[1] and card(f)[2] == "you"
     before = designers(f)
     advance(f)

@@ -1016,6 +1016,8 @@ class FlowService:
             p = self.project(c, pid)
             self.require_phase(p, "design")
             v = design.current_version(c, pid)
+            if v and self.get_mgr().role_ending(pid, "designer"):
+                raise GateError(409, "DESIGN_STARTED", "the designer's last run is just ending; try again in a moment")
             if v and (design.finished(c, pid, v) or design.gated(c, pid, v)
                       or self.get_mgr().role_busy(pid, "designer", or_idle=True)):
                 raise GateError(409, "DESIGN_STARTED", "the design already has a version; use request-changes for the next one")
@@ -1047,22 +1049,22 @@ class FlowService:
 
         self._bg(tell(), "autopilot notice", pid)
 
-    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False) -> None:
+    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False) -> None:
         """A designer turn ended on its own. In an autonomous project the latest version, if screens were written
-        into it and the turn had no error, is finished. With the autonomous flow on, moshpit then stops the run; a
+        into it and the turn had no error, is finished; not when the run is done with its question open (`asking`). With the autonomous flow on, moshpit then stops the run; a
         version that is not finished is a failed try."""
         with self.conn() as c:
             v = design.current_version(c, pid)
             if not v or self.project(c, pid)["autonomy"] != "autonomous":
                 return
-            if not failed and c.execute(
+            if not (failed or asking) and c.execute(
                     "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
                     (pid, f"v{v}/%")).fetchone():
                 design.record_finished(c, pid, v, run_id)
             if not autopilot.AUTOPILOT:
                 return
             if not design.finished(c, pid, v):
-                why = "with an error" if failed else "without a screen"
+                why = "with an error" if failed else "with its question still open" if asking else "without a screen"
                 autopilot.try_failed(c, pid, "design", run_id, f"the designer's turn ended {why}")
                 c.commit()
         self._later(self._stop_designer, pid, run_id)
@@ -1107,7 +1109,7 @@ class FlowService:
             v = design.current_version(c, pid)
             if p["current_phase"] != "design" or not v or not design.read_screens(p["repo_path"], v):
                 return
-            if not self.get_mgr().role_busy(pid, "designer"):
+            if not self.get_mgr().role_busy(pid, "designer") or self.get_mgr().role_ending(pid, "designer"):
                 run = c.execute("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                                 " WHERE r.project_id = ? AND a.role_id = 'designer' ORDER BY r.created_at DESC, r.rowid DESC"
                                 " LIMIT 1", (pid,)).fetchone()

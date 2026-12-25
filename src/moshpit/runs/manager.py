@@ -521,8 +521,17 @@ class _Live:
     @property
     def settled(self) -> bool:
         """The turn ends on its own: no person cut or stopped it, and no question is open."""
-        return not (self.cut_by_person or self.exit_reason or self.asks)
+        return self.uncut and not self.asks
 
+    @property
+    def uncut(self) -> bool:
+        """No person cut the turn, and nobody stopped the run."""
+        return not (self.cut_by_person or self.exit_reason)
+
+    @property
+    def asking(self) -> bool:
+        """A question of this run waits for its answer. A run that is done can not take it any more."""
+        return bool(self.asks or self.po_wait)
 
 
 WINDOW_JITTER_S = 600.0  # resets_at of one window differs by a second or so between polls
@@ -2290,7 +2299,7 @@ class RunManager:
     async def _on_turn_end(self, live: _Live, d: dict) -> None:
         live.turn_active = False
         # Read only here and cleared by the next send: this handler runs again when the database is busy.
-        settled = live.settled  # read before anything below changes it
+        settled, uncut, asking = live.settled, live.uncut, live.asking  # read before anything below changes them
         failed = bool(d.get("is_error"))
         ctx = d.get("context")
         if ctx:
@@ -2316,7 +2325,7 @@ class RunManager:
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
             await self._complete(live)
-            self._design_turn_over(live, settled, failed)
+            self._design_turn_over(live, uncut, failed, asking)
             return
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
@@ -2388,9 +2397,10 @@ class RunManager:
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
 
-    def _design_turn_over(self, live: _Live, settled: bool, failed: bool) -> None:
+    def _design_turn_over(self, live: _Live, settled: bool, failed: bool, asking: bool = False) -> None:
+        """`asking`: the run is done with its question still open."""
         if settled and live.role_id == "designer" and self.flow:
-            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed)
+            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking)
 
     def _count_failed_run(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
         """Tell the flow about a run that crashed or did not start. Never raises: ending the run matters more."""
@@ -2407,9 +2417,9 @@ class RunManager:
             await asyncio.sleep(self.done_grace)
             if (live.project_id, live.run_id) in self.live and not live.paused:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
-                settled = live.settled
+                uncut, asking = live.uncut, live.asking
                 await self._complete(live)
-                self._design_turn_over(live, settled, False)  # not even the interrupt may bring a turn end
+                self._design_turn_over(live, uncut, False, asking)  # not even the interrupt may bring a turn end
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)
@@ -2513,6 +2523,7 @@ class RunManager:
             self._lead_exited(live, live.run_id, reason)  # else the old run's end reports it, once the old lead is gone
         if live.lead:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
+        self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
         await self._drain()
 
     async def _stick_failed_start(self, live: _Live) -> None:
@@ -2796,7 +2807,18 @@ class RunManager:
                                            "position": len(live.outbox)})
         return m
 
+    def _note_cut(self, live: _Live, action: str) -> None:
+        """A cut turn is kept (`autopilot.cut`): the run can end or the server restart before a person goes on."""
+        try:
+            with self._db() as c:
+                audit.record(c, live.project_id, action, "run", live.run_id, {})
+                c.commit()
+        except Exception:  # the cut or the message itself matters more
+            log.exception("'%s' of run %s could not be stored", action, live.run_id)
+
     async def _send(self, live: _Live, text: str) -> None:
+        if live.cut_by_person:
+            self._note_cut(live, "went on after a cut turn")
         live.turn_active, live.cut_by_person = True, False
         live.wrote_plan = False  # the new turn may change the plan
         try:
@@ -2873,6 +2895,8 @@ class RunManager:
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
         lv.cut_by_person = lv.turn_active
+        if lv.turn_active:
+            self._note_cut(lv, "cut a turn")
         await self.adapter.interrupt(lv.run_handle)
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
@@ -2885,6 +2909,7 @@ class RunManager:
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
         lv.cut_by_person = True
+        self._note_cut(lv, "cut a turn")
         message = self._queue(lv, text)  # first: a turn end that comes with the cut must find it
         try:
             await self.adapter.interrupt(lv.run_handle)
@@ -2944,15 +2969,22 @@ class RunManager:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
 
+    def role_ending(self, pid: str, role_id: str) -> bool:
+        """A run of the role is over, but its end is not stored yet or its handoff has no fresh run yet."""
+        with self._db() as c:
+            return any(p == pid and c.execute("SELECT 1 FROM agent WHERE project_id = ? AND id = ? AND role_id = ?",
+                                              (pid, run.rpartition(".")[0], role_id)).fetchone()
+                       for p, run in list(self._finishing))
+
     def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False) -> bool:
-        """A run of the role is queued, starting, at work (a turn, a rate limit pause, a question) or ending: its end is
-        not stored, or its handoff has no fresh run yet. `or_idle`: a live run that only waits counts too."""
+        """A run of the role is queued, starting, at work (a turn, a rate limit pause, a question) or ending
+        (`role_ending`). `or_idle`: a live run that only waits counts too."""
         with self._db() as c:
             mine = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ?",
                                                (pid, role_id))}
         if any(e.project_id == pid and e.agent_id in mine for e in [*self.queue, *self._starting.values()]):
             return True
-        if any(p == pid and run.rpartition(".")[0] in mine for p, run in list(self._finishing)):
+        if self.role_ending(pid, role_id):
             return True
         return any(lv.project_id == pid and lv.agent_id in mine and
                    (or_idle or lv.turn_active or lv.paused or lv.po_wait or lv.asks) for lv in list(self.live.values()))
