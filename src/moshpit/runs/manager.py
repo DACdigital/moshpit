@@ -3001,7 +3001,7 @@ class RunManager:
             raise
         self._note_cut(lv)
 
-    async def redirect(self, pid: str, run_id: str, text: str, person: bool = False) -> dict:
+    async def redirect(self, pid: str, run_id: str, text: str, *, person: bool) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
         lv = self._live(pid, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
