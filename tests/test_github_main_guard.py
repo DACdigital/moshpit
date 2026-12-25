@@ -476,6 +476,19 @@ def test_a_history_that_cannot_be_checked_is_on_the_page_until_it_is_checked(g, 
     assert "took too long" in warning(g)[1]
 
 
+def test_each_commit_that_cannot_be_checked_is_on_the_page(g, monkeypatch):  # noqa: F811
+    def broken(*args, **kw):
+        raise push_scan.ScanFailed(push_scan.ScanFailed.TOO_LONG)
+    rows = "SELECT 1 FROM audit_event WHERE action = 'github main credential'"
+    for n in (1, 2, 3):
+        g.on_github({f"{n}.txt": "x\n"})
+        with monkeypatch.context() as m:
+            m.setattr(push_scan, "credentials_in_clone", broken)
+            assert g.take()["outcome"] == "taken"
+        assert g.take()["outcome"] == "same"  # nothing new to check: the commit is still an unchecked one
+        assert "took too long" in warning(g)[0] and len(warning(g)) == 1 and len(g.sql_all(rows)) == n
+
+
 def test_a_credential_that_the_server_has_does_not_stop_the_push_of_a_task(g):  # noqa: F811
     g.commit({"plan.md": "plan\n"})  # so main gets a merge commit
     g.on_github({"settings.txt": f"{TOKEN}\n"})

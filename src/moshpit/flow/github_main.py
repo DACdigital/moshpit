@@ -89,10 +89,13 @@ def _look_for_credentials(conn: sqlite3.Connection, project: dict, sha: str, sto
     """One row for each credential in what the project's main does not have yet, once. The value is in no row. A check
     that could not finish has a row with the reason, and the next one that can has a row without."""
     pid, repo = project["id"], project["repo_path"]
+    main_sha = branch_sha(repo, project["main_branch"])
+    if _has(repo, sha, main_sha):  # nothing to check, which is not a check of what came before
+        return
     new: dict[tuple[str, str], dict] = {}
     failed = ""
     try:
-        for f in push_scan.credentials_in_clone(repo, branch_sha(repo, project["main_branch"]), sha):
+        for f in push_scan.credentials_in_clone(repo, main_sha, sha):
             secret_name = f.in_name or push_scan.credential_in(f.file)
             file = "" if secret_name else display_keys([f.file])[0] if f.file else ""
             where = file or ("in a file name" if secret_name else "in a commit message")
@@ -106,7 +109,8 @@ def _look_for_credentials(conn: sqlite3.Connection, project: dict, sha: str, sto
         "SELECT detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY rowid", (pid, KEY_ACTION))]
     known = {(d["commit"], d["text"]) for d in rows if d["kind"]}
     add = [d for d in new.values() if (d["commit"], d["text"]) not in known]
-    if failed != next((d["text"] for d in reversed(rows) if not d["kind"]), ""):
+    last = next((d for d in reversed(rows) if not d["kind"]), {"text": ""})
+    if failed != last["text"] or (failed and sha != last["commit"]):
         add.append({"commit": sha, "file": "", "kind": "", "text": failed})
     for d in add:
         audit.record(conn, pid, KEY_ACTION, "project", pid, d, actor_type="moshpit", actor_id="moshpit")
