@@ -262,6 +262,25 @@ def test_a_give_up_that_cannot_be_stored_is_on_the_card_and_starts_nothing(goes_
     assert gave_up(f) == [("design", 3)] and card(f)[0] == "moshpit stopped trying"
 
 
+def test_the_card_forgets_an_error_that_is_over(goes_on):
+    f = goes_on
+    refuse_rows(f, "autopilot try failed")
+    f.script.on["designer"] = crashes
+    advance(f)
+    f.until(lambda: "cannot store a failed try" in card(f)[1], "the card")
+    settled(f)
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)  # the try is stored now; the pause holds the start
+    assert len(tries(f)) == 1 and "dispatch is paused" in card(f)[1]
+    f.ok(f.post("/build/dispatcher/resume", {}))
+    assert card(f)[0] == "moshpit goes on"
+    sql_now(f, "ALTER TABLE phase RENAME TO phase_away")
+    go_on(f)
+    sql_now(f, "ALTER TABLE phase_away RENAME TO phase")
+    assert "The next step failed" in card(f)[1]  # another error is not taken for the stored try
+
+
 def test_a_persons_start_forgets_a_try_that_was_not_stored(goes_on):
     f = goes_on
     refuse_rows(f, "autopilot try failed")
