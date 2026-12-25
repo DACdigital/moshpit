@@ -1,0 +1,121 @@
+"""A proposed role: what is checked before the gate and when only a person may approve it.
+
+The project is a real git repository in a temporary folder."""
+
+import contextlib
+
+import pytest
+
+from moshpit import db, role_edit
+from moshpit.gates.errors import GateError
+from tests.conftest import run_git
+from tests.test_prompt_edit import KEY, api  # noqa: F401
+
+LEAD = "A-01"
+FILE = ".moshpit/roles/scribe.md"
+ROLE = {"id": "scribe", "purpose": "Writes notes.", "prompt": "Write short notes.", "mode": "plan",
+        "tools": {"allow": ["Read"], "deny": ["Bash(git push*)", "Bash(rm -rf*)"]}}
+
+
+@contextlib.contextmanager
+def conn(api):  # noqa: F811
+    with contextlib.closing(db.connect(api.app.state.db_path)) as c:
+        yield c
+
+
+def sql(api, statement, *args):  # noqa: F811
+    with conn(api) as c:
+        c.execute(statement, args)
+        c.commit()
+
+
+def propose(api, agent=LEAD, **fields):  # noqa: F811
+    with conn(api) as c:
+        return role_edit.proposal(c, "demo", agent, {**ROLE, **fields})
+
+
+def state(api):  # noqa: F811
+    with conn(api) as c:
+        rows = c.execute("SELECT id, status, tools, prompt FROM role WHERE project_id = 'demo' ORDER BY id")
+        return ([tuple(r) for r in rows], run_git(api.repo, "rev-parse", "HEAD"),
+                run_git(api.repo, "status", "--porcelain"))
+
+
+def code(call):
+    with pytest.raises(GateError) as e:
+        call()
+    return e.value.code
+
+
+def test_a_proposal_writes_nothing_and_shows_the_whole_file(api):  # noqa: F811
+    before = state(api)
+    p = propose(api)
+    assert p["why_person"] == [] and p["base"] is None and state(api) == before
+    assert "+Write short notes." in p["diff"] and "+  usd_per_task: 10.0" in p["diff"]
+
+
+MORE = {
+    "tool": {"tools": {"allow": ["Read", "Write"], "deny": ROLE["tools"]["deny"]}},
+    "deny": {"tools": {"allow": ["Read"], "deny": []}},
+    "server": {"mcp_servers": ["mail"]},
+    "mode": {"mode": "build"},
+    "usd": {"budget": {"usd_per_task": 11, "max_turns": 60}},
+    "unlimited": {"budget": {}},
+    "sessions": {"context": {"max_sessions_per_task": 4}},
+    "shipped": {"id": "fetcher"},
+}
+
+
+@pytest.mark.parametrize("name", MORE)
+def test_more_than_the_proposer_has_needs_a_person(api, name):  # noqa: F811
+    assert propose(api, **MORE[name])["why_person"]
+
+
+def test_the_lead_role_id_and_a_proposer_with_no_role_need_a_person(api):  # noqa: F811
+    sql(api, "UPDATE project SET lead_role = 'scribe'")
+    assert propose(api)["why_person"] == ["moshpit gives the role id scribe rights of its own"]
+    with conn(api) as c:
+        role = role_edit.RoleDef(**{**ROLE, "name": "n", "label": "N", "model": "sonnet",
+                                    "avatar_family": {"base": "a", "color": "b", "glyph": "c"}})
+        assert role_edit.needs_person(c, "demo", "A-99", role)
+    assert code(lambda: propose(api, agent="A-99")) == "AGENT_NOT_FOUND"
+
+
+BAD = {
+    "id": {"id": "../x"},
+    "rules": {"rule_sets": ["nope"]},
+    "command": {"eval_command": "make eval"},
+    "gates": {"gates": {"merge": {"mode": "auto"}}},
+    "hidden": {"purpose": "safe\u202etext"},
+    "control": {"purpose": "a\x07"},
+    "secret": {"prompt": f"use {KEY}"},
+    "empty": {"prompt": " "},
+    "marker": {"purpose": "a --- b"},
+    "unknown": {"sudo": True},
+}
+
+
+@pytest.mark.parametrize("name", BAD)
+def test_a_bad_role_is_refused(api, name):  # noqa: F811
+    assert code(lambda: propose(api, **BAD[name])) == "BAD_ROLE"
+
+
+def test_a_change_of_a_role_keeps_what_it_does_not_name(api):  # noqa: F811
+    with conn(api) as c:
+        p = role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev", "purpose": "Builds the backend."})
+        now = role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev", "model": "opus"})
+    assert p["base"] and "+purpose: Builds the backend." in p["diff"] and "Bash(uv run*)" not in "".join(
+        line for line in p["diff"].splitlines() if line.startswith(("+", "-")))
+    assert "+model: opus" in now["diff"]
+
+
+def test_a_role_file_that_cannot_be_trusted_is_refused(api, tmp_path):  # noqa: F811
+    f = api.repo / FILE
+    f.write_text("---\n")
+    assert code(lambda: propose(api)) == "ROLE_UNCOMMITTED"
+    f.unlink()
+    f.symlink_to(tmp_path / "elsewhere")
+    assert code(lambda: propose(api)) == "ROLE_UNREADABLE"
+    f.unlink()
+    run_git(api.repo, "checkout", "-q", "-b", "side")
+    assert code(lambda: propose(api)) == "NOT_ON_MAIN"
