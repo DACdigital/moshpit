@@ -171,3 +171,14 @@ def test_agent_time_leaves_out_waiting_and_idle_time_of_agents_at_work_together(
     assert body["crew"]["by_work"] == {"first_build": 40, "review": 30}
     assert [agents[a]["median_task_seconds"] for a in ("A-05", "A-07")] == [40, 30]
     assert body["crew"]["median_task_seconds"] == 35
+
+
+def test_a_task_marked_done_again_counts_in_the_period_of_the_last_mark(client):
+    task(client, "T-1")
+    recent(client, "A-05.1", "A-05", 50, 100, task_id="T-1")
+    for uid, hours in (("first", 36), ("again", 2)):
+        add(client, "audit_event", uid=uid, ts=(datetime.now(UTC) - timedelta(hours=hours)).isoformat(),
+            actor_type="human", actor_id="h", action="changed task status", object_type="task", object_id="T-1",
+            detail='{"to": "done"}', created_at="t")
+    body = client.get("/v1/projects/demo/time?period=24h").json()
+    assert (body["crew"]["tasks_done"], body["previous"]["crew"]["tasks_done"]) == (1, 0)
