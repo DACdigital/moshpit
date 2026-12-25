@@ -22,7 +22,7 @@ def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, mon
     tid = ids[0]
     approval = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["id"]
 
-    real_git, in_merge = merge.git, threading.Event()
+    real_git, in_merge = merge.git_bytes, threading.Event()
 
     def slow_git(repo, *args, **kw):
         if "merge" in args and "--no-ff" in args:
@@ -30,7 +30,7 @@ def test_merge_and_roadmap_write_during_a_slow_git_merge_both_finish(manual, mon
             time.sleep(1.5)  # noqa: TID251  holds a `git merge` open so the second writer arrives inside it; no assert on how long
         return real_git(repo, *args, **kw)
 
-    monkeypatch.setattr(merge, "git", slow_git)
+    monkeypatch.setattr(merge, "git_bytes", slow_git)
     out: dict = {}
 
     def do_merge():

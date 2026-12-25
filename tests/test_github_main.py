@@ -40,6 +40,7 @@ def g(w):  # noqa: F811
     w.on_github = on_github
     w.main = lambda: run_git(w.work, "rev-parse", "refs/heads/main")
     w.take = lambda conn=None, **k: github_main.take(conn or w.conn, w.project, **k)
+    w.sql_all = lambda text: [dict(r) for r in w.conn.execute(text)]
     w.note = lambda: github_main.note(w.conn, "p")
     w.state = lambda: (w.main(), run_git(w.work, "status", "--porcelain", "--ignored"), run_git(w.work, "symbolic-ref", "HEAD"),
                        {f.name: f.read_bytes() for f in w.work.iterdir() if f.is_file()})
@@ -237,7 +238,7 @@ def test_the_copy_goes_only_into_a_main_checkout(g):
     plain = g.dir / "plain"
     plain.mkdir()
     with pytest.raises(gitsafe.AgentRepoRefused):
-        gitsafe.fetch_to_project(g.mirror, plain, g.first)
+        gitsafe.fetch_to_project(g.mirror, plain, g.first, g.first)
 
 
 @pytest.mark.parametrize("good", [True, False])
@@ -248,13 +249,13 @@ def test_the_copy_checks_every_object(g, good):
     tree.write_bytes(b"100644 " + (b"a.txt" if good else b".git") + b"\0" + bytes.fromhex(blob))
     made = run_git(g.mirror, "hash-object", "-w", "--literally", "-t", "tree", str(tree))
     sha = run_git(g.mirror, "commit-tree", made, "-p", g.first, "-m", "x")
-    assert (gitsafe.fetch_to_project(g.mirror, g.work, sha).returncode == 0) is good
+    assert (gitsafe.fetch_to_project(g.mirror, g.work, sha, g.first).returncode == 0) is good
 
 
 @pytest.mark.parametrize("sha", ["main", "--upload-pack=x", "a" * 39, "refs/heads/main"])
 def test_the_copy_takes_only_a_full_commit_id(g, sha):
     with pytest.raises(gitsafe.ArgRefused):
-        gitsafe.fetch_to_project(g.mirror, g.work, sha)
+        gitsafe.fetch_to_project(g.mirror, g.work, sha, g.first)
 
 
 # ---------------------------------------------------------------- when it is off, held or not alone
