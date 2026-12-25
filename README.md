@@ -254,6 +254,7 @@ my-project:
   - It checks that the remote URL equals `remote` and that the branch is in `branches`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
   - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
+  - A project that uses git-lfs (its own git config sets it up, or an attributes file names `lfs`) is not pushed, task branches neither: push it yourself.
   - It never uses force options.
   - Every attempt is audited.
 - **Plane:** a one-way sync, from moshpit to Plane.

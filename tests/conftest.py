@@ -363,3 +363,16 @@ def _no_live_sdk(monkeypatch):
         real_init(self, client_factory, *a, **kw)
 
     monkeypatch.setattr(claude.ClaudeAdapter, "__init__", guarded)
+
+
+@pytest.fixture
+def user_config(tmp_path, monkeypatch) -> Path:
+    """A user config of this test's own, for a test that sets one: the session's is shared with every later test.
+    moshpit's git finds it through HOME, the test's git through GIT_CONFIG_GLOBAL."""
+    home = tmp_path / "user-home"
+    home.mkdir()
+    path = home / ".gitconfig"
+    shutil.copy(os.environ["GIT_CONFIG_GLOBAL"], path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(path))
+    return path
