@@ -154,7 +154,12 @@ def test_write_mockup_writes_the_text_it_checked(tmp_path, monkeypatch):
     monkeypatch.setattr(design.audit, "record", lambda *a, **k: None)
     monkeypatch.setattr(design, "publish", lambda *a, **k: None)
 
+    monkeypatch.setattr(design, "_refuse_closed", lambda *a: None)
+
     class Conn:
+        def execute(self, *a):
+            pass
+
         def commit(self):
             pass
 
