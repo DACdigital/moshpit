@@ -137,7 +137,8 @@ def _approval_line(conn, a: sqlite3.Row) -> str:
     parts.append(f"raised {a['created_at']}")
     payload = json.loads(a["payload"] or "{}")
     if (autopilot.AUTOPILOT and a["gate"] == "phase" and payload.get("phase_id") == "design"
-            and isinstance(payload.get("version"), int)):  # the version names a folder
+            and isinstance(payload.get("version"), int)  # the version names a folder
+            and conn.execute("SELECT autonomy FROM project WHERE id = ?", (pid,)).fetchone()[0] == "autonomous"):
         parts.append("context: " + _design_context(conn, pid, payload))
     elif payload:
         parts.append("context: " + _context(payload))

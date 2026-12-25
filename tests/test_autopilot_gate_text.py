@@ -68,3 +68,10 @@ def test_a_long_note_of_the_architect_is_cut(texts):
 def test_a_gate_raised_with_the_switch_off_keeps_no_round_of_its_caller(conn, repo, monkeypatch):
     monkeypatch.setattr(SWITCH, False)
     assert "round" not in design_gate(conn, design_project(conn, repo), 1, round=9)["payload"]
+
+
+def test_a_supervised_project_keeps_the_text_as_it_was(conn, texts):
+    texts()
+    conn.execute("UPDATE project SET autonomy = 'supervised' WHERE id = 'demo'")
+    conn.commit()
+    assert "screens:" not in approval_message(conn, "demo", "AP-1") + build_digest(conn, "demo")
