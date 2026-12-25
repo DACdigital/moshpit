@@ -8,10 +8,14 @@ TRIES times; then moshpit writes why it stopped, tells the lead once and waits f
 import asyncio
 import json
 import sqlite3
+from typing import TYPE_CHECKING
 
 from moshpit import audit, stops
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
+
+if TYPE_CHECKING:
+    from moshpit.flow.service import FlowService
 
 AUTOPILOT = False
 TRIES = 3
@@ -20,12 +24,12 @@ WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SA
                         "PHASE_NOT_ACTIVE"})
 
 
-def lock(flow, pid: str) -> asyncio.Lock:
+def lock(flow: "FlowService", pid: str) -> asyncio.Lock:
     """One step of a project at a time: `advance` and the routes where a person takes a step hold it."""
     return flow.step_locks.setdefault(pid, asyncio.Lock())
 
 
-async def advance(flow, pid: str) -> None:
+async def advance(flow: "FlowService", pid: str) -> None:
     """Take the next step of the project, if it is moshpit's to take."""
     if not AUTOPILOT:
         return
@@ -34,7 +38,7 @@ async def advance(flow, pid: str) -> None:
             await _design(flow, pid)
 
 
-async def _design(flow, pid: str) -> None:
+async def _design(flow: "FlowService", pid: str) -> None:
     from moshpit.flow import design  # not at import time: the gates import this module
 
     mgr = flow.get_mgr()
@@ -138,7 +142,7 @@ def gave_up(conn: sqlite3.Connection, pid: str, step: str) -> bool:
     return bool(row) and row["action"] == "autopilot gave up"
 
 
-def give_up(flow, pid: str, step: str, reason: str, count: int) -> None:
+def give_up(flow: "FlowService", pid: str, step: str, reason: str, count: int) -> None:
     with flow.conn() as c:
         _record(c, pid, "autopilot gave up", step, {"reason": _line(reason), "tries": count})
         c.commit()
