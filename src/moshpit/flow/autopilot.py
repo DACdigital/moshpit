@@ -7,6 +7,7 @@ TRIES times; then moshpit writes why it stopped, tells the lead once and waits f
 
 import asyncio
 import json
+import logging
 import sqlite3
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,8 @@ from moshpit.privacy import scrub_paths
 
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
+
+log = logging.getLogger("moshpit.autopilot")
 
 AUTOPILOT = False
 TRIES = 3
@@ -47,33 +50,76 @@ async def _design(flow: "FlowService", pid: str) -> None:
         if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "design":
             return
         version = design.current_version(c, pid)
-        step = "design_gate" if version and design.finished(c, pid, version) else "design"
-        if held(c, pid, step) or gave_up(c, pid, step) or mgr.role_busy(pid, "designer"):
+        g = version and _gate(c, pid, version)
+        rejected = bool(g) and g["status"] == "rejected" and g["decider_kind"] == "lead"  # the next version is due
+        step = "design_gate" if version and not rejected and design.finished(c, pid, version) else "design"
+        if held(c, pid, step) or gave_up(c, pid, step) or mgr.role_busy(pid, "designer", or_idle=rejected):
             return
         if version and design.gated(c, pid, version):
             return  # the version is at its gate or approved
-        if step == "design_gate":
-            if _gate(c, pid, version):
-                return
-            try:
-                refused = flow.approve_design(c, pid, version)["outcome"] == "denied"
-            except GateError as e:
-                c.rollback()
-                if e.code not in WAIT_CODES:
-                    give_up(flow, pid, step, e.message, 0)
-                return
-            if refused:
-                give_up(flow, pid, step, "a gate rule refuses the design gate", 0)
-            return
         count, reason = _failed(c, pid, step)
+    if step == "design_gate":
+        await _gate_step(flow, pid, version)
+        return
     if count >= TRIES:
         give_up(flow, pid, step, reason, count)
         return
     try:
+        if rejected:
+            await asyncio.to_thread(flow._next_version, pid)
         await flow.start_design(pid)  # a run that does not start counts itself (`on_run_failed`)
     except GateError as e:
         if e.code not in WAIT_CODES:
             give_up(flow, pid, step, e.message, 0)
+
+
+async def _gate_step(flow: "FlowService", pid: str, version: int) -> None:
+    """Ask the architect about the finished version once, then raise its gate: with the note, or why there is none."""
+    wait, missing = await _architect(flow, pid, version)
+    if wait:
+        return
+    with flow.conn() as c:
+        try:
+            refused = flow.approve_design(c, pid, version, no_note=missing)["outcome"] == "denied"
+        except GateError as e:
+            c.rollback()
+            if e.code not in WAIT_CODES:
+                give_up(flow, pid, "design_gate", e.message, 0)
+            return
+    if refused:
+        give_up(flow, pid, "design_gate", "a gate rule refuses the design gate", 0)
+
+
+async def _architect(flow: "FlowService", pid: str, version: int) -> tuple[bool, str | None]:
+    """(wait, why there is no note). A note counts when it was written after the version was finished."""
+    from moshpit.flow import design
+
+    mgr = flow.get_mgr()
+    with flow.conn() as c:
+        since = c.execute("SELECT MAX(id) AS id, ts FROM audit_event WHERE project_id = ? AND action = ? AND"
+                          " object_id = ?", (pid, design.FINISHED, f"v{version}")).fetchone()
+        note = design.get_feasibility(c, pid, version)
+        if note and note.get("ts", "") >= since["ts"]:
+            return False, None
+        if mgr.role_busy(pid, "architect"):
+            return True, None
+        if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'asked for feasibility' AND"
+                     " object_id = ? AND id > ?", (pid, f"v{version}", since["id"])).fetchone():
+            return False, "ended without a note"
+        agent = c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'architect' AND def_status ="
+                          " 'active'", (pid,)).fetchone()
+        if not agent:
+            return False, "missing"
+        if stops.blocked(c, pid, task_id=None, agent_id=agent["id"], lead=False, person=False, handoff=False):
+            return False, "stopped"
+    try:
+        await flow.request_feasibility(pid, version)
+    except Exception as e:  # noqa: BLE001 - the note is extra: the gate goes on without it and says so
+        if getattr(e, "code", None) in WAIT_CODES:
+            return True, None
+        log.warning("the architect was not asked about v%s of %s", version, pid, exc_info=True)
+        return False, "refused"
+    return True, None
 
 
 def _gate(conn: sqlite3.Connection, pid: str, version: int | None = None) -> sqlite3.Row | None:
@@ -107,8 +153,9 @@ def _failed(conn: sqlite3.Connection, pid: str, step: str) -> tuple[int, str]:
     rows = conn.execute(
         "SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'autopilot' AND object_id = ? AND"
         " action = 'autopilot try failed' AND id > COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ? AND"
-        " (action = ? OR action = 'autopilot give-up cleared' AND object_id = ?)), 0) ORDER BY id",
-        (pid, step, pid, f"started {step}", step)).fetchall()
+        " (action = ? OR action = 'autopilot give-up cleared' AND object_id = ? OR action = 'started design version'"
+        " AND ? = 'design')), 0) ORDER BY id",
+        (pid, step, pid, f"started {step}", step, step)).fetchall()
     return len(rows), json.loads(rows[-1]["detail"])["reason"] if rows else ""
 
 
