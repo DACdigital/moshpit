@@ -99,6 +99,7 @@ SILENT_SHOW_S = 900  # no worker event for this long while a turn is on: "no sig
 SILENT_STOP_S = 1800  # ... and for this long: the run is stopped
 OPEN_CALL_S = 7200  # an open tool call keeps a run from counting as silent for this long (connector tools and
 # subagents have no time limit of their own); after it, only with SILENT_STOP_S of quiet
+SEAT_CHECK_S = 120  # a seat login check with no answer: the start fails and gives its slot back
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
     "\n\nYou work as a moshpit agent. Use moshpit_status for short progress notes, moshpit_ask when "
@@ -499,6 +500,7 @@ class _Live:
     last_event: float = 0.0  # the manager's clock at the last worker event, send or end of a wait
     open_calls: dict[str, tuple[str, float]] = field(default_factory=dict)  # tool call id -> (tool, since)
     silent_note: str = ""  # why the watch ended it
+    given_up: bool = False  # the watch cancelled its start
     local_calls: list = field(default_factory=list)  # parsed llama.cpp responses
 
     @property
@@ -1742,7 +1744,12 @@ class RunManager:
             if auth_mode == "api_key":
                 seat = dataclasses.replace(seat, auth="api_key")
         if self.auth_check and not target and auth_mode == "seat":  # a local or API key run never uses the seat login
-            st = await self.adapter.check(seat)
+            try:
+                st = await asyncio.wait_for(self.adapter.check(seat), SEAT_CHECK_S)
+            except TimeoutError:
+                self._refuse_stopped(e)  # a stop that came meanwhile is what ends this start
+                self._fail_start(e, "auth", f"the seat login check gave no answer in {SEAT_CHECK_S} s")
+                return
             if not st.ok:
                 with self._db() as c:
                     if seat.user_id != "default":
@@ -1955,8 +1962,13 @@ class RunManager:
             async for ev in self.adapter.events(live.handle):
                 live.began = True
                 await self._on_event_safe(live, ev)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if not live.given_up or not task:
+                raise
+            task.uncancel()  # this cancel was the watch's: the run ends as any other, and the queue moves
         except Exception as ex:  # a broken driver must not leave the run hanging
-            if live.exit_reason != "silent" and not (
+            if live.exit_reason != "silent" and not live.given_up and not (
                     live.exit_reason == "stopped" and (live.shadow or self._switch_pending(live))):
                 live.exit_reason = "crashed"  # else a stop is final, however the stopped fresh run ends
             message = _start_failure(ex)  # scrubbed once; the event, the task note and the agent step all use it
@@ -1966,6 +1978,8 @@ class RunManager:
                 self._event(live, None, "error", {"kind": "crashed", "message": message})
         finally:
             live.ready.set()
+            if live.given_up:
+                await asyncio.sleep(0)  # the launch that waited for this start gives its slot back first
             try:
                 await self._finish(live)
             finally:
@@ -2021,7 +2035,8 @@ class RunManager:
     def _silent_for(self, live: _Live) -> float | None:
         """Seconds with no sign of life, or None when the run is not expected to send anything: no turn on, ending,
         waiting for a person or a usage limit, or a tool call still within its time."""
-        if not live.turn_active or live.done or live.ending or live.exit_reason or live.waiting or live.asks \
+        unstarted = live.exit_reason == "stopped" and not live.handle and not live.given_up  # a stop no worker took
+        if not live.turn_active or live.done or live.ending or live.exit_reason and not unstarted or live.waiting or live.asks \
                 or live.po_wait or live.paused or self.seat_paused(live.seat_key):
             return None
         now = self._clock()
@@ -2057,12 +2072,14 @@ class RunManager:
         quiet = self._silent_for(live)
         if quiet is None or quiet < SILENT_STOP_S:
             return
-        live.silent_note = self.silent_note(live) or ""
-        live.exit_reason = "silent"  # before the stop is awaited: a person's stop after this still wins
-        self._event(live, None, "error", {"kind": "silent", "message": live.silent_note})
+        if live.exit_reason != "stopped":  # a person's stop is never reported as silence
+            live.silent_note = self.silent_note(live) or ""
+            live.exit_reason = "silent"  # before the stop is awaited: a person's stop after this still wins
+            self._event(live, None, "error", {"kind": "silent", "message": live.silent_note})
         if live.handle:
             await self.adapter.stop(live.run_handle, "stopped")
         elif live.driver:  # the start never returned
+            live.given_up = True
             live.driver.cancel()
 
     async def _stick_silent(self, live: _Live) -> None:
