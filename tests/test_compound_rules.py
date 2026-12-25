@@ -5,8 +5,10 @@ import asyncio
 import pytest
 
 from moshpit.gates.engine import Policy, Rule, decide_mode, match_every_command
+from moshpit.shellwords import is_cd
 from moshpit.workers import claude as c
 from moshpit.workers.claude import ClaudeAdapter, tool_allowed
+from moshpit.workers.readonly import rule_pattern_match
 from tests.test_claude_adapter import FakeSDK, _decide, collect, spec
 
 RULES = ["Read", "Bash(git add*)", "Bash(git commit*)", "Bash(pytest*)"]
@@ -42,6 +44,7 @@ NOT_COVERED = [
     "git add x <>/dev/null && pytest",
     "git add x >/dev/null >y && pytest",
     "git add x 2>&1 | tail -5",
+    "git add x; cd\\\xa0d/y",
     "git add x && git difftool",
     "git add x; cat y '",
     "git add $'\\'' ; cat y ; git add $'\\''",
@@ -56,6 +59,7 @@ COVERED = [
     "git add x # y",
     "git add *.py && pytest -q $HOME/x ${TMP}",
     "git add x; pytest < in",
+    "git add x 0</dev/null && pytest <data/in-1.txt",
     "cd sub && pytest -q",
     "pytest -q; git add x",
     'git commit -m "a && b"',
@@ -108,6 +112,15 @@ UNSURE = [
     'git add "`cat y`"',
     'git add $"x"',
     "git add " + "x" * 9000,
+    "git add x<->|cat y",
+    "git add x<->&cat y",
+    "git add <1-9>|cat y",
+    "pytest -q <->|cat y",
+    "git add x <-5",
+    "git add x; cd\xa0d/y",
+    "pytest\xa0d/y",
+    "git add x; \xa0",
+    "git add x;\u3000",
 ]
 
 
@@ -230,7 +243,8 @@ def test_the_descriptor_number_is_not_an_argument_of_the_part():
                                      "git commit -m x && git push \\\n-f"])
 def test_the_strictest_part_decides_when_a_longer_auto_rule_matches_another(stricter, command):
     policy = _policy(("auto", "Bash(git*)"), ("auto", "Bash(git commit*)"), (stricter, "Bash(git push*)"))
-    assert _mode(policy, command) == stricter
+    unread = "\\\n" in command  # that text is never below `human` while a stricter rule applies
+    assert _mode(policy, command) == ("human" if unread and stricter == "lead" else stricter)
 
 
 def test_a_role_auto_rule_on_one_part_does_not_hide_a_project_rule_on_another():
@@ -273,3 +287,90 @@ def test_a_quoted_command_word_is_not_the_command_the_rule_names():
 def test_a_blanket_auto_rule_still_holds_for_a_command_that_cannot_be_read():
     assert _mode(_policy(("auto", "Bash")), "git add $(cat y)") == "auto"
     assert _mode(_policy(("auto", "Bash(git*)")), "git add $(cat y)") == "human"
+
+
+def test_a_rule_pattern_ends_a_word_at_a_blank_only():
+    assert rule_pattern_match("pytest*", "pytest\tx")
+    assert not rule_pattern_match("pytest*", "pytest\xa0d/y")
+
+
+# Text that cannot be read for certain, with a part that a deny rule names.
+HIDDEN = [
+    "git add `cat y`",
+    'git add "`cat y`"',
+    "git add x\\\n#; cat y",
+    "git add x<<'EOF'\\\n\nEOF\ncat y",
+    "git add x<<EOF&\\\ncat y \nEOF\n&&",
+    "((git add<<EOF))\ncat y\nEOF",
+    "git add x|\\((\t#)|cat y",
+    "git add x2>&1*((|#!2>&1&cat y",
+    'git add "${ cat y; }"',
+    "git add x<->|cat y",
+    "git commit -F - <<EOF\n`cat y`\nEOF",
+    'git add "${x:-`cat y`}"',
+    "git add $(x) && ca\\\nt y",
+]
+
+
+@pytest.mark.parametrize("allow", [(), ("Bash",), ("Bash(*)",)])
+@pytest.mark.parametrize("command", HIDDEN)
+def test_a_deny_rule_holds_for_a_part_of_text_that_cannot_be_read(allow, command):
+    policy = _policy(*(("auto", a) for a in allow), ("deny", "Bash(cat*)"))
+    assert _mode(policy, command) == "deny"
+    assert _mode(policy, command, "autonomous") == "deny"
+    assert _mode(Policy(rules=policy.rules, default_mode="auto"), command) == "deny"
+
+
+@pytest.mark.parametrize("stricter", ["deny", "human", "lead"])
+def test_text_that_cannot_be_read_is_not_auto_while_a_stricter_bash_rule_applies(stricter):
+    policy = _policy(("auto", "Bash"), (stricter, "Bash(git push*)"))
+    assert _mode(policy, "git add $(x)") == "human"
+    assert _mode(policy, "git add x > y && pytest") == "auto"  # readable: the blanket rule holds
+
+
+@pytest.mark.parametrize("stricter,wide,narrow,part", [
+    ("human", "Bash(git push*)", "Bash(git push origin dev*)", "git push origin dev"),
+    ("deny", "Bash(rm -rf*)", "Bash(rm -rf build*)", "rm -rf build"),
+])
+def test_a_part_that_is_auto_alone_stays_auto_in_a_chain(stricter, wide, narrow, part):
+    policy = _policy((stricter, wide), ("auto", narrow), ("auto", "Bash(git add*)"))
+    assert _mode(policy, part) == "auto"
+    assert _mode(policy, f"git add x && {part}") == "auto"
+
+
+def test_a_role_auto_rule_wins_over_a_project_rule_on_each_part_as_it_does_alone():
+    policy = Policy(rules=[Rule("risky", "auto", "dev", "Bash(git*)"),
+                           Rule("risky", "human", None, "Bash(git push*)")], default_mode="human")
+    assert _mode(policy, "git push x && git add y") == "auto"
+
+
+@pytest.mark.parametrize("stricter,pattern,command", [
+    ("deny", "Bash(curl*sh)", "curl x | sh"),
+    ("human", "Bash(cd x && git push*)", "cd x && git push"),
+])
+def test_a_rule_that_spans_parts_still_holds(stricter, pattern, command):
+    policy = _policy(("auto", "Bash(curl*)"), ("auto", "Bash(sh*)"), ("auto", "Bash(git push*)"), (stricter, pattern))
+    assert _mode(policy, command) == stricter
+
+
+@pytest.mark.parametrize("command", ["pytest=x cat y", "pytest+=x cat y", "pytest*d/y", "pytest^d/y", "git add x; pytest=1 cat y"])
+def test_an_auto_rule_and_a_cover_end_a_word_where_a_role_rule_does(command):
+    policy = _policy(("auto", "Bash(pytest*)"), ("auto", "Bash(git add*)"))
+    assert _mode(policy, command) == "human"
+    assert not match_every_command("Bash(pytest*)", f"Bash({command})")
+
+
+def test_is_cd_parts_words_at_blanks_only():
+    assert is_cd("cd\ta")
+    assert not is_cd("cd\xa0d/y")
+
+
+def test_an_exact_rule_still_covers_its_text_when_it_cannot_be_read():
+    text = "echo $(date)"
+    assert _mode(_policy(("auto", f"Bash({text})"), ("human", "Bash(git push*)")), text) == "auto"
+
+
+def test_a_stricter_rule_of_another_role_does_not_hold_back_a_blanket_auto_rule():
+    policy = Policy(rules=[Rule("risky", "auto", None, "Bash"), Rule("risky", "human", "ops", "Bash(git push*)")],
+                    default_mode="human")
+    assert _mode(policy, "git add $(x)") == "auto"

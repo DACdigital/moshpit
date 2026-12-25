@@ -554,7 +554,7 @@ def sandbox_status() -> dict:
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
 COMPOUND_DENY = ("Your role's allow list does not cover this command. Run simple commands one by one, without pipes, "
-                 "$(...), heredocs or redirections to a file (for a long commit message use git commit -F <file>). A "
+                 "$(...), heredocs, redirections to a file or a line that ends in a backslash (for a long commit message use git commit -F <file>). A "
                  "rule that names a chain counts only for that exact text, without *.")
 CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
 

