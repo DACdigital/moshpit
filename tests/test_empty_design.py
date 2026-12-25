@@ -138,5 +138,12 @@ def test_a_version_emptied_after_its_gate_was_raised_is_not_approved(flow, who):
 def test_a_designer_run_without_a_version_does_not_claim_one(flow):
     f = flow
     agent = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'designer'")[0]["id"]
+    release = threading.Event()
+
+    async def looks(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["designer"] = looks
     f.c.portal.call(f.c.app.state.runs.start_phase_run, "demo", agent, "look around")
     assert f.get("/design").json()["start_refused"] is None
+    release.set()
