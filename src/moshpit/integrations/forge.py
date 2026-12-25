@@ -590,14 +590,15 @@ def pr_title(task: dict) -> str:
     return neutralise(_ABS_PATH.sub("<path>", clean(f"{task['id']}: {task['title']}")).replace("\n", " "))[:TITLE_MAX].rstrip()
 
 
-def pr_body(task: dict, criteria: list[str] | None = None) -> str:
-    """The task summary and its acceptance criteria, scrubbed of absolute paths and AI attribution, without a
+def pr_body(task: dict, criteria: list[str] | None = None, about: str = "") -> str:
+    """`about` as it is (flow/pr_text.py), then the task summary and its acceptance criteria, scrubbed of absolute paths and AI attribution, without a
     closing keyword or a mention, and shorter than BODY_MAX."""
     parts = [clean(task.get("description"))]
     items = [c for c in (clean(c) for c in criteria or []) if c]
     if items:
         parts.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in items))
-    return neutralise(_ABS_PATH.sub("<path>", "\n\n".join(p for p in parts if p)))[:BODY_MAX]
+    text = neutralise(_ABS_PATH.sub("<path>", "\n\n".join(p for p in parts if p)))
+    return "\n\n".join(p for p in (about, text) if p)[:BODY_MAX]
 
 
 def _classify(e: Exception) -> str:
@@ -647,12 +648,23 @@ class GitHubPulls:
             raise
         return {"number": int(made["number"]), "url": made.get("html_url", ""), "created": True}
 
+    def change_body(self, number: int, change: Callable[[str], str | None]) -> bool:
+        """Write the text that `change` makes of the present one. False when it makes none, or the pull request is closed."""
+        pr = self._gh("api", f"repos/{self.repo}/pulls/{number}")
+        body = change(str(pr.get("body") or "")) if pr.get("state") == "open" else None
+        if body is None:
+            return False
+        self._gh("api", f"repos/{self.repo}/pulls/{number}", "--method", "PATCH", "--input", "-",
+                 stdin=json.dumps({"body": body[:BODY_MAX]}))
+        return True
+
     def mark_ready(self, number: int) -> None:
         self._gh("pr", "ready", str(number), "-R", self.repo)
 
 
 def _audit_pr(conn, project: dict, task: dict, step: str, outcome: str, reason: str) -> None:
-    audit.record(conn, project["id"], "forge pr", "task", task["id"],
+    action = "forge pr text" if step == "text" else "forge pr"  # the page reads the last "forge pr" row
+    audit.record(conn, project["id"], action, "task", task["id"],
                  {"task": task["id"], "step": step, "outcome": outcome, "reason": reason},
                  actor_type="moshpit", actor_id="moshpit")
     conn.commit()
@@ -700,20 +712,31 @@ def _guarded(conn, project: dict, task: dict, cfg, step: str, runner: Runner, ca
 
 
 def open_pr(conn, project: dict, task: dict, cfg, *, runner: Runner = default_runner,
-            criteria: list[str] | None = None, draft: bool = True) -> dict:
+            criteria: list[str] | None = None, about: str = "", draft: bool = True) -> dict:
     """Find or create the task's pull request (head `task/<id>`, base the project's main branch). Returns
     {ok: True, number, url, created} or {ok: False, kind: unreachable|refused|unsupported|in_transaction, reason}.
     in_transaction: the caller has a database write open; nothing was called or committed. A credential in the text
     is a refusal before any call."""
     def call(gh: GitHubPulls) -> dict:
         # The text as written: the cleaning only removes and replaces, so it can hide a key from the check, not make one.
-        raw = "\n".join([task["title"], task.get("description") or "", *(criteria or [])])
+        raw = "\n".join([task["title"], task.get("description") or "", *(criteria or []), about])
         if kind := push_scan.credential_in(raw):
             raise ForgeError(f"{CREDENTIAL} ({kind})")
         return gh.create_pr(task.get("branch") or f"task/{task['id']}", project["main_branch"], pr_title(task),
-                            pr_body(task, criteria), draft)
+                            pr_body(task, criteria, about), draft)
     return _guarded(conn, project, task, cfg, "create", runner, call,
                     lambda got: "created" if got["created"] else "reused an open pull request")
+
+
+def change_text(conn, project: dict, task: dict, cfg, number: int, about: str, change: Callable[[str], str | None], *,
+                runner: Runner = default_runner) -> dict:
+    """Write the text of the task's pull request again, as `change` makes it with `about`. Returns {ok, changed} or
+    {ok: False, kind, reason}."""
+    def call(gh: GitHubPulls) -> dict:
+        if kind := push_scan.credential_in(about):
+            raise ForgeError(f"{CREDENTIAL} ({kind})")
+        return {"changed": gh.change_body(number, change)}
+    return _guarded(conn, project, task, cfg, "text", runner, call, lambda got: "changed" if got["changed"] else "no change")
 
 
 CLOSED = "the pull request is closed on GitHub"  # or merged

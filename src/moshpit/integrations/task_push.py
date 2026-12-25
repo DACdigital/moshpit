@@ -370,6 +370,18 @@ def adds_nothing(conn: sqlite3.Connection, project: dict, task: dict, sha: str, 
         return False
 
 
+def server_main(conn: sqlite3.Connection, project: dict) -> str | None:
+    """The server's main as the last push or look saw it. None when that is not known."""
+    pid, data_dir = project["id"], config.data_dir_of(conn)
+    try:
+        settings = _settings(conn, data_dir, pid, "task/any")
+        if settings is None or data_dir is None:
+            return None
+        return mirror_remote.seen_main(data_dir, pid, project["main_branch"], remote=settings.remote)
+    except (_Stop, config.ConfigError, mirror.MirrorUnavailable):
+        return None
+
+
 def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
     """The tasks under work whose last push did not happen, with the reason for the person. None while it is off. In
     autonomous mode, while the push is not set up: one entry with no task, which says what is missing."""
