@@ -371,3 +371,47 @@ def test_text_that_cannot_be_read_never_waits_for_a_person_in_an_autonomous_proj
     assert decide_mode(policy, "risky", **ask).mode == "human"
     decided = decide_mode(policy, "risky", autonomy="autonomous", **ask)
     assert decided.mode == ("deny" if role == "lead" else "lead")  # the lead's own request is refused at once
+
+
+# A command that runs without being the first word of its part, or beside a part that writes a file.
+DENIED = [
+    "! cat y", "time ! cat y", "git add x; ! cat y",
+    ">z cat y", "</dev/null cat y", "2>&1 cat y", "X=1 >z cat y", ">|z cat y", "&>z cat y", "2>z cat y",
+    "{ cat y; }", "if true; then cat y; fi", "if cat y; then x; fi", "if x; then x; elif cat y; then x; fi",
+    "if x; then x; else cat y; fi", "for x in 1; do cat y; done", "while cat y; do x; done", "until cat y; do x; done",
+    "coproc cat y", "{ cat y }", "noglob cat y", "nocorrect cat y",
+    "X+=1 cat y", "a[1]=2 cat y", "repeat 1 cat y", "- cat y",
+    "git add \\ # > z; cat y", "git add x\\;# > z; cat y",
+    'git add "a\n<<EOF\n" > z; cat y ; git add "\nEOF\n"', "git add x\\<<EOF >z\ncat y",
+]
+
+
+@pytest.mark.parametrize("command", DENIED)
+def test_a_deny_rule_holds_for_a_command_wherever_it_stands(command):
+    policy = _policy(("auto", "Bash"), ("deny", "Bash(cat*)"))
+    assert _mode(policy, command) == "deny"
+    assert _mode(Policy(rules=[policy.rules[1]], default_mode="auto"), command) == "deny"
+
+
+@pytest.mark.parametrize("command", [x for x in ("a;" * 4000, "cd a;" * 1600, "a>b;" * 2000, "`;" + "a;" * 4000,
+                                                 "".join(f"a{i};" for i in range(1200)))])
+def test_each_distinct_part_is_parsed_once(monkeypatch, command):
+    from moshpit.gates import engine
+
+    parsed = []
+    real = engine.command_strings
+    monkeypatch.setattr(engine, "command_strings", lambda text: parsed.append(text) or real(text))
+    policy = _policy(("auto", "Bash"), *(("deny", f"Bash(x{i}*)") for i in range(10)),
+                     *(("human", f"Bash(y{i}*)") for i in range(10)))
+    _mode(policy, command)
+    assert len(parsed) == len(set(parsed))
+
+
+# The command word is made by the shell: no rule can name it, so a wider `auto` rule does not decide.
+@pytest.mark.parametrize("command", ["$x cat y", "=cat y", "*at y", "git add x; $x y", "git add x > z; =cat y"])
+def test_a_command_word_that_cannot_be_named_is_not_auto_beside_a_stricter_rule(command):
+    policy = _policy(("auto", "Bash"), ("deny", "Bash(cat*)"))
+    assert _mode(policy, command) in ("human", "deny")
+    assert _mode(policy, command, "autonomous") in ("lead", "deny")
+    assert _mode(_policy(("auto", "Bash")), command) == "auto"
+    assert _mode(policy, "[ -f x ] && git add x") == "auto"  # a test bracket is a name like any other

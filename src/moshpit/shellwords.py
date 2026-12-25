@@ -11,7 +11,10 @@ from dataclasses import dataclass, field
 _HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _SEPARATORS = {";", "&", "&&", "|", "||", "|&", ";;", "\n", "(", ")"}
 _WRAPPERS = {"env", "command", "exec", "nohup", "time", "sudo", "nice"}
-_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")  # also `X+=` and `a[1]=`
+# Words of the shell that may stand before a command word.
+_KEYWORDS = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc", "noglob", "nocorrect", "-"}
+_REDIRECT_OPERATOR = re.compile(r"[<>&|]*[<>][<>&|]*")
 _SHELLS = {"sh", "bash", "zsh", "dash"}
 _PUNCTUATION = ";&|()<>\n"
 # The operators inside one run of punctuation: redirections first, so `>&` and `>|` do not split a command.
@@ -166,13 +169,18 @@ def _tokens(text: str) -> list[str]:
 
 
 def _unwrap(words: list[str]) -> list[str]:
-    """`X=1 env sudo git push` -> `git push`. timeout N is unwrapped too."""
+    """`X=1 env sudo git push` -> `git push`. timeout N is unwrapped too, and so are shell keywords and redirections
+    in front of the command word."""
     i = 0
     while i < len(words):
         w = words[i]
-        if _ASSIGN.match(w) or w in _WRAPPERS or w.startswith("-") and i > 0 and words[i - 1] in _WRAPPERS:
+        if _ASSIGN.match(w) or w in _WRAPPERS or w in _KEYWORDS or w.startswith("-") and i > 0 and words[i - 1] in _WRAPPERS:
             i += 1
-        elif w == "timeout" and i + 1 < len(words):
+        elif _REDIRECT_OPERATOR.fullmatch(w):
+            i += 2  # with its file
+        elif w.isdigit() and i + 1 < len(words) and _REDIRECT_OPERATOR.fullmatch(words[i + 1]):
+            i += 1  # the number of the redirected descriptor
+        elif w in ("timeout", "repeat") and i + 1 < len(words):
             i += 2
         else:
             break
@@ -386,7 +394,18 @@ _LOOSE_CUT = re.compile(r"\$[({]|[`(){};&|\n]")
 def loose_pieces(command: str) -> list[str]:
     """Every place a command could start in text that cannot be read: joined lines are put together, and the text is
     cut at each separator and opening of a substitution, also inside quotes, comments and heredoc bodies. It finds
-    too much (a quoted word can look like a command), so only a deny rule reads it."""
+    too much (a quoted word can look like a command), so only a deny rule reads it. It does not find a command in the
+    string of a zsh glob qualifier, `*(e:cmd:)`: such text is at least `human` and never `auto` by a pattern."""
     if len(command) > MAX_COMMAND:
         return []
     return [p for piece in _LOOSE_CUT.split(command.replace("\\\n", "")) if (p := piece.strip())]
+
+
+def unnamed_command(command: str) -> bool:
+    """True when some command word is made by the shell (`$x`, `=name`, a glob): no rule can name it."""
+    try:
+        parsed = simple_commands(command)
+    except CommandTooLong:
+        return True
+    return any(w[0] not in ("[", "[[") and (w[0].startswith("=") or any(c in w[0] for c in "$*?[`"))
+               for words in parsed if (w := _unwrap(words)))
