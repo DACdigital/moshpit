@@ -4,7 +4,7 @@ import pytest
 
 from moshpit.command_kind import command_kind
 
-PROJECT = [["just", "verify"], ["make", "ci"], ["npm", "run", "ci"], ["sh", "-c", "./ci/all && echo ok"],
+PROJECT = [["just", "verify"], ["sh", "-c", "bun ci && pnpm ci && bun test"], ["make", "ci"], ["npm", "run", "ci"], ["sh", "-c", "./ci/all && echo ok"],
            ["sh", "-c", "set -e && export A=1 && source env.sh && mkdir -p out && make build && ./ci/unit"],
            ["sh", "-c", "uv sync && uv run pytest"], ["sh", "-c", "cd ui && npm ci && npm run build && yarn && npm test"]]
 
@@ -35,7 +35,7 @@ COMMANDS = [
     "sleep 5 && curl -s localhost:1", "deno run test", "echo ok",
     # the setup steps of a project command are not its tests
     "set -e", "source env.sh", "mkdir -p out", "make build", "yarn", "bash -x deploy.sh", "bash -c 'ls .venv/bin/pytest'",
-    "until gh pr merge 1; do sleep 30; done", "tsc -b", "tsc --build", "sleep 30 && gh pr view 1",
+    "until gh pr merge 1; do sleep 30; done", "tsc -b", "tsc --build", "bun ci", "pnpm ci", "sleep 30 && gh pr view 1",
 ]
 
 
