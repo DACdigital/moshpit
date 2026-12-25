@@ -22,6 +22,7 @@ function whereToRead(p: any): string {
 
 function summary(a: Approval): string {
   const p = a.payload || {}
+  const deps = p.github_main ? p.dependency_files : p.dependencies_shown  // the cleaned names: a task's own list is raw
   if (a.gate === 'stuck') return String(p.question || '')
   if (a.gate === 'risky') return [p.tool || p.action, typeof p.input === 'string' ? p.input : p.command].filter(Boolean).join(': ')
   if (a.gate === 'phase' && Array.isArray(p.checks)) {
@@ -43,8 +44,8 @@ function summary(a: Approval): string {
       p.reopened && p.same_commit ? 'The last approval does not count for this merge.' : '',
       Array.isArray(p.config_changed) && p.config_changed.length
         ? `This change edits files that decide what the agents are told and may run, or that can start programs on your computer: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
-      Array.isArray(p.dependency_files) && p.dependency_files.length
-        ? `This change edits dependency files: ${p.dependency_files.join(', ')}. Read them ${whereToRead(p)}` : '',
+      Array.isArray(deps) && deps.length
+        ? `This change edits dependency files: ${deps.join(', ')}. Read them ${whereToRead(p)}` : '',
       Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
     ].filter(Boolean)
@@ -150,7 +151,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         )}
         {act.error && <ErrorBox error={act.error} />}
       </div>
-      {dlg === 'reject' && <NoteDialog title="Reject with a note" text="The agent gets your note and can try again." ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
+      {dlg === 'reject' && <NoteDialog title="Reject with a note" text={a.payload?.github_main ? "GitHub's main stays out of the project, and moshpit does not ask again for the same commit. To take it after all, push another commit there or merge it yourself." : 'The agent gets your note and can try again.'} ok="Reject" required onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'reject', n)) }} />}
       {dlg === 'withdraw' && <NoteDialog title="Withdraw this gate" text="Use this when the gate should never have been raised. Nothing is sent to any agent and there is no replan." ok="Withdraw" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.decide(pid, a.id, 'withdraw', n)) }} />}
       {dlg === 'reverse' && <NoteDialog title="Reverse this decision" text={prompt ? 'The text from before comes back, unless somebody changed it again. The next run gets it.' : 'The decision is undone and the approval opens again if it is still possible.'} ok="Reverse" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); go(() => api.reverse(pid, a.id, n)) }} />}
     </article>

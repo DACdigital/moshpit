@@ -144,7 +144,7 @@ def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None
     except _Held:
         return dict(_HELD)
     except _Off:
-        return None
+        return _close(conn, bus, pid, None, "the project is not on GitHub any more")
     except _NeedsPerson as e:
         return _ask_person(conn, bus, pid, e.payload)
     except GateError as e:
@@ -162,27 +162,44 @@ def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None
     if out["outcome"] == "same" and newest and _has(project["repo_path"], str(sha), newest):
         out["commit"] = newest  # GitHub went back to an older commit: the newest one it had stays the mark
     if out["code"] in _NO_CARD:
-        closed = approvals.withdraw_github_main(conn, pid, note="GitHub's main does not need this card any more")
-    else:
-        closed = []
+        return _close(conn, bus, pid, out, "GitHub's main does not need this card any more")
     _record(conn, pid, out)
+    return out
+
+
+def _close(conn: sqlite3.Connection, bus: EventBus | None, pid: str, out: dict | None, note: str) -> dict | None:
+    """Close the open card and record `out`, in one write: a person's yes lands before it and stays, or finds the card closed."""
+    db.begin_write(conn)
+    try:
+        closed = approvals.withdraw_github_main(conn, pid, note=note)
+        if out:
+            _record(conn, pid, out)
+        conn.commit()
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
     for card in closed:
         approvals.publish(bus, "decided", card)
     return out
 
 
 def _decided(conn: sqlite3.Connection, pid: str, payload: dict) -> dict | None:
-    """The last card for this commit with this very change. The same commit is another change once main has moved."""
-    row = conn.execute("SELECT id, status FROM approval WHERE project_id = ? AND gate = 'merge' AND task_id IS NULL"
-                       " AND json_extract(payload, '$.github_main') = ? AND json_extract(payload, '$.github_digest') = ?"
-                       " ORDER BY rowid DESC LIMIT 1", (pid, payload["github_main"], payload["github_digest"])).fetchone()
-    return dict(row) if row else None
+    """The last card for this commit that shows this very change, all of it. The same commit is another change once main
+    has it in part; an unrelated commit in main changes only `main_head`. A card raised some other way can lack what a
+    person has to see: it counts for nothing."""
+    asks = {**payload, "main_head": ""}
+    for row in conn.execute("SELECT id, status, payload FROM approval WHERE project_id = ? AND gate = 'merge' AND task_id IS NULL"
+                            " AND json_extract(payload, '$.github_main') = ? ORDER BY rowid DESC", (pid, payload["github_main"])):
+        if {**json.loads(row["payload"]), "main_head": ""} == asks:
+            return {"id": row["id"], "status": row["status"]}
+    return None
 
 
 def _parts(payload: dict, *, files: bool = True) -> str:
     """What the card asks about, in words, with the names of the files."""
-    return " and ".join(name + (f" ({', '.join(display_keys(payload[key]))})" if files else "") for key, name in
-                        (("config_changed", "the project setup"), ("dependency_files", "the dependencies")) if payload.get(key))
+    parts = (("the project setup", display_keys(payload.get("config_changed", []))),
+             ("the dependencies", payload.get("dependency_files", [])))  # cleaned and cut already
+    return " and ".join(name + (f" ({', '.join(names)})" if files else "") for name, names in parts if names)
 
 
 def _ask_person(conn: sqlite3.Connection, bus: EventBus | None, pid: str, payload: dict) -> dict:
@@ -202,7 +219,7 @@ def _ask_person(conn: sqlite3.Connection, bus: EventBus | None, pid: str, payloa
         else:
             closed = []
         what = _parts(payload)
-        why, then = ((f"a person rejected its change of {what} in {card['id']}", "") if card["status"] == "rejected" else
+        why, then = ((f"a person rejected its change of {what} in {card['id']}", _AFTER_A_NO) if card["status"] == "rejected" else
                      (f"it changes {what}, and only a person may take that", f" Decide {card['id']}."))
         out = _out("refused", "NEEDS_PERSON", payload["github_main"], why, then)
         _record(conn, pid, out)
@@ -218,6 +235,7 @@ def _ask_person(conn: sqlite3.Connection, bus: EventBus | None, pid: str, payloa
 
 _NO_CARD = ("OK", "SAME", "CONFLICT", "MERGE_HYGIENE")  # what these found needs no card; any other look leaves it open
 _AGAIN = " moshpit tries again at its next look."
+_AFTER_A_NO = " To take it after all, push another commit to GitHub's main, or merge it in the project repo yourself."
 
 
 def _out(outcome: str, code: str, sha: str | None, why: str = "", then: str = _AGAIN) -> dict:
@@ -275,7 +293,8 @@ def _only_a_person(conn: sqlite3.Connection, project: dict, main_sha: str, sha: 
     repo = project["repo_path"]
     left = {c.path: c for c in seen.changes}
     for row in conn.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'merge' AND status = 'approved'"
-                            " AND decider_kind = 'human' ORDER BY rowid DESC", (project["id"],)).fetchall():
+                            " AND decider_kind = 'human' AND json_extract(payload, '$.github_main') IS NOT ? ORDER BY rowid DESC",
+                            (project["id"], sha)).fetchall():  # not this commit's own card: `_decided` compares all of it
         gate = json.loads(row["payload"] or "{}")
         shown = {*(gate.get("dependency_files") or []), *(gate.get("config_changed") or [])}
         mine, head = [c for c in left.values() if {_name(c), *display_keys([_name(c)])} & shown], gate.get("head")
@@ -289,7 +308,7 @@ def _only_a_person(conn: sqlite3.Connection, project: dict, main_sha: str, sha: 
     if GATES_FILE not in names:
         found.pop("gates_changed", None)
     if deps:
-        found["dependency_files"] = deps
+        found["dependency_files"] = display_keys(deps)  # a name that is not listed asks again with the next commit
     if not found:
         return {}
     raw = [found.get("config_digest", "").encode(), *(b" ".join((c.new, c.content, c.path)) for c in left.values() if _name(c) in deps)]

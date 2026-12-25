@@ -2174,7 +2174,8 @@ class FlowService:
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
             if found["dependency_files"]:  # D-29: a dependency change is always the human's call
-                payload["dependency_files"] = found["dependency_files"]
+                payload["dependency_files"] = found["dependency_files"]  # whole: the merge compares it
+                payload["dependencies_shown"] = hygiene.display_keys(found["dependency_files"])
             if gates_changed:  # a change to the gate rules is always the human's call, whatever the mode
                 shown = hygiene.display_keys(gates_changed)  # the keys come from a file the agent wrote
                 payload["gates_changed"] = shown
@@ -2446,7 +2447,7 @@ class FlowService:
             payload["gates_changed"] = rules
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
-            payload["dependency_files"] = deps
+            payload["dependency_files"], payload["dependencies_shown"] = deps, hygiene.display_keys(deps)
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
         # a second caller waits here, then sees the first one's gate.
         if not c.in_transaction:
@@ -3118,7 +3119,8 @@ class FlowService:
                             + (f" {note}" if note else ""))
             return {"prompt": a["status"]}
         if a["gate"] == "merge" and a["payload"].get("github_main"):  # a yes: take it; a no: the page says so
-            self._later(self._look_after_a_decision, a["project_id"])
+            if a["status"] in ("approved", "rejected"):  # not after a withdraw: the look would raise the card again
+                self._later(self._look_after_a_decision, a["project_id"])
             return {}
         if a["gate"] == "merge" and a["status"] == "rejected" and a["task_id"]:
             return self.merge_rejected(c, a)
