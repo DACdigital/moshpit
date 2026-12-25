@@ -6,6 +6,8 @@ import threading
 
 import pytest
 
+from moshpit import audit, stops
+from moshpit.flow import autopilot, plan
 from tests.flow_env import GOOD_ADD, commit_in
 from tests.waiting import hold_open, until
 
@@ -421,7 +423,8 @@ def test_asking_for_a_draft_spec_puts_it_on_spec_review_and_approving_frees_the_
     f.ok(f.post("/specs/R-1/ask"), 201)
     [item] = f.get("/spec-review").json()["items"]
     assert item["item_id"] == "R-1" and draft_card(f) is None
-    assert f.post("/specs/R-1/ask").status_code == 409  # asked for already
+    again = f.ok(f.post("/specs/R-1/ask"), 201)  # asked for already: the same approval, not a second one
+    assert again["approval_id"] == item["approval_id"] and len(f.get("/spec-review").json()["items"]) == 1
     f.ok(f.decide(item["approval_id"], "approve"))
     assert f.task(f.sql("SELECT id FROM task WHERE item_id = 'R-1'")[0]["id"])["status"] != "spec"
 
@@ -430,6 +433,90 @@ def test_asking_for_a_draft_spec_puts_it_on_spec_review_and_approving_frees_the_
 def test_only_a_draft_spec_can_be_asked_for(flow, item, status):
     ready_task(flow, TWO_ITEMS)
     assert flow.post(f"/specs/{item}/ask").status_code == status
+
+
+def draft_with_no_gate(f):
+    ready_task(f, TWO_ITEMS)
+    stop_live_runs(f)
+    write(f, "UPDATE spec SET status = 'draft' WHERE project_id = 'demo' AND item_id = 'R-1'")
+    write(f, "UPDATE approval SET status = 'withdrawn' WHERE project_id = 'demo' AND gate = 'spec'")
+    write(f, "UPDATE task SET status = 'spec' WHERE project_id = 'demo' AND item_id = 'R-1'")
+
+
+OPEN_SPEC = "SELECT id FROM approval WHERE project_id = 'demo' AND gate = 'spec' AND status = 'open'"
+
+
+def test_two_requests_at_once_make_one_approval(flow):
+    f = flow
+    draft_with_no_gate(f)
+    app = f.c.app.state.flow
+    for _ in range(8):  # without one transaction for the check and the insert, nearly every round makes two
+        start, got = threading.Barrier(2), []
+
+        def ask():
+            with app.conn() as c:
+                start.wait()
+                got.append(plan.ask_for_draft(c, app.bus, "demo", "R-1", "po")["approval_id"])
+
+        both = [threading.Thread(target=ask) for _ in range(2)]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join()
+        assert len(f.sql(OPEN_SPEC)) == 1 and len(got) == 2 and got[0] == got[1], got
+        write(f, "UPDATE approval SET status = 'withdrawn' WHERE project_id = 'demo' AND gate = 'spec'")
+
+
+def test_a_rejected_spec_is_not_asked_for_again_while_the_planner_has_it(flow):
+    f = flow
+    draft_with_no_gate(f)
+    release = threading.Event()
+
+    async def planner(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["planner"] = planner
+    first = f.ok(f.post("/specs/R-1/ask"), 201)
+    f.ok(f.decide(first["approval_id"], "reject", note="say how sums round"))
+    f.until(lambda: [role for role, _ in f.script.calls if role == "planner"][1:], "the planner has the note")
+    assert draft_card(f) is None
+    r = f.post("/specs/R-1/ask")
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "SPEC_WITH_PLANNER")
+    assert f.sql(OPEN_SPEC) == []
+    release.set()
+
+
+def test_a_note_that_waits_for_the_planner_is_told_with_a_button(flow):
+    f = flow
+    draft_with_no_gate(f)
+    with f.c.app.state.flow.conn() as c:
+        stops.keep(c, "demo", "planner_note", ["demo", "say how sums round"])
+        c.commit()
+    act = f.get("/next").json()["action"]
+    assert (act["kind"], act["do"]) == ("stuck", "plan") and "note" in act["detail"], act
+    assert f.post("/specs/R-1/ask").json()["error"]["code"] == "SPEC_WITH_PLANNER"
+
+
+def test_starting_the_planner_after_a_give_up_ends_the_give_up(flow):
+    f = flow
+    ready_task(f)
+    stop_live_runs(f)
+    with f.c.app.state.flow.conn() as c:
+        audit.record(c, "demo", "autopilot gave up", "autopilot", "planning", {"reason": "the planner failed"},
+                     actor_type="moshpit", actor_id="moshpit")
+        c.commit()
+    f.ok(f.post("/planning/start"), 201)
+    with f.c.app.state.flow.conn() as c:
+        assert autopilot.gave_up(c, "demo", "planning") is None
+
+
+def test_dispatch_says_in_words_why_a_task_did_not_start(flow):
+    f = flow
+    tid = ready_task(f)[0]
+    f.ok(f.post("/dispatcher/pause", {"reason": "lunch"}), 200)
+    write(f, "UPDATE agent SET def_status = 'inactive' WHERE project_id = 'demo' AND role_id = 'backend-dev'")
+    [w] = f.ok(f.post("/build/dispatch"), 200)["waiting"]
+    assert w["task_id"] == tid and w["reason"] and w["reason"] != w["code"]
 
 
 def test_no_card_when_the_spec_is_approved(flow):

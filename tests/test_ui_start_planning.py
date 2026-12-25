@@ -97,8 +97,8 @@ def next_with(page, do, **action):
 
 
 @pytest.mark.parametrize("do,path,reply,said", [
-    ("dispatch", "/build/dispatch", {"started": [], "waiting": [{"task_id": "T-1", "code": "NO_AGENT"}]},
-     "No task started: T-1 NO_AGENT"),
+    ("dispatch", "/build/dispatch", {"started": [], "waiting": [{"task_id": "T-1", "code": "NO_AGENT", "reason": "no free agent"}]},
+     "No task started. T-1: no free agent"),
     ("sync", "/sync", {}, "The project was synced."),
 ], ids=["dispatch", "sync"])
 def test_the_other_buttons_call_their_route_and_say_what_came_of_it(browser, base, do, path, reply, said):  # noqa: F811
@@ -115,9 +115,34 @@ def test_the_other_buttons_call_their_route_and_say_what_came_of_it(browser, bas
 def test_a_draft_spec_is_asked_for_before_the_review_page_opens(browser, base):  # noqa: F811
     page = open_home(browser, base)
     asked = []
-    page.route("**/specs/R-1/ask", lambda r: (asked.append(r.request.method), r.fulfill(status=201, json={})))
+    page.route("**/specs/R-1/ask", lambda r: (asked.append(r.request.method),
+                                              r.fulfill(status=201, json={"outcome": "pending"})))
     next_with(page, "spec_gate", screen="spec-review", item="R-1")
     move(page).get_by_role("button", name="Do it").click()
     page.wait_for_url("**/#/p/demo/spec-review")
     assert asked == ["POST"]
+    close_page(page)
+
+
+@pytest.mark.parametrize("outcome,said", [("approved", "approved the spec of R-1 without a reader"),
+                                          ("denied", "denies spec approvals")])
+def test_a_spec_rule_that_opens_no_approval_is_said_on_the_card(browser, base, outcome, said):  # noqa: F811
+    page = open_home(browser, base)
+    page.route("**/specs/R-1/ask", lambda r: r.fulfill(status=201, json={"outcome": outcome}))
+    next_with(page, "spec_gate", screen="spec-review", item="R-1")
+    page.unroute("**/next")  # the card reloads to what the server has now: the words must outlive it
+    move(page).get_by_role("button", name="Do it").click()
+    move(page).get_by_text(said).wait_for()
+    assert page.url.endswith("#/p/demo")
+    close_page(page)
+
+
+def test_a_card_can_offer_the_planner_next_to_its_own_button(browser, base):  # noqa: F811
+    page = open_home(browser, base, PHONE)
+    started = []
+    page.route("**/planning/start", lambda r: (started.append(r.request.method), r.fulfill(status=201, json={})))
+    next_with(page, "sync", also={"do": "plan", "primary": "Start planning"})
+    assert move(page).get_by_role("button", name="Do it").count() == 1
+    move(page).get_by_role("button", name="Start planning").click()
+    until(lambda: started, "the planner was asked", pump=pump(page))
     close_page(page)

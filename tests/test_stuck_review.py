@@ -136,6 +136,14 @@ def _waiting_setup(conn):
     commands.propose(conn, "demo", "setup", "make setup", None, None, "from the repository")
 
 
+def _lead_gate(conn):
+    """A spec approval that the lead decides, with no run of the lead."""
+    _task(conn, "done")
+    conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, status, configured_mode, mode, payload,"
+                 " created_at) VALUES ('demo', 'AP-L1', 'ul1', 'spec', 'Approve spec', 'open', 'lead', 'lead', '{}',"
+                 " '2026-01-01T00:00:00Z')")
+
+
 # kind -> how to reach it. "pin" kinds already had a button to another screen before the rule: the case pins it.
 CARD_CASES = {
     "start": (lambda c: _phase(c, "discovery"), "pin"),
@@ -151,6 +159,7 @@ CARD_CASES = {
     "stuck": (lambda c: _task(c, "stuck"), "new"),
     "accept_command": (_waiting_setup, "new"),
     "setup": (lambda c: clear(c, "test"), "new"),
+    "lead_waits": (lambda c: _lead_gate(c), "new"),
 }
 # Kinds that need a running crew, a finished document or a design with screens: reaching them here would fake the
 # whole flow. They go through the same act() as the rest, which is the one place the rule is kept.
@@ -196,6 +205,31 @@ def test_a_setup_card_with_a_command_to_accept_leads_to_it(conn, pid):
     act = next_action.compute(conn, pid)["action"]
     assert act["kind"] == "setup" and "do" not in act
     assert_the_card_can_be_acted_on(act)
+
+
+def test_a_lead_that_is_running_is_said_to_be_deciding(conn, pid):
+    _lead_gate(conn)
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = 'lead'")
+    conn.commit()
+    card = next_action.compute(conn, pid)
+    assert (card["action"]["title"], card["waiting_on"]) == ("The lead is deciding", "agents")
+
+
+@pytest.mark.parametrize("command", ["none", "waits for acceptance", "planned", "autonomous"])
+def test_the_setup_card_also_starts_the_planner_while_nothing_is_planned(conn, pid, monkeypatch, command):
+    clear(conn, "test")
+    if command == "waits for acceptance":
+        commands.propose(conn, "demo", "test", "make test", None, None, "from the repository")
+    if command == "planned":
+        _task(conn, "done")
+    if command == "autonomous":
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+        conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    conn.commit()
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "setup"
+    offered = command in ("none", "waits for acceptance")
+    assert act.get("also") == ({"do": "plan", "primary": "Start planning"} if offered else None)
 
 
 def test_planning_that_moshpit_gave_up_on_can_be_started_by_a_person(conn, pid, monkeypatch):
