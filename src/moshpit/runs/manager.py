@@ -1839,8 +1839,8 @@ class RunManager:
             return str(mgr.review_folder(task["id"]))
         except commands.CommandError as e:
             raise RunError(409, e.code, e.message)
-        except (WorktreeError, gitsafe.RunnerError) as e:
-            raise RunError(409, "WORKTREE_FAILED", str(e)) from None
+        except WorktreeError as e:  # it can carry git's own words, with a path
+            raise RunError(409, "WORKTREE_FAILED", _short_reason(str(e))) from None
 
     @staticmethod
     def _refuse_filters(project, task) -> None:

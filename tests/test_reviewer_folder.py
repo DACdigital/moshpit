@@ -12,6 +12,7 @@ from moshpit.gates.errors import GateError
 from moshpit.worktree import WorktreeManager
 from tests import command_store
 from tests.conftest import run_git
+from tests.test_command_reads import offer
 from tests.test_flow import manual  # noqa: F401  (fixture)
 from tests.test_takeover_points import Task
 
@@ -135,17 +136,21 @@ def test_the_setup_command_of_the_reviewers_folder_runs_as_a_builders_does(t, mo
     assert reviewers[2] == {**builders[2], "cwd": folder}
 
 
-@pytest.mark.parametrize("network, why", [(False, "did not run"), (True, "failed")])
+@pytest.mark.parametrize("network, why", [(False, "did not run"), (True, "failed"), (None, "not accepted")])
 def test_a_setup_that_does_not_succeed_leaves_no_reviewers_folder(t, monkeypatch, network, why):
-    """Without a network for setup, as today, the command does not run outside the sandbox instead."""
+    """Without a network for setup, as today, the command does not run outside the sandbox instead. A command that
+    nobody accepted does not run at all."""
     if network:  # it runs, and fails
         real = sandbox.run_project_command
         monkeypatch.setattr(sandbox, "network_refusal", lambda: None)
         monkeypatch.setattr(sandbox, "run_project_command", lambda cmd, *, kind, **kw: (
             sandbox.RunResult(3) if kind == "setup" else real(cmd, kind=kind, **kw)))
-    set_setup(t, "touch ran-outside")
+    if network is None:
+        offer(t.f, "setup", "touch ran-outside")
+    else:
+        set_setup(t, "touch ran-outside")
 
-    with pytest.raises(GateError, match=f"setup command {why}"):
+    with pytest.raises(GateError, match=f"(?i)setup command.*{why}"):
         t.f.c.portal.call(t.flow.start_review, "demo", t.id)
 
     assert not (t.folder.parent / f"{t.id}.review").exists() and not list(t.f.repo.rglob("ran-outside"))
