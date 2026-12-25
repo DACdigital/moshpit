@@ -24,7 +24,7 @@ WAITS = [
 COMMANDS = [
     "ls -la", "cat tests/test_a.py", "echo pytest", "grep -rn pytest .", "npm ci", "npm run build", "uv sync",
     "pip install pytest", "ruff format .", "prettier --write .", "playwright install", "gh pr view 3",
-    "sleep 5 && git push", "make install", "while read f; do wc -l $f; done", "",
+    "sleep 5 && git push", "make install", "while read f; do wc -l $f; done", "", "CI=1",
 ]
 
 
