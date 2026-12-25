@@ -131,7 +131,7 @@ UNCLEAR_URLS = ["", "127.0.0.1", "ftp://example.org/", "https:///a", "https:127.
                 "https://127.0.0.1\\@example.org/", "https://%31%32%37.0.0.1/", "https://１２７.0.0.1/",
                 "https://127。0。0。1/", "https://example .org/", "https://[::1", "https://example.org:x/",
                 # a last part that is a number makes it an address, never a name to look up
-                "https://127.0x.0x.1/", "https://0x/", "https://0x7f.0x.0x./"]
+                "https://127.0x.0x.1/", "https://0x/", "https://0x7f.0x.0x./", f"https://{'a' * 70}.1/"]
 OTHER_URLS = ["https://example.org", "http://dev.example:8443/a%31?b=\\#c", "https://www.example.org/",
               "https://name@example.org/", f"https://{ELSEWHERE}/", "https://[2001:db8::1]:443/",
               "https://xn--mnchen-3ya.example/", " https://example.org/ "]
@@ -179,10 +179,14 @@ def test_a_url_is_refused_when_the_name_with_or_without_www_is_this_computer(ask
     assert url_refusal(f"https://{asked}/", resolve) == netguard.OWN_HOST_DENY
     assert url_refusal(f"https://{asked}/", only_the_asked) is None
 
-def test_a_url_is_refused_when_the_www_twin_cannot_be_looked_up_for_now():
+
+# the second has the number of "no such name" but is not an answer of the lookup
+@pytest.mark.parametrize("error", [socket.gaierror(socket.EAI_AGAIN, "try again"), OSError(socket.EAI_NONAME, "other")],
+                         ids=["for-now", "another-error"])
+def test_a_url_is_refused_when_the_www_twin_cannot_be_looked_up(error):
     async def resolve(host, port):
         if host == "www.dev.example":
-            raise socket.gaierror(socket.EAI_AGAIN, "try again")
+            raise error
         return await answers(ELSEWHERE)(host, port)
 
     why = url_refusal("https://dev.example/", resolve)
