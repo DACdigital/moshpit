@@ -8,6 +8,7 @@ import pytest
 
 from moshpit import stops
 from moshpit.flow import autopilot
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.workers.base import AuthStatus
 from tests.fakes import result_msg
@@ -19,6 +20,10 @@ from tests.waiting import hold_open
 
 @pytest.fixture
 def build(flow, monkeypatch):
+    async def nobody_calls():  # only the test takes a step
+        pass
+
+    flow.c.app.state.flow.go_on = nobody_calls
     flow.approve_design()
     monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
     flow.ok(flow.c.put(f"{flow.p}/autonomy", json={"autonomy": "autonomous"}))
@@ -379,3 +384,83 @@ def test_a_replan_turn_that_writes_nothing_is_no_try(build):
     f.until(lambda: status(f, "planner") == "waiting", "turn over")
     f.c.portal.call(asyncio.sleep, 0.1)
     assert status(f, "planner") == "waiting" and tries(f) == []
+
+
+@pytest.mark.parametrize("how", ["ask", "ask_po"])
+def test_a_planner_done_with_its_question_open_is_a_try_and_waits_for_the_answer(build, how):
+    f = build
+    f.c.app.state.runs.ask_wait_s = 0.01
+
+    async def asks_and_is_done(client, text, tools):
+        if how == "ask":
+            await tools.ask("Which database?", ["SQLite", "Postgres"], None)
+        else:
+            await tools.ask_po("Which database?", "c", ["SQLite", "Postgres"], "SQLite", True)
+        await tools.done("asked", [])
+
+    f.script.on["planner"] = asks_and_is_done
+    advance(f)
+    f.until(lambda: len(tries(f)) == 1, "one try")
+    over(f)
+    advance(f)
+    assert planners(f) == 1
+    assert tries(f) == ["the planner's turn ended with its question still open"]
+    assert gave_up(f) == []
+
+
+@pytest.mark.parametrize("who,title", [("lead", "The lead is deciding"), ("human", "moshpit waits for you")])
+def test_the_card_says_who_has_to_answer_the_planner(build, who, title):
+    f = build
+    with f.c.app.state.flow.conn() as c:
+        agent = c.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'planner'").fetchone()["id"]
+        approvals.raise_gate(c, f.c.app.state.bus, "demo", "stuck", "Which database?", agent_id=agent,
+                             payload={"questions": [{"question": "Which database?"}]})
+        c.execute("UPDATE approval SET mode = ? WHERE project_id = 'demo' AND gate = 'stuck'", (who,))
+        c.commit()
+    advance(f)
+    assert planners(f) == 0
+    if who == "lead":
+        assert card(f)["title"] == title
+
+
+def test_the_card_does_not_say_moshpit_goes_on_while_a_stop_holds_planning(build):
+    f = build
+    agent = f.sql("SELECT id FROM agent WHERE role_id = 'planner'")[0]["id"]
+    assert card(f)["title"] == "moshpit goes on"
+    with f.c.app.state.flow.conn() as c:
+        stops.stop_work(c, "demo", agent)
+        c.commit()
+    assert card(f)["title"] == "moshpit waits for you"
+
+
+def test_a_planner_turn_a_person_cut_stays_theirs(build):
+    f = build
+    release = busy_planner(f)
+    advance(f)
+    mgr = f.c.app.state.runs
+    run = f.c.app.state.flow.live_run("demo", "planner")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    release.set()
+    f.until(lambda: status(f, "planner") == "waiting", "idle")
+
+    async def end():
+        await mgr.stop("demo", run, by_moshpit=True)  # the run ends, and no person stopped the planner
+
+    f.c.portal.call(end)
+    over(f)
+    advance(f)
+    assert planners(f) == 1 and tries(f) == []
+    assert card(f)["title"] == "moshpit waits for you" and "cut" in card(f)["detail"]
+
+
+def test_the_planner_starts_and_is_given_up_with_no_call_from_the_test(build):
+    f = build
+    del f.c.app.state.flow.go_on  # the real callers
+
+    async def crashes(client, text, tools):
+        raise RuntimeError("the worker fell over")
+
+    f.script.on["planner"] = crashes
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: gave_up(f), "gave up")
+    assert gave_up(f) == [("planning", 3)] and planners(f) == 3

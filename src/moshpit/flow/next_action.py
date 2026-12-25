@@ -166,6 +166,16 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     def goes_on(screen):
         return act("wait", "moshpit goes on", "It takes the next step by itself.", screen, "Open", waiting_on="agents")
 
+    def moshpits(step, role, screen):
+        """The step is moshpit's: it goes on, or says why it does not."""
+        why = autopilot.held(conn, pid, step)
+        if not why and mgr and mgr.role_busy(pid, role, or_idle=True) and not mgr.role_busy(pid, role):
+            why = f"The {role} waits for a message."
+        question = autopilot.open_question(conn, pid, role)
+        if question and question[0] == "lead" and why == question[1]:
+            return act("wait", "The lead is deciding", why, screen, "Open", waiting_on="agents")
+        return act("stuck", "moshpit waits for you", why, screen, "Open") if why else goes_on(screen)
+
     def planned():
         if auto:  # as the autonomous flow counts it: a roadmap without a task is no plan
             return autopilot.planned(conn, pid)
@@ -224,7 +234,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "The analyst and the architect start when you send the first message.", "discovery", "Start")
         if phase == "design" and not busy:
             if auto and _design_is_moshpits(conn, pid, versions):
-                return goes_on("design")
+                return moshpits("design", "designer", "design")
             if not versions:
                 return act("start_design", "Start the design", "The designer makes the first mockups.", "design", "Start")
             if design.read_screens(p["repo_path"], versions):
@@ -235,7 +245,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("setup", "Build cannot check its work yet", setup, "home", "Open")
         if phase == "build" and not busy and not planned():
             if auto:
-                return goes_on("home")
+                return moshpits("planning", "planner", "home")
             return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home", "Plan")
         if drafts:  # a draft spec holds tasks back and nothing asks a person to approve it
             d = max(drafts, key=lambda x: x["blocked"])
