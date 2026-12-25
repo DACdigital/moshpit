@@ -570,7 +570,7 @@ def test_a_delivery_that_breaks_at_the_turn_end_does_not_keep_the_planner_run_op
         raise RuntimeError("broken")
     monkeypatch.setattr(f.c.app.state.flow, "deliver_planner_notes", broken)
     asking_planner(f, "batch")
-    assert [r["status"] for r in runs_of(f, "planner")] == ["completed"]
+    assert [r["status"] for r in runs_of(f, "planner")] == ["finished"]
 
 
 def working_planner(f):
