@@ -1052,7 +1052,12 @@ class FlowService:
         v = design.current_version(c, pid)
         if not v:
             return None
-        if design.finished(c, pid, v) or design.gated(c, pid, v):
+        gated = design.gated(c, pid, v)
+        if not design.read_screens(self.project(c, pid)["repo_path"], v):
+            if gated:  # nothing to keep and no pin to put: the gate is the way out
+                return ("this version lost its screens while waiting for approval: reject that approval in Approvals, "
+                        "then start the design again")
+        elif gated or design.finished(c, pid, v):
             return "the design already has a version; use request-changes for the next one"
         mgr = self.get_mgr()
         if mgr.role_busy(pid, "designer"):
