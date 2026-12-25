@@ -5,8 +5,6 @@ Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and i
 
 import json
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -15,6 +13,7 @@ from moshpit import db
 from moshpit.events import append_run_event
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -28,8 +27,6 @@ def base_url(tmp_path):
     """The demo project with two chat messages: one the analyst took, one nothing holds (as after a restart)."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
@@ -50,16 +47,8 @@ def base_url(tmp_path):
     append_run_event(conn, None, DEMO_ID, "R-chat", "system", {"event": "chat_delivered", "chat": ["a/analyst"]})
     conn.close()
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(app) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")
