@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from moshpit.flow.team_findings import EXAMPLE
 from moshpit.gates.routing import KINDS_TEXT
 from moshpit.privacy import agent_error
 
@@ -136,10 +137,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
     done_text = "Mark the task ready for review. Give a short summary and the commits."
     done_args: dict[str, Any] = {"summary": {"type": "string"}, "commits": {"type": "array", "items": {"type": "string"}}}
     if getattr(tools, "team_findings", False):
-        done_text += (" findings is optional: 0 to 3 short facts that would help whoever changes the same files "
-                      "later, each with how you checked it and the files (on your branch) it is about. None is normal.")
-        # no type or required: the server would refuse the whole done call; team_findings.save refuses one finding
-        done_args["findings"] = {"description": "A list of {fact: string, checked: string, files: [string]}."}
+        done_text += (" findings is optional, the team notes: a list of 0 to 3 short facts that would help whoever "
+                      "changes the same files later, each with how you checked it and the files (on your branch) it is "
+                      f"about. None is normal. The form: findings={EXAMPLE}")
+        text = {"type": "string"}
+        entry = {"type": "object", "required": ["fact", "checked", "files"],
+                 "properties": {"fact": text, "checked": text, "files": {"type": "array", "items": text}}}
+        # the empty alternative: the server refuses the whole done call for input outside the schema
+        done_args["findings"] = {"description": "The team notes, as a list.",
+                                 "anyOf": [{"type": "array", "items": entry}, {}]}
 
     @tool("moshpit_done", done_text, {"type": "object", "properties": done_args, "required": ["summary"]})
     async def done(args):
