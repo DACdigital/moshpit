@@ -50,6 +50,8 @@ async def _design(flow: "FlowService", pid: str) -> None:
         step = "design_gate" if version and design.finished(c, pid, version) else "design"
         if held(c, pid, step) or gave_up(c, pid, step) or mgr.role_busy(pid, "designer"):
             return
+        if version and design.gated(c, pid, version):
+            return  # the version is at its gate or approved
         if step == "design_gate":
             if _gate(c, pid, version):
                 return
@@ -106,11 +108,12 @@ def held(conn: sqlite3.Connection, pid: str, step: str) -> str | None:
 
 
 def _failed(conn: sqlite3.Connection, pid: str, step: str) -> tuple[int, str]:
-    """The failed tries since a person last started the step, and the reason of the newest."""
+    """The failed tries since a person last started the step or its give-up was cleared, and the newest reason."""
     rows = conn.execute(
         "SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'autopilot' AND object_id = ? AND"
         " action = 'autopilot try failed' AND id > COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ? AND"
-        " action = ?), 0) ORDER BY id", (pid, step, pid, f"started {step}")).fetchall()
+        " (action = ? OR action = 'autopilot give-up cleared' AND object_id = ?)), 0) ORDER BY id",
+        (pid, step, pid, f"started {step}", step)).fetchall()
     return len(rows), json.loads(rows[-1]["detail"])["reason"] if rows else ""
 
 
