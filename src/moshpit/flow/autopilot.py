@@ -57,7 +57,7 @@ async def _design(flow: "FlowService", pid: str) -> None:
             return
         if version and design.gated(c, pid, version):
             return  # the version is at its gate or approved
-        count, reason = _failed(c, pid, step)
+        count, reason = (0, "") if rejected else _failed(c, pid, step)  # a new version counts from zero
     if step == "design_gate":
         await _gate_step(flow, pid, version)
         return
