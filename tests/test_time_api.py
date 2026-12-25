@@ -146,3 +146,28 @@ def test_role_and_model_filters_apply_to_every_figure(client):
     assert [a["agent_id"] for a in body["agents"]] == ["A-07"] and body["agents"][0]["role_id"] == "reviewer"
     assert "reviewer" in body["roles"] and len(body["roles"]) == 2
     assert client.get("/v1/projects/demo/time?period=2h").status_code == 422
+
+
+def segments(c, rid, *parts):
+    at_second = int(T0.timestamp())
+    for seconds, kind in parts:
+        add(c, "run_time", run_id=rid, started=at_second, ended=at_second + seconds, kind=kind)
+        at_second += seconds
+
+
+def test_agent_time_leaves_out_waiting_and_idle_time_of_agents_at_work_together(client):
+    for tid, agent, rid in (("T-1", "A-05", "A-05.1"), ("T-2", "A-07", "A-07.1")):
+        task(client, tid)
+        run(client, rid, agent, 0, 100, tid)
+    segments(client, "A-05.1", (40, "thinking"), (50, "wait_person"), (10, "idle"))
+    segments(client, "A-07.1", (30, "tests"), (60, "wait_agent"), (10, "unknown"))
+    body, agents, tasks = get(client)
+    assert (agents["A-05"]["agent_seconds"], agents["A-05"]["run_seconds"]) == (40, 100)
+    assert (agents["A-07"]["agent_seconds"], agents["A-07"]["run_seconds"]) == (30, 100)
+    assert (body["crew"]["agent_seconds"], body["crew"]["run_seconds"]) == (70, 200)
+    assert (tasks["T-1"]["agent_seconds"], tasks["T-1"]["run_seconds"]) == (40, 100)
+    assert agents["A-05"]["by_work"] == {"first_build": 40}
+    assert agents["A-07"]["by_work"] == {"review": 30}
+    assert body["crew"]["by_work"] == {"first_build": 40, "review": 30}
+    assert [agents[a]["median_task_seconds"] for a in ("A-05", "A-07")] == [40, 30]
+    assert body["crew"]["median_task_seconds"] == 35

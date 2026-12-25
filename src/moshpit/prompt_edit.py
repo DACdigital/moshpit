@@ -285,7 +285,7 @@ def _history(conn: sqlite3.Connection, project: sqlite3.Row, kind: Kind, oid: st
             found.pop()
         r = edits.get(commit)
         detail = json.loads(r["detail"]) if r else {}
-        found.append({"commit": commit, "at": r["ts"] if r else at, "who": r["actor_id"] if r else None,
+        found.append({"commit": commit, "at": r["ts"] if r else at, "who": (detail.get("approved_by") or {}).get("id") or r["actor_id"] if r else None,
                       "reason": detail.get("reason"), "proposed_by": detail.get("proposed_by"), "text": text})
     return [{**v, "text": None if v["text"] is None or _unshowable(v["text"]) else v["text"]} for v in found]
 

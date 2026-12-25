@@ -311,7 +311,8 @@ def test_ask_lead_giving_up_shows_lead_did_not_answer(flow, monkeypatch):
     assert project_state(flow)["lead_silent"] is True
     n = nxt(flow)
     assert n == {"actor": "human", "text": "Lead did not answer. Waiting for you: Send back or Sign", "can_act": True}
-    assert "lead did not answer" in [e["action"] for e in flow.get("/audit").json()["items"]]
+    (row,) = [e for e in flow.get("/audit").json()["items"] if e["action"] == "lead did not answer"]
+    assert (row["actor_type"], row["actor_id"]) == ("moshpit", "moshpit")
 
 
 def test_a_verdict_asked_of_a_stopped_lead_waits_for_the_human(flow):
