@@ -302,7 +302,7 @@ def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
 @router.post("/github-main/look")
 async def look_at_github(pid: str, request: Request):
     """Look at GitHub's main now and answer with the result. It starts no work, so it does not lift a stop."""
-    if refused := refuse_unless_operator_ui(request, writes_commands=False):
+    if refused := refuse_unless_operator_ui(request):
         return refused
     return await _flow(request).look_at_github_now(pid)
 
