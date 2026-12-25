@@ -639,9 +639,11 @@ class RunManager:
 
     # start -----------------------------------------------------------------------------------
 
-    async def _team_notes(self, pid: str, role_id: str | None, task_id: str) -> tuple[str, list[str]]:
+    async def _team_notes(self, pid: str, role_id: str | None, task_id: str,
+                          before_wait: Callable[[sqlite3.Connection], None] = lambda c: None) -> tuple[str, list[str]]:
         """The team findings block and its ids for one builder start. It runs git, so off the event loop. It waits
-        for nothing when the role or the task gets none, and a failure gives none: it never blocks a start."""
+        for nothing when the role or the task gets none, and a failure gives none: it never blocks a start. `before_wait`
+        runs right before the wait, and only when there is one."""
         try:
             if not team_findings.enabled(self.data_dir, pid, role_id):
                 return "", []
@@ -649,8 +651,9 @@ class RunManager:
                 row = c.execute("SELECT p.repo_path, p.main_branch, t.owns FROM task t JOIN project p ON p.id ="
                                 " t.project_id WHERE p.id = ? AND t.id = ?",
                                 (pid, task_id)).fetchone()
-            if not row or not (owns := json.loads(row["owns"] or "[]")):
-                return "", []
+                if not row or not (owns := json.loads(row["owns"] or "[]")):
+                    return "", []
+                before_wait(c)
 
             def read() -> tuple[str, list[str]]:
                 with self._db() as c:  # a connection of that thread
@@ -680,13 +683,14 @@ class RunManager:
             with self._db() as c:
                 asked = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?",
                                   (project_id, agent_id)).fetchone()
-                seen = self._start_state(c, project_id, task_id)
+            seen: list[tuple[str | None, bool]] = []  # filled only when the read below waits
             # read before every check: from the checks to the enqueue nothing may wait, or a second start gets in
-            notes = await self._team_notes(project_id, asked["role_id"] if asked else None, task_id)
+            notes = await self._team_notes(project_id, asked["role_id"] if asked else None, task_id,
+                                           lambda c: seen.append(self._start_state(c, project_id, task_id)))
             return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes, seen)
 
     async def _start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None, actor_id: str,
-                         manual: bool, notes: tuple[str, list[str]], seen: tuple[str | None, bool]) -> dict:
+                         manual: bool, notes: tuple[str, list[str]], seen: list[tuple[str | None, bool]]) -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
@@ -704,8 +708,6 @@ class RunManager:
                     any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
                     (project_id, task_id) in self._launching_tasks:
                 raise RunError(409, "TASK_BUSY", f"task {task_id} already has an active or queued run")
-            if self._start_state(c, project_id, task_id) != seen:  # the findings read took time
-                raise RunError(409, "TASK_CHANGED", f"task {task_id} changed while its start was prepared")
             setup = resolve_setup(role, agent)
             self._named_servers(setup["mcp_servers"])  # before the worktree: a refused start spawns nothing
             self._refuse_filters(project, task)
@@ -713,6 +715,8 @@ class RunManager:
             why = self._blocked(project_id, task_id, agent_id, lead, manual or stops.asked())
             if why:  # before the task moves or a worktree is made
                 raise RunError(409, *why)
+            if seen and self._start_state(c, project_id, task_id) != seen[0]:  # after the stop rules: they say more
+                raise RunError(409, "TASK_CHANGED", f"task {task_id} changed while its start was prepared")
             if not task["worktree_path"]:
                 task = self._make_worktree(c, project, task, actor_id)
             before = (task["status"], task["agent_id"], agent["task_id"])

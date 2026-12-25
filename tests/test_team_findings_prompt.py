@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from moshpit import stops
 from moshpit.flow import start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt
 from moshpit.runs.manager import RunError
@@ -133,16 +134,17 @@ def test_a_builder_start_gets_the_block_before_the_decisions_and_the_run_records
     assert shown == [["F-1"]]
 
 
-@pytest.mark.parametrize("value, agent", [
-    ("false", "A-05"),
-    ("true", "A-04"),  # the planner does not build, and may start a ready task that has no role
+@pytest.mark.parametrize("value, agent, owned", [
+    ("false", "A-05", True),
+    ("true", "A-04", True),  # the planner does not build, and may start a ready task that has no role
+    ("true", "A-05", False),  # a task without owns: nothing to match, so no wait either
 ])
-def test_off_or_not_a_builder_adds_nothing_and_reads_nothing(env, monkeypatch, value, agent):
+def test_no_read_when_off_not_a_builder_or_no_owns(env, monkeypatch, value, agent, owned):
     switch(env)
     assert FRAME in start(env, "A-05", owned_task(env))[1]  # the same store does reach a builder
     switch(env, value)
     read = Read(monkeypatch, env)
-    rid, prompt = start(env, agent, owned_task(env))
+    rid, prompt = start(env, agent, owned_task(env) if owned else env.task())
     assert FRAME not in prompt and read.on_loop == []
     assert not [e for e in env.events(rid, "system") if e.get("event") == "team_findings_shown"]
 
@@ -179,18 +181,23 @@ def test_a_second_start_during_the_read_gives_one_run(env, monkeypatch):
     assert len(env.q("SELECT 1 FROM run")) == 1
 
 
-def test_a_kill_during_the_read_stops_the_start(env, monkeypatch):
+@pytest.mark.parametrize("status", ["ready", "building"])  # a Kill sets a building task aside: still "stopped"
+def test_a_kill_during_the_read_stops_the_start(env, monkeypatch, status):
     switch(env)
     read = Read(monkeypatch, env, hold=True)
-    tid = owned_task(env)
+    tid = owned_task(env, status=status)
+    if status == "building":
+        start_queue.enqueue(env.conn, "demo", tid, "builder_restart", "builder")
+        env.conn.commit()
 
     async def go():
-        starting = asyncio.create_task(env.mgr.start_run("demo", "A-05", tid, manual=True))
+        starting = asyncio.create_task(env.mgr.start_run("demo", "A-05", tid, manual=status == "ready"))  # building: moshpit's restart
         await env.until(read.reached.is_set, what="the read")
         await env.mgr.kill_all()
         read.release.set()
-        with pytest.raises(RunError):
+        with pytest.raises(RunError) as refused:
             await starting
+        assert refused.value.code == stops.STOPPED
 
     asyncio.run(go())
     assert env.q("SELECT 1 FROM run") == []
