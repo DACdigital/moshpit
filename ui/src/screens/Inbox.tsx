@@ -139,7 +139,7 @@ function DecisionRow({ x, pid, onDone }: { x: Decision; pid: string; onDone: () 
     <div className="card" style={replaced ? { opacity: .7 } : undefined}>
       <div className="row wrap">
         <span className="rl" style={{ ['--c' as string]: 'var(--gold)' }}>{x.id}</span>
-        <span className="rl" style={{ ['--c' as string]: x.lead ? 'var(--violet)' : 'var(--acid)' }}>{x.lead ? 'Decided by the lead' : 'Decided by you'}</span>
+        <span className="rl" style={{ ['--c' as string]: x.lead ? 'var(--violet)' : 'var(--acid)' }}>{x.lead ? 'Decided by the lead' : !x.by || x.by.startsWith('human') ? 'Decided by you' : `Decided by ${x.by.split(',')[0]}`}</span>
         {replaced && <span className="plain">Replaced by {x.replaced_by}</span>}
         {x.replaces && <span className="plain">Replaces {x.replaces}</span>}
         <span className="grow" />

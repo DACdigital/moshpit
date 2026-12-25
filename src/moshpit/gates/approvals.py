@@ -370,7 +370,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         audit.record(conn, project_id, "approved approval", "approval", aid,
                      {"decider_kind": kind, **({"covered_by": covered[0]["id"]} if covered else {})},
                      actor_type="moshpit", actor_id="moshpit")
-        _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
+        with audit.approved(kind, by):
+            _side_effects_approved(conn, bus, a, "moshpit", "moshpit")
     if defer is not None:
         defer.append(("created", a))
         if auto:
@@ -646,11 +647,12 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
                  {"decider_kind": decider_kind, "note": note,
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
-    if status == "approved":
-        _side_effects_approved(conn, bus, a, **actor)
-    elif status == "rejected":
-        _side_effects_rejected(conn, a, **actor)
-    after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
+    with audit.approved(decider_kind, decider_id):
+        if status == "approved":
+            _side_effects_approved(conn, bus, a, **actor)
+        elif status == "rejected":
+            _side_effects_rejected(conn, a, **actor)
+        after = _side_effects_withdrawn(conn, bus, a, **actor) if status == "withdrawn" else None
     conn.commit()
     if after:
         after()

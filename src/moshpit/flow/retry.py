@@ -60,7 +60,7 @@ def changes_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:
             if d.get("verdict") != "changes":
                 break
             runs.add(d.get("run") or r["id"])
-        elif r["actor_type"] == "human" or (r["action"] == "review retried" and r["actor_type"] == "agent"):
+        elif r["actor_type"] == "human" or (d.get("approved_by") or {}).get("kind") == "person" or (r["action"] == "review retried" and r["actor_type"] == "agent"):
             break
         elif r["id"] in first and item in d.get("items", []):
             break

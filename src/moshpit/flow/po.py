@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from moshpit import db
+from moshpit.audit import words
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
@@ -177,6 +178,13 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
                 old["replaced_by"] = did
     _write(repo, [d, *items], (f"Record decision {did}" + (f" (replaces {replaces})" if replaces else "")) if commit else None)
     return {**d, "lead": by.startswith("lead"), "replaced_by": None}
+
+
+def answered_by(a: dict) -> str:
+    """The "Answered by" line of a decision on an approval. A lead's answer keeps its "lead" start: pages read it."""
+    if a.get("decider_kind") == "lead":
+        return "lead (autonomous)"
+    return words(a.get("decider_kind"), a.get("decided_by"), "human")
 
 
 def get(repo: Path | str, did: str) -> dict:
