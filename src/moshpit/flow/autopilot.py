@@ -27,6 +27,7 @@ DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before mosh
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
                         "PHASE_NOT_ACTIVE"})
 CREW = ("analyst", "architect", "fetcher")  # who writes Discovery; the lead judges it
+REMINDED = (*discovery.DOC_OF_ROLE, "lead")  # each with its own count of reminders
 REMINDER = ("Note from moshpit, not from a person: Discovery is not finished. Do what is left of your part now. If you"
             " cannot go on without an answer, ask a blocking question.")
 
@@ -83,7 +84,10 @@ async def _remind(flow: "FlowService", pid: str, remind: dict[str, str]) -> None
         flow._count_try(pid, f"reminder {db.new_uid()}", f"the {role} was reminded", f"discovery_{role}")
         flow.store_tries(pid)  # raises when it cannot: then nothing goes out
         try:
-            await flow._deliver(pid, role, text)
+            if role != "lead":
+                await flow._deliver(pid, role, text)
+            elif await flow._ask_lead(pid, text):
+                raise GateError(409, "LEAD_BUSY", "the lead did not take the message")
         except (RunError, GateError) as e:  # the try is used; a later call looks again
             log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
             with flow.conn() as c:
@@ -117,14 +121,17 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
         if flow.sign_discovery(c, pid)["outcome"] == "denied":
             return "a gate rule refuses the Discovery gate", "a gate rule refuses the Discovery gate", {}
         return None, None, {}
-    if st["stage"] == "verdict" and not st["lead_silent"] and mgr.role_busy(pid, "lead"):
+    if st["stage"] == "verdict" and mgr.lead_working(pid, p["lead_role"]):
         return f"{missing}; the lead is working", None, {}
     for role in (*CREW, "lead"):  # not complete: an answer may be what it needs
         if question := open_question(c, pid, role):
             return question[1], None, {}
     if flow.step_on_way(pid):
         return f"{missing}; a step is on its way", None, {}
-    left = {role: text for role, text in _owed(flow, c, p, st).items() if tries(c, pid, f"discovery_{role}") < TRIES}
+    owed = _owed(flow, c, p, st)
+    if "lead" in owed and (why := _lead_held(c, p)):
+        return f"{missing}; {why}", None, {}
+    left = {role: text for role, text in owed.items() if tries(c, pid, f"discovery_{role}") < TRIES}
     if not left:
         why = "; ".join([missing, *_not_delivered(c, pid)])
         return missing, why, {}
@@ -155,7 +162,7 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
 def _not_delivered(c: sqlite3.Connection, pid: str) -> list[str]:
     """Why a role's last reminder did not reach it, for each role where it did not."""
     out = []
-    for role in discovery.DOC_OF_ROLE:
+    for role in REMINDED:
         r = c.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_type = 'autopilot' AND"
                       " object_id = ? AND action IN ('autopilot try failed', 'autopilot reminder failed')"
                       " ORDER BY id DESC LIMIT 1", (pid, f"discovery_{role}")).fetchone()
@@ -165,7 +172,8 @@ def _not_delivered(c: sqlite3.Connection, pid: str) -> list[str]:
 
 
 def _owed(flow: "FlowService", c: sqlite3.Connection, p: dict, st: dict) -> dict[str, str]:
-    """What each of the analyst and the architect still has to bring for the gate, as the text to remind it with."""
+    """What each role still has to bring for the gate, as the text to remind it with. The lead owes the verdict once
+    the analyst and the architect owe nothing."""
     out = {}
     for role, doc in discovery.DOC_OF_ROLE.items():
         ready = st["ba_ready" if role == "analyst" else "architect_ready"]
@@ -182,7 +190,29 @@ def _owed(flow: "FlowService", c: sqlite3.Connection, p: dict, st: dict) -> dict
             todo.append(flow.challenge_prompt(c, p, role))
         if todo:
             out[role] = "\n".join([REMINDER, *todo])
+    if st["stage"] == "verdict" and not out:
+        out["lead"] = f"{REMINDER}\n{flow.verdict_prompt(c, p)}"
     return out
+
+
+def _lead_held(c: sqlite3.Connection, p: dict) -> str | None:
+    """Why the lead is not reminded of the verdict for now, else None: a stop, a pause, a cut, or something it asked
+    or escalated that is still open."""
+    pid = p["id"]
+    agents = [r["id"] for r in c.execute(
+        "SELECT id FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' ORDER BY id",
+        (pid, p["lead_role"]))]
+    if why := stops.blocked(c, pid, task_id=None, agent_id=agents[0] if agents else "", lead=True, person=False,
+                            handoff=False):
+        return why[1]
+    if cut(c, pid, p["lead_role"]):
+        return "You cut the lead's turn. Send it a message."
+    if c.execute("SELECT 1 FROM approval q WHERE q.project_id = ?1 AND q.status = 'open' AND (q.gate IN ('question',"
+                 " 'stuck') AND q.agent_id IN (SELECT value FROM json_each(?2)) OR EXISTS (SELECT 1 FROM audit_event e"
+                 " WHERE e.project_id = ?1 AND e.action = 'escalated approval' AND e.object_id = q.id AND e.actor_id IN"
+                 " (SELECT value FROM json_each(?2))))", (pid, json.dumps(agents))).fetchone():
+        return "the lead waits for your answer"
+    return None
 
 
 def _round_note(c: sqlite3.Connection, pid: str) -> str | None:
@@ -194,7 +224,7 @@ def _round_note(c: sqlite3.Connection, pid: str) -> str | None:
 
 def new_crew_round(conn: sqlite3.Connection, pid: str, actor: str, **note: str) -> None:
     """A person wrote (no `note`) or a new round starts: the reminders count anew. No commit."""
-    for role in discovery.DOC_OF_ROLE:
+    for role in REMINDED:
         audit.record(conn, pid, f"started discovery_{role}", "discovery", role, note, actor_id=actor)
 
 

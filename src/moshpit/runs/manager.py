@@ -3007,6 +3007,13 @@ class RunManager:
                    (or_idle or lv.turn_active or lv.paused or lv.po_wait or open_asks and lv.asks)
                    for lv in list(self.live.values()))
 
+    def lead_working(self, pid: str, lead_role: str | None) -> bool:
+        """The lead works or comes back without a call: `role_busy`, a handoff that is wanted or under way, a restart
+        after a crash that still waits, and a live lead whose seat is paused by a rate limit."""
+        return (self.role_busy(pid, lead_role or "") or pid in self.switching or pid in self._restarting.values()
+                or any(lv.handoff_wanted or self.seat_paused(lv.seat_key)
+                       for lv in list(self.live.values()) if lv.project_id == pid and lv.lead))
+
     async def stop_all(self) -> None:
         self._closing = True
         for lv in list(self.live.values()):
