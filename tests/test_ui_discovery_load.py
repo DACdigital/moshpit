@@ -4,14 +4,14 @@ failed reload keeps the messages and the half-written text already on the screen
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import socket
-import threading
 from pathlib import Path
 
 import pytest
 
+from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -29,44 +29,14 @@ def server(tmp_path_factory):
     only the demo seed, which has an empty chat and no stuck question."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("discovery-load")
     path = tmp / "m.db"
     seed_demo(path, tmp / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
     app = create_app(path, ui_dist=DIST)
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=srv.run, daemon=True)
-    t.start()
-    until(lambda: srv.started, "the test server started")
-    yield f"http://127.0.0.1:{port}", app
-    srv.should_exit = True
-    t.join(timeout=5)
-
-
-@pytest.fixture(scope="module")
-def browser():
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as p:
-        try:
-            b = p.chromium.launch()
-        except Exception:
-            import shutil
-
-            chrome = shutil.which("google-chrome") or shutil.which("chromium")
-            if not chrome:
-                pytest.skip("no browser for playwright")
-            try:
-                b = p.chromium.launch(executable_path=chrome)
-            except Exception as e:
-                pytest.skip(f"cannot start a browser: {e}")
-        yield b
-        b.close()
+    with serve(app) as base:
+        yield base, app
 
 
 @pytest.mark.parametrize("width", [390, 1280], ids=["phone", "desktop"])
@@ -134,11 +104,10 @@ def test_a_failed_reload_keeps_the_messages_and_the_half_written_text(browser, s
     base_url, app = server
     page = browser.new_page(viewport={"width": width, "height": 900})
     try:
-        state = {"fail": False, "served": 0}
+        state = {"fail": False}
 
         def answer(route):
             if state["fail"]:
-                state["served"] += 1
                 route.fulfill(status=500, json=FAILED)
             else:
                 route.fulfill(json={"items": [{"id": "m1", "from": "human", "text": "The first message."}],
@@ -149,9 +118,10 @@ def test_a_failed_reload_keeps_the_messages_and_the_half_written_text(browser, s
         page.get_by_text("The first message.").wait_for()
         page.get_by_label("Message").fill("half written")
         state["fail"] = True
-        app.state.bus.publish({"kind": "discovery", "project_id": DEMO_ID})  # a live event: the screen loads again
-        until(lambda: state["served"] >= 1, "the reload after the live event", pump=pump(page))
-        page.wait_for_timeout(500)  # the window in which a failed reload could take something away
+        with page.expect_response(MESSAGES) as failed:
+            app.state.bus.publish({"kind": "discovery", "project_id": DEMO_ID})  # a live event: the screen loads again
+        failed.value.finished()
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         assert page.get_by_text("The first message.").count() == 1, "the failed reload took away the messages"
         assert page.get_by_label("Message").input_value() == "half written", "the reload took away the text"
         assert page.get_by_text(EMPTY_CHAT).count() == 0
@@ -184,5 +154,50 @@ def test_an_empty_chat_still_says_say_what_you_want_to_build(browser, server, wi
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         page.get_by_text(EMPTY_CHAT).wait_for()
         assert page.locator(CHAT).get_by_role("status").count() == 0, "the chat stays in the loading line"
+    finally:
+        close_page(page)
+
+
+def test_the_message_box_stays_in_place_when_an_empty_chat_loads_on_a_phone(browser, server):
+    base_url, _ = server
+    page = browser.new_page(viewport={"width": 390, "height": 900})
+    try:
+        held = []
+        page.route(MESSAGES, held.append)
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.locator(CHAT).get_by_role("status").wait_for()
+        box = page.get_by_label("Message")
+        before = box.bounding_box()["y"]
+        until(lambda: held, "the chat request is held", pump=pump(page))
+        while held:
+            held.pop(0).fulfill(json={"items": [], "pending_questions": []})
+        page.get_by_text(EMPTY_CHAT).wait_for()
+        assert box.bounding_box()["y"] == before, "the message box moved when the empty chat loaded"
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("width", [390, 1280], ids=["phone", "desktop"])
+def test_try_again_in_the_error_loads_the_chat(browser, server, width):
+    base_url, _ = server
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    try:
+        state = {"fail": True}
+
+        def answer(route):
+            if state["fail"]:
+                route.fulfill(status=500, json=FAILED)
+            else:
+                route.fulfill(json={"items": [{"id": "m1", "from": "human", "text": "The first message."}],
+                                    "pending_questions": []})
+
+        page.route(MESSAGES, answer)
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        alert = page.locator(CHAT).get_by_role("alert")
+        alert.wait_for()
+        state["fail"] = False
+        alert.get_by_role("button", name="Try again").click()
+        page.get_by_text("The first message.").wait_for()
+        assert alert.count() == 0, "the error stays after a good load"
     finally:
         close_page(page)
