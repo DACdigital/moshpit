@@ -58,6 +58,7 @@ KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMA
 PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
+VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -149,7 +150,10 @@ def merge_check_message(m: dict, main: str) -> str:
                 "in project.yaml and that the app starts in a fresh worktree (dependencies installed). A changed command "
                 f"runs only after the operator accepted it under {commands.WHERE}.")
     if m["reason"] == "mobile_fail":
-        return ("the mobile check fails: " + (mobilecheck.summary(m.get("findings") or []) or m.get("message", ""))
+        found, message = mobilecheck.summary(m.get("findings") or []), m.get("message", "")
+        if found and message.startswith("the mobile check timed out"):
+            found = f"{message}. {found}"  # or the worker does not learn that pages were never looked at
+        return ("the mobile check fails: " + (found or message)
                 + ". The app must work on a phone (390x844): no sideways scroll, nothing cut off, touch targets of "
                 "44px or more, text of 12px or more, a meta viewport. Fix the layout.")
     return f"the merge check with {main} could not run"
@@ -197,6 +201,8 @@ class FlowService:
         self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self.step_locks: dict[str, asyncio.Lock] = {}  # autopilot.lock, per project
+        self._uncounted: dict[str, dict[str, tuple[str, str]]] = {}  # project -> run -> (step, reason): tries not stored yet
+        self.step_error: dict[str, str] = {}  # project -> why its last step failed, for the home card
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -241,7 +247,8 @@ class FlowService:
         # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         self._loop = asyncio.get_running_loop()
-        t = stops.dated_task(coro, kills)
+        with audit.approved(None, None):  # work started while a decision is carried out begins without its decider
+            t = stops.dated_task(coro, kills)
         self.background.add(t)
         if step:  # first: once `background` is empty, what was refused is stored
             t.add_done_callback(lambda done: self._keep_refused(done, *step))
@@ -658,6 +665,8 @@ class FlowService:
             if r["kind"] == "assistant":
                 items.append({**base, "from": "agent", **tag, "text": d.get("text", "")})
             elif r["kind"] == "question":
+                if d.get("handed_back"):  # nobody was asked; what the agent asks instead shows on its own
+                    continue
                 qs = d.get("questions") or [{"text": d.get("question", ""), "options": d.get("options", [])}]
                 items.append({**base, "from": "agent", **tag, "type": "question", "questions": qs,
                               "text": " ".join(q.get("text", "") for q in qs)})
@@ -818,7 +827,9 @@ class FlowService:
                 with self.conn() as c:
                     prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + text
                 try:
-                    await mgr.start_lead(pid, prompt)
+                    run = await mgr.start_lead(pid, prompt)
+                    if run["status"] == "failed":  # such as an expired login: written as a run, nothing is raised
+                        raise GateError(409, "LEAD_FAILED", "the lead run did not start")
                     return False
                 except RunError as e:
                     if e.code != "AGENT_BUSY":  # busy: the lead run is still starting, so wait and message it
@@ -834,6 +845,16 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return True
 
+    def _verdict_round(self, pid: str, fix_round: int | None = None) -> int | None:
+        """The fix round a verdict is wanted in, or None when none is (or no longer the round `fix_round`)."""
+        with self.conn() as c:
+            n = discovery.fix_rounds(c, pid)
+            p = self.project(c, pid)
+            over = p["current_phase"] != "discovery" or discovery.state(c, p)["stage"] != "verdict"
+            if over or fix_round not in (None, n):
+                return None
+            return n
+
     async def _start_verdict(self, pid: str) -> None:
         """Each agent gets the other's challenge once, then the lead is asked for the verdict."""
         with self.conn() as c:
@@ -842,6 +863,7 @@ class FlowService:
             ch = discovery.read_challenge(p["repo_path"])
             lead_text = self.verdict_prompt(c, p)
             line = self.next_line(c, pid, ("lead",))
+        undelivered = None  # a challenge refused for another reason than a stop: raised once the lead is asked
         for role, key in (("analyst", "architect_on_brief"), ("architect", "ba_on_architecture")):
             v = ch[key]
             if v:
@@ -852,20 +874,41 @@ class FlowService:
                         f"{line}"))
                 except GateError as e:
                     if e.code not in stops.CODES:
-                        raise
+                        undelivered = e
                     # its agent may not start now: the lead is still asked, and says if it cannot be
-        try:
-            silent = await self._ask_lead(pid, lead_text)
-        except GateError as e:
-            if e.code not in stops.CODES:
-                raise
-            silent = True  # a stop or a pause holds the lead: the person decides, as when it does not answer
-        if silent:  # gave up: the stage line says so and the human decides
-            with self.conn() as c:
-                discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
-                audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries},
-                             actor_id=self.actor)
-                c.commit()
+        await self._ask_for_verdict(pid, lead_text)
+        if undelivered:
+            raise undelivered
+
+    async def _ask_for_verdict(self, pid: str, lead_text: str) -> None:
+        """Ask the lead until it takes the message or the round is over, else hand the stage to the person."""
+        fix_round = self._verdict_round(pid)
+        if fix_round is None:
+            return  # sent back or signed while the challenges went out
+        asks, refused = 0, None
+        while asks < VERDICT_ASKS:
+            asks += 1
+            try:
+                if not await self._ask_lead(pid, lead_text):
+                    return
+            except GateError as e:
+                refused = None if e.code in stops.CODES else e
+                break  # the lead may not or cannot start: the person decides, as when it does not answer
+            if self._verdict_round(pid, fix_round) is None:
+                return  # the person or a verdict moved Discovery on: nobody waits for this ask
+        with self.conn() as c:  # gave up: the stage line says so and the human decides
+            discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
+            audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries, "asks": asks},
+                         actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+        if refused:  # no stop: the failure also goes to the log
+            raise refused
+
+    async def mark_lead_silent_at_boot(self) -> None:
+        """A verdict ask ends with the server and nobody asks again, so the person is told to act."""
+        with self.conn() as c:
+            c.execute("UPDATE discovery SET lead_silent = 1 WHERE stage = 'verdict'")
+            c.commit()
 
     async def verdict_write(self, pid: str, agent_id: str, best: bool, summary: str, tradeoffs: list[str]) -> str:
         opened: list[tuple[int, str]] = []  # (round, note) of the fix round this verdict opens
@@ -926,7 +969,7 @@ class FlowService:
             if run is None:  # not delivered: the stage line says so and the human decides
                 with self.conn() as c:
                     audit.record(c, pid, "fix note not delivered", "discovery", role,
-                                 {"round": n, **why}, actor_id=self.actor)
+                                 {"round": n, **why}, actor_type="moshpit", actor_id="moshpit")
                     c.commit()
                     discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
 
@@ -974,8 +1017,8 @@ class FlowService:
         self._later(self._reject_notice, pid, note)
         return {"discovery": "back to working"}
 
-    async def _reject_notice(self, pid: str, note: str | None) -> None:
-        text = ("The human sent Discovery back to fix."
+    async def _reject_notice(self, pid: str, note: str | None, who: str = "The human") -> None:
+        text = (f"{who} sent Discovery back to fix."
                 + (f" Note: {note}" if note else "") +
                 " Update your document, then call moshpit_discovery_ready again. The challenge round runs again"
                 " when both documents are ready.")
@@ -987,11 +1030,13 @@ class FlowService:
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
         if a.get("decider_kind") == "human":  # like send back: the fix rounds count again from here
-            audit.record(c, p["id"], "sent back discovery", "discovery", p["id"],
-                         {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
+            with audit.approved(None, None):  # the person's own act, not a step that follows it
+                audit.record(c, p["id"], "sent back discovery", "discovery", p["id"],
+                             {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
-        self._later(self._reject_notice, a["project_id"], a.get("decision_note"))
+        who = self._who(a, "The human")
+        self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who)
         return {"discovery": "back to working"}
 
     # Design ----------------------------------------------------------------------------------
@@ -1012,14 +1057,34 @@ class FlowService:
             parts += ["", extra]
         return "\n".join(parts)
 
+    def design_start_refused(self, c, pid: str) -> str | None:
+        """Why a start of the latest design version is refused, in words for the page. None: it is taken."""
+        v = design.current_version(c, pid)
+        if not v:
+            return None
+        gated = design.gated(c, pid, v)
+        if not design.read_screens(self.project(c, pid)["repo_path"], v):
+            if gated:  # nothing to keep and no pin to put: the gate is the way out
+                return ("this version lost its screens while waiting for approval: reject that approval in Approvals, "
+                        "then start the design again")
+        elif gated or design.finished(c, pid, v):
+            return "the design already has a version; use request-changes for the next one"
+        mgr = self.get_mgr()
+        if mgr.role_busy(pid, "designer"):
+            return "the designer is working or waiting on this version: follow it in Runs"
+        if mgr.role_busy(pid, "designer", or_idle=True):
+            return "the designer's run is still open: send it a message in Runs, or stop it and start again"
+        return None
+
     async def start_design(self, pid: str) -> dict:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "design")
             v = design.current_version(c, pid)
-            if v and (design.finished(c, pid, v) or design.gated(c, pid, v)
-                      or self.get_mgr().role_busy(pid, "designer", or_idle=True)):
-                raise GateError(409, "DESIGN_STARTED", "the design already has a version; use request-changes for the next one")
+            if v and self.get_mgr().role_ending(pid, "designer"):
+                raise GateError(409, "DESIGN_STARTED", "the designer's last run is just ending; try again in a moment")
+            if why := self.design_start_refused(c, pid):
+                raise GateError(409, "DESIGN_STARTED", why)
             design._ensure_row(c, pid, v or 1)
             c.commit()
             prompt = self.designer_prompt(c, p, version=v or 1)
@@ -1030,6 +1095,7 @@ class FlowService:
     def _note_design_start(self, pid: str) -> None:
         if not stops.asked():
             return
+        self._uncounted.pop(pid, None)  # the tries count anew
         with self.conn() as c:
             autopilot.person_started_design(c, pid, self.actor)
             c.commit()
@@ -1048,24 +1114,24 @@ class FlowService:
 
         self._bg(tell(), "autopilot notice", pid)
 
-    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False) -> None:
+    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False) -> None:
         """A designer turn ended on its own. In an autonomous project the latest version, if screens were written
-        into it and the turn had no error, is finished. With the autonomous flow on, moshpit then stops the run; a
-        version that is not finished is a failed try."""
+        into it and the turn had no error, is finished; not when the run is done with its question open (`asking`).
+        With the autonomous flow on, moshpit then stops the run; a version that is not finished is a failed try."""
         with self.conn() as c:
             v = design.current_version(c, pid)
             if not v or self.project(c, pid)["autonomy"] != "autonomous":
                 return
-            if not failed and c.execute(
+            if not (failed or asking) and c.execute(
                     "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'wrote mockup' AND object_id LIKE ?",
                     (pid, f"v{v}/%")).fetchone():
                 design.record_finished(c, pid, v, run_id)
             if not autopilot.AUTOPILOT:
                 return
-            if not design.finished(c, pid, v):
-                why = "with an error" if failed else "without a screen"
-                autopilot.try_failed(c, pid, "design", run_id, f"the designer's turn ended {why}")
-                c.commit()
+            finished = design.finished(c, pid, v)
+        if not finished:
+            why = "with an error" if failed else "with its question still open" if asking else "without a screen"
+            self._count_try(pid, run_id, f"the designer's turn ended {why}")
         self._later(self._stop_designer, pid, run_id)
 
     async def _stop_designer(self, pid: str, run_id: str) -> None:
@@ -1079,11 +1145,48 @@ class FlowService:
         if not autopilot.AUTOPILOT:
             return
         with self.conn() as c:
-            if c.execute("SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ? AND"
-                         " a.id = ? AND a.role_id = 'designer' AND p.autonomy = 'autonomous'",
-                         (pid, agent_id)).fetchone():
-                autopilot.try_failed(c, pid, "design", run_id, reason)
-                c.commit()
+            counts = c.execute("SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ? AND"
+                               " a.id = ? AND a.role_id = 'designer' AND p.autonomy = 'autonomous'",
+                               (pid, agent_id)).fetchone()
+        if counts:
+            self._count_try(pid, run_id, reason)
+        self._later(self.go_on)  # a start that failed has no run end
+
+    def _count_try(self, pid: str, run_id: str, reason: str, step: str = "design") -> None:
+        self._uncounted.setdefault(pid, {})[run_id] = (step, reason)
+        try:
+            self.store_tries(pid)
+        except Exception:  # kept: the next step stores it first, and nothing starts before that
+            log.exception("a failed try of %s could not be stored", pid)
+
+    def store_tries(self, pid: str) -> None:
+        """Store the failed tries that are only in memory. Raises when it cannot: then no step may be taken."""
+        waiting = self._uncounted.get(pid)
+        if not waiting:
+            return
+        with self.conn() as c:
+            for run_id, (step, reason) in waiting.items():
+                autopilot.try_failed(c, pid, step, run_id, reason)
+            c.commit()
+        del self._uncounted[pid]
+
+    async def go_on(self) -> None:
+        """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
+        if not autopilot.AUTOPILOT:
+            return
+        with self.conn() as c:
+            pids = [r["id"] for r in c.execute("SELECT id FROM project WHERE autonomy = 'autonomous' ORDER BY id")]
+        for pid in pids:
+            self._later(self._advance, pid)
+
+    async def _advance(self, pid: str) -> None:
+        try:
+            await autopilot.advance(self, pid)
+            self.step_error.pop(pid, None)
+        except Exception:  # the next call tries again; the step is read from the database, so it is not stored
+            log.exception("the next step of %s failed", pid)
+            what = "moshpit cannot store a failed try, so it starts nothing." if pid in self._uncounted else "The next step failed."
+            self.step_error[pid] = f"{what} The server log says why. It tries again every minute and then goes on by itself."
 
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""
@@ -1092,7 +1195,7 @@ class FlowService:
             v = design.current_version(c, pid)
             if p["current_phase"] != "design" or not v or not design.read_screens(p["repo_path"], v):
                 return
-            if not self.get_mgr().role_busy(pid, "designer"):
+            if not self.get_mgr().role_busy(pid, "designer") or self.get_mgr().role_ending(pid, "designer"):
                 run = c.execute("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                                 " WHERE r.project_id = ? AND a.role_id = 'designer' ORDER BY r.created_at DESC, r.rowid DESC"
                                 " LIMIT 1", (pid,)).fetchone()
@@ -1204,7 +1307,7 @@ class FlowService:
                 run_id = (await self._start(pid, "designer", prompt))["id"]
                 break
             try:
-                await self.get_mgr().send_message(pid, live, text)
+                await self.get_mgr().send_message(pid, live, text, person=stops.asked())
                 run_id = live
                 break
             except RunError as e:
@@ -1772,8 +1875,10 @@ class FlowService:
     async def _tell_lead_stuck(self, pid: str, tid: str, what: str, cause: str, code: str) -> None:
         """The one notice to the lead that a task is stuck. The caller has already marked the task."""
         try:
-            await self._ask_lead(pid, f"Task {tid} is stuck: {what}. {cause}")
+            gave_up = await self._ask_lead(pid, f"Task {tid} is stuck: {what}. {cause}")
         except Exception:  # noqa: BLE001 - the lead being away must not hide the stuck task, which is already marked
+            gave_up = True
+        if gave_up:
             with self.conn() as c:
                 audit.record(c, pid, "could not tell the lead", "task", tid, {"code": code}, actor_type="moshpit",
                              actor_id="moshpit")
@@ -1918,6 +2023,7 @@ class FlowService:
         """The run manager calls this after every run end: drain the start queue; when that was the last live run, one
         stalled pass. (An agent or role added calls kick_start_queue: only the queue.)"""
         self._later(self._after_run_end)
+        self._later(self.go_on)
 
     def pick_up_left_work(self) -> None:
         """A stop is lifted: the queue and one stalled pass, for work the stop left in building or review with nothing
@@ -1937,6 +2043,7 @@ class FlowService:
     async def start_queue_at_boot(self) -> None:
         self._later(self._after_boot)
         self._later(self._look_at_every_main)
+        self._later(self.go_on)
         self._later(self.retry_posts)
 
     async def _after_run_end(self) -> None:
@@ -2661,7 +2768,7 @@ class FlowService:
         if not item:
             return {}
         note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
-        text = (f"The PO rejected the spec of {item} ({a['id']}). The note:\n\n{note}\n\nWrite the plan again with "
+        text = (f"{self._who(a)} rejected the spec of {item} ({a['id']}). The note:\n\n{note}\n\nWrite the plan again with "
                 f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks. Send the whole "
                 f"plan (every milestone and item from .moshpit/roadmap.yaml), not only {item}: the plan replaces the "
                 f"roadmap, and an item left out is refused.")
@@ -2855,7 +2962,7 @@ class FlowService:
 
     def merge(self, c, pid: str, tid: str) -> dict:
         """Merge a task whose merge gate is approved. When it does not happen, the approval says why."""
-        gate = c.execute("SELECT a.id, a.status, t.branch FROM approval a JOIN task t ON t.project_id = a.project_id AND"
+        gate = c.execute("SELECT a.id, a.status, a.decider_kind, a.decided_by, a.payload, t.branch FROM approval a JOIN task t ON t.project_id = a.project_id AND"
                          " t.id = a.task_id WHERE a.project_id = ? AND a.task_id = ? AND a.gate = 'merge' AND"
                          " t.status = 'review' ORDER BY a.rowid DESC LIMIT 1", (pid, tid)).fetchone()
         approved = bool(gate and gate["status"] == "approved")
@@ -2868,7 +2975,8 @@ class FlowService:
                 if approvals.get(c, pid, gate["id"])["status"] != "approved":
                     raise GateError(409, "BRANCH_REWRITTEN", f"task {tid}: the task branch was rewritten, so the "
                                     "approval is withdrawn; ask for the merge again")
-            return self._merge(c, pid, tid)
+            with audit.approved(*audit.decider_of(dict(gate)) if approved else (None, None)):
+                return self._merge(c, pid, tid)
         except GateError as e:
             if approved:
                 self._merge_not_done(c, pid, gate["id"], commit, e)
@@ -2881,7 +2989,7 @@ class FlowService:
         try:
             audit.record(c, pid, approvals.STEP_FAILED, "approval", aid,
                          {"step": approvals.MERGE_STEP, "code": e.code, "commit": commit, "error": reason, "message": f"approved, but not merged: {reason}"},
-                         actor_type="moshpit", actor_id=self.actor)
+                         actor_type="moshpit", actor_id="moshpit")
             c.commit()
             approvals._publish(self.bus, "step_failed", approvals.get(c, pid, aid))  # open tabs show the reason
         except Exception:
@@ -2957,9 +3065,9 @@ class FlowService:
         if a["status"] == "answered":
             answer = po.answer_text(a["answer"])
         else:
-            answer = "Not answered: " + (a["decision_note"] or "the PO leaves it to you") + \
+            answer = "Not answered: " + (a["decision_note"] or "it is left to you") + \
                 (f". Go with the recommendation: {pl['recommendation']}" if pl.get("recommendation") else "")
-        by = "human" if a["decider_kind"] == "human" else "lead (autonomous)"
+        by = po.answered_by(a)
         asked = f"{a['agent_id'] or 'moshpit'}" + (f" on {a['task_id']}" if a["task_id"] else "") + \
             (", blocking" if pl.get("blocking") else "")
         d = self._add_decision(c, p, pl.get("question") or a["title"], answer, by=by, asked_by=asked, approval_id=a["id"],
@@ -2973,7 +3081,7 @@ class FlowService:
         for rid in dict.fromkeys([a["run_id"], *pl.get("folded_runs", [])]):
             if rid:
                 self._later(self._tell_asker, p["id"], rid, a["id"],
-                            f"The PO answered your question {a['id']} ({d['id']}): {pl.get('question')}\nAnswer: {answer}\n"
+                            f"{self._who(a)} answered your question {a['id']} ({d['id']}): {pl.get('question')}\nAnswer: {answer}\n"
                             "Go on with the task.", changes)
         return {"decision": d["id"]}
 
@@ -2989,7 +3097,7 @@ class FlowService:
                 [("; ".join(qs), po.answer_text(a["answer"]))]
         else:  # a batch question keeps its number, so a run that starts later can tell which question it is
             pairs = [((f"Q-{pl['number']}: " if pl.get("number") else "") + pl["question"], po.answer_text(a["answer"]))]
-        by = "human" if a["decider_kind"] == "human" else "lead (autonomous)"
+        by = po.answered_by(a)
         asked = (a["agent_id"] or "moshpit") + (f" ({role})" if role else "")
         ids = []
         for q, ans in pairs:
@@ -3007,7 +3115,7 @@ class FlowService:
                         bool(a["decision_note"]) or
                         po.answer_text(a["answer"]).strip() != str(pl.get("suggested_answer") or "").strip())
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
-            text = "\n".join([f"FYI: the PO answered the {role} ({a['id']}). Use it if it touches your document."] +
+            text = "\n".join([f"FYI: {audit.words(a['decider_kind'], a['decided_by'], 'the PO')} answered the {role} ({a['id']}). Use it if it touches your document."] +
                               [f"Q: {q}\nA: {ans}" for q, ans in pairs])
             for other in discovery.DOC_OF_ROLE:
                 if other != role:
@@ -3066,7 +3174,7 @@ class FlowService:
             try:
                 audit.record(c, pid, approvals.STEP_FAILED, "approval", a["id"],
                              {"step": step, "error": reason, "file_kept": file_kept, "message": message},
-                             actor_type="moshpit", actor_id=self.actor)
+                             actor_type="moshpit", actor_id="moshpit")
                 c.commit()
                 approvals._publish(self.bus, "step_failed", approvals.get(c, pid, a["id"]))  # open tabs show the warning
             except Exception:
@@ -3079,8 +3187,8 @@ class FlowService:
         same narrow kind of gate from now on, so it does not come back to the PO one by one. A failure raises
         StepFailed, already cleaned up."""
         p = self.project(c, a["project_id"])
-        with self._step_guard(c, p["id"], a, "cover", "the decision was not saved", repo=p["repo_path"], rel=po.FILE,
-                              kept=KEPT):
+        with audit.approved(a.get("decider_kind"), a.get("decided_by")), self._step_guard(
+                c, p["id"], a, "cover", "the decision was not saved", repo=p["repo_path"], rel=po.FILE, kept=KEPT):
             answer = "Approved" + (f": {a['decision_note']}" if a.get("decision_note") else "")
             d = self._add_decision(c, p, a["title"], answer, kind="gate", by=by, approval_id=a["id"],
                                    asked_by=a.get("agent_id") or "moshpit", covers=covers)
@@ -3115,8 +3223,7 @@ class FlowService:
         pl = json.loads(pl) if isinstance(pl, str) else (pl or {})
         note = (a.get("decision_note") or "").strip()
         who: Any = a.get("decider_kind")
-        by = {"human": "human", "mcp": f"po agent {a.get('decided_by') or 'moshpit'}",
-              "auto": "moshpit (automatic by gate policy)"}.get(who, "lead (autonomous)")
+        by = po.answered_by(a)
         authority = {"human": "product owner", "mcp": "mcp_can_decide (turned on by a human for this project)",
                      "auto": "gate policy"}.get(who, "lead mode by gate policy")
         if pl.get("covered_by"):
@@ -3372,8 +3479,23 @@ class FlowService:
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         if ok:
-            self._later(self._ask_lead, p["id"], self.apply_message(a))
+            self._later(self._tell_lead_proposal, p["id"], a["id"], self.apply_message(a))
         return {"decision": d["id"], "lead": ok}
+
+    async def _tell_lead_proposal(self, pid: str, approval_id: str, text: str) -> None:
+        """Give the lead an accepted proposal. A stop's refusal goes through, so the step is kept and run later."""
+        try:
+            gave_up = await self._ask_lead(pid, text)
+        except Exception as e:  # noqa: BLE001 - whatever else refuses, the proposal did not arrive
+            if getattr(e, "code", None) in stops.CODES:
+                raise
+            log.warning("the lead was not told of an accepted proposal", exc_info=True)
+            gave_up = True
+        if gave_up:
+            with self.conn() as c:
+                audit.record(c, pid, "could not tell the lead", "approval", approval_id, {"code": "PROPOSAL"},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
 
     @staticmethod
     def apply_message(a: dict) -> str:
@@ -3477,6 +3599,12 @@ class FlowService:
                 "report": advisor.last_report(c, pid),
                 "spend": advisor.spend(c, pid)}
 
+    @staticmethod
+    def _who(a: dict, person: str = "The PO") -> str:
+        """The decider at the start of a sentence to an agent."""
+        said = audit.words(a.get("decider_kind"), a.get("decided_by"), person)
+        return said[:1].upper() + said[1:]
+
     # gate side effects of the flow -----------------------------------------------------------
 
     def _raise_gate(self, c, pid: str, gate: str, title: str, **kw) -> dict:
@@ -3493,6 +3621,10 @@ class FlowService:
         """Called after an approval was approved, rejected or answered (over HTTP, by the lead or an agent, or at once
         by gate policy): do what the flow needs next, and record an exception an approval granted as a decision of
         its own."""
+        with audit.approved(*audit.decider_of(a)):
+            return self._decision_effects(c, a)
+
+    def _decision_effects(self, c, a: dict) -> dict:
         fx = self._gate_effects(c, a) or {}
         if a.get("status") == "approved":
             try:
@@ -3550,8 +3682,7 @@ class FlowService:
             pl, p = a["payload"], self.project(c, a["project_id"])
             d = self._add_decision(c, p, f"Q-{pl['number']}: {pl['question']}",  # a run that starts later reads it
                                    "Not answered" + (f": {note}" if note else "") + ". Go with the suggested answer: "
-                                   + str(pl.get("suggested_answer") or ""), by="human" if a["decider_kind"] == "human"
-                                   else "lead (autonomous)", asked_by=a["agent_id"] or "moshpit", approval_id=a["id"],
+                                   + str(pl.get("suggested_answer") or ""), by=po.answered_by(a), asked_by=a["agent_id"] or "moshpit", approval_id=a["id"],
                                    note=note)
             c.commit()
             publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
@@ -3578,9 +3709,9 @@ class FlowService:
                 try:  # likewise: the sign stands, say the note was not saved
                     with self._step_guard(c, pid, a, "signing note", "the decision was not saved", repo=p["repo_path"],
                                           rel=po.FILE, kept=KEPT):
-                        d = self._add_decision(c, p, f"Signing the {phase} gate: the PO's notes and picks",
+                        d = self._add_decision(c, p, f"Signing the {phase} gate: notes and picks",
                                                a["decision_note"].strip(),
-                                               by="human" if a["decider_kind"] == "human" else "lead (autonomous)",
+                                               by=po.answered_by(a),
                                                asked_by="moshpit", approval_id=a["id"])
                         audit.record(c, pid, "recorded decision", "decision", d["id"], {"approval": a["id"]},
                                      actor_id=a["decided_by"] or self.actor)

@@ -1,5 +1,6 @@
 """Crew questions carry a kind. how, what and why go to the lead seat of an autonomous project; every other
 question goes to the human, with the reason why it needs the human."""
+from functools import partial
 import pytest
 
 from moshpit.events import EventBus
@@ -11,7 +12,7 @@ from tests.test_approvals import LEAD, set_rules
 from tests.raised_gates import open_gate
 
 DEV = "A-05"
-NOT_CLASSIFIED = "not classified"
+NOT_CLASSIFIED = "the agent did not say what kind of question this is"
 AGENT_KINDS = ("how", "what", "why")
 RESERVED = ("outward", "budget_limits", "goal_change", "security_exception", "legal", "irreversible")
 
@@ -131,7 +132,6 @@ def test_the_lead_message_for_a_crew_question_says_to_answer_it(conn, pid):
 
 
 def test_the_queue_counts_the_questions_an_agent_seat_decided(flow_env):
-    import asyncio
 
     f = flow_env
     gate = f.c.app.state.gate_client
@@ -141,22 +141,22 @@ def test_the_queue_counts_the_questions_an_agent_seat_decided(flow_env):
     for_human = po_ask(f, "May we store passports?", "legal")
     assert [a["mode"] for a in (answered, rejected, for_human)] == ["lead", "lead", "human"]
     assert count() == 0                                           # raised, not decided
-    asyncio.run(gate.answer(answered["id"], "Use date-fns", "it is already a dependency", "A-01", project_id="demo"))
+    f.c.portal.call(partial(gate.answer, answered["id"], "Use date-fns", "it is already a dependency", "A-01", project_id="demo"))
     assert count() == 1
-    asyncio.run(gate.decide(rejected["id"], "reject", "leave it to the plan", "A-01", project_id="demo"))
+    f.c.portal.call(partial(gate.decide, rejected["id"], "reject", "leave it to the plan", "A-01", project_id="demo"))
     assert count() == 2                                           # a rejection by the lead is a decision too
     f.ok(f.decide(for_human["id"], "answer", answer="No"))
     assert count() == 2                                           # a human answer is not the crew's
     f.ok(f.post(f"/approvals/{rejected['id']}/reverse", {"note": "the PO overrules"}))
     assert count() == 1                                           # overruled by the human: no longer the crew's
     tool = open_gate(f.c.app, gate="risky", title="Allow Bash(ls)", agent_id="A-06", action="Bash(ls)")
-    asyncio.run(gate.decide(tool["id"], "reject", "not needed", "A-01", project_id="demo"))
+    f.c.portal.call(partial(gate.decide, tool["id"], "reject", "not needed", "A-01", project_id="demo"))
     assert tool["mode"] == "lead" and count() == 1                # a rejected tool approval is not a question
     stuck = open_gate(f.c.app, gate="stuck",
                       title="Q",
                       agent_id="A-06",
                       payload={"question": "Which port?", "kind": "how"})
-    asyncio.run(gate.answer(stuck["id"], "8080", "the plan says so", "A-01", project_id="demo"))
+    f.c.portal.call(partial(gate.answer, stuck["id"], "8080", "the plan says so", "A-01", project_id="demo"))
     assert stuck["mode"] == "lead" and count() == 2               # a numbered batch question is
 
 

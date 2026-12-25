@@ -11,19 +11,25 @@ A frontend task with no `mobile_check` gets the warning "not configured"; other 
 No browser (or no Playwright) is a warning ("skipped"), not a failure. Findings fail the merge check like a failing test.
 
 The page script runs in a browser at one viewport (python -m moshpit.flow.mobilecheck --viewport phone URL...) and prints
-JSON: {viewport, size, findings: [{url, kind, where, detail}]} or {skipped: why}. Checks: horizontal scroll, elements past
+JSON: {viewport, size, findings: [{url, kind, where, detail}]} or {skipped: why}.
+
+In a run the app and the check are in two sandboxes (sandbox.run_beside): `--drive` starts both, `--check` is the second.
+The result comes only from the checker: one line that carries the number moshpit made for this run. Checks: horizontal scroll, elements past
 the right edge (not inside a clipping or scrolling box or an off-canvas drawer), text clipped by overflow hidden, touch targets under 44px, text under 12px, missing meta viewport.
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import os
+import re
+import secrets
 import signal
 import socket
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -36,7 +42,7 @@ from moshpit import audit, commands, sandbox
 from moshpit.flow import po
 from moshpit.flow.render import DESKTOP, PHONE, find_chrome
 from moshpit.privacy import agent_text, short_reason
-from moshpit.safe_read import ReadError, read_text_safe
+from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
 
@@ -44,9 +50,12 @@ VIEWPORTS = {"phone": PHONE, "tablet": (820, 1180), "desktop": DESKTOP}
 FRONTEND_ROLES = ("frontend-dev", "designer")
 UI_DIRS = ("ui/", "web/")
 MIN_TARGET, MIN_FONT, MAX_PER_KIND = 44, 12, 8
+MAX_TEXT, MAX_FINDINGS_PER_PAGE = 300, 100  # a page chooses its texts and throws its errors: both are cut
 START_WAIT_S = 60
 STOP_GRACE_S = 5
 LOG_LINES = 40
+LOG_BYTES = 16_384  # of the app's output: all that is ever held of it
+MOVE_WAIT_MS, MOVE_STEP_MS = 30_000, 100  # for a navigation the page started itself; as long as for the first one
 OPT_OUT_WORDS = ("not required", "desktop only", "desktop-only", "opt out", "opt-out")
 LOOPBACK = ("127.0.0.1", "localhost")
 
@@ -154,12 +163,54 @@ def _load_failure(url: str, why: str) -> dict:
     return {"url": url, "kind": "page-load-failed", "where": "page", "detail": detail}
 
 
+def _offsite(url: str, target: str) -> dict:
+    return {"url": url, "kind": "offsite-redirect", "where": "page",
+            "detail": f"the page redirects to another host: {target}"[:300]}
+
+
+def _cut(finding: dict) -> dict:
+    """The known keys only, each one line of at most MAX_TEXT characters."""
+    return {k: " ".join(str(finding.get(k, "")).split())[:MAX_TEXT] for k in ("url", "kind", "where", "detail")}
+
+
+def _off_loopback(navs: list) -> str | None:
+    """The first of the page's own navigations that left loopback."""
+    return next((r.url for r in navs if urlparse(r.url).hostname not in LOOPBACK), None)
+
+
+def _watch(page) -> tuple[list, set]:
+    """The navigations the page itself asks for, and those of them that have not ended. A page can move on after it
+    has loaded (a meta refresh, a Refresh header, a script), to a target that answers late or never."""
+    navs: list = []
+    going: set = set()
+
+    def asked(request) -> None:
+        web = urlparse(request.url).scheme in ("http", "https")  # a mailto:, tel: or app link leaves the page where it is
+        if web and request.is_navigation_request() and request.frame == page.main_frame:
+            navs.append(request)
+            going.add(request)
+
+    page.on("request", asked)
+    page.on("requestfinished", going.discard)
+    page.on("requestfailed", going.discard)
+    return navs, going
+
+
+def _wait_for_moves(page, going: set) -> None:
+    """Wait, at most MOVE_WAIT_MS, until no navigation is under way: a page that is about to go can not be looked at."""
+    for _ in range(MOVE_WAIT_MS // MOVE_STEP_MS):
+        if not going:
+            return
+        page.wait_for_timeout(MOVE_STEP_MS)
+
+
 # the page script ---------------------------------------------------------------------------------
 
-def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = None) -> dict:
+def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = None,
+                on_page: Callable[[str, list[dict]], None] | None = None) -> dict:
     """Open each URL at the viewport and return {viewport, size, findings} or {skipped: why}. Only a browser that
     cannot start is a skip; a page that fails to load, answers 4xx/5xx, redirects to another host or throws a
-    script error is a finding."""
+    script error is a finding. `on_page` is called with each page's findings as soon as the page is done."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -168,7 +219,7 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
     if not chrome:
         return {"skipped": "no browser"}
     w, h = VIEWPORTS[viewport]
-    findings = []
+    findings: list[dict] = []
     with sync_playwright() as pw:
         try:
             browser = pw.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
@@ -179,8 +230,10 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                                       has_touch=viewport != "desktop")
             for url in urls:
                 page = ctx.new_page()
+                before = len(findings)
                 errors: list[str] = []
                 page.on("pageerror", _collect_into(errors))
+                navs, going = _watch(page)
                 try:
                     resp = page.goto(url, wait_until="load", timeout=30000)
                     if resp is not None:
@@ -192,8 +245,7 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                                 break
                             req = req.redirected_from  # type: ignore[assignment]  # the walk ends at None; the loop stops there
                         if offsite is not None:
-                            findings.append({"url": url, "kind": "offsite-redirect", "where": "page",
-                                             "detail": f"the page redirects to another host: {offsite}"[:300]})
+                            findings.append(_offsite(url, offsite))
                             continue
                     if resp is not None and resp.status >= 400:
                         findings.append(_load_failure(url, f"HTTP {resp.status}"))
@@ -202,20 +254,39 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                         page.wait_for_load_state("networkidle", timeout=5000)
                     except Exception:
                         page.wait_for_timeout(1000)
+                    if going:
+                        _wait_for_moves(page, going)
+                        page.wait_for_load_state("load")
                     landed = urlparse(page.url)
                     if landed.hostname not in LOOPBACK:  # a client-side redirect (meta refresh, Refresh header, script) lands elsewhere after load
                         why = (f"the page redirects to another host: {page.url}" if landed.scheme in ("http", "https")
                                else "the page redirects to another host, which could not be reached")  # page.url is chrome-error:// then, not the target
                         findings.append({"url": url, "kind": "offsite-redirect", "where": "page", "detail": why[:300]})
                         continue
+                    if away := _off_loopback(navs):  # asked for, whether or not it has arrived
+                        findings.append(_offsite(url, away))
+                        continue
+                    if going:
+                        findings.append(_load_failure(url, "it keeps moving on or does not answer"))
+                        continue
+                    last = navs[-1].response() if navs else None  # of the page it landed on
+                    if last is not None and last.status >= 400:
+                        findings.append(_load_failure(url, f"HTTP {last.status}"))
+                        continue
                     for msg in errors:
                         findings.append(_load_failure(url, f"script error: {msg}"))
                     for f in page.evaluate(PAGE_JS, [MIN_TARGET, MIN_FONT, MAX_PER_KIND, w < 1024]):
                         findings.append({"url": url, **f})
                 except Exception as e:
+                    if away := _off_loopback(navs):  # it moved on while it was being looked at
+                        findings.append(_offsite(url, away))
+                        continue
                     findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"))
                 finally:
                     page.close()
+                    findings[before:] = [_cut(f) for f in findings[before:][:MAX_FINDINGS_PER_PAGE]]
+                    if on_page:
+                        on_page(url, findings[before:])
         finally:
             browser.close()
     return {"viewport": viewport, "size": [w, h], "findings": findings}
@@ -225,16 +296,21 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="moshpit.flow.mobilecheck")
     ap.add_argument("--viewport", default="phone", choices=sorted(VIEWPORTS))
     ap.add_argument("--chrome")
-    ap.add_argument("--drive", help="JSON job: start the app, check it, stop it (runs inside the sandbox)")
+    ap.add_argument("--drive", help="JSON job: start the app's sandbox, run the check beside it, stop the app")
+    ap.add_argument("--check", action="store_true", help="check the pages of the JSON job on stdin")
     ap.add_argument("urls", nargs="*")
     a = ap.parse_args(argv)
-    if a.drive:
+    if a.drive or a.check:
+        job: dict = {}
         try:
-            res = drive(json.loads(a.drive))
+            job = json.loads(sys.stdin.readline())
+            if a.drive:
+                return drive({**json.loads(a.drive), **job})
+            res = check_job(job)
         except Exception as e:
             log.warning("the mobile check broke: %s: %s", type(e).__name__, e)
             res = {"status": "fail", "message": f"the mobile check broke: {type(e).__name__}", "findings": []}
-        print(json.dumps(res))
+        print(json.dumps({**res, "nonce": job.get("nonce")}))
         return 0
     if not a.urls:
         ap.error("urls are required")
@@ -356,11 +432,11 @@ def _stop(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def _tail(path: Path) -> str:
-    try:
-        return "\n".join(read_text_safe(path, errors="replace").splitlines()[-LOG_LINES:])[-3000:]
-    except ReadError:
-        return ""
+def keep_tail(stream, tail: bytearray) -> None:
+    """Read `stream` to its end, holding only its last LOG_BYTES bytes in `tail`."""
+    while chunk := stream.read1(65536):
+        tail += chunk
+        del tail[:-LOG_BYTES]
 
 
 def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = None, timeout: int = 300) -> dict:
@@ -376,61 +452,130 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
         base, urls = _urls(cfg, port)
     except ValueError as e:
         return {"status": "fail", "message": str(e), "findings": [], "start_failed": True}
-    job = {"start": commands.substitute(spec["start"], {"port": str(port)}), "base": base, "urls": urls,
-           "viewports": spec["viewports"], "chrome": chrome, "timeout": timeout}
-    # The app and the checker run in ONE runner call (one sandbox, one private network namespace), so they share a
-    # private loopback; the driver below starts the app, checks the pages and stops the app.
+    start = commands.substitute(spec["start"], {"port": str(port)})
+    nonce = secrets.token_hex(16)  # the app never sees it: it goes to the two moshpit processes on their stdin
+    job = {"nonce": nonce, "urls": urls, "viewports": spec["viewports"], "chrome": chrome, "timeout": timeout}
     total = START_WAIT_S + timeout + STOP_GRACE_S + 10  # one overall timeout for the check phase, all viewports
-    # The command runs with the worktree as its cwd, and an agent writes the worktree: `-I` keeps the cwd, PYTHONPATH and
-    # user site off sys.path, and the moshpit package comes from moshpit's own install (given by path, not found by
-    # `-m`), so a moshpit/flow/mobilecheck.py committed in the worktree is never imported.
+    # `-I` keeps the cwd, PYTHONPATH and user site off sys.path, and the moshpit package comes from moshpit's own
+    # install (given by path, not found by `-m`): an agent writes the worktree, so a moshpit/flow/mobilecheck.py
+    # committed there is never imported.
     install = str(Path(__file__).resolve().parents[2])
-    driver = ["import sys; sys.path.insert(0, sys.argv[1]); from moshpit.flow.mobilecheck import main; "
-              "sys.exit(main(sys.argv[2:]))"]
-    r = sandbox.run_project_command([sys.executable, "-I", "-c", *driver, install, "--drive", json.dumps(job)],
-                                    kind="mobile", cwd=worktree, timeout=total, repo=repo,
-                                    ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
+    driver = [sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from moshpit.flow.mobilecheck "
+              "import main; sys.exit(main(sys.argv[2:]))", install]
+    r = sandbox.run_beside(
+        start, [*driver, "--check"], lambda boxes: [*driver, "--drive", json.dumps({**boxes, "base": base})],
+        kind="mobile", cwd=worktree, timeout=total, repo=repo, input_data=(json.dumps(job) + "\n").encode(),
+        ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
     if r.limit == "timeout":
         return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}
     if r.limit:
         return {"status": "fail", "message": f"the mobile check did not run: {r.reason}", "findings": [],
                 "start_failed": True}
-    try:
-        return json.loads(r.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
+    result = _result(r.stdout, nonce)
+    if result is None:
         last = short_reason((r.stderr.strip().splitlines() or [""])[-1])  # the error line, never the whole output
         return {"status": "fail", "message": f"the mobile check script failed: {last}", "findings": []}
+    return result
 
 
-def drive(job: dict) -> dict:
-    """Runs INSIDE the sandbox: start the app, wait for it, check every viewport, stop the app."""
-    with tempfile.TemporaryDirectory(prefix="moshpit-mobile-") as tmp:
-        log = Path(tmp) / "app.log"
-        with log.open("wb") as out:
-            # The runner gave this process the project env. LC_CTYPE is never on that list: in the C locale python
-            # sets it in its own env at start-up (PEP 538), so the app gets this env without it.
-            env = {k: v for k, v in os.environ.items() if k != "LC_CTYPE"}
-            try:
-                proc = sandbox.spawn_group(job["start"], cwd=os.getcwd(), stdout=out, env=env)
-            except OSError as e:  # no shell runs it, so nothing else says "not found"
-                return {"status": "fail", "start_failed": True, "findings": [],
-                        "message": f"the program {job['start'][0]} could not start: {e.strerror}"}
-        try:
-            if not _wait_for(job["base"], proc, START_WAIT_S):
-                why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
-                return {"status": "fail", "start_failed": True, "findings": [],
-                        "message": f"the app {why} at {job['base']}. Last output of the start command:\n{_tail(log)}"}
-            findings = []
-            for vp in job["viewports"]:
-                res = check_pages(job["urls"], vp, job["chrome"])
-                if res.get("skipped"):
-                    return {"status": "skipped", "message": f"mobile check skipped: {res['skipped']}", "findings": []}
-                findings += [{**f, "viewport": vp} for f in res["findings"]]
-            if findings:
-                return {"status": "fail", "message": f"{len(findings)} mobile finding(s)", "findings": findings}
-            return {"status": "pass", "message": "", "findings": []}
-        finally:
-            _stop(proc)
+def _findings(findings: object) -> bool:
+    return isinstance(findings, list) and all(
+        isinstance(f, dict) and {"url", "kind", "where", "detail"} <= f.keys() for f in findings)
+
+
+def _result(output: str, nonce: str) -> dict | None:
+    """The result of a run, or None: exactly one line, with this run's number and the shape of a result."""
+    lines = output.strip().splitlines()
+    if len(lines) != 1:
+        return None
+    try:
+        res = json.loads(lines[0])
+    except ValueError:
+        return None
+    if not isinstance(res, dict) or res.pop("nonce", None) != nonce:
+        return None
+    if res.get("status") not in ("pass", "fail", "skipped") or not isinstance(res.get("message"), str):
+        return None
+    if not _findings(res.get("findings")):
+        return None
+    return res
+
+
+def check_job(job: dict) -> dict:
+    """Runs in the checker's sandbox: check every path at every viewport."""
+    os.chdir("/")  # nothing of the worktree is read from here on
+    findings = []
+    for vp in job["viewports"]:
+
+        def done(url: str, found: list[dict], viewport: str = vp) -> None:  # for a check that runs out of time
+            line = {"nonce": job["nonce"], "done": url, "findings": [{**f, "viewport": viewport} for f in found]}
+            with contextlib.suppress(OSError):  # the browser's driver leaves this pipe non-blocking: a long line needs it
+                os.set_blocking(2, True)
+            with contextlib.suppress(OSError):  # progress is a help, and never breaks the check
+                sys.stderr.write(f"\n{json.dumps(line)}\n")  # on a line of its own, whatever else was written there
+                sys.stderr.flush()
+
+        res = check_pages(job["urls"], vp, job["chrome"], on_page=done)
+        if res.get("skipped"):
+            return {"status": "skipped", "message": f"mobile check skipped: {res['skipped']}", "findings": []}
+        findings += [{**f, "viewport": vp} for f in res["findings"]]
+    if findings:
+        return {"status": "fail", "message": f"{len(findings)} mobile finding(s)", "findings": findings}
+    return {"status": "pass", "message": "", "findings": []}
+
+
+def _progress(line: str, nonce: str) -> list[dict] | None:
+    """The findings of one finished page, or None for any other line."""
+    try:
+        said = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(said, dict) or said.get("nonce") != nonce or "done" not in said:
+        return None
+    return said["findings"] if _findings(said.get("findings")) else None
+
+
+def drive(job: dict) -> int:
+    """Runs outside both sandboxes: start the app's, wait for the app, run the checker's, stop the app. It prints the
+    output of a check that ended by itself, or a failure of its own."""
+    def fail(message: str, **more) -> None:
+        print(json.dumps({"status": "fail", "findings": [], "message": message, "nonce": job["nonce"], **more}))
+
+    proc = sandbox.spawn_group(job["app"], cwd=os.getcwd(), stdout=subprocess.PIPE, pass_fds=job["app_fds"])
+    tail = bytearray()
+    reader = threading.Thread(target=keep_tail, args=(proc.stdout, tail), daemon=True)
+    reader.start()
+    try:
+        if not _wait_for(job["base"], proc, START_WAIT_S):
+            why = "exited" if proc.poll() is not None else f"did not answer within {START_WAIT_S}s"
+            reader.join(2)  # all the output of an app that has exited
+            # no shell runs it: a program that is not there leaves only the sandbox's own line, said in our words
+            missing = re.fullmatch(r"bwrap: execvp (.+): (.+)\n", bytes(tail).decode(errors="replace"))
+            if why == "exited" and missing:
+                fail(f"the program {missing[1]} could not start: {missing[2]}"[:3000], start_failed=True)
+                return 0
+            last = "\n".join(bytes(tail).decode(errors="replace").splitlines()[-LOG_LINES:])[-3000:]
+            fail(f"the app {why} at {job['base']}. Last output of the start command:\n{last}", start_failed=True)
+            return 0
+        asked = {k: job[k] for k in ("nonce", "urls", "viewports", "chrome")}
+        r = sandbox.run_host_group(job["check"], cwd=os.getcwd(), env=dict(os.environ), timeout=job["timeout"],
+                                   max_output=sandbox.DEFAULT_MAX_OUTPUT, pass_fds=job["check_fds"],
+                                   input_data=(json.dumps(asked) + "\n").encode())
+        lines = [(line, _progress(line, job["nonce"])) for line in r.stderr.splitlines() if line]
+        done = [found for _, found in lines if found is not None]
+        rest = "\n".join(line for line, found in lines if found is None).strip()
+        if r.limit == "timeout":
+            total = len(job["urls"]) * len(job["viewports"])
+            fail(f"the mobile check timed out after {job['timeout']}s; {len(done)} of {total} page checks finished",
+                 findings=[f for found in done for f in found])
+        elif r.limit or r.returncode:  # a line it may have printed does not count
+            sys.stderr.write(r.reason if r.limit else rest or f"exit code {r.returncode}")
+        else:
+            sys.stdout.write(r.stdout)
+            sys.stderr.write(rest)
+        return 0
+    finally:
+        _stop(proc)
 
 
 def summary(findings: list[dict], limit: int = 6) -> str:

@@ -68,7 +68,7 @@ def test_on_demand_advice_becomes_a_po_proposal_never_a_lead_one(build):
     assert len(props) == 3 and all(p["mode"] == "human" for p in props)      # the PO, also in autonomous mode
     assert props[0]["payload"]["effect_cost"] == "About 8 h less" and props[0]["payload"]["confidence"] == "medium"
     for k in ("## Challenge round", "## Verdict", "## Progress", "## Test and review results",
-              "## PO decisions", "moshpit_advisor_report", "risks to accountability", "a pivot option"):
+              "## Recorded decisions", "moshpit_advisor_report", "risks to accountability", "a pivot option"):
         assert k in adv.prompt, k
     view = f.get("/advisor").json()
     assert len(view["proposals"]) == 3 and view["triggers"][0]["kind"] == "demand"
@@ -128,10 +128,10 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
 
     flow = f.c.app.state.flow
     with pytest.raises(GateError) as e:                                     # not approved yet
-        asyncio.run(flow.brief_amend("demo", "A-01", cut, "scope", "x"))
+        f.c.portal.call(flow.brief_amend, "demo", "A-01", cut, "scope", "x")
     assert e.value.code == "PROPOSAL_NOT_APPROVED"
     with pytest.raises(GateError) as e:                                     # no replan open
-        asyncio.run(flow.task_cancel("demo", "A-04", listing, "cut"))
+        f.c.portal.call(flow.task_cancel, "demo", "A-04", listing, "cut")
     assert e.value.code == "NO_REPLAN"
 
     async def lead(client, text, tools):
@@ -156,9 +156,9 @@ def test_accepted_proposal_is_applied_by_the_lead_and_a_rejected_one_is_written_
     from moshpit.flow import discovery
     assert "cancel only" in discovery.read_sections(f.repo, "brief")["scope"]
     assert f.task(cancel)["status"] != "cancelled"
-    assert asyncio.run(flow.proposal_applied("demo", "A-01", cut, "brief and plan changed")).endswith("applied.")
+    assert f.c.portal.call(flow.proposal_applied, "demo", "A-01", cut, "brief and plan changed").endswith("applied.")
     with pytest.raises(GateError) as e:
-        asyncio.run(flow.brief_amend("demo", "A-01", cut, "scope", "again"))
+        f.c.portal.call(flow.brief_amend, "demo", "A-01", cut, "scope", "again")
     assert e.value.code == "PROPOSAL_APPLIED"
     assert next(p for p in f.get("/advisor").json()["proposals"] if p["id"] == cut)["applied"] is True
 
@@ -289,7 +289,8 @@ def test_phase_runs_get_the_po_decisions(build):
         c.commit()
     plan(f)
     prompt = next(t for r, t in f.script.calls if r == "planner" and t.startswith("Build planning"))
-    assert "Decisions already made by the PO" in prompt and "a review gate after the proofs" in prompt
+    assert "Decisions already made;" in prompt
+    assert "- D-1 (question, by human): Gate after phase 0? -> Yes, a review gate after the proofs" in prompt
     assert "There is already a plan" not in prompt
     f.ok(f.post("/planning/start"), 201)                                   # planning again keeps the plan's tasks
     again = f.until(lambda: [t for r, t in f.script.calls if r == "planner" and t.startswith("Build planning")][1:],
