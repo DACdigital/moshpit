@@ -1469,7 +1469,7 @@ def fetch_to_project(mirror: Path | str, repo: Path | str, sha: str, have: str, 
         objects = registered_gitdir(repo) / "objects"
     except ValueError:  # its text holds host paths
         raise AgentRepoRefused from None
-    argv = ["git", "-c", "core.commitGraph=false", *fixed_options(("file",)), *_FSCK, "fetch", *_FETCH_FLAGS,
+    argv = ["git", *fixed_options(("file",)), *_FSCK, "fetch", *_FETCH_FLAGS,
             "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", str(source), sha]
     with _scratch_dir(None) as sc, _own_gitdir() as own:
         make_dirs_under(own, ("refs", "heads"))

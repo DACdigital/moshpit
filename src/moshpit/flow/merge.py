@@ -124,14 +124,15 @@ def refuse_credentials(repo: str, main_sha: str, sha: str, task: dict) -> None:
             "new title"))
 
 
-def only_a_person(repo: str, main_sha: str, sha: str, seen: merge_guard.Preview, worktree_dir: str) -> dict:
+def only_a_person(repo: str, main_sha: str, sha: str, seen: merge_guard.Preview, worktree_dir: str,
+                  approved: frozenset[bytes] = frozenset()) -> dict:
     """What of this merge only a person may take, as the payload of a gate; {} when there is nothing. One list for a
-    merge of a task and for GitHub's main. No merge follows a conflict or a change of moshpit's own paths: those say
+    merge of a task and for GitHub's main. The rules read the whole change; the files in `approved` leave only the result. No merge follows a conflict or a change of moshpit's own paths: those say
     what is wrong, a gate would not, so the project setup is not read then."""
     refused = seen.conflict or merge_guard.moshpit_paths(seen.changes, worktree_dir)
     found = {"gates_changed": hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha)),
              "dependency_files": hygiene.dependency_files(repo, main_sha, sha),
-             **({} if refused else merge_guard.config_changes(repo, main_sha, seen).payload())}
+             **({} if refused else merge_guard.config_changes(repo, main_sha, seen, approved).payload())}
     return {k: v for k, v in found.items() if v or k.startswith("config_")}
 
 
@@ -238,7 +239,7 @@ def merge_checked(repo: str, main: str, sha: str, seen: merge_guard.Preview, *ho
     return commit
 
 
-UNFINISHED = {"MERGE_HEAD": "merge", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert"}
+UNFINISHED = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")  # git keeps one while a person is at it
 
 
 def require_checkout(repo: str, main: str) -> None:
@@ -251,8 +252,9 @@ def require_checkout(repo: str, main: str) -> None:
                         f"not '{main}'; check out {main} first")
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise GateError(409, "REPO_DIRTY", "the project repo has uncommitted changes to tracked files; commit or stash them")
-    for name, what in UNFINISHED.items():  # its result can be equal to main, so `git status` lists no file
+    for name in UNFINISHED:  # its result can be equal to main, so `git status` lists no file
         if os.path.lexists(os.path.join(repo, ".git", name)):
+            what = name.removesuffix("_HEAD").lower().replace("_", "-")
             raise GateError(409, "REPO_DIRTY", f"a {what} in the project repo is not finished; commit it, or undo it with "
                             f"`git {what} --abort`")
 
