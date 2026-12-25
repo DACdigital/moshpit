@@ -72,6 +72,15 @@ def test_a_lead_without_a_verdict_is_reminded_three_times_then_one_give_up(quiet
         "SELECT actor_type, actor_id FROM audit_event WHERE action LIKE 'autopilot %'")} == {("moshpit", "moshpit")}
 
 
+def test_an_open_page_hears_that_the_lead_is_asked_again(quiet_lead):
+    f = quiet_lead
+    write(f, "UPDATE discovery SET lead_silent = 1")
+    q = f.c.portal.call(f.c.app.state.bus.subscribe)
+    advance(f)
+    heard = [q.get_nowait() for _ in range(q.qsize())]
+    assert not silent_mark(f) and any(e["kind"] == "discovery" and e["project_id"] == "demo" for e in heard)
+
+
 def test_the_page_says_that_the_lead_did_not_answer_only_once_moshpit_gives_up(quiet_lead):
     f = quiet_lead
     write(f, "UPDATE discovery SET lead_silent = 1")  # as after a restart
