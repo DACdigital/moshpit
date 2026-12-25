@@ -38,7 +38,7 @@ from urllib.parse import quote
 import yaml
 
 from moshpit import audit, commands, db, gitsafe, sandbox, stops
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import commit_paths, restore_file, snapshot
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import (
     FileMissing,
@@ -265,8 +265,13 @@ def write_scenarios(conn, bus, project: dict, item: str, raw, note: str | None, 
     title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()
     rel = f".moshpit/scenarios/{item}.md"
     text = render(item, title["title"] if title else item, scenarios, uncovered, note)
-    write_bytes_under(repo, (".moshpit", "scenarios"), f"{item}.md", text.encode())
-    commit = commit_paths(repo, [rel], f"Write acceptance scenarios for {item}")
+    old = snapshot(repo, rel)  # before the write: when the step fails, the file comes back as it was
+    try:
+        write_bytes_under(repo, (".moshpit", "scenarios"), f"{item}.md", text.encode())
+        commit = commit_paths(repo, [rel], f"Write acceptance scenarios for {item}")
+    except Exception:
+        restore_file(repo, rel, old)  # the old bytes back, nothing staged; never raises
+        raise
     _save(conn, pid, item, status="review", scenarios=scenarios, uncovered=uncovered, no_criteria=no_criteria,
           note=(note or "").strip() or None, path=rel)
     audit.record(conn, pid, "wrote scenarios", "scenarios", item,
