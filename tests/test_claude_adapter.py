@@ -106,7 +106,7 @@ def test_options_are_isolated(tmp_path, monkeypatch):
     assert o.system_prompt["append"] == "be good"
     assert "mcp__moshpit__status" in o.allowed_tools and "Read" not in o.allowed_tools  # held to the workdir
     assert o.sandbox["enabled"] is True and o.sandbox["autoAllowBashIfSandboxed"] is False
-    assert o.sandbox["allowUnsandboxedCommands"] is False
+    assert o.sandbox["allowUnsandboxedCommands"] is False and o.sandbox["failIfUnavailable"] is True
     assert o.hooks["PreToolUse"]
     # the CLI is started by the env -i wrapper with an allow list: the secret names are not on it, and our own
     # environment was never changed

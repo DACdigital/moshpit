@@ -1,10 +1,15 @@
-"""Start agent runs without the Bash sandbox, for tests that look at another layer. It replaces a function inside the
+"""Start agent runs without the Bash sandbox, for tests that look at another layer. It replaces a method inside the
 test process: moshpit itself has no setting for this, in the environment or in a project file."""
 
-from moshpit.workers import claude
+from moshpit.workers.claude import ClaudeAdapter
 
 
 def without_bash_sandbox(monkeypatch) -> None:
-    real = claude.sandbox_settings
-    monkeypatch.setattr(claude, "sandbox_settings",
-                        lambda deny_read, hosts=None: (None, real(deny_read, hosts)[1]))  # the Read deny rules stay
+    real = ClaudeAdapter.build_options
+
+    def bare(*args, **kwargs):
+        options = real(*args, **kwargs)
+        options.sandbox = None  # the Read deny rules stay, they are in the settings
+        return options
+
+    monkeypatch.setattr(ClaudeAdapter, "build_options", bare)

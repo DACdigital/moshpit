@@ -17,7 +17,6 @@ from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 CHANGED = "This proposal changed since you opened it"
-BLOCKED = "Agents run without the sandbox, so commands cannot be accepted. Start moshpit with the sandbox on."
 
 
 @pytest.fixture(scope="module")
