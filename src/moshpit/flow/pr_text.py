@@ -4,7 +4,6 @@ that a later push can write it again and leave the rest alone."""
 
 import re
 import sqlite3
-import subprocess
 
 from moshpit.flow.gitio import branch_sha, git_bytes
 from moshpit.flow.hygiene import shown
@@ -37,7 +36,7 @@ def part(conn: sqlite3.Connection, project: dict, sha: str, github_main: str | N
         start = _git(repo, "merge-base", main, sha).strip()
         if other := _others(conn, project["id"], repo, start, github_main):
             lines += ["", other]
-    except (GateError, OSError, subprocess.SubprocessError):
+    except (GateError, OSError):
         return ""
     return "\n".join([START, *lines, END])
 

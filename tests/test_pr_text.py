@@ -69,6 +69,12 @@ def test_the_other_commits_are_named_in_one_sentence(p, before, says):
     assert part == f"Files this task changed (1):\n- `a.py`\n\nThe other commits are {OTHERS}: {says}"
 
 
+def test_an_empty_commit_on_main_is_not_worth_a_sentence(p):
+    p.commit({}, "nothing")
+    part, _ = text(p, p.task({"a.py": "1\n"}))
+    assert OTHERS not in part
+
+
 def test_main_merged_into_the_branch_adds_no_file_of_its_own(p):
     p.task({"a.py": "1\n"})
     run_git(p.work, "checkout", "-q", "main")
@@ -147,8 +153,9 @@ def test_a_later_push_writes_only_this_part_again(p):
     assert len(writes) == 1 and len(p.gh.prs) == 1
 
 
-@pytest.mark.parametrize("why", ["the part was taken out", "the pull request is closed", "GitHub refuses"])
-def test_where_it_is_not_written_again_nothing_else_changes(p, why):
+@pytest.mark.parametrize(("why", "noted"), [("the part was taken out", "no change"), ("the pull request is closed", "no change"),
+                                            ("GitHub refuses", "gh api failed: gh: Not Found (HTTP 404)")])
+def test_where_it_is_not_written_again_nothing_else_changes(p, why, noted):
     text(p, p.task({"a.py": "1\n"}))
     [pr] = p.gh.prs
     if why == "the part was taken out":
@@ -161,6 +168,8 @@ def test_where_it_is_not_written_again_nothing_else_changes(p, why):
     p.sha = p.imported(p.commit({"b.py": "1\n"}))
     assert p.push()["code"] == "OK" and p.open() is None
     assert pr["sent"]["body"] == before and p.row() == row and p.notes() == []
+    rows = [e for e in audit.list_events(p.conn, "p")[0] if e["action"].startswith("forge pr")]
+    assert sorted((e["action"], e["detail"]["reason"]) for e in rows) == [("forge pr", "created"), ("forge pr text", noted)]
 
 
 def test_a_credential_in_a_file_name_is_not_sent(p):
