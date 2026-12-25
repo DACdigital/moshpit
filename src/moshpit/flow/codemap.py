@@ -11,7 +11,8 @@ SKIP_PREFIXES = (".moshpit/", ".worktrees/", "docs/", ".github/")
 
 
 def _git(repo: str, *args: str) -> str:
-    r = subprocess.run(["git", "-C", repo, *no_programs(repo), *args], capture_output=True, text=True, env=host_env(repo))
+    r = subprocess.run(["git", "-C", repo, *no_programs(repo), *args], capture_output=True, text=True, errors="replace",
+                       env=host_env(repo))
     return r.stdout if r.returncode == 0 else ""
 
 
@@ -33,15 +34,17 @@ def _names(source: str) -> list[str]:
 
 def code_map(repo: str, ref: str, max_chars: int = MAX_CHARS) -> str:
     """One line per file; Python files list their public names. Cut at max_chars."""
-    files = [f for f in _git(repo, "ls-tree", "-r", "--name-only", ref).splitlines()
+    # -z: names come as they are, NUL-separated, so an accented name is not quoted and the skip prefixes match
+    files = [f for f in _git(repo, "ls-tree", "-r", "-z", "--name-only", ref).split("\0")
              if f and not f.startswith(SKIP_PREFIXES)]
     lines = []
     for f in files:
+        shown = f.replace("\n", " ").replace("\r", " ")  # a name with a newline still takes one line
         if f.endswith(".py") and not f.startswith("tests/") and "/tests/" not in f:
             names = _names(_git(repo, "show", f"{ref}:{f}"))
-            lines.append(f"{f}: {'; '.join(names)}" if names else f)
+            lines.append(f"{shown}: {'; '.join(names)}" if names else shown)
         else:
-            lines.append(f)
+            lines.append(shown)
     text: list[str] = []
     used = 0
     for line in lines:
