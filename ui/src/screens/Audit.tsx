@@ -16,29 +16,51 @@ function withoutTwice(...pages: AuditEvent[][]): AuditEvent[] {
   return out.sort((a, b) => b.id - a.id)
 }
 
+// Keyed by project: everything the screen holds belongs to one project, and an answer that arrives late for the
+// project that was left goes to a screen that is gone.
 export default function Audit() {
+  const { pid } = useProject()
+  return <AuditLog key={pid} />
+}
+
+/** The rows on the page, newest first, and the cursor of the page after the oldest of them. */
+type Log = { rows: AuditEvent[]; cursor: number | null }
+
+/** A new first page joined to what is held. The held rows keep their own cursor. If the new page does not reach down
+ * to the newest held row, more came in than one page holds: the held rows are dropped, so no hole stays unseen. */
+function withFirstPage(held: Log | null, page: Log): Log {
+  if (!held?.rows.length || (page.cursor !== null && page.rows[page.rows.length - 1].id > held.rows[0].id)) return page
+  return { rows: withoutTwice(page.rows, held.rows), cursor: held.cursor }
+}
+
+function AuditLog() {
   const { pid, tick, detail } = useProject()
-  // Every row the page holds, tagged with the project it was loaded for: rows of another project are ignored instead
-  // of showing until the first fetch of the new one lands.
-  const [loaded, setLoaded] = useState<{ pid: string; rows: AuditEvent[] } | null>(null)
+  const [loaded, setLoaded] = useState<Log | null>(null)
   const [open, setOpen] = useState<AuditEvent | null>(null)  // the row whose detail is opened in full
-  const [cursor, setCursor] = useState<number | null | undefined>(undefined)
   const load = useAction()  // busy and error of "Load older"; a failed load must show and stay retryable
-  const merge = (items: AuditEvent[]) => setLoaded((old) => {
-    const keep = old && old.pid === pid ? old.rows : []
-    return { pid: pid!, rows: withoutTwice(items, keep) }
-  })
-  const q = useAsync(async () => { const r = await api.audit(pid!, undefined, 100); merge(r.items); setCursor(r.nextCursor); return r }, [pid], tick)
+  const q = useAsync(async () => {
+    const r = await api.audit(pid!, undefined, 100)
+    setLoaded((held) => withFirstPage(held, { rows: r.items, cursor: r.nextCursor }))
+    return r
+  }, [pid], tick)
   const [actor, setActor] = useState('')
   const [obj, setObj] = useState('')
   const [text, setText] = useState('')
-  const all = loaded && loaded.pid === pid ? loaded.rows : []
+  const all = loaded?.rows ?? []
+  const cursor = loaded?.cursor
   const actors = useMemo(() => Array.from(new Set(all.map((e) => e.actor_type))), [all])
   const objs = useMemo(() => Array.from(new Set(all.map((e) => e.object_type))).sort(), [all])
   if (!pid) return <Navigate to="/" replace />
   const rows = all.filter((e) => (!actor || e.actor_type === actor) && (!obj || e.object_type === obj)
     && (!text || `${e.action} ${e.object_id} ${e.actor_id} ${JSON.stringify(e.detail)}`.toLowerCase().includes(text.toLowerCase())))
-  const loadMore = () => { if (!cursor) return; void load.run(async () => { const r = await api.audit(pid, cursor, 100); merge(r.items); setCursor(r.nextCursor) }) }
+  const loadMore = () => {
+    if (!cursor) return
+    void load.run(async () => {
+      const r = await api.audit(pid, cursor, 100)
+      // Not added if the rows were dropped meanwhile: it would leave a hole between this page and the new one.
+      setLoaded((held) => held?.cursor === cursor ? { rows: withoutTwice(held.rows, r.items), cursor: r.nextCursor } : held)
+    })
+  }
   return (
     <>
       <PageHead title="Audit" sub="Everything that happened, newest first" />
@@ -51,7 +73,7 @@ export default function Audit() {
               <input type="search" aria-label="Search" placeholder="Search" value={text} onChange={(e) => setText(e.target.value)} style={{ maxWidth: 260 }} />
               <span className="plain">{rows.length} of {all.length}</span>
             </div>
-            {rows.length === 0 ? <Empty icon="file" title="No rows match">The filters hide every row on the record. Clear the search or widen the filters.</Empty> : (
+            {rows.length === 0 ? <Empty icon="file" title="No rows match">The filters hide every row loaded so far. Clear the search or widen the filters.</Empty> : (
               <div className="card" style={{ padding: 6 }}>
                 <table className="t">
                   <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Object</th><th>Detail</th></tr></thead>

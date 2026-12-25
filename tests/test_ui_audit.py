@@ -5,9 +5,10 @@ could never be read: there is no hover there. Every row that has a detail gets a
 in a dialog. Checked at phone and desktop width: the dialog holds all of it and cuts nothing, the page does not
 scroll sideways, the filters still filter, and on a phone the button is a 44 px target.
 
-The last four tests are the "Load older" page and the states around it: the rows it brought stay through a live
-event (none twice, none missing) and the cursor stays with them, two fast clicks send one request, a failed load
-says so and can be tried again, and filters that match nothing say so.
+The tests under "Load older" are that page and the states around it: the rows it brought stay through a live event
+(none twice, none missing) and the next page is still asked for where they end, unless more rows came in than one
+page holds; an answer for a project that was left is dropped; two fast clicks send one request, a failed load says
+so and can be tried again, and filters that match nothing say so.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
@@ -283,7 +284,11 @@ def _event(eid: int) -> dict:
 
 NEWEST = [_event(30), _event(29), _event(28)]      # the first page before the live event; the next page starts at 27
 AFTER_LIVE = [_event(31), _event(30), _event(29)]  # the first page after a live event added row 31; next page at 28
-OLDER = [_event(27), _event(26)]                   # what "Load older" asks for with cursor 28; nothing after it
+OLDER = [_event(27), _event(26)]                   # what "Load older" asks for with cursor 28
+OLDEST = [_event(25)]                              # the page after OLDER, for the tests where more remain
+AFTER_GAP = [_event(200), _event(199)]             # the first page after more new rows than one page holds
+OTHER = "other"                                    # a second project, only as far as its audit page needs one
+OTHER_ROWS = [{**_event(90), "object_id": "OTHER-1"}]
 
 
 def _serve_json(route, items: list, next_cursor) -> None:
@@ -312,41 +317,132 @@ def event_row(page, eid: int):
     return page.locator(ROWS, has_text=f"E-{eid}")
 
 
+def open_live(page, server, firsts: list, older, hold_older: bool = False):
+    """Open the audit page with its pages served by the test. `firsts` holds the first-page answers, one per fetch (the
+    last one repeats); `older` maps a cursor to (items, next cursor). Returns the cursors asked for, the held "Load
+    older" requests and a function that sends one live event."""
+    asked, held, stream, fetched = [], [], [], {"first": 0}
+
+    def audit(route):
+        url = route.request.url
+        if f"/{OTHER}/" in url:
+            _serve_json(route, OTHER_ROWS, None)
+            return
+        if "cursor=" not in url:
+            items = firsts[min(fetched["first"], len(firsts) - 1)]
+            fetched["first"] += 1
+            _serve_json(route, items, items[-1]["id"])
+            return
+        cursor = int(url.split("cursor=")[1].split("&")[0])
+        asked.append(cursor)
+        if hold_older:
+            held.append(route)
+        else:
+            _serve_json(route, *older[cursor])
+
+    page.route("**/audit?*", audit)
+    page.route("**/events*", stream.append)  # the live stream is held until the test sends an event through it
+    page.goto(f"{server}/#{AUDIT}")
+    page.wait_for_selector(ROWS)
+
+    def live():
+        until(lambda: stream, "the live stream was held", observe=lambda: len(stream), pump=pump(page))
+        stream.pop(0).fulfill(status=200, content_type="text/event-stream", body=_live_frame())
+
+    return asked, held, live
+
+
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_older_rows_survive_a_live_event(browser, server, viewport):
     """A live event refetches the first page. The rows "Load older" brought must stay — none twice, none missing — and
-    the cursor must stay with them, so the next page can still be loaded."""
+    the next "Load older" asks for what comes after them, not after the first page."""
     ctx, page = open_routed(browser, viewport)
     try:
-        first_page = {"calls": 0}
-
-        def audit(route):
-            if "cursor=" in route.request.url:
-                _serve_json(route, OLDER, None)
-            else:
-                first_page["calls"] += 1
-                items = NEWEST if first_page["calls"] == 1 else AFTER_LIVE
-                _serve_json(route, items, items[-1]["id"])
-
-        stream = []
-        page.route("**/audit?*", audit)
-        page.route("**/events*", stream.append)  # the live stream is held until the test sends an event through it
-        page.goto(f"{server}/#{AUDIT}")
-        page.wait_for_selector(ROWS)
-        assert page.locator(ROWS).count() == 3, "the first page did not come up"
+        asked, _held, live = open_live(page, server, [NEWEST, AFTER_LIVE], {28: (OLDER, 26), 26: (OLDEST, None)})
         load_older(page).click()
         event_row(page, 26).wait_for()
-        assert page.locator(ROWS).count() == 5, "the older rows did not all arrive"
-        until(lambda: stream, "the live stream was held", observe=lambda: len(stream), pump=pump(page))
-        stream[0].fulfill(status=200, content_type="text/event-stream", body=_live_frame())
-        page.unroute("**/events*")  # a reconnect finds the real stream, which sends no events
+        live()
         event_row(page, 31).wait_for()  # the live event refetched the first page
         for eid in (31, 30, 29, 28, 27, 26):
             assert event_row(page, eid).count() == 1, f"row E-{eid} is missing or shown twice after the live event"
-        assert page.locator(ROWS).count() == 6, "the rows after the live event are not the six expected ones"
         assert shown(page) == "6 of 6"
         assert "E-31" in page.locator(ROWS).first.text_content(), "the newest row is not first after the live event"
-        assert load_older(page).count() == 1, "the live event took the cursor away: no Load older left"
+        load_older(page).click()
+        event_row(page, 25).wait_for()
+        assert asked == [28, 26], f"the pages asked for: {asked}"
+        load_older(page).wait_for(state="detached")
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_load_older_stays_gone_after_a_live_event_once_everything_is_loaded(browser, server, viewport):
+    ctx, page = open_routed(browser, viewport)
+    try:
+        _asked, _held, live = open_live(page, server, [NEWEST, AFTER_LIVE], {28: (OLDER, None)})
+        load_older(page).click()
+        load_older(page).wait_for(state="detached")
+        live()
+        event_row(page, 31).wait_for()
+        assert load_older(page).count() == 0, "the live event brought Load older back with everything loaded"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_more_new_rows_than_a_page_holds_leave_no_hole(browser, server, viewport):
+    """The refetched first page does not reach the rows on screen: they are dropped, so nothing is missing between two
+    rows without a sign, and "Load older" goes on from the new page."""
+    ctx, page = open_routed(browser, viewport)
+    try:
+        asked, _held, live = open_live(page, server, [NEWEST, AFTER_GAP], {28: (OLDER, 26), 199: (OLDEST, None)})
+        load_older(page).click()
+        event_row(page, 26).wait_for()
+        live()
+        event_row(page, 200).wait_for()
+        assert shown(page) == "2 of 2", "rows older than the gap are still on the page"
+        load_older(page).click()
+        event_row(page, 25).wait_for()
+        assert asked == [28, 199], f"the pages asked for: {asked}"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_an_older_page_asked_for_before_the_gap_is_dropped(browser, server, viewport):
+    ctx, page = open_routed(browser, viewport)
+    try:
+        _asked, held, live = open_live(page, server, [NEWEST, AFTER_GAP], {}, hold_older=True)
+        load_older(page).click()
+        live()
+        event_row(page, 200).wait_for()
+        _serve_json(held[0], OLDER, 26)
+        until(lambda: load_older(page).is_enabled(), "the older request ended", pump=pump(page))
+        assert shown(page) == "2 of 2", "the late older page was added after the gap"
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_late_answer_for_the_project_left_does_not_empty_the_new_one(browser, server, viewport):
+    """"Load older" is still in flight when another project is opened: its answer must not touch the new page."""
+    ctx, page = open_routed(browser, viewport)
+    try:
+        _asked, held, _live = open_live(page, server, [NEWEST], {}, hold_older=True)
+        load_older(page).click()
+        until(lambda: held, "the older request was held", pump=pump(page))
+        page.goto(f"{server}/#/p/{OTHER}/audit")
+        page.locator(ROWS, has_text="OTHER-1").wait_for()
+        with page.expect_response(lambda r: "cursor=" in r.url) as late:
+            _serve_json(held[0], OLDER, None)
+        late.value.finished()
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        assert page.locator(ROWS, has_text="OTHER-1").count() == 1, "the late answer emptied the new project's page"
+        assert event_row(page, 27).count() == 0
     finally:
         close_page(page)
         ctx.close()
