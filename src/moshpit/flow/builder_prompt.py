@@ -80,9 +80,10 @@ def kept_note(c: sqlite3.Connection, pid: str, tid: str, carried: str) -> str | 
 
 
 def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, decisions: str = "",
-                   handoff: str | None = None) -> str:
+                   handoff: str | None = None, team_notes: str = "") -> str:
     """`note` is the reason of this start (a send-back, a restart, a manual text); `handoff` the note of an earlier
-    session. A task that is still ready gets no merge line and no findings: it is a first build."""
+    session; `team_notes` the framed
+    team findings block, read by the caller because it runs git. A task that is still ready gets no merge line and no findings: it is a first build."""
     pid, tid = task["project_id"], task["id"]
     parts = [f"Task {tid}: {task['title']}", f"Branch: {task['branch']}"]
     if task.get("description"):
@@ -97,6 +98,8 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
         parts.append(kept)
     if findings:
         parts.append(findings)
+    if team_notes:
+        parts.append(team_notes)
     if decisions:
         parts.append(decisions)
     if handoff:

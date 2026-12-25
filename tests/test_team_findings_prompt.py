@@ -171,7 +171,7 @@ def test_a_second_start_during_the_read_gives_one_run(env, monkeypatch):
 
     results = asyncio.run(go())
     assert [r.code for r in results if isinstance(r, RunError)] in (["TASK_BUSY"], ["AGENT_BUSY"])
-    assert len(env.q("SELECT 1 FROM run WHERE task_id = ?", tid)) == 1
+    assert len(env.q("SELECT 1 FROM run")) == 1
 
 
 def test_a_kill_during_the_read_stops_the_start(env, monkeypatch):
@@ -188,7 +188,7 @@ def test_a_kill_during_the_read_stops_the_start(env, monkeypatch):
             await starting
 
     asyncio.run(go())
-    assert env.q("SELECT 1 FROM run WHERE task_id = ?", tid) == []
+    assert env.q("SELECT 1 FROM run") == []
 
 
 def test_a_handoff_gets_the_block_and_reads_while_the_old_run_still_holds_the_task(env, monkeypatch):
