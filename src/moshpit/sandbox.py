@@ -1012,8 +1012,8 @@ def run_beside(app: Sequence[str], check: Sequence[str], launcher: Callable[[dic
 
 def spawn_group(cmd: Sequence[str], *, cwd, stdout, env: Mapping[str, str] | None = None,
                 pass_fds: Sequence[int] = ()) -> subprocess.Popen:
-    """Start a long-running command in its own process group, for code that is already inside the sandbox: the
-    mobile check driver starts the app, the render driver starts Chrome. An argv list, no shell."""
+    """Start a long-running command in its own process group, for moshpit's own drivers: the mobile check driver
+    starts the app's sandbox, the render driver starts Chrome. An argv list, no shell."""
     return subprocess.Popen(_argv(cmd), cwd=cwd,
                             env=None if env is None else dict(env),
                             stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True,

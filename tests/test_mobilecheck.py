@@ -537,8 +537,8 @@ def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatc
 def test_a_runner_failure_keeps_its_own_hint(monkeypatch, tmp_path, real_home):
     from moshpit.sandbox import RunResult
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command",
-                        lambda cmd, **kw: RunResult(0, "", limit="output", reason="the output limit"))
+    monkeypatch.setattr(mobilecheck.sandbox, "run_beside",
+                        lambda *a, **kw: RunResult(0, "", limit="output", reason="the output limit"))
     r = mobilecheck.run_project({"start": ["true"], "config": {"url": "http://127.0.0.1:{port}/"},
                                  "viewports": ["phone"]}, tmp_path)
     assert r["status"] == "fail" and r["start_failed"] and "the output limit" in r["message"]
@@ -552,11 +552,11 @@ def test_the_timeout_budget_is_one_overall_timeout_across_viewports(tmp_path, mo
     from moshpit.sandbox import RunResult
     seen = []
 
-    def fake_run(cmd, **kw):
+    def fake_run(*a, **kw):
         seen.append(kw["timeout"])
-        return RunResult(0, '{"status": "pass", "message": "", "findings": []}')
+        return RunResult(0, "")
 
-    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", fake_run)
+    monkeypatch.setattr(mobilecheck.sandbox, "run_beside", fake_run)
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     cfg = {"url": "http://127.0.0.1:{port}/", "paths": ["/"]}
     for vps in (["phone"], ["phone", "tablet", "desktop"]):

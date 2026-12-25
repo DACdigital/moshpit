@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+import shutil
 import socket
 import sys
 from pathlib import Path
@@ -10,7 +11,68 @@ from pathlib import Path
 import pytest
 
 from moshpit import neutral, sandbox
+from moshpit.flow import mobilecheck
 from tests.waiting import until
+
+# The app writes down what it can see from where it runs, then serves.
+APP = """
+import json, os, socket, sys
+seen = []
+for pid in [p for p in os.listdir("/proc") if p.isdigit()]:
+    try:
+        seen.append(open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="replace"))
+    except OSError:
+        pass
+fds = {}
+for fd in os.listdir("/proc/self/fd"):
+    try:
+        fds[fd] = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        pass
+status = open("/proc/self/status").read()
+with open("seen.json", "w") as f:
+    json.dump({"processes": seen, "fds": fds, "caps": status.split("CapEff:")[1].split()[0],
+               "net": sorted(n for _, n in socket.if_nameindex())}, f)
+import http.server
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()
+"""
+
+
+def test_the_app_sees_only_its_own_processes_and_descriptors(tmp_path, monkeypatch, real_home):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "app.py").write_text(APP)
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: shutil.which("true"))  # no browser: the check says so
+    spec = {"start": ["python3", "app.py", "{port}"],
+            "config": {"url": "http://127.0.0.1:{port}/", "paths": ["/"]}, "viewports": ["phone"]}
+    r = mobilecheck.run_project(spec, wt, timeout=30)
+    assert r["status"] == "skipped" and "the browser did not start" in r["message"], r
+    seen = json.loads((wt / "seen.json").read_text())
+    assert not [line for line in seen["processes"] if "mobilecheck" in line]
+    assert seen["fds"]["0"] == "/dev/null" and set(seen["fds"]) == {"0", "1", "2"}, seen["fds"]
+    assert seen["net"] == ["lo"] and int(seen["caps"], 16) == 0
+
+
+@pytest.mark.parametrize("output", [
+    "", "not json", "[]", '{"status": "pass", "message": "", "findings": []}',
+    '{"status": "pass", "message": "", "findings": [], "nonce": "other"}',
+    '{"status": "ok", "message": "", "findings": [], "nonce": "NONCE"}',
+    '{"status": "pass", "findings": [], "nonce": "NONCE"}',
+    '{"status": "pass", "message": "", "findings": {}, "nonce": "NONCE"}',
+    '{"status": "pass", "message": "", "findings": ["x"], "nonce": "NONCE"}',
+    '{"status": "pass", "message": "", "findings": [], "nonce": "NONCE"}\n{}',
+    '{}\n{"status": "pass", "message": "", "findings": [], "nonce": "NONCE"}',
+])
+def test_only_one_result_of_this_run_in_the_right_shape_is_taken(tmp_path, monkeypatch, output):
+    def answer(*args, input_data, **kw):
+        return sandbox.RunResult(0, output.replace("NONCE", json.loads(input_data)["nonce"]))
+
+    monkeypatch.setattr(mobilecheck.sandbox, "run_beside", answer)
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
+    r = mobilecheck.run_project({"start": ["true"], "config": {"url": "http://127.0.0.1:{port}/"},
+                                 "viewports": ["phone"]}, tmp_path)
+    assert r["status"] == "fail" and "script failed" in r["message"], r
+
 
 # Stands for moshpit's launcher: it starts the app's sandbox, then the check's, and stops the app.
 LAUNCH = """
