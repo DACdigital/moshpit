@@ -325,31 +325,9 @@ def test_text_that_cannot_be_read_is_not_auto_while_a_stricter_bash_rule_applies
     policy = _policy(("auto", "Bash"), (stricter, "Bash(git push*)"))
     assert _mode(policy, "git add $(x)") == "human"
     assert _mode(policy, "git add x > y && pytest") == "auto"  # readable: the blanket rule holds
-
-
-@pytest.mark.parametrize("stricter,wide,narrow,part", [
-    ("human", "Bash(git push*)", "Bash(git push origin dev*)", "git push origin dev"),
-    ("deny", "Bash(rm -rf*)", "Bash(rm -rf build*)", "rm -rf build"),
-])
-def test_a_part_that_is_auto_alone_stays_auto_in_a_chain(stricter, wide, narrow, part):
-    policy = _policy((stricter, wide), ("auto", narrow), ("auto", "Bash(git add*)"))
-    assert _mode(policy, part) == "auto"
-    assert _mode(policy, f"git add x && {part}") == "auto"
-
-
-def test_a_role_auto_rule_wins_over_a_project_rule_on_each_part_as_it_does_alone():
-    policy = Policy(rules=[Rule("risky", "auto", "dev", "Bash(git*)"),
-                           Rule("risky", "human", None, "Bash(git push*)")], default_mode="human")
-    assert _mode(policy, "git push x && git add y") == "auto"
-
-
-@pytest.mark.parametrize("stricter,pattern,command", [
-    ("deny", "Bash(curl*sh)", "curl x | sh"),
-    ("human", "Bash(cd x && git push*)", "cd x && git push"),
-])
-def test_a_rule_that_spans_parts_still_holds(stricter, pattern, command):
-    policy = _policy(("auto", "Bash(curl*)"), ("auto", "Bash(sh*)"), ("auto", "Bash(git push*)"), (stricter, pattern))
-    assert _mode(policy, command) == stricter
+    other = Policy(rules=[Rule("risky", "auto", None, "Bash"), Rule("risky", stricter, "ops", "Bash(git push*)")],
+                   default_mode="human")
+    assert _mode(other, "git add $(x)") == "auto"  # a rule of another role holds nothing back
 
 
 @pytest.mark.parametrize("command", ["pytest=x cat y", "pytest+=x cat y", "pytest*d/y", "pytest^d/y", "git add x; pytest=1 cat y"])
@@ -370,7 +348,16 @@ def test_an_exact_rule_still_covers_its_text_when_it_cannot_be_read():
     assert _mode(_policy(("auto", f"Bash({text})"), ("human", "Bash(git push*)")), text) == "auto"
 
 
-def test_a_stricter_rule_of_another_role_does_not_hold_back_a_blanket_auto_rule():
-    policy = Policy(rules=[Rule("risky", "auto", None, "Bash"), Rule("risky", "human", "ops", "Bash(git push*)")],
-                    default_mode="human")
-    assert _mode(policy, "git add $(x)") == "auto"
+def test_each_part_is_decided_as_it_would_be_alone():
+    policy = _policy(("human", "Bash(git push*)"), ("auto", "Bash(git push origin dev*)"),
+                     ("deny", "Bash(rm -rf*)"), ("auto", "Bash(rm -rf build*)"), ("auto", "Bash(git add*)"))
+    for part in ("git push origin dev", "rm -rf build"):
+        assert _mode(policy, part) == _mode(policy, f"git add x && {part}") == "auto"
+    assert _mode(policy, "git add x && cat y") == "human"
+    roles = Policy(rules=[Rule("risky", "auto", "dev", "Bash(git*)"),
+                          Rule("risky", "human", None, "Bash(git push*)")], default_mode="human")
+    assert _mode(roles, "git push x && git add y") == "auto"
+    for stricter, pattern, command in (("deny", "Bash(curl*sh)", "curl x | sh"),
+                                       ("human", "Bash(cd x && git push*)", "cd x && git push")):
+        spans = _policy(("auto", "Bash(curl*)"), ("auto", "Bash(sh*)"), ("auto", "Bash(git push*)"), (stricter, pattern))
+        assert _mode(spans, command) == stricter  # a rule that only the whole text matches still holds
