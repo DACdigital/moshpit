@@ -12,8 +12,10 @@ from moshpit.flow.paths import MAX_ENTRY, MAX_OWNS, normalise_owns, normalise_st
     ("src/api.py/", "src/api.py"),
     ("src\\api.py", "src/api.py"),
     ("a/../b.py", "b.py"),
+    ("..notes/a.md", "..notes/a.md"),
     ("  src/api.py  ", "src/api.py"),
-], ids=["plain", "dot-prefix", "double-slash", "trailing-slash", "backslash", "dotdot-inside", "padded"])
+], ids=["plain", "dot-prefix", "double-slash", "trailing-slash", "backslash", "dotdot-inside",
+        "two-dots-name", "padded"])
 def test_normalise_owns_cleans_each_spelling(raw, expected):
     assert normalise_owns([raw]) == [expected]
 
@@ -30,6 +32,7 @@ def test_normalise_owns_keeps_order_and_drops_repeats():
     ["//server/share"],
     ["C:/src/api.py"],
     ["C:\\src\\api.py"],
+    ["\\src\\api.py"],
     [".."],
     ["../x.py"],
     ["docs/../../x.py"],
@@ -39,8 +42,8 @@ def test_normalise_owns_keeps_order_and_drops_repeats():
     ["docs/\x7f"],
     ["docs/\u2028"],
 ], ids=["empty", "spaces-only", "absolute", "double-slash-root", "drive-letter", "drive-backslash",
-        "dotdot", "dotdot-prefix", "escapes-via-middle", "dot", "dot-slash-only", "nul", "delete-char",
-        "line-separator"])
+        "backslash-absolute", "dotdot", "dotdot-prefix", "escapes-via-middle", "dot", "dot-slash-only", "nul",
+        "delete-char", "line-separator"])
 def test_normalise_owns_refuses_each_bad_entry(owns):
     with pytest.raises(ValueError):
         normalise_owns(owns)
