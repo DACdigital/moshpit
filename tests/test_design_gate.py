@@ -195,11 +195,137 @@ def test_the_plan_is_not_written_outside_build(flow):
     assert not f.sql("SELECT 1 FROM roadmap_item") and not (f.repo / ".moshpit/roadmap.yaml").exists()
 
 
+@pytest.mark.parametrize("payload", [{}, {"phase_id": "design"}, {"version": 1}, {"version": "1"}])
+def test_the_design_gate_has_one_way_in(flow, payload):
+    f = flow
+    r = f.post("/approvals", {"gate": "phase", "title": "t", "payload": payload})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "USE_DESIGN_APPROVE", r.text
+    assert f.phase()["design"] == "active"
+    assert [a["payload"]["phase_id"] for a in f.approvals("phase")] == []
+
+
+def test_another_phase_gate_is_not_refused_as_the_design_gate(flow):
+    r = flow.post("/approvals", {"gate": "phase", "title": "t", "payload": {"phase_id": "discovery"}})
+    assert r.json()["error"]["code"] == "PHASE_NOT_ACTIVE", r.text
+
+
+def test_two_screens_saved_at_once_are_both_listed(flow, monkeypatch):
+    f = flow
+    both = threading.Barrier(2, timeout=WAIT_S)
+
+    def render_together(*a, **kw):  # the browser is the boundary: neither save goes on before the other is here
+        both.wait()
+        _fake_render_png(*a, **kw)
+
+    monkeypatch.setattr(render, "render_png", render_together)
+    threads = [threading.Thread(target=lambda s=s: asyncio.run(
+        service(f).design_write(PID, "designer-1", s, CHANGED, None))) for s in ("aa", "bb")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(WAIT_S)
+    assert [s["id"] for s in design.read_screens(f.repo, 1)] == ["aa", "bb", "home"]
+
+
+def approve_as_agent(f, aid):
+    """An outside agent decides: a decision a person can reverse."""
+    with service(f).conn() as c:
+        approvals.decide(c, service(f).bus, PID, aid, "approve", decider_kind="mcp", decider_id="x", reason="ok")
+
+
+def reverse(f, aid):
+    f.ok(f.post(f"/approvals/{aid}/reverse", {"note": "not this"}))
+
+
+def approve_next_version(f):
+    f.ok(f.post("/design/request-changes", {"note": "not this"}), 201)
+    f.until(lambda: f.get("/design").json()["current"] == 2, "v2")
+    f.until(lambda: (f.repo / ".moshpit/design/v2/screens.yaml").exists(), "v2 has a screen")
+    f.ok(f.decide(f.until(lambda: f.post("/design/approve").json().get("approval"), "v2 gate")["id"]))
+
+
+@pytest.mark.parametrize("at", ["queued", "check", "start"])
+def test_a_planner_not_yet_up_does_not_survive_the_reverse(flow, at):
+    f = flow
+    mgr = f.c.app.state.runs
+    aid = raise_design_gate(f)
+    approve_as_agent(f, aid)
+    release, reached, ran, started = threading.Event(), threading.Event(), [], []
+
+    async def planner(client, text, tools):
+        ran.append(text)
+
+    f.script.on["planner"] = planner
+    if at == "queued":
+        mgr.global_cap = 0  # no free slot
+    else:
+        mgr.auth_check = True
+        real = getattr(mgr.adapter, at)
+
+        async def held(arg):
+            if not reached.is_set():
+                reached.set()
+                await hold_open(release)
+            return await real(arg)
+
+        setattr(mgr.adapter, at, held)
+    t = threading.Thread(target=lambda: started.append(f.post("/planning/start").json()))
+    t.start()
+    try:
+        if at == "queued":
+            t.join(WAIT_S)
+            assert mgr.queued(PID)
+        else:
+            assert reached.wait(WAIT_S)
+        reverse(f, aid)
+        f.get("/design")  # the loop has turned: the stop has run
+    finally:
+        release.set()
+        t.join(WAIT_S)
+    if at == "queued":
+        assert not mgr.queued(PID)
+        mgr.global_cap = None
+    else:
+        f.until(lambda: f.get(f"/runs/{started[0]['id']}").json()["status"] == "interrupted", "planner stopped")
+    approve_next_version(f)
+    assert not ran and not f.sql("SELECT 1 FROM roadmap_item")
+
+
+def test_reversing_another_approval_leaves_the_planner(flow):
+    f = flow
+    f.ok(f.decide(raise_design_gate(f)))
+    release = threading.Event()
+
+    async def planner(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["planner"] = planner
+    run = f.ok(f.post("/planning/start"), 201)["id"]
+    try:
+        spec = f.ok(f.post("/approvals", {"gate": "spec", "title": "t"}), 201)["id"]
+        approve_as_agent(f, spec)
+        reverse(f, spec)
+        assert f.get(f"/runs/{run}").json()["status"] == "running"
+    finally:
+        release.set()
+
+
+def test_reversing_the_design_approval_leaves_the_lead(flow):
+    f = flow
+    mgr = f.c.app.state.runs
+    aid = raise_design_gate(f)
+    approve_as_agent(f, aid)
+    lead = mgr.lead_runs(PID)
+    assert lead
+    reverse(f, aid)
+    f.get("/design")
+    assert mgr.lead_runs(PID) == lead
+
+
 def test_reversing_the_design_approval_stops_the_planner(flow):
     f = flow
     aid = raise_design_gate(f)
-    with service(f).conn() as c:  # an outside agent decides: a decision a person can reverse
-        approvals.decide(c, service(f).bus, PID, aid, "approve", decider_kind="mcp", decider_id="x", reason="ok")
+    approve_as_agent(f, aid)
     release = threading.Event()
 
     async def planner(client, text, tools):
