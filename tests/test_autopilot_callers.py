@@ -1,5 +1,6 @@
 """Who makes the autonomous flow go on: a run end, a start that failed, the server start and the dispatcher's tick."""
 
+import asyncio
 import threading
 
 import pytest
@@ -221,9 +222,9 @@ def asks_and_is_done(how, drawn):
         if drawn:
             await draws(client, text, tools)
         if how == "ask":
-            await tools.ask("Which grid?", ["a", "b"], "a")
+            await tools.ask("Which grid?", ["a", "b"], "a", "legal")
         else:
-            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True)
+            await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal")
         await tools.done("I go on when you answer", [])
     return turn
 
@@ -279,7 +280,7 @@ def test_a_question_that_blocks_nothing_holds_nothing(goes_on):
     f = goes_on
 
     async def goes_ahead(client, text, tools):
-        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", False)
+        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", False, "legal")
         await draws(client, text, tools)
         await tools.done("drawn", [])
     f.script.on["designer"] = goes_ahead
@@ -388,6 +389,95 @@ def test_only_a_person_frees_the_turn_they_cut(goes_on, what):
     full[0] = False
     f.ok(f.post(f"/runs/{run}/messages", {"text": "go on"}), 202)
     f.until(lambda: gave_up(f), "the flow goes on after the person's message")
+
+
+def cut_rows(f):
+    return [r["action"] for r in f.sql("SELECT action FROM audit_event WHERE action IN ('cut a turn', 'went on after a cut turn')"
+                                       " ORDER BY id")]
+
+
+def cuts(f, run, how):
+    mgr = f.c.app.state.runs
+    f.c.portal.call(*((mgr.interrupt, "demo", run) if how == "interrupt" else (mgr.redirect, "demo", run, "stop that")))
+
+
+@pytest.mark.parametrize("how", ["interrupt", "redirect"])
+@pytest.mark.parametrize("before", [True, False], ids=["cut before", "no cut before"])
+def test_a_cut_that_fails_leaves_everything_as_it_was(goes_on, monkeypatch, before, how):
+    f = goes_on
+    mgr = f.c.app.state.runs
+    doors, held = [threading.Event(), threading.Event()], []
+
+    async def works(client, text, tools):
+        held.append(text)
+        if len(held) <= len(doors):
+            await hold_open(doors[len(held) - 1])
+    f.script.on["designer"] = works
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: held, "the turn")
+    run = f.c.app.state.flow.live_run("demo", "designer")
+    if before:
+        cuts(f, run, "interrupt")
+        doors[0].set()
+        f.until(lambda: not mgr.live[("demo", run)].turn_active, "the cut turn is over")
+        f.c.portal.call(mgr.broadcast, "demo", "New decision D-1: blue.")  # moshpit wakes the run: the cut stands
+        f.until(lambda: len(held) == 2, "the next turn")
+
+    async def boom(handle):
+        raise RuntimeError("no")
+    with monkeypatch.context() as m:
+        m.setattr(mgr.adapter, "interrupt", boom)
+        with pytest.raises(RuntimeError):
+            cuts(f, run, how)
+    assert cut_rows(f) == (["cut a turn"] if before else [])
+    for g in doors:
+        g.set()
+    if before:
+        f.until(lambda: not mgr.live[("demo", run)].turn_active, "the turn is over")
+        settled(f)
+        go_on(f, 3)
+        assert designers(f) == 1 and tries(f) == [] and "You cut the designer's turn" in card(f)[1]
+    else:
+        f.until(lambda: gave_up(f), "the flow goes on")
+    assert cut_rows(f) == (["cut a turn"] if before else [])
+
+
+@pytest.mark.parametrize("works", [True, False], ids=["the cut works", "the cut fails"])
+def test_a_run_that_ends_while_the_cut_is_on_its_way(goes_on, monkeypatch, works):
+    f = goes_on
+    mgr = f.c.app.state.runs
+    release, held = threading.Event(), []
+
+    async def is_done(client, text, tools):
+        await tools.done("nothing yet", [])
+        held.append(text)
+        await hold_open(release)
+    f.script.on["designer"] = is_done
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: held, "the turn")
+    run = f.c.app.state.flow.live_run("demo", "designer")
+
+    async def late(handle):  # the adapter is the boundary: it answers only after the run is over
+        release.set()
+        while ("demo", run) in mgr.live or mgr.role_ending("demo", "designer"):
+            await asyncio.sleep(0.01)
+        await f.c.app.state.flow.go_on()
+        assert len(held) == 1  # no next designer before it is known how the cut went
+        if not works:
+            raise RuntimeError("no")
+    with monkeypatch.context() as m:
+        m.setattr(mgr.adapter, "interrupt", late)
+        if works:
+            cuts(f, run, "interrupt")
+        else:
+            with pytest.raises(RuntimeError):
+                cuts(f, run, "interrupt")
+    settled(f)
+    go_on(f, 3)
+    if works:
+        assert designers(f) == 1 and cut_rows(f) == ["cut a turn"] and "You cut the designer's turn" in card(f)[1]
+    else:
+        assert designers(f) > 1 and "You cut" not in card(f)[1]
 
 
 def test_a_persons_request_for_changes_takes_back_their_cut(goes_on):

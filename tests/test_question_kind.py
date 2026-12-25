@@ -11,7 +11,7 @@ from tests.test_approvals import LEAD, set_rules
 from tests.raised_gates import open_gate
 
 DEV = "A-05"
-NOT_CLASSIFIED = "not classified"
+NOT_CLASSIFIED = "the agent did not say what kind of question this is"
 AGENT_KINDS = ("how", "what", "why")
 RESERVED = ("outward", "budget_limits", "goal_change", "security_exception", "legal", "irreversible")
 
