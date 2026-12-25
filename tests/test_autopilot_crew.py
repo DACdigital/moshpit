@@ -40,6 +40,8 @@ def slow_analyst(flow, monkeypatch):
     flow.script.on["analyst"] = silent
     autonomous(flow)
     switch_on(monkeypatch)
+    # only the test's own advance() calls: moshpit's callers (turn end, run end, tick) are tested in the callers file
+    monkeypatch.setattr(FlowService, "_advance", no_step)
     flow.ok(flow.post("/discovery/messages", {"text": "A tiny add function."}), 202)
     flow.until(lambda: marked_ready(flow), "architect ready")
     quiet(flow)

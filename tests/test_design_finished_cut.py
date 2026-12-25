@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop, turn_ended  # noqa: F401  (flow is a fixture)
+from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop, turn_ended, switched_off  # noqa: F401  (flow is a fixture)
 from tests.waiting import hold_open, until_async
 
 
