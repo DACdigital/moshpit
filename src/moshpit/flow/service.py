@@ -1312,6 +1312,28 @@ class FlowService:
             return
         if task:
             tasks.publish_task(self.bus, pid, task)
+        if out["code"] in task_push.DONE:  # the merge gate can be open already
+            self.ready_held(pid, tid)
+
+    def ready_held(self, pid: str, tid: str) -> None:
+        """Take the pull request out of draft if the merge gate is open, in the background. Refused by a stop: a held step."""
+        self._spawn(self._ready(pid, tid), ("ready_held", [pid, tid]))
+
+    async def _at_merge_gate(self, pid: str, tid: str) -> None:
+        self.ready_held(pid, tid)
+
+    async def _ready(self, pid: str, tid: str) -> None:
+        def work() -> dict | None:
+            with self.conn() as c:
+                try:
+                    out = forge_flow.ready_at_gate(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid))
+                except forge.Stopped:
+                    self._refuse_held(True)
+                return tasks.get(c, pid, tid) if out else None
+        async with self._push_locks[pid]:  # one at a time, and after a push that opens the pull request
+            task = await asyncio.to_thread(work)
+        if task:
+            tasks.publish_task(self.bus, pid, task)
 
     async def stop_pushes(self) -> None:
         """The server stops: the git call of a push is killed, and the push is stored for the next start."""
@@ -2026,6 +2048,8 @@ class FlowService:
             await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
         except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
             await self.review_step_failed(pid, tid, type(e).__name__, self._cause_of(pid, e), kind="merge_request")
+        finally:  # here and not in `work`: `_later` does not reach the loop from that thread
+            self.ready_held(pid, tid)
 
     def review_of(self, c, pid: str, tid: str) -> list[dict]:
         return [dict(r) | {"findings": json.loads(r["findings"])} for r in c.execute(
@@ -2403,6 +2427,7 @@ class FlowService:
             if c.in_transaction:
                 c.rollback()
         assert res.approval is not None  # human-only, so never denied
+        self._later(self._at_merge_gate, pid, tid)
         return res.approval
 
     def _take_over(self, c, p: dict, tid: str) -> None:
@@ -2413,7 +2438,9 @@ class FlowService:
     def ask_merge(self, c, pid: str, tid: str) -> dict:
         """`request_merge` for a person."""
         try:
-            return self.request_merge(c, pid, tid)
+            out = self.request_merge(c, pid, tid)
+            self._later(self._at_merge_gate, pid, tid)
+            return out
         except merge.CredentialFound as e:
             self._later(self.review_step_failed, pid, tid, e.code, e.message, "credential")
             raise

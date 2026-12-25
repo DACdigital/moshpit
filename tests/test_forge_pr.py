@@ -48,6 +48,9 @@ class FakeGh:
             self.prs.append({**pr, "sent": body})
             return subprocess.CompletedProcess(argv, 0, json.dumps(pr), "")
         for p in self.prs:  # ready
+            if str(p["number"]) == argv[3] and p["state"] != "open":  # as gh 2.102 says it, also for a merged one
+                return subprocess.CompletedProcess(argv, 1, "", f"X Pull request acme/repo#{p['number']} is closed. Only draft "
+                                                   'pull requests can be marked as "ready for review"')
             p["draft"] = False
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 

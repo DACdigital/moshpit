@@ -38,12 +38,13 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from moshpit import gitsafe, neutral
+from moshpit import gitsafe, netguard, neutral
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.privacy import minimal_env, short_reason
 from moshpit.safe_read import ReadError, make_dirs_under, read_text_safe, write_new_under
-from moshpit.shellwords import MAX_COMMAND, CommandTooLong, simple_commands
+from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_compound,
+                                simple_commands)
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors
 from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
@@ -373,7 +374,15 @@ def cli_launch(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
 # Allow list ----------------------------------------------------------------------------------
 
 def tool_allowed(patterns: list[str], tool: str, tool_input: dict) -> bool:
-    """Does the role's allow list cover this call? `Read`, or `Bash(pytest*)` style patterns."""
+    """Does the role's allow list cover this call? `Read`, or `Bash(pytest*)` style patterns. A compound command is
+    covered only when every part of it matches one of the Bash patterns."""
+    command = str(tool_input.get("command") or "")
+    if tool == "Bash" and "Bash" not in patterns and "Bash(*)" not in patterns:
+        globs = [p[5:-1] for p in patterns if p.startswith("Bash(") and p.endswith(")")]
+        if any("*" not in g and g == command for g in globs):
+            return True
+        parts = covered_parts(command)
+        return bool(parts) and all(any(rule_pattern_match(g, part) for g in globs) for part in parts or [])
     for p in patterns:
         if "(" in p and p.endswith(")"):
             name, _, arg = p[:-1].partition("(")
@@ -548,6 +557,9 @@ def sandbox_status() -> dict:
 
 
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")  # the whole name: `$HOMEX` is another variable
+COMPOUND_DENY = ("Your role's allow list does not cover this command. Run simple commands one by one, without pipes, "
+                 "$(...), heredocs, redirections to a file or a line that ends in a backslash (for a long commit message use git commit -F <file>). A "
+                 "rule that names a chain counts only for that exact text, without *.")
 CONTROL_CHAR_DENY = "The command has a control character (only tab and newline are allowed). Remove it."
 
 
@@ -692,11 +704,6 @@ def read_deny_rules(path: str) -> list[str]:
     return [f"Read(/{form}{end})" for form in dict.fromkeys((p, escaped)) for end in ends]
 
 
-def _loopback_host(host: str) -> bool:
-    h = host.strip().lower().strip("[]")
-    return h in ("*", "localhost", "::1", "::", "0.0.0.0", "0") or h.endswith(".localhost") or h.startswith("127.")
-
-
 def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None = None) -> tuple[dict | None, str | None]:
     """The CLI sandbox for Bash and the Read deny rules (they hold for the tools and for sandboxed Bash).
     Fails closed: when the sandbox is wanted and cannot run, the CLI would run Bash without it, so no run starts.
@@ -719,11 +726,19 @@ def sandbox_settings(deny_read: tuple[str, ...], hosts: tuple[str, ...] | None =
     usable, why = project_sandbox.nested_available()
     if not usable:
         raise SandboxUnavailable(_nested_refusal(why))
-    domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not _loopback_host(d)]
-    # No localhost for Bash: the moshpit API, the MCP port and any dev server on this machine stay out of reach.
+    # No network to this computer for Bash: the moshpit API, the MCP port and any dev server stay out of reach. The
+    # sandbox checks the address it connects to, and a deny beats an approval and an allowed name.
+    try:
+        own = netguard.own_addresses()
+        domains = [d for d in (SANDBOX_DOMAINS if hosts is None else hosts) if not netguard.written_as_own(d)]
+    except OSError:
+        raise SandboxUnavailable("the addresses of this computer cannot be read, so a run cannot be kept off them: "
+                                 "no agent run starts") from None
+    denied = list(dict.fromkeys((*netguard.ALWAYS_DENIED, *own)))
     return ({"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
              "allowUnsandboxedCommands": False,
-             "network": {"allowedDomains": domains, "allowUnixSockets": [], "allowLocalBinding": False}}, settings)
+             "network": {"allowedDomains": domains, "deniedDomains": denied, "allowUnixSockets": [],
+                         "allowLocalBinding": False}}, settings)
 
 
 # Rate limits ---------------------------------------------------------------------------------
@@ -912,6 +927,13 @@ class ClaudeAdapter:
                 if hit:
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                    "permissionDecisionReason": hit}}
+                # The CLI approves the role's Bash patterns by itself, so a compound command is checked here, before
+                # them. Refused, not gated: the agent can run the parts one by one and nothing waits.
+                if (spec.mode != "plan" and not spec.main_checkout and "Bash" not in sess.always_allow
+                        and is_compound(command) and not tool_allowed(spec.allowed_tools, "Bash", {"command": command})
+                        and not read_only_bash(command, spec.workdir)):
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": COMPOUND_DENY}}
                 if _read_only(spec):  # the CLI would allow a plain read by itself: every command goes to the callback
                     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask"}}
             return {"continue_": True}
@@ -1269,6 +1291,9 @@ class ClaudeAdapter:
     # permission callback ---------------------------------------------------------------------
 
     async def _can_use_tool(self, sess: _Session, tool: str, tool_input: dict):
+        # Before any rule or question: no role, rule or person may open this computer to a run.
+        if tool == netguard.NETWORK_TOOL and (why := await netguard.refusal(str(tool_input.get("host") or ""))):
+            return PermissionResultDeny(message=why)
         if connectors.is_connector(tool):  # never through the gate: read tools for the fetcher, nothing else
             if sess.spec.connectors is not None and connectors.allowed(tool, sess.spec.connectors):
                 return PermissionResultAllow()
@@ -1309,7 +1334,7 @@ class ClaudeAdapter:
             sess.pending.pop(request_id, None)
         if not d.allow:
             return PermissionResultDeny(message=d.message or "Refused.")
-        if d.remember:
+        if d.remember and tool != netguard.NETWORK_TOOL:  # there a yes is for one host, never for the tool
             sess.always_allow.add(tool)
         updated = {**tool_input, **d.updated_input} if d.updated_input else None
         if tool == "AskUserQuestion" and updated is not None:

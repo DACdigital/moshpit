@@ -6,13 +6,18 @@ import dataclasses
 import hashlib
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 from claude_agent_sdk import ClaudeSDKClient, PermissionResultAllow
 
+from moshpit import netguard
 from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, extra_path, resolve_cli, stage_wrapper
@@ -37,7 +42,7 @@ def disk():
 
 
 def drive(folder, commands, path_front=None, client=None, main_checkout=False, api_key="fake-key", keys=None,
-          mode="build", work=None, repo=None):
+          mode="build", work=None, repo=None, sandbox_hosts=None, network=False):
     """One run of the real CLI in `folder/work` (or `work`): the events it gave, what the commands wrote, and the whole tool
     results for a failure message."""
     work, config = work or folder / "work", folder / "config"
@@ -57,7 +62,8 @@ def drive(folder, commands, path_front=None, client=None, main_checkout=False, a
         handle = await adapter.start(RunSpec(
             run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode=mode, prompt="go",
             allowed_tools=["Bash"], seat=Seat("test", str(config)), env=env, main_checkout=main_checkout,
-            repo=str(repo) if repo else None))
+            repo=str(repo) if repo else None, sandbox_hosts=sandbox_hosts,
+            scratch=short if network else None))  # without it the sandbox's proxy is dead
         seen = []
         async with asyncio.timeout(90):
             async for event in adapter.events(handle):
@@ -216,3 +222,106 @@ def test_a_task_run_with_its_own_git_folder_merges_a_branch_with_a_large_file(di
     _, ran, full = drive(disk, [merge, IN_SANDBOX], client=_every_command_allowed, work=folder, repo=repo)
 
     assert ran == ["1"] and (folder / "big.bin").read_text() == content, full
+
+
+# No network to this computer ------------------------------------------------------------------
+
+class _Ok(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class _Listener(ThreadingHTTPServer):
+    """Listens on every address of this machine, serves this machine only, and keeps who connected."""
+    address_family = socket.AF_INET6
+
+    def __init__(self):
+        self.peers: list[str] = []
+        super().__init__(("::", 0), _Ok)
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+    def verify_request(self, request, client_address):
+        peer = client_address[0].removeprefix("::ffff:").partition("%")[0]
+        if not (peer.startswith("127.") or peer in netguard.own_addresses()):
+            return False
+        self.peers.append(peer)
+        return True
+
+
+@pytest.fixture
+def listener():
+    server = _Listener()
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+LAN4 = next(a for a in netguard.own_addresses() if "." in a and not a.startswith("127."))
+# every way to name this machine in a URL; the last is a name that resolves here (/etc/hosts)
+HERE = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0", LAN4, f"[::ffff:{LAN4}]", "[::ffff:127.0.0.1]", "ip6-localhost"]
+
+
+def _get(host, port):
+    # --noproxy '': without it curl skips the sandbox's proxy for a private address, and every host looks blocked
+    return f"curl -sS -g -m 8 --noproxy '' -o /dev/null 'http://{host}:{port}/'; echo done >> ran"
+
+
+def _asked(events):
+    return [e.data["input"]["host"] for e in events if e.kind == "permission_request"]
+
+
+ELSEWHERE = "192.0.2.10"  # RFC 5737: no machine has it, so nothing is reached
+# The control inside each run: only a working proxy asks about this host, and without one every host looks blocked.
+CONTROL = f"curl -sS -m 3 --noproxy '' http://{ELSEWHERE}/; echo done >> ran"
+
+
+def test_the_listener_answers_this_machine(listener):
+    """The control of the tests below: what they call blocked can be reached from outside a run."""
+    for host in ("127.0.0.1", LAN4):
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                f"http://{host}:{listener.server_port}/", timeout=10) as reply:
+            assert reply.status == 200
+    assert len(listener.peers) == 2
+
+
+def test_a_run_reaches_no_address_of_this_computer_and_nobody_is_asked(disk, listener):
+    commands = [*(_get(host, listener.server_port) for host in [*HERE, "127.0.0.2"]), CONTROL]
+
+    events, ran, full = drive(disk, commands, network=True)  # drive says yes to every request
+
+    assert ran == ["done"] * len(commands), full
+    assert listener.peers == [] and _asked(events) == [ELSEWHERE], full
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["default-hosts", "stored-hosts"])
+def test_the_sandbox_alone_holds_when_every_request_is_allowed(disk, listener, stored):
+    """The permission callback says yes to everything, so only the deny list of the sandbox is left."""
+    port = listener.server_port
+    saved = (f"localhost:{port}", f"127.0.0.1:{port}", "127.0.0.1", LAN4, "ip6-localhost") if stored else None
+    asked = []
+
+    def all_allowed(options):
+        async def allow(tool, tool_input, _ctx):
+            asked.append((tool, tool_input.get("host")))
+            return PermissionResultAllow()
+
+        return ClaudeSDKClient(dataclasses.replace(options, can_use_tool=allow))
+
+    commands = [*(_get(host, port) for host in HERE), CONTROL]
+
+    _, ran, full = drive(disk, commands, client=all_allowed, sandbox_hosts=saved, network=True)
+
+    assert ran == ["done"] * len(commands), full
+    assert listener.peers == [] and ("SandboxNetworkAccess", ELSEWHERE) in asked, full
