@@ -326,6 +326,26 @@ def test_a_turn_a_person_cut_stays_theirs(server, ended, then):
         again.set()
 
 
+def test_after_a_message_a_cut_turn_holds_nothing_any_more(goes_on):
+    f = goes_on
+    release, held = threading.Event(), []
+
+    async def works(client, text, tools):
+        held.append(text)
+        if len(held) == 1:
+            await hold_open(release)
+    f.script.on["designer"] = works
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: held, "the turn")
+    run = f.c.app.state.flow.live_run("demo", "designer")
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+    release.set()
+    f.until(lambda: "You cut the designer's turn" in card(f)[1], "held")
+    f.ok(f.post(f"/runs/{run}/messages", {"text": "go on"}), 202)
+    f.until(lambda: gave_up(f), "gave up")  # the turn after the message is a try, and the next designers start
+    assert designers(f) == 3 and len(tries(f)) == 3
+
+
 def test_a_redirect_that_the_ending_run_cannot_take_holds_too(goes_on):
     f = goes_on
     release, held = threading.Event(), []
