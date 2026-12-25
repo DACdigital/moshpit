@@ -9,8 +9,8 @@ import threading
 
 import pytest
 
-from moshpit import audit, db
-from moshpit.flow import po, retry
+from moshpit import audit, db, digest
+from moshpit.flow import advisor, po, retry
 from moshpit.gates import approvals
 from tests.conftest import run_git
 from tests.flow_env import PLAN
@@ -330,3 +330,109 @@ def test_the_other_discovery_role_hears_who_answered(flow):  # noqa: F811
                             for m in runs.outbox(pid, rid)), "the other role is told")
     finally:
         release.set()
+
+
+# the "Answered by" of a decision -> what the decision list given to agents says after it
+SAID = {"human": "human", "lead (autonomous)": "lead (autonomous)", "po agent desk": "po agent desk",
+        "moshpit (covered by D-1)": "moshpit (covered by D-1)", "": ""}
+
+
+def test_the_decision_lists_for_agents_name_who_made_each_decision(manual_flow):
+    f = manual_flow
+    with connection(f) as conn:
+        project = dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        ids = {by: po.add(conn, project, f"Question {n}?", "Yes", by=by)["id"] for n, by in enumerate(SAID)}
+        conn.commit()
+        texts = {"prompt": po.prompt_block(f.repo), "digest": digest.build_digest(conn, "demo"),
+                 "advisor": advisor.prompt(conn, project, [])}
+    for name, text in texts.items():
+        assert "by the PO" not in text and "PO decisions and" not in text and "## PO decisions" not in text, name
+        for by, said in SAID.items():
+            (line,) = [x for x in text.splitlines() if x.startswith(f"- {ids[by]} (")]
+            assert line.endswith(f"-> Yes [by: {said}]" if said else "-> Yes"), (name, line)
+
+
+@pytest.mark.parametrize("who", ["person", "lead", "po_agent"])
+def test_the_note_at_a_phase_sign_is_not_called_the_pos(manual_flow, who):
+    f = manual_flow
+    rule(f, "phase", who)
+    with connection(f) as conn:
+        conn.execute("UPDATE phase SET status = 'active' WHERE id = 'design'")
+        out = f.c.app.state.flow._raise_gate(conn, "demo", "phase", "Exit design", payload={"phase_id": "design"})
+        conn.commit()
+    decide(f, out["approval"]["id"], who, note="Take the second option")
+    d = po.list_decisions(f.repo)[0]
+    assert (d["question"], d["by"].split(",")[0]) == ("Signing the design gate: notes and picks", DECIDERS[who][3])
+
+
+def covering(f, covers: str) -> str:
+    """A person's recorded decision that covers `covers`."""
+    with connection(f) as conn:
+        d = po.add(conn, dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()),
+                   "May this go ahead?", "Yes", kind="gate", by="human", covers=covers)
+        audit.record(conn, "demo", "recorded decision", "decision", d["id"], {"covers": d["covers"]})
+        conn.commit()
+    return d["id"]
+
+
+def test_a_covered_spec_gate_names_the_policy_for_the_steps_that_follow(manual_flow):
+    f = manual_flow
+
+    async def planner(client, text, tools):
+        await tools.plan_write(PLAN)
+
+    f.script.on["planner"] = planner
+    did = covering(f, "spec R-1")
+    since = rows(f)[-1]["id"]
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: any(t["status"] == "ready" for t in f.get("/tasks").json()["items"]), "the task is ready")
+    (row,) = [r for r in rows(f, since) if r["action"] == "changed task status" and r["detail"]["to"] == "ready"]
+    assert (row["actor_type"], row["detail"]["approved_by"]) == ("moshpit", {"kind": "policy", "id": did})
+
+
+def test_a_covered_merge_pressed_again_names_the_policy(build_flow, data_dir):
+    f = build_flow
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    did = covering(f, f"merge {tid}")
+    run_git(f.repo, "checkout", "-q", "-b", "elsewhere")  # the merge is refused until main is checked out again
+    res = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+    assert res["approval"]["payload"]["covered_by"] == did and f.task(tid)["status"] != "done"
+    run_git(f.repo, "checkout", "-q", "main")
+    since = rows(f)[-1]["id"]
+    f.ok(f.post(f"/tasks/{tid}/merge"))
+    found = [r for r in rows(f, since) if r["action"] in ("merged task", "branch deleted")]
+    assert [r["detail"]["approved_by"] for r in found] == [{"kind": "policy", "id": did}] * 2
+
+
+def test_a_covered_gate_reads_the_same_in_the_decisions_file_and_the_digest(manual_flow):
+    f = manual_flow
+    did = covering(f, "risky Bash(npm install*)")
+    a = open_gate(f.c.app, gate="risky", title="Allow npm install", role="frontend-dev",
+                  action="Bash(npm install left-pad)")
+    with connection(f) as conn:
+        f.c.app.state.flow.after_decision(conn, {**a, "decision_note": "exception: scope"})
+        conn.commit()
+        text = digest.build_digest(conn, "demo")
+    entry = po.list_decisions(f.repo)[0]
+    assert (entry["by"].split(",")[0], entry["authority"], entry["lead"]) == \
+        (f"moshpit (covered by {did})", f"covered by {did}", False)
+    (line,) = [x for x in text.splitlines() if x.startswith(f"- {a['id']} approved by")]
+    assert line.startswith(f"- {a['id']} approved by moshpit (covered by {did}): ")
+
+
+def test_the_digests_audit_lines_say_who_a_step_was_decided_by(manual_flow):
+    with connection(manual_flow) as conn:
+        for tid, (kind, by) in enumerate([("human", "po"), ("lead", LEAD), ("auto", "D-1"), ("auto", "moshpit"),
+                                          (None, None)]):
+            with audit.approved(kind, by):
+                audit.record(conn, "demo", "step", "task", f"T-{tid}", {}, actor_id="po")
+        lines = [x for x in digest.build_digest(conn, "demo").splitlines() if " step task T-" in x]
+    assert [x.split(" step task ")[1] for x in reversed(lines)] == [
+        "T-0 decided by person po", f"T-1 decided by lead {LEAD}", "T-2 decided by moshpit (covered by D-1)",
+        "T-3 decided by policy moshpit", "T-4"]

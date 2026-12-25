@@ -18,7 +18,8 @@ from tests.waiting import until
 
 # the "Answered by" of a decision, and the label its card shows
 SIGNED = [("human", "Decided by you"), ("lead (autonomous)", "Decided by the lead"),
-          ("po agent desk", "Decided by po agent desk"), ("", "Decided")]
+          ("po agent desk", "Decided by po agent desk"), ("", "Decided"),
+          ("moshpit (covered by D-1)", "Decided by moshpit (covered by D-1)")]
 
 
 @pytest.fixture(scope="module")
@@ -38,6 +39,12 @@ def server(tmp_path_factory):
         audit.record(conn, DEMO_ID, "old step", "task", "T-1", {}, actor_type="human", actor_id="po")
         with audit.approved("lead", "A-01"):
             audit.record(conn, DEMO_ID, "merged task", "task", "T-1", {}, actor_id="po")
+        with audit.approved("auto", "D-1"):
+            audit.record(conn, DEMO_ID, "covered step", "task", "T-1", {}, actor_id="po")
+        conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, payload, configured_mode, mode, status,"
+                     " decided_by, decider_kind, created_at, decided_at) VALUES (?, 'AP-900', ?, 'risky',"
+                     " 'Allow a covered command', ?, 'human', 'human', 'approved', 'lead', 'lead', ?, ?)",
+                     (DEMO_ID, db.new_uid(), db.dumps({"covered_by": "D-1"}), db.now(), db.now()))
         conn.commit()
         project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
         for by, _ in SIGNED:
@@ -67,7 +74,22 @@ def test_the_who_column_names_the_approver(browser, server, viewport):
         step = page.locator("table.t tbody tr", has_text="merged task")
         step.wait_for()
         assert "moshpit" in step.inner_text() and "decided by the lead agent (A-01)" in step.inner_text()
+        covered = page.locator("table.t tbody tr", has_text="covered step")
+        assert "decided by moshpit (covered by D-1)" in covered.inner_text()
         assert "decided by" not in page.locator("table.t tbody tr", has_text="old step").inner_text()
+    finally:
+        close_page(page)
+        ctx.close()
+
+
+def test_a_covered_gates_card_does_not_name_the_lead(browser, server):
+    ctx = browser.new_context(viewport=PHONE)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{server}/#/p/{DEMO_ID}/approvals")
+        card = page.locator("article.pass", has_text="Allow a covered command")
+        card.wait_for()
+        assert "by moshpit (covered by D-1)" in card.inner_text() and "by lead" not in card.inner_text()
     finally:
         close_page(page)
         ctx.close()
