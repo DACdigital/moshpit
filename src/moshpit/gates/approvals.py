@@ -276,18 +276,21 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     payload.pop("prompt", None)
     payload.pop("lead_rounds", None)  # moshpit's count, see _lead_rounds
     payload.pop("lead_note", None)
+    payload.pop("round", None)
     crew_question = is_crew_question(gate, payload)
     if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
-    outside = gate == "merge" and bool(payload.get("outside_owns"))  # someone looks at these files: no auto, no cover
+    # someone looks at these files, or at a gate raised again: no auto, no cover
+    outside = gate == "merge" and bool(payload.get("outside_owns") or payload.get("reopened"))
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
     if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
             # an auto or deny rule stays as written, and so does a lead rule of a supervised project
             and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
         count, note = _lead_rounds(conn, project_id)
+        payload["round"] = count + 1
         if count >= LEAD_REJECTIONS:
             payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected the design {count} times")
     if human_only(gate, payload):
@@ -495,7 +498,7 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 # ---- decide ----
 
 # What a merge gate can carry that only a person may decide
-MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "reopened", "mobile_checked")
+MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked")
 LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
 
 
@@ -535,7 +538,8 @@ def human_only(gate: str, payload: dict) -> bool:
         return bool((payload.get("prompt") or {}).get("human"))
     return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
-            or (gate == "merge" and any(payload.get(k) for k in MERGE_HUMAN_KEYS)))
+            or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS)
+                                     or bool(payload.get("reopened")) and payload.get("lead_may") is not True)))
 
 
 def _check_open(conn, bus, a: dict) -> None:

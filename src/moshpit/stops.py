@@ -13,6 +13,7 @@ import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from datetime import datetime
+from typing import Any, Mapping
 
 from moshpit import db
 
@@ -93,7 +94,7 @@ def kept(c: sqlite3.Connection) -> list[sqlite3.Row]:
     return c.execute("SELECT project_id, step, args FROM held_step ORDER BY held_at, rowid").fetchall()
 
 
-def done(c: sqlite3.Connection, row: sqlite3.Row) -> None:
+def done(c: sqlite3.Connection, row: sqlite3.Row | Mapping[str, Any]) -> None:
     c.execute("DELETE FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
               (row["project_id"], row["step"], row["args"]))
 

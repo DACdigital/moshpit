@@ -140,7 +140,8 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
     if autonomy == "supervised":
         # Open decisions that only went to the lead because of autonomy go back to the human inbox.
         rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead'"
-                            " AND configured_mode != 'lead'", (project_id,)).fetchall()
+                            " AND (configured_mode != 'lead' OR (gate = 'merge' AND json_extract(payload, '$.lead_may')))",
+                            (project_id,)).fetchall()
         returned = [r["id"] for r in rows]
         for aid in returned:
             conn.execute("UPDATE approval SET mode = 'human' WHERE project_id = ? AND id = ?", (project_id, aid))

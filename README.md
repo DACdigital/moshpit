@@ -74,11 +74,11 @@ if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/appar
 - **Claude:** agents run as Claude Code sessions on your Claude account (moshpit calls it the seat). Sign in with the `claude` command before you start moshpit. moshpit never asks for or stores your login.
 - **GitHub or GitLab:** not needed to try moshpit. A token is only for posting reviews on pull requests, and a deploy key only for pushing branches. Both are optional. The forge and push settings are in `integrations.yaml`, and the token is in a file under `~/.moshpit/forge/` (see Integrations). Without them nothing is posted or pushed.
 
-The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`.
+The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`. Its folder is the data dir: `integrations.yaml`, `read-programs.json`, handoff notes, test logs and evidence are there too. Agents and project commands cannot read it, or `~/.moshpit`.
 
-Each agent run gets its own temporary folder (`TMPDIR`) under `<data dir>-scratch` (by default `~/.moshpit-scratch`). moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep the data dir near the top of your home.
+Each agent run gets its own temporary folder (`TMPDIR`) under `~/.moshpit-scratch`, wherever the database is. moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep your home folder's path short. The shell of a read-only role is kept in `~/.moshpit-shell`, which stays.
 
-The runs of one task share one uv cache under `<data dir>-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
+The runs of one task share one uv cache under `~/.moshpit-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
 
 Agent Bash reads only:
 
@@ -165,7 +165,7 @@ An approval with an exception is a decision too. A merge that touches files outs
 
 You review outcomes, not code. For every roadmap item, after its spec is approved:
 
-1. The `po-agent` writes Given/When/Then scenarios in `.moshpit/scenarios/<item>.md`. Each scenario names the spec criteria it covers. Criteria with no scenario are flagged. A spec gate (`kind: scenarios`) asks you to approve them. A rejection note goes back to the po-agent, not to the planner.
+1. The `po-agent` writes Given/When/Then scenarios in `.moshpit/scenarios/<item>.md`. Each scenario names the spec criteria it covers. Criteria with no scenario are flagged. A spec gate (`kind: scenarios`) asks you to approve them. A rejection note goes back to the po-agent, not to the planner. A po-agent run that saves nothing is restarted up to three times, and three refused starts end the retries. A po-agent you stopped waits until you start it. The item on the Outcomes screen says why nothing is being written, and its Try again button (this computer only) starts the po-agent again. A note or an answer for the planner is kept until a planner has it.
 2. On approval moshpit creates a task for the `test-agent`. It owns `tests/acceptance/<item>/` and writes one test per scenario, named after the scenario id (`test_s1_...`), with Playwright or, where there is no UI, httpx.
 3. A builder task of the item cannot be merged until those tests exist. Its merge check then runs them, and a failing scenario fails the check. Builders may not change scenarios or acceptance tests (a merge blocker).
 4. Traces, screenshots and videos are kept per scenario in `<data dir>/evidence/<project>/<item>/<scenario>/<run>/`: the newest run and every failing run.
