@@ -166,6 +166,7 @@ CREATE TABLE IF NOT EXISTS run (
   id TEXT NOT NULL,
   uid TEXT NOT NULL UNIQUE,
   agent_id TEXT NOT NULL,
+  task_id TEXT,  -- the task the run was started for (schema 36); NULL: a run without a task, or not known
   mode TEXT NOT NULL CHECK (mode IN ('plan','build')),
   status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','finished','failed','interrupted')),
   session_id TEXT,
