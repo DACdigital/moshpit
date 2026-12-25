@@ -31,7 +31,10 @@ class Flow:
     """The part of the flow a run end reaches: what the lead is told."""
 
     def __init__(self):
-        self.told = []
+        self.told, self.failed = [], []
+
+    def on_run_failed(self, pid, agent_id, run_id, reason):
+        self.failed.append(reason)
 
     def _later(self, fn, *args):
         fn(*args)
@@ -227,6 +230,7 @@ def test_a_run_silent_for_30_minutes_is_stopped_and_the_lead_told_once(env):
     assert agent["status"] == "failed" and "no sign of life since" in agent["step"]
     assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] == "stuck"
     assert [t for t, _ in flow.told] == [tid] and "no sign of life since" in flow.told[0][1]
+    assert flow.failed == ["the run showed no sign of life"]  # what a failed try says
 
 
 def test_a_persons_stop_is_not_reported_as_silent(env):

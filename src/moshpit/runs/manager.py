@@ -2637,7 +2637,8 @@ class RunManager:
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
         if status == "failed":
-            self._count_failed_run(live.project_id, live.agent_id, live.run_id, f"the run {reason}")
+            said = "showed no sign of life" if reason == "silent" else reason
+            self._count_failed_run(live.project_id, live.agent_id, live.run_id, f"the run {said}")
         if reason == "crashed" and not live.began and live.task_id and not live.shadow:
             await self._stick_failed_start(live)  # the worker never spoke: a failed start, not a run's crash
         if reason == "silent" and live.task_id and live.role_id != "reviewer" and not live.shadow:
