@@ -1812,6 +1812,7 @@ class RunManager:
         else:
             self._event(e.project_id, e.run_id, "error", {"kind": kind, "message": message})
             self._set_agent(e.project_id, e.agent_id, status="paused" if kind == "auth" else "failed", step=message)
+        self._count_failed_run(e.project_id, e.agent_id, e.run_id, f"the run did not start ({kind})")
 
     def _seat(self, c, agent: dict) -> Seat:
         """The seat of a run: the agent's own, else the project owner's (never the ambient login of the server)."""
@@ -2253,7 +2254,8 @@ class RunManager:
     async def _on_turn_end(self, live: _Live, d: dict) -> None:
         live.turn_active = False
         # Read only here and cleared by the next send: this handler runs again when the database is busy.
-        finishes = not (live.cut_by_person or live.exit_reason or live.asks or d.get("is_error"))
+        settled = not (live.cut_by_person or live.exit_reason or live.asks)  # the turn ended on its own, no question
+        failed = bool(d.get("is_error"))
         ctx = d.get("context")
         if ctx:
             live.context_fraction = ctx["fraction"]
@@ -2278,7 +2280,7 @@ class RunManager:
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
             await self.adapter.stop(live.run_handle, "completed")
-            self._design_turn_over(live, finishes)
+            self._design_turn_over(live, settled, failed)
             return
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
@@ -2316,13 +2318,21 @@ class RunManager:
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
             return
-        self._design_turn_over(live, finishes)
+        self._design_turn_over(live, settled, failed)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
-    def _design_turn_over(self, live: _Live, finishes: bool) -> None:
-        if finishes and live.role_id == "designer" and self.flow:
-            self.flow.on_design_turn_end(live.project_id, live.run_id)
+    def _design_turn_over(self, live: _Live, settled: bool, failed: bool) -> None:
+        if settled and not live.po_wait and live.role_id == "designer" and self.flow:
+            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed)
+
+    def _count_failed_run(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
+        """Tell the flow about a run that crashed or did not start. Never raises: ending the run matters more."""
+        if self.flow:
+            try:
+                self.flow.on_run_failed(pid, agent_id, run_id, reason)
+            except Exception:
+                log.exception("failed run %s of %s was not counted", run_id, agent_id)
 
     def watch_done(self, live: _Live) -> None:
         """After done the run ends at its turn end. If no turn end comes (the CLI kept a run "running" for
@@ -2405,6 +2415,8 @@ class RunManager:
                 break
             except sqlite3.OperationalError:
                 await asyncio.sleep(self.db_retry_s * (attempt + 1))
+        if status == "failed":
+            self._count_failed_run(live.project_id, live.agent_id, live.run_id, f"the run {reason}")
         if reason == "crashed" and not live.began and live.task_id and not live.shadow:
             await self._stick_failed_start(live)  # the worker never spoke: a failed start, not a run's crash
         try:
@@ -2419,11 +2431,14 @@ class RunManager:
                 self._lead_exited(live, live.successor, "crashed")
         elif reason == "handoff":
             try:
-                await self._handoff_run(live)
+                if await self._handoff_run(live) is None:
+                    self._count_failed_run(live.project_id, live.agent_id, live.run_id, "the fresh run did not start")
             except Exception as ex:  # no fresh session: say so once, with the scrubbed reason, never the raw text
                 if getattr(ex, "code", None) == "START_STOPPED":
                     self._set_agent(live.project_id, live.agent_id, status="stopped", step=None)
                 self._event(live, None, "error", {"kind": "handoff", "message": _start_failure(ex)})
+                if getattr(ex, "code", None) != "START_STOPPED":
+                    self._count_failed_run(live.project_id, live.agent_id, live.run_id, "the fresh run did not start")
             finally:  # no new run took the messages (gate denied, note or enqueue failed): report them
                 self._report_undelivered(live)
         elif live.lead and status == "failed" and not live.shadow and not old and not self._old_is_stopping(live):
