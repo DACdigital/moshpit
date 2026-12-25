@@ -417,8 +417,8 @@ def test_a_lead_that_does_not_take_the_notice_leaves_a_row(auto):
     assert told(f) == []
 
 
-def unfinished_give_up(f):
-    """The designer saved a screen but never finished, three times."""
+def unfinished(f):
+    """The designer saved a screen but never finished."""
     script = f.sdk.behavior
 
     async def crashes(client, text):
@@ -427,6 +427,11 @@ def unfinished_give_up(f):
 
     f.sdk.behavior = crashes
     finished(f)
+
+
+def unfinished_give_up(f):
+    """The same three times, and moshpit gave up."""
+    unfinished(f)
     failed_tries(f, 3)
     advance(f)
     assert [s for s, _ in rows(f, "autopilot gave up")] == ["design"]
@@ -473,3 +478,12 @@ def test_after_a_persons_approve_it_does_not_give_up_again(auto, then):
     advance(f)
     assert len(rows(f, "autopilot gave up")) == 1
     assert len(told(f)) == 1
+
+
+def test_an_approve_before_it_gave_up_is_not_followed_by_a_give_up(auto):
+    f = auto
+    unfinished(f)
+    failed_tries(f, 3)
+    f.ok(f.post("/design/approve"), 201)
+    advance(f)
+    assert rows(f, "autopilot gave up") == []
