@@ -65,7 +65,7 @@ def test_an_approved_commit_is_merged_when_the_folder_is_gone_since(t):
 
     done = t.f.ok(t.f.decide(gate["id"]))
 
-    assert done["effects"]["merge"]["ok"], done["effects"]["merge"]
+    assert done["effects"]["merge"]["outcome"] == "merged", done["effects"]["merge"]
     run_git(t.f.repo, "merge-base", "--is-ancestor", head, "main")
 
 
@@ -75,9 +75,10 @@ def test_a_merge_removes_the_task_folder_and_the_refs_kept_for_it(t):
 
     done = t.f.ok(t.f.decide(t.gate()["id"]))
 
-    assert done["effects"]["merge"]["ok"], done["effects"]["merge"]
+    assert done["effects"]["merge"]["outcome"] == "merged", done["effects"]["merge"]
     assert not t.folder.exists() and t.f.task(t.id)["worktree_path"] is None
-    assert [kept(t, k) for k in ("replaced", "base", "kept")] == ["", "", ""]
+    assert [kept(t, k) for k in ("base", "kept")] == ["", ""]
+    t.f.until(lambda: not kept(t), "the old tips are dropped")
     assert run_git(t.f.repo, "branch", "--list", f"task/{t.id}") == ""
 
 
@@ -100,3 +101,14 @@ def test_a_run_that_ends_after_the_cancel_takes_nothing_over(t):
     t.f.c.portal.call(t.flow._push_task, "demo", t.id, "A-05.1")
 
     assert t.in_project() == head and kept(t) == ""
+
+
+def test_a_drop_that_fails_does_not_stop_the_next_one(t):
+    rewrite(t)
+    bus = t.f.c.app.state.bus
+    gone = {"project_id": "no-such-project", "run_id": None, "kind": "task", "task_id": "T-1", "status": "done"}
+
+    t.f.c.portal.call(bus.publish, gone)
+    t.f.ok(t.f.post(f"/tasks/{t.id}/transition", {"to": "cancelled"}))
+
+    t.f.until(lambda: not kept(t), "the old tips are dropped")

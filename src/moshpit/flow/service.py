@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import threading
 from collections import defaultdict
@@ -40,6 +41,7 @@ ACCEPTED_KEPT = "the accepted design file is kept but not committed"
 
 MAX_TEST_FAILURES = 3
 REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the review",
+                "TASK_FOLDER_GONE": "Then retry the review",  # the refusal itself says what can be done
                 "NO_AGENT": "Add an active reviewer agent to the crew",
                 "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
                 "COMMAND_UNUSABLE": "Then retry the review",
@@ -2443,10 +2445,19 @@ class FlowService:
         self._later(self._at_merge_gate, pid, tid)
         return res.approval
 
-    def _take_over(self, c, p: dict, tid: str) -> None:
-        """The task's branch in the project repo, up to date, before a step that reads it (`flow/takeover.py`)."""
-        if takeover.has_own_folder(p, tid):
+    def _take_over(self, c, p: dict, tid: str, *, gone_ok: bool = False) -> None:
+        """The task's branch in the project repo, up to date, before a step that reads it (`flow/takeover.py`).
+        A task folder that is gone stops the step, except with `gone_ok`: the step reads a commit the project has."""
+        if not takeover.has_own_folder(p, tid):
+            return
+        folder = takeover.folder_of(p, tid)
+        if folder.is_dir():
             takeover.bring_up_to_date(c, self.bus, p, tid, data_dir=self.get_mgr().data_dir)
+        elif not gone_ok:
+            raise GateError(409, "TASK_FOLDER_GONE", f"task {tid}: its task folder "
+                            f"{os.path.relpath(folder, p['repo_path'])} is gone. Commits made there after the last "
+                            f"take-over are lost with it; the earlier ones are on branch task/{tid}. Put the folder "
+                            "back, or cancel the task (its branch is kept)")
 
     def ask_merge(self, c, pid: str, tid: str) -> dict:
         """`request_merge` for a person."""
@@ -2467,7 +2478,7 @@ class FlowService:
         commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"]) if approved else None
         try:
             if approved:
-                self._take_over(c, self.project(c, pid), tid)
+                self._take_over(c, self.project(c, pid), tid, gone_ok=True)  # the approved commit is there
                 # read again: the card keeps a reason only with the commit the branch is at now
                 commit = approvals.branch_commit(self.project(c, pid)["repo_path"], gate["branch"])
                 if approvals.get(c, pid, gate["id"])["status"] != "approved":
@@ -2807,11 +2818,24 @@ class FlowService:
         while True:
             ev = await q.get()
             pid = ev.get("project_id")
+            if pid and ev.get("kind") == "task" and ev.get("status") in ("done", "cancelled"):
+                await self._drop_kept_tips(pid, ev["task_id"])
             if not pid or not self.advisor_auto:
                 continue
             if ev.get("kind") in ("task", "review") or (ev.get("kind") == "discovery" and ev.get("section")):
                 if pid not in due or due[pid].done():
                     due[pid] = asyncio.create_task(self._check_later(pid))
+
+    async def _drop_kept_tips(self, pid: str, tid: str) -> None:
+        """A task that is merged or cancelled keeps no old tips of its rewritten branch. Never raises."""
+        def drop() -> None:
+            with self.conn() as c:
+                repo = self.project(c, pid)["repo_path"]
+            takeover.drop_replaced(repo, tid)
+        try:
+            await asyncio.to_thread(drop)
+        except Exception as e:  # noqa: BLE001 - nobody awaits this step; the type only, the text may name a path
+            log.warning("the old tips of a task branch were not dropped: %s", type(e).__name__)
 
     async def _check_later(self, pid: str) -> None:
         await asyncio.sleep(self.watch_debounce_s)
