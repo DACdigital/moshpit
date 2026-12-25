@@ -82,6 +82,32 @@ def test_close_page_returns_when_the_page_does_not_answer(browser):  # noqa: F81
     assert page.is_closed()
 
 
+@pytest.mark.parametrize("own_context", [True, False], ids=["browser.new_page", "context.new_page"])
+def test_close_page_raises_a_stored_target_closed_error_and_closes_the_page(browser, own_context):  # noqa: F811
+    """Playwright raises an error stored by a callback from the next call, and `page.close()` reads a target-closed
+    one as "already closed": it is dropped, and a page of a context made by the test even stays open."""
+    from playwright._impl._errors import TargetClosedError
+
+    context = None if own_context else browser.new_context()
+    page = (context or browser).new_page()
+    try:
+        page._impl_obj._connection._error = TargetClosedError()  # what a failed callback leaves behind
+        with pytest.raises(TargetClosedError):
+            close_page(page)
+        assert page.is_closed()
+    finally:
+        (context or page).close()
+
+
+def test_close_page_fails_when_the_page_stays_open(browser, monkeypatch):  # noqa: F811
+    page = browser.new_page()
+    with monkeypatch.context() as patch:
+        patch.setattr(page, "close", lambda: None)
+        with pytest.raises(AssertionError):
+            close_page(page)
+    page.close()
+
+
 def routing_functions(tree: ast.Module) -> set[str]:
     """Names of the module's functions that add a route, directly or through another of its functions or a
     module-level table of them (a parametrize list counts: the decorator is part of the test)."""

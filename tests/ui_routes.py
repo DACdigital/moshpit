@@ -12,7 +12,13 @@ def close_page(page) -> None:
     no answer. Playwright has no public call that only mutes, hence `_impl_obj`."""
     for route_handler in page._impl_obj._routes:
         route_handler.stop("ignoreErrors")  # only sets a flag: nothing is sent to the browser
+    # An error stored by a callback is raised by the next call, and close() drops a "target closed" one: take it first.
+    connection = page._impl_obj._connection
+    error, connection._error = connection._error, None
     page.close()
+    assert page.is_closed()
+    if error:
+        raise error
 
 
 def pump(page):
