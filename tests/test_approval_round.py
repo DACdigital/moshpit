@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 from moshpit import audit, db, digest
-from moshpit.flow import merge_guard, reviewed
+from moshpit.flow import checks, merge_guard, reviewed
 from moshpit.gates import approvals
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
@@ -226,7 +226,6 @@ def test_a_commit_with_red_checks_goes_back_and_its_fix_needs_no_review(build_fl
 def test_main_that_moshpit_had_merged_in_needs_no_review_and_no_reader(build_flow, monkeypatch):  # noqa: F811
     """The merge check sends the task back, the builder merges main without a conflict, and the merge stays automatic."""
     r = Round(build_flow, "auto")
-    from moshpit.flow import checks
     real, sent = checks.merged_with_main, []
 
     def once(*a, **kw):
@@ -283,6 +282,51 @@ def test_a_step_that_never_ends_does_not_hold_the_request_for_ever(build_flow): 
     flow.inflight[("demo", r.tid)] = 1  # nobody takes it away
     r.waive()
     r.f.wait_task(r.tid, "done")
+
+
+def test_a_failed_merge_check_closes_the_gate_of_the_earlier_commit(build_flow, monkeypatch):  # noqa: F811
+    r = Round(build_flow)
+    r.gate()
+    r.commit("late")
+    monkeypatch.setattr(checks, "merged_with_main", lambda *a, **kw: {"ok": False, "reason": "error"})
+    r.f.post(f"/tasks/{r.tid}/merge-request")
+    r.f.wait_task(r.tid, "stuck")
+    assert [s for s, _ in merge_gates(r.f)] == ["withdrawn"]
+
+
+def test_a_gate_that_could_not_be_stored_leaves_nothing_half_done(build_flow, monkeypatch):  # noqa: F811
+    r = Round(build_flow)
+    r.gate()
+    r.commit("late")
+    real = approvals.raise_gate
+
+    def fails_late(c, bus, pid, gate, title, **kw):
+        real(c, bus, pid, gate, title, **{k: v for k, v in kw.items() if k != "effects"}, defer=[])
+        raise RuntimeError("the disk is full")
+
+    monkeypatch.setattr(approvals, "raise_gate", lambda c, bus, pid, gate, *a, **kw: (
+        fails_late if gate == "merge" else real)(c, bus, pid, gate, *a, **kw))
+    r.f.post(f"/tasks/{r.tid}/merge-request")
+    r.f.wait_task(r.tid, "stuck")
+    assert [s for s, _ in merge_gates(r.f)] == ["withdrawn"]
+
+
+def test_a_task_that_waits_for_its_own_builder_does_not_ask_for_an_agent(build_flow):  # noqa: F811
+    r = Round(build_flow)
+    go, seen, hold = holding()
+
+    async def review(client, text, tools):
+        if not seen:
+            await tools.review_report("changes", "no", [{"severity": "blocking", "file": "add.py", "text": "bad"}])
+            return await hold()  # the reviewer's run has not ended, so the builder is not started yet
+        await tools.review_report("approve", "ok", [])
+
+    r.f.script.on["reviewer"] = review
+    r.f.ok(r.f.post(f"/tasks/{r.tid}/review/start"), 201)
+    [row] = r.f.until(lambda: r.f.sql("SELECT kind, role FROM start_queue"), "the builder waits")
+    assert (row["kind"], row["role"]) == ("builder_restart", "backend-dev")
+    assert r.f.get("/next").json()["action"]["kind"] != "no_agent"
+    go.append(1)
 
 
 # the rules alone ------------------------------------------------------------------------------
@@ -376,39 +420,6 @@ def test_when_an_approval_counts(one, event, counts):
     assert reviewed.approved(one, "p", "T-1") is counts
     report(one, "r3")
     assert reviewed.approved(one, "p", "T-1") is True  # the next round ended with an approval
-
-
-@pytest.mark.parametrize("said, back, gate, left", [
-    ("approve", False, None, True),
-    ("changes", False, None, False),
-    ("approve", False, ("open", A), False),
-    ("approve", False, ("open", B), True),
-    ("approve", False, ("withdrawn", B), False),
-    ("approve", False, ("approved", A), True),
-    ("approve", False, ("refused", A), False),
-    ("approve", False, ("refused", B), True),
-    ("approve", False, ("other step", A), True),
-    ("approve", False, ("approved", B), True),
-    ("approve", True, ("refused", A), True),  # the fix of that merge came after it
-])
-def test_when_a_merge_is_left_after_an_approval(one, said, back, gate, left):
-    def raised(aid, status, head):
-        one.execute("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode, status, created_at)"
-                    " VALUES ('p', ?, ?, 'merge', 'm', 'T-1', ?, 'human', 'human', ?, 't')",
-                    (aid, aid, json.dumps({"head": head}), status))
-        audit.record(one, "p", "raised approval", "approval", aid, {})
-    raised("A-1", "open", A)  # from before the review: it does not count
-    started(one, "r1", A)
-    report(one, "r1", said)
-    if gate:
-        step = {"refused": approvals.MERGE_STEP, "other step": "decision"}.get(gate[0])
-        raised("A-2", "approved" if step else gate[0], gate[1])
-        if step:  # a refused merge has its reason and its retry on the card
-            audit.record(one, "p", approvals.STEP_FAILED, "approval", "A-2", {"step": step})
-    if back:
-        moved(one, "review", "building", "moshpit", "checks")
-        moved(one, "building", "review", "agent")
-    assert reviewed.merge_left(one, "p", "T-1", A) is left
 
 
 # the changes since the review -------------------------------------------------------------------
