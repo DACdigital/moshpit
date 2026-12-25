@@ -1,10 +1,10 @@
 """An agent proposes a new role, or a new definition of one. The `role` gate decides.
 
-`proposal` checks the definition and writes nothing. A role with more tools or budget than the proposing agent's own role
-needs a person, whatever the gate rules and the autonomy mode say."""
+`proposal` checks the definition and writes nothing. A role with more than the proposing agent's own role, or than it has now, needs a person, whatever the gate rules and the autonomy mode say."""
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 from importlib import resources
@@ -46,7 +46,9 @@ def _render(role: RoleDef) -> str:
 
 
 def _parse(text: str) -> RoleDef:
-    """The role in this file text, read the way the loader reads it."""
+    """The role in this file text, read the way the loader reads it. ValueError and others when it is damaged."""
+    if not text.startswith("---"):
+        raise ValueError("no front matter")
     parts = text.split("---", 2)
     meta = yaml.safe_load(parts[1])
     return RoleDef(**meta, prompt=parts[2].strip())
@@ -77,27 +79,46 @@ def _rule_sets_exist(conn: sqlite3.Connection, pid: str, role: RoleDef) -> None:
         raise _bad(f"unknown rule set: {', '.join(missing)}")  # the whole project would fail to load
 
 
+def _from_row(row: sqlite3.Row) -> RoleDef:
+    """The role as the database holds it: what the agents run."""
+    stored = ("avatar_family", "tools", "mcp_servers", "budget", "rule_sets", "context", "gates")
+    plain = ("id", "name", "label", "band_name", "status", "created_by", "worker", "model", "purpose", "mode", "prompt")
+    return RoleDef(**{k: row[k] for k in plain}, **{k: json.loads(row[k]) for k in stored})
+
+
+def _more(role: RoleDef, than: RoleDef, who: str) -> list[str]:
+    """What `role` may do that `than` may not."""
+    why = []
+    if more := sorted(set(role.tools.allow) - set(than.tools.allow)):
+        why.append(f"allows tools {who} does not have: {', '.join(more)}")
+    if dropped := sorted(set(than.tools.deny) - set(role.tools.deny)):
+        why.append(f"drops deny rules of {who}: {', '.join(dropped)}")
+    if dropped := sorted(set(than.rule_sets) - set(role.rule_sets)):
+        why.append(f"drops rule sets of {who}: {', '.join(dropped)}")
+    if more := sorted(set(role.mcp_servers) - set(than.mcp_servers)):
+        why.append(f"adds MCP servers {who} does not have: {', '.join(more)}")
+    if role.mode == "build" and than.mode != "build":
+        why.append(f"builds, {who} only plans")
+    mine = {**than.budget.model_dump(), "max_sessions_per_task": than.context.max_sessions_per_task}
+    theirs = {**role.budget.model_dump(), "max_sessions_per_task": role.context.max_sessions_per_task}
+    for key, value in theirs.items():  # no limit is the most there is
+        if mine[key] is not None and (value is None or value > mine[key]):
+            why.append(f"raises {key} of {who} from {mine[key]:g} to {'no limit' if value is None else f'{value:g}'}")
+    return why
+
+
 def needs_person(conn: sqlite3.Connection, pid: str, agent_id: str, role: RoleDef) -> list[str]:
     """Why only a person may approve this role for this proposing agent; empty when the gate rules decide."""
     own = conn.execute("SELECT r.* FROM agent a JOIN role r ON r.project_id = a.project_id AND r.id = a.role_id"
                        " WHERE a.project_id = ? AND a.id = ?", (pid, agent_id)).fetchone()
     if not own:
         return ["the proposing agent has no role to compare with"]
-    tools, budget = json.loads(own["tools"]), json.loads(own["budget"])
-    why = []
-    if more := sorted(set(role.tools.allow) - set(tools.get("allow", []))):
-        why.append(f"allows tools the proposer does not have: {', '.join(more)}")
-    if dropped := sorted(set(tools.get("deny", [])) - set(role.tools.deny)):
-        why.append(f"drops deny rules of the proposer: {', '.join(dropped)}")
-    if more := sorted(set(role.mcp_servers) - set(json.loads(own["mcp_servers"]))):
-        why.append(f"adds MCP servers: {', '.join(more)}")
-    if role.mode == "build" and own["mode"] != "build":
-        why.append("builds, the proposer only plans")
-    mine = {**budget, "max_sessions_per_task": json.loads(own["context"]).get("max_sessions_per_task", 3)}
-    theirs = {**role.budget.model_dump(), "max_sessions_per_task": role.context.max_sessions_per_task}
-    for key, value in theirs.items():  # no limit is the most there is
-        if mine.get(key) is not None and (value is None or value > mine[key]):
-            why.append(f"raises {key} from {mine[key]} to {'no limit' if value is None else value}")
+    why = _more(role, _from_row(own), "the proposer")
+    if row := conn.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, role.id)).fetchone():
+        now = _from_row(row)  # a change: also against the role itself, so two small steps gain nothing
+        why += _more(role, now, "the role now")
+        if now.status != "active":
+            why.append(f"makes a {now.status} role active")
     lead = conn.execute("SELECT lead_role FROM project WHERE id = ?", (pid,)).fetchone()[0]
     shipped = {f.name.removesuffix(".md") for f in resources.files("moshpit").joinpath("template", "default", "roles").iterdir()}
     if role.id == lead or role.id in shipped:
@@ -105,11 +126,38 @@ def needs_person(conn: sqlite3.Connection, pid: str, agent_id: str, role: RoleDe
     return why
 
 
+def _current(conn: sqlite3.Connection, pid: str, oid: str, text: str | None) -> RoleDef | None:
+    """The role in the file, only when the database holds the same: else an approval would also bring in settings that
+    the difference does not show."""
+    try:
+        file = None if text is None else _parse(text)
+    except (IndexError, TypeError, ValueError, yaml.YAMLError):
+        raise GateError(409, "ROLE_UNREADABLE", f"{_rel(oid)} is damaged. Repair it in the project repo.") from None
+    row = conn.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, oid)).fetchone()
+    seen = None if file is None else file.model_copy(update={"eval_command": None, "prompt": prompt_edit._lines(file.prompt)})
+    held = None if row is None else _from_row(row)
+    if seen != (held and held.model_copy(update={"prompt": prompt_edit._lines(held.prompt)})):
+        raise GateError(409, "ROLE_NOT_SYNCED", f"{_rel(oid)} and the loaded role differ. A person has to sync the "
+                                                "project first.")
+    return file
+
+
+def _limits(role: RoleDef) -> None:
+    """A run reads a limit of 0 as none, so a limit is a number above 0 or is left out."""
+    limits = {**role.budget.model_dump(), "max_sessions_per_task": role.context.max_sessions_per_task}
+    for key, value in limits.items():
+        if value is not None and not (math.isfinite(value) and value > 0):
+            raise _bad(f"{key}: give a number above 0, or leave it out")
+    for key in ("warn_at", "handoff_at"):  # a part of the context window
+        if not 0 < getattr(role.context, key) <= 1:
+            raise _bad(f"{key}: give a number above 0 and at most 1")
+
+
 def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str, Any]) -> dict[str, Any]:
     """A checked role for the payload of a `role` gate. Writes nothing. For a role that exists, the given fields
     replace its fields. `base` is the hash of the file the proposal was made for."""
     project = prompt_edit._project(conn, pid)
-    own = conn.execute("SELECT r.tools, r.budget FROM agent a JOIN role r ON r.project_id = a.project_id AND"
+    own = conn.execute("SELECT r.tools, r.budget, r.rule_sets FROM agent a JOIN role r ON r.project_id = a.project_id AND"
                        " r.id = a.role_id WHERE a.project_id = ? AND a.id = ?", (pid, agent_id)).fetchone()
     if not own:
         raise GateError(404, "AGENT_NOT_FOUND", f"agent '{agent_id}' not found")
@@ -121,15 +169,17 @@ def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str
     with REPO_LOCK:
         prompt_edit._on_main(project)
         old = _committed(Path(project["repo_path"]), oid)
-    if old is None:
+    current = _current(conn, pid, oid, old)
+    if current is None:
         now: dict[str, Any] = {
             "name": oid, "label": oid.upper(), "model": "sonnet", "budget": json.loads(own["budget"]),
             "avatar_family": {"base": "shield", "color": "cyan", "glyph": "server"},
             "tools": {"allow": [], "deny": json.loads(own["tools"]).get("deny", [])},
+            "rule_sets": json.loads(own["rule_sets"]),
             "created_by": f"agent:{agent_id}"}
         before: dict[str, Any] = {}
     else:
-        now = before = _parse(old).model_dump(exclude_none=True)
+        now = before = current.model_dump(exclude_none=True)
     for key in KEPT:
         if key in fields and fields[key] != before.get(key, {} if key == "gates" else None):
             raise _bad(f"{key}: an agent cannot set it; a person writes it in {_rel(oid)}")
@@ -139,6 +189,7 @@ def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str
     except ValidationError as e:
         raise _bad("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())[:500]) from None
     _rule_sets_exist(conn, pid, role)
+    _limits(role)
     role = role.model_copy(update={"prompt": prompt_edit._lines(role.prompt)})
     text = _render(role)
     if not role.prompt:
@@ -150,7 +201,7 @@ def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str
         raise _bad(why)
     if _parse(text) != role:  # for example `---` inside a value: the loader would read another role
         raise _bad("the file would not read back as proposed; take `---` out of the settings")
-    shown = "" if old is None else _render(_parse(old))  # so the difference holds real changes only
+    shown = "" if current is None else _render(current)  # so the difference holds real changes only
     if text == shown:
         raise GateError(409, "ROLE_SAME", "The role is already like this.")
     return {"id": oid, "text": text, "base": None if old is None else hashlib.sha256(old.encode()).hexdigest(),
