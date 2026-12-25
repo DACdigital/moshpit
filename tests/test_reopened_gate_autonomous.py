@@ -83,6 +83,15 @@ def test_a_person_still_decides(build_flow, autonomy, late_commit):
     assert _reopened(f, a)["mode"] == "human"
 
 
+def test_in_supervised_mode_a_lead_rule_does_not_get_a_gate_raised_again(build_flow):
+    f = build_flow
+    tid, a = _gate(f, "supervised")
+    _set(f, "UPDATE gate_rule SET mode = 'lead' WHERE project_id = 'demo' AND gate = 'merge'")
+    _owns(f, tid, "other.py")
+    f.decide(a["id"])
+    assert _reopened(f, a)["mode"] == "human"
+
+
 def test_a_deny_rule_added_meanwhile_stops_the_new_gate(build_flow):
     f = build_flow
     tid, a = _gate(f)
