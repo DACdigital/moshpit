@@ -381,3 +381,73 @@ def test_it_waits_for_the_project_lock(auto):
 
     assert f.c.portal.call(both) is False
     assert designers(f) == 1
+
+
+def test_a_project_past_design_gets_no_design_give_up(auto):
+    f = auto
+    failed_tries(f, 3)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+        c.commit()
+    advance(f)
+    assert rows(f, "autopilot gave up") == []
+
+
+def test_a_design_phase_without_a_gate_stops_at_once(auto):
+    f = auto
+    finished(f)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE phase SET exit_gate = 'none' WHERE project_id = 'demo' AND id = 'design'")
+        c.commit()
+    advance(f)
+    assert [(s, d["tries"]) for s, d in rows(f, "autopilot gave up")] == [("design_gate", 0)]
+
+
+def test_a_lead_that_does_not_take_the_notice_leaves_a_row(auto):
+    f = auto
+    mgr = f.c.app.state.runs
+    f.c.portal.call(mgr.start_lead, "demo", "hello")
+    f.until(lambda: f.sql("SELECT 1 FROM agent WHERE role_id = 'lead' AND status = 'waiting'"), "lead idle")
+    mgr.seats.setdefault("default", {"windows": {}})["paused_until"] = 4_000_000_000
+    f.c.app.state.flow.max_tries = 3
+    failed_tries(f, 3)
+    advance(f)
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'autopilot notice failed'"), "row")
+    assert told(f) == []
+
+
+def unfinished_give_up(f):
+    """The designer saved a screen but never finished, three times."""
+    finished(f)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("DELETE FROM audit_event WHERE action = 'design version finished'")
+        c.commit()
+    failed_tries(f, 3)
+    advance(f)
+    assert [s for s, _ in rows(f, "autopilot gave up")] == ["design"]
+
+
+def test_a_persons_approve_clears_a_design_give_up(auto):
+    f = auto
+    unfinished_give_up(f)
+    f.ok(f.post("/design/approve"), 201)
+    assert rows(f, "autopilot give-up cleared") == [("design", {})]
+
+
+def refuse_the_gate(f, mode="deny"):
+    with f.c.app.state.flow.conn() as c:
+        set_rules(c, "demo", ("phase", mode, None, None), autonomy="autonomous")
+
+
+def test_a_refused_approve_clears_nothing_and_the_lead_is_told_once(auto):
+    f = auto
+    finished(f)
+    refuse_the_gate(f)
+    advance(f)
+    assert f.ok(f.post("/design/approve"), 201)["outcome"] == "denied"
+    advance(f)
+    assert len(rows(f, "autopilot gave up")) == 1
+    assert rows(f, "autopilot give-up cleared") == []
+    f.until(lambda: told(f), "lead told")
+    assert len(told(f)) == 1
+    assert "approve the design or ask for changes" in told(f)[0]
