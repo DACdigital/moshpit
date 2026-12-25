@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import db
+from moshpit.runs.manager import RunManager
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, wait_for_frame
 from tests.waiting import until
@@ -641,3 +642,25 @@ def test_a_failed_refresh_shows_not_updating_until_the_next_good_one(run_server,
     finally:
         close_page(page)
         ctx.close()
+
+
+@pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_a_run_that_waits_for_a_message_is_idle_on_its_page_and_in_the_list(run_server, browser, tmp_path,
+                                                                            monkeypatch, viewport):
+    monkeypatch.setattr(RunManager, "run_state", lambda self, pid, run_id: "running" if run_id == "R-slow" else None)
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        conn.execute("UPDATE agent SET status = 'waiting', step = 'idle' WHERE project_id = ? AND role_id = 'analyst'",
+                     (DEMO_ID,))
+        conn.commit()
+    finally:
+        conn.close()
+    page = browser.new_page(viewport=viewport)
+    try:
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
+        page.locator("dt:text-is('State') + dd", has_text="idle").wait_for()
+        page.goto(f"{run_server}/#/p/{DEMO_ID}/runs")
+        page.get_by_role("row", name=re.compile("R-slow")).locator(".pill", has_text="idle").wait_for()
+    finally:
+        close_page(page)
+
