@@ -300,5 +300,6 @@ def test_the_time_figures_are_extra_columns(browser, base_url):
         page.wait_for_selector("table.cmp tbody td:text-is('50 min')")
         assert cells(0) == ["n/a"] * 5
         assert cells(1) == ["50 min", "0 s", "n/a (0 tasks)", "n/a (0 tasks)", "0 / 0"]
+        assert page.get_by_text("A task counts in the period it was marked done").is_visible()
     finally:
         ctx.close()

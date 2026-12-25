@@ -14,6 +14,9 @@ from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixt
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.waiting import until
 
+NOTE = ("A task counts in the period it was marked done, with all its agent time, for every agent who worked on it, so "
+        "the agents' task counts can add up to more than the crew's, which counts each task once.")
+
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
 
 
@@ -69,6 +72,7 @@ def test_the_time_screen_shows_the_crew_its_agents_and_the_change(browser, base_
         page.wait_for_selector("table[aria-label='By activity'] td:text-is('1 h 30 min')")
         assert texts(page, "By activity", "tbody tr:first-child") == ["Agent hours", "1 h 30 min", "−30 min"]
         rows = page.locator("table[aria-label='Agents'] tbody tr")
+        assert page.get_by_text(NOTE).is_visible()
         assert [rows.nth(i).locator("td").nth(1).text_content() for i in range(rows.count())] == ["1 h 0 min", "30 min"]
         assert texts(page, "Agents", "tfoot tr")[1] == "1 h 30 min"
         assert texts(page, "Agents", "tbody tr:first-child")[-1] == "n/a (0 tasks)"
@@ -101,6 +105,7 @@ def test_the_agent_dialog_shows_its_time(browser, base_url, size):  # noqa: F811
         page.get_by_role("button", name="Garage Gus").click()
         box = page.get_by_role("dialog").locator("section[aria-label='Time']")
         box.locator("dt:text-is('Agent hours') + dd:text-is('3 h 0 min')").wait_for()
+        assert box.get_by_text(NOTE).is_visible()
         assert box.locator("dt:text-is('Tokens in') + dd").text_content() == "n/a"
         assert box.locator("dt:text-is('First-review approvals') + dd").text_content() == "n/a (0 tasks)"
         box.get_by_label("Time period").select_option("24h")

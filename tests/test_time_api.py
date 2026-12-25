@@ -165,3 +165,19 @@ def test_an_agent_has_its_review_rounds_first_approvals_and_tokens(client):
     assert (mine["tokens_in"], mine["tokens_out"]) == (107, 23)
     theirs = agents["A-07"]  # a reviewer builds nothing, and nothing recorded its tokens
     assert (theirs["reviewed_tasks"], theirs["review_rounds"], theirs["first_pass"], theirs["tokens_in"]) == (0, None, None, None)
+
+
+def test_a_done_task_is_in_the_row_of_every_agent_who_worked_on_it_also_before_the_period(client):
+    task(client, "T-1")
+    recent(client, "A-07.1", "A-07", 30, 600, task_id="T-1")  # before the period
+    recent(client, "A-05.1", "A-05", 2, 100, task_id="T-1")
+    add(client, "audit_event", uid="e", ts=(datetime.now(UTC) - timedelta(hours=1)).isoformat(), actor_type="human",
+        actor_id="h", action="changed task status", object_type="task", object_id="T-1", detail='{"to": "done"}',
+        created_at="t")
+    body = client.get("/v1/projects/demo/time?period=24h").json()
+    agents = {a["agent_id"]: a for a in body["agents"]}
+    assert (body["crew"]["tasks_done"], body["crew"]["median_task_seconds"]) == (1, 700)  # the task once
+    assert [(agents[a]["tasks_done"], agents[a]["median_task_seconds"]) for a in ("A-05", "A-07")] == [(1, 100), (1, 600)]
+    # hours are those of the period, and each belongs to one agent
+    assert (agents["A-05"]["run_seconds"], agents["A-07"]["run_seconds"], body["crew"]["run_seconds"]) == (100, 0, 100)
+    assert agents["A-07"]["name"]  # a row like any other
