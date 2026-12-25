@@ -47,7 +47,7 @@ export default function Home() {
                 {p.progress.label && <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>{p.progress.label}</div>}
               </div>
               <div className="stats">
-                <span title="Approvals waiting for you (backstage passes)"><Icon name="ticket" className="" /> <b>{p.pending_approvals}</b> waiting</span>
+                <span title="Approvals waiting for you (backstage passes)"><Icon name="ticket" className="" /> <b>{p.pending_approvals}</b> {p.pending_approvals === 1 ? 'approval waits' : 'approvals wait'} for you</span>
                 <span title="Agents now. Idle: its run waits for a message."><Icon name="zap" /> <b>{agentWords([p])}</b> · {p.agents_total} agents</span>
                 {split && <span title="Your share of the agent slots while other projects are busy too">{split}</span>}
               </div>
