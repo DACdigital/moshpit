@@ -1162,6 +1162,16 @@ def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: 
         return _spawn(argv, fixed_env("mirror", m, sc), sc, input, timeout, max_output)
 
 
+@contextlib.contextmanager
+def _own_gitdir() -> Iterator[Path]:
+    """A new, empty git folder of moshpit's own, removed afterwards."""
+    with _scratch_dir(None) as own:
+        for name in ("objects", "refs"):
+            make_dirs_under(own, (name,))
+        write_new_under(own, (), "HEAD", b"ref: refs/heads/main\n")
+        yield own
+
+
 def run_objects(repo: Path | str, *args: str, refs: Sequence[str] = (), timeout: float = 120,
                 max_output: int = MAX_OUTPUT) -> subprocess.CompletedProcess:
     """`git <args> <refs>` on the commits of a project's repo, on the host, with the allow list, env and limits of
@@ -1174,10 +1184,7 @@ def run_objects(repo: Path | str, *args: str, refs: Sequence[str] = (), timeout:
     require_git()
     objects = str(registered_gitdir(repo) / "objects")
     quoted = objects.replace("\\", "\\\\").replace('"', '\\"')  # quoted: a colon would end the path
-    with _scratch_dir(None) as sc, _scratch_dir(None) as own:
-        for name in ("objects", "refs"):
-            make_dirs_under(own, (name,))
-        write_new_under(own, (), "HEAD", b"ref: refs/heads/main\n")
+    with _scratch_dir(None) as sc, _own_gitdir() as own:
         env = {**fixed_env("mirror", own, sc), "GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{quoted}"'}
         return _spawn(argv, env, sc, None, timeout, max_output)
 
@@ -1380,24 +1387,28 @@ def fetch_import(mirror: Path | str, repo: Path | str, sha: str, dest: str, *, d
             os.close(fd)
 
 
-def fetch_to_project(mirror: Path | str, repo: Path | str, sha: str, *, timeout: float = 300) -> subprocess.CompletedProcess:
+def fetch_to_project(mirror: Path | str, repo: Path | str, sha: str, have: str, *,
+                     timeout: float = 300) -> subprocess.CompletedProcess:
     """Copy the commit `sha`, with all it needs, from the moshpit mirror into the project's main checkout. The only way from
-    the mirror to the project. Only objects are written, each one checked: no ref, no FETCH_HEAD, no file of the checkout.
-    Both sides run on the host: no agent can write in the mirror, and of the project's config no program runs. The caller
-    holds the mirror's lock. A failed copy is a non-zero return code. Raises ArgRefused, GitTooOld, MirrorRefused,
+    the mirror to the project. `have` is a commit the project has: what it holds is not sent again. Only objects are
+    written, each one checked: no ref, no FETCH_HEAD, no file of the checkout. Both sides run on the host: no agent can
+    write in the mirror, and the project's side runs in an empty git folder of moshpit's own, with the project's objects.
+    So the project's config does not count: it can neither start a program nor switch a check off. The caller holds the
+    mirror's lock. A failed copy is a non-zero return code. Raises ArgRefused, GitTooOld, MirrorRefused,
     AgentRepoRefused (`repo` is not a main checkout), RunnerTimeout and OutputTooLarge."""
     _limits(timeout, MAX_OUTPUT)
-    if not _SHA_RE.fullmatch(sha):
-        raise ArgRefused("a copy takes a full commit sha")
+    if not (_SHA_RE.fullmatch(sha) and _SHA_RE.fullmatch(have)):
+        raise ArgRefused("a copy takes full commit shas")
     require_git()
     source = check_mirror(mirror)
     try:
-        own = registered_gitdir(repo)
+        objects = registered_gitdir(repo) / "objects"
     except ValueError:  # its text holds host paths
         raise AgentRepoRefused from None
-    argv = ["git", *no_programs(repo), *fixed_options(("file",)), *_FSCK, "fetch", *_FETCH_FLAGS,
+    argv = ["git", "-c", "core.commitGraph=false", *fixed_options(("file",)), *_FSCK, "fetch", *_FETCH_FLAGS,
             "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", str(source), sha]
-    with _scratch_dir(None) as sc:
-        env = fixed_env("mirror", own, sc)
-        env.update(MOSHPIT_OFF="false", MOSHPIT_DIRTY="dirty")  # `no_programs` options read these
+    with _scratch_dir(None) as sc, _own_gitdir() as own:
+        make_dirs_under(own, ("refs", "heads"))
+        write_new_under(own, ("refs", "heads"), "main", f"{have}\n".encode())
+        env = {**fixed_env("mirror", own, sc), "GIT_OBJECT_DIRECTORY": str(objects)}
         return _spawn(argv, env, sc, None, timeout, MAX_OUTPUT)

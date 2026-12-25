@@ -1306,9 +1306,10 @@ class FlowService:
     async def _take_github_main(self, pid: str) -> None:
         def work() -> tuple[dict | None, bool]:
             with self.conn() as c:
-                before = github_main.note(c, pid)
-                out = github_main.take(c, self.project(c, pid), stopping=self._stopping)
-                return out, github_main.note(c, pid) != before
+                p = self.project(c, pid)
+                before = github_main.on_page(c, p)
+                out = github_main.take(c, p, stopping=self._stopping)
+                return out, github_main.on_page(c, p) != before
         async with self._push_locks[pid]:
             out, changed = await _in_daemon_thread(work)
         if out is None:

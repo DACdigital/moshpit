@@ -10,7 +10,7 @@ import yaml
 from moshpit import audit, db, push_scan
 from moshpit.flow import checks, hygiene, merge_guard, po, team_findings
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, head
+from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes, head
 from moshpit.gates import approvals, tasks
 from moshpit.privacy import scrub_paths, short_reason
 from moshpit.gates.errors import GateError
@@ -124,6 +124,17 @@ def refuse_credentials(repo: str, main_sha: str, sha: str, task: dict) -> None:
             "new title"))
 
 
+def only_a_person(repo: str, main_sha: str, sha: str, seen: merge_guard.Preview, worktree_dir: str) -> dict:
+    """What of this merge only a person may take, as the payload of a gate; {} when there is nothing. One list for a
+    merge of a task and for GitHub's main. No merge follows a conflict or a change of moshpit's own paths: those say
+    what is wrong, a gate would not, so the project setup is not read then."""
+    refused = seen.conflict or merge_guard.moshpit_paths(seen.changes, worktree_dir)
+    found = {"gates_changed": hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha)),
+             "dependency_files": hygiene.dependency_files(repo, main_sha, sha),
+             **({} if refused else merge_guard.config_changes(repo, main_sha, seen).payload())}
+    return {k: v for k, v in found.items() if v or k.startswith("config_")}
+
+
 def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_dir: str) -> str:
     """The commit to merge: the branch head, checked against the approved gate. Under REPO_LOCK, so the commit
     checked is the commit merged (the merge takes this id, not the branch name). The rules are recomputed here, not
@@ -133,13 +144,9 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
     sha = branch_sha(repo, task["branch"])
     main_sha = branch_sha(repo, main)  # an id: a tag named like the main branch must not stand in for it
     refuse_credentials(repo, main_sha, sha, task)  # first: the other refusals can open a new gate
-    rules = hygiene.display_keys(hygiene.gates_changed(repo, main_sha, sha))
-    deps = hygiene.dependency_files(repo, main_sha, sha)
-    seen = merge_guard.preview(repo, main_sha, sha)
-    # No merge follows a conflict or a change of moshpit's own paths: those say what is wrong, a new gate would not.
-    refused = seen.conflict or merge_guard.moshpit_paths(seen.changes, worktree_dir)
-    config = {} if refused else merge_guard.config_changes(repo, main_sha, seen).payload()
-    if (rules or deps or config) and approval["decider_kind"] != "human":
+    found = only_a_person(repo, main_sha, sha, merge_guard.preview(repo, main_sha, sha), worktree_dir)
+    rules, deps = found.pop("gates_changed", []), found.pop("dependency_files", [])
+    if (rules or deps or found) and approval["decider_kind"] != "human":
         raise HumanOnly(tid, payload.get("head"))
     if not payload.get("head"):
         raise BranchMoved(tid, "the gate does not name the commit it was approved for")
@@ -147,7 +154,7 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
         raise BranchMoved(tid, "the branch has a new commit since the gate was approved")
     if rules != (payload.get("gates_changed") or []) or deps != (payload.get("dependency_files") or []):
         raise BranchMoved(tid, "the gate did not show what this branch changes", sha)
-    if any(payload.get(k) != v for k, v in config.items()):
+    if any(payload.get(k) != v for k, v in found.items()):
         raise BranchMoved(tid, "the gate did not show this change of the project setup", sha)
     return sha
 
@@ -189,8 +196,54 @@ def _refuse_commondir(repo: str) -> None:
                         "has. Nothing was merged. Remove .git/commondir, then ask for the merge again")
 
 
+class MergeStopped(Exception):
+    """`git merge` ended with an error, and the checkout is as before. `files` are in conflict, `cause` is git's line."""
+
+    def __init__(self, files: list[str], cause: str):
+        super().__init__("the merge stopped")
+        self.files, self.cause = files, cause
+
+
+def merge_checked(repo: str, main: str, sha: str, seen: merge_guard.Preview, *how: str) -> str:
+    """`git merge <how> <sha>` into the checked out main, whose result must be the one the guard looked at (`seen`). The
+    one merge call of moshpit. Returns main's new commit. Raises MergeStopped, and GateError when main is not, or not
+    for sure, what was checked. Call it under REPO_LOCK, after `require_checkout`. Only a merge that this call started is
+    undone. Output is read as bytes: a file name need not be text."""
+    _refuse_commondir(repo)  # again: the preview takes a while
+    r = git_bytes(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost",
+                  "-c", f"branch.{main}.mergeOptions=", "merge", *how, sha)  # an option like `-s ours` would drop content
+    if r.returncode != 0:
+        _refuse_commondir(repo)  # git may have failed because of the file: say so, and leave the task in review
+        files = git_bytes(repo, "diff", "--name-only", "-z", "--diff-filter=U").stdout.decode(errors="replace").split("\0")
+        if head(repo, "MERGE_HEAD") == sha:  # else it is a merge of a person
+            git_bytes(repo, "merge", "--abort")
+        out = (r.stderr + b"\n" + r.stdout).decode(errors="replace")
+        lines = [ln for ln in out.splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
+        cause = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
+        raise MergeStopped([f for f in files if f], cause)
+    try:
+        landed = git(repo, "merge-base", "--is-ancestor", sha, f"refs/heads/{main}", check=False).returncode == 0
+        commit = head(repo)  # the merge itself may have brought in an entry for which git is not run
+        tree = head(repo, "HEAD^{tree}")
+    except GateError as e:
+        raise GateError(e.status, e.code, f"{main} already has the merge commit, but what follows a merge is not done: "
+                        f"try again after this. {e.message}") from e
+    if not landed or commit is None or os.path.lexists(os.path.join(repo, ".git", "commondir")):
+        raise GateError(409, "GIT_COMMONDIR", f"{main} may not have the merge: a .git/commondir file appeared in the "
+                        "project repo, or the branch moved. Remove .git/commondir if it is there, look at `git status`, "
+                        "then try again")
+    if tree != seen.tree:
+        raise GateError(409, "MERGE_DIFFERS", f"{main} has the merge {commit[:12]}, but its files are not the ones moshpit "
+                        f"checked. Look at `git show {commit[:12]}` in the project repo")
+    return commit
+
+
+UNFINISHED = {"MERGE_HEAD": "merge", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert"}
+
+
 def require_checkout(repo: str, main: str) -> None:
-    """The project's own checkout can take a merge: it is on main, with no uncommitted change. Call it under REPO_LOCK."""
+    """The project's own checkout can take a merge: it is on main, with no uncommitted change and no merge that a person
+    has not finished. Call it under REPO_LOCK."""
     _refuse_commondir(repo)
     cur = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()  # a full ref name: no tag can match it
     if cur != f"refs/heads/{main}":
@@ -198,6 +251,10 @@ def require_checkout(repo: str, main: str) -> None:
                         f"not '{main}'; check out {main} first")
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise GateError(409, "REPO_DIRTY", "the project repo has uncommitted changes to tracked files; commit or stash them")
+    for name, what in UNFINISHED.items():  # its result can be equal to main, so `git status` lists no file
+        if os.path.lexists(os.path.join(repo, ".git", name)):
+            raise GateError(409, "REPO_DIRTY", f"a {what} in the project repo is not finished; commit it, or undo it with "
+                            f"`git {what} --abort`")
 
 
 def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
@@ -223,27 +280,10 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     if seen.conflict:  # never started, so there is nothing to undo
         _stuck(conn, bus, pid, tid, seen.files, seen.reason)
     msg = scrub_paths(f"Merge {task['branch']}: {task['title']}")
-    _refuse_commondir(repo)  # again: the preview takes a while
-    r = git(repo, "-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "-m", msg,
-            sha, check=False)
-    if r.returncode != 0:
-        _refuse_commondir(repo)  # git may have failed because of the file: say so, and leave the task in review
-        files = [f for f in git(repo, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split("\n") if f]
-        git(repo, "merge", "--abort", check=False)
-        lines = [ln for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()]  # both streams together, blank lines dropped: a rerere note on stderr must not hide a CONFLICT line on stdout, and a blank first line must not become the empty cause
-        marker = next((ln for ln in lines if ln.startswith(("CONFLICT", "error:", "fatal:"))), lines[0] if lines else "")
-        _stuck(conn, bus, pid, tid, files, marker)
     try:
-        landed = git(repo, "merge-base", "--is-ancestor", sha, f"refs/heads/{main}", check=False).returncode == 0
-        merge_commit = head(repo)  # the merge itself may have brought in an entry for which git is not run
-    except GateError as e:
-        raise GateError(e.status, e.code, f"{main} already has the merge commit, but the task is not done: ask for "
-                        f"the merge again after this. {e.message}") from e
-    if not landed or os.path.lexists(os.path.join(repo, ".git", "commondir")):
-        raise GateError(409, "GIT_COMMONDIR", f"{main} may not have the merge, so the task is not done: a .git/commondir "
-                        "file appeared in the project repo, or the branch moved. Remove .git/commondir if it is there, "
-                        "look at `git status`, then ask for the merge again")
-    assert merge_commit is not None  # the merge just succeeded
+        merge_commit = merge_checked(repo, main, sha, seen, "--no-ff", "-m", msg)
+    except MergeStopped as e:
+        _stuck(conn, bus, pid, tid, e.files, e.cause)
     out = tasks.apply_transition(conn, pid, tid, "done", actor_type=actor_type, actor_id=actor_id,
                                  note=f"merged as {merge_commit[:8]}", via="gate")
     audit.record(conn, pid, "merged task", "task", tid, {"commit": merge_commit, "branch": task["branch"]},
