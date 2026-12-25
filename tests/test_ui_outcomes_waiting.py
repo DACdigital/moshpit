@@ -10,6 +10,7 @@ from moshpit import audit, db
 from moshpit.flow import acceptance
 from tests.test_ui_mobile import DIST, PHONE, browser, open_page  # noqa: F401  (browser is a fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.waiting import until
 
 
@@ -62,4 +63,27 @@ def test_try_again_is_on_the_item(browser, base_url):
         button = page.get_by_role("button", name="Try again")
         assert button.is_visible() and button.bounding_box()["height"] >= 40
     finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize(("warning", "status"), [
+    pytest.param("The acceptance tests of R-1 never ran: the builder tasks ended before they could.",
+                 "Tests written.", id="never-ran"),
+    pytest.param(None, "Tests written; each build runs them.", id="no-warning"),
+])
+def test_the_item_does_not_say_each_build_runs_tests_that_never_ran(browser, base_url, warning, status):
+    view = {"warning": warning, "item_id": "R-1", "status": "approved", "path": None, "uncovered": [],
+            "no_criteria": False, "note": None, "approval_id": None, "test_task_id": "T-1",
+            "test_task_status": "done", "scenarios": [], "totals": {"pass": 0, "fail": 0, "not_run": 0}}
+    ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    try:
+        page.route("**/acceptance/items/R-1", lambda route: route.fulfill(json=view))
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/outcomes/R-1")
+        content = page.locator("main.content")
+        content.get_by_text("Tests written").wait_for()
+        assert content.get_by_text("Tests written").inner_text() == status
+        assert content.get_by_text("never ran").count() == (1 if warning else 0)
+    finally:
+        close_page(page)
         ctx.close()
