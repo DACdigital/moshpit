@@ -141,8 +141,9 @@ def test_off_or_not_a_builder_adds_nothing_and_reads_nothing(env, monkeypatch, v
     assert FRAME in start(env, "A-05", owned_task(env))[1]  # the same store does reach a builder
     switch(env, value)
     read = Read(monkeypatch, env)
-    _, prompt = start(env, agent, owned_task(env))
+    rid, prompt = start(env, agent, owned_task(env))
     assert FRAME not in prompt and read.on_loop == []
+    assert not [e for e in env.events(rid, "system") if e.get("event") == "team_findings_shown"]
 
 
 def test_a_failing_log_or_read_does_not_block_the_start(env, monkeypatch):
@@ -157,9 +158,8 @@ def test_a_failing_log_or_read_does_not_block_the_start(env, monkeypatch):
         raise RuntimeError("broken")
 
     monkeypatch.setattr(team_findings, "matching", broken)
-    rid, prompt = start(env, "A-05", owned_task(env))
+    _, prompt = start(env, "A-05", owned_task(env))
     assert called and FRAME not in prompt
-    assert not [e for e in env.events(rid, "system") if e.get("event") == "team_findings_shown"]
 
 
 def test_a_second_start_during_the_read_gives_one_run(env, monkeypatch):
