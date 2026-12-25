@@ -68,6 +68,8 @@ def test_a_lead_without_a_verdict_is_reminded_three_times_then_one_give_up(quiet
         step(f)
     assert len(reminded(f, "lead")) == 3 and len(gave_up(f)) == 1 and "lead" in gave_up(f)[0]
     assert reminded(f, "analyst") == reminded(f, "architect") == []
+    assert {(r["actor_type"], r["actor_id"]) for r in f.sql(
+        "SELECT actor_type, actor_id FROM audit_event WHERE action LIKE 'autopilot %'")} == {("moshpit", "moshpit")}
 
 
 def test_the_page_says_that_the_lead_did_not_answer_only_once_moshpit_gives_up(quiet_lead):
