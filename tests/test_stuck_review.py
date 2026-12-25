@@ -207,6 +207,26 @@ def test_a_setup_card_with_a_command_to_accept_leads_to_it(conn, pid):
     assert_the_card_can_be_acted_on(act)
 
 
+def _agent_at_work(conn, role):
+    conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = ?", (role,))
+    conn.commit()
+
+
+def test_the_lead_card_does_not_cover_others_at_work(conn, pid):
+    _lead_gate(conn)
+    _agent_at_work(conn, "lead")
+    _agent_at_work(conn, "backend-dev")
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "wait" and "are on it" in act["title"], act
+
+
+def test_no_second_button_while_agents_work(conn, pid):
+    clear(conn, "test")
+    _agent_at_work(conn, "backend-dev")
+    act = next_action.compute(conn, pid)["action"]
+    assert act["kind"] == "setup" and "also" not in act, act
+
+
 def test_a_lead_that_is_running_is_said_to_be_deciding(conn, pid):
     _lead_gate(conn)
     conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = 'lead'")

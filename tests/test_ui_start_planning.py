@@ -150,3 +150,47 @@ def test_a_card_can_offer_the_planner_next_to_its_own_button(browser, base):  # 
     move(page).get_by_role("button", name="Start planning").click()
     until(lambda: started, "the planner was asked", pump=pump(page))
     close_page(page)
+
+
+@pytest.mark.parametrize("do,answer,stays", [("dispatch", {"started": [], "waiting": [
+    {"task_id": "T-1", "code": "AGENT_BUSY", "reason": "all agents are busy"}]}, False),
+    ("sync", {}, True)], ids=["dispatch", "sync"])
+def test_the_words_of_a_button_do_not_stay_under_a_later_card(browser, base, do, answer, stays):  # noqa: F811
+    page = open_home(browser, base)
+    card = {"title": "first"}
+    asked = []
+
+    def draw(route):
+        body = route.fetch().json()
+        body["action"] = {"kind": "idle" if asked else do, "title": card["title"], "screen": None,
+                          "primary": "Do it", "do": do}
+        route.fulfill(json=body)
+
+    def did(route):
+        asked.append(True)
+        card["title"] = "second"
+        route.fulfill(json=answer)
+
+    page.route("**/next", draw)
+    page.route("**/build/dispatch" if do == "dispatch" else "**/demo/sync", did)
+    page.reload()
+    said = move(page).get_by_role("status")
+    move(page).get_by_role("button", name="Do it").click()
+    move(page).get_by_role("heading", name="second").wait_for()
+    assert said.count() == (1 if stays else 0)  # what was done is read under the card that came of it
+    card["title"] = "third"  # a change that nothing on the page asked for: the words are not about that card
+    page.evaluate("fetch('/v1/projects/demo/build/dispatcher/pause', {method: 'POST', headers: {'content-type':"
+                  " 'application/json'}, body: JSON.stringify({reason: 'look'})})")
+    move(page).get_by_role("heading", name="third").wait_for()
+    said.wait_for(state="detached")
+    close_page(page)
+
+
+def test_a_second_button_is_under_the_first_on_a_wide_screen(browser, base):  # noqa: F811
+    page = open_home(browser, base)
+    next_with(page, "sync", also={"do": "plan", "primary": "Start planning"})
+    first = move(page).get_by_role("button", name="Do it")
+    first.wait_for()
+    one, two = first.bounding_box(), move(page).get_by_role("button", name="Start planning").bounding_box()
+    assert abs((one["x"] + one["width"]) - (two["x"] + two["width"])) < 2 and two["y"] > one["y"]
+    close_page(page)

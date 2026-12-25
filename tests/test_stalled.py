@@ -501,8 +501,13 @@ def test_a_note_that_waits_for_the_planner_is_told_with_a_button(flow):
 
 def test_a_planner_that_is_only_queued_has_the_specs_too(flow):
     class Queued:
+        live: dict = {}
+
         def busy_agents(self, pid):
             return {r["id"] for r in flow.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'planner'")}
+
+        def pending_runs(self, pid):
+            return {"RUN-9"}
 
     with flow.c.app.state.flow.conn() as c:
         assert stall.planner_has_specs(c, "demo") is None
@@ -510,6 +515,46 @@ def test_a_planner_that_is_only_queued_has_the_specs_too(flow):
     write(flow, "UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND role_id = 'planner'")
     with flow.c.app.state.flow.conn() as c:
         assert stall.planner_has_specs(c, "demo") == "running"  # what is stored says it too
+
+
+def planner_answers_in_words(f):
+    async def planner(client, text, tools):
+        return
+
+    f.script.on["planner"] = planner
+
+
+def planner_turns(f):
+    return [text for role, text in f.script.calls if role == "planner"]
+
+
+@pytest.mark.parametrize("how", ["a reject", "a note that was not taken"])
+def test_a_planner_whose_turn_ended_without_a_plan_does_not_have_the_spec(flow, how):
+    f = flow
+    draft_with_no_gate(f)
+    planner_answers_in_words(f)
+    before = len(planner_turns(f))
+    if how == "a reject":
+        first = f.ok(f.post("/specs/R-1/ask"), 201)
+        f.ok(f.decide(first["approval_id"], "reject", note="say how sums round"))
+    else:
+        with f.c.app.state.flow.conn() as c:
+            stops.keep(c, "demo", "planner_note", ["demo", "say how sums round"])
+            c.commit()
+        f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: len(planner_turns(f)) > before and draft_card(f), "the draft card is back")
+    f.ok(f.post("/planning/start"), 201)  # its run is still open: it gets the words
+    f.until(lambda: len(planner_turns(f)) > before + 1 and draft_card(f), "the planner got them")
+    f.ok(f.post("/specs/R-1/ask"), 201)
+
+
+def test_asking_tells_the_open_pages(flow):
+    draft_with_no_gate(flow)
+    told = []
+    bus = type("Bus", (), {"publish": lambda self, event: told.append(event)})()
+    with flow.c.app.state.flow.conn() as c:
+        out = plan.ask_for_draft(c, bus, "demo", "R-1", "po")
+    assert [(e["kind"], e["event"], e["approval_id"]) for e in told] == [("approval", "created", out["approval_id"])]
 
 
 def test_starting_the_planner_after_a_give_up_ends_the_give_up(flow):
