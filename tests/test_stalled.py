@@ -9,6 +9,7 @@ import pytest
 from moshpit import audit, stops
 from moshpit.flow import autopilot, plan, stall
 from tests.flow_env import GOOD_ADD, commit_in
+from tests.test_approvals import set_rules
 from tests.waiting import hold_open, until
 
 ONE_ITEM = {"milestones": [{"id": "M1", "name": "Core", "items": [
@@ -550,6 +551,45 @@ def test_a_planner_whose_turn_ended_without_a_plan_does_not_have_the_spec(flow, 
     f.ok(f.post("/specs/R-1/ask"), 201)
 
 
+@pytest.mark.parametrize("who", ["lead", "human"])
+def test_a_planner_that_waits_for_an_answer_has_the_spec_and_takes_no_new_start(flow, who):
+    f = flow
+    draft_with_no_gate(f)
+    with f.c.app.state.flow.conn() as c:
+        set_rules(c, "demo", ("question", who, None, None))
+
+    async def planner(client, text, tools):
+        await tools.ask_po("How do sums round?", "The spec does not say.", ["up", "down"], "up", True)
+
+    f.script.on["planner"] = planner
+    first = f.ok(f.post("/specs/R-1/ask"), 201)
+    f.ok(f.decide(first["approval_id"], "reject", note="say how sums round"))
+    f.until(lambda: f.sql("SELECT 1 FROM agent WHERE project_id = 'demo' AND role_id = 'planner' AND status = 'paused'"),
+            "the planner asked and ended its turn")
+    turns = len(planner_turns(f))
+    assert draft_card(f) is None
+    assert f.post("/specs/R-1/ask").json()["error"]["code"] == "SPEC_WITH_PLANNER"
+    r = f.post("/planning/start")
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "PLANNER_ASKS")
+    assert "waits for an answer" in r.json()["error"]["message"]
+    assert len(planner_turns(f)) == turns and f.sql(OPEN_SPEC) == []
+
+
+def test_a_message_the_open_planner_run_refuses_is_said(flow):
+    f = flow
+    draft_with_no_gate(f)
+    planner_answers_in_words(f)
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: planner_turns(f) and draft_card(f), "the planner's turn is over")
+    turns = len(planner_turns(f))
+    for run in f.c.app.state.runs.live.values():
+        if run.role_id == "planner":
+            run.paused = True  # as the rate limit pause leaves it
+    r = f.post("/planning/start")
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "SEAT_PAUSED"), r.text
+    assert len(planner_turns(f)) == turns
+
+
 def test_asking_tells_the_open_pages(flow):
     draft_with_no_gate(flow)
     told = []
@@ -559,12 +599,16 @@ def test_asking_tells_the_open_pages(flow):
     assert [(e["kind"], e["event"], e["approval_id"]) for e in told] == [("approval", "created", out["approval_id"])]
 
 
-@pytest.mark.parametrize("turn,paused,outbox,starting,at_work", [
-    (True, False, [], False, True), (False, False, [], False, False), (False, True, [], False, True),
-    (False, False, ["more"], False, True), (False, False, [], True, True),
-], ids=["in a turn", "between turns", "cut by a rate limit", "a message still to send", "still starting"])
-def test_which_open_runs_are_at_work(turn, paused, outbox, starting, at_work):
-    run = type("Live", (), {"agent_id": "A-1", "turn_active": turn, "paused": paused, "outbox": outbox})()
+@pytest.mark.parametrize("turn,paused,outbox,starting,po_wait,asks,at_work", [
+    (True, False, [], False, set(), {}, True), (False, False, [], False, set(), {}, False),
+    (False, True, [], False, set(), {}, True), (False, False, ["more"], False, set(), {}, True),
+    (False, False, [], True, set(), {}, True), (False, False, [], False, {"AP-1"}, {}, True),
+    (False, False, [], False, set(), {"Which?": None}, True),
+], ids=["in a turn", "between turns", "cut by a rate limit", "a message still to send", "still starting",
+        "waits for the PO", "waits for an answer"])
+def test_which_open_runs_are_at_work(turn, paused, outbox, starting, po_wait, asks, at_work):
+    run = type("Live", (), {"agent_id": "A-1", "turn_active": turn, "paused": paused, "outbox": outbox,
+                            "po_wait": po_wait, "asks": asks})()
 
     class Mgr:
         live = {("demo", "RUN-1"): run}

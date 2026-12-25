@@ -99,6 +99,18 @@ def next_with(page, do, until_=lambda: False, **action):
     page.reload()
 
 
+
+def test_a_planner_that_waits_for_an_answer_is_linked_from_the_card(browser, base):  # noqa: F811
+    page = open_home(browser, base)
+    page.route("**/planning/start", lambda r: r.fulfill(
+        status=409, content_type="application/json",
+        body=json.dumps({"error": {"code": "PLANNER_ASKS", "message": "the planner waits for an answer"}})))
+    move(page).get_by_role("button", name="Start planning").click()
+    move(page).get_by_text("the planner waits for an answer").wait_for()
+    link = move(page).get_by_role("link", name="See what it asks")
+    assert link.get_attribute("href") == "#/p/demo/approvals"
+    close_page(page)
+
 @pytest.mark.parametrize("do,path,reply,said", [
     ("dispatch", "/build/dispatch", {"started": [], "waiting": [{"task_id": "T-1", "code": "NO_AGENT", "reason": "no free agent"}]},
      "No task started. T-1: no free agent"),
