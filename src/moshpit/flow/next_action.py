@@ -217,13 +217,17 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             screen = "home" if phase == "build" else phase
             out = phase == "build" and autopilot.specs_rejected_out(conn, pid)
             unchanged = (autopilot.unchanged_gave_up(conn, pid) or "") if phase == "build" else ""
-            back = approvals.specs_sent_back(conn, pid) if out or unchanged else []
+            back = approvals.sent_back_notes(conn, pid) if out or unchanged else []
             if not busy and drafts and (out or unchanged and back):
-                said = (f"The lead sent specs back in {autopilot.SPEC_ROUNDS} rounds (still sent back: "
-                       f"{', '.join(back)})." if out else f"{unchanged[:1].upper()}{unchanged[1:]}.")
-                a, w = act("stuck", "moshpit stopped trying", f"{said} A person decides now: approve the spec, send it"
-                           " back, or start planning again.", "spec-review", "Review spec")
-                a["item"] = back[0] if back else drafts[0]["item"]
+                if out:
+                    _, _, item, why = approvals.lead_spec_rounds(conn, pid)
+                    said = f"The lead sent the spec of {item} back {autopilot.SPEC_ROUNDS} times."
+                else:
+                    item, why = back[0]
+                    said = f"{unchanged[:1].upper()}{unchanged[1:]}."
+                a, w = act("stuck", "moshpit stopped trying", f"{said} The last reason for {item}: {why or 'none'}. Still sent "
+                           f"back: {', '.join(i for i, _ in back)}. A person decides now. Start planning: the planner gets the reasons.", "home", "Start planning")
+                a["item"], a["replan"] = item, True
                 return a, w
             # Build stays after its planning step: once there is work, the card is about the work again
             if (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):

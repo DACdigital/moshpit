@@ -542,10 +542,11 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
     return len(notes), notes[0] if notes else None
 
 
-def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None]:
+def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None, str | None]:
     """How often the lead sent the same spec back since a person decided a spec or started the planner, or since every
     spec was approved: the most rejects of one spec. Also how many specs have that many when the newest reject is one
-    of them, else 0, and the newest note. A set of acceptance scenarios is not a spec."""
+    of them, else 0, and the spec and note of the newest reject of such a spec. A set of acceptance scenarios is not a
+    spec."""
     rows = conn.execute(
         "SELECT e.action, e.actor_type, e.detail, json_extract(a.payload, '$.item_id') AS item"
         " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
@@ -553,29 +554,35 @@ def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None]:
         " OR (a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
         " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
         " ORDER BY e.id DESC", (pid,))
-    items: list[str | None] = []  # the spec of each reject, newest first
-    newest = None
+    rejects: list[tuple[str, str | None]] = []  # spec and note of each reject, newest first
     for r in rows:
         if r["actor_type"] == "human" or r["action"] == "approved all specs":
             break
         detail = json.loads(r["detail"] or "{}")
         if r["action"] == "rejected approval" and detail.get("decider_kind") == "lead":
-            newest = newest if items else detail.get("note")
-            items.append(r["item"])
-    if not items:
-        return 0, 0, None
+            rejects.append((r["item"], detail.get("note")))
+    if not rejects:
+        return 0, 0, None, None
+    items = [i for i, _ in rejects]
     most = max(items.count(i) for i in items)
     at_most = sum(items.count(i) == most for i in set(items)) if items.count(items[0]) == most else 0
-    return most, at_most, newest
+    return most, at_most, *next(r for r in rejects if items.count(r[0]) == most)
 
 
 def specs_sent_back(conn, pid: str) -> list[str]:
-    """The roadmap items whose newest spec gate was rejected."""
-    newest = dict(conn.execute(
-        "SELECT json_extract(payload, '$.item_id'), status FROM approval WHERE project_id = ? AND gate = 'spec' AND"
-        " json_extract(payload, '$.kind') IS NOT 'scenarios' ORDER BY rowid", (pid,)).fetchall())
-    return [r[0] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? ORDER BY rowid", (pid,))
-            if newest.get(r[0]) == "rejected"]
+    """The roadmap items with a spec that is not approved and whose newest spec gate was rejected."""
+    return [item for item, _ in sent_back_notes(conn, pid)]
+
+
+def sent_back_notes(conn, pid: str) -> list[tuple[str, str]]:
+    """Each spec that is sent back, with the note of the reject."""
+    newest = {r["item"]: r for r in conn.execute(
+        "SELECT json_extract(payload, '$.item_id') AS item, status, decision_note FROM approval WHERE project_id = ?"
+        " AND gate = 'spec' AND json_extract(payload, '$.kind') IS NOT 'scenarios' ORDER BY rowid", (pid,))}
+    return [(r[0], newest[r[0]]["decision_note"] or "No note given.") for r in conn.execute(
+        "SELECT i.id FROM roadmap_item i LEFT JOIN spec s ON s.project_id = i.project_id AND s.item_id = i.id"
+        " WHERE i.project_id = ? AND s.status IS NOT 'approved' ORDER BY i.rowid", (pid,))
+        if r[0] in newest and newest[r[0]]["status"] == "rejected"]
 
 
 def human_only(gate: str, payload: dict) -> bool:

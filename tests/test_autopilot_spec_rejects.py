@@ -40,12 +40,12 @@ def writer(f, words_only=()):
     f.script.on["planner"] = planner
 
 
-def planned_project(f):
+def planned_project(f, gates=4):
     with f.c.app.state.flow.conn() as c:
         set_rules(c, "demo", ("spec", "lead", None, None), autonomy="autonomous")
     writer(f)
     advance(f)
-    f.until(lambda: len(f.approvals("spec")) == 4, "spec gates")
+    f.until(lambda: len(f.approvals("spec")) == gates, "spec gates")
     over(f)
 
 
@@ -91,13 +91,13 @@ def test_the_third_round_starts_no_planner_and_waits_for_a_person(build):
     rejected(f, "R-2")  # of the first writing: no new round, and nothing more is said
     assert planners(f) == 3 and rounds(f) == 3
     assert [s for s, _ in gave_up(f)] == ["spec_review"]
-    assert all(x in gave_up(f)[0][1] for x in ("3 rounds", "R-1", "Too wide"))
+    assert all(x in gave_up(f)[0][1] for x in ("3 times", "R-1", "Too wide"))
     f.until(lambda: told(f), "lead told")
     steps(f, 3)  # what the lead rejected out is not asked of the planner again
     assert len(gave_up(f)) == 1 and rows(f, "autopilot try failed") == [] and planners(f) == 3
     a = card(f)
     assert a["title"] == "moshpit stopped trying" and a["item"] == "R-1"
-    assert "3 rounds" in a["detail"] and "R-1, R-2" in a["detail"]
+    assert "3 times" in a["detail"] and "R-1, R-2" in a["detail"]
 
 
 @pytest.mark.parametrize("rewrites", [True, False])
@@ -362,3 +362,44 @@ def test_two_specs_sent_back_twice_each_are_not_the_limit(build):
         rejected(f, item)
     assert rounds(f) == 2 and gave_up(f) == []
     assert card(f)["title"] != "moshpit stopped trying"
+
+
+def test_at_the_limit_the_card_names_the_spec_and_the_start_carries_the_leads_note(build):
+    f = build
+    planned_project(f)
+    for _ in range(3):
+        rejected(f, "R-1")
+    f.until(lambda: gave_up(f), "gave up")
+    rejected(f, "R-2")  # another spec, after the limit: the card stays with the one that hit it
+    a = card(f)
+    assert a["item"] == "R-1" and a["replan"] is True and a["primary"] is None
+    assert all(x in a["detail"] for x in ("spec of R-1", "3 times", "Too wide", "Start planning"))
+    prompts, write = [], f.script.on["planner"]
+
+    async def planner(client, text, tools):
+        prompts.append(text)
+        await write(client, text, tools)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: prompts, "the planner of the person")
+    over(f)
+    assert all(x in prompts[0] for x in ("These specs were sent back", "R-1: Too wide", "R-2: Too wide"))
+
+
+def test_an_approved_spec_does_not_count_as_sent_back(build, monkeypatch):
+    f = build
+    first = FOUR["milestones"][0]["items"][0]
+    task = first["tasks"][0]
+    monkeypatch.setitem(first, "spec", first["spec"] + "\n2. Part 1 is tested.")
+    monkeypatch.setitem(first, "tasks", [{**task, "covers": "1"},
+                                         {**task, "title": "Test part 1", "owns": ["t1.py"], "covers": "2"}])
+    planned_project(f, gates=5)
+    older, newer = [r["id"] for r in f.sql("SELECT id FROM approval WHERE gate = 'spec' AND"
+                                          " json_extract(payload, '$.item_id') = 'R-1' ORDER BY rowid")]
+    writer(f, words_only=("R-1",))
+    lead_decides(f, newer, "reject")
+    lead_decides(f, older, "approve")
+    f.c.portal.call(asyncio.sleep, 0.3)
+    over(f)
+    with f.c.app.state.flow.conn() as c:
+        assert approvals.specs_sent_back(c, "demo") == []

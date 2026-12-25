@@ -1416,6 +1416,9 @@ class FlowService:
                 prompt += [f"- {t['id']} item {t['item_id'] or '-'} [{t['status']}, {t['role_id']}] {t['title']}; owns "
                            f"{', '.join(json.loads(t['owns'] or '[]')) or '-'}; "
                            f"{(t['description'] or '').split(chr(10))[0][:200]}" for t in current]
+            if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and (back := approvals.sent_back_notes(c, pid)):
+                prompt += ["", "These specs were sent back. Change each only as its note asks:"]
+                prompt += [f"- {item}: {why}" for item, why in back]
             prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
                        "not. An item left out is refused unless its id is in plan.remove."]
             if note and note.strip():
@@ -2762,11 +2765,11 @@ class FlowService:
         if not item:
             return {}
         if autopilot.AUTOPILOT and self.project(c, pid)["autonomy"] == "autonomous" and autopilot.specs_rejected_out(c, pid):
-            rounds, of_newest, last = approvals.lead_spec_rounds(c, pid)
+            rounds, of_newest, spec, last = approvals.lead_spec_rounds(c, pid)
             if rounds == autopilot.SPEC_ROUNDS and of_newest == 1:  # once: with the first reject of the last round
                 back = ", ".join(approvals.specs_sent_back(c, pid))
                 self._later(self._stop_spec_rounds, pid,
-                            f"the lead sent specs back in {rounds} rounds; still sent back: {back} (newest: {last})")
+                            f"the lead sent the spec of {spec} back {rounds} times ({last}); still sent back: {back}")
             return {}
         note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
         text = (f"The PO rejected the spec of {item} ({a['id']}). The note:\n\n{note}\n\nWrite the plan again with "
