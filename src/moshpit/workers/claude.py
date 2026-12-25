@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import tempfile
 import uuid
@@ -878,8 +879,15 @@ class ClaudeAdapter:
             return AuthStatus(False, None, e.reason)
         proc = await asyncio.create_subprocess_exec(
             os.path.abspath(exe), "auth", "status", env=env, cwd=here,  # abspath: a relative PATH entry too
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err = await proc.communicate()
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            start_new_session=True)  # its own group, so its children can be ended with it
+        try:
+            out, err = await proc.communicate()
+        finally:
+            if proc.returncode is None:  # the caller gave up: nothing may stay behind
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                await proc.wait()
         try:
             data = json.loads(out)
         except json.JSONDecodeError:

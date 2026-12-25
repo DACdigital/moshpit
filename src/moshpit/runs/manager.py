@@ -832,7 +832,7 @@ class RunManager:
             self.flow.on_review_run_ended(e.project_id, e.task_id, e.run_id, "stopped")
 
     def _ready_again(self, e: _Entry) -> None:
-        """A queued start was stopped before its run had a row: a task still building for it is ready again, so a
+        """A start was stopped before a worker took it: a task still building for it is ready again, so a
         person can start it. One set aside as stuck, or in review, stays."""
         if not e.task_id:
             return
@@ -2633,6 +2633,8 @@ class RunManager:
             await self._stick_failed_start(live)  # the worker never spoke: a failed start, not a run's crash
         if reason == "silent" and live.task_id and live.role_id != "reviewer" and not live.shadow:
             await self._stick_silent(live)  # a reviewer's end goes through the review hook
+        if reason == "stopped" and not live.handle:  # no worker, so nothing to resume: the task can be started again
+            self._ready_again(live.entry)
         try:
             self._fill_from_transcript(live)
             if live.local:
