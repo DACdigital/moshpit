@@ -232,7 +232,7 @@ def test_nothing_starts_a_lead_after_a_silent_give_up_and_a_persons_start_takes_
         held = len(runs(env)) - n, state(env.conn, question)[:2], state(env.conn, risky)[:2]
         await lead.ensure("demo", manual=True)
         await env.settle()
-        took = len(runs(env)) - n, env.sdk.clients[-1].queries
+        took = len(runs(env)) - n, env.sdk.clients[-1].prompts
         await env.mgr.stop_all()
         return held, took
 

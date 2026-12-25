@@ -945,6 +945,10 @@ class RunManager:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
 
+    def lead_coming(self, pid: str) -> bool:
+        """A lead start is queued or on its way up: it has no run row yet."""
+        return any(e.lead and e.project_id == pid for e in [*self.queue, *self._starting.values()])
+
     def lead_idle(self, pid: str, run_id: str) -> bool:
         """The run is up and has nothing to do: no turn, nothing queued, no pause."""
         lv = self.live.get((pid, run_id))
@@ -1879,12 +1883,14 @@ class RunManager:
             self._lift(e)  # only now: a start that failed to launch leaves the stop in place
 
     def _lift(self, e: _Entry) -> None:
-        """A person's run is up: what they stopped of it is not stopped any more. The lead's: the whole project."""
+        """A person's run is up: what they stopped of it is not stopped any more (the lead's: the whole project), and
+        what waited for it goes on."""
         if e.lead:
-            return self._lift_project(e.project_id)
-        with self._db() as c:
-            stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
-            c.commit()
+            self._lift_project(e.project_id)
+        else:
+            with self._db() as c:
+                stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
+                c.commit()
         if replay := getattr(self.flow, "replay_held", None):  # a step this work's stop refused goes now
             replay()
 
@@ -1900,6 +1906,8 @@ class RunManager:
         """A person asked for the lead and it is up already: the stop left over from before goes."""
         if any((lv := self.live[k]).handle and lv.exit_reason is None for k in self.lead_runs(pid) if k in self.live):
             self._lift_project(pid)
+        if replay := getattr(self.flow, "replay_held", None):  # what waited for a lead goes to the one that is up
+            replay()
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
         message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere

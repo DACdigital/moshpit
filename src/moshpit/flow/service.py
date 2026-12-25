@@ -859,7 +859,7 @@ class FlowService:
             if not live:
                 from moshpit.lead import silent_give_up_line  # lead imports the flow
                 with self.conn() as c:
-                    if not stops.asked() and (why := silent_give_up_line(c, pid)):
+                    if not stops.asked() and (why := silent_give_up_line(c, pid, mgr)):
                         raise GateError(409, LEAD_SILENT, why)  # nobody was asked: only a person starts it now
                     prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + unmark(text)
                 try:

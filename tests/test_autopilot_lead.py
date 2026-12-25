@@ -464,3 +464,32 @@ def test_an_error_nobody_expected_reaches_the_page_and_the_give_up(owing):
         step(f)
     assert len(gave_up(f)) == 1 and tries_stored(f) == 3
     assert f"the {role} could not be reminded: an unexpected error (RuntimeError)" in gave_up(f)[0]
+
+
+def test_a_persons_start_that_has_to_wait_ends_the_give_up_and_the_kept_proposal_reaches_the_lead_once(quiet_lead):
+    f = quiet_lead
+    lead_gives_up(f)
+    flow, mgr = f.c.app.state.flow, f.c.app.state.runs
+    text = "Apply proposal P-9."
+
+    async def tell():
+        flow._later(flow._tell_lead_proposal, "demo", "P-9", text)
+
+    f.c.portal.call(tell)
+    kept = "SELECT 1 FROM held_step WHERE step = '_tell_lead_proposal'"
+    f.until(lambda: f.sql(kept), "the step is kept")
+    write(f, "UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # no free slot
+    f.ok(f.post("/lead"))
+    assert mgr.lead_coming("demo") and mgr.lead_runs("demo") == []
+    assert card(f)[1] != SILENT_GAVE_UP and f.sql(kept)
+
+    async def free_a_slot():
+        with flow.conn() as c:
+            c.execute("UPDATE project SET max_parallel_agents = 4 WHERE id = 'demo'")
+            c.commit()
+        mgr._schedule_drain()
+
+    f.c.portal.call(free_a_slot)
+    f.until(lambda: mgr.lead_runs("demo") and not f.sql(kept), "the lead is up and was told")
+    nothing_on_its_way(f)
+    assert sum(t.count(text) for r, t in f.script.calls if r == "lead") == 1

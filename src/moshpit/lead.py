@@ -50,8 +50,11 @@ SILENT_GAVE_UP = ("The lead stopped: it showed no sign of life again and again, 
                   "Press Start the lead on the project page.")
 
 
-def silent_give_up_line(conn: sqlite3.Connection, project_id: str) -> str | None:
-    """What to tell the person while moshpit has given up on a silent lead and no lead run came after, else None."""
+def silent_give_up_line(conn: sqlite3.Connection, project_id: str, mgr: RunManager | None = None) -> str | None:
+    """What to tell the person while moshpit has given up on a silent lead and no lead run came after, else None.
+    With `mgr`, a lead start that still waits ends the give-up too."""
+    if mgr is not None and mgr.lead_coming(project_id):
+        return None
     r = conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'gave up restarting lead'"
                      " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
     if not r or json.loads(r["detail"]).get("reason") != "silent":
@@ -184,7 +187,7 @@ class LeadAgent:
         to the person now, as after any give-up; other approvals stay the lead's until the answer timeout."""
         conn = db.connect(self.db_path)
         try:
-            held = not stops.asked() and silent_give_up_line(conn, project_id) is not None
+            held = not stops.asked() and silent_give_up_line(conn, project_id, self.get_mgr()) is not None
         finally:
             conn.close()
         if held:
