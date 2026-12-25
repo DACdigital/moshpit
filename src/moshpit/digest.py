@@ -176,9 +176,8 @@ def approval_message(conn: sqlite3.Connection, project_id: str, approval_id: str
                 f"Turn it down with moshpit_decide({approval_id}, reject, reason). Accept it only inside the agreed "
                 f"scope and cost: moshpit_decide({approval_id}, approve, reason, inside_scope) with inside_scope true "
                 "or false. A change of scope, cost or an earlier decision goes to the PO: moshpit says so, and "
-                "only a second call with to_person true passes it on. To bring the "
-                "brief in line with what a person asked for in writing, name that record in person_note (AP-n or "
-                f"D-n). Or moshpit_escalate({approval_id}, recommendation).")
+                "only a second call with to_person true passes it on. "
+                f"Or moshpit_escalate({approval_id}, recommendation).")
     return (f"Approval waiting for you: {_approval_line(conn, a)}\n"
             f"Decide with moshpit_decide({approval_id}, approve or reject, reason), "
             f"or moshpit_escalate({approval_id}, recommendation).")

@@ -6,11 +6,13 @@ import json
 
 import pytest
 
-from moshpit import audit as audit_log
+from moshpit import digest
+from moshpit.flow import discovery, po
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
-from tests.test_lead import Crew, env, lead_agent  # noqa: F401  (env is a fixture)
+from tests.test_advisor import build  # noqa: F401  (build and env are fixtures)
+from tests.test_lead import Crew, env, lead_agent  # noqa: F401
 
 LEAD = "A-01"
 PLAIN = {"kind": "change", "title": "Sort the list by date", "why": "It is easier to read.", "effect_goal": "better",
@@ -81,9 +83,17 @@ def test_accepting_without_saying_inside_scope_is_refused(env):
     ({"kind": "cut"}, True, "a proposal to cut"),
     ({"kind": "pivot"}, True, "a proposal to pivot"),
     ({"effect_cost": "one paid licence"}, True, "budget or money"),
+    ({"effect_cost": "500 euros"}, True, "budget or money"),
+    ({"effect_cost": "+500EUR"}, True, "budget or money"),
+    ({"effect_cost": "about 60 h more"}, True, "costs more"),
+    ({"effect_cost": "+2 days"}, True, "costs more"),
+    ({"changes": "Run the builders on a cheaper model."}, True, "it names a role"),
+    ({"title": "Change the worker type of the reviewer"}, True, "it names a role"),
+    ({"changes": "Give the reviewer role a new prompt."}, True, "it names a role"),
     ({"changes": "Reword the brief."}, True, "the brief"),
     ({"title": "Drop D-3"}, True, "an earlier decision"),
-], ids=["said-outside", "add", "cut", "pivot", "money", "brief", "decision"])
+], ids=["said-outside", "add", "cut", "pivot", "money", "euros", "eur", "hours-more", "days-plus", "model",
+        "worker-type", "prompt", "brief", "decision"])
 def test_the_lead_is_told_first_and_only_the_second_call_passes_it_on(env, over, inside, signal):
     autonomous(env)
     a = raised(env, **over)
@@ -123,6 +133,12 @@ def test_two_proposals_at_once_are_decided_one_by_one(env):
     assert lead(env, a["id"], inside_scope=True)["status"] == "approved"
 
 
+@pytest.mark.parametrize("cost", ["the same", "no extra cost", "About 8 h less"])
+def test_a_cost_that_is_not_higher_stays_with_the_lead(env, cost):
+    autonomous(env)
+    assert lead(env, raised(env, effect_cost=cost)["id"], inside_scope=True)["status"] == "approved"
+
+
 def test_supervised_mode_asks_the_person_and_the_lead_cannot_decide(env):
     a = raised(env)
     assert a["mode"] == "human"
@@ -140,46 +156,62 @@ def test_an_outside_agent_never_decides_a_proposal(env):
     assert e.value.code == "HUMAN_ONLY" and row(env, a["id"])["status"] == "open"
 
 
-def test_a_note_of_a_person_lets_the_lead_bring_the_brief_in_line(env):
+def test_the_record_keeps_what_the_lead_said_about_scope_and_why(env):
     autonomous(env)
-    asked = raised(env)
-    person(env, asked["id"], note="the brief has to say dates")
-    a = raised(env, changes="Bring the brief in line.")
-    assert lead(env, a["id"], inside_scope=True, person_note=asked["id"])["status"] == "approved"
+    a = raised(env)
+    lead(env, a["id"], inside_scope=True, reason="small and asked for")
+    assert [x for x in audit(env, a["id"]) if x[0] == "approved approval" and x[1] == "agent"
+            and (x[2]["inside_scope"], x[2]["note"]) == (True, "small and asked for")]
+    b = raised(env, kind="add")
+    lead(env, b["id"], inside_scope=False, to_person=True, reason="worth it")
+    assert [x for x in audit(env, b["id"]) if x[0] == "escalated approval"
+            and "inside_scope false" in x[2]["note"] and "worth it" in x[2]["note"]]
 
 
-@pytest.mark.parametrize("ref", ["AP-999", "D-999", "own", "lead", "money"])
-def test_a_note_that_is_not_a_persons_does_not_count(env, ref):
+def test_a_proposal_the_lead_passed_on_by_itself_does_not_come_back(env):
     autonomous(env)
-    by_lead = raised(env)
-    lead(env, by_lead["id"], inside_scope=True)
-    asked = raised(env)
-    person(env, asked["id"], note="yes")
-    a = raised(env, changes="Bring the brief in line.", **({"effect_cost": "more budget"} if ref == "money" else {}))
-    note = {"own": a["id"], "lead": by_lead["id"], "money": asked["id"]}.get(ref, ref)
-    with pytest.raises(GateError) as e:
-        lead(env, a["id"], inside_scope=True, person_note=note)
-    assert e.value.code == "GOES_TO_A_PERSON" and row(env, a["id"])["status"] == "open"
-
-
-def test_a_note_that_was_reversed_or_replaced_does_not_count(env):
+    a = raised(env)
+    approvals.escalate(env.conn, env.bus, "demo", a["id"], decider_id=LEAD, note="the PO should see this")
+    set_autonomy(env.conn, env.bus, "demo", "supervised", actor_id="alex")
     autonomous(env)
-    reversed_note = raised(env)
-    person(env, reversed_note["id"], note="yes")
-    env.conn.execute("UPDATE approval SET status = 'reversed' WHERE project_id = 'demo' AND id = ?",
-                     (reversed_note["id"],))
-    replaced = raised(env)
-    person(env, replaced["id"], note="yes")
-    for action, obj, detail in (("recorded decision", "D-90", {"approval": replaced["id"]}),
-                                ("overrode decision", "D-90", {"new": "D-91"})):
-        audit_log.record(env.conn, "demo", action, "decision", obj, detail)
-    env.conn.commit()
-    a = raised(env, changes="Bring the brief in line.")
-    for note in (reversed_note["id"], replaced["id"], "D-90"):
+    assert row(env, a["id"])["mode"] == "human"
+
+
+def test_the_lead_is_shown_the_whole_proposal(env):
+    autonomous(env)
+    a = raised(env, why="why " * 200 + "the end", effect_risk="risk at the end")
+    text = digest.approval_message(env.conn, "demo", a["id"])
+    assert "the end" in text and "risk at the end" in text and "inside_scope" in text
+
+
+@pytest.mark.parametrize("by_person", [False, True], ids=["lead", "person"])
+def test_the_brief_changes_only_for_a_proposal_a_person_accepted(build, by_person):
+    f = build
+    flow, gate, told = f.c.app.state.flow, f.c.app.state.gate_client, []
+
+    async def listen(client, text, tools):
+        told.append(text)
+    f.script.on["lead"] = listen
+    with flow.conn() as c:
+        set_autonomy(c, flow.bus, "demo", "autonomous", actor_id="alex")
+        a = approvals.raise_gate(c, flow.bus, "demo", "proposal", "Change: sort", role="advisor", payload=PLAIN).approval
+    if by_person:
+        f.ok(f.decide(a["id"], note="yes"))
+    else:
+        f.c.portal.call(lambda: gate.decide(a["id"], "approve", "it fits", LEAD, project_id="demo", inside_scope=True))
+    said = f.until(lambda: next((t for t in told if f"accepted advisor proposal {a['id']}" in t), None), "lead told")
+    d = next(d for d in po.list_decisions(f.repo) if d["approval_id"] == a["id"])
+    assert d["by"].split(",")[0] == ("human" if by_person else "lead (autonomous)")
+    assert ("The PO accepted" if by_person else "You accepted") in said
+    assert ("moshpit_brief_amend" in said) is by_person
+    if by_person:
+        assert f.c.portal.call(flow.brief_amend, "demo", LEAD, a["id"], "scope", "Sorted by date.")
+    else:
         with pytest.raises(GateError) as e:
-            lead(env, a["id"], inside_scope=True, person_note=note)
-        assert e.value.code == "GOES_TO_A_PERSON"
-    assert lead(env, a["id"], inside_scope=True, person_note="D-91")["status"] == "approved"
+            f.c.portal.call(flow.brief_amend, "demo", LEAD, a["id"], "scope", "Card payments.")
+        assert e.value.code == "PERSON_NOT_ASKED"
+        assert "Card payments." not in discovery.read_sections(f.repo, "brief").get("scope", "")
+        assert f.c.portal.call(flow.proposal_applied, "demo", LEAD, a["id"], "no brief change").endswith("applied.")
 
 
 def test_no_answer_in_time_gives_it_to_the_person_with_a_line_in_the_log(env):

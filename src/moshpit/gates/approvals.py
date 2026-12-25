@@ -602,7 +602,7 @@ def _announce_decided(conn, bus, a: dict, effects: Callable[[dict], None] | None
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
            reason: str | None = None, effects: Callable[[dict], None] | None = None,
-           inside_scope: bool | None = None, person_note: str | None = None, to_person: bool = False) -> dict:
+           inside_scope: bool | None = None, to_person: bool = False) -> dict:
     """`effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
     reloads on that event reads the result, for example the recorded decisions. outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
     (an outside agent through the control MCP; the caller checks `mcp_can_decide`; `reason` is required)."""
@@ -646,13 +646,13 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         if inside_scope is None:
             raise GateError(422, "SCOPE_REQUIRED", "say inside_scope: true if this stays inside the agreed scope and "
                             "cost and changes no earlier decision of the person, else false")
-        why = why_for_the_human(conn, project_id, a["payload"], inside_scope=inside_scope, person_note=person_note)
+        why = why_for_the_human(a["payload"], inside_scope=inside_scope)
         if why and not to_person:  # the lead chooses knowingly: a harmless word must not call a person by chance
             raise GateError(409, "GOES_TO_A_PERSON", f"This would go to a person, because {why}. Turn it down with a "
                             "reason, or send it again with to_person true.")
         if why or to_person:
-            return escalate(conn, bus, project_id, approval_id, decider_id=decider_id,
-                            note=f"The lead would accept it: {note}", for_person=why or "the lead passed it on")
+            return escalate(conn, bus, project_id, approval_id, decider_id=decider_id, for_person=why,
+                            note=f"The lead would accept it (inside_scope {str(inside_scope).lower()}): {note}")
     if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
         stage, gap = _verdict_gap(conn, project_id)
         # before Discovery starts there is no verdict to wait for: an agent's decision is not refused there
@@ -668,6 +668,7 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     actor = _actor(decider_kind, decider_id)
     audit.record(conn, project_id, f"{status} approval", "approval", approval_id,
                  {"decider_kind": decider_kind, "note": note,
+                  **({"inside_scope": inside_scope} if a["gate"] == "proposal" and inside_scope is not None else {}),
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
     if status == "approved":
@@ -742,6 +743,8 @@ def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, n
     _check_lead(conn, a, decider_id)
     if not (note or "").strip():
         raise GateError(422, "NOTE_REQUIRED", "an escalation needs the lead's recommendation")
+    if a["gate"] == "proposal":  # once the lead passed it on, a change of the mode does not give it back
+        for_person = for_person or "the lead passed it on"
     if not _update_if(conn, project_id, approval_id, {"status": "open", "mode": "lead"}, mode="human", escalated=1,
                       decision_note=note,
                       **({"payload": db.dumps({**a["payload"], "for_person": True, "human_reason": for_person})}

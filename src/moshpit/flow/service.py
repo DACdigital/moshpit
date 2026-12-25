@@ -3436,9 +3436,10 @@ class FlowService:
         return (f"{who} accepted advisor proposal {a['id']} ({pl.get('kind')}): {pl.get('title')}\n"
                 f"Why: {pl.get('why')}\nEffect on the goal: {pl.get('effect_goal')}\nCost: {pl.get('effect_cost')}\n"
                 f"Risk: {pl.get('effect_risk')}\nWhat changes: {pl.get('changes')}\n"
-                + (f"Decision note: {a['decision_note']}\n" if a.get("decision_note") else "") +
-                f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), "
-                f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
+                + (f"Decision note: {a['decision_note']}\n" if a.get("decision_note") else "")
+                + ("Apply it: the brief stays as it is, because only you accepted this. " if who == "You" else
+                   f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), ")
+                + f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
                 f"roadmap item you change by its exact id), then call "
                 f"moshpit_proposal_applied({a['id']}, note). Do not change anything the proposal does not cover.")
 
@@ -3452,7 +3453,9 @@ class FlowService:
 
     async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
         with self.conn() as c:
-            self._approved_proposal(c, pid, aid)
+            if self._approved_proposal(c, pid, aid)["decider_kind"] != "human":
+                raise GateError(409, "PERSON_NOT_ASKED", f"{aid} was accepted without a person, so the brief stays as "
+                                "it is. Apply it without a change of the brief, or leave the brief to the PO.")
             p = self.project(c, pid)
             discovery.update_section(c, self.bus, p, section, text, None, actor_type="agent", actor_id=agent_id)
             audit.record(c, pid, "amended brief for proposal", "approval", aid, {"section": section}, actor_type="agent",

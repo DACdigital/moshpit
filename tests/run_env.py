@@ -33,7 +33,7 @@ class FakeGate:
         return d(action, context) if callable(d) else d
 
     async def decide(self, approval_id, decision, reason, decided_by, *, project_id, inside_scope=None,
-                     person_note=None, to_person=False) -> dict:
+                     to_person=False) -> dict:
         self.decided.append((approval_id, decision, reason, decided_by))
         return {"id": approval_id, "status": "approved"}
 
