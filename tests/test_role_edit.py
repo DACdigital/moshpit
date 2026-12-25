@@ -63,6 +63,7 @@ MORE = {
     "unlimited": {"budget": {}},
     "sessions": {"context": {"max_sessions_per_task": 4}},
     "shipped": {"id": "fetcher"},
+    "rules": {"rule_sets": ["process"]},
 }
 
 
@@ -92,6 +93,13 @@ BAD = {
     "empty": {"prompt": " "},
     "marker": {"purpose": "a --- b"},
     "unknown": {"sudo": True},
+    "turns-0": {"budget": {"usd_per_task": 1, "max_turns": 0}},
+    "usd-0": {"budget": {"usd_per_task": 0, "max_turns": 1}},
+    "usd-below-0": {"budget": {"usd_per_task": -5, "max_turns": 1}},
+    "usd-nan": {"budget": {"usd_per_task": float("nan"), "max_turns": 1}},
+    "usd-inf": {"budget": {"usd_per_task": float("inf"), "max_turns": 1}},
+    "sessions-below-0": {"context": {"max_sessions_per_task": -1}},
+    "handoff-99": {"context": {"handoff_at": 99}},
 }
 
 
@@ -126,3 +134,60 @@ def test_a_role_that_would_not_change_or_lost_its_file_is_refused(api):  # noqa:
         assert code(lambda: role_edit.proposal(c, "demo", LEAD, {"id": "backend-dev"})) == "ROLE_SAME"
     (api.repo / ".moshpit" / "roles" / "backend-dev.md").unlink()
     assert code(lambda: propose(api, id="backend-dev")) == "ROLE_UNREADABLE"
+
+
+NARROW = {"tools": {"allow": ["Read"], "deny": [*ROLE["tools"]["deny"], "Read(private/**)"]},
+          "budget": {"usd_per_task": 1, "max_turns": 5}, "context": {"max_sessions_per_task": 1}}
+# within the lead's own rights, but more than the narrow role has
+WIDER = {
+    "tool": ({"tools": {**NARROW["tools"], "allow": ["Read", "Grep"]}}, "allows tools the role now"),
+    "deny": ({"tools": {**NARROW["tools"], "deny": ROLE["tools"]["deny"]}}, "drops deny rules of the role now"),
+    "usd": ({"budget": {"usd_per_task": 10, "max_turns": 5}}, "raises usd_per_task of the role now from 1 to 10"),
+    "turns": ({"budget": {"usd_per_task": 1, "max_turns": 6}}, "raises max_turns of the role now"),
+    "sessions": ({"context": {"max_sessions_per_task": 2}}, "raises max_sessions_per_task of the role now"),
+    "rules": ({"rule_sets": []}, "drops rule sets of the role now"),
+}
+
+
+def in_repo(api, text):  # noqa: F811
+    (api.repo / FILE).write_text(text)
+    run_git(api.repo, "add", FILE)
+    run_git(api.repo, "commit", "-q", "-m", "by hand")
+
+
+@pytest.mark.parametrize("name", WIDER)
+def test_more_than_the_role_has_now_needs_a_person(api, name):  # noqa: F811
+    in_repo(api, propose(api, **NARROW)["text"])
+    assert api.post("/v1/projects/demo/sync").status_code == 200
+    fields, why = WIDER[name]
+    found = propose(api, **{**NARROW, **fields})["why_person"]
+    assert any(w.startswith(why) for w in found), found
+    assert name == "rules" or not any("the proposer" in w for w in found), found  # within the lead's own rights
+
+
+def test_bringing_back_a_retired_role_needs_a_person(api):  # noqa: F811
+    in_repo(api, propose(api)["text"].replace("status: active", "status: retired"))
+    assert api.post("/v1/projects/demo/sync").status_code == 200
+    assert propose(api)["why_person"] == ["makes a retired role active"]
+
+
+def test_the_agent_sets_neither_the_status_nor_the_author(api):  # noqa: F811
+    text = propose(api, status="retired", created_by="moshpit")["text"]
+    assert "\nstatus: active\n" in text and "\ncreated_by: agent:A-01\n" in text
+
+
+def test_a_role_file_that_is_not_loaded_yet_is_refused(api):  # noqa: F811
+    text = propose(api)["text"]
+    in_repo(api, text)
+    assert code(lambda: propose(api, purpose="Other.")) == "ROLE_NOT_SYNCED"
+    assert api.post("/v1/projects/demo/sync").status_code == 200
+    in_repo(api, text.replace("model: sonnet", "model: opus"))
+    assert code(lambda: propose(api, purpose="Other.")) == "ROLE_NOT_SYNCED"
+
+
+@pytest.mark.parametrize("text", ["no front matter\n", "x---\nid: scribe\n---\ny\n", "---\nid: scribe\n---\ny\n",
+                                  "---\n: [\n---\ny\n", "---\n- a\n---\ny\n", "---\n"],
+                         ids=["none", "not-at-start", "fields", "yaml", "list", "open"])
+def test_a_damaged_role_file_is_refused(api, text):  # noqa: F811
+    in_repo(api, text)
+    assert code(lambda: propose(api)) == "ROLE_UNREADABLE"
