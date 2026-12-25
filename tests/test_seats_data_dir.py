@@ -1,5 +1,6 @@
 """One integrations.yaml: the run manager's data dir. The REST project, the MCP get_project and every start path read
-that file, never the folder of the database. A guard makes any read through the database folder fail the test."""
+that file. `moshpit serve` takes that data dir from the database's folder, once, when the app is built; a guard makes
+any later read through the database folder fail the test."""
 
 import asyncio
 
@@ -27,9 +28,8 @@ def put(folder, seats_doc, **more):
     (folder / "integrations.yaml").write_text(yaml.safe_dump({"demo": {"seats": seats_doc, **more}}))
 
 
-@pytest.fixture(autouse=True)
-def no_db_folder(monkeypatch):
-    """Nothing in these tests may find the data dir through the database."""
+def forbid_db_folder(monkeypatch):
+    """From here on nothing may find the data dir through the database."""
     def boom(conn):
         raise AssertionError("integrations.yaml was looked up through the database folder")
     monkeypatch.setattr(config, "data_dir_of", boom)
@@ -44,6 +44,7 @@ def nested(tmp_path, repo, monkeypatch):
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
     app = create_app(db_path=tmp_path / "sub" / "x.db")
+    forbid_db_folder(monkeypatch)
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(FakeSDK()), FakeGate(),
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
     with TestClient(app) as c:
@@ -77,6 +78,7 @@ def test_mcp_get_project_reads_the_managers_file(tmp_path, repo, monkeypatch):
     monkeypatch.setenv("MOSHPIT_ACTOR", "FAKE-owner")
     monkeypatch.delenv("MOSHPIT_MCP_TOKEN", raising=False)
     client, f = make_api(tmp_path, repo, monkeypatch)
+    forbid_db_folder(monkeypatch)
     with client:
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
         put(client.app.state.runs.data_dir, GOOD)
@@ -85,15 +87,16 @@ def test_mcp_get_project_reads_the_managers_file(tmp_path, repo, monkeypatch):
 
 
 def test_serve_with_another_db_folder_uses_one_file_for_the_detail_and_a_start(tmp_path, repo, monkeypatch):
-    """The app as `moshpit serve --db <folder>/x.db` builds it: the manager keeps its default data dir under home."""
+    """The app as `moshpit serve --db <folder>/x.db` builds it: the manager's data dir is that folder."""
     monkeypatch.setenv("MOSHPIT_ACTOR", "FAKE-owner")
     monkeypatch.setattr(manager_mod, "build_server",
                         lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")
     app = create_app(db_path=tmp_path / "elsewhere" / "x.db")
-    assert app.state.runs.data_dir == tmp_path / "home" / ".moshpit"
+    forbid_db_folder(monkeypatch)
+    assert app.state.runs.data_dir == tmp_path / "elsewhere"
     put(app.state.runs.data_dir, BAD)
-    put(tmp_path / "elsewhere", GOOD)  # the database folder holds a good file: it must not matter
+    put(tmp_path / "home" / ".moshpit", GOOD)  # the folder in home holds a good file: it must not matter
     with TestClient(app) as c:
         assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
         p = c.get("/v1/projects/demo").json()
@@ -112,6 +115,7 @@ def test_serve_with_another_db_folder_uses_one_file_for_the_detail_and_a_start(t
 def env(tmp_path, repo, monkeypatch):
     monkeypatch.setenv("MOSHPIT_ACTOR", "FAKE-owner")
     e = Env(tmp_path, repo, monkeypatch)
+    forbid_db_folder(monkeypatch)
     e.data = tmp_path / "data"
     yield e
     e.close()
