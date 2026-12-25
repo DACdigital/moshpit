@@ -18,7 +18,7 @@ LATE = {"project": re.compile(rf"/v1/projects/{DEMO_ID}$"), "overview": re.compi
 DRAWN = {"project": "header.top a.chip", "overview": ".sandbox-warn"}
 SIZES = {"phone": {"width": 390, "height": 844}, "tablet": {"width": 768, "height": 1024},
          "desktop": {"width": 1280, "height": 800}}
-NORMAL = {"seat": "default", "five_hour": 91, "seven_day": 40, "age_s": 30}
+NORMAL = {"seat": "default", "five_hour": 0.91, "seven_day": 0.4, "age_s": 30}
 READINGS = {"normal": NORMAL, "stale": NORMAL | {"stale": True, "age_s": 4000, "poll_error": "no answer"},
             "missing": None}
 BUTTONS = ("Approve", "Reject", "Withdraw")

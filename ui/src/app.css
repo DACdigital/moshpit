@@ -400,6 +400,7 @@ pre.diff .del { color: var(--danger); }
   .top > .seg2 { order: 3; }
   .top > .grow { display: none; }
   .top > .chip, .top > .meter { order: 4; }
+  .top > .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
   .menu-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px; border: 2px solid var(--ink-hard); background: var(--panel); color: var(--text); padding: 0; }
   [data-theme="neon"] .menu-btn { border-color: #332C3F; }
   .hc { display: none; }

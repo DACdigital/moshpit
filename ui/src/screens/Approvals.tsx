@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
 import { api } from '../api'
 import { useAsync } from '../hooks'
@@ -9,9 +10,12 @@ import { isOpenQuestion } from './Questions'
 
 export default function Approvals() {
   const { pid, detail, detailError, tick } = useProject()
-  const { overviewLoading, meterLoading } = useStore()
+  const { overviewLoading } = useStore()
+  const [anyway, setAnyway] = useState<string>()  // the project whose cards the person asked for at once
   const q = useAsync(() => api.approvals(pid!, undefined, false), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
+  // The header and the card grow with these two answers: a button shown before them would move under a click.
+  const frameLate = anyway !== pid && ((!detail && !detailError) || overviewLoading)
   const items = q.data?.items ?? []
   const open = items.filter((a) => a.status === 'open')
   const asks = open.filter(isOpenQuestion)  // answered in one list, on the Open questions screen
@@ -23,8 +27,8 @@ export default function Approvals() {
   return (
     <>
       <PageHead title="Approvals" sub="Backstage passes"><span className="plain">Approval = backstage pass</span></PageHead>
-      {/* The header and the card grow with these three answers: a button shown before them would move under a click. */}
-      <Guard loading={q.loading || (!detail && !detailError) || overviewLoading || meterLoading} error={q.error} what="approvals">
+      {frameLate && <p><button className="btn btn-line" onClick={() => setAnyway(pid)}>Show approvals now</button></p>}
+      <Guard loading={q.loading || frameLate} error={q.error} what="approvals">
         <h2 className="sec">Waiting for you <small>{mine.length}</small></h2>
         {asks.length > 0 && <p className="note"><Link to={`/p/${pid}/questions`}>{asks.length} agent {asks.length === 1 ? 'question waits' : 'questions wait'} for your answer in Open questions</Link></p>}
         {specs > 1 && <p><Link className="btn btn-line btn-sm" to={`/p/${pid}/spec-review`}>Review {specs} specs in one view, with what changed</Link></p>}
