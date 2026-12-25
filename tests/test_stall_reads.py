@@ -53,10 +53,10 @@ def restart_row(conn, tid, ts=FEB, project="demo"):
     audit(conn, stall.RESTARTED, tid, "{}", project, ts)
 
 
-def task(conn, tid, status, project="demo", created_at=JAN, role_id=None, title=None):
+def task(conn, tid, status, project="demo", created_at=JAN, role_id=None):
     conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, role_id, branch, created_by, created_at)"
                  " VALUES (?, ?, ?, 'build', ?, ?, ?, ?, 'test', ?)",
-                 (project, tid, f"u-{project}-{tid}", title or f"{tid} task", status, role_id, f"moshpit/{tid}",
+                 (project, tid, f"u-{project}-{tid}", f"{tid} task", status, role_id, f"moshpit/{tid}",
                   created_at))
     conn.commit()
 
@@ -96,6 +96,7 @@ def test_the_counter_reads_one_tasks_own_rows_only(conn):
     restart_row(conn, "T-2", ts=MAR)                # rid 4: another task's restart
     restart_row(conn, "T-4", ts=APR)                # rid 5: T-4's own restart
     status_row(conn, "T-4", "building", ts=APR, project="other")  # rid 6: the same task id in another project
+    restart_row(conn, "T-4", ts=APR, project="other")  # rid 7: that project's restart, not this one's
     assert stall.restarts_in_phase(conn, "demo", "T-1", "building") == 1
     assert stall.restarts_in_phase(conn, "demo", "T-2", "building") == 1
     assert stall.restarts_in_phase(conn, "demo", "T-3", "building") == 0  # no rows at all
@@ -133,7 +134,9 @@ def test_find_lists_stalled_tasks_and_drops_review_tasks_when_the_project_review
     """find is what the Your move card, the Stalled panel and the stalled pass all read: a stalled builder and a
     stalled review task come out with their kind, role and hint; a covered task, another project and another status
     never do. review=False (auto review off) leaves review tasks out on purpose: they wait for a person."""
-    task(conn, "T-B", "building")
+    task(conn, "T-B", "building", role_id="frontend-dev")
+    conn.execute("UPDATE task SET agent_id = 'A-07' WHERE project_id = 'demo' AND id = 'T-B'")
+    task(conn, "T-N", "building")    # no role and no agent: the default role
     task(conn, "T-R", "review")
     task(conn, "T-C", "review")      # covered: something works on it
     task(conn, "T-D", "done")
@@ -141,27 +144,30 @@ def test_find_lists_stalled_tasks_and_drops_review_tasks_when_the_project_review
     cov = {"T-C"}
     assert {s["id"]: s for s in stall.find(conn, "demo", cov, review=True)} == {
         "T-B": {"id": "T-B", "title": "T-B task", "status": "building", "kind": "builder_restart",
+                "role": "frontend-dev", "agent_id": "A-07", "hint": "no builder is running"},
+        "T-N": {"id": "T-N", "title": "T-N task", "status": "building", "kind": "builder_restart",
                 "role": plan.DEFAULT_ROLE, "agent_id": None, "hint": "no builder is running"},
         "T-R": {"id": "T-R", "title": "T-R task", "status": "review", "kind": "review", "role": "reviewer",
                 "agent_id": None, "hint": "no review is running"},
     }
-    assert [s["id"] for s in stall.find(conn, "demo", cov, review=False)] == ["T-B"]
+    assert [s["id"] for s in stall.find(conn, "demo", cov, review=False)] == ["T-B", "T-N"]
 
 
 def test_a_review_counts_only_after_the_last_move_into_review(conn):
     """A review report belongs to the current round only when it is at or after the task's last move into review; a
     report from before that move is an earlier round. A task whose move was never recorded counts from its creation,
     so an older report does not count either. A broken audit row is skipped: an older valid move still sets the
-    boundary, and another task's report is not this task's review."""
+    boundary, and another project's report for the same task id does not count."""
     task(conn, "T-1", "review", created_at=JAN)   # reported this round: not stalled
     task(conn, "T-2", "review", created_at=JAN)   # its report is from before the move: stalled
     task(conn, "T-3", "review", created_at=JAN)   # no audit rows: an older report does not count
     task(conn, "T-4", "review", created_at=JAN)   # newest row broken: the older move still sets the boundary
-    task(conn, "T-5", "review", created_at=JAN)   # no report of its own; another task's report is not its review
+    task(conn, "T-5", "review", created_at=JAN)   # no report at all
     status_row(conn, "T-1", "review", ts=FEB)     # rid 1
-    review_row(conn, "T-1", FEB15)                # at or after the move: this round is reported
+    review_row(conn, "T-1", FEB)                  # at the exact time of the move: this round is reported
     status_row(conn, "T-2", "review", ts=FEB)     # rid 2
     review_row(conn, "T-2", JAN15)                # before the move: an earlier round
+    review_row(conn, "T-2", FEB15, project="other")  # after the move, but of another project
     review_row(conn, "T-3", DEC)                  # before T-3's creation: not this round
     status_row(conn, "T-4", "review", ts=FEB)     # rid 3: the last valid move into review
     review_row(conn, "T-4", JAN15)                # before rid 3: not this round
