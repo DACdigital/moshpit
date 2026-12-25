@@ -11,7 +11,7 @@ that import one. Every test runs when a changed path is on RUNS_ALL, is a file o
 file of src/ no test is found for, when a helper of tests/ imports a changed test, when more than half of the test
 files would run, and whenever the choice cannot be made.
 
-With --docs-only it chooses nothing and writes `docs_only=`: `true` when every changed file is a plain file under
+With --docs-only it chooses nothing and writes `docs_only=`: `true` when every change is to a text or a picture under
 docs/, and then CI runs no test. The merge queue asks this too.
 """
 
@@ -19,6 +19,7 @@ import argparse
 import fnmatch
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,6 +28,8 @@ from tools import select_tests
 RUNS_ALL = (".github/workflows/*", ".python-version", "pyproject.toml", "uv.lock", "*conftest.py", "scripts/test.sh",
             "tools/ci_select.py", "tools/select_tests.py")  # `*` matches across folders
 AGENT_NOTES = ("AGENTS.md", "CLAUDE.md", "SKILL.md")
+DOC_TYPES = (".md", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
+PLAIN_MODES = {"000000", "100644", "100755"}  # 000000: not there
 EXTRA_GUARDS = ("tests/test_guard_mutation.py",)  # a guard test too slow for the local prepush list
 # One job with this many test files has taken up to 14 minutes, about as long as one of the three parts of the whole
 # suite (9 to 13 minutes); 92 files and more have taken up to 21.
@@ -62,22 +65,34 @@ def importers(repo: Path, paths: list[str]) -> set[str]:
 
 
 def docs_only(changed: list[str]) -> bool:
-    """True when the tests may be left out: every changed path is a plain file under docs/. Agent notes, skills and
-    settings folders are not docs wherever they are, and Python code there is still linted."""
+    """True when the tests may be left out: every changed path is a text or a picture under docs/. Any other type
+    there may be read by a tool (the linter reads stubs, notebooks and project files), and agent notes, skills and
+    settings folders are not docs wherever they are."""
     def plain(path: str) -> bool:
         parts = path.split("/")
-        return (parts[0] == "docs" and not any(part.startswith(".") for part in parts) and not path.endswith(".py")
-                and parts[-1] not in AGENT_NOTES)
+        return (parts[0] == "docs" and not any(part.startswith(".") for part in parts)
+                and path.endswith(DOC_TYPES) and parts[-1] not in AGENT_NOTES)
 
     return bool(changed) and all(map(plain, changed))
 
 
+def changed_plain_files(repo: Path, base: str) -> list[str]:
+    """Every changed path, a rename as both of its paths. Raises when one is or was a link or a submodule."""
+    done = subprocess.run(["git", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", f"{base}...HEAD"],
+                          cwd=repo, capture_output=True, text=True, check=True)
+    fields = done.stdout.split("\0")[:-1]  # `:old-mode new-mode old new status`, path, and so on
+    for meta in fields[::2]:
+        if not set(meta.lstrip(":").split()[:2]) <= PLAIN_MODES:
+            raise ValueError("a link or a submodule changed")
+    return fields[1::2]
+
+
 def ask_docs_only(repo: Path, base: str) -> None:
-    """Writes `docs_only=` to $GITHUB_OUTPUT: `false` whenever the changed files cannot be listed."""
+    """Writes `docs_only=` to $GITHUB_OUTPUT: `false` whenever the changes cannot be listed as plain files."""
     try:
-        said = docs_only(select_tests.changed_files(repo, base, "HEAD"))
+        said = docs_only(changed_plain_files(repo, base))
     except Exception as e:  # noqa: BLE001  (whatever goes wrong, the tests run)
-        print(f"the changed files could not be listed: {type(e).__name__}")
+        print(f"no list of plain changed files: {type(e).__name__}")
         said = False
     print(f"docs_only={str(said).lower()}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
