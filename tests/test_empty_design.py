@@ -131,8 +131,13 @@ def test_a_version_emptied_after_its_gate_was_raised_is_not_approved(flow, who):
         assert refused.value.code == "NO_DESIGN"
         c.rollback()
         assert approvals.get(c, "demo", aid)["status"] == "open"
+        why = f.get("/design").json()["start_refused"]  # what the person can really do, no disabled button
+        assert "reject that approval" in why and "request-changes" not in why
         approvals.decide(c, f.c.app.state.bus, "demo", aid, "reject", note="nothing there", **by)
     assert f.sql("SELECT current_phase FROM project")[0]["current_phase"] == "design"
+    assert f.get("/design").json()["start_refused"] is None  # marked finished, but with nothing left to keep
+    f.script.on["designer"] = draws
+    start(f)
 
 
 def test_a_designer_run_without_a_version_does_not_claim_one(flow):
