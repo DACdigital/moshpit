@@ -4,6 +4,7 @@ there, says what is missing while somebody works on it, and stops with a reason 
 import json
 import threading
 from functools import partial
+from importlib import resources
 
 import pytest
 
@@ -30,6 +31,10 @@ def no_reminders(monkeypatch):
     """This file is about the gate itself: with nobody to remind, a quiet crew is a give-up at once. The reminders
     that come first have their own file."""
     monkeypatch.setattr(autopilot, "_owed", lambda *args: {})
+
+
+def template_role(name):
+    return resources.files("moshpit").joinpath("template", "default", "roles", f"{name}.md").read_text()
 
 
 def autonomous(f):
@@ -607,3 +612,58 @@ def test_a_cut_of_an_idle_run_holds_nothing(ready):
     f.until(lambda: not mgr.role_busy("demo", "analyst"), "idle")
     f.ok(f.post(f"/runs/{run}/interrupt"), 202)
     assert held_by(f) is None and not mgr.live["demo", run].cut_by_person
+
+
+def test_the_lead_rejects_what_the_crew_can_repair(ready):
+    f = ready
+    role = template_role("lead")
+    assert "reject the gate: the reason names each failed check and what to change" in role
+    assert "Escalate only what a person must decide" in role
+    assert "If a check fails again after you rejected the gate for it, escalate." in role
+    advance(f)
+    turns = {"analyst": [], "architect": []}
+
+    def keep(name):
+        async def turn(client, text, tools):
+            turns[name].append(text)
+
+        return turn
+
+    f.script.on.update({name: keep(name) for name in turns})
+    engine = f.c.app.state.runs.gate
+    engine.flow = f.c.app.state.flow
+    lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
+    reason = "task_size failed: T3 is 60 h, split it."
+    f.c.portal.call(partial(engine.decide, f.approvals("phase")[0]["id"], "reject", reason, lead, project_id="demo"))
+    f.until(lambda: all(turns.values()), "both are woken")
+    assert all(reason in got[0] for got in turns.values())
+
+
+def test_a_cut_on_its_way_holds_the_gate(ready, monkeypatch):
+    f = ready
+    mgr, run = f.c.app.state.runs, f.c.app.state.flow.live_run("demo", "analyst")
+    release, turns = threading.Event(), []
+    reached, answer = threading.Event(), threading.Event()
+
+    async def first_held(client, text, tools):
+        turns.append(text)
+        await hold_open(release)
+
+    f.script.on["analyst"] = first_held
+    real = mgr.adapter.interrupt
+
+    async def slow(handle):
+        reached.set()
+        await hold_open(answer)
+        await real(handle)
+
+    f.ok(f.post("/discovery/messages", {"text": "One more thing.", "to": "analyst"}), 202)
+    f.until(lambda: turns, "the turn")
+    monkeypatch.setattr(mgr.adapter, "interrupt", slow)
+    cut = f.c.portal.start_task_soon(mgr.interrupt, "demo", run)
+    assert reached.wait(10)
+    release.set()  # the turn ends before the CLI has answered the cut
+    f.until(lambda: not mgr.role_busy("demo", "analyst"), "the turn is over")
+    assert step(f) is None and gates(f) == []
+    answer.set()
+    cut.result(10)

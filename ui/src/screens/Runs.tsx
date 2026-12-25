@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, type RoleUsage, type RunEvent } from '../api'
 import { useAsync, useInterval, useProjectEvents } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
@@ -10,11 +10,13 @@ export default function Runs() {
   const { pid, detail, tick } = useProject()
   const q = useAsync(() => api.runs(pid!), [pid], tick)
   const u = useAsync(() => api.usageRoles(pid!), [pid], tick)
+  const left = (useLocation().state as { left?: string } | null)?.left // the queued run a stop took from its page
   if (!pid) return <Navigate to="/" replace />
   const items = q.data?.items ?? []
   return (
     <>
       <PageHead title="Runs" sub="Sets: every agent session" />
+      {left && <p role="status" className="note">Stop taken. Run {left} left the queue.</p>}
       <Guard loading={q.loading} error={q.error} what="runs">
         {items.length === 0 ? (
           <Empty icon="activity" title="No sets played yet">A run is one agent working on one task. Runs show up here with a live log once you send work to the crew from your move card on the project home.</Empty>
@@ -248,6 +250,7 @@ export function RunView() {
   const [follow, setFollow] = useState(true)
   const [msg, setMsg] = useState('')
   const [stopAsk, setStopAsk] = useState(false)
+  const [stopTaken, setStopTaken] = useState('') // the run whose stop the server took: a starting run ends only once up
   const act = useAction()
   const navigate = useNavigate()
   const log = useRef<HTMLDivElement>(null)
@@ -397,6 +400,7 @@ export function RunView() {
                   {!live && run.exit_reason === 'stopped' && <button className="btn btn-go" disabled={act.busy} onClick={resume} title="Start this agent again where it was stopped">Resume run</button>}
                 </div>
                 {queued > 0 && <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>{queued} message{queued > 1 ? 's' : ''} queued. Delivered when the current turn ends.</p>}
+                {stopTaken === rid && live && <p role="status" style={{ fontSize: 12.5, margin: '8px 0 0' }}>Stop taken. The run is ending.</p>}
                 {act.error && <div style={{ marginTop: 8 }}><ErrorBox error={act.error} /></div>}
               </div>
             </div>
@@ -424,7 +428,7 @@ export function RunView() {
         )}
         {!run && q.loading && <Loading />}
       </Guard>
-      {stopAsk && <Confirm danger title="Stop this run?" ok="Stop run" text="The agent stops now. Its work stays in its branch and you can resume the run later." onCancel={() => setStopAsk(false)} onOk={() => { setStopAsk(false); act.run(() => api.runStop(pid!, rid!)).then(q.reload) }} />}
+      {stopAsk && <Confirm danger title="Stop this run?" ok="Stop run" text="The agent stops now. Its work stays in its branch and you can resume the run later." onCancel={() => setStopAsk(false)} onOk={() => { setStopAsk(false); act.run(() => api.runStop(pid!, rid!)).then((r) => { if (r !== undefined && run?.state === 'queued') navigate(`/p/${pid}/runs`, { state: { left: rid } }); else { if (r !== undefined) setStopTaken(rid!); q.reload() } }) }} />}
     </>
   )
 }
