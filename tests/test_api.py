@@ -1,4 +1,3 @@
-import asyncio
 import re
 
 import pytest
@@ -225,7 +224,7 @@ def test_run_event_bus_and_stream(client, project, tmp_path):
 
     # the "other" project has no row; disable FK checks for this bus-only check
     conn.execute("PRAGMA foreign_keys = OFF")
-    chunks = asyncio.run(scenario())
+    chunks = client.portal.call(scenario)
     assert "id: A-01.1:1" in chunks[0] and '"hello": 1' in chunks[0]
     assert "id: A-01.1:2" in chunks[1]
     seqs = [r["seq"] for r in conn.execute("SELECT seq FROM run_event WHERE project_id='demo'")]
