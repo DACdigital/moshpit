@@ -94,6 +94,14 @@ def test_a_stop_of_the_server_ends_the_look(g, monkeypatch):  # noqa: F811
     assert g.take(stopping=stopping)["outcome"] == "held" and seen == [True] and g.main() == g.first
 
 
+def test_a_stop_after_the_copy_starts_no_merge_and_is_no_finding(g, monkeypatch):  # noqa: F811
+    stopping = threading.Event()
+    after(monkeypatch, gitsafe, "fetch_to_project", stopping.set)
+    g.on_github({"a.txt": "a\n"})
+    assert g.take(stopping=stopping)["outcome"] == "held" and g.main() == g.first
+    assert github_main.on_page(g.conn, g.project) == []
+
+
 def test_the_server_waits_for_the_look_and_stores_it(a, monkeypatch):  # noqa: F811
     started, waited_for, wait = threading.Event(), threading.Event(), asyncio.wait
 
@@ -283,10 +291,11 @@ def test_names_from_outside_are_cleaned_and_few(g, folder):  # noqa: F811
 
 def test_a_path_in_an_error_is_not_on_the_page(g, monkeypatch):  # noqa: F811
     def broken(*args):
-        raise GateError(409, "MERGE_CHECK_ERROR", f"git cannot read {g.work}/x")
+        raise GateError(409, "MERGE_CHECK_ERROR", f"git cannot read {g.work}/x and /home/fake/y")
     monkeypatch.setattr(merge_guard, "preview", broken)
     g.on_github({"a.txt": "a\n"})
     assert g.take()["code"] == "MERGE_CHECK_ERROR" and "git cannot read" in g.note() and str(g.work) not in g.note()
+    assert "/home/fake" not in g.note()
 
 
 # ---------------------------------------------------------------- dependency files: as in a local merge, once per content
@@ -311,10 +320,14 @@ def test_a_dependency_file_that_the_project_already_has_asks_nothing(g):  # noqa
 def approved(g, files, *, by="human", shown=None, status="approved"):
     """A decided merge gate of a task branch with `files`. The branch is not merged here."""
     run_git(g.work, "checkout", "-q", "-b", "task/T-1")
-    head = g.commit(files)
+    gate_of(g, g.commit(files), by=by, status=status, dependency_files=list(files) if shown is None else shown)
+
+
+def gate_of(g, head, *, by="human", status="approved", **shown):
+    """The decided merge gate of the task branch, which is checked out. Main is checked out after it."""
     run_git(g.work, "checkout", "-q", "main")
-    raised = approvals.raise_gate(g.conn, None, "p", "merge", "Merge", task_id="T-1", payload={
-        "branch": "task/T-1", "head": head, "dependency_files": list(files) if shown is None else shown}).approval
+    raised = approvals.raise_gate(g.conn, None, "p", "merge", "Merge", task_id="T-1",
+                                  payload={"branch": "task/T-1", "head": head, **shown}).approval
     g.sql("UPDATE approval SET status = ?, decider_kind = ? WHERE id = ?", status, by, raised["id"])
 
 
@@ -339,6 +352,65 @@ def test_one_approved_file_does_not_stand_for_another(g):  # noqa: F811
     approved(g, {"package.json": "{}\n"})
     g.on_github({"package.json": "{}\n", "requirements.txt": "x\n"})
     assert g.take()["code"] == "NEEDS_PERSON" and "requirements.txt" in g.note() and "package.json" not in g.note()
+
+
+def test_an_approved_link_does_not_hide_the_files_behind_it(g):  # noqa: F811
+    """`.claude` leads to `cfg`, so a file in `cfg` is a setting of an agent tool. The person saw only the link."""
+    run_git(g.work, "checkout", "-q", "-b", "task/T-1")
+    (g.work / ".claude").symlink_to("cfg")
+    gate_of(g, g.commit({}), config_changed=[".claude"])
+    (g.there / ".claude").symlink_to("cfg")
+    g.on_github({"cfg/settings.json": "{}\n"})
+    was = g.state()
+    assert g.take()["code"] == "NEEDS_PERSON" and "cfg/settings.json" in g.note() and g.state() == was
+    assert ".claude" not in g.note().replace("cfg/settings.json", "")
+
+
+@pytest.mark.parametrize("path", ["package.json", ".moshpit/gates.yaml"])
+def test_an_approval_ends_when_its_commit_is_in_main(g, path):  # noqa: F811
+    """A person changed the file since. The old text from GitHub is a new change, also when somebody approved it once."""
+    (g.work / ".moshpit").mkdir(exist_ok=True)
+    run_git(g.work, "checkout", "-q", "-b", "task/T-1")
+    old = g.commit({path: "a: 1\n"})
+    gate_of(g, old, **{"dependency_files" if path == "package.json" else "config_changed": [path]})
+    run_git(g.work, "merge", "-q", "--ff-only", "task/T-1")
+    g.commit({"plan.md": "plan\n"})
+    run_git(g.work, "push", "-q", str(g.server), "main")
+    run_git(g.there, "pull", "-q", "origin", "main")
+    assert g.take()["outcome"] == "same"
+    g.commit({path: "a: 2\n"})
+    run_git(g.work, "push", "-q", str(g.server), "main")
+    run_git(g.there, "pull", "-q", "origin", "main")
+    assert g.take()["outcome"] == "same"
+    g.on_github({path: "a: 1\n"})
+    was = g.state()
+    assert g.take()["code"] == "NEEDS_PERSON" and path in g.note() and g.state() == was
+
+
+def test_an_approved_file_does_not_stand_for_a_link_with_the_same_bytes(g):  # noqa: F811
+    approved(g, {"package.json": "cfg"})
+    (g.there / "package.json").symlink_to("cfg")
+    g.on_github({})
+    assert g.take()["code"] == "NEEDS_PERSON"
+
+
+def test_an_approved_delete_is_not_asked_again(g):  # noqa: F811
+    g.commit({"package.json": "{}\n"})
+    run_git(g.work, "push", "-q", str(g.server), "main")
+    run_git(g.there, "pull", "-q", "origin", "main")
+    run_git(g.work, "checkout", "-q", "-b", "task/T-1")
+    (g.work / "package.json").unlink()
+    gate_of(g, g.commit({}), dependency_files=["package.json"])
+    (g.there / "package.json").unlink()
+    g.on_github({})
+    assert g.take()["outcome"] == "taken" and not (g.work / "package.json").exists()
+
+
+def test_gate_rules_that_the_project_already_has_ask_nothing(g):  # noqa: F811
+    (g.work / ".moshpit").mkdir(exist_ok=True)
+    g.commit({".moshpit/gates.yaml": "a: 1\n"})
+    sha = g.on_github({".moshpit/gates.yaml": "a: 1\n", "a.txt": "a\n"})
+    assert g.take()["outcome"] == "taken" and sha in run_git(g.work, "rev-list", "main").split()
 
 
 # ---------------------------------------------------------------- a credential on GitHub: a warning, no stop
@@ -386,12 +458,21 @@ def test_a_warning_shows_also_while_the_commit_waits_for_a_person(g):  # noqa: F
     assert len(warning(g)) == 2 and len(g.sql_all("SELECT 1 FROM audit_event WHERE action = 'github main credential'")) == 1
 
 
-def test_a_history_that_cannot_be_checked_is_taken_and_the_page_says_so(g, monkeypatch):  # noqa: F811
+def test_a_history_that_cannot_be_checked_is_on_the_page_until_it_is_checked(g, monkeypatch):  # noqa: F811
     def broken(*args, **kw):
         raise push_scan.ScanFailed(push_scan.ScanFailed.TOO_LONG)
-    monkeypatch.setattr(push_scan, "credentials_in_clone", broken)
-    g.on_github({"a.txt": "a\n"})
-    assert g.take()["outcome"] == "taken" and "took too long" in warning(g)[0]
+    g.on_github({"package.json": "{}\n"})  # it waits, so the next look checks the same commit
+    with monkeypatch.context() as m:
+        m.setattr(push_scan, "credentials_in_clone", broken)
+        for _ in range(2):
+            g.take()
+            assert "took too long" in warning(g)[1]
+    g.take()
+    assert len(warning(g)) == 1 and "package.json" in warning(g)[0]  # checked in full now
+    with monkeypatch.context() as m:
+        m.setattr(push_scan, "credentials_in_clone", broken)
+        g.take()
+    assert "took too long" in warning(g)[1]
 
 
 def test_a_credential_that_the_server_has_does_not_stop_the_push_of_a_task(g):  # noqa: F811
@@ -405,9 +486,22 @@ def test_a_credential_that_the_server_has_does_not_stop_the_push_of_a_task(g):  
     assert g.push()["code"] == "CREDENTIAL"  # one that the server does not have still does
 
 
+def test_a_warning_stays_when_a_later_commit_brings_the_credential_into_main(g):  # noqa: F811
+    g.on_github({"settings.txt": f"{TOKEN}\n"})
+    dirty = g.work / "README.md"
+    was = dirty.read_text()
+    dirty.write_text("a person's work\n")
+    assert g.take()["code"] == "REPO_DIRTY" and len(warning(g)) == 2
+    dirty.write_text(was)
+    g.on_github({"a.txt": "a\n"})
+    assert g.take()["outcome"] == "taken" and "settings.txt" in warning(g)[0]
+    g.on_github({"b.txt": "b\n"})
+    assert g.take()["outcome"] == "taken" and warning(g) == []
+
+
 def test_every_credential_is_found_with_its_file(g):  # noqa: F811
     run_git(g.work, "checkout", "-q", "-b", "side")
-    g.commit({"a b.txt": f"{TOKEN}\n", "c.txt": "AKIA" + "A1" * 8 + "\n", "d.txt": "x\n"})
+    g.commit({"a b.txt": f"{TOKEN}\n", "b.txt": f"{TOKEN}\n", "c.txt": "AKIA" + "A1" * 8 + "\n", "d.txt": "x\n"})
     sha = g.commit({"d.txt": "y\n"}, f"about {TOKEN}")
     found = {(f.file, f.pattern) for f in push_scan.credentials_in_clone(g.work, g.first, sha)}
-    assert found == {("a b.txt", "GitHub token"), ("c.txt", "AWS access key"), ("", "GitHub token")}
+    assert found == {("a b.txt", "GitHub token"), ("b.txt", "GitHub token"), ("c.txt", "AWS access key"), ("", "GitHub token")}
