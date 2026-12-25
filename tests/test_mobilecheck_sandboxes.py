@@ -134,7 +134,14 @@ def test_nothing_is_left_of_the_two_sandboxes_at_the_time_limit(tmp_path, real_h
     until(lambda: not _processes_in(tmp_path.resolve()), "every process of the two sandboxes to end")
 
 
-LOOK = "import socket; print(sorted(n for _, n in socket.if_nameindex()), socket.socket().connect_ex(('127.0.0.1', %d)) != 0)"
+# The interfaces that have a route, and whether a port of the host is out of reach. A machine with tunnel modules
+# loaded puts a tunnel interface with no route into every new network.
+LOOK = """
+import socket
+routed = {line.split()[0] for line in open("/proc/net/route").readlines()[1:]}
+routed |= {line.split()[-1] for line in open("/proc/net/ipv6_route")}
+print(sorted(routed - {"lo"}), socket.socket().connect_ex(("127.0.0.1", %d)) != 0)
+"""
 
 
 def test_both_sandboxes_are_off_the_host_network(tmp_path, real_home):
@@ -142,7 +149,7 @@ def test_both_sandboxes_are_off_the_host_network(tmp_path, real_home):
         look = LOOK % host.getsockname()[1]
         check = f"import os, time\nwhile not os.path.exists('seen'): time.sleep(0.05)\nprint(open('seen').read(), end='')\n{look}"
         r = _beside(["sh", "-c", 'python3 -c "$0" > part; mv part seen', look], ["python3", "-c", check], tmp_path)
-    assert r.stdout.split("\n")[:2] == ["['lo'] True"] * 2, r
+    assert r.stdout.split("\n")[:2] == ["[] True"] * 2, r
 
 
 @pytest.mark.parametrize("why", ["kind", "no sandbox", "bind", "neutral folder"])
