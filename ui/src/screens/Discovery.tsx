@@ -8,7 +8,7 @@ import { useAsync } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { SourcesCard } from './Sources'
 import { useProject } from '../Shell'
-import { Bar, Confirm, Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
+import { Bar, Confirm, Empty, ErrorBox, Guard, Loading, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 type Tab = 'brief' | 'architecture' | 'estimate' | 'challenge' | 'verdict'
 const TABS: [Tab, string][] = [['brief', 'Brief'], ['architecture', 'Architecture'], ['estimate', 'Estimate'], ['challenge', 'Challenge'], ['verdict', 'Verdict']]
@@ -220,7 +220,10 @@ export default function Discovery() {
         <div className="disc">
           <section className="card chat" aria-label="Discovery chat">
             <div className="log" ref={log} aria-live="polite">
-              {items.length === 0 && (m.data?.pending_questions.length ?? 0) === 0 && (
+              {!m.data && (m.error
+                ? <ErrorBox error={m.error} what="Could not load the chat." />
+                : m.loading && <Loading />)}
+              {m.data && items.length === 0 && m.data.pending_questions.length === 0 && (
                 <Empty icon="msg" title="Say what you want to build">The analyst and the architect answer here and ask you questions. Write a few lines below and press Send. That starts both of them.</Empty>
               )}
               {items.map((msg) => {
@@ -286,7 +289,7 @@ export default function Discovery() {
 
             <section className="card">
               <h4 className="lbl" style={{ margin: '0 0 10px' }}>Checks</h4>
-              {c.error ? <ErrorBox error={c.error} /> : (c.data?.checks.length ?? 0) === 0
+              {c.error ? <ErrorBox error={c.error} /> : c.loading ? <Loading /> : (c.data?.checks.length ?? 0) === 0
                 ? <div className="muted">Checks run on the brief, the architecture and the estimate. They show here once there is something to check.</div>
                 : <div className="checks">{c.data!.checks.map((x) => <div key={x.id} className="c"><span className={`tick ${x.ok ? 'ok' : x.warning ? 'warn' : 'bad'}`} title={x.ok ? 'passes' : x.warning ? 'warning: does not block signing' : 'failing'}><Icon name={x.ok ? 'check' : x.warning ? 'alert' : 'x'} /></span><div>{x.id.replace(/_/g, ' ')}{x.warning && !x.ok && ' (warning)'}{x.detail && <small>{x.detail}</small>}</div></div>)}</div>}
             </section>
