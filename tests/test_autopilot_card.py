@@ -98,6 +98,17 @@ def test_after_planning_was_given_up_the_card_is_about_the_tasks_again(conn, bus
     assert card(conn)["action"]["kind"] == "dispatch"
 
 
+def test_a_roadmap_without_tasks_ends_the_planning_give_up(conn, bus, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.buildstart.setup_text", lambda c, pid: None)
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    gave_up(conn, "planning")
+    conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path)"
+                 " VALUES ('demo', 'I-1', 'M-1', 'An item', 1, 'spec.md')")
+    conn.commit()
+    out = card(conn)["action"]
+    assert out["title"] != "moshpit stopped trying" and out["kind"] not in OFFERS
+
+
 def version(conn, repo, n):
     screen(repo, n)
     conn.execute("INSERT INTO design_version (project_id, version, created_at) VALUES ('demo', ?, '2024-01-01')", (n,))
