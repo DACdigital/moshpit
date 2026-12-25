@@ -9,6 +9,12 @@ import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '.
 
 const KIND: Record<string, string> = { change: 'Change', add: 'Add', cut: 'Cut', pivot: 'Pivot' }
 
+/** The label for an "Answered by" line, "<who>, <time>". No name there: nobody is named. */
+function decidedBy(by?: string) {
+  const who = by?.includes(',') ? by.split(',')[0].trim() : ''
+  return who === 'human' ? 'Decided by you' : who ? `Decided by ${who}` : 'Decided'
+}
+
 function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   const agent = d?.agents.find((x) => x.id === a.agent_id)
   const role = d?.roles.find((r) => r.id === (agent?.role_id || a.payload?.role))
@@ -143,7 +149,7 @@ function DecisionRow({ x, pid, onDone }: { x: Decision; pid: string; onDone: () 
     <div className="card" style={replaced ? { opacity: .7 } : undefined}>
       <div className="row wrap">
         <span className="rl" style={{ ['--c' as string]: 'var(--gold)' }}>{x.id}</span>
-        <span className="rl" style={{ ['--c' as string]: x.lead ? 'var(--violet)' : 'var(--acid)' }}>{x.lead ? 'Decided by the lead' : 'Decided by you'}</span>
+        <span className="rl" style={{ ['--c' as string]: x.lead ? 'var(--violet)' : 'var(--acid)' }}>{x.lead ? 'Decided by the lead' : decidedBy(x.by)}</span>
         {replaced && <span className="plain">Replaced by {x.replaced_by}</span>}
         {x.replaces && <span className="plain">Replaces {x.replaces}</span>}
         <span className="grow" />
