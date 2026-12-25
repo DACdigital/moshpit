@@ -521,6 +521,54 @@ def test_a_cut_that_fails_leaves_everything_as_it_was(goes_on, monkeypatch, befo
     assert cut_rows(f) == (["cut a turn"] if before else [])
 
 
+@pytest.mark.parametrize("how", ["interrupt", "redirect"])
+@pytest.mark.parametrize("ends", [("fails", "works"), ("works", "fails"), ("fails", "fails")], ids=" then ".join)
+def test_of_two_cuts_at_once_one_that_works_is_enough(goes_on, monkeypatch, ends, how):
+    """Two cuts of one turn overlap; `ends` says how the first and the second one end, in this order."""
+    f = goes_on
+    mgr = f.c.app.state.runs
+    release, held = threading.Event(), []
+
+    async def works(client, text, tools):
+        held.append(text)
+        if len(held) == 1:
+            await hold_open(release)
+    f.script.on["designer"] = works
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: held, "the turn")
+    run = f.c.app.state.flow.live_run("demo", "designer")
+
+    async def both():
+        doors = []
+
+        async def on_its_way(handle):
+            door = asyncio.get_running_loop().create_future()
+            doors.append(door)
+            await door
+        with monkeypatch.context() as m:
+            m.setattr(mgr.adapter, "interrupt", on_its_way)
+            calls = []
+            for one in (lambda: mgr.interrupt("demo", run),
+                        lambda: mgr.interrupt("demo", run) if how == "interrupt" else mgr.redirect("demo", run, "stop that")):
+                calls.append(asyncio.create_task(one()))
+                while len(doors) < len(calls):
+                    await asyncio.sleep(0)
+            for door, call, end in zip(doors, calls, ends, strict=True):
+                door.set_exception(RuntimeError("no")) if end == "fails" else door.set_result(None)
+                await asyncio.wait([call])
+        return [bool(c.exception()) for c in calls]
+    assert f.c.portal.call(both) == [e == "fails" for e in ends]
+    cut = "works" in ends
+    assert cut_rows(f) == (["cut a turn"] if cut else [])
+    release.set()
+    if not cut or how == "redirect" and ends[1] == "works":  # nothing was cut, or the person's text goes out
+        f.until(lambda: gave_up(f), "the flow goes on")
+    else:
+        settled(f)
+        go_on(f, 3)
+        assert designers(f) == 1 and tries(f) == [] and "You cut the designer's turn" in card(f)[1]
+
+
 @pytest.mark.parametrize("works", [True, False], ids=["the cut works", "the cut fails"])
 def test_a_run_that_ends_while_the_cut_is_on_its_way(goes_on, monkeypatch, works):
     f = goes_on
