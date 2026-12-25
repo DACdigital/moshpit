@@ -52,6 +52,8 @@ def test_a_part_keeps_its_caps_its_browser_and_its_report():
     download = RESULT["steps"][0]
     assert "actions/download-artifact@" in download["uses"]
     assert download["with"] == {"pattern": "guard-mutation-part-*", "path": "reports"}
+    assert download["if"] == "needs.pick.outputs.of != '' && needs.pick.outputs.of != '0'"  # nothing to fetch without one
+    assert RESULT["steps"][-1]["if"] == "always()"  # the parts are named even when the download failed
 
 
 PASSED = "guard-mutation: PASS 1 caught\n"

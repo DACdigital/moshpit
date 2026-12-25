@@ -629,8 +629,8 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                 verdict = found
                 break
             if verdict is None and left_out and exemption(body, guard) is None:
-                say("not checked (files left out)", where, guard.text, f"no test fails among {left_out}; add a test in "
-                    "this pull request or an exemption line")
+                say("not checked (files left out)", where, guard.text, f"no test fails among {left_out}; if an existing "
+                    "test covers it, name that test in the exemption line, else add a test in this pull request")
                 incomplete += 1
             elif verdict is None:
                 survived(guard, "SURVIVED", "no related test fails without it")
@@ -647,7 +647,8 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
               f"body: {EXEMPT_PREFIX}<file>: <guard text>: <reason>")
         return 1
     if incomplete:
-        print(f"guard-mutation: INCOMPLETE {detail}; the guards listed as not checked need a look by hand")
+        print(f"guard-mutation: INCOMPLETE {detail}; the guards listed as not checked need a look by hand. For files left "
+              f"out, the exemption line in the PR body is: {EXEMPT_PREFIX}<file>: <guard text>: <reason>")
         return 3
     print(f"guard-mutation: PASS {detail}")
     return 0

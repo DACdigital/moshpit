@@ -267,6 +267,9 @@ def test_a_guard_is_not_called_survived_while_files_were_left_out(repo, capsys, 
 
     line, = lines_of(out, word)
     assert got == code and ("1 of the 2 further test files" in line) is (word.startswith("not")), out
+    if word.startswith("not"):
+        assert "name that test in the exemption line" in line
+        assert "guard-mutation exempt: <file>: <guard text>: <reason>" in lines_of(out, "INCOMPLETE")[0]
 
 
 def test_without_time_left_nothing_runs_and_every_guard_is_named(repo, capsys):
