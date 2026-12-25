@@ -47,6 +47,7 @@ MIN_TARGET, MIN_FONT, MAX_PER_KIND = 44, 12, 8
 START_WAIT_S = 60
 STOP_GRACE_S = 5
 LOG_LINES = 40
+MOVE_WAIT_MS, MOVE_STEP_MS = 30_000, 100  # for a navigation the page started itself; as long as for the first one
 OPT_OUT_WORDS = ("not required", "desktop only", "desktop-only", "opt out", "opt-out")
 LOOPBACK = ("127.0.0.1", "localhost")
 
@@ -154,6 +155,41 @@ def _load_failure(url: str, why: str) -> dict:
     return {"url": url, "kind": "page-load-failed", "where": "page", "detail": detail}
 
 
+def _offsite(url: str, target: str) -> dict:
+    return {"url": url, "kind": "offsite-redirect", "where": "page",
+            "detail": f"the page redirects to another host: {target}"[:300]}
+
+
+def _off_loopback(navs: list) -> str | None:
+    """The first of the page's own navigations that left loopback."""
+    return next((r.url for r in navs if urlparse(r.url).hostname not in LOOPBACK), None)
+
+
+def _watch(page) -> tuple[list, set]:
+    """The navigations the page itself asks for, and those of them that have not ended. A page can move on after it
+    has loaded (a meta refresh, a Refresh header, a script), to a target that answers late or never."""
+    navs: list = []
+    going: set = set()
+
+    def asked(request) -> None:
+        if request.is_navigation_request() and request.frame == page.main_frame:
+            navs.append(request)
+            going.add(request)
+
+    page.on("request", asked)
+    page.on("requestfinished", going.discard)
+    page.on("requestfailed", going.discard)
+    return navs, going
+
+
+def _wait_for_moves(page, going: set) -> None:
+    """Wait, at most MOVE_WAIT_MS, until no navigation is under way: a page that is about to go can not be looked at."""
+    for _ in range(MOVE_WAIT_MS // MOVE_STEP_MS):
+        if not going:
+            return
+        page.wait_for_timeout(MOVE_STEP_MS)
+
+
 # the page script ---------------------------------------------------------------------------------
 
 def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = None) -> dict:
@@ -181,6 +217,7 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                 page = ctx.new_page()
                 errors: list[str] = []
                 page.on("pageerror", _collect_into(errors))
+                navs, going = _watch(page)
                 try:
                     resp = page.goto(url, wait_until="load", timeout=30000)
                     if resp is not None:
@@ -192,8 +229,7 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                                 break
                             req = req.redirected_from  # type: ignore[assignment]  # the walk ends at None; the loop stops there
                         if offsite is not None:
-                            findings.append({"url": url, "kind": "offsite-redirect", "where": "page",
-                                             "detail": f"the page redirects to another host: {offsite}"[:300]})
+                            findings.append(_offsite(url, offsite))
                             continue
                     if resp is not None and resp.status >= 400:
                         findings.append(_load_failure(url, f"HTTP {resp.status}"))
@@ -202,17 +238,29 @@ def check_pages(urls: list[str], viewport: str = "phone", chrome: str | None = N
                         page.wait_for_load_state("networkidle", timeout=5000)
                     except Exception:
                         page.wait_for_timeout(1000)
+                    if going:
+                        _wait_for_moves(page, going)
+                        page.wait_for_load_state("load")
                     landed = urlparse(page.url)
                     if landed.hostname not in LOOPBACK:  # a client-side redirect (meta refresh, Refresh header, script) lands elsewhere after load
                         why = (f"the page redirects to another host: {page.url}" if landed.scheme in ("http", "https")
                                else "the page redirects to another host, which could not be reached")  # page.url is chrome-error:// then, not the target
                         findings.append({"url": url, "kind": "offsite-redirect", "where": "page", "detail": why[:300]})
                         continue
+                    if away := _off_loopback(navs):  # asked for, whether or not it has arrived
+                        findings.append(_offsite(url, away))
+                        continue
+                    if going:
+                        findings.append(_load_failure(url, "it moves on to a page that does not answer"))
+                        continue
                     for msg in errors:
                         findings.append(_load_failure(url, f"script error: {msg}"))
                     for f in page.evaluate(PAGE_JS, [MIN_TARGET, MIN_FONT, MAX_PER_KIND, w < 1024]):
                         findings.append({"url": url, **f})
                 except Exception as e:
+                    if away := _off_loopback(navs):  # it moved on while it was being looked at
+                        findings.append(_offsite(url, away))
+                        continue
                     findings.append(_load_failure(url, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"))
                 finally:
                     page.close()
