@@ -143,6 +143,13 @@ def test_the_gate_is_not_raised_while_a_screen_is_being_saved(flow, monkeypatch)
     raise_design_gate(f)
 
 
+def test_a_failed_save_does_not_hold_the_gate(flow):
+    f = flow
+    refused(lambda: asyncio.run(service(f).design_write(PID, "designer-1", "Not A Screen", CHANGED, None)),
+            "BAD_SCREEN")
+    raise_design_gate(f)
+
+
 def test_two_callers_cannot_raise_two_design_gates(flow):
     f = flow
     holder = db.connect(service(f).db_path)
