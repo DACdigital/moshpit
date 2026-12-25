@@ -43,7 +43,9 @@ def _tool_kind(name: str, args: dict, commands: Sequence[list[str]]) -> str:
 
 def _turns(start: int, end: int, events: list) -> tuple[list, list]:
     """(open, closed) turn intervals. A turn is open from the start of the run."""
-    opened, closed, since, running = [], [], start, True
+    opened: list[tuple[int, int]] = []
+    closed: list[tuple[int, int]] = []
+    since, running = start, True
     for t, kind, p in events:
         starts = kind in _ACTIVITY or (kind == "system" and p.get("event") in _TURN_STARTS)
         if (running and kind == "turn_end") or (not running and starts):
