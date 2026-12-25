@@ -2400,8 +2400,13 @@ class FlowService:
         while (pid, tid) in self.inflight and asyncio.get_running_loop().time() < end:
             await asyncio.sleep(self.poll_s)  # the step that started this review has yet to store its commit
         try:
-            if await anyio.to_thread.run_sync(work) == "check it":  # a merge it approves starts more work
-                await self._retry_step(pid, tid, person=False)
+            while await anyio.to_thread.run_sync(work) == "check it":  # a merge it approves starts more work
+                with self._working(pid, tid):
+                    if await self._run_left(pid, tid):
+                        await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
+                        return
+                    if not (await self.run_checks(pid, tid, auto=True))["passed"]:
+                        return
         except merge.CredentialFound as e:  # not back to the builder: no new commit takes it out of the branch
             await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
         except GateError as e:
