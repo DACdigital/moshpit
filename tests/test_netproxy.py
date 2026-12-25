@@ -81,6 +81,13 @@ def test_only_https_to_a_listed_host_is_let_out(net, verb, target):
     assert net.opened == []
 
 
+@pytest.mark.parametrize("target", ["evil.test/.files.example:443", "evil.test\0.files.example:443"])
+def test_a_host_that_is_not_a_plain_name_is_refused_also_under_a_wildcard(net, target):
+    with proxy(net, hosts=("*.files.example",)) as path:
+        assert status(path, target) == "403"
+    assert net.opened == []
+
+
 def test_no_list_means_the_built_in_one_and_its_refusals_are_kept(net):
     said = []
     with proxy(net, hosts=None, resolve=answers("10.99.99.99"), refusals=said) as path:
