@@ -276,9 +276,14 @@ def _set_waiting(path, waiting):
     conn = db.connect(path)
     try:
         conn.execute("UPDATE approval SET status = 'withdrawn'")
-        rows = [r[0] for r in conn.execute("SELECT rowid FROM approval ORDER BY rowid LIMIT ?", (len(waiting),))]
-        assert len(rows) == len(waiting), "the demo has too few approvals for this case"
-        for rowid, (gate, mode, payload) in zip(rows, waiting, strict=True):
+        rows = [r[0] for r in conn.execute("SELECT rowid FROM approval ORDER BY rowid")]
+        columns = [c[1] for c in conn.execute("PRAGMA table_info(approval)")]
+        picked = ", ".join("id || '-' || ?" if c in ("id", "uid") else c for c in columns)
+        for n in range(len(waiting) - len(rows)):  # the demo has three: copy one for each more that a case needs
+            added = conn.execute(f"INSERT INTO approval ({', '.join(columns)}) SELECT {picked} FROM approval WHERE rowid = ?",
+                                 (*[n] * sum(c in ("id", "uid") for c in columns), rows[0]))
+            rows.append(added.lastrowid)
+        for rowid, (gate, mode, payload) in zip(rows, waiting, strict=False):
             conn.execute("UPDATE approval SET status = 'open', gate = ?, mode = ?, payload = ?, task_id = NULL"
                          " WHERE rowid = ?", (gate, mode, json.dumps(payload), rowid))
         conn.commit()

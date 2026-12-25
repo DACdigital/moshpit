@@ -3,7 +3,7 @@ import { Icon } from '../lib/avatar'
 import { splitText } from '../lib/limits'
 import { useStore } from '../store'
 import { Bar, Empty, ErrorBox, Loading, PageHead, PhaseBar, screenPath } from '../ui'
-import { agentWords } from '../lib/counts'
+import { agentWords, waitingWords } from '../lib/counts'
 
 export default function Home() {
   const { overview, overviewError, overviewLoading, fallback } = useStore()
@@ -47,7 +47,7 @@ export default function Home() {
                 {p.progress.label && <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>{p.progress.label}</div>}
               </div>
               <div className="stats">
-                <span title="Approvals waiting for you (backstage passes)"><Icon name="ticket" className="" /> <b>{p.pending_approvals}</b> {p.pending_approvals === 1 ? 'approval waits' : 'approvals wait'} for you</span>
+                <span title="Approvals: passes. Questions: Open questions and the PO inbox. Proposals: the PO inbox."><Icon name="ticket" className="" /> <b>{waitingWords(p)}</b></span>
                 <span title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" /> <b>{agentWords([p])}</b> · {p.agents_total} agents</span>
                 {split && <span title="Your share of the agent slots while other projects are busy too">{split}</span>}
               </div>

@@ -280,6 +280,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
         agents = agent_counts.count(conn, p["id"], mgr.stale_agents(conn, p["id"]))
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
+                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
                     **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"])})
