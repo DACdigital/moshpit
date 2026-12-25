@@ -316,7 +316,7 @@ def test_reversing_another_approval_leaves_the_planner(flow):
         await hold_open(release)
 
     f.script.on["planner"] = planner
-    run = f.ok(f.post("/planning/start"), 201)["id"]
+    f.ok(f.post("/planning/start"), 201)
     try:
         spec = f.ok(f.post("/approvals", {"gate": "spec", "title": "t"}), 201)["id"]
         approve_as_agent(f, spec)
