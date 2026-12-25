@@ -1333,10 +1333,7 @@ class FlowService:
         if run and (mgr.live[pid, run].po_wait or mgr.live[pid, run].asks):  # no new prompt past its question
             raise GateError(409, "PLANNER_ASKS", "the planner waits for an answer")
         if run and not mgr.turn_active(pid, run):  # a person's start: its run is still open
-            try:
-                await mgr.send_message(pid, run, "\n".join(prompt))
-            except RunError as e:
-                raise GateError(e.status, e.code, e.message)
+            await mgr.send_message(pid, run, "\n".join(prompt))  # a refusal reaches the person as it is
             return {"id": run}
         return await self._start(pid, "planner", "\n".join(prompt))
 
