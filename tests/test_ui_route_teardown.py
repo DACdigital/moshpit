@@ -71,6 +71,17 @@ def test_a_route_fetch_in_flight_when_the_page_closes_does_not_fail_the_next_cal
     other.close()
 
 
+def test_close_page_returns_when_the_page_does_not_answer(browser):  # noqa: F811
+    """Dropping the routes waits, with no time limit, for the page's renderer to answer. A renderer that does not
+    answer (here: a script that never yields) must not hang the close."""
+    page = browser.new_page()
+    page.route("**/never", lambda route: route.abort())
+    with page.expect_console_message():  # the script is inside its loop once this arrives
+        page.evaluate("() => { setTimeout(() => { console.log('busy'); for (;;) {} }) }")
+    close_page(page)
+    assert page.is_closed()
+
+
 def routing_functions(tree: ast.Module) -> set[str]:
     """Names of the module's functions that add a route, directly or through another of its functions or a
     module-level table of them (a parametrize list counts: the decorator is part of the test)."""
@@ -124,8 +135,8 @@ def test_the_guard_flags(source, flagged):
 
 
 def test_every_page_with_a_route_is_closed_through_close_page():
-    """A routed page closed with `page.close()` can leave a handler's fetch in flight; `close_page` drops the
-    routes first."""
+    """A routed page closed with `page.close()` can leave a handler's fetch in flight; `close_page` mutes the
+    handlers first."""
     bad = {}
     for f in sorted(TESTS.glob("test_*.py")):
         if f.name == Path(__file__).name:

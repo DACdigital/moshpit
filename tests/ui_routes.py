@@ -3,10 +3,15 @@ browser from a wait."""
 
 
 def close_page(page) -> None:
-    """Drop the page's routes, then close it. A handler can still be waiting on `route.fetch` when the test ends
-    (the page reloads its data on a live event); closing first makes that fetch fail, and playwright raises the
-    error in the next browser call, often in the next test. `ignoreErrors` drops errors from handlers in flight."""
-    page.unroute_all(behavior="ignoreErrors")
+    """Mute the page's route handlers, then close it. A handler can still be waiting on `route.fetch` when the test
+    ends (the page reloads its data on a live event); the close makes that fetch fail, and playwright raises the
+    error in the next browser call, often in the next test. A muted handler's errors are dropped.
+
+    Not `page.unroute_all`: it mutes the same way, but then asks the page's renderer to stop interception and waits
+    for the answer with no time limit. A renderer that does not answer hangs the test there. Closing the page needs
+    no answer. Playwright has no public call that only mutes, hence `_impl_obj`."""
+    for route_handler in page._impl_obj._routes:
+        route_handler.stop("ignoreErrors")  # only sets a flag: nothing is sent to the browser
     page.close()
 
 
