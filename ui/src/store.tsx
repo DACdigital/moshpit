@@ -12,6 +12,7 @@ interface Ctx {
   overviewLoading: boolean
   refresh: () => void
   meter: MeterSeat[] | null
+  meterLoading: boolean
   fallback: boolean // true when /v1/overview is not available and the client built the list itself
 }
 
@@ -55,6 +56,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [overviewLoading, setLoading] = useState(true)
   const [fallback, setFallback] = useState(false)
   const [meter, setMeter] = useState<MeterSeat[] | null>(null)
+  const [meterLoading, setMeterLoading] = useState(true)  // until the first answer, also a failed one
 
   const toggleTheme = useCallback(() => {
     setTheme((t) => {
@@ -80,11 +82,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(refresh, [refresh])
   useInterval(refresh, 15000)
 
-  const loadMeter = useCallback(() => { api.meter().then((m) => setMeter(m.seats)).catch(() => setMeter(null)) }, [])
+  const loadMeter = useCallback(() => { api.meter().then((m) => setMeter(m.seats)).catch(() => setMeter(null)).finally(() => setMeterLoading(false)) }, [])
   useEffect(loadMeter, [loadMeter])
   useInterval(loadMeter, 30000)
 
-  const value = useMemo(() => ({ theme, toggleTheme, overview, overviewError, overviewLoading, refresh, meter, fallback }),
-    [theme, toggleTheme, overview, overviewError, overviewLoading, refresh, meter, fallback])
+  const value = useMemo(() => ({ theme, toggleTheme, overview, overviewError, overviewLoading, refresh, meter, meterLoading, fallback }),
+    [theme, toggleTheme, overview, overviewError, overviewLoading, refresh, meter, meterLoading, fallback])
   return <C.Provider value={value}>{children}</C.Provider>
 }
