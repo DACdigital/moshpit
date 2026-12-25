@@ -490,7 +490,7 @@ SINCE = {"files": ["b.py"], "diff": "+late | \"quoted\"\n+second", "cut": ["c.py
 ], ids=["nothing to read", "changes", "unknown", "changes of the setup"])
 def test_who_decides_an_automatic_merge(one, autonomy, payload, mode):
     one.execute("UPDATE project SET autonomy = ?", (autonomy,))
-    one.execute("INSERT INTO gate_rule (project_id, gate, mode) VALUES ('p', 'merge', 'auto')")
+    one.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at) VALUES ('p', 'g', 'merge', 'auto', 2, 't')")
     a = approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": B, "main_head": A, **payload}).approval
     assert a["mode"] == mode and a["status"] == ("approved" if mode == "auto" else "open")
 
