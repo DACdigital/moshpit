@@ -135,6 +135,20 @@ def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None
     return [_with_failures(_approval(r), failures) for r in conn.execute(sql + " ORDER BY rowid DESC", args)]
 
 
+def waiting_for_person(conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
+    """What waits for a person, split as the screens list it: passes on Approvals; agent questions on Open questions
+    together with PO inbox questions; PO inbox proposals."""
+    out = dict.fromkeys(("approvals", "questions", "proposals"), 0)
+    for a in list_approvals(conn, project_id, waiting=True):
+        if a["merge_retry"]:  # approved, and Approvals still lists it under "Waiting for you"
+            out["approvals"] += 1
+        elif a["status"] == "open" and a["mode"] == "human":
+            asked = a["gate"] == "stuck" and bool(a["payload"].get("question") or a["payload"].get("questions"))
+            kind = "proposals" if a["gate"] == "proposal" else "questions" if asked or a["gate"] == "question" else "approvals"
+            out[kind] += 1
+    return out
+
+
 def crew_answered(conn: sqlite3.Connection, project_id: str) -> int:
     """All time, how many crew questions (routing.is_crew_question) the lead answered or rejected. A human decision,
     an MCP decision, a decision a human later reversed and a stuck gate that asks nothing are not counted."""

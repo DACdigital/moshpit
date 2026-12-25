@@ -79,7 +79,8 @@ export interface OverviewProject {
   /** The line to show while the person's stop holds. */
   stopped?: string | null
   id: string; name: string; phase: string; phases: PhaseInfo[]; progress: Progress
-  pending_approvals: number; agents_running: number; agents_waiting?: number; agents_paused?: number
+  pending_approvals: number; waiting_approvals?: number; waiting_questions?: number; waiting_proposals?: number
+  agents_running: number; agents_waiting?: number; agents_paused?: number
   agents_idle?: number; agents_queued?: number; agents_total: number; autonomy: Autonomy; next: NextAction
 }
 export interface MeterWindow { utilization?: number; resets_at?: number | string | null; [k: string]: unknown }

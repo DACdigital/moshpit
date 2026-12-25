@@ -49,7 +49,7 @@ export function CrewCard({ a, d, onOpen }: { a: Agent; d: ProjectDetail; onOpen?
         </div>
         <div className="sub">
           <span>{a.id}</span>
-          <span title={isQueued(a) ? 'Queued: it has no free slot yet' : info ? `${info.name}: ${info.plain}` : 'Off stage: idle, no run yet'}>{stale ? 'stale' : isQueued(a) ? 'queued' : info ? info.plain : 'idle'}</span>
+          <span title={isQueued(a) ? 'Queued: it has no free slot yet' : info ? `${info.name}: ${info.plain}` : a.status === 'done' ? 'Off stage: idle, no run yet' : 'Off stage: its run waits for a message'}>{stale ? 'stale' : isQueued(a) ? 'queued' : info ? info.plain : a.status === 'done' && !a.started_at ? 'idle, no run yet' : 'idle'}</span>
           {a.task_id && <span>on {a.task_id}</span>}
         </div>
         <div className="sub" title="The model this agent runs on">
