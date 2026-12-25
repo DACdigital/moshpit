@@ -1,0 +1,106 @@
+"""A plan write and a hold change are one step with their commit (as the scenarios write is): when it fails, the files
+and the git index are as before. The commit fails for real: a pre-commit hook that exits 1."""
+
+import copy
+import logging
+
+import pytest
+
+from moshpit.flow import plan
+from moshpit.gates.errors import GateError
+from tests.conftest import run_git
+from tests.test_safe_spec_writers import PLAN, project  # noqa: F401  (project is a fixture)
+
+ROADMAP = ".moshpit/roadmap.yaml"
+
+
+def _break_commits(repo):
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+
+
+def _write(conn, project, doc=PLAN):
+    return plan.write_plan(conn, None, project, doc, agent_id=None)
+
+
+def _files(repo) -> dict:
+    moshpit = repo / ".moshpit"
+    return {p.relative_to(repo).as_posix(): p.read_bytes() for p in moshpit.rglob("*") if p.is_file()}
+
+
+def _changed() -> dict:
+    doc = copy.deepcopy(PLAN)
+    items = doc["milestones"][0]["items"]
+    items[0]["spec"] += "\nAnd it says why."
+    items.append({**copy.deepcopy(items[0]), "id": "R-9", "title": "New", "tasks": []})
+    return doc
+
+
+def _clean(repo, before):
+    assert _files(repo) == before
+    assert run_git(repo, "status", "--porcelain") == ""  # nothing staged either: a new file is gone from the index
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_failed_first_plan_leaves_no_file(repo, conn, project):
+    before = _files(repo)
+    _break_commits(repo)
+    with pytest.raises(GateError) as e:
+        _write(conn, project)
+    conn.rollback()
+    assert e.value.code == "GIT_FAILED"
+    _clean(repo, before)
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_failed_replan_puts_the_earlier_files_back(repo, conn, project):
+    _write(conn, project)
+    before = _files(repo)
+    _break_commits(repo)
+    with pytest.raises(GateError) as e:
+        _write(conn, project, _changed())
+    conn.rollback()
+    assert e.value.code == "GIT_FAILED"
+    _clean(repo, before)
+    assert conn.execute("SELECT COUNT(*) FROM roadmap_item WHERE id = 'R-9'").fetchone()[0] == 0
+
+
+def test_a_spec_that_cannot_be_written_leaves_the_earlier_specs(repo, conn, project):
+    """The second file of the plan is a folder: the first one, already written, comes back."""
+    _write(conn, project)
+    doc = _changed()
+    (repo / ".moshpit" / "specs" / "R-9.md").mkdir()
+    before = _files(repo)
+    with pytest.raises(GateError) as e:
+        _write(conn, project, doc)
+    conn.rollback()
+    assert e.value.code in ("PLAN_NOT_SAVED", "GIT_FAILED")
+    _clean(repo, before)
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_failed_hold_change_puts_the_roadmap_back(repo, conn, project):
+    _write(conn, project)
+    before = _files(repo)
+    _break_commits(repo)
+    with pytest.raises(GateError) as e:
+        plan.set_after(conn, project, "item", "R-2", ["R-1"], actor_id="t")
+    conn.rollback()
+    assert e.value.code == "GIT_FAILED"
+    _clean(repo, before)
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_restore_that_fails_keeps_the_first_error_and_says_which_file(repo, conn, project, caplog):
+    """The hook puts a folder where the roadmap was: it cannot be put back."""
+    _write(conn, project)
+    _break_commits(repo)
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(f"#!/bin/sh\nrm {ROADMAP} && mkdir {ROADMAP}\nexit 1\n")
+    with caplog.at_level(logging.ERROR), pytest.raises(GateError) as e:
+        plan.set_after(conn, project, "item", "R-2", ["R-1"], actor_id="t")
+    conn.rollback()
+    assert e.value.code == "GIT_FAILED"
+    assert any(ROADMAP in r.getMessage() for r in caplog.records)
