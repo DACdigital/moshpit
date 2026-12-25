@@ -8,9 +8,11 @@ import json
 import sqlite3
 
 from moshpit import stops
+from moshpit.flow import replan
 
 VIA = "review step"  # what review_step_failed writes on the transition
 LEAD_CAP = 2  # lead retries per task since a person last acted on it
+ROUNDS_CAP = 6  # "changes" verdicts in a row at which the task stops
 
 
 def stuck_via(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
@@ -39,3 +41,23 @@ def lead_retries(c: sqlite3.Connection, pid: str, tid: str) -> int:
     return c.execute("SELECT COUNT(*) FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
                      " AND action = 'review retried' AND actor_type = 'agent' AND rowid > ?",
                      (pid, tid, since)).fetchone()[0]
+
+
+def changes_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:
+    """The "changes" verdicts on this task since the count was last set to zero: by an approve, by the lead's retry,
+    by anything a person did to the task, or by a replan of its item. What moshpit does on its own does not."""
+    item = c.execute("SELECT item_id FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()["item_id"]
+    n = 0
+    for r in c.execute("SELECT action, actor_type, detail FROM audit_event WHERE project_id = ? AND"
+                       " ((object_type = 'task' AND object_id = ?) OR action = ?) ORDER BY id DESC",
+                       (pid, tid, replan.ACTION)):
+        d = json.loads(r["detail"] or "{}")
+        if r["action"] == "reported review":
+            if d.get("verdict") != "changes":
+                break
+            n += 1
+        elif r["actor_type"] == "human" or (r["action"] == "review retried" and r["actor_type"] == "agent"):
+            break
+        elif r["action"] == replan.ACTION and item in d.get("items", []):
+            break
+    return n

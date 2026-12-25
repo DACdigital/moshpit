@@ -1534,12 +1534,13 @@ class FlowService:
             return None
         return buildstart.fix_text(c, pid) if code == "NO_TEST_COMMAND" else REVIEW_FIXES[code]
 
-    async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review") -> None:
+    async def review_step_failed(self, pid: str, tid: str, code: str, message: str, kind: str = "review",
+                                 notice: str = "") -> None:
         """The one place a failed review step goes (the step after a build, a queued review, a reviewer run that ended
         without a report): the task is stuck with the cause (the home card and the Stalled panel read it), the audit
         log has the row, and the lead is told only when the task really moved to stuck — a task that moved on is not
         interrupted. Safe to call twice: a task that is already stuck is left alone, so there is no second notice. A
-        message is scrubbed of home paths here, whoever calls."""
+        message is scrubbed of home paths here, whoever calls. `notice` is more text for the lead only."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
         # The same marking, in words that name the step that failed. Only `retry.VIA` offers another review.
@@ -1566,7 +1567,7 @@ class FlowService:
             tasks.publish_task(self.bus, pid, out)
         publish(self.bus, pid, "review", task_id=tid, event="error", code=code)
         if out:  # the lead is told only when the state really changed: a task that moved on earns no notice
-            await self._tell_lead_stuck(pid, tid, what, cause, code)
+            await self._tell_lead_stuck(pid, tid, what, cause + _stuck_cause_text(notice), code)
 
     async def _tell_lead_stuck(self, pid: str, tid: str, what: str, cause: str, code: str) -> None:
         """The one notice to the lead that a task is stuck. The caller has already marked the task."""
@@ -2010,9 +2011,16 @@ class FlowService:
                       (pid, uid, tid, run_id, verdict, summary, db.dumps(clean), db.now(), int(rework)))
             audit.record(c, pid, "reported review", "task", tid, {"verdict": verdict, "findings": len(clean)},
                          actor_type="agent", actor_id=agent_id)
+            rounds = retry.changes_in_a_row(c, pid, tid)
             c.commit()
         publish(self.bus, pid, "review", task_id=tid, event="reported", verdict=verdict)
         self.post_held(pid, tid, uid, {"verdict": verdict, "summary": summary, "findings": clean})
+        if verdict == "changes" and rounds >= retry.ROUNDS_CAP:
+            last = [f"- {f['severity']}, {f['file']}:{f['line']}: {f['text']}" for f in clean if f["severity"] != "nit"]
+            self._spawn(self.review_step_failed(  # not sent back again: stuck on the review step, which can be retried
+                pid, tid, "REVIEW_ROUNDS", f"{rounds} reviews in a row asked for changes",
+                notice="\n".join(["\nLast findings:", *(last or [summary])])[:2000]))
+            return "ok. Too many reviews in a row asked for changes: the task stops and the lead is told."
         if verdict == "changes":
             self._spawn(self._send_back(pid, tid, f"The review of {tid} asked for changes."))  # the findings: builder_prompt
             return "ok. The task goes back to the builder."

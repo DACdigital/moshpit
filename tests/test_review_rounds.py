@@ -32,7 +32,10 @@ def _loop(f) -> tuple[str, dict]:
     async def reviewer(client, text, tools):
         if n["reviews"] < 14:
             n["reviews"] += 1
-            await tools.review_report("changes", "no", [{"severity": "blocking", "file": "add.py", "text": FINDING}])
+            await tools.review_report("changes", "no", [
+                {"severity": "blocking", "file": "add.py", "text": f"{FINDING}, see /home/someone/notes/x.md"},
+                {"severity": "should-fix", "file": "add.py", "text": "z" * 5000},
+                {"severity": "nit", "file": "add.py", "text": "NITPICK"}])
 
     f.script.on["backend-dev"] = builder
     f.script.on["reviewer"] = reviewer
@@ -52,7 +55,10 @@ def test_the_sixth_changes_verdict_stops_the_task_and_tells_the_lead_and_the_pag
     f.wait_task(tid, "stuck")
     f.until(lambda: _told(f), "the message to the lead")
     assert n == {"reviews": 6, "builds": 6}  # the first build and five times sent back
-    assert tid in _told(f)[0] and FINDING in _told(f)[0]
+    message = _told(f)[0]
+    assert tid in message and FINDING in message
+    assert "NITPICK" not in message and "/home/someone" not in message  # no nits, no home path
+    assert 0 < message.count("z") < 2000  # a long report does not flood the lead
     card = f.get("/next").json()["action"]
     assert card["kind"] == "stuck" and STOPPED in card["detail"] and card["retry_task"] == tid
 
@@ -72,6 +78,7 @@ CHANGES = ("reported review", "task", {"verdict": "changes"}, "agent")
 @pytest.mark.parametrize("row, after", [
     (("reported review", "task", {"verdict": "approve"}, "agent"), 0),
     (("review retried", "task", {"by": "lead"}, "agent"), 0),
+    (("review retried", "task", {}, "moshpit"), 3),  # moshpit trying again on its own: the limit still counts
     (("changed task status", "task", {"to": "ready"}, "human"), 0),  # a person started it again
     ((replan.ACTION, "approval", {"items": ["R-1"]}, "agent"), 0),
     ((replan.ACTION, "approval", {"items": ["R-2"]}, "agent"), 3),  # a replan of another item
