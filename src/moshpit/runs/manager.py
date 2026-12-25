@@ -21,8 +21,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-import anyio
-
 from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import cut_words, lead_prompt
@@ -1627,7 +1625,7 @@ class RunManager:
                 self._fail_start(e, "auth", f"seat login failed: {st.detail}")
                 return
         if task and self.flow is not None:  # first: the filter check and the run read the task branch
-            await anyio.to_thread.run_sync(self._take_over, project, task)
+            await asyncio.to_thread(self._take_over, project, task)
         await asyncio.to_thread(self._refuse_filters, project, task)  # every start and resume, also a queued one
         await asyncio.to_thread(give_identity, repo, e.project_id)
         if not task:
@@ -3202,12 +3200,14 @@ class _Tools:
             team_findings.drop(c, self.lv.project_id, finding_id, reason, self.lv.agent_id)
         return f"ok. {finding_id} is dropped."
 
-    def _save_findings(self, c, findings) -> str:
+    async def _save_findings(self, c, findings) -> str:
         lv = self.lv
         try:
             task = gate_tasks.get(c, lv.project_id, lv.task_id or "")
-            repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (lv.project_id,)).fetchone()["repo_path"]
-            return team_findings.save(c, repo, task, run_id=lv.run_id, agent_id=lv.agent_id, findings=findings)
+            project = c.execute("SELECT * FROM project WHERE id = ?", (lv.project_id,)).fetchone()
+            if self.m.flow:  # first: a finding names files of the task branch
+                await asyncio.to_thread(self.m._take_over, project, task)
+            return team_findings.save(c, project["repo_path"], task, run_id=lv.run_id, agent_id=lv.agent_id, findings=findings)
         except Exception as e:  # findings never block the report
             c.rollback()
             with contextlib.suppress(Exception):  # the log writes the database too, which may be why the save failed
@@ -3230,7 +3230,7 @@ class _Tools:
             except GateError as e:
                 self.m._event(lv, None, "system", {"event": "task_not_moved", "reason": e.message})
                 return "ok. Stop now."
-            note = self._save_findings(c, findings) if findings is not None and self.team_findings else ""
+            note = await self._save_findings(c, findings) if findings is not None and self.team_findings else ""
         if self.m.flow:
             self.m.flow.on_task_review(lv.project_id, lv.task_id, lv.agent_id, lv.run_id)
         return " ".join(filter(None, ["ok. The task is marked ready for review.", note, "Stop now."]))

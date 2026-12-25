@@ -1,8 +1,9 @@
 """A task whose folder has its own git dir: its branch is taken over at a run start and end, and before the reply."""
 
 import json
+import subprocess
+import sys
 
-import anyio
 import pytest
 
 from moshpit import sandbox
@@ -119,23 +120,77 @@ def test_a_refused_take_over_is_not_told_after_a_later_run_started(t, monkeypatc
     assert t.f.sql("SELECT 1 FROM audit_event WHERE action = ?", task_push.ACTION) == []
 
 
-def test_the_take_over_of_a_launch_runs_in_an_anyio_thread(t, monkeypatch):
-    real, ran_in = RunManager._take_over, []
+# the real `_launch_inner` up to past the take-over, started as a run end starts a queued run while the loop closes
+LAUNCH_AS_THE_LOOP_CLOSES = """
+import asyncio
+from unittest.mock import MagicMock
+from moshpit.runs import manager
 
-    def spy(self, project, task):
+for name in ("resolve_setup", "local_target", "deny_read", "rule_bodies", "extra_read_paths", "commands"):
+    setattr(manager, name, MagicMock())
+manager.local_target.return_value = None
+m = MagicMock(auth_check=False)
+m.auth_for.return_value = ("seat", {})
+m._load.return_value = ({"repo_path": "."}, {}, {"id": "T-1"}, {"id": "backend-dev"})
+real = asyncio.to_thread
+
+async def to_thread(func, *args):
+    if func is m._refuse_filters:  # the launch is still under way when the loop closes
+        print("taken over", m._take_over.called, flush=True)
+        reached.set()
+        await asyncio.Event().wait()
+    return await real(func, *args)
+
+asyncio.to_thread = to_thread
+
+async def main():
+    global reached
+    reached = asyncio.Event()
+
+    async def run_that_ends():
         try:
-            anyio.from_thread.run_sync(lambda: None)  # reaches the loop from an anyio thread only
-            ran_in.append("an anyio thread")
-        except RuntimeError:
-            ran_in.append("elsewhere")
-        real(self, project, task)
+            await asyncio.sleep(60)
+        finally:
+            launch = asyncio.create_task(manager.RunManager._launch_inner(m, MagicMock(resume_session_id=None)))
+            await asyncio.wait([launch, asyncio.create_task(reached.wait())], return_when=asyncio.FIRST_COMPLETED)
 
-    monkeypatch.setattr(RunManager, "_take_over", spy)
+    task = asyncio.create_task(run_that_ends())
+    await asyncio.sleep(0)
+
+asyncio.run(main())
+"""
+
+
+def test_a_launch_as_the_loop_closes_leaves_no_thread_that_keeps_the_process():
+    done = subprocess.run([sys.executable, "-c", LAUNCH_AS_THE_LOOP_CLOSES], capture_output=True, text=True, timeout=30)
+
+    assert done.returncode == 0, done.stderr
+    assert "taken over True" in done.stdout
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_finding_on_a_file_of_the_task_folder_is_kept_at_done(t, lost):
+    data_dir = t.f.c.app.state.runs.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "integrations.yaml").write_text("demo: {team_findings: {enabled: true}}")
+    replies = []
+
+    async def work(client, text, tools):
+        if not replies:
+            t.commit("brandnew.py", "x = 1\n")
+            if lost:
+                lose_the_task_branch(t)
+            replies.append(await tools.done("fixed", [], [{"fact": "x is 1", "checked": "read", "files": ["brandnew.py"]}]))
+
+    t.f.script.on["backend-dev"] = work
 
     assert send_back(t) == "building"
 
-    t.f.until(lambda: ran_in, "the launch took the branch over")
-    assert set(ran_in) == {"an anyio thread"}
+    t.f.until(lambda: replies, "done")
+    assert "marked ready for review" in replies[0]
+    assert ("Team findings were not saved." in replies[0]) is lost
+    assert "refused" not in replies[0]
+    assert len(t.f.sql("SELECT 1 FROM team_finding")) == (0 if lost else 1)
 
 
 def test_the_take_over_comes_before_the_filter_check_of_a_start(t, monkeypatch):
