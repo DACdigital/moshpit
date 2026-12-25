@@ -506,3 +506,44 @@ def test_a_turn_a_person_cut_stays_held(ready, role):
              f" WHERE a.role_id = '{role}' ORDER BY r.rowid DESC LIMIT 1")
     assert step(f) is None
     assert gates(f) == [] and gave_up(f) == []
+
+
+def test_a_message_on_its_way_is_waited_for(ready, monkeypatch):
+    f = ready
+    estimate_file(f).unlink()
+    release, service = threading.Event(), f.c.app.state.flow
+
+    async def slow(*args, **kw):
+        await hold_open(release)
+
+    monkeypatch.setattr(service, "_deliver", slow)
+    f.ok(f.post("/discovery/messages", {"text": "One more thing.", "to": "analyst"}), 202)
+    try:
+        assert "a step is on its way" in step(f)
+        assert gave_up(f) == []
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("who", ["person", "lead"])
+def test_a_rejected_gate_does_not_come_back_before_its_verdict_is_cleared(tmp_path, repo, monkeypatch, who, restart):
+    """The reject is stored first and the ready verdict is cleared after it. Here the second write never happens."""
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.script.on.update({"analyst": _analyst_script, "architect": _architect_script, "lead": _lead_script})
+        talk(f)
+        autonomous(f)
+        switch_on(monkeypatch)
+        monkeypatch.setattr(f.c.app.state.flow, "discovery_rejected", lambda c, a: {})
+        turn_down(f, who)
+        if not restart:
+            assert step(f) is None
+            assert [g["status"] for g in gates(f)] == ["rejected"]
+    if restart:
+        client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
+        with client:
+            assert step(f) is None
+            assert [g["status"] for g in gates(f)] == ["rejected"]
+            f.ok(f.post("/discovery/send-back", {"note": "Too wide"}), 201)  # a person can still go on
