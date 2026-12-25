@@ -802,9 +802,12 @@ class FlowService:
                     prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + text
                 try:
                     await mgr.start_lead(pid, prompt)
+                    return False
                 except RunError as e:
-                    raise GateError(e.status, e.code, e.message)
-                return False
+                    if e.code != "AGENT_BUSY":  # busy: the lead run is still starting, so wait and message it
+                        raise GateError(e.status, e.code, e.message)
+                await asyncio.sleep(self.poll_s)
+                continue
             try:
                 await mgr.send_message(pid, live[0][1], text)
                 return False
