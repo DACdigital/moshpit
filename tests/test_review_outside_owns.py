@@ -3,8 +3,13 @@ belong is blocking. A reviewer that asked for changes for both sent the builder 
 
 import pytest
 
-from moshpit import db
-from tests.flow_env import GOOD_ADD, builder
+from moshpit import audit, db, digest
+from moshpit.events import EventBus
+from moshpit.flow import po
+from moshpit.gates import approvals, tasks
+from moshpit.sync import sync_project
+from moshpit.template import write_template
+from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.test_flow import build_one
 from tests.waiting import until
 
@@ -82,3 +87,90 @@ def test_an_outside_file_reported_as_blocking_goes_back_to_the_builder(build_flo
     f.script.on["backend-dev"] = builder({})
     _reviewed(f, "blocking")
     until(lambda: _builder_calls(f) == 2, "the builder is started again", observe=lambda: str(_builder_calls(f)))
+
+
+# who decides, and what they are shown ------------------------------------------------------------------------
+
+@pytest.fixture
+def proj(conn, repo):
+    write_template(repo, "Demo", "demo")
+    gates = repo / ".moshpit" / "gates.yaml"
+    gates.write_text(gates.read_text().replace("merge: { mode: human }", "merge: { mode: auto }"))
+    commit_in(repo, {}, "merge gate auto")
+    sync_project(conn, repo)
+    return conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()
+
+
+def _gate(conn, payload: dict, **kw):
+    return approvals.raise_gate(conn, EventBus(), "demo", "merge", "Merge feat/x", role="backend-dev",
+                                payload=payload, **kw).approval
+
+
+@pytest.mark.parametrize("autonomy, outside, status, mode", [
+    ("supervised", ["extra.py"], "open", "human"),
+    ("autonomous", ["extra.py"], "open", "lead"),
+    ("supervised", [], "approved", "auto"),
+    ("autonomous", [], "approved", "auto"),
+])
+def test_merge_auto_does_not_count_with_files_outside_owns(conn, proj, autonomy, outside, status, mode):
+    conn.execute("UPDATE project SET autonomy = ? WHERE id = 'demo'", (autonomy,))
+    a = _gate(conn, {"outside_owns": outside} if outside else {})
+    assert (a["status"], a["mode"]) == (status, mode)
+
+
+def test_a_recorded_decision_does_not_cover_a_merge_with_files_outside_owns(conn, proj):
+    conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    tid = tasks.create_task(conn, "demo", "the covered task", actor_id="t")
+    d = po.add(conn, dict(proj), f"Merge {tid}?", "Yes", kind="gate", by="human", covers=f"merge {tid}")
+    audit.record(conn, "demo", "recorded decision", "decision", d["id"], {"covers": d["covers"]})
+    conn.commit()
+    a = _gate(conn, {"outside_owns": ["extra.py"]}, task_id=tid)
+    assert a["status"] == "open" and "covered_by" not in a["payload"]
+
+
+@pytest.mark.parametrize("count", [12, 80])
+def test_the_lead_is_told_every_outside_file_or_how_many_more(conn, proj, count):
+    conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
+    names = [f"some/long/folder/name/of/a/module/file_{i:03}.py" for i in range(count)]
+    a = _gate(conn, {"branch": "feat/x", "head": "a" * 40, "main_head": "b" * 40, "outside_owns": names})
+    for text in (digest.approval_message(conn, "demo", a["id"]), digest.build_digest(conn, "demo")):
+        assert f"{count} file(s) outside the task's owns" in text
+        assert all(n in text for n in names[:50])
+        assert not any(n in text for n in names[50:])
+        assert (f"and {count - 50} more" in text and "git diff --name-only" in text) == (count > 50)
+
+
+def _merge_gates(f):
+    return [a for a in f.get("/approvals", params={"status": "open"}).json()["items"] if a["gate"] == "merge"]
+
+
+def test_an_outside_file_committed_after_the_gate_is_listed_on_the_new_gate(build_flow):
+    f = build_flow
+    tid, _ = _reviewed(f, "nit")
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    commit_in(f.task(tid)["worktree_path"], {"late.py": "Y = 2\n"})
+    f.decide(a["id"])
+    new = f.until(lambda: [g for g in _merge_gates(f) if g["id"] != a["id"]], "the reopened gate")[0]
+    assert new["payload"]["outside_owns"] == ["extra.py", "late.py"]
+    assert "2 file(s) outside its owns" in new["title"]
+    assert not (f.repo / "late.py").exists() and not (f.repo / "extra.py").exists()
+
+
+def test_the_merge_step_works_the_outside_list_out_again(build_flow):
+    f = build_flow
+    f.script.on["reviewer"] = _approve
+    tid = build_one(f, {"add.py": GOOD_ADD})[0]
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
+    a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
+    assert "outside_owns" not in a["payload"]
+    with db.connect(f.c.app.state.db_path) as c:  # the gate is open, then the plan narrows what the task owns
+        c.execute("UPDATE task SET owns = '[\"other.py\"]' WHERE project_id = 'demo' AND id = ?", (tid,))
+        c.commit()
+    f.decide(a["id"])
+    new = f.until(lambda: [g for g in _merge_gates(f) if g["id"] != a["id"]], "the reopened gate")[0]
+    assert new["payload"]["outside_owns"] == ["add.py"]
+    assert not (f.repo / "add.py").exists()
+
+
+async def _approve(client, text, tools):
+    await tools.review_report("approve", "ok", [])
