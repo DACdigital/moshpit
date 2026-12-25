@@ -285,7 +285,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None)
     if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
-            and decision.mode in ("lead", "human")):  # an auto or deny rule stays as written
+            # an auto or deny rule stays as written, and so does a lead rule of a supervised project
+            and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
         count, note = _lead_rounds(conn, project_id)
         payload["round"] = count + 1
         if count >= LEAD_REJECTIONS:
