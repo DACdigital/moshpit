@@ -503,6 +503,20 @@ def test_a_persons_request_for_changes_takes_back_their_cut(goes_on):
     f.until(lambda: gates(f), "the design gate of the next version")
 
 
+def test_a_list_question_holds_nothing(goes_on):
+    f = goes_on
+
+    async def goes_ahead(client, text, tools):
+        await tools.ask_batch([{"question": "Which grid?", "why": "w", "suggested_answer": "a", "kind": "how"}])
+        await draws(client, text, tools)
+        await tools.done("drawn", [])
+    f.script.on["designer"] = goes_ahead
+    go_on(f)
+    f.until(lambda: gates(f), "the design gate")
+    assert f.sql("SELECT status FROM approval WHERE gate = 'stuck'")[0]["status"] == "open"
+    assert tries(f) == [] and designers(f) == 1
+
+
 def test_a_question_that_another_role_asked_first_holds_the_designer_too(goes_on):
     f = goes_on
     f.script.on["designer"] = asks_and_is_done("ask_po", False)
