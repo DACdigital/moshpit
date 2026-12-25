@@ -81,7 +81,7 @@ def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoin
                 ep = replace(ep, context=_number(e, "context", ep.context, ep.name),
                              max_output=_number(e, "max_output", ep.max_output, ep.name))
             except config.ConfigError as err:
-                ep = replace(ep, problem=str(err))
+                ep = replace(ep, problem=err.message)
             out[ep.name] = ep
     return out
 

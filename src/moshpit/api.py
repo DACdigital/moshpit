@@ -164,7 +164,10 @@ def _model_note(data_dir: Path | str | None, pid: str) -> str | None:
         problems = [e.problem for e in models.endpoints(data_dir, pid).values() if e.problem]
     except ConfigError:
         return None
-    return f"{'; '.join(problems)}. Fix integrations.yaml; other endpoints work." if problems else None
+    if not problems:
+        return None
+    text = "; ".join(problems)
+    return f"{text[0].upper()}{text[1:]}. Fix integrations.yaml; other endpoints work."
 
 
 LFS_NOTE = "This project uses git-lfs, and moshpit does not push such a project: push it yourself."
