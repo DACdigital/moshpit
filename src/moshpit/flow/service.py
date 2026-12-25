@@ -850,7 +850,9 @@ class FlowService:
                         raise
                     # its agent may not start now: the lead is still asked, and says if it cannot be
         fix_round = self._verdict_round(pid)
-        for asks in range(1, VERDICT_ASKS + 1):
+        asks = 0
+        while asks < VERDICT_ASKS:
+            asks += 1
             try:
                 if not await self._ask_lead(pid, lead_text):
                     return
