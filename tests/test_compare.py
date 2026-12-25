@@ -179,7 +179,7 @@ def test_only_skipped_results_give_null(seeded):
 
 
 def test_other_project_not_counted(seeded):
-    """Runs, tasks, reviews and cost of another project stay out, even when ids repeat."""
+    """Runs, tasks, reviews, test results, stuck counts and cost of another project stay out, even when ids repeat."""
     c = db.connect(seeded.db_path)
     now = db.now()
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -194,6 +194,10 @@ def test_other_project_not_counted(seeded):
     _ins(c, "other", "task", id="T-1", uid=db.new_uid(), phase_id="build", title="T-1", status="done",
          agent_id="A-05", branch="task/T-1", created_by="test", created_at=now)
     _ins(c, "other", "review", uid=db.new_uid(), task_id="T-1", verdict="changes", created_at=T0 + "09:30:00")
+    _ins(c, "other", "test_result", uid=db.new_uid(), task_id="T-1", kind="tests", command="pytest",
+         outcome="fail", ran_at=now)
+    _ins(c, "other", "approval", id="AP-other", uid=db.new_uid(), gate="stuck", title="stuck", agent_id="A-05",
+         payload='{"reason": "ended without done"}', configured_mode="human", mode="human", created_at=now)
     c.commit()
     c.close()
     a = by_id(seeded.get("/v1/projects/demo/compare?role=backend-dev").json())["A-05"]
@@ -201,6 +205,8 @@ def test_other_project_not_counted(seeded):
     assert a["first_pass"] == pytest.approx(0.5)
     assert a["cost_usd"] == pytest.approx(2.0)
     assert a["median_run_min"] == pytest.approx(20.0)
+    assert a["test_fail_rate"] == pytest.approx(1 / 3)
+    assert a["stuck"] == 1
 
 
 def test_role_without_agents(seeded):
