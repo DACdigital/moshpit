@@ -482,6 +482,7 @@ class _Live:
     idle_nudges: int = 0  # turns ended without moshpit_done
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
+    cut_by_person: bool = False  # a person interrupted the current turn: its end finishes nothing
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
@@ -2238,6 +2239,8 @@ class RunManager:
 
     async def _on_turn_end(self, live: _Live, d: dict) -> None:
         live.turn_active = False
+        # Read only here and cleared by the next send: this handler runs again when the database is busy.
+        finishes = not (live.cut_by_person or live.exit_reason or live.asks or d.get("is_error"))
         ctx = d.get("context")
         if ctx:
             live.context_fraction = ctx["fraction"]
@@ -2262,6 +2265,7 @@ class RunManager:
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
             await self.adapter.stop(live.run_handle, "completed")
+            self._design_turn_over(live, finishes)
             return
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
@@ -2299,8 +2303,13 @@ class RunManager:
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
             return
+        self._design_turn_over(live, finishes)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
+
+    def _design_turn_over(self, live: _Live, finishes: bool) -> None:
+        if finishes and live.role_id == "designer" and self.flow:
+            self.flow.on_design_turn_end(live.project_id, live.run_id)
 
     def watch_done(self, live: _Live) -> None:
         """After done the run ends at its turn end. If no turn end comes (the CLI kept a run "running" for
@@ -2692,7 +2701,7 @@ class RunManager:
         return m
 
     async def _send(self, live: _Live, text: str) -> None:
-        live.turn_active = True
+        live.turn_active, live.cut_by_person = True, False
         try:
             await self.adapter.send(live.run_handle, text)
         except Exception:
@@ -2764,6 +2773,7 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
+        lv.cut_by_person = lv.turn_active
         await self.adapter.interrupt(lv.run_handle)
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
@@ -2775,6 +2785,7 @@ class RunManager:
             await self.send_message(pid, run_id, text)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
+        lv.cut_by_person = True
         await self.adapter.interrupt(lv.run_handle)
         # The interrupt is done. If the turn end is not handled yet, the queue goes out there; else send now.
         if lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active:
@@ -2828,6 +2839,17 @@ class RunManager:
             if lv.handle:
                 with contextlib.suppress(Exception):
                     await self.adapter.stop(lv.run_handle, "stopped")
+
+    def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False) -> bool:
+        """A run of the role is queued, starting or at work (a turn, a rate limit pause, a question). `or_idle`: a
+        live run that only waits counts too."""
+        with self._db() as c:
+            mine = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ?",
+                                               (pid, role_id))}
+        if any(e.project_id == pid and e.agent_id in mine for e in [*self.queue, *self._starting.values()]):
+            return True
+        return any(lv.project_id == pid and lv.agent_id in mine and
+                   (or_idle or lv.turn_active or lv.paused or lv.po_wait or lv.asks) for lv in list(self.live.values()))
 
     async def stop_all(self) -> None:
         self._closing = True
