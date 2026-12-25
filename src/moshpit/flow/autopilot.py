@@ -123,7 +123,7 @@ def held(conn: sqlite3.Connection, pid: str, step: str) -> str | None:
     for agent in agents or [""]:  # with no agent, a Kill and a pause still hold
         if why := stops.blocked(conn, pid, task_id=None, agent_id=agent, lead=False, person=False, handoff=False):
             return why[1]
-    phase = HELD_PHASE.get(step)
+    phase = HELD_PHASE.get(step, "")
     if conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = ? AND status = 'reopened'",
                     (pid, phase)).fetchone():
         return f"a person reopened {phase.capitalize()}"
