@@ -11,7 +11,9 @@ from datetime import datetime
 
 from moshpit.command_kind import command_kind
 
-SERVER, LIMIT, WAIT, TESTS, COMMANDS, EDITING, WAITING_COMMAND, BACKGROUND, NO_RESULT, TURN, PAUSED, IDLE = range(12)
+# BEHIND: a background command that only waits, which counts only while nothing else goes on.
+(LIMIT, WAIT, TESTS, COMMANDS, EDITING, WAITING_COMMAND, BACKGROUND, NO_RESULT, SERVER, TURN, BEHIND, PAUSED,
+ IDLE) = range(13)
 _TOOL_RANK = {"tests": TESTS, "commands": COMMANDS, "thinking": EDITING, "wait_ci": WAITING_COMMAND}
 _EDITING = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
 _POLLS = {"BashOutput", "TaskOutput", "KillShell", "TaskStop"}
@@ -67,13 +69,16 @@ def _tools(end: int, events: list, commands: Sequence[list[str]]) -> tuple[list,
         name, args = str(p.get("name") or ""), p.get("input") or {}
         done, summary = results.get(p.get("id"), (None, ""))
         stop = done if done is not None else next((e for e in ends if e >= t), end)
-        if name.startswith("mcp__moshpit__") and "ask" in name:
+        if name.startswith("mcp__moshpit__moshpit_ask"):
             asking.append((t, stop))
         polled = str(args.get("task_id") or args.get("bash_id") or args.get("shell_id") or "")
         if name in _POLLS and polled in background:  # the time is the background command's
+            since, what = background[polled]
+            if what == "wait_ci" and done is not None:  # the agent is blocked on it
+                out.append((t, done, WAITING_COMMAND, what))
             if done is not None and (_OVER.search(summary) or name in ("KillShell", "TaskStop")):
-                since, what = background.pop(polled)
-                out.append((since, done, BACKGROUND, what))
+                del background[polled]
+                out.append((since, done, BEHIND if what == "wait_ci" else BACKGROUND, what))
             continue
         tool = _tool_kind(name, args, commands)
         if done is None:
