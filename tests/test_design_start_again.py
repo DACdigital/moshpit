@@ -63,12 +63,13 @@ def test_start_works_again_on_a_version_that_was_not_finished(flow):
     assert [c[1] for c in f.script.calls if c[0] == "designer"][-1].startswith("Design for project")
 
 
-def test_start_is_refused_on_a_finished_version(flow):
+def test_start_is_refused_on_a_finished_version(flow, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
     f = flow
     autonomous(f)
-    run = start(f)
+    start(f)
     f.until(lambda: markers(f), "marked")
-    stop(f, run)
+    turn_over(f, "stopped")  # by moshpit
     r = f.post("/design/start")
     assert r.status_code == 409 and r.json()["error"]["code"] == "DESIGN_STARTED", r.text
 
