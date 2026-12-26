@@ -5,7 +5,8 @@ import re
 
 import pytest
 
-from moshpit import commands
+from moshpit import commands, stops
+from moshpit.flow import retry, tasks
 from moshpit.template import write_template
 from tests.conftest import run_git
 from tests.flow_env import (ARCH, ESTIMATE, GOOD_ADD, PLAN, _analyst_script, _designer_script, builder, make_api)
@@ -97,3 +98,81 @@ def test_a_task_stuck_for_the_missing_accept_goes_on_after_it(empty):
     f.until(lambda: f.sql("SELECT id FROM task WHERE status = 'stuck'"), "a task stuck for the missing command", wait_s=90)
     f.ok(accept(f))
     merged(f)
+
+
+def stuck(f) -> None:
+    f.ok(f.post("/discovery/messages", {"text": "A tiny add function."}), 202)
+    f.until(lambda: f.sql("SELECT id FROM task WHERE status = 'stuck'"), "a task stuck for the missing command", wait_s=90)
+
+
+def db_do(f, *steps) -> None:
+    with f.c.app.state.flow.conn() as c:
+        for step in steps:
+            step(c)
+        c.commit()
+
+
+def untouched(f) -> bool:
+    return (f.sql("SELECT status FROM task WHERE id = 'T-1'")[0]["status"] == "stuck"
+            and not f.sql("SELECT id FROM audit_event WHERE action = 'review retried'"))
+
+
+def set_paused(at: str | None):
+    return lambda c: c.execute("INSERT INTO dispatch_state (project_id, paused_at) VALUES ('demo', ?)"
+                               " ON CONFLICT(project_id) DO UPDATE SET paused_at = excluded.paused_at", (at,))
+
+
+HOLDS = {"the project is stopped": (lambda c: stops.stop(c, "demo", stops.PROJECT), lambda c: stops.lift(c, "demo")),
+         "dispatch is paused": (set_paused("2026-12-26T00:00:00+00:00"), set_paused(None))}
+
+
+@pytest.mark.parametrize("hold, lift", HOLDS.values(), ids=HOLDS)
+def test_the_accept_starts_nothing_while_a_hold_is_on_and_the_task_goes_on_when_it_lifts(empty, hold, lift):
+    f = empty
+    stuck(f)
+    db_do(f, hold)
+    f.ok(accept(f))
+    f.until(lambda: f.sql("SELECT step FROM held_step WHERE step = 'retry_after_accept'"), "the kept step")
+    assert untouched(f)
+    db_do(f, lift)
+    f.c.app.state.flow.dispatch_resumed()
+    merged(f)
+    with f.c.app.state.flow.conn() as c:
+        assert retry.lead_retries(c, "demo", "T-1") == 0  # moshpit's own retry is not one of the lead's
+
+
+def test_a_task_the_person_stopped_is_not_started_by_the_accept(empty):
+    f = empty
+    stuck(f)
+    db_do(f, lambda c: stops.stop_work(c, "demo", "T-1"))
+    f.ok(accept(f))
+    f.until(lambda: f.sql("SELECT step FROM held_step WHERE step = 'retry_after_accept'"), "the kept step")
+    assert untouched(f)
+
+
+def back_in_review(c) -> None:
+    for to in ("building", "review"):
+        tasks.apply_transition(c, "demo", "T-1", to, actor_type="moshpit", actor_id="moshpit", note="again",
+                               via="retry review")
+
+
+def marked(f) -> bool:
+    with f.c.app.state.flow.conn() as c:
+        return retry.stuck_for_no_command(c, "demo", "T-1")
+
+
+def test_a_task_that_is_stuck_for_something_else_by_now_is_left(empty):
+    f = empty
+    stuck(f)
+    assert marked(f)
+    db_do(f, back_in_review)
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "CONFLICT", "a conflict", "merge_request")
+    assert not marked(f)
+
+
+def test_a_task_stuck_for_another_command_is_left(empty):
+    f = empty
+    stuck(f)
+    db_do(f, back_in_review, lambda c: commands.set(c, "demo", "test", ["python3", "add.py"], by="local"))
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "COMMAND_NOT_ACCEPTED", "the setup command")
+    assert not marked(f)

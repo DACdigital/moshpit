@@ -1,12 +1,15 @@
 """The test command the architect names: offered to the person, written and committed only by their click."""
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import audit, commands, db
+from moshpit import commands, db
 from moshpit.api import create_app
-from moshpit.flow import retry, testline
+from moshpit.flow import testline
 from moshpit.template import write_template
+from moshpit.workers.mcp import build_tools
 from tests.conftest import run_git
 from tests.test_command_routes import LOCAL, OWN
 
@@ -158,7 +161,7 @@ def test_a_line_from_the_project_file_is_accepted_without_a_new_commit(app):
 
 
 def test_a_project_file_the_line_cannot_be_added_to_is_left_alone(app):
-    (app.repo / PROJECT).write_text((app.repo / PROJECT).read_text() + "test_command: |\n  make\n")
+    (app.repo / PROJECT).write_text((app.repo / PROJECT).read_text() + "...\n")
     run_git(app.repo, "commit", "-q", "-am", "a block")
     name(app, "python3 one.py")
     before = state(app)
@@ -173,16 +176,33 @@ def test_the_architect_is_told_when_the_name_is_refused(app):
     assert "refused" in said and pending(app) == {}
 
 
-@pytest.mark.parametrize("code, waits", [("NO_TEST_COMMAND", True), ("COMMAND_NOT_ACCEPTED", True),
-                                         ("TEST_FAILURES", False)])
-def test_only_a_task_stuck_for_the_command_goes_on_after_the_accept(app, code, waits):
-    c = conn(app)
-    c.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, status_before_stuck, branch, created_by,"
-              " created_at) VALUES ('demo', 'T-1', 'u1', (SELECT id FROM phase LIMIT 1), 't', 'stuck', 'review', 'b',"
-              " 'x', 't')")
-    audit.record(c, "demo", "changed task status", "task", "T-1", {"to": "stuck", "via": retry.VIA},
-                 actor_type="moshpit", actor_id="moshpit")
-    audit.record(c, "demo", "review step failed", "task", "T-1", {"code": code}, actor_type="moshpit",
-                 actor_id="moshpit")
-    assert retry.stuck_for_no_command(c, "demo", "T-1") is waits
-    c.close()
+def test_a_command_of_the_project_file_is_not_replaced_by_the_architects(app):
+    (app.repo / PROJECT).write_text((app.repo / PROJECT).read_text() + "test_command: make check  # keep\n")
+    run_git(app.repo, "commit", "-q", "-am", "a command")
+    assert app.post("/v1/projects/demo/sync").status_code == 200
+    offer = pending(app)["test"]["sha256"]
+    assert "not offered" in name(app, "python3 a.py")
+    assert pending(app)["test"]["sha256"] == offer and pending(app)["test"]["text"] == "make check"
+
+
+def test_accepting_never_overwrites_a_line_the_file_has_got_meanwhile(app):
+    name(app, "python3 a.py")
+    (app.repo / PROJECT).write_text((app.repo / PROJECT).read_text() + "test_command: make check\n")
+    run_git(app.repo, "commit", "-q", "-am", "a command moshpit has not read")
+    before = state(app)
+    r = click(app, pending(app)["test"]["sha256"])
+    assert r.json()["error"]["code"] == "PROJECT_HAS_COMMAND", r.text
+    assert accepted(app) is None and state(app) == before
+
+
+def test_the_tool_passes_the_named_command_on():
+    seen = []
+
+    class Tools:
+        async def architecture_update(self, *args):
+            seen.append(args)
+            return "ok"
+
+    tool = {t.name: t for t in build_tools(Tools(), role_id="architect")}["moshpit_architecture_update"]
+    asyncio.run(tool.handler({"section": "decisions", "test_run_command": "python3 a.py"}))
+    assert seen == [("decisions", None, None, "python3 a.py")]
