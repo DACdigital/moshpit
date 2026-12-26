@@ -775,3 +775,42 @@ def test_a_scenario_without_a_test_result_does_not_pass(tmp_path, written):
     assert out["exit_code"] == 0 and not out["ok"]
     [s1] = out["scenarios"]
     assert s1["outcome"] == "fail" and "test_s1" in s1["message"]
+
+
+def run_cases(tmp_path, ids, cases, **spec):
+    """An acceptance run whose results file has these test cases: {name: skipped}. Exit code 0."""
+    body = "".join(f'<testcase name="{n}">{"<skipped/>" if skipped else ""}</testcase>' for n, skipped in cases.items())
+    write = f"import sys; open(sys.argv[1], 'w').write({f'<testsuite>{body}</testsuite>'!r})"
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": i} for i in ids],
+            "command": ["python3", "-c", write, "{results}"], **spec}
+    out = acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    return out, {s["id"]: s["outcome"] for s in out["scenarios"]}
+
+
+@pytest.mark.parametrize("ids,name,passed", [
+    (["S1", "S1-2"], "test_s1_2_adds", "S1-2"),
+    (["login", "login-fails"], "test_login_fails", "login-fails"),
+    (["S1", "S2"], "test_s2_x[test_s1]", "S2"),
+], ids=["a longer id", "a longer word id", "an id in the parameter"])
+def test_one_test_counts_for_one_scenario(tmp_path, ids, name, passed):
+    out, outcomes = run_cases(tmp_path, ids, {name: False})
+    assert not out["ok"] and outcomes == {i: "pass" if i == passed else "fail" for i in ids}
+
+
+@pytest.mark.parametrize("cases,outcome", [
+    ({"test_s1[phone]": False, "test_s1[desktop]": True}, "not-run"),
+    ({"test_s1_a": False, "test_s1_b": True}, "not-run"),
+    ({"test_s1[phone]": False}, "not-run"),
+    ({"test_s1[chromium-phone]": False, "test_s1[chromium-desktop]": False}, "pass"),
+    ({"test_s1_saves_the_phone_number": False}, "pass"),
+], ids=["one viewport skipped", "one test skipped", "a viewport missing", "both viewports", "a word in the name"])
+def test_a_scenario_passes_only_when_all_its_tests_ran_at_every_viewport_they_name(tmp_path, cases, outcome):
+    out, outcomes = run_cases(tmp_path, ["S1"], cases, viewports=["phone", "desktop"])
+    assert outcomes == {"S1": outcome} and out["ok"] == (outcome == "pass")
+
+
+def test_a_run_that_did_not_run_a_scenario_replaces_the_old_pass_on_the_page(tmp_path):
+    for skipped in (False, True):
+        run_cases(tmp_path, ["S1"], {"test_s1": skipped})
+    view = acceptance.scenario_view(tmp_path / "data", "p", "R-1", {"id": "S1"})
+    assert view["status"] == "not-run" and view["message"]
