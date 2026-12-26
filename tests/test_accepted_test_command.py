@@ -11,7 +11,7 @@ from moshpit.workers.claude import PermissionResultAllow
 from tests.command_store import accept
 from tests.fakes import init_msg, rate_limit_msg, result_msg
 from tests.test_commands_store import actions, add_project, sha
-from tests.test_flow import build_flow  # noqa: F401  (a fixture)
+from tests.test_flow import build_flow, build_one  # noqa: F401  (a fixture)
 from tests.waiting import hold_open, until
 
 LINE = "python3 check.py"
@@ -346,3 +346,20 @@ def test_a_long_rule_is_cut_and_the_command_stays_in_the_title(build_flow):  # n
     _, cards = calls(build_flow, {"command": LINE}, rule("human", "Bash(python3*" + "*" * 400 + ")"))
     [card] = until(cards, "a card")
     assert card["title"].startswith("Allow Bash(python3 check.py) (asked by the gate rule") and len(card["title"]) <= 200
+
+
+def test_the_reviewer_is_asked_for_the_accepted_command(build_flow):  # noqa: F811
+    f = build_flow
+    answer = []
+
+    async def reviewer(client, text, tools):
+        answer.append(await client.call_tool_gate("Bash", {"command": LINE}))
+
+    with f.c.app.state.flow.conn() as c:
+        accept(c)
+        commands.allow_unasked(c, "demo", LINE, by="po")
+        c.commit()
+    f.script.on["reviewer"] = reviewer
+    build_one(f)
+    until(lambda: f.sql("SELECT 1 FROM approval WHERE gate = 'risky'"), "a card for the reviewer's call")
+    assert not answer  # it only reads the work: the yes was for builders
