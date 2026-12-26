@@ -411,7 +411,7 @@ def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):
     (["uv", "run", "other", "pytest"], None),
     (["uv", "run", "--extra"], None),
 ], ids=["bare", "with arguments", "in a venv", "python -m", "a versioned python", "uv", "uv with options",
-        "npm","make", "echo", "a shell line", "a script", "uv and another program", "uv cut short"])
+        "npm", "make", "echo", "a shell line", "a script", "uv and another program", "uv cut short"])
 def test_only_a_pytest_call_gives_the_acceptance_runner(argv, runner):
     want = None if runner is None else [*runner, "tests/acceptance/{item}", "-q", "--junitxml={results}"]
     assert acceptance.default_command(argv) == want

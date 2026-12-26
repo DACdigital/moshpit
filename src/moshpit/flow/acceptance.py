@@ -7,7 +7,7 @@ builder tasks runs the acceptance tests and keeps evidence per scenario.
 
 project.yaml: `acceptance: false` switches the flow off; `acceptance_command` offers a command, which runs only after
 the operator accepted it (moshpit.commands). Without one, the runner of the accepted test command runs the item's
-tests when that command is a pytest call; otherwise the check waits (see default_command). Placeholders: {item},
+tests when that command is a pytest or unittest call; otherwise the check waits (see default_command). Placeholders: {item},
 {results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
 are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test is matched to a scenario by name:
 `test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). Evidence files
