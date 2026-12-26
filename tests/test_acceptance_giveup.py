@@ -2,6 +2,7 @@
 
 import pytest
 
+from moshpit import audit
 from moshpit.flow import acceptance, start_queue
 from moshpit.runs.manager import RunError
 from tests.test_acceptance import acc, approve_all  # noqa: F401  (acc is a fixture)
@@ -169,3 +170,20 @@ def test_the_item_offers_the_waive_only_while_a_merge_waits(acc):
     assert view()["merge_waits"] is True
     assert waive(f).status_code == 201
     assert view()["merge_waits"] is False
+
+
+def test_an_item_with_no_scenario_work_yet_has_no_merge_waiting(acc):
+    f = acc
+    view = f.ok(f.get("/acceptance/items/R-1"))
+    assert view["status"] == "none" and view["merge_waits"] is False and view["scenarios"] == []
+
+
+def test_used_up_restarts_stay_used_up_after_a_server_restart(acc):
+    f = acc
+    with f.c.app.state.flow.conn() as c:  # what a server holds after its restart: the claim and the log, no count
+        acceptance.claim(c, "demo", "R-1")
+        audit.record(c, "demo", acceptance.PO_GAVE_UP, "scenarios", "R-1", {"restarts": 2}, actor_type="moshpit",
+                     actor_id="moshpit")
+        c.commit()
+    pass_over(f)
+    assert actions(f, "restarted po-agent") == []
