@@ -116,8 +116,7 @@ class Dispatcher:
     def _projects(self) -> list[str]:
         with self.flow.conn() as c:
             return [r["project_id"] for r in c.execute(
-                "SELECT DISTINCT project_id FROM task WHERE status = 'ready'"
-                " OR (status = 'review' AND role_id = 'test-agent')")]
+                "SELECT DISTINCT project_id FROM task WHERE status IN ('ready', 'review')")]  # a review may wait
 
     async def _ticker(self) -> None:
         while True:

@@ -2802,6 +2802,8 @@ class FlowService:
             p = self.project(c, pid)
             if not acceptance.settings(p)["on"]:
                 return
+            acceptance.had_before(c, pid)
+            c.commit()
             if self.auto_merge_request:  # asked from the pass, so a restart loses no test task
                 for tid in acceptance.tests_to_merge(c, p):
                     self._spawn(self._auto_merge_request(pid, tid))
@@ -2927,12 +2929,12 @@ class FlowService:
         prev = (_context_text(old, "") or None) if note is not None and old.is_file() else None
         return acceptance.prompt(p, item, row["body"] if row else "", note=note, previous=prev)
 
-    @staticmethod
-    def _skip_acceptance(c, pid: str, item: str, why: str) -> None:
+    def _skip_acceptance(self, c, pid: str, item: str, why: str) -> None:
         if acceptance.claim(c, pid, item, "skipped", why):
             audit.record(c, pid, "acceptance flow skipped", "scenarios", item, {"reason": why}, actor_type="moshpit",
                          actor_id="moshpit")
             c.commit()
+            self.release_waiting_builders(c, pid, item)  # one done early waited for the scenarios
 
     async def scenarios_write(self, pid: str, agent_id: str, item: str, scenarios: list[dict], note: str | None) -> str:
         def work() -> dict:

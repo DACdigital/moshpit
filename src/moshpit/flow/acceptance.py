@@ -65,6 +65,7 @@ STEERS_RE = re.compile(r"(tests/)?(conftest\.py|\.?pytest\.(ini|toml)|tox\.ini|s
 WRITERS = ("po-agent", "test-agent")
 PO_WAITS = "po-agent waits for a person"  # audit actions
 PO_GAVE_UP = "po-agent gave up"
+FLOW_STARTED = "acceptance flow started"
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
 CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 KINDS = {"screenshot": (".png", ".jpg", ".jpeg"), "video": (".webm", ".mp4")}
@@ -150,13 +151,31 @@ OPEN_BUILDER = ("SELECT id, status FROM task WHERE project_id = ? AND item_id = 
 
 
 def claim(conn, pid: str, item: str, status: str = "writing", note: str | None = None) -> bool:
-    """Take the item for the po-agent. False when it is taken already (one start per item). Builder tasks already
-    in review are exempt from the merge wait: they were finished before the set existed."""
-    exempt = [r["id"] for r in conn.execute(OPEN_BUILDER, (pid, item)) if r["status"] == "review"]
+    """Take the item for the po-agent. False when it is taken already (one start per item). Builder tasks that were
+    in review before the project had the flow are exempt from the merge wait."""
+    before = had_before(conn, pid)
+    exempt = [r["id"] for r in conn.execute(OPEN_BUILDER, (pid, item)) if r["id"] in before]
     cur = conn.execute("INSERT OR IGNORE INTO scenario_set (project_id, item_id, status, note, exempt, updated_at)"
                        " VALUES (?,?,?,?,?,?)", (pid, item, status, note, json.dumps(exempt), db.now()))
     conn.commit()
     return cur.rowcount == 1
+
+
+def had_before(conn, pid: str) -> list[str]:
+    """The builder tasks that were in review when the project first had the flow (an older project). Taken down once:
+    at the first call for a project with the po-agent role, before any of its builders can start."""
+    row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY id LIMIT 1",
+                       (pid, FLOW_STARTED)).fetchone()
+    if row:
+        return json.loads(row["detail"])["exempt"]
+    if has_roles(conn, pid, "po-agent"):
+        return []
+    exempt = [] if conn.execute("SELECT 1 FROM scenario_set WHERE project_id = ?", (pid,)).fetchone() else [
+        r["id"] for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status = 'review' AND"
+                                      " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')", (pid,))]
+    audit.record(conn, pid, FLOW_STARTED, "project", pid, {"exempt": exempt}, actor_type="moshpit",
+                 actor_id="moshpit")
+    return exempt
 
 
 def release(conn, pid: str, item: str) -> None:
@@ -388,7 +407,13 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
     if not item or not is_builder(task) or not settings(project)["on"]:
         return None
     s = get_set(conn, project["id"], item)
-    if not s or s["status"] in ("skipped", "waived") or task["id"] in s["exempt"]:
+    if not s:  # not claimed yet: the scenarios of an approved spec are still to come
+        spec = conn.execute("SELECT 1 FROM spec WHERE project_id = ? AND item_id = ? AND status = 'approved'",
+                            (project["id"], item)).fetchone()
+        if spec and not has_roles(conn, project["id"], "po-agent") and task["id"] not in had_before(conn, project["id"]):
+            return f"the acceptance scenarios of {item} are not written yet"
+        return None
+    if s["status"] in ("skipped", "waived") or task["id"] in s["exempt"]:
         return None
     if s["status"] in ("writing", "review"):
         return f"the acceptance scenarios of {item} are not approved yet"
