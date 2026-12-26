@@ -9,12 +9,9 @@ src/moshpit/api.py :: raise ApiError(409, "PROJECT_CONFLICT", str(e)) :: respons
 src/moshpit/api.py :: problem = str(e) :: stored field
 src/moshpit/api.py :: raise ApiError(409, "WORKTREE_FAILED", str(e)) :: response
 src/moshpit/handoff.py :: raise ConfigError(str(e)) from None :: response
-src/moshpit/handoff.py :: raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e :: response
 src/moshpit/lead.py :: if self._once(project_id, f"model:{err}"): :: comparison
-src/moshpit/loader.py :: raise LoadError([f"{name}: invalid YAML: {e}"]) from e :: response
 src/moshpit/loader.py :: raise LoadError([str(e)]) from None :: response
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{e}"]) from None :: response
-src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e :: response
 src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
@@ -30,7 +27,6 @@ src/moshpit/flow/service.py :: {"error": short_reason(f"{type(e).__name__}: {e}"
 src/moshpit/flow/service.py :: raise GateError(422, "ROADMAP_UNREADABLE", f"roadmap.yaml cannot be used: {e}") from None :: response; a ReadError names the failing part only, never a path
 src/moshpit/flow/plan.py :: return GateError(409, code, f"{name} could not be written: {e}. {fix}, then try again.") :: response; a ReadError names the failing part only, never a path
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None :: response
-src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e}") :: response
 src/moshpit/flow/sources.py :: raise GateError(422, "BAD_SOURCE_KINDS", str(e)) :: response
 src/moshpit/flow/sources.py :: raise GateError(422, "SOURCE_UNREADABLE", str(e)) from None :: response
 src/moshpit/gates/routes.py :: raise GateError(422, "COVERS_TOO_WIDE", str(e)) :: response
@@ -48,7 +44,6 @@ src/moshpit/integrations/plane.py :: if self._config_audited.get(pid) != str(e):
 src/moshpit/integrations/plane.py :: self._config_audited[pid] = str(e) :: stored field
 src/moshpit/integrations/plane.py :: self._audit(pid, "plane sync failed", {"error": str(e)[:200], "attempts": 0}) :: event
 src/moshpit/integrations/plane.py :: return {"status": "failed", "error": str(e)[:200]} :: response
-src/moshpit/integrations/push.py :: raise config.ConfigError(f"push.branches entry {e!r}: use an exact branch name or a pattern ending in '/*'") :: response; a config value, not an exception
 src/moshpit/integrations/push.py :: return f"{type(e).__name__}: {e}" if isinstance(e, config.ConfigError) else type(e).__name__ :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response
 src/moshpit/integrations/push.py :: return refuse(str(e)) :: response; PushRefused holds a fixed sentence of moshpit's own, no path
