@@ -94,8 +94,9 @@ async def later(): raise AssertionError("never reached")
     ("TestCase", "@bare\nasync def test_s1(self): self.fail()"),
     ("TestCase", "def test_s1(self): return later()"),
     ("IsolatedAsyncioTestCase", "async def test_s1(self): return later()"),
+    ("TestCase", "def test_s1(self): return True"),
 ], ids=["async around plain", "generator around plain", "plain around async", "bare around async",
-        "returns a coroutine", "async returns a coroutine"])
+        "returns a coroutine", "async returns a coroutine", "returns a value"])
 def test_a_body_that_a_wrapper_leaves_unrun_is_not_a_pass(tmp_path, base, method):
     code, cases, _ = run(tmp_path, WRAPPERS + f"class T(unittest.{base}):\n" + textwrap.indent(method, "    "))
     assert (code, cases["test_s1"][0]) == (1, "failure")
