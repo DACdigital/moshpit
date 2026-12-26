@@ -305,7 +305,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     payload = dict(payload or {})
     payload.pop("human_reason", None)  # only moshpit says why the human is needed: never a caller
     payload.pop("prompt", None)
-    payload.pop("lead_rounds", None)  # moshpit's count, see _lead_rounds
+    payload.pop("lead_rounds", None)  # moshpit's count, see lead_rejects
     payload.pop("lead_note", None)
     payload.pop("round", None)
     crew_question = is_crew_question(gate, payload)
@@ -317,13 +317,17 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     outside = gate == "merge" and bool(payload.get("outside_owns") or payload.get("reopened"))
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
-    if (autopilot.AUTOPILOT and gate == "phase" and payload.get("phase_id") == "design"
+    phase = payload.get("phase_id") if gate == "phase" else None
+    if (autopilot.AUTOPILOT and phase in ("design", "discovery")
             # an auto or deny rule stays as written, and so does a lead rule of a supervised project
             and (decision.mode == "human" or decision.mode == "lead" and autonomy == "autonomous")):
-        count, note = _lead_rounds(conn, project_id)
-        payload["round"] = count + 1
-        if count >= LEAD_REJECTIONS:
-            payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected the design {count} times")
+        count, note = lead_rejects(conn, project_id, phase)
+        limit, what = ((LEAD_REJECTIONS, "the design") if phase == "design"
+                       else (autopilot.DISCOVERY_REJECTS, "Discovery"))
+        if phase == "design":
+            payload["round"] = count + 1
+        if count >= limit:
+            payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected {what} {count} times")
     if human_only(gate, payload):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
     if crew_question:
@@ -534,16 +538,16 @@ MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobi
 LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
 
 
-def _lead_rounds(conn, pid: str) -> tuple[int, str | None]:
-    """How many design gates the lead rejected since a person last decided one or asked for design changes, and the
-    note of the newest of them."""
+def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
+    """How many gates of `phase` the lead rejected since a person last decided one, asked for design changes or sent
+    Discovery back, and the note of the newest of them. A person's own reject is never counted."""
     rows = conn.execute(
         "SELECT e.action, e.actor_type, e.detail FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval'"
-        " AND a.project_id = e.project_id AND a.id = e.object_id WHERE e.project_id = ? AND"
-        " (e.action = 'requested design changes' OR (a.gate = 'phase' AND"
-        " json_extract(a.payload, '$.phase_id') = 'design' AND e.action IN"
+        " AND a.project_id = e.project_id AND a.id = e.object_id WHERE e.project_id = ?1 AND"
+        " (e.action = CASE ?2 WHEN 'design' THEN 'requested design changes' WHEN 'discovery' THEN 'sent back discovery'"
+        " END OR (a.gate = 'phase' AND json_extract(a.payload, '$.phase_id') = ?2 AND e.action IN"
         " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
-        " ORDER BY e.id DESC", (pid,))
+        " ORDER BY e.id DESC", (pid, phase))
     notes: list[str | None] = []
     for r in rows:
         if r["actor_type"] == "human":
@@ -555,7 +559,7 @@ def _lead_rounds(conn, pid: str) -> tuple[int, str | None]:
 
 
 def human_only(gate: str, payload: dict) -> bool:
-    """Proposals, new dependencies (D-29), blocking PO questions, a design gate after the lead's rejections, a merge that changes the project's own setup
+    """Proposals, new dependencies (D-29), blocking PO questions, a design or Discovery gate after the lead's rejections, a merge that changes the project's own setup
     (merge_guard.config_changes) and a merge that went through the mobile check always go to the human (the PO),
     whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile check pass comes from code
     the agent wrote and can be forged, so it is never the final approval.)
