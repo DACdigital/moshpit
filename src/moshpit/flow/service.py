@@ -2650,8 +2650,10 @@ class FlowService:
                     if await self._run_left(pid, tid):
                         await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
                         return
+                    await self._wait_for_keys()
                     if not (await self.run_checks(pid, tid, auto=True))["passed"]:
                         return
+                    await self._wait_for_keys()  # the checks take minutes: the next request must not be dropped
         except merge.CredentialFound as e:  # not back to the builder: no new commit takes it out of the branch
             await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
         except GateError as e:
