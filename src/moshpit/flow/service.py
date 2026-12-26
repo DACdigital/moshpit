@@ -339,7 +339,7 @@ class FlowService:
         if await gone():
             return True
         if live := mgr.live.get((pid, run_id)):
-            await mgr.adapter.stop(live.run_handle, "completed")
+            await mgr.close(live)
         return await gone()
 
     # Discovery -------------------------------------------------------------------------------

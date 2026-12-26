@@ -2389,7 +2389,7 @@ class RunManager:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
-            await self._complete(live)
+            await self.close(live)
             self._design_turn_over(live, uncut, failed, asking)
             return
         held = live.cut_by_person and live.role_id == "designer"
@@ -2422,7 +2422,7 @@ class RunManager:
                 return
         answer_due = bool(live.waiting or live.asks or live.po_wait)  # a person owes this run an answer
         if live.wrote_plan and not answer_due:
-            await self._complete(live)
+            await self.close(live)
             return
         if ctx and ctx["fraction"] >= live.setup["context"]["handoff_at"] and not d.get("is_error") and not held:
             live.handoff_wanted, live.handoff_attempts = True, 1
@@ -2443,7 +2443,7 @@ class RunManager:
             if not live.task_id:
                 if live.planned:
                     self._ended_without_plan(live)
-                await self._complete(live)
+                await self.close(live)
                 return
             t = asyncio.create_task(self._idle_stuck(live, str(d.get("result") or "")[:500]))
             live.gate_tasks.add(t)
@@ -2453,10 +2453,10 @@ class RunManager:
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
-    async def _complete(self, live: _Live) -> None:
-        """End a run whose work is over. From here on it takes no message: a send is refused, not lost."""
+    async def close(self, live: _Live, reason: str = "completed") -> None:
+        """End a run by moshpit. From here on it takes no message: a send is refused, not lost."""
         live.ending = True
-        await self.adapter.stop(live.run_handle, "completed")
+        await self.adapter.stop(live.run_handle, reason)
 
     def _ended_without_plan(self, live: _Live) -> None:
         self._event(live, None, "system", {"event": "ended_without_plan"})
@@ -2486,7 +2486,7 @@ class RunManager:
             if (live.project_id, live.run_id) in self.live and not live.paused:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
                 uncut, asking = live.uncut, live.asking
-                await self._complete(live)
+                await self.close(live)
                 self._design_turn_over(live, uncut, False, asking)  # not even the interrupt may bring a turn end
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
@@ -2503,7 +2503,7 @@ class RunManager:
             await self._send(live, "Continue. " + (d.message or "Finish the task, then call moshpit_done."))
         else:
             self._set_agent(live.project_id, live.agent_id, status="stuck", step="ended without done")
-            await self.adapter.stop(live.run_handle, "stopped")
+            await self.close(live, "stopped")
 
     async def _finish(self, live: _Live) -> None:
         self._note_cut(live)  # before the run counts as over: the next step of the flow reads it
@@ -2932,14 +2932,19 @@ class RunManager:
                 await self._sleep(wait_s)
         return False
 
+    @staticmethod
+    def _refuse_closing(lv: _Live, run_id: str) -> None:
+        """A run that is being stopped or ended would take a message and lose it."""
+        if lv.ending or lv.exit_reason == "stopped":
+            raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
+
     async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None, *,
                            person: bool = False) -> dict | None:
         """Send at once, or queue (and return the queue entry) while a turn runs. `person`: a person wrote it. A chat message (`ref`) is also
         queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
         refs = [ref] if ref else []
-        if lv.ending:
-            raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
+        self._refuse_closing(lv, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             if refs:
                 return self._queue(lv, text, refs, person=person)
@@ -3002,6 +3007,7 @@ class RunManager:
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
         lv = self._live(pid, run_id)
+        self._refuse_closing(lv, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
         if not lv.turn_active:
@@ -3016,6 +3022,10 @@ class RunManager:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             raise
+        if message in lv.outbox and (lv.ending or lv.exit_reason == "stopped"):  # it began to close during the cut
+            lv.outbox.remove(message)
+            self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
+            self._refuse_closing(lv, run_id)
         if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
                 and message in lv.outbox:
             await self._flush_outbox(lv)
@@ -3050,8 +3060,6 @@ class RunManager:
                 self._note_stop(pid, run_id)
             return
         lv = self.live[(pid, run_id)]
-        if by_moshpit:
-            lv.ending = True  # as at any end by moshpit: a send is refused, not accepted and lost
         try:
             if not by_moshpit:
                 self._note_stop(pid, run_id)  # before the adapter is awaited: the lead must not come back meanwhile
