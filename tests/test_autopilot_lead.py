@@ -11,7 +11,7 @@ from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
 from moshpit.runs.manager import RunError
 from tests.flow_env import _lead_script
-from tests.test_autopilot_crew import reminded, silent, slow_analyst, step  # noqa: F401
+from tests.test_autopilot_crew import decide, reminded, silent, slow_analyst, step, then, tries_stored  # noqa: F401
 from tests.test_autopilot_crew import only_the_tests_steps  # noqa: F401  (autouse: no callers of moshpit's own)
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gave_up, nothing_on_its_way, switch_on,  # noqa: F401
                                             talk, turn_down, write)
@@ -347,25 +347,6 @@ def verdict_is_stored(f):
                                 then=lambda v: {"stage": "ready"})
 
 
-def then(f, *steps):
-    """Take the steps on the loop in one go: no background step runs in between."""
-    async def go():
-        for s in steps:
-            out = s(f)
-            if out is not None:
-                await out
-        assert f.c.app.state.flow.step_on_way("demo")  # decided, not sent
-    f.c.portal.call(go)
-
-
-def decide(f):
-    return autopilot.advance(f.c.app.state.flow, "demo")
-
-
-def tries_stored(f):
-    return len(f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'"))
-
-
 @pytest.mark.parametrize("change", [gives_up, pauses, server_stops, signs_off])
 def test_what_changes_between_the_decision_and_the_send_stops_the_reminder(owing, change):
     f, role = owing
@@ -390,3 +371,18 @@ def test_a_give_up_while_the_reminder_waits_stops_it(waiting_reminder):
     free.set()
     nothing_on_its_way(f)
     assert reminded(f, role) == []
+
+
+def test_an_error_nobody_expected_reaches_the_page_and_the_give_up(owing):
+    f, role = owing
+
+    async def send_message(*args, **kw):
+        raise RuntimeError("the pipe /home/someone/x broke")
+
+    f.c.app.state.runs.send_message = send_message
+    step(f)
+    assert "The next step failed" in f.c.app.state.flow.step_error["demo"]
+    for _ in range(3):
+        step(f)
+    assert len(gave_up(f)) == 1 and tries_stored(f) == 3
+    assert f"the {role} could not be reminded: RuntimeError: the pipe <path> broke" in gave_up(f)[0]
