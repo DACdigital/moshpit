@@ -1254,7 +1254,8 @@ class FlowService:
         async def later():
             await asyncio.sleep(self.feasibility_delay_s)
             self._feas.pop(key, None)
-            await self.request_feasibility(pid, version)
+            with stops.by_moshpit():  # also after a person's start of the designer: nobody waits for this answer
+                await self.request_feasibility(pid, version)
 
         t = asyncio.create_task(later())
         self._feas[key] = t

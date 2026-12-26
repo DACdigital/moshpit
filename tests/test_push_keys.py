@@ -15,9 +15,11 @@ from moshpit.gates.errors import GateError
 from moshpit.integrations import config, task_push
 from moshpit.lead import LeadAgent
 from moshpit.runs.manager import RunError, _deploy_keys
-from tests.flow_env import make_api
+from tests.flow_env import MOCKUP, make_api
+from tests.test_acceptance import acc, po_run_ids  # noqa: F401 (fixture)
 from tests.run_env import Env
 from tests.test_dispatcher import ready3  # noqa: F401 (fixture)
+from tests.test_lead_handoff import Crew, env, la, lead_clock  # noqa: F401 (fixture)
 from tests.test_runs import finish_behavior, run
 
 SECRET = "hunter2"
@@ -476,19 +478,8 @@ def test_no_hand_off_begins_while_a_key_is_unknown(tmp_path, repo, monkeypatch):
     write(tmp_path / "data", "other: {push: oops}\n")
     live = SimpleNamespace(project_id="demo", run_id="A-05.1", handoff_wanted=False)
     monkeypatch.setattr(env.mgr, "_live", lambda pid, run_id: live)
-    made = []
 
-    async def switch(run):
-        made.append(run)
-
-    monkeypatch.setattr(env.mgr, "_switch_locked", switch)
-
-    async def go():
-        assert await env.mgr.handoff_now("demo", "A-05.1", lambda: "note") is False
-        await env.mgr._switch(live)
-
-    run(go())
-    assert not made and not live.handoff_wanted
+    assert run(env.mgr.handoff_now("demo", "A-05.1", lambda: "note")) is False and not live.handoff_wanted
     env.close()
 
 
@@ -550,3 +541,68 @@ def test_a_background_dispatch_pass_queues_what_it_cannot_start_yet(ready3):  # 
     out = f.c.portal.call(f.c.app.state.flow.dispatcher.run_pass, "demo")
 
     assert out["started"] and mgr.queued("demo") and not [w for w in out["waiting"] if "start refused" in w["reason"]]
+
+
+def test_the_scenario_writer_of_a_background_pass_waits_and_is_not_given_up(acc):  # noqa: F811
+    f = acc
+    mgr, flow = f.c.app.state.runs, f.c.app.state.flow
+
+    async def nothing(c, text, tools):
+        pass
+
+    f.script.on["po-agent"] = nothing
+    f.plan_and_approve_specs()
+    rid = f.until(lambda: po_run_ids(f), "po run")[0]
+    f.until(lambda: not mgr.live["demo", rid].turn_active, "idle")
+
+    async def end():
+        await mgr.adapter.stop(mgr.live["demo", rid].handle, "completed")
+
+    f.c.portal.call(end)
+    f.until(lambda: ("demo", rid) not in mgr.live and not flow.background, "quiet")
+    flow._po_restarts.clear()
+    write(mgr.data_dir, "other: {push: oops}\n")
+
+    for _ in range(4):
+        f.c.portal.call(flow.dispatcher.run_pass, "demo")
+
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'scenarios not started'") and mgr.queued("demo")
+
+
+def test_the_architect_after_a_saved_design_waits_also_when_a_person_started_the_designer(tmp_path, repo, monkeypatch):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(f.repo)}), 201)
+        f.sign_discovery()
+        mgr = client.app.state.runs
+
+        async def draws(c, text, tools):
+            write(mgr.data_dir, "other: {push: oops}\n")
+            await tools.design_write("home", MOCKUP, "Home")
+
+        f.script.on["designer"] = draws
+        f.ok(f.post("/design/start"), 201)
+
+        f.until(lambda: mgr.queued("demo"), "the architect's start waits")
+
+
+def test_a_hand_off_wished_for_before_the_key_broke_keeps_no_message_back(env):  # noqa: F811
+    crew = Crew(env)
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        lv.turn_active = True
+        assert await env.mgr.handoff_now("demo", "A-01.1", lambda: "note")
+        await env.mgr.send_message("demo", "A-01.1", "please look at X")
+        write(env.mgr.data_dir, "other: {push: oops}\n")
+        await env.mgr._on_turn_end(lv, {})
+        await env.until(lambda: not lv.outbox)
+        assert not lv.handoff_wanted and lv.note_builder is None and env.mgr.lead_runs("demo") == [("demo", "A-01.1")]
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+

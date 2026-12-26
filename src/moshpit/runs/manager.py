@@ -976,7 +976,7 @@ class RunManager:
         """One switch per project at a time. While it runs, messages for the old run are queued, and a turn end of
         the old run does not start another handoff."""
         pid = live.project_id
-        if pid in self.switching or self.keys_problem():  # the fresh run would only wait: this one goes on
+        if pid in self.switching:
             return
         self.switching[pid] = live.run_id
         try:
@@ -2422,6 +2422,9 @@ class RunManager:
         held = live.cut_by_person and live.role_id == "designer"
         if held:  # a fresh run would not know of the cut: no handoff before a person goes on
             live.handoff_wanted = False
+        if live.note_builder and live.handoff_wanted and self.keys_problem():
+            # a fresh run would only wait: the wish is dropped, so the queued messages go on; it is asked for again
+            live.handoff_wanted, live.note_builder, live.on_switch, live.on_abandon = False, None, None, None
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
             return
