@@ -301,7 +301,7 @@ def test_the_time_figures_are_extra_columns(browser, base_url):
         page.wait_for_selector("table.cmp tbody td:text-is('50 min')")
         assert cells(0) == ["n/a"] * 5
         assert cells(1) == ["50 min", "0 s", "n/a (0 tasks)", "n/a (0 tasks)", "0 / 0"]
-        assert page.get_by_text("Median task time counts every agent who worked on a task; Done counts the assigned agent.").is_visible()
+        assert page.get_by_text("Done counts the tasks assigned to each agent; Median task time counts the done tasks each agent worked on.").is_visible()
     finally:
         ctx.close()
 
