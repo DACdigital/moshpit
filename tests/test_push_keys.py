@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import mirror_import, sandbox, stops
+from moshpit import handoff, mirror_import, sandbox, stops
 from moshpit.flow.service import MERGE_WAITS
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config, task_push
@@ -653,3 +653,31 @@ def test_a_hand_off_that_is_being_made_is_left_alone_when_the_key_breaks(env):  
         await env.mgr.stop_all()
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("data_dir", [None, ""])
+def test_without_a_data_folder_there_is_no_key(data_dir, tmp_path, monkeypatch):
+    write(tmp_path, "other: {push: oops}\n")
+    monkeypatch.chdir(tmp_path)  # an empty name must not read the file of the folder moshpit was started in
+
+    assert config.push_keys(data_dir) == []
+
+
+def test_a_bad_value_is_named_and_not_a_section_before_it_whose_key_cannot_be_built(tmp_path):
+    write(tmp_path, "demo:\n  ? !unknown {}\n  : 1\nsince: 2026-13-99\n")
+
+    with pytest.raises(config.ConfigError, match=r"integrations\.yaml: since is not a valid value"):
+        config.project_strict(tmp_path, "demo")
+
+
+def test_any_other_error_while_the_hand_off_settings_are_read_is_named_by_its_kind_only(tmp_path, monkeypatch):
+    write(tmp_path, "demo: {}\n")
+
+    def broken(path, **kw):
+        raise RuntimeError("secret text")
+
+    monkeypatch.setattr(handoff, "read_text_safe", broken)
+
+    with pytest.raises(config.ConfigError) as e:
+        handoff.read_config(tmp_path, "demo")
+    assert str(e.value) == "integrations.yaml cannot be read: RuntimeError"
