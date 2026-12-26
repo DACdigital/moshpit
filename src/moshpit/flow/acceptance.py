@@ -501,7 +501,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
                 if viewport_of(bad["name"]):
                     msg = f"[{viewport_of(bad['name'])}] {msg}"
             elif skipped:
-                outcome, msg = "not-run", f"{skipped} of its {len(mine)} tests were skipped"
+                outcome, msg = "not-run", f"tests skipped: {skipped} of {len(mine)}"
             elif missing:
                 outcome, msg = "not-run", f"no test result at: {', '.join(missing)}"
         elif cases:
