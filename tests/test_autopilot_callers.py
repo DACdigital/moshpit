@@ -9,7 +9,7 @@ from moshpit.gates import approvals
 from moshpit.workers.base import AuthStatus
 from tests.autopilot_world import SWITCH
 from tests.flow_env import make_api
-from tests.test_autopilot_advance import (autonomous, busy_designer, designers, draws, flow, gates,  # noqa: F401
+from tests.test_autopilot_advance import (advance, autonomous, busy_designer, designers, draws, flow, gates,  # noqa: F401
                                           goes_on, rows, stop_designer, told)
 from tests.test_autopilot_failed_runs import crashes, gave_up
 from tests.test_autopilot_no_run import sql_now

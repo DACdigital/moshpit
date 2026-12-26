@@ -23,6 +23,10 @@ TRIES = 3
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
                         "PHASE_NOT_ACTIVE"})
+# Per step: the roles whose stop holds it, and the phase whose reopening does.
+HELD_ROLES = {"design": ("designer",), "design_gate": ("designer",), "planning": ("planner",),
+              "discovery_gate": ("analyst", "architect")}
+HELD_PHASE = {"design": "design", "design_gate": "design", "planning": "build", "discovery_gate": "discovery"}
 CREW = ("analyst", "architect", "fetcher")  # who writes Discovery; the lead judges it
 
 
@@ -41,6 +45,34 @@ async def advance(flow: "FlowService", pid: str) -> None:
             with flow.conn() as c:
                 discovery_gate(flow, c, pid)
             await _design(flow, pid)
+            await _planning(flow, pid)
+
+
+async def _planning(flow: "FlowService", pid: str) -> None:
+    """Start the planner of a project in Build that has no plan."""
+    mgr = flow.get_mgr()
+    with flow.conn() as c:
+        p = flow.project(c, pid)
+        if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "build":
+            return
+        if planned(c, pid) or held(c, pid, "planning") or gave_up(c, pid, "planning"):
+            return
+        if mgr.role_busy(pid, "planner", or_idle=True):  # running, queued for a slot, or waiting for someone
+            return
+        count, reason = _failed(c, pid, "planning")
+    if count >= TRIES:
+        give_up(flow, pid, "planning", reason, count)
+        return
+    try:
+        await flow.start_planning(pid)  # a run that does not start counts itself (`on_run_failed`)
+    except GateError as e:
+        if e.code not in WAIT_CODES:
+            give_up(flow, pid, "planning", e.message, 0)
+
+
+def planned(conn: sqlite3.Connection, pid: str) -> bool:
+    """A plan has a task. A cancelled one counts: a person or a replan cancelled it, so planning again is theirs."""
+    return conn.execute("SELECT 1 FROM task WHERE project_id = ?", (pid,)).fetchone() is not None
 
 
 def discovery_gate(flow: "FlowService", c: sqlite3.Connection, pid: str) -> str | None:
@@ -191,27 +223,24 @@ def _gate(conn: sqlite3.Connection, pid: str, version: int | None = None) -> sql
 
 def held(conn: sqlite3.Connection, pid: str, step: str) -> str | None:
     """Why moshpit leaves this step alone for now, else None: a stop, a pause, or a person in charge."""
-    roles = ["analyst", "architect"] if step == "discovery_gate" else ["designer"]
     agents = [r["id"] for r in conn.execute(
-        "SELECT id FROM agent WHERE project_id = ? AND role_id IN (SELECT value FROM json_each(?)) AND def_status ="
-        " 'active'", (pid, json.dumps(roles)))]
+        "SELECT id FROM agent WHERE project_id = ? AND def_status = 'active' AND role_id IN"
+        " (SELECT value FROM json_each(?))", (pid, json.dumps(HELD_ROLES.get(step, ()))))]
     for agent in agents or [""]:  # with no agent, a Kill and a pause still hold
         if why := stops.blocked(conn, pid, task_id=None, agent_id=agent, lead=False, person=False, handoff=False):
             return why[1]
-    if step == "discovery_gate":
-        for role in roles:
-            if cut(conn, pid, role):
-                return f"You cut the {role}'s turn. Send it a message."
-        reopened = conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = 'discovery' AND status = 'reopened'",
-                                (pid,)).fetchone()
-        return "a person reopened Discovery" if reopened else None
-    if cut(conn, pid, "designer"):
-        return "You cut the designer's turn. Send it a message; once its run is over, start it."
-    if question := open_question(conn, pid, "designer"):
-        return question[1]
-    if conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = 'design' AND status = 'reopened'",
-                    (pid,)).fetchone():
-        return "a person reopened Design"
+    phase = HELD_PHASE.get(step, "")
+    for role in HELD_ROLES.get(step, ()):
+        if cut(conn, pid, role):
+            again = "" if phase == "discovery" else "; once its run is over, start it"
+            return f"You cut the {role}'s turn. Send it a message{again}."
+        if phase != "discovery" and (question := open_question(conn, pid, role)):  # Discovery reads its own questions
+            return question[1]
+    if conn.execute("SELECT 1 FROM phase WHERE project_id = ? AND id = ? AND status = 'reopened'",
+                    (pid, phase)).fetchone():
+        return f"a person reopened {phase.capitalize()}"
+    if phase != "design":
+        return None
     version = conn.execute("SELECT MAX(version) FROM design_version WHERE project_id = ?", (pid,)).fetchone()[0]
     g = version and _gate(conn, pid, version)
     if g and (g["status"] in ("approved", "withdrawn", "reversed")
@@ -302,3 +331,9 @@ def person_started_design(conn: sqlite3.Connection, pid: str, actor: str) -> Non
     audit.record(conn, pid, "started design", "design", "design", {}, actor_id=actor)
     clear(conn, pid, "design")
     clear(conn, pid, "design_gate")
+
+
+def person_started_planning(conn: sqlite3.Connection, pid: str, actor: str) -> None:
+    """A person started the planner: the tries count anew and the step is moshpit's again. No commit."""
+    audit.record(conn, pid, "started planning", "roadmap", "roadmap", {}, actor_id=actor)
+    clear(conn, pid, "planning")
