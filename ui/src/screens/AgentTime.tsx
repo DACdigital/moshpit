@@ -42,7 +42,7 @@ export function AgentTime({ pid, aid }: { pid: string; aid: string }) {
                   <p className="sub">Tokens are those of whole runs with time in the period; a run that recorded none adds nothing.</p>
                 </>
               )}
-      <p className="sub">Tasks done and median time per task count every agent who worked on a task.</p>
+      <p className="sub">Tasks done and median time per task count the tasks this agent worked on that were marked done in the period.</p>
     </section>
   )
 }
