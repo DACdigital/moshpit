@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from moshpit.flow import autopilot
-from moshpit.gates import approvals
+from moshpit.gates import approvals, questions
 from tests.flow_env import PLAN
 from tests.test_autopilot_advance import auto, flow, rows  # noqa: F401
 from tests.test_autopilot_planning import card, planners
@@ -100,6 +100,7 @@ def test_a_different_answer_reaches_the_running_planner_and_every_later_one(pers
     gate.set()
     p.given_up()
     assert any(n == during and "Answer to Q-1 (Which grid?): b" in t for n, t in p.told)
+    assert not any(AGAIN in t for t in p.prompts()[during:])  # an answered one is not listed as open
     assert ["Which grid? -> b" in t for t in p.prompts()] == [False] * during + [True] * (3 - during)
     assert len(tries(p.f)) == 3
 
@@ -226,3 +227,32 @@ def test_a_persons_different_answer_to_the_planners_po_question_starts_it_too(pe
     p.go_on()
     p.quiet()
     assert planners(p.f) == 3 + starts and p.stands() is (not starts)
+
+
+def test_another_roles_list_question_is_not_the_planners(person):
+    p = person
+    [run] = p.f.sql("SELECT r.id, r.agent_id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                    " WHERE a.role_id = 'architect' LIMIT 1")
+    with p.f.c.app.state.flow.conn() as c:
+        [other] = questions.raise_batch(c, p.f.c.app.state.flow.bus, "demo", [
+            {"question": "Which colour?", "why": "w", "suggested_answer": "red", "options": [], "kind": "goal_change"}],
+            role="architect", agent_id=run["agent_id"], run_id=run["id"], task_id=None)
+    p.start()
+    p.given_up()
+    assert not any("Which colour?" in t for t in p.prompts())
+    p.f.ok(p.f.decide(other["id"], "answer", answer="blue"))
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 3 and p.stands()
+
+
+def test_a_replan_is_not_given_the_open_questions(person):
+    p = person
+    p.writes = {1}
+    p.start()
+    until(lambda: p.told, "the first planner", wait_s=30)
+    p.quiet()
+    p.f.ok(p.f.post("/planning/start", {"note": "Add a settings page."}), 201)
+    until(lambda: len(p.prompts()) == 2, "the replan", wait_s=30)
+    p.quiet()
+    assert "The PO asks for this replan" in p.prompts()[1] and AGAIN not in p.prompts()[1]
