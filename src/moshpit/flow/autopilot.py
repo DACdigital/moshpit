@@ -547,7 +547,7 @@ def try_failed(conn: sqlite3.Connection, pid: str, step: str, run_id: str, reaso
     if conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action IN (?, ?) AND"
                     " json_extract(detail, '$.run') = ?", (pid, FAILED, WAITED, run_id)).fetchone():
         return
-    waits = step == "planning" and lead_has_question(conn, pid) \
+    waits = lead_has_question(conn, pid) \
         and len(_since_anew(conn, pid, step, WAITED)) < FREE_WAITS
     _record(conn, pid, WAITED if waits else FAILED, step, {"run": run_id, "reason": _line(reason)})
 

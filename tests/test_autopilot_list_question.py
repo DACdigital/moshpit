@@ -93,6 +93,7 @@ def test_each_later_planner_is_told_the_question_and_its_suggestion(person):
     for text in later:
         assert "Q-1: Which grid?" in text and 'Go on with the suggestion "a", ' + AGAIN in text
     assert len(tries(p.f)) == 3
+    assert rows(p.f, "autopilot gave up")[0][1]["reason"] == "the planner's turn ended without a plan"  # not the lead's
 
 
 @pytest.mark.parametrize("during", [1, 2, 3])
@@ -326,7 +327,11 @@ def test_a_person_who_changes_an_answer_after_a_give_up_starts_a_planner(lead, f
     assert p.stands()
     p.writes = {before + 1}
     [made] = [d for d in p.f.get("/inbox").json()["decisions"] if d["approval_id"] == p.question()["id"]]
-    p.f.ok(p.f.post(f"/decisions/{made['id']}/override", {"answer": "b"}), 201)
+    same = p.f.ok(p.f.post(f"/decisions/{made['id']}/override", {"answer": "a"}), 201)
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == before and p.stands()  # the same answer again is no change
+    p.f.ok(p.f.post(f"/decisions/{same['id']}/override", {"answer": "b"}), 201)
     until(lambda: planners(p.f) == before + 1, "the changed answer started no planner", wait_s=30)
     p.quiet()
     assert not p.stands()
