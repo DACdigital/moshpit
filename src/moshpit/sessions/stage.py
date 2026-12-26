@@ -42,11 +42,8 @@ def _said(obj: dict) -> str:
     if obj.get("isSidechain") or obj.get("isMeta") or not isinstance(message, dict):
         return ""
     content = message.get("content")
-    blocks: list[object]
-    if isinstance(content, str):
-        blocks = [content]
-    elif isinstance(content, list):
+    if isinstance(content, list):
         blocks = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
     else:
-        return ""
+        blocks = [content]  # a plain string; anything else is dropped by the string check below
     return "\n\n".join(t for t in blocks if isinstance(t, str) and t.strip() and not t.startswith(OUTPUT_TAGS))
