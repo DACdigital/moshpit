@@ -51,15 +51,15 @@ export function useStickToBottom(log: RefObject<HTMLElement | null>, deps: unkno
     if (!el || el === seen.current) return
     seen.current = el
     follow(el)
-    // The log's own height follows the top bar's. A reader who was at the bottom before it shrank stays there.
+    // The log's own height follows the top bar's. A reader who was at the bottom before it shrank stays there, also
+    // while writing: the box does not move, and without this the newest lines slide out of sight above it.
     let height = el.clientHeight
     sized.current?.disconnect()
     sized.current = new ResizeObserver(() => {
       const before = height
       height = el.clientHeight
       if (height === before) return
-      wasNear.current = el.scrollHeight - before - el.scrollTop <= NEAR
-      follow(el)
+      if (el.scrollHeight - before - el.scrollTop <= NEAR) el.scrollTop = el.scrollHeight
     })
     sized.current.observe(el)
   })

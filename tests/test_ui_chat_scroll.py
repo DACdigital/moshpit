@@ -422,8 +422,9 @@ def test_the_chat_opens_at_the_newest_message_when_the_messages_arrive_before_th
     assert not above, f"{len(above)}/3 loads opened above the newest message, first: load {above[0][0]}, {above[0][1]} px up"
 
 
-@pytest.mark.parametrize("above", [0, 300], ids=["at the bottom", "reading above"])
-def test_a_chat_that_gets_lower_keeps_the_readers_place(browser, chat, above):
+@pytest.mark.parametrize("above, writing", [(0, False), (0, True), (300, False)],
+                         ids=["at the bottom", "at the bottom, writing", "reading above"])
+def test_a_chat_that_gets_lower_keeps_the_readers_place(browser, chat, above, writing):
     """The chat is as high as the room under the top bar, which can take one more row at any time."""
     ctx = browser.new_context(viewport=DESKTOP)
     page = ctx.new_page()
@@ -434,6 +435,8 @@ def test_a_chat_that_gets_lower_keeps_the_readers_place(browser, chat, above):
         page.evaluate("() => document.fonts.ready")
         next_frames(page)
         page.locator(LOG).evaluate("(e, up) => { e.scrollTop = e.scrollHeight - e.clientHeight - up }", above)
+        if writing:
+            page.get_by_role("textbox", name="Message").focus()
         high = page.locator(LOG).evaluate("e => [e.clientHeight, e.scrollTop]")
         page.locator(".top").evaluate("e => { e.style.minHeight = (e.offsetHeight + 90) + 'px' }")
         page.wait_for_function("([sel, h]) => document.querySelector(sel).clientHeight < h", arg=[LOG, high[0]])
