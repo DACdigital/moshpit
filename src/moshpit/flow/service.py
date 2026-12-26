@@ -255,7 +255,7 @@ class FlowService:
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         self._loop = asyncio.get_running_loop()
         with audit.approved(None, None):  # work started while a decision is carried out begins without its decider
-            t = stops.dated_task(coro, kills)
+            t = audit.lasting_task(lambda: stops.dated_task(coro, kills))
         if step:  # a kept step names its project first, too
             name = f"{step[0]} {step[1][0]}"
         if name:
