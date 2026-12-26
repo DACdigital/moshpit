@@ -207,7 +207,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 warnings.append(m["message"])
         extra = {"warnings": warnings} if warnings else {}
         if mobile_ran:
-            extra["mobile_checked"] = True  # someone then decides: this pass is not a final approval (human_only)
+            extra["mobile_checked"] = True  # the gate then goes to the human: this pass is not a final approval
         if acceptance_spec and data_dir:
             a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                timeout=timeout)

@@ -408,18 +408,16 @@ def test_a_failing_mobile_check_fails_the_merge_check_of_a_frontend_task(build_f
 
 
 def test_a_passing_mobile_check_is_never_the_final_approval(build_flow, fake):
-    """The pass can still be forged from inside the sandbox, so a merge that went through it is never automatic:
-    a person decides it, or the lead in an autonomous project (tests/test_lead_mobile_merge.py)."""
+    """The pass can still be forged from inside the sandbox, so a merge that went through it is the human's call."""
     from moshpit.gates import approvals
     f, (calls, _) = build_flow, fake
     settings(f, **CONFIG)
-    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))  # even here a person decides it
     tid = to_review(f, "frontend-dev")
     gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     assert calls and gate["payload"]["mobile_checked"] is True
-    assert gate["mode"] == "lead" and gate["status"] == "open"
+    assert gate["mode"] == "human"
     assert approvals.human_only("merge", gate["payload"])
-    assert not approvals.human_only("merge", gate["payload"], autonomous=True)
     assert not approvals.human_only("merge", {"merged_with_main": "tests pass"})
 
 

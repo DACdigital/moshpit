@@ -105,18 +105,15 @@ def test_after_a_new_commit_a_gate_raised_again_stays_with_a_person(build_flow):
     assert _reopened(f, a, second)["mode"] == "human"
 
 
-@pytest.mark.parametrize("autonomy, mode", [("supervised", "human"), ("autonomous", "lead")])
-def test_after_a_mobile_check_a_gate_raised_again_is_the_leads_only_in_an_autonomous_project(build_flow, fake, autonomy,  # noqa: F811
-                                                                                             mode):
+def test_after_a_mobile_check_a_gate_raised_again_stays_with_a_person(build_flow, fake):  # noqa: F811
     f = build_flow
     settings(f, **CONFIG)
-    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": autonomy}))
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
     tid = to_review(f, "frontend-dev")
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     _owns(f, tid, "other.py")
     f.decide(a["id"])
-    new = _reopened(f, a)
-    assert new["mode"] == mode and new["payload"].get("mobile_checked", False) is (mode == "lead")
+    assert _reopened(f, a)["mode"] == "human"
 
 
 def test_a_switch_to_supervised_takes_an_open_gate_raised_again_back(build_flow):
