@@ -173,7 +173,7 @@ def svc(flow, monkeypatch):
     s = flow.c.app.state.flow
     s.sent, s.lead_texts = [], []
 
-    async def deliver(pid, role, text, *, fresh=True):
+    async def deliver(pid, role, text, *, fresh=True, person=False):
         s.sent.append((role, text))
 
     async def ask_lead(pid, text):
@@ -456,6 +456,9 @@ class FakeMgr:
 
     def active_task_ids(self, pid):
         return set()  # Discovery runs belong to no task
+
+    def stale_agents(self, c, pid):
+        return set()  # every run it holds is live
 
 
 def test_next_action_and_the_discovery_view_agree_while_runs_start_and_end(flow, monkeypatch):

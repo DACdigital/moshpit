@@ -1624,7 +1624,7 @@ def test_redirect_keeps_the_session_and_sends_the_message(env):
     async def go():
         await start_hanging(env)()
         await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
-        res = await env.mgr.redirect("demo", "A-05.1", "do B instead")
+        res = await env.mgr.redirect("demo", "A-05.1", "do B instead", person=True)
         assert res == {"interrupted": True}
         await env.until(lambda: len(env.client().prompts) == 2)
         assert env.client().prompts[1] == "do B instead" and env.client().interrupted == 1
