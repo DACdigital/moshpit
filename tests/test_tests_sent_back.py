@@ -194,6 +194,16 @@ def test_red_tests_on_the_merged_code_stop_the_test_task_and_never_go_to_the_tes
     assert "T-2 is stuck" in f.told[-1] and "merged code" in f.told[-1]
 
 
+def test_the_code_waits_for_a_new_review_when_a_person_sent_the_tests_back(f):
+    both_in_review(f)
+    f.ok(f.post("/tasks/T-2/transition", {"to": "building", "note": "S2 is wrong"}))
+    in_review_again(f, "T-2")  # done, without a new commit
+    err = f.post("/tasks/T-1/merge-request").json()["error"]
+    assert err["code"] == "ACCEPTANCE_PENDING" and not f.approvals("merge")
+    review_again(f)
+    assert gate_of(f)["task_id"] == "T-1"
+
+
 def new_code_task(f, files, **scripts):
     """The tests of T-2 are red on the merged code, and a new code task of the item is built and reviewed for real, with
     automatic merge requests as in a real project."""
@@ -223,7 +233,11 @@ def test_new_code_is_checked_with_the_red_tests_and_then_moshpit_asks_for_their_
     assert gate["payload"]["tests_with"] == {"task": "T-2", "commit": f.git("rev-parse", "task/T-2")}
     f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
     assert f.task("T-2")["status"] == "stuck"  # not before the new code is merged
+    more = f.ok(f.post("/tasks", {"title": "More code", "item_id": "R-1", "role_id": "backend-dev"}), 201)["id"]
     assert merged(f, gate)["outcome"] == "merged"
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
+    assert f.task("T-2")["status"] == "stuck"  # not while other code of the item is open
+    f.ok(f.post(f"/tasks/{more}/transition", {"to": "cancelled"}))
     f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")  # the dispatch pass
     assert merged(f, gate_for(f, "T-2"))["outcome"] == "merged"
     assert statuses(f) == ("done", "done") and not f.sent
