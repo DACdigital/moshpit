@@ -668,25 +668,30 @@ def _last_error(conn, pid: str, item: str) -> str | None:
 
 
 def person_needed(conn, project: dict) -> dict | None:
-    """The first item whose scenarios are not being written while builder tasks need them, for the home card: title,
-    detail and the item to try again."""
+    """The first item whose builder tasks cannot merge before a person acts, for the home card: its title, detail and
+    the item to try again (`retry_item`) or to waive (`waive_item`)."""
     if not settings(project)["on"]:
         return None
     pid = project["id"]
-    for s in conn.execute("SELECT item_id, exempt FROM scenario_set WHERE project_id = ? AND status = 'writing'"
-                          " ORDER BY item_id", (pid,)).fetchall():
+    for s in conn.execute("SELECT item_id, status, test_task_id, exempt FROM scenario_set WHERE project_id = ? AND"
+                          " status IN ('writing','approved') ORDER BY item_id", (pid,)).fetchall():
         item, exempt = s["item_id"], json.loads(s["exempt"] or "[]")
         ids = [t["id"] for t in conn.execute(OPEN_BUILDER, (pid, item)) if t["id"] not in exempt]
         if not ids:
             continue
         tasks = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
-        if why := _not_written_why(conn, pid, item):
+        if s["status"] == "writing" and (why := _not_written_why(conn, pid, item)):
             row = latest_row(conn, pid, item)
             gave_up = row["action"] != PO_WAITS
             error = _last_error(conn, pid, item) if gave_up else None
             return {"title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
                     "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {error}. ' if error else ''}"
                               f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
+        if s["status"] == "approved" and conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ? AND"
+                                                      " status = 'cancelled'", (pid, s["test_task_id"])).fetchone():
+            return {"title": f"The acceptance tests of {item} were cancelled", "waive_item": item,
+                    "detail": f"{tasks} cannot merge without them. Waive the acceptance of {item} with a note, or ask "
+                              "the lead for new tests."}
     return None
 
 
