@@ -37,7 +37,7 @@ def test_a_new_project_names_the_groups_of_its_bank(tmp_path, repo, monkeypatch)
     said = covered(tmp_path, repo, monkeypatch)
 
     assert said["analyst"] == "existing systems, data, access, quality targets, deployment"
-    assert said["architect"].endswith("pre-work, cost, privacy")
+    assert said["architect"].endswith("pre-work, budget, privacy")
 
 
 def test_an_old_bank_keeps_its_own_split(tmp_path, repo, monkeypatch):

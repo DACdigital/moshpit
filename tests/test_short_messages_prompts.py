@@ -89,7 +89,7 @@ def test_the_question_bank_gives_each_group_and_question_to_one_role(ptype):
     asked = [q for role in DISCOVERY_ROLES for g in ptype[role] for q in g["questions"]]
     assert not groups[0] & groups[1]
     assert len(asked) == len(set(asked))
-    assert {"cost", "privacy"} <= groups[0]  # money and law are the analyst's
+    assert {"budget", "privacy"} <= groups[0]  # money and law are the analyst's
 
 
 def test_the_footer_names_no_batch_tool():

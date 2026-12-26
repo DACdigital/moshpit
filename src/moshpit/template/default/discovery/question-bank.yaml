@@ -33,7 +33,7 @@ types:
     questions: &id011
     - What must the human side deliver first (data, access, people, decisions)?
     - 'For each item: who owns it and by which date?'
-  - group: cost
+  - group: budget
     questions: &id007
     - What monthly budget is acceptable?
   - group: privacy
@@ -86,7 +86,7 @@ types:
     questions:
     - Who delivers the data, how much, in which format, and by which date?
     - Who labels the data, how many items per week, and with which written rules?
-  - group: cost
+  - group: budget
     questions: *id007
   - group: privacy
     questions: *id008
@@ -125,7 +125,7 @@ types:
     - Which test questions with expected answers define acceptance, and who wrote them?
   - group: pre-work
     questions: *id011
-  - group: cost
+  - group: budget
     questions:
     - What monthly usage cost is the limit, and what happens when it is reached?
   - group: privacy
@@ -168,7 +168,7 @@ types:
     questions: *id013
   - group: pre-work
     questions: *id011
-  - group: cost
+  - group: budget
     questions: *id007
   - group: privacy
     questions: *id008
@@ -211,7 +211,7 @@ types:
     - Who tests on real devices, and is QA planned as a real role with its own hours?
   - group: pre-work
     questions: *id011
-  - group: cost
+  - group: budget
     questions: *id007
   - group: privacy
     questions:
@@ -257,7 +257,7 @@ types:
     - How will the requester see that it is done?
   - group: pre-work
     questions: *id011
-  - group: cost
+  - group: budget
     questions:
     - Who confirms the estimate?
   - group: privacy
