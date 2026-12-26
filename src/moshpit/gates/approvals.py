@@ -696,7 +696,8 @@ def _lead_passes(conn, pid: str, *, hold: bool = False):
         " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
         " AND a.id = e.object_id WHERE e.project_id = ? AND (e.action = 'started planning'"
         " OR (a.gate = 'spec' AND json_extract(a.payload, '$.item_id') IS NOT NULL AND"
-        " json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
+        " json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
+        " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
         " ORDER BY e.id DESC", (pid,))
     since = []  # what the lead decided, newest first
     decided = set()  # specs that a person decided, going back
