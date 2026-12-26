@@ -300,7 +300,9 @@ export function RunView() {
   // paused (waiting for the PO). A held run names its state, shows no amber, and nothing counts up.
   const held = state === 'waiting' || state === 'paused' || state === 'queued'
     || (live && (ag?.status === 'waiting' || ag?.status === 'paused'))
-  const label = run?.silent ? `running, ${run.silent}` : held ? ((state === 'running' ? (ag?.step?.trim() || ag?.status) : state) ?? undefined) : 'Doing now'
+  // a paused agent's step says why (the PO question), also when the run itself is only "paused" after its agent
+  const why = state === 'running' || (state === 'paused' && ag?.status === 'paused')
+  const label = run?.silent ? `running, ${run.silent}` : held ? ((why ? (ag?.step?.trim() || ag?.status) : state) ?? undefined) : 'Doing now'
   // useAsync keeps the last error until the next success: with data on screen, a failed refresh means the page is
   // stale — the timer stops and the pinned line says so instead of counting an elapsed time it cannot trust
   const stale = run != null && q.error != null

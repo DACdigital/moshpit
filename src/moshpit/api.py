@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_view, audit, commands, db, gitsafe, models, neutral, seat, seats, startup, stops
+from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, models, neutral, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
@@ -50,6 +50,7 @@ from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
+from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
 from moshpit.workers.claude import sandbox_status, stage_wrapper
@@ -297,9 +298,11 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                                " AND mode = 'human'", (p["id"],)).fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND def_status = 'active'",
                              (p["id"],)).fetchone()[0]
+        agents = agent_counts.count(conn, p["id"], mgr.stale_agents(conn, p["id"]))
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
-                    "agents_running": sum(1 for (pid, _) in mgr.live if pid == p["id"]),
+                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
+                    **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"]) or silent_give_up_line(conn, p["id"])})
     q = mgr.overview_queue()
@@ -366,6 +369,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(command_router)
     app.include_router(prompt_router)
     install_compare_routes(app)
+    install_time_routes(app)
     install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)

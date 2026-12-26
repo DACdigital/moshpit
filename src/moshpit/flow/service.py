@@ -484,6 +484,14 @@ class FlowService:
             lines.append(f"- {s_['id']} ({s_['kind']}): {expand_home(s_.get('ref'))}" + (f" (note: {s_['note']})" if s_.get("note") else ""))
         return "\n".join(lines)
 
+    async def fetch_saved(self, pid: str) -> dict:
+        """Start the fetch of sources that are saved already. A refused start must not fail the add, or the same
+        source would be added again: it is reported as `fetch_error`."""
+        try:
+            return {"fetch": await self.fetch_sources(pid)}
+        except GateError as e:
+            return {"fetch": None, "fetch_error": e.message}
+
     async def fetch_sources(self, pid: str) -> dict:
         """Start the source fetcher on the pending sources, or tell the live one about new ones."""
         with self.conn() as c:
@@ -3576,6 +3584,7 @@ class FlowService:
         rows = [approvals.get(c, pid, r["id"]) for r in c.execute(
             "SELECT id FROM approval WHERE project_id = ? AND gate IN ('question','proposal')"
             " ORDER BY status != 'open', rowid DESC LIMIT 200", (pid,))]
+        approvals.mark_gone(c, pid, rows)
         return {"questions": [a for a in rows if a["gate"] == "question"],
                 "proposals": [a for a in rows if a["gate"] == "proposal"],
                 "decisions": self.decisions_view(c, pid, p["repo_path"]),
