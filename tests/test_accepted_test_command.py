@@ -1,0 +1,161 @@
+"""A builder runs the accepted test command without a card; anything else is asked as always."""
+
+import json
+import os
+import threading
+
+import pytest
+
+from moshpit import audit, commands, stops
+from moshpit.workers.claude import PermissionResultAllow
+from tests.command_store import accept
+from tests.fakes import init_msg, result_msg
+from tests.test_commands_store import add_project, sha
+from tests.test_flow import build_flow  # noqa: F401  (a fixture)
+from tests.waiting import hold_open, until
+
+LINE = "python3 check.py"
+
+
+def offered(conn, text, outside=None, pid="p"):
+    """The repository offers this test command and somebody accepts it."""
+    conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
+    commands.propose(conn, pid, "test", text, ".moshpit/project.yaml", None, "from the repository")
+    commands.note_repo(conn, pid, "test", text, ".moshpit/project.yaml", None)
+    if outside:
+        with audit.outside(outside):
+            commands.adopt(conn, pid, "test", sha(text), by="po")
+    else:
+        commands.adopt(conn, pid, "test", sha(text), by="po")
+    conn.commit()
+
+
+@pytest.fixture
+def store(conn):
+    add_project(conn)
+    conn.commit()
+    return conn
+
+
+@pytest.mark.parametrize("asked", [
+    "python3 -m unittest -v", "python3  -m unittest", "python3 -m 'unittest'", 'python3 -m "unittest"',
+    "python3 -m unittest\nrm x", "python3 -m unittest; rm x", "python3 -m unittest && rm x",
+    "python3 -m unittest | tee x", "python3 -m unittest $(rm x)", "python3 -m unittest # all", "X=1 python3 -m unittest",
+    "cd sub && python3 -m unittest", "python3 -m unittest &", "python3 -m unittest > x", "python -m unittest", ""])
+def test_only_the_accepted_line_runs_unasked(store, asked):
+    offered(store, "python3 -m unittest")
+    assert commands.runs_unasked(store, "p", "  python3 -m unittest\n")
+    assert not commands.runs_unasked(store, "p", asked)
+
+
+@pytest.mark.parametrize("text", [
+    "make test && make lint", "pytest -k 'a b'", "pytest tests/*.py", "X=1 pytest", "pytest ~/t", "echo $HOME"])
+def test_a_command_a_shell_would_not_read_as_written_is_asked(store, text):
+    offered(store, text)
+    assert not commands.runs_unasked(store, "p", text)
+
+
+def test_an_accept_by_an_outside_agent_does_not_count(store):
+    offered(store, "pytest -q", outside="bot")
+    assert commands.get(store, "p", "test") and not commands.runs_unasked(store, "p", "pytest -q")
+
+
+def test_a_proposal_of_an_agent_does_not_count(store):
+    commands.propose(store, "p", "test", "pytest -q", "x", None, "r", actor_type="agent", actor_id="A-01")
+    commands.note_repo(store, "p", "test", "pytest -q", "x", None)
+    assert not commands.runs_unasked(store, "p", "pytest -q")
+
+
+@pytest.mark.parametrize("now", [None, "pytest -q -x"])
+def test_a_command_changed_or_dropped_in_the_repository_is_asked(store, now):
+    offered(store, "pytest -q")
+    store.execute("DELETE FROM repo_command WHERE project_id = 'p'")
+    if now:
+        commands.note_repo(store, "p", "test", now, "x", None)
+    assert not commands.runs_unasked(store, "p", "pytest -q")
+    assert not commands.runs_unasked(store, "p", "pytest -q -x")
+
+
+def test_a_removed_command_is_asked(store):
+    offered(store, "pytest -q")
+    commands.remove(store, "p", "test", by="po")
+    assert not commands.runs_unasked(store, "p", "pytest -q")
+
+
+# ---- a run -------------------------------------------------------------------------------------
+
+def calls(f, tool_input, before=None):
+    """A builder makes one Bash call, after `before` changed something under its live run. Returns (the box the answer
+    lands in, the run's cards)."""
+    answer, go, release = [], threading.Event(), threading.Event()
+
+    async def builder(client, text):
+        yield init_msg()
+        await hold_open(go)
+        answer.append(await client.call_tool_gate("Bash", tool_input))
+        await hold_open(release)
+        yield result_msg()
+
+    with f.c.app.state.flow.conn() as c:
+        accept(c)
+    tid = f.plan_and_approve_specs()[0]
+    f.sdk.behavior = builder
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    if before:
+        before(f)
+    go.set()
+    return answer, lambda: f.sql("SELECT * FROM approval WHERE gate = 'risky'")
+
+
+def test_the_accepted_command_runs_at_the_root_of_the_worktree(build_flow):  # noqa: F811
+    f = build_flow
+    call = {"command": LINE, "description": "test", "timeout": 1000}
+    answer, cards = calls(f, call)
+    until(lambda: answer, "answered")
+    [allowed] = answer
+    assert isinstance(allowed, PermissionResultAllow) and not cards()
+    first, ran = allowed.updated_input.pop("command").split("\n")
+    wt = f.sql("SELECT worktree_path FROM task WHERE worktree_path IS NOT NULL")[0]["worktree_path"]
+    assert first == f"builtin cd -- {os.path.realpath(wt)} || exit 1" and ran == LINE
+    # nothing else differs from an approved call: no key that changes the sandbox or the network
+    assert allowed.updated_input == {"description": "test", "timeout": 1000}
+    [event] = until(lambda: f.sql("SELECT payload FROM run_event WHERE kind = 'permission_request'"), "stored")
+    assert json.loads(event["payload"])["accepted_test"] is True
+
+
+def written(query, *args):
+    def change(f):
+        with f.c.app.state.flow.conn() as c:
+            c.execute(query, args)
+            c.commit()
+    return change
+
+
+gate_denies = written("INSERT INTO gate_rule (project_id, uid, gate, mode, action_pattern, level, created_at)"
+                      " VALUES ('demo', 'u-deny', 'risky', 'deny', 'Bash(python3*)', 2, 't')")
+
+
+def project_stopped(f):
+    with f.c.app.state.flow.conn() as c:
+        stops.stop(c, "demo", stops.PROJECT)
+        c.commit()
+
+
+def dispatch_paused(f):
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "lunch"}))
+
+
+@pytest.mark.parametrize("tool_input, before", [
+    ({"command": LINE + " -v"}, None), ({"command": LINE, "run_in_background": True}, None),
+    ({"command": LINE, "dangerouslyDisableSandbox": True}, None),
+    ({"command": LINE}, project_stopped), ({"command": LINE}, dispatch_paused)])
+def test_another_call_or_a_held_run_raises_a_card(build_flow, tool_input, before):  # noqa: F811
+    _, cards = calls(build_flow, tool_input, before)
+    until(cards, "a card")
+
+
+def test_a_gate_rule_that_denies_wins(build_flow):  # noqa: F811
+    answer, cards = calls(build_flow, {"command": LINE}, gate_denies)
+    until(lambda: answer, "answered")
+    assert not isinstance(answer[0], PermissionResultAllow) and not cards()
