@@ -65,7 +65,7 @@ def test_a_given_up_start_holds_the_merge_and_says_so(acc, monkeypatch):
     assert actions(f, "acceptance flow skipped") == []
     merge_refused(f)
     a = card(f)
-    assert a["acceptance_item"] == "R-1" and a["kind"] == "stuck"
+    assert a["retry_item"] == a["waive_item"] == "R-1" and a["kind"] == "stuck"
     for part in ("PO agent", "R-1", "T-1", "3 tries", "the agent program is missing"):
         assert part in a["title"] + a["detail"], part
 
@@ -88,7 +88,7 @@ def test_refused_first_starts_put_the_same_card_up(acc):
     builder_in_review(f)
     merge_refused(f)
     a = card(f)
-    assert a["acceptance_item"] == "R-1" and "3 tries" in a["detail"]
+    assert a["retry_item"] == a["waive_item"] == "R-1" and "3 tries" in a["detail"]
 
 
 def test_try_again_takes_the_card_away(acc, monkeypatch):
@@ -99,7 +99,7 @@ def test_try_again_takes_the_card_away(acc, monkeypatch):
         c.commit()
     f.ok(retry(f), 202)
     f.until(lambda: f.get("/acceptance/items/R-1").json()["status"] == "review", "the scenarios are written")
-    assert "acceptance_item" not in card(f)
+    assert "waive_item" not in card(f)
 
 
 @pytest.mark.parametrize("headers", [{}, {"Origin": "http://elsewhere.example"}, {"Sec-Fetch-Site": "cross-site"}],
@@ -119,6 +119,6 @@ def test_a_person_merges_without_the_check_with_a_reason_in_the_log(acc, monkeyp
     assert waive(f).status_code == 201
     [row] = actions(f, "waived acceptance")
     assert WHY["note"] in row["detail"]
-    assert "acceptance_item" not in card(f)
+    assert "waive_item" not in card(f)
     f.ok(f.post("/tasks/T-1/merge-request"), 201)
 

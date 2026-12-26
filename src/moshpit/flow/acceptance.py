@@ -638,18 +638,6 @@ def given_up(conn, pid: str, item: str) -> tuple[int, str] | None:
     return (d.get("tries", 3), d.get("why") or d["code"]) if d.get("gave_up") else None
 
 
-def held_merge(conn, pid: str) -> dict | None:
-    """The first item whose builders wait in review for scenarios that nothing is writing: the home card."""
-    for item in stalled(conn, pid):
-        why = given_up(conn, pid, item)
-        exempt = get_set(conn, pid, item)["exempt"]
-        tasks = [r["id"] for r in conn.execute(OPEN_BUILDER + " AND status = 'review' ORDER BY id", (pid, item))
-                 if r["id"] not in exempt]
-        if why and tasks:
-            return {"item": item, "tasks": tasks, "tries": why[0], "error": why[1][:160]}
-    return None
-
-
 def _not_written_why(conn, pid: str, item: str) -> str | None:
     """Why nothing restarts the po-agent of an item in writing: a person's stop, a start given up, or the restart
     limit. Each says the way back."""
