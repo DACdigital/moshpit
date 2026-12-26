@@ -14,6 +14,7 @@ import pytest
 
 from moshpit import neutral, sandbox
 from moshpit.flow import mobilecheck
+from tests.open_files import nothing_new_left_open
 from tests.waiting import until
 
 # The app writes down what it can see from where it runs, then serves.
@@ -172,14 +173,14 @@ def test_what_is_refused_starts_nothing_and_leaves_nothing_open(tmp_path, monkey
         monkeypatch.setattr(neutral, "_data_dir", tmp_path / "link" / "data")
         (tmp_path / "link" / "data").mkdir()
         (tmp_path / "link" / "data" / "neutral").write_text("")  # a file where the folder should be
-    before = len(os.listdir("/proc/self/fd"))
-    try:
-        r = sandbox.run_beside(["true"], ["true"], started.append, **kw)
-    except ValueError as e:
-        assert why == "kind" and "unknown project command kind" in str(e)
-    else:
-        assert why != "kind" and r.limit == "unavailable" and r.reason, r
-    assert not started and len(os.listdir("/proc/self/fd")) == before
+    with nothing_new_left_open():
+        try:
+            r = sandbox.run_beside(["true"], ["true"], started.append, **kw)
+        except ValueError as e:
+            assert why == "kind" and "unknown project command kind" in str(e)
+        else:
+            assert why != "kind" and r.limit == "unavailable" and r.reason, r
+    assert not started
 
 
 def _drive(check: str, timeout: float = 30, app: str | None = None):

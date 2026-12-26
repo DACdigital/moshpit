@@ -335,8 +335,8 @@ def test_project_home_links_to_the_list_and_has_no_answer_box_or_count_for_quest
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         page.get_by_text("4 agent questions wait for your answer in Open questions").wait_for()
-        page.get_by_text("No passes waiting for you").wait_for()
         assert page.get_by_role("heading", name="Backstage passes waiting 0").count() == 1
+        assert page.get_by_text("No passes waiting").count() == 0
         assert page.get_by_label(re.compile("Your answer")).count() == 0 and page.locator("article.pass").count() == 0
     finally:
         page.close()

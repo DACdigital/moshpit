@@ -1,6 +1,9 @@
 import asyncio
+import contextlib
 import json
 import os
+import signal
+import threading
 
 import pytest
 from pathlib import Path
@@ -9,10 +12,13 @@ from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 from moshpit.workers.base import Decision, RunSpec, Seat, SessionRef, UnknownRequest
 from moshpit.workers.claude import ClaudeAdapter, SandboxUnavailable, clean_env, rate_limit_data, tool_allowed
 from moshpit.worktree import WorktreeManager
+from moshpit.workers import claude as claude_adapter
 from tests.conftest import init_repo
 from tests.fakes import (FakeSDK, init_msg, rate_limit_msg, result_msg, text_msg, tool_msg,
                          tool_result_msg)
 from tests.sandbox_seam import without_bash_sandbox
+from tests.test_tmpfolder import _alive
+from tests.waiting import until_async
 
 
 # What the hook answers for a Bash call it does not deny in a read-only run: on to the permission callback.
@@ -1052,3 +1058,121 @@ def test_no_edit_tool_writes_git_metadata_even_when_the_role_may_edit(tmp_path, 
 
     refused = asyncio.run(go())
     assert isinstance(refused, PermissionResultDeny) and ".git" in refused.message
+
+
+@pytest.mark.parametrize("last", ["wait", "exit"], ids=["claude waits", "claude ended"])
+def test_a_login_check_that_is_given_up_leaves_no_process_behind(tmp_path, monkeypatch, last):
+    pids = tmp_path / "pids"
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\n{last}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+
+    async def go():
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await until_async(pids.exists, what="the check is waiting")
+        if last == "exit":
+            await until_async(lambda: not _alive(int(pids.read_text().split()[0])), what="claude has ended")
+        check.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await check
+        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left")
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("last", ["wait", "exit"], ids=["claude waits", "claude ended"])
+@pytest.mark.parametrize("cancels", [1, 2], ids=["once", "twice"])  # a time limit, then the server stops
+def test_a_login_check_given_up_while_claude_is_still_starting_leaves_nothing(tmp_path, monkeypatch, last, cancels):
+    """The cancel comes before asyncio has connected the pipes, and the child is collected late: the order in which
+    asyncio's own cleanup waits for those pipes for ever."""
+    pids = tmp_path / "pids"
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\n{last}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    collect = threading.Event()
+    connect = asyncio.BaseEventLoop.connect_read_pipe
+    waitpid = asyncio.ThreadedChildWatcher._do_waitpid
+
+    def collect_late(self, *args):
+        collect.wait(10)
+        waitpid(self, *args)
+
+    monkeypatch.setattr(asyncio.ThreadedChildWatcher, "_do_waitpid", collect_late)
+
+    async def go():
+        pipes = asyncio.Event()
+
+        async def connect_late(self, *args):
+            await pipes.wait()
+            return await connect(self, *args)
+
+        monkeypatch.setattr(asyncio.BaseEventLoop, "connect_read_pipe", connect_late)
+        asyncio.set_child_watcher(asyncio.ThreadedChildWatcher())
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await until_async(pids.exists, what="the check is waiting")
+        if last == "exit":
+            await until_async(lambda: not _alive(int(pids.read_text().split()[0])), what="claude has ended")
+        for _ in range(cancels):
+            check.cancel()
+            await asyncio.sleep(0.1)  # the cancel is taken
+        collect.set()
+        asyncio.get_running_loop().call_later(0.5, pipes.set)
+        done, _ = await asyncio.wait({check}, timeout=10)
+        assert done and check.cancelled()
+        await until_async(lambda: not any(_alive(int(p)) for p in pids.read_text().split()), what="nothing is left",
+                          wait_s=10)
+
+    try:
+        asyncio.run(go())
+    finally:
+        collect.set()
+        asyncio.set_child_watcher(None)
+        for pid in pids.read_text().split() if pids.exists() else []:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
+def test_a_login_check_given_up_does_not_wait_for_ever_for_a_child_that_left_its_group(tmp_path, monkeypatch):
+    pids = tmp_path / "pids"
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\nsetsid sleep 600 &\necho $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\nwait\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(claude_adapter, "STOP_GRACE_S", 0.2)
+
+    async def go():
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await until_async(pids.exists, what="the check is waiting")
+        check.cancel()
+        done, _ = await asyncio.wait({check}, timeout=10)
+        assert done and check.cancelled()
+
+    try:
+        asyncio.run(go())
+    finally:
+        for pid in pids.read_text().split() if pids.exists() else []:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
+def test_a_login_check_given_up_while_a_start_that_fails_is_under_way_is_still_given_up(tmp_path, monkeypatch, caplog):
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text("#!/no/such/shell\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+
+    async def go():
+        check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
+        await asyncio.sleep(0)  # the start is under way and has not failed yet
+        check.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await check
+
+    asyncio.run(go())
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]  # the failed start is nobody's error to report
