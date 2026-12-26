@@ -40,6 +40,7 @@ from moshpit.safe_read import ReadError, read_text_safe
 log = logging.getLogger(__name__)
 ANSWER_LIMIT = 1000
 LATE_DUE, LATE_TOLD = "late answer for the lead", "told the lead of a late answer"
+LATE_REF = "late:"  # the ref of the message that carries one to the lead
 
 # The reply when git has the new decision but the database does not (the audit row or the DB commit failed).
 KEPT = "the decision is in the decisions file but not in the database"
@@ -3117,7 +3118,7 @@ class FlowService:
             audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "by": by},
                          actor_type="agent" if a["decider_kind"] == "lead" else "human",
                          actor_id=a["decided_by"] or self.actor)
-        late = self._late_for_the_lead(c, a, role)
+        late = self._late_for_the_lead(p, a, role)
         if late:  # in the answer's commit: a server that stops now still tells the lead at its next start
             audit.record(c, p["id"], LATE_DUE, "approval", a["id"], {"decision": ids[-1]},
                          actor_type="moshpit", actor_id="moshpit")
@@ -3139,12 +3140,15 @@ class FlowService:
                     self._later(self._deliver_fyi, p["id"], other, text)
         return {"decisions": ids}
 
-    @staticmethod
-    def _late_for_the_lead(c, a: dict, role: str | None) -> bool:
+    def _late_for_the_lead(self, p: dict, a: dict, role: str | None) -> bool:
         """A person's answer to a list question that differs from what the asker went on with, or has a note. A planner
-        that asked is left out: it gets the answer and plans again."""
+        that asked is left out: it gets the answer and plans again. So is a Discovery role that is still at work."""
         pl = a["payload"]
         if not pl.get("number") or a["decider_kind"] != "human" or role == "planner":
+            return False
+        mgr = self.get_mgr()
+        if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE \
+                and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]):
             return False
 
         def plain(text: str) -> str:
@@ -3152,40 +3156,64 @@ class FlowService:
 
         return bool(a["decision_note"]) or plain(po.answer_text(a["answer"])) != plain(str(pl.get("suggested_answer") or ""))
 
-    async def tell_lead_late_answers(self) -> None:
-        """At server start: the late answers the lead was not told of yet."""
+    async def tell_lead_late_answers(self, pid: str | None = None) -> None:
+        """The late answers no lead has taken yet: at a server start, and for a project whose lead came up."""
         with self.conn() as c:
             due = c.execute("SELECT project_id, object_id FROM audit_event d WHERE action = ? AND NOT EXISTS (SELECT 1"
                             " FROM audit_event t WHERE t.project_id = d.project_id AND t.object_id = d.object_id AND"
                             " t.action = ?)", (LATE_DUE, LATE_TOLD)).fetchall()
-        for row in due:  # not awaited: the server must not wait for the lead
-            self._spawn(self._tell_lead_late(row["project_id"], row["object_id"]))
+        for row in due:
+            if pid in (None, row["project_id"]):  # not awaited; a stop's refusal keeps the step
+                self._later(self._tell_lead_late, row["project_id"], row["object_id"])
+
+    def lead_is_up(self, pid: str) -> None:
+        self._later(self.tell_lead_late_answers, pid)
+
+    def messages_delivered(self, pid: str, refs: list[str]) -> None:
+        """A worker answered the messages with these refs: a late answer among them is told now."""
+        told = [r.removeprefix(LATE_REF) for r in refs if r.startswith(LATE_REF)]
+        if not told:
+            return
+        with self.conn() as c:
+            for approval_id in told:
+                audit.record(c, pid, LATE_TOLD, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
+            c.commit()
 
     async def _tell_lead_late(self, pid: str, approval_id: str) -> None:
-        """Give the lead one late answer, once. A stop's refusal goes through, so the step is kept and run later."""
-        key = (pid, approval_id)
+        """Send one late answer to the live lead. It stays due until the lead has answered the message
+        (`messages_delivered`), so a lead that ends first leaves it to the next one. Only an autonomous project
+        starts a lead for it. A stop's refusal goes through, so the step is kept and run later."""
+        key, ref, mgr = (pid, approval_id), LATE_REF + approval_id, self.get_mgr()
+        if key in self._telling_late or ref in mgr.held_refs():
+            return
         with self.conn() as c:
-            if key in self._telling_late or c.execute(
-                    "SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?",
-                    (pid, approval_id, LATE_TOLD)).fetchone():
+            if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?",
+                         (pid, approval_id, LATE_TOLD)).fetchone():
                 return
             a = approvals.get(c, pid, approval_id)
             did = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND"
                                        " action = ?", (pid, approval_id, LATE_DUE)).fetchone()["detail"])["decision"]
+            autonomous = self.project(c, pid)["autonomy"] == "autonomous"
         self._telling_late.add(key)
         try:
-            gave_up = await self._ask_lead(pid, self._late_text(a, did))
-        except Exception as e:  # noqa: BLE001 - whatever else refuses, the notice did not arrive
-            if getattr(e, "code", None) in stops.CODES:
+            if live := mgr.lead_runs(pid):
+                await mgr.send_message(pid, live[0][1], self._late_text(a, did), ref)
+            elif autonomous:
+                run = await mgr.start_lead(pid)  # `lead_is_up` sends it
+                if run["status"] == "failed":
+                    raise GateError(409, "LEAD_FAILED", "the lead run did not start")
+        except Exception as e:  # noqa: BLE001 - whatever else refuses, the notice stays due
+            code = getattr(e, "code", None)
+            if code in stops.CODES:
                 raise
-            log.warning("the lead was not told of a late answer", exc_info=True)
-            gave_up = True
+            if code not in ("AGENT_BUSY", "RUN_NOT_ACTIVE"):  # a lead is starting or ending: the next one gets it
+                log.warning("the lead was not told of a late answer", exc_info=True)
+                with self.conn() as c:
+                    audit.record(c, pid, "could not tell the lead", "approval", approval_id, {"code": "LATE_ANSWER"},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
         finally:
             self._telling_late.discard(key)
-        with self.conn() as c:
-            audit.record(c, pid, "could not tell the lead" if gave_up else LATE_TOLD, "approval", approval_id,
-                         {"code": "LATE_ANSWER"}, actor_type="moshpit", actor_id="moshpit")
-            c.commit()
 
     @staticmethod
     def _late_text(a: dict, did: str) -> str:
@@ -3323,13 +3351,15 @@ class FlowService:
         d = po.add(c, p, *args, **kw)
         row = None
         if kw.get("approval_id"):
-            row = c.execute("SELECT agent_id, run_id FROM approval WHERE project_id = ? AND id = ?",
+            row = c.execute("SELECT agent_id, run_id, payload FROM approval WHERE project_id = ? AND id = ?",
                             (p["id"], kw["approval_id"])).fetchone()
         title = cut_words(" ".join((d["question"] or "").split()), 120, d["id"])
         title += f". Answer{' (a decision of the person)' if d['by'].startswith('human,') else ''}: " + _cut_answer(
             d["answer"], d["id"], "ask the same question with moshpit_ask_po")
-        skip = {row["agent_id"]} if row and row["agent_id"] else set()
-        skip_runs = {row["run_id"]} if row and row["run_id"] else set()
+        skip_runs = set()  # the runs that get the answer itself; the asker's other runs are told like any other
+        if row and row["run_id"]:
+            skip_runs = {row["run_id"], *json.loads(row["payload"] or "{}").get("folded_runs", [])}
+        skip = {row["agent_id"]} if row and row["agent_id"] and not row["run_id"] else set()
         self._later(self._announce_decision, p["id"], d["id"], title, skip, skip_runs)  # waits for the commit
         return d
 

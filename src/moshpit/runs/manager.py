@@ -883,6 +883,7 @@ class RunManager:
             text += "\n\nMessages sent to the earlier lead that it did not see:\n\n" + "\n\n".join(m["text"] for m in orphans)
         entry = self._entry(project_id, agent_id, run_id, text, None, True, agent)
         entry.manual = manual or entry.manual
+        entry.refs = _refs(orphans)
         try:
             return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
         except Exception:
@@ -925,6 +926,8 @@ class RunManager:
         elif (turn_end and not ev.data.get("is_error")) or (ev.kind in ANSWERED and not ev.data.get("error")):
             live.entry.refs = []
             self._event(live, None, "system", {"event": "chat_delivered", "chat": refs})
+            if delivered := getattr(self.flow, "messages_delivered", None):
+                delivered(live.project_id, refs)
 
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
         """(project id, run id) of live lead sessions, of one project or of all."""
@@ -1983,6 +1986,8 @@ class RunManager:
                 live.shadow = False  # live: the agent row is this run's now
                 self._set_agent(live.project_id, live.agent_id, status="running", session_id=live.handle.session_id,
                                 ended_at=None)
+                if live.lead and (up := getattr(self.flow, "lead_is_up", None)):
+                    up(live.project_id)
             async for ev in self.adapter.events(live.handle):
                 live.began = True
                 await self._on_event_safe(live, ev)
