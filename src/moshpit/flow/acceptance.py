@@ -415,10 +415,17 @@ def reviewed_commit(conn, project: dict, tid: str) -> str | None:
     if not r or r["verdict"] != "approve":
         return None
     head = gitsafe.branch_sha(project["repo_path"], t["branch"])
-    started = conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
-                           " AND action = 'started review' AND json_extract(detail, '$.run') = ?"
-                           " AND json_extract(detail, '$.commit') = ?", (pid, tid, r["run_id"], head)).fetchone()
-    return head if started else None
+    run = r["run_id"]
+    while run:  # a reviewer that went on in a new run (handoff, resume) started the review in an earlier one
+        started = conn.execute("SELECT json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ?"
+                               " AND object_type = 'task' AND object_id = ? AND action = 'started review'"
+                               " AND json_extract(detail, '$.run') = ?", (pid, tid, run)).fetchone()
+        if started:
+            return head if started["sha"] == head else None
+        before = conn.execute("SELECT COALESCE(handoff_from, resumed_from) AS id FROM run WHERE project_id = ?"
+                              " AND id = ?", (pid, run)).fetchone()
+        run = before["id"] if before else None
+    return None
 
 
 def tests_changed(conn, project: dict, task: dict, tests: dict | None) -> str | None:
@@ -443,6 +450,14 @@ def steers_tests(repo: str, base: str, branch: str) -> list[str]:
     out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}", text=False,
                       check=True).stdout.decode("utf-8", "replace").split("\0")
     return [hygiene.shown(f) for f in out if STEERS_RE.fullmatch(f)]
+
+
+def outside_tests(repo: str, base: str, commit: str) -> list[str]:
+    """Files the commit of the test task changes outside tests/acceptance: the merge check of a code task has them,
+    its merge does not."""
+    out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{commit}", text=False,
+                      check=True).stdout.decode("utf-8", "replace").split("\0")
+    return [hygiene.shown(f) for f in out if f and not f.startswith("tests/acceptance/")]
 
 
 def protected_files(repo: str, base: str, branch: str) -> list[str]:

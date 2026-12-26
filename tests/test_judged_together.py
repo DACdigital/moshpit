@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from moshpit.flow import merge
 from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.test_acceptance import acc, approve_all, to_scenario_gate, writes_tests  # noqa: F401 - acc is a fixture
 
@@ -199,3 +200,79 @@ def test_files_that_steer_the_test_run_are_named_to_the_reviewer_and_on_the_card
     gate = gate_of(f)
     assert gate["payload"]["test_setup"] == named and "outside_owns" not in gate["payload"]
     assert "3 file(s) that steer the test run" in gate["title"]
+
+
+@pytest.mark.parametrize("chain", [["handoff_from"], ["resumed_from"], ["handoff_from", "resumed_from"]],
+                         ids=["handoff", "resume", "handoff then resume"])
+def test_an_approval_from_a_continued_reviewer_run_counts(acc, chain):
+    f = acc
+    both_in_review(f)
+    run = f.sql("SELECT run_id FROM review WHERE task_id = 'T-2'")[0]["run_id"]
+    with f.c.app.state.flow.conn() as c:  # the reviewer went on in a new run, which reported the verdict
+        for n, column in enumerate(chain):
+            c.execute("CREATE TEMP TABLE later AS SELECT * FROM run WHERE id = ?", (run,))
+            new = f"run-later-{n}"
+            c.execute(f"UPDATE later SET id = ?, uid = ?, handoff_from = NULL, resumed_from = NULL, {column} = ?",
+                      (new, new, run))
+            c.execute("INSERT INTO run SELECT * FROM later")
+            c.execute("DROP TABLE later")
+            run = new
+        c.execute("UPDATE review SET run_id = ? WHERE task_id = 'T-2'", (run,))
+        c.commit()
+    assert gate_of(f)["payload"]["tests_with"]["task"] == "T-2"
+
+
+@pytest.mark.parametrize("auto", [True, False], ids=["asks by itself", "a person asks"])
+def test_after_changed_tests_the_merge_is_asked_for_again(acc, auto):
+    f = acc
+    flow = f.c.app.state.flow
+    both_in_review(f)
+    old = gate_of(f)
+    commit_in(folder_of(f, "T-2"), {OUTCOMES: json.dumps({"S1": "pass", "S2": "pass", "S3": "pass"})}, "more tests")
+    new = f.git("rev-parse", "task/T-2")
+    f.c.portal.call(flow.start_review, "demo", "T-2")
+    f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2, "second review of T-2")
+    flow.auto_merge_request = auto
+    assert merged(f, old)["code"] == "TESTS_CHANGED"
+    if auto:
+        gate = f.until(lambda: f.approvals("merge"), "the gate with the new tests")[0]
+        assert gate["payload"]["tests_with"]["commit"] == new and merged(f, gate)["outcome"] == "merged"
+    else:
+        assert not f.approvals("merge")
+
+
+def test_a_test_task_sent_back_during_the_request_is_waited_for(acc, monkeypatch):
+    f = acc
+    both_in_review(f)
+    scan = merge.refuse_credentials
+
+    def sent_back_meanwhile(*args, **kw):
+        with f.c.app.state.flow.conn() as c:
+            c.execute("UPDATE task SET status = 'building' WHERE id = 'T-2'")
+            c.commit()
+        return scan(*args, **kw)
+    monkeypatch.setattr(merge, "refuse_credentials", sent_back_meanwhile)  # between the two looks at the test task
+    err = ask(f).json()["error"]
+    assert err["code"] == "ACCEPTANCE_PENDING" and "T-2" in err["message"]
+    assert f.task("T-1")["status"] == "review" and not f.approvals("merge")
+
+
+def test_the_card_names_the_files_the_test_branch_changes_outside_the_tests(acc):
+    f = acc
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [{"severity": "nit", "file": "helper.py", "text": "used by tests"}]
+                                  if "Review task T-2" in text else [])
+
+    async def tester(client, text, tools):
+        if text.startswith("Task"):
+            d = Path(client.options.cwd) / "tests/acceptance/R-1"
+            d.mkdir(parents=True)
+            commit_in(client.options.cwd, {OUTCOMES: json.dumps(PASSING), "helper.py": "# for the tests\n"})
+            await tools.done("wrote the tests", [])
+    both_in_review(f, reviewer=reviewer, tester=tester)
+    gate = gate_of(f)
+    assert gate["payload"]["tests_outside"] == ["helper.py"]
+    commit_in(folder_of(f, "T-1"), {"add.py": GOOD_ADD + "# more\n"}, "more")
+    assert merged(f, gate)["code"] == "BRANCH_MOVED"
+    assert f.approvals("merge")[0]["payload"]["tests_outside"] == ["helper.py"]
