@@ -411,7 +411,9 @@ def test_the_cli_is_ended_when_its_processes_cannot_be_held(disk, monkeypatch):
         try:
             with pytest.raises(RuntimeError, match="cannot be held"):
                 await run.__aenter__()
-            assert processes(run.work) == {}
+            # no namespace is held to wait on here: the rest of it ends a moment after the CLI
+            await until_async(lambda: not processes(run.work), "the CLI and its sandbox to end", 10,
+                              observe=lambda: processes(run.work))
         finally:
             await run.__aexit__(None, None, None)
 
