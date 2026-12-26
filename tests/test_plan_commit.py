@@ -70,7 +70,7 @@ def test_a_failed_replan_puts_the_earlier_files_back(repo, conn, project):
     assert conn.execute("SELECT COUNT(*) FROM roadmap_item WHERE id = 'R-9'").fetchone()[0] == 0
 
 
-def test_a_spec_that_cannot_be_written_leaves_the_earlier_specs(repo, conn, project):
+def test_a_spec_that_cannot_be_written_leaves_the_earlier_specs(repo, conn, project, caplog):
     """The second file of the plan is a folder: the first one, already written, comes back."""
     _write(conn, project)
     doc = _changed()
@@ -81,6 +81,21 @@ def test_a_spec_that_cannot_be_written_leaves_the_earlier_specs(repo, conn, proj
     conn.rollback()
     assert e.value.code in ("PLAN_NOT_SAVED", "GIT_FAILED")
     _clean(repo, before)
+    assert not [r for r in caplog.records if "could not put" in r.getMessage()]  # unwritten files are not touched
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_link_at_a_spec_name_leaves_none_of_the_plan_behind(repo, conn, project, tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("theirs\n")
+    spec = repo / ".moshpit" / "specs" / "R-1.md"
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    spec.symlink_to(outside)  # the write replaces the link; after the failure there is nothing to put back
+    _break_commits(repo)
+    with pytest.raises(GateError):
+        _write(conn, project)
+    conn.rollback()
+    assert not spec.exists() and not spec.is_symlink() and outside.read_text() == "theirs\n"
 
 
 @pytest.mark.usefixtures("repo_hooks_run")
