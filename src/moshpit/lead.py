@@ -14,7 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
 from moshpit import audit, db, handoff, stops
 from moshpit.digest import approval_message, build_digest
@@ -67,11 +67,12 @@ def silent_give_up_line(conn: sqlite3.Connection, project_id: str) -> str | None
 class LeadAgent:
     def __init__(self, get_mgr: Callable[[], RunManager], db_path: Path | str, bus: EventBus, *,
                  auto_start: bool = False, daily_s: float = DAY_S, tick_s: float = 60.0,
-                 poll_s: float = 0.5, clock: Callable[[], float] = time.time, max_tries: int = 600):
+                 poll_s: float = 0.5, clock: Callable[[], float] = time.time, max_tries: int = 600,
+                 sleep: Callable[[float], Awaitable] = asyncio.sleep):
         """auto_start: start the lead run on demand when an approval goes to the lead. Off in tests."""
         self.get_mgr, self.db_path, self.bus = get_mgr, Path(db_path), bus
         self.auto_start, self.daily_s, self.tick_s, self.poll_s = auto_start, daily_s, tick_s, poll_s
-        self.clock, self.max_tries = clock, max_tries
+        self.clock, self.max_tries, self._sleep = clock, max_tries, sleep
         self._pending: dict[str, list[str]] = defaultdict(list)
         self._senders: dict[str, asyncio.Task] = {}
         self._tasks: list[asyncio.Task] = []
@@ -698,7 +699,7 @@ class LeadAgent:
 
     async def _ticker(self) -> None:
         while True:
-            await asyncio.sleep(self.tick_s)
+            await self._sleep(self.tick_s)
             self.ticked()  # first: nothing below judges a wait by time the server did not run
             with contextlib.suppress(Exception):
                 await self.remind()

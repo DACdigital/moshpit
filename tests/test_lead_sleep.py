@@ -8,6 +8,8 @@ from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN
 from tests.test_approvals import LEAD
 from tests.test_lead_escalation import Runs, world  # noqa: F401  (a fixture)
+from tests.test_lead_reminders import step
+from tests.test_lead_reminders import world as idle_lead  # noqa: F401  (a fixture)
 from tests.waiting import until_async
 
 NIGHT_MIN = 8 * 60
@@ -51,7 +53,7 @@ def test_after_the_night_the_leads_answer_still_counts(world):  # noqa: F811
     lead = slept(world)
     assert lead.escalate_unanswered() == []
     approvals.decide(world.conn, world.bus, "demo", a["id"], "answer", answer="btree", decider_kind="lead",
-                     decider_id=LEAD)
+                     decider_id=LEAD, note="the index is read more than written")
     assert world.row(a["id"])["status"] == "answered"
 
 
@@ -73,3 +75,16 @@ def test_a_server_start_is_not_a_gap(world):  # noqa: F811
     lead = LeadAgent(lambda: None, world.db_path, world.bus, clock=world.clock)
     lead.ticked()  # the first round after a start has nothing before it
     assert lead.escalate_unanswered() == [a["id"]]
+
+
+def test_reminders_are_not_counted_twice_over_a_night(idle_lead):  # noqa: F811
+    aid = idle_lead.gate("spec")["id"]
+    idle_lead.lead.ticked()
+    assert step(idle_lead, 5) == ([aid], [])  # the first of two
+    idle_lead.minutes_after(5)
+    idle_lead.lead.ticked()
+    idle_lead.minutes_after(NIGHT_MIN)
+    idle_lead.lead.ticked()
+    assert step(idle_lead, NIGHT_MIN) == ([], [])  # nothing at once after the night
+    assert step(idle_lead, NIGHT_MIN + 5) == ([aid], [])  # the second
+    assert step(idle_lead, NIGHT_MIN + 30) == ([], [aid])  # no third: the person decides
