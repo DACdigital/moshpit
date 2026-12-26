@@ -23,7 +23,8 @@ from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
-from moshpit.digest import cut_words, lead_prompt
+from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
+from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
@@ -930,6 +931,11 @@ class RunManager:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
 
+    def lead_idle(self, pid: str, run_id: str) -> bool:
+        """The run is up and has nothing to do: no turn, nothing queued, no pause."""
+        lv = self.live.get((pid, run_id))
+        return bool(lv and lv.handle and not (lv.turn_active or lv.outbox or lv.paused or self.seat_paused(lv.seat_key)))
+
     async def request_handoff(self, pid: str, run_id: str) -> None:
         """Ask a run to write its handoff note now. At the turn end it stops and a fresh session starts."""
         lv = self._live(pid, run_id)
@@ -1128,7 +1134,7 @@ class RunManager:
         while live.outbox:
             m = live.outbox[0]
             try:
-                await self.send_message(live.project_id, new_id, m["text"])
+                await self.send_message(live.project_id, new_id, m["text"], person=None)
             except Exception as ex:
                 self._event(live, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
                 return
@@ -1150,7 +1156,8 @@ class RunManager:
             project, agent, task, role = self._load(c, project_id, agent_id, None)
             self._check_free(project_id, agent_id)
             n = db.next_id(c, project_id, "run:" + agent_id)
-            text = prompt or "Continue."
+            said = self._to_lead(project["lead_role"] == role["id"], prompt, manual) if prompt else prompt
+            text = said or "Continue."
             if task and role["id"] != "reviewer" and (note := kept_note(c, project_id, task["id"], text)):
                 text += "\n\n" + note  # a resumed builder reads why its task was sent back
             c.commit()
@@ -2872,7 +2879,7 @@ class RunManager:
                                                "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
             live.outbox = []
 
-    def _queue(self, live: _Live, text: str, refs: list[str] | None = None, *, person: bool = False) -> dict:
+    def _queue(self, live: _Live, text: str, refs: list[str] | None = None, *, person: bool | None = False) -> dict:
         key = (live.project_id, live.agent_id)
         self._msg_seq[key] = self._msg_seq.get(key, 0) + 1
         m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now(), **({"refs": refs} if refs else {}),
@@ -2936,10 +2943,12 @@ class RunManager:
         return False
 
     async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None, *,
-                           person: bool = False) -> dict | None:
-        """Send at once, or queue (and return the queue entry) while a turn runs. `person`: a person wrote it. A chat message (`ref`) is also
+                           person: bool | None = False) -> dict | None:
+        """Send at once, or queue (and return the queue entry) while a turn runs. `person`: a person wrote it; None: the
+        text was treated already (see `_to_lead`). A chat message (`ref`) is also
         queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
+        text = self._to_lead(lv.lead, text, person)
         refs = [ref] if ref else []
         if lv.ending:
             raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
@@ -2963,6 +2972,14 @@ class RunManager:
             raise
         self._set_agent(pid, lv.agent_id, status="running", step=None)
         return None
+
+    @staticmethod
+    def _to_lead(lead: bool, text: str, person: bool | None) -> str:
+        """The lead tells a person's words by moshpit's mark. `person`: they are. False: the mark inside is reworded.
+        None: a queued text, already treated."""
+        if not lead or person is None:
+            return text
+        return from_person(text) if person else unmark(text)
 
     def outbox(self, pid: str, run_id: str) -> list[dict]:
         lv = self._live(pid, run_id)
@@ -3002,14 +3019,15 @@ class RunManager:
         lv.cut_kept = lv.cut_by_person
         self._note_cut(lv)
 
-    async def redirect(self, pid: str, run_id: str, text: str) -> dict:
+    async def redirect(self, pid: str, run_id: str, text: str, *, person: bool) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
         lv = self._live(pid, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
         if not lv.turn_active:
-            await self.send_message(pid, run_id, text, person=True)
+            await self.send_message(pid, run_id, text, person=person)
             return {"interrupted": False}
+        text = self._to_lead(lv.lead, text, person)
         self._event(lv, None, "system", {"event": "redirect"})
         message = self._queue(lv, text, person=True)  # first: a turn end that comes with the cut must find it
         try:
@@ -3535,6 +3553,21 @@ class _Tools:
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+
+    async def approval_read(self, approval_id: str, offset: int = 0) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            try:
+                text = approval_text(c, self.lv.project_id, approval_id)
+            except KeyError:
+                raise ValueError(f"no approval {approval_id} in this project") from None
+        start = max(int(offset), 0)
+        if start >= len(text):
+            raise ValueError(f"{approval_id} ends at {len(text)} characters")
+        part, end = text[start:start + READ_LIMIT], start + READ_LIMIT
+        if end < len(text):
+            part += f"\n({len(text) - end} more characters: moshpit_approval_read({approval_id}, offset={end}))"
+        return part
 
     async def retry_review(self, task_id: str) -> str:
         self._lead_only()

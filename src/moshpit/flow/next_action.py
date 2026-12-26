@@ -322,6 +322,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
                 a["retry_task"] = s["id"]
             return a, w
+        if p["autonomy"] == "autonomous" and (n := conn.execute(
+                "SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'spec' AND"
+                " mode = 'lead'", (pid,)).fetchone()[0]):
+            return act("wait", f"The lead is deciding {_plural(n, 'spec', 'specs')}",
+                       "You will see a card here if it needs you.", "home", "Open", n, "agents")
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
                        + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")

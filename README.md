@@ -252,7 +252,8 @@ my-project:
   - A failure does not undo the push. The project page shows the reason, and the next push of the task tries again.
   - Once the pull request is open, review rounds are posted on it (`review_posting`, on by default).
 - **Push:** runs after a merge.
-  - It checks that the remote URL equals `remote` and that the branch is in `branches`.
+  - moshpit tries it only when `branches` names the main branch; otherwise the merge writes nothing about a push.
+  - It checks that the remote URL equals `remote`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
   - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
   - A project that uses git-lfs (its own git config sets it up, or an attributes file names `lfs`) is not pushed, task branches neither: push it yourself.
@@ -401,7 +402,7 @@ A pull request runs less: the tests `tools/ci_select.py` picks from the diff (th
 
 A pull request or a merge queue entry that changes only files under `docs/` runs no test: the test jobs are skipped, and the `pytest` and `git matrix (...)` checks pass with a note that says so. Only `.md` files and pictures count: every other type under `docs/`, agent notes (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`), dot folders, links and submodules count as code, as does a list of changed files that cannot be made. The secret scan of `audit.yml` still runs on every pull request, and on a push to `main` it counts as passed like any other queue run. This needs "all entries must pass" (`ALLGREEN`) in the merge queue rule: an entry of docs alone runs no test of the entries it is stacked on, so each of those must pass by itself.
 
-Before every push run `scripts/prepush.sh [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs `fail-to-pass` and `guard-mutation` as jobs and the selected tests; the merge queue runs the full suite. It installs nothing beyond `uv sync --locked`.
+Before every push run `scripts/prepush.sh --ci-set [BASE]`, from any directory. It runs the static checks CI runs, the repo's guard tests and the tests of the files you touched, and stops at the first failure. `--ci-set` runs more only while GitHub is full. `--full` adds the tests that import a changed module, fail-to-pass and the guard check; on a pull request CI runs `fail-to-pass` and `guard-mutation` as jobs and the selected tests; the merge queue runs the full suite. It installs nothing beyond `uv sync --locked`.
 
 What prepush does not cover, and how it tells you:
 
