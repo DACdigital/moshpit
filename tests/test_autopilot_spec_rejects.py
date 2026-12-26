@@ -402,6 +402,7 @@ def test_at_the_limit_the_card_names_the_spec_and_the_start_carries_the_leads_no
 
 
 def test_an_approved_spec_does_not_count_as_sent_back(build, monkeypatch):
+    """A person approves one approval after the lead rejected the newer one: the spec is approved."""
     f = build
     first = FOUR["milestones"][0]["items"][0]
     task = first["tasks"][0]
@@ -413,7 +414,7 @@ def test_an_approved_spec_does_not_count_as_sent_back(build, monkeypatch):
                                           " json_extract(payload, '$.item_id') = 'R-1' ORDER BY rowid")]
     writer(f, words_only=("R-1",))
     lead_decides(f, newer, "reject")
-    lead_decides(f, older, "approve")
+    f.ok(f.decide(older, "approve"))
     f.c.portal.call(asyncio.sleep, 0.3)
     over(f)
     with f.c.app.state.flow.conn() as c:
