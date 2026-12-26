@@ -268,7 +268,7 @@ def discovery_messages(pid: str, request: Request, c: sqlite3.Connection = Conn)
 
 @router.post("/discovery/messages", status_code=202, dependencies=PERSON)
 async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
-    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces)
+    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces, person=True)
 
 
 @router.get("/discovery/checks")
@@ -318,7 +318,8 @@ async def start_design(pid: str, request: Request):
 
 @router.get("/design")
 def get_design(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    return design.get_design(c, _proj(request, c, pid))
+    return {**design.get_design(c, _proj(request, c, pid)),
+            "start_refused": _flow(request).design_start_refused(c, pid)}
 
 
 @router.get("/design/v{version}/{name}")
@@ -516,14 +517,16 @@ def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn
 
 @router.get("/acceptance")
 def acceptance_list(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals, warning}]}.
+    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals, warning,
+    test_task_id, test_task_status}]}.
     status: writing | review | approved | skipped. totals: {pass, fail, not_run}, counted over the scenarios."""
     p = _proj(request, c, pid)
     data_dir = request.app.state.runs.data_dir
     items = [acceptance.item_view(c, data_dir, pid, r["item_id"]) for r in
              c.execute("SELECT item_id FROM scenario_set WHERE project_id = ? ORDER BY item_id", (pid,))]
     return {"enabled": acceptance.settings(p)["on"],
-            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals", "warning")} for i in items]}
+            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals", "warning",
+                                        "test_task_id", "test_task_status")} for i in items]}
 
 
 @router.get("/acceptance/items/{item}")
@@ -634,6 +637,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     if gate is not None and hasattr(gate, "flow"):
         gate.flow = flow  # lead decisions trigger the same flow effects as human ones
     app.include_router(router)
+    app.router.on_startup.append(flow.mark_lead_silent_at_boot)
     app.router.on_startup.append(flow.start_watch)
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck

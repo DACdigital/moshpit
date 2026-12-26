@@ -155,6 +155,7 @@ def state(conn: sqlite3.Connection, project: dict) -> dict:
 
 def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> None:
     ensure_row(conn, project)
+    shown = "stage" in fields or "lead_silent" in fields  # the page shows both
     if "stage" in fields or "verdict" in fields:  # a new stage or a verdict ends "the lead did not answer"
         fields.setdefault("lead_silent", False)
     if "verdict" in fields and fields["verdict"] is not None:
@@ -166,7 +167,7 @@ def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> No
     cols = ", ".join(f"{k} = ?" for k in fields)
     conn.execute(f"UPDATE discovery SET {cols} WHERE project_id = ?", (*fields.values(), project["id"]))
     conn.commit()
-    if "stage" in fields or fields.get("lead_silent"):
+    if shown:
         publish(bus, project["id"], "discovery", stage=state(conn, project)["stage"])
 
 
@@ -283,7 +284,10 @@ def read_estimate(repo: Path | str) -> dict | None:
         text = read_text_safe(f)
     except ReadError as e:
         raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None
-    data = yaml.safe_load(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise GateError(422, "ESTIMATE_UNREADABLE", "estimate.yaml is not valid YAML") from None
     return data if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
 
 
@@ -742,5 +746,5 @@ def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> st
     else:
         names = ", ".join(f"'{t['id']}'" for t in found)
         head = f"Question bank for project types {names} (the questions of every type, none twice), your groups:"
-    note = "Put the questions you need in one moshpit_ask_batch call. Do not write them in the chat."
+    note = "Put the questions you need in one moshpit_ask_batch call, each with its kind. Do not write them in the chat."
     return "\n".join([head, *(f"- {name}: " + " ".join(qs) for name, qs in groups.items()), note])

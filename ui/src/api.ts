@@ -66,7 +66,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -96,7 +96,7 @@ export interface Role {
 }
 export interface Agent {
   id: string; role_id: string; stage_name: string; def_status: string; avatar: { seed?: number } & AvatarParts
-  status: string; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
+  status: string; silent?: string | null; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
 }
 export interface AgentDetail {
   id: string; stage_name: string; status: string; role: { id: string; name: string; purpose: string }
@@ -122,7 +122,7 @@ export interface ProjectDetail {
   stopped?: string | null
   id: string; name: string; repo_path: string; current_phase: string; autonomy: Autonomy; share?: number
   max_parallel_agents: number; phases: { id: string; name: string; position: number; roles: string[]; outputs: string[]; exit_gate?: string }[]
-  seat_owner?: { id: string; name: string }; seat_waiting?: string | null; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; remote_token?: boolean; gates_uncommitted?: string | null; push_note?: string | null; lfs_note?: string | null; review_note?: string | null
+  seat_owner?: { id: string; name: string }; seat_waiting?: string | null; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; remote_token?: boolean; gates_uncommitted?: string | null; push_note?: string | null; model_note?: string | null; lfs_note?: string | null; review_note?: string | null
   roles: Role[]; agents: Agent[]; gate_rules: GateRule[]; rule_sets: { id: string }[]; lead_role?: string; default_gate_mode?: string
 }
 export interface CompareRow {
@@ -195,7 +195,7 @@ export interface AdvisorState {
 export interface AdvisorReport { read: Record<string, string>; checklist: Record<string, string>; summary: string; proposals: number; at: string; agent_id: string }
 export interface AuditEvent { id: number; ts: string; actor_type: string; actor_id: string; action: string; object_type: string; object_id: string; detail: Record<string, any> }
 
-export interface RunSummary { id: string; agent_id: string; status: string; state?: string; mode?: string; context_used?: number | null; context_tokens?: number | null; context_window?: number | null; context_label?: string | null; context_age_s?: number | null; started_at?: string; ended_at?: string | null; position?: number; exit_reason?: string | null; calls?: number; tokens_in?: number; tokens_out?: number; avg_context?: number; max_context?: number; tokens_per_s?: number | null }
+export interface RunSummary { id: string; agent_id: string; status: string; state?: string; silent?: string | null; mode?: string; context_used?: number | null; context_tokens?: number | null; context_window?: number | null; context_label?: string | null; context_age_s?: number | null; started_at?: string; ended_at?: string | null; position?: number; exit_reason?: string | null; calls?: number; tokens_in?: number; tokens_out?: number; avg_context?: number; max_context?: number; tokens_per_s?: number | null }
 export interface RunEvent { seq: number; ts: string; kind: string; payload: Record<string, any>; run_id?: string; project_id?: string }
 export interface RunDetail extends RunSummary { events: RunEvent[]; cost_estimate_usd_micro?: number; context_peak?: number | null; context_peak_tokens?: number | null; context_peak_label?: string | null }
 
@@ -230,7 +230,7 @@ export interface DesignVersion {
   version: number; accepted: boolean; created_at: string; screens: DesignScreen[]; comments_open: number; comments_total: number
   feasibility?: { verdict: string; notes: string } | null
 }
-export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[] }
+export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null }
 export interface DesignComment { uid: string; screen: string; x: number; y: number; text: string; status: string; version: number; author?: string }
 export interface ProjectType { id: string; name: string; description: string }
 export interface CreateProjectBody {

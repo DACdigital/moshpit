@@ -3,10 +3,9 @@ screen does in every state it can be in (reject, stale list, double submit, host
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import contextlib
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,7 @@ import pytest
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals, questions
+from tests import ui_server
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
 from tests.waiting import until
@@ -35,11 +35,10 @@ def serve(tmp_path, monkeypatch):
     """serve(batch, plain=()) -> (base_url, db path, the numbered approvals). Every call is a new app and database."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     servers: list = []
+    stack = contextlib.ExitStack()
 
     def make(batch, plain=(), role="backend-dev"):
         tmp = tmp_path / f"s{len(servers)}"
@@ -58,20 +57,11 @@ def serve(tmp_path, monkeypatch):
             made.append(approvals.raise_gate(conn, EventBus(), DEMO_ID, "stuck", f"Question: {text}", role=role,
                                              agent_id=agent, payload={"question": text}).approval)
         conn.close()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-        servers.append((server, t))
-        return f"http://127.0.0.1:{port}", path, made
+        servers.append(stack.enter_context(ui_server.serve(create_app(path, ui_dist=DIST))))
+        return servers[-1], path, made
 
     yield make
-    for server, t in servers:
-        server.should_exit = True
-        t.join(timeout=5)
+    stack.close()
 
 
 @pytest.fixture(scope="module")
@@ -264,7 +254,7 @@ def s_reason(page, path, made):
     cards = page.locator("article.pass")
     legal, plain = cards.nth(0).inner_text(), cards.nth(1).inner_text()
     assert "Needs you because: it is a legal matter: only the owner may decide it" in legal
-    assert "Needs you because: not classified" in plain
+    assert "Needs you because: the agent did not say what kind of question this is" in plain
 
 
 def crew_decides(path, agent_id):
@@ -345,8 +335,8 @@ def test_project_home_links_to_the_list_and_has_no_answer_box_or_count_for_quest
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}")
         page.get_by_text("4 agent questions wait for your answer in Open questions").wait_for()
-        page.get_by_text("No passes waiting for you").wait_for()
         assert page.get_by_role("heading", name="Backstage passes waiting 0").count() == 1
+        assert page.get_by_text("No passes waiting").count() == 0
         assert page.get_by_label(re.compile("Your answer")).count() == 0 and page.locator("article.pass").count() == 0
     finally:
         page.close()

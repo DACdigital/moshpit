@@ -198,6 +198,14 @@ def test_approving_the_scenarios_creates_the_test_agent_task(acc):
     assert f.get("/acceptance/items/R-1").json()["test_task_id"] == "T-2"
 
 
+def test_the_list_says_which_task_writes_the_tests_and_how_far_it_is(acc):
+    """The Outcomes list shows "Tests written" or "the test agent writes the tests (T-n)" from these two."""
+    f = acc
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    [item] = f.get("/acceptance").json()["items"]
+    assert (item["test_task_id"], item["test_task_status"]) == ("T-2", "ready")
+
+
 def test_a_project_without_the_new_roles_skips_the_flow(acc):
     f = acc
     with f.c.app.state.flow.conn() as c:

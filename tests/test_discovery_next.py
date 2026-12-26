@@ -173,7 +173,7 @@ def svc(flow, monkeypatch):
     s = flow.c.app.state.flow
     s.sent, s.lead_texts = [], []
 
-    async def deliver(pid, role, text, *, fresh=True):
+    async def deliver(pid, role, text, *, fresh=True, person=False):
         s.sent.append((role, text))
 
     async def ask_lead(pid, text):
@@ -311,7 +311,8 @@ def test_ask_lead_giving_up_shows_lead_did_not_answer(flow, monkeypatch):
     assert project_state(flow)["lead_silent"] is True
     n = nxt(flow)
     assert n == {"actor": "human", "text": "Lead did not answer. Waiting for you: Send back or Sign", "can_act": True}
-    assert "lead did not answer" in [e["action"] for e in flow.get("/audit").json()["items"]]
+    (row,) = [e for e in flow.get("/audit").json()["items"] if e["action"] == "lead did not answer"]
+    assert (row["actor_type"], row["actor_id"]) == ("moshpit", "moshpit")
 
 
 def test_a_verdict_asked_of_a_stopped_lead_waits_for_the_human(flow):
@@ -455,6 +456,9 @@ class FakeMgr:
 
     def active_task_ids(self, pid):
         return set()  # Discovery runs belong to no task
+
+    def stale_agents(self, c, pid):
+        return set()  # every run it holds is live
 
 
 def test_next_action_and_the_discovery_view_agree_while_runs_start_and_end(flow, monkeypatch):

@@ -120,7 +120,7 @@ def test_a_run_that_waits_for_an_answer_from_a_person_stays(acc, role):
         if not asked:
             if role == "planner":
                 await tools.plan_write(PLAN)
-            asked.append(await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", True))
+            asked.append(await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", True, "legal"))
     f.script.on[role] = ask
     if role == "planner":
         f.ok(f.post("/planning/start"), 201)
@@ -201,10 +201,21 @@ def test_two_starts_at_once_do_not_start_one_agent_twice(acc):
 def test_a_second_start_picks_an_agent_that_is_not_launching(acc):
     f = acc
     f.ok(f.post("/agents", {"role": "planner", "stage_name": "Second Planner"}), 201)
+    f.plan_and_approve_specs()  # with a plan, two planners may work at once
+    before = len(runs_of(f, "planner"))
     flow = f.c.app.state.flow
     out = both(f, *[lambda: flow.start_planning("demo")] * 2)
     assert not [x for x in out if isinstance(x, BaseException)], out
-    assert len({r["agent_id"] for r in runs_of(f, "planner")}) == 2
+    assert len({r["agent_id"] for r in runs_of(f, "planner")[before:]}) == 2
+
+
+def test_without_a_plan_a_second_planner_is_refused_while_one_is_launching(acc):
+    f = acc
+    f.ok(f.post("/agents", {"role": "planner", "stage_name": "Second Planner"}), 201)
+    flow = f.c.app.state.flow
+    out = both(f, *[lambda: flow.start_planning("demo")] * 2)
+    assert [x.code for x in out if isinstance(x, BaseException)] == ["AGENT_BUSY"], out
+    assert len(runs_of(f, "planner")) == 1
 
 
 def test_a_po_agent_still_launching_is_not_restarted_by_the_dispatcher(acc):
