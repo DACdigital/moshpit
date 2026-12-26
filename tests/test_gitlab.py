@@ -485,6 +485,16 @@ def test_http_status_takes_the_leading_status_before_a_later_http_text():
     assert forge.http_status("glab: 500 Server Error\n<html>HTTP 422</html>") == 500
 
 
+@pytest.mark.parametrize("body, expected", [
+    ('{"status": 100}', 100),  # the lower end of the range is a status
+    ('{"status": 599}', 599),  # the upper end is a status
+    ('{"status": 99}', None),  # below the range: not a status
+    ('{"status": 600}', None),  # above the range: not a status
+])
+def test_http_status_takes_a_numeric_json_status_only_inside_the_range(body, expected):
+    assert forge.http_status(body) == expected
+
+
 # a post that is on the merge request is never posted again ------------------------------------------------------
 
 MARKER = "<!-- review-uid:u1 -->"

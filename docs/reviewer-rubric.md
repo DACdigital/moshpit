@@ -8,7 +8,7 @@ Used when moshpit builds moshpit, and for the product reviewer role.
 
 ## Checks
 
-See "How to review" and "What to check" in the skill: CI green first, whole-diff and delta
+See "How to review" and "What to check" in the skill: no wait for CI, whole-diff and delta
 rounds, fail-to-pass, call-site greps, symlinks and odd names, partial reviews.
 
 ## Severity words

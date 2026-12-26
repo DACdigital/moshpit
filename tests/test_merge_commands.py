@@ -38,10 +38,13 @@ def ran(monkeypatch):
         calls.append((kind, " ".join(cmd) if isinstance(cmd, list) else cmd))
         if kind == "setup":
             return sandbox.RunResult(0, "")
-        if kind == "mobile":
-            return sandbox.RunResult(0, '{"status": "pass", "message": "", "findings": []}')
         return real(cmd, kind=kind, **kw)
+    def beside(app, check, launcher, *, kind, input_data, **kw):
+        calls.append((kind, " ".join(app)))
+        nonce = json.loads(input_data)["nonce"]
+        return sandbox.RunResult(0, json.dumps({"status": "pass", "message": "", "findings": [], "nonce": nonce}))
     monkeypatch.setattr(sandbox, "run_project_command", run)
+    monkeypatch.setattr(sandbox, "run_beside", beside)
     monkeypatch.setattr(sandbox, "network_refusal", lambda: None)
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
     return calls
@@ -116,7 +119,7 @@ def test_a_command_changed_in_the_repository_does_not_run_in_a_task_or_in_the_me
     assert [c for c in ran if "changed-" in c[1]] == []
     for kind, line in (("setup", "accepted-setup"), ("test", "python3 check.py"), ("test", "python3 check.py eval"),
                        ("merge_check", "python3 check.py"), ("acceptance", "python3 fake_accept.py R-1"),
-                       ("mobile", '"start": ["serve-app", ')):
+                       ("mobile", "serve-app ")):
         assert any(k == kind and line in cmd for k, cmd in ran), (kind, ran)
 
 
@@ -291,8 +294,9 @@ def test_an_acceptance_value_that_is_not_a_plain_word_runs_nothing_and_leaves_no
 
 
 def test_a_start_program_that_is_missing_is_named(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    r = mobilecheck.drive({"start": ["no-such-program", "x"], "base": "http://127.0.0.1:1/", "urls": [], "viewports": []})
+    monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")  # the app never comes up: no page is checked
+    r = mobilecheck.run_project({"config": {"url": "http://127.0.0.1:{port}/"}, "start": ["no-such-program", "x"],
+                                 "viewports": ["phone"]}, tmp_path)
     assert r == {"status": "fail", "start_failed": True, "findings": [],
                  "message": "the program no-such-program could not start: No such file or directory"}
 
