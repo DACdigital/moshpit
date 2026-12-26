@@ -24,7 +24,11 @@ def data_dir_of(conn: sqlite3.Connection) -> Path | None:
 
 
 class ConfigError(ValueError):
-    pass
+    """`message` is the text moshpit raised it with."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 def _reason(e: Exception) -> str:

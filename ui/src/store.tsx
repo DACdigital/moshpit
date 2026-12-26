@@ -33,7 +33,7 @@ async function overviewFallback(): Promise<Overview> {
         id: ph.id, name: ph.name, fun: PHASE_FUN[ph.id],
         status: ph.id === detail.current_phase ? 'active' : detail.phases.findIndex((x) => x.id === detail.current_phase) > ph.position ? 'done' : 'todo',
       }))
-      const running = detail.agents.filter((a) => a.status === 'running' || a.status === 'starting').length
+      const running = detail.agents.filter((a) => a.status === 'running' || (a.status === 'starting' && a.step !== 'queued')).length
       const next: NextAction = humans.length
         ? { kind: 'approve', title: `Check ${humans.length} backstage pass${humans.length > 1 ? 'es' : ''}`, screen: 'approvals', count: humans.length, primary: 'Open passes' }
         : { kind: 'idle', title: 'Open the project', screen: 'home', primary: 'Open' }
