@@ -352,7 +352,7 @@ class FlowService:
         if await gone():
             return True
         if live := mgr.live.get((pid, run_id)):
-            await mgr.adapter.stop(live.run_handle, "completed")
+            await mgr.close(live)
         return await gone()
 
     # Discovery -------------------------------------------------------------------------------
@@ -3847,9 +3847,11 @@ class FlowService:
     def after_decision(self, c, a: dict) -> dict:
         """Called after an approval was approved, rejected or answered (over HTTP, by the lead or an agent, or at once
         by gate policy): do what the flow needs next, and record an exception an approval granted as a decision of
-        its own."""
+        its own. The autonomous flow goes on at once: its next step may wait for just this decision."""
         with audit.approved(*audit.decider_of(a)):
-            return self._decision_effects(c, a)
+            fx = self._decision_effects(c, a)
+        self._later(self.go_on)  # after the commit; `advance` holds the project's lock, so the tick starts nothing twice
+        return fx
 
     def _decision_effects(self, c, a: dict) -> dict:
         fx = self._gate_effects(c, a) or {}
