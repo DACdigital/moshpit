@@ -44,7 +44,8 @@ def test_a_crash_between_the_yes_and_the_merge_asks_again(tmp_path, repo, monkey
         assert r.on_main() == ("# late" if late else "# built 1")
 
 
-@pytest.mark.parametrize("why", ["project stopped", "task stopped", "scenarios are pending", "a person asks", "changes asked for"])
+@pytest.mark.parametrize("why", ["project stopped", "task stopped", "scenarios are pending", "a person asks", "changes asked for",
+                                 "a gate from before another review"])
 def test_a_start_leaves_a_task_alone_that_waits_for_something_else(build_flow, monkeypatch, why):  # noqa: F811
     r = Round(build_flow)
     flow, asked = r.f.c.app.state.flow, []
@@ -65,6 +66,12 @@ def test_a_start_leaves_a_task_alone_that_waits_for_something_else(build_flow, m
         c.commit()
     if why == "scenarios are pending":
         monkeypatch.setattr(acceptance, "merge_wait", lambda *a: "not approved yet")
+    elif why == "a gate from before another review":
+        r.gate()
+        r.f.ok(r.f.post(f"/tasks/{r.tid}/review/start"), 201)
+        r.f.until(lambda: len(asked) == 2, "the second approval of the same commit")
+        r.idle()
+        asked.pop()
     r.auto(why != "a person asks")
     r.f.c.portal.call(flow._ask_left_merges)
     r.f.c.portal.call(asyncio.sleep, 0.1)
