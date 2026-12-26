@@ -252,7 +252,8 @@ my-project:
   - A failure does not undo the push. The project page shows the reason, and the next push of the task tries again.
   - Once the pull request is open, review rounds are posted on it (`review_posting`, on by default).
 - **Push:** runs after a merge.
-  - It checks that the remote URL equals `remote` and that the branch is in `branches`.
+  - moshpit tries it only when `branches` names the main branch; otherwise the merge writes nothing about a push.
+  - It checks that the remote URL equals `remote`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
   - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
   - A project that uses git-lfs (its own git config sets it up, or an attributes file names `lfs`) is not pushed, task branches neither: push it yourself.
