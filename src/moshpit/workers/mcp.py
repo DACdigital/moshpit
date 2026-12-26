@@ -32,6 +32,7 @@ class RunTools(Protocol):
     async def replan(self, proposal_id: str, note: str) -> str: ...
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
     async def retry_review(self, task_id: str) -> str: ...
+    async def approval_read(self, approval_id: str, offset: int = 0) -> str: ...
     async def task_restart(self, task_id: str) -> str: ...
     async def task_cancel(self, task_id: str, reason: str) -> str: ...
     async def handoff(self, note: str) -> str: ...
@@ -83,7 +84,7 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "task_restart",
-              "findings_list", "finding_drop"]
+              "findings_list", "finding_drop", "approval_read"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
@@ -242,7 +243,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         async def task_restart(args):
             return await guarded(tools.task_restart, args["task_id"])
 
-        all_tools += [decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
+        @tool("moshpit_approval_read",
+              "Lead only: read one approval whole, when the digest or a message shows it cut. offset continues a "
+              "long one.", {"type": "object", "properties": {"approval_id": {"type": "string"},
+                                                             "offset": {"type": "integer"}},
+                            "required": ["approval_id"]})
+        async def approval_read(args):
+            return await guarded(tools.approval_read, args["approval_id"], args.get("offset") or 0)
+
+        all_tools += [approval_read, decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
                       retry_review, task_restart]
 
     if lead and getattr(tools, "lead_findings", False):

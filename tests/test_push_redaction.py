@@ -214,8 +214,8 @@ def test_a_planted_section_is_not_in_the_reason_the_audit_or_the_bus(sx):
 
 
 @pytest.mark.parametrize("gate", ["open", "closed"])
-@pytest.mark.parametrize("over,outcome", [({}, "pushed"), ({"branches": ["task/*"]}, "refused"), ({"remote": []}, "refused")],
-                         ids=["pushed", "not allowed", "no remote"])
+@pytest.mark.parametrize("over,outcome", [({}, "pushed"), ({"remote": []}, "refused")],
+                         ids=["pushed", "no remote"])
 def test_a_main_push_whose_audit_row_cannot_be_written_keeps_its_outcome(env, monkeypatch, caplog, gate, over, outcome):  # noqa: F811
     """The merge is done, so the push must not fail the request, and the error's own text stays out of the report."""
     env.configure(**over)

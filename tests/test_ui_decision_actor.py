@@ -2,8 +2,6 @@
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
-import socket
-import threading
 
 import pytest
 
@@ -13,7 +11,7 @@ from tests.test_ui_audit import DIST
 from tests.test_ui_mobile import PHONE, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
-from tests.waiting import until
+from tests.ui_server import serve
 
 
 # the "Answered by" of a decision, and the label its card shows
@@ -26,7 +24,6 @@ SIGNED = [("human", "Decided by you"), ("lead (autonomous)", "Decided by the lea
 def server(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
 
     from moshpit.api import create_app
 
@@ -52,17 +49,8 @@ def server(tmp_path_factory):
             conn.commit()
     finally:
         conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    srv = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
-                                        log_level="warning"))
-    t = threading.Thread(target=srv.run, daemon=True)
-    t.start()
-    until(lambda: srv.started, "the test server started")
-    yield f"http://127.0.0.1:{port}"
-    srv.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        yield base
 
 
 @pytest.mark.parametrize("viewport", [PHONE, {"width": 1280, "height": 900}], ids=["phone", "desktop"])
