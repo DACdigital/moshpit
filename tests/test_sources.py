@@ -6,7 +6,7 @@ import asyncio
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
-from moshpit import db
+from moshpit import db, push_scan
 from moshpit.digest import build_digest
 from moshpit.flow import sources
 from moshpit.gates.errors import GateError
@@ -430,3 +430,58 @@ def test_an_add_whose_fetcher_cannot_start_is_saved_and_says_so(tmp_path, repo, 
         r = f.ok(f.post(path, body), 201)
         assert r["fetch"] is None and "no active agent with role 'fetcher'" in r["fetch_error"]
         assert [s["status"] for s in f.get("/discovery/sources").json()["items"]] == ["pending"]
+
+
+# session notes ----------------------------------------------------------------------------------------
+
+ONE = "11111111-1111-4111-8111-111111111111"
+TWO = "22222222-2222-4222-8222-222222222222"
+
+
+def test_a_session_note_is_a_fetched_source_and_the_same_session_updates_it(repo):
+    p = {"repo_path": str(repo)}
+    first = sources.save_session_note(p, ONE, "Cancel button", "Open: /home/someone/app/x.py", added_by="tester")
+    assert (first["id"], first["kind"], first["ref"], first["status"]) == ("S-001", "claude-session", ONE, "fetched")
+    assert "/home/someone" not in sources.read(repo, "S-001")[1]
+
+    again = sources.save_session_note(p, ONE, "", "Done: the button.", added_by="other")
+    meta, body = sources.read(repo, "S-001")
+    assert (again["id"], body, meta["title"]) == ("S-001", "Done: the button.", "Cancel button")
+    assert meta["sha256"] == again["sha256"] != first["sha256"]
+    assert (meta["added_by"], meta["fetched_by"]) == ("tester", "other")
+
+    assert sources.save_session_note(p, TWO, "Empty state", "Branch: develop/x", added_by="tester")["id"] == "S-002"
+    assert sources.pending(repo) == [] and sources.kinds(repo)["claude-session"]["builtin"]
+    assert run_git(repo, "status", "--porcelain") == ""
+    assert "Update discovery source S-001" in run_git(repo, "log", "--format=%s")
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["new", "update"])
+def test_an_empty_session_note_is_refused(repo, earlier):
+    p = {"repo_path": str(repo)}
+    if earlier:
+        sources.save_session_note(p, ONE, "t", "kept", added_by="tester")
+    with pytest.raises(GateError) as e:
+        sources.save_session_note(p, ONE, "t", "  \n", added_by="tester")
+    assert e.value.code == "SOURCE_EMPTY"
+    assert [s["chars"] for s in sources.list_sources(repo)] == ([4] if earlier else [])
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_failed_commit_keeps_the_earlier_session_note(repo):
+    p = {"repo_path": str(repo)}
+    sources.save_session_note(p, ONE, "t", "the earlier note", added_by="tester")
+    before = (repo / ".moshpit" / "discovery" / "sources" / "S-001.md").read_bytes()
+    _break_commits(repo)
+    with pytest.raises(GateError) as e:
+        sources.save_session_note(p, ONE, "t", "a later note", added_by="tester")
+    assert e.value.code == "GIT_FAILED"
+    assert (repo / ".moshpit" / "discovery" / "sources" / "S-001.md").read_bytes() == before
+
+
+def test_the_push_check_reads_a_session_note(repo):
+    base = run_git(repo, "rev-parse", "HEAD")
+    token = "sk-ant-" + "oat01-" + "FAKE"  # built from parts: no full-looking key in the repo
+    sources.save_session_note({"repo_path": str(repo)}, ONE, "t", f"used {token}", added_by="tester")
+    head = run_git(repo, "rev-parse", "HEAD")
+    assert push_scan.find_in_clone(repo, base, head) == ("seat token value", head)
