@@ -1593,9 +1593,12 @@ class FlowService:
                 prompt += [f"- {item}: {why}" for item, why in back]
             prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
                        "not. An item left out is refused unless its id is in plan.remove."]
+            if not current and (asked := self._asked_and_open(c, pid)):  # answered ones are among the decisions
+                prompt += ["", "Questions a planner asked before that have no answer yet:"] + asked
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
-                           "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
+                           "owns list and spec as it is. Name every roadmap item you change by its exact id."
+                           if current else "Also for this plan:", note.strip()]
         run = await self._start(pid, "planner", "\n".join(prompt))
         if stops.asked():
             self._uncounted.pop(pid, None)  # the tries count anew
@@ -1603,6 +1606,27 @@ class FlowService:
                 autopilot.person_started_planning(c, pid, self.actor)
                 c.commit()
         return run
+
+    def _asked_and_open(self, c, pid: str) -> list[str]:
+        rows = c.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'stuck' AND status = 'open' AND"
+                         " json_extract(payload, '$.asked_by') = 'planner' ORDER BY json_extract(payload, '$.number')", (pid,))
+        return [f"- Q-{q['number']}: {q['question']} Go on with the suggestion \"{q['suggested_answer']}\","
+                " do not ask this again." for q in (json.loads(r["payload"]) for r in rows)]
+
+    def _person(self, a: dict) -> str | None:
+        return (a["decided_by"] or self.actor) if a["decider_kind"] == "human" else None
+
+    def _person_answer_lifts(self, c, p: dict, agent_id: str | None, person: str | None, changes: bool) -> None:
+        """A person's different answer to a question of the planner starts a given-up first plan again, as their own
+        start of the planner does. `person` is who answered or changed the answer, None for an agent. No commit."""
+        if autopilot.AUTOPILOT and changes and person \
+                and approvals._agent_role(c, p["id"], agent_id) == "planner" \
+                and p["autonomy"] == "autonomous" and p["current_phase"] == "build" \
+                and not autopilot.planned(c, p["id"]) \
+                and (autopilot.gave_up(c, p["id"], "planning")
+                     or autopilot.tries(c, p["id"], "planning") >= autopilot.TRIES):  # a give-up that is not recorded yet
+            self._uncounted.pop(p["id"], None)
+            autopilot.person_started_planning(c, p["id"], person)
 
     def replan_state(self, c, pid: str) -> dict | None:
         """The replan that runs now (proposal, planner agent, items it changes), read from the database."""
@@ -3004,8 +3028,12 @@ class FlowService:
                 return  # one planner is on its way: it gets the notes at its turn end
             if autopilot.AUTOPILOT:
                 with self.conn() as c:
-                    if self.project(c, pid)["autonomy"] == "autonomous" and autopilot.specs_rejected_out(c, pid):
-                        return  # the lead used up its rejects: no planner starts until a person decides
+                    if self.project(c, pid)["autonomy"] == "autonomous" and (
+                            autopilot.specs_rejected_out(c, pid)  # the lead used up its rejects
+                            or not autopilot.planned(c, pid) and (autopilot.gave_up(c, pid, "planning")
+                                                                  or autopilot.lead_has_question(c, pid)
+                                                                  or autopilot.tries(c, pid, "planning") >= autopilot.TRIES)):
+                        return  # no planner starts until a person, or the lead, decides
             try:
                 started = await self.start_planning(pid, note=text)  # the full context, not only the note
             except GateError as e:
@@ -3292,10 +3320,11 @@ class FlowService:
                    context=pl.get("context") or "", note=a["decision_note"] or "")
         audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "by": by},
                      actor_type="agent" if a["decider_kind"] == "lead" else "human", actor_id=a["decided_by"] or self.actor)
-        c.commit()
-        publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         changes = bool(a["decision_note"]) or \
             (a["status"] == "answered" and answer.strip() != (pl.get("recommendation") or "").strip())
+        self._person_answer_lifts(c, p, a["agent_id"], self._person(a), changes)
+        c.commit()
+        publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         for rid in dict.fromkeys([a["run_id"], *pl.get("folded_runs", [])]):
             if rid:
                 self._later(self._tell_asker, p["id"], rid, a["id"],
@@ -3324,14 +3353,15 @@ class FlowService:
             audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "by": by},
                          actor_type="agent" if a["decider_kind"] == "lead" else "human",
                          actor_id=a["decided_by"] or self.actor)
+        changes = bool(pl.get("number")) and (bool(a["decision_note"]) or po.answer_text(a["answer"]).strip()
+                                              != str(pl.get("suggested_answer") or "").strip())
+        self._person_answer_lifts(c, p, a["agent_id"], self._person(a), changes)
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=ids[-1])
         if pl.get("number") and a["run_id"]:  # one of a batch (moshpit_ask_batch): the run does not wait, tell it
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
                         f"Answer to Q-{pl['number']} ({cut_words(pl['question'], 300, ids[-1])}): "
-                        f"{po.answer_text(a['answer'])}",
-                        bool(a["decision_note"]) or
-                        po.answer_text(a["answer"]).strip() != str(pl.get("suggested_answer") or "").strip())
+                        f"{po.answer_text(a['answer'])}", changes)
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
             text = "\n".join([f"FYI: {audit.words(a['decider_kind'], a['decided_by'], 'the PO')} answered the {role} ({a['id']}). Use it if it touches your document."] +
                               [f"Q: {q}\nA: {ans}" for q, ans in pairs])
@@ -3357,6 +3387,10 @@ class FlowService:
         d = self._add_decision(c, p, old["question"], answer.strip(), by="human", asked_by=old["asked_by"],
                    approval_id=old["approval_id"], context=old["context"], note=note, replaces=did)
         audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note}, actor_id=self.actor)
+        if asked := c.execute("SELECT agent_id FROM approval WHERE project_id = ? AND id = ?",
+                              (pid, old["approval_id"] or "")).fetchone():  # only a person comes here
+            self._person_answer_lifts(c, p, asked["agent_id"], self.actor,
+                                      answer.strip() != old["answer"] or bool(note.strip()))
         c.commit()
         publish(self.bus, pid, "inbox", event="override", decision=d["id"])
         row = c.execute("SELECT run_id, payload FROM approval WHERE project_id = ? AND id = ?", (pid, old["approval_id"] or "")).fetchone()
@@ -3364,7 +3398,8 @@ class FlowService:
             for rid in dict.fromkeys([row["run_id"], *json.loads(row["payload"] or "{}").get("folded_runs", [])]):
                 if rid:
                     self._later(self._tell_asker, pid, rid, old["approval_id"],
-                                f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}")
+                                f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}"
+                                + (f"\nNote: {note.strip()}" if note.strip() else ""))
         return d
 
     @contextlib.contextmanager
@@ -3911,6 +3946,7 @@ class FlowService:
                                    "Not answered" + (f": {note}" if note else "") + ". Go with the suggested answer: "
                                    + str(pl.get("suggested_answer") or ""), by=po.answered_by(a), asked_by=a["agent_id"] or "moshpit", approval_id=a["id"],
                                    note=note)
+            self._person_answer_lifts(c, p, a["agent_id"], self._person(a), bool(note))
             c.commit()
             publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
             self._later(self._tell_asker, a["project_id"], a["run_id"], a["id"],
