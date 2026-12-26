@@ -596,12 +596,18 @@ def test_a_hand_off_wished_for_before_the_key_broke_keeps_no_message_back(env): 
         await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
         lv = env.mgr.live[("demo", "A-01.1")]
         lv.turn_active = True
-        assert await env.mgr.handoff_now("demo", "A-01.1", lambda: "note")
+        told = []
+
+        async def on_switch(new_id, error):
+            told.append((new_id, error))
+
+        assert await env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch)
         await env.mgr.send_message("demo", "A-01.1", "please look at X")
         write(env.mgr.data_dir, "other: {push: oops}\n")
         await env.mgr._on_turn_end(lv, {})
         await env.until(lambda: not lv.outbox)
         assert not lv.handoff_wanted and lv.note_builder is None and env.mgr.lead_runs("demo") == [("demo", "A-01.1")]
+        assert not told  # no failed hand-off is recorded, so the next check asks for it again
         await env.mgr.stop_all()
 
     asyncio.run(go())
