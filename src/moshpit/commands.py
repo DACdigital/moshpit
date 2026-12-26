@@ -390,11 +390,10 @@ def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> boo
 
 def _declined(conn: sqlite3.Connection, project_id: str) -> bool:
     """A person was offered to let this command run unasked and said to keep asking: it is not offered again."""
-    last = conn.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_id = 'test' AND action"
+    last = conn.execute("SELECT action FROM audit_event WHERE project_id = ? AND object_id = 'test' AND action"
                         " IN ('command.adopted', 'command.set', 'command.asking') ORDER BY id DESC LIMIT 1",
                         (project_id,)).fetchone()
-    return bool(last) and last["action"] == "command.asking" \
-        and json.loads(last["detail"]).get("argv") == get(conn, project_id, "test")
+    return bool(last) and last["action"] == "command.asking"
 
 
 def keep_asking(conn: sqlite3.Connection, project_id: str, line: str, by: str) -> None:

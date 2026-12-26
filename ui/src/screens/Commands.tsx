@@ -38,8 +38,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
-// Said before every yes that lets builders run a command on their own.
-const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
+// Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
+// recorded by commands.adopt(..., unasked=True) alone.
+export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
 export function ToCommands({ detail, listed }: { detail?: string; listed: boolean }) {
