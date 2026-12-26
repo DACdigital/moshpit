@@ -6,9 +6,10 @@ import logging
 
 import pytest
 
-from moshpit.flow import plan
+from moshpit.flow import gitio, plan
 from moshpit.flow.gitio import commit_paths, restoring
 from moshpit.gates.errors import GateError
+from moshpit.safe_read import ReadError
 from tests.conftest import run_git
 from tests.test_safe_spec_writers import PLAN, project  # noqa: F401  (project is a fixture)
 
@@ -152,9 +153,16 @@ def test_a_file_changed_during_the_failed_commit_is_left_and_named(repo, conn, p
 
 
 @pytest.mark.usefixtures("repo_hooks_run")
-def test_a_file_that_cannot_be_read_is_named(repo, conn, project, caplog):
+def test_a_file_that_cannot_be_read_is_named(repo, conn, project, caplog, monkeypatch):
     _write(conn, project)
-    (repo / ".moshpit" / "specs" / "R-1.md").chmod(0)  # the changed plan writes over it
+    real = gitio.snapshot
+
+    def snapshot(where, rel):  # a mode that refuses the read would not stop root
+        if rel == ".moshpit/specs/R-1.md":  # the changed plan writes over it
+            raise ReadError("R-1.md cannot be read")
+        return real(where, rel)
+
+    monkeypatch.setattr(gitio, "snapshot", snapshot)
     _break_commits(repo)
     with caplog.at_level(logging.ERROR), pytest.raises(GateError) as e:
         _write(conn, project, _changed())
