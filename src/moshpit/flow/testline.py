@@ -6,7 +6,6 @@ import json
 import re
 import sqlite3
 from pathlib import Path
-from typing import cast
 
 from moshpit import commands, db
 from moshpit.flow import merge
@@ -44,9 +43,9 @@ def named(conn: sqlite3.Connection, pid: str, sha256: str) -> str | None:
                  if p["name"] == "test" and p["sha256"] == sha256 and p["reason"] == commands.ARCHITECT), None)
 
 
-def accept(conn: sqlite3.Connection, project: dict, sha256: str, line: str | None, by: str, unasked: bool) -> list[str]:
-    """Accept the architect's offer `sha256`, or `line` in its place when the person typed another. The caller commits
-    the database."""
+def commit_it(conn: sqlite3.Connection, project: dict, sha256: str, line: str | None, by: str) -> str:
+    """A person accepts the architect's offer `sha256`, or `line` in its place when they typed another: put that line on
+    main. Returns the sha256 of the proposal the caller then adopts, in the same transaction."""
     db.begin_write(conn)
     pid, repo = project["id"], Path(project["repo_path"])
     offered = named(conn, pid, sha256)
@@ -71,7 +70,7 @@ def accept(conn: sqlite3.Connection, project: dict, sha256: str, line: str | Non
         commit = head(repo)
     conn.execute("DELETE FROM repo_command WHERE project_id = ? AND name = 'test'", (pid,))
     commands.note_repo(conn, pid, "test", text, PROJECT_FILE, commit)
-    return cast(list[str], commands.adopt(conn, pid, "test", sha256, by=by, unasked=unasked))  # a command: its argv
+    return sha256
 
 
 def _commit_line(repo: Path, text: str) -> None:
