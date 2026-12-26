@@ -319,3 +319,46 @@ def test_a_failed_time_request_is_shown_and_can_be_tried_again(browser, base_url
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1440], ids=["phone", "laptop", "desktop"])
+def test_a_table_wider_than_the_window_scrolls_inside_itself(browser, base_url, width):
+    ctx = browser.new_context(viewport={"width": width, "height": 800})
+    page = ctx.new_page()
+    name = "W" * 40  # the longest name an agent can have, with no place to break
+
+    def long_names(route):
+        response = route.fetch()
+        data = response.json()
+        for row in data["agents"]:
+            row["agent"]["stage_name"] = name
+        route.fulfill(response=response, json=data)
+
+    def big_numbers(route):
+        response = route.fetch()
+        data = response.json()
+        data["agents"] = [{"agent_id": "A-11", "agent_seconds": 3_600_000, "kinds": {"tests": 3_600_000},
+                           "review_rounds": 12.5, "reviewed_tasks": 4000, "median_task_seconds": 3_600_000,
+                           "tasks_done": 4000, "tokens_in": 9_999_999_999, "tokens_out": 9_999_999_999}]
+        route.fulfill(response=response, json=data)
+
+    try:
+        page.route(lambda url: "/v1/" in url and "/compare" in url, long_names)
+        page.route(lambda url: "/v1/" in url and "/time" in url, big_numbers)
+        page.goto(f"{base_url}#/p/{DEMO_ID}/compare")
+        page.wait_for_selector("table.cmp td:text-is('9,999,999,999 / 9,999,999,999')", state="attached")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        # scrolled to the last column, the name is still on screen and leaves room beside it
+        seen = page.evaluate("""(() => {
+            const table = document.querySelector('table.cmp')
+            const box = table.scrollWidth > table.clientWidth ? table : table.parentElement
+            box.scrollLeft = box.scrollWidth
+            const b = box.getBoundingClientRect(), cell = table.querySelector('tbody td').getBoundingClientRect()
+            const last = table.querySelector('tbody td:last-child').getBoundingClientRect()
+            return {scrolled: box.scrollLeft, left: cell.left - b.left, share: cell.width / b.width,
+                    past: last.right - b.right}
+        })()""")
+        assert seen["scrolled"] > 0 or width == 1440, seen  # with the name wrapped it fits a 1440 px window
+        assert abs(seen["left"]) <= 1 and seen["share"] <= 0.6 and seen["past"] <= 1, seen
+    finally:
+        ctx.close()
