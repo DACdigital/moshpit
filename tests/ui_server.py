@@ -55,9 +55,8 @@ def _drop_connections(server: uvicorn.Server) -> None:
 def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) -> Iterator[str]:
     """Run `app` in a thread and give its base URL; on exit stop it. `sock` is a socket from `bound_socket`.
 
-    A server that does not stop in time is forced to end, its connections dropped, and a warning names the test, the
-    time and the open connections. It fails whoever owns it (a test, or the fixture that keeps it for a module) only
-    when it does not end even then."""
+    A server that a connection keeps from stopping is forced to end and fails whoever owns it: a test, or the fixture
+    that keeps it for a module. So does one that the forced stop does not end. A server that is only slow is a warning."""
     sock = sock or bound_socket()
     base = f"http://127.0.0.1:{sock.getsockname()[1]}"
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
@@ -102,8 +101,8 @@ def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) ->
             said = (
                 f"the test server did not stop within {join_timeout} s {end}: {time.monotonic() - asked:.1f} s in all, "  # noqa: TID251  as above
                 f"{open_connections} connections were open, in {os.environ.get('PYTEST_CURRENT_TEST', 'no test')}.{hint}")
-            if stuck:
+            if open_connections or stuck:
                 raise AssertionError(said)
-            warnings.warn(said, stacklevel=3)  # it has ended, so no later test meets it: name it, fail nothing
+            warnings.warn(said, stacklevel=3)  # only slow, and it has ended: a loaded machine can need longer
     if raised:
         raise AssertionError(f"the test server failed: {raised[0]!r}") from raised[0]
