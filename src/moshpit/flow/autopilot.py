@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from moshpit import audit, db, stops
 from moshpit.flow import discovery
 from moshpit.gates.errors import GateError
-from moshpit.privacy import scrub_paths, short_reason
+from moshpit.privacy import scrub_paths
 
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
@@ -143,7 +143,7 @@ async def _remind(flow: "FlowService", pid: str, role: str, sent: set[str]) -> N
         if isinstance(e, (RunError, GateError)):
             reason = _line(e.message)
         else:
-            reason = short_reason(f"{type(e).__name__}: {e}")
+            reason = f"an unexpected error ({type(e).__name__})"
             flow.step_failed(pid)
         with flow.conn() as c:
             _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": reason})
