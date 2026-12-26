@@ -467,16 +467,16 @@ def cut(conn: sqlite3.Connection, pid: str, role: str) -> bool:
 
 def open_question(conn: sqlite3.Connection, pid: str, role: str) -> tuple[str, str] | None:
     """Who has to answer a question that the role's work waits for ("lead" or "you"), and the line that says so. A
-    question the agent goes on without (not blocking, or sent in a list: it has a number) holds nothing, but the planner of a first plan waits
-    while the lead has one. One that
-    another role asked first holds too, once a run of this role asked the same. It looks at the role, not at the task:
-    right for a role with one piece of work (designer, planner), too wide for the Build crew, where one builder's
-    question would hold every task."""
+    question the agent goes on without (not blocking, or sent in a list: it has a number) holds nothing, but the
+    planner of a first plan waits while the lead has one. One that another role asked first holds too, once a run of
+    this role asked the same. It looks at the role, not at the task: right for a role with one piece of work
+    (designer, planner), too wide for the Build crew, where one builder's question would hold every task."""
     row = conn.execute(
         "SELECT q.mode FROM approval q WHERE q.project_id = ? AND EXISTS (SELECT 1 FROM agent a WHERE"
         " a.project_id = q.project_id AND a.role_id = ? AND (a.id = q.agent_id OR a.id IN (SELECT r.agent_id FROM run r"
         " JOIN json_each(q.payload, '$.folded_runs') f ON f.value = r.id WHERE r.project_id = q.project_id)))"
-        " AND q.status = 'open' AND (q.gate = 'stuck' AND (json_extract(q.payload, '$.number') IS NULL OR q.mode = 'lead' AND ?) OR q.gate = 'question'"
+        " AND q.status = 'open' AND (q.gate = 'stuck' AND (json_extract(q.payload, '$.number') IS NULL"
+        " OR q.mode = 'lead' AND ?) OR q.gate = 'question'"
         " AND json_extract(q.payload, '$.blocking')) ORDER BY q.mode = 'lead', q.rowid LIMIT 1",
         (pid, role, role == "planner" and not planned(conn, pid))).fetchone()  # a first plan waits for the lead's answer
     if not row:
