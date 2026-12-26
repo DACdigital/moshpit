@@ -507,7 +507,9 @@ def test_symlinked_evidence_is_not_copied(tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("s")
     cmd = ["python3", "-c", "import sys, os; print(sys.argv[1]); d = sys.argv[2] + '/test-s1'; os.makedirs(d); "
-           "os.symlink(sys.argv[3], d + '/shot.png'); open(d + '/ok.png', 'w').write('x')", "{item}", "{evidence}", str(secret)]
+           "os.symlink(sys.argv[3], d + '/shot.png'); open(d + '/ok.png', 'w').write('x'); "
+           "open(sys.argv[4], 'w').write('<testsuite><testcase name=\"test_s1\"/></testsuite>')",
+           "{item}", "{evidence}", str(secret), "{results}"]
     spec = {"item": "R-1", "command": cmd, "pid": "demo", "scenarios": [{"id": "S1"}]}
     out = acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
     assert out["ok"] and "R-1" in out["log_tail"]

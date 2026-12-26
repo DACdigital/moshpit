@@ -9,7 +9,8 @@ project.yaml: `acceptance: false` switches the flow off; `acceptance_command` of
 the operator accepted it (moshpit.commands). Without one, moshpit's own DEFAULT_COMMAND runs. Placeholders: {item},
 {results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
 are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test is matched to a scenario by name:
-`test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). Evidence files
+`test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). A scenario passes only
+with a passing result in the file: the exit code alone passes nothing. Evidence files
 (png/jpg screenshots, webm/mp4 videos, *trace*.zip traces) whose path names the scenario are kept.
 
 The run sets MOSHPIT_VIEWPORTS (default "phone,desktop"; project.yaml `acceptance_viewports: [phone, tablet,
@@ -473,8 +474,8 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
                 msg = f"[{viewport_of(bad['name'])}] {msg}"
         elif cases:
             outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
-        elif code == 0:
-            outcome, msg = "pass", ""
+        elif code == 0:  # no result says nothing ran: never a pass
+            outcome, msg = "fail", f"no test result for test_{norm(sc['id'])}: the command must write JUnit XML to {{results}}"
         else:
             outcome, msg = "fail", "the acceptance command failed" + ("" if code is None else f" (exit {code})")
         found.append({"id": sc["id"], "outcome": outcome, "message": msg})

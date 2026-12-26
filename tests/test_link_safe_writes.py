@@ -148,7 +148,8 @@ def evidence_run(tmp_path, command):
     wt, data = tmp_path / "wt", tmp_path / "data"
     wt.mkdir()
     spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}],
-            "command": ["sh", "-c", "printf %s {evidence} > where.txt && mkdir {evidence}/test-s1 && " + command]}
+            "command": ["sh", "-c", "printf %s {evidence} > where.txt && mkdir {evidence}/test-s1 && " + command +
+                        """ && echo '<testsuite><testcase name="test_s1"/></testsuite>' > {results}"""]}
     return acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
 
 
