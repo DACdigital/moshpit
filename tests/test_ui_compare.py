@@ -11,8 +11,9 @@ import pytest
 
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump, wait_for_frame
 from tests.ui_server import serve
+from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -309,16 +310,31 @@ def test_the_time_figures_are_extra_columns(browser, base_url):
 def test_a_failed_time_request_is_shown_and_can_be_tried_again(browser, base_url):
     ctx = browser.new_context(viewport=PHONE)
     page = ctx.new_page()
+    failed = []
+
+    def fails_until_a_click(route):
+        # not until the test takes the route away: a reload on a live event could then succeed and take the button
+        # with it, before it is pressed
+        if route.request.frame.evaluate("window.pressed === true"):
+            route.continue_()
+        else:
+            failed.append(1)
+            route.fulfill(status=500, json={"detail": "boom"})
+
     try:
-        page.route("**/time?*", lambda route: route.fulfill(status=500, json={"detail": "boom"}))
+        page.add_init_script("document.addEventListener('click', () => { window.pressed = true }, true)")
+        page.route("**/time?*", fails_until_a_click)
         page.goto(f"{base_url}#/p/{DEMO_ID}/compare")
         alert = page.get_by_role("alert")
         alert.get_by_text("Could not load the time figures.").wait_for()
-        page.unroute("**/time?*")
+        # the screen loads once more by itself right after it opens: after that one, only the button loads again
+        until(lambda: len(failed) == 2, "the second load by itself", pump=pump(page))
+        wait_for_frame(page)  # the header that lands late pushes the button down
         page.get_by_role("button", name="Try again").click()
         alert.wait_for(state="detached")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
+        close_page(page)
         ctx.close()
 
 
