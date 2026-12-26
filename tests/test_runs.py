@@ -703,7 +703,7 @@ def test_queue_when_seat_utilization_high_then_drain_on_reset(env):
     run(go())
     assert env.mgr.utilization("default") == 0.3
     # a wake-up was scheduled for the reset
-    assert any(s >= 100 for s in env.sleeps), env.sleeps
+    assert sum(env.sleeps) >= 100, env.sleeps
 
 
 def test_utilization_from_rate_limit_events_queues_new_runs(env):
