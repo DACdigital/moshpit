@@ -59,7 +59,7 @@ PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 # background steps that bring Discovery something: while one is there, nothing is reported missing
-ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "_reject_notice")
+ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them

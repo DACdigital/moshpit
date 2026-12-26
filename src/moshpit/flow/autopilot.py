@@ -46,7 +46,7 @@ async def advance(flow: "FlowService", pid: str) -> None:
         with stops.by_moshpit():  # a call made inside a person's request does not pass a stop or a pause
             with flow.conn() as c:
                 _, remind = _discovery_step(flow, c, pid)
-            await _remind(flow, pid, remind)
+            _remind(flow, pid, remind)
             await _design(flow, pid)
 
 
@@ -77,27 +77,32 @@ def _discovery_step(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tup
     return missing, remind
 
 
-async def _remind(flow: "FlowService", pid: str, remind: dict[str, str]) -> None:
-    """Send each role its reminder: to its idle run, else to a new one. The try is stored first."""
-    from moshpit.runs.manager import RunError  # not at import time: the manager imports the gates
-
+def _remind(flow: "FlowService", pid: str, remind: dict[str, str]) -> None:
+    """Send each role its reminder. The try is stored first. The sending can wait, such as for a paused seat, so it is a
+    background step: the lock of the project is free meanwhile, and `step_on_way` keeps the next call from a second one."""
     for role, text in remind.items():
         flow._count_try(pid, f"reminder {db.new_uid()}", f"the {role} was reminded", f"discovery_{role}")
         flow.store_tries(pid)  # raises when it cannot: then nothing goes out
-        try:
-            if role != "lead":
-                await flow._deliver(pid, role, text)
-            else:
-                with flow.conn() as c:  # first: the text names who acts next
-                    _mark_silent(flow, c, pid, False)
-                    text = f"{text}\n{flow.verdict_prompt(c, flow.project(c, pid))}"
-                if await flow._ask_lead(pid, text):
-                    raise GateError(409, "LEAD_BUSY", "the lead did not take the message")
-        except (RunError, GateError) as e:  # the try is used; a later call looks again
-            log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
-            with flow.conn() as c:
-                _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": _line(e.message)})
-                c.commit()
+        if role == "lead":
+            with flow.conn() as c:  # first: the text names who acts next
+                _mark_silent(flow, c, pid, False)
+                text = f"{text}\n{flow.verdict_prompt(c, flow.project(c, pid))}"
+        flow._bg(_send_reminder(flow, pid, role, text), "send reminder", pid)
+
+
+async def _send_reminder(flow: "FlowService", pid: str, role: str, text: str) -> None:
+    """To the idle run of the role, else to a new one."""
+    from moshpit.runs.manager import RunError  # not at import time: the manager imports the gates
+    try:
+        if role != "lead":
+            await flow._deliver(pid, role, text)
+        elif await flow._ask_lead(pid, text):
+            raise GateError(409, "LEAD_BUSY", "the lead did not take the message")
+    except (RunError, GateError) as e:  # the try is used; a later call looks again
+        log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
+        with flow.conn() as c:
+            _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": _line(e.message)})
+            c.commit()
 
 
 def _mark_silent(flow: "FlowService", c: sqlite3.Connection, pid: str, silent: bool) -> None:
