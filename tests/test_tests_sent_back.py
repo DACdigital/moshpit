@@ -167,6 +167,8 @@ def test_red_tests_on_the_merged_code_stop_the_test_task_and_never_go_to_the_tes
     ask(f, "T-2")
     assert f.task("T-2")["status"] == "stuck" and not f.sent
     assert "T-2 is stuck" in f.told[-1] and "merged code" in f.told[-1]
+    f.c.portal.call(lambda: f.c.app.state.flow.retry_review("demo", "T-2", by="lead"))  # as after a new code task
+    assert f.task("T-2")["status"] == "review"
 
 
 def test_a_test_task_that_conflicts_with_main_goes_back_to_merge_it(f):
@@ -298,3 +300,17 @@ def test_the_reviewer_judges_the_tests_against_the_scenarios_not_the_code(f):
         await tools.review_report("approve", "ok", [])
     both_in_review(f, reviewer=reviewer)
     assert "never against the code" in prompts[1] and "never against the code" not in prompts[0]
+
+
+def test_another_agent_is_refused_the_send_back(f):
+    refused = []
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [])
+        try:
+            await tools.tests_send_back("T-2", "wrong")
+        except PermissionError as e:
+            refused.append(str(e))
+    both_in_review(f, reviewer=reviewer)
+    f.until(lambda: len(refused) == 2, "both calls are refused")
+    assert f.task("T-2")["status"] == "review" and not f.sent
