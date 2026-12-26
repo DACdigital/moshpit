@@ -129,7 +129,7 @@ def test_a_gate_raised_again_still_names_the_tests_and_the_steering_files(acc):
     gate = gate_of(f)
     commit_in(folder_of(f, "T-1"), {"conftest.py": "# late\n"}, "more")
     assert merged(f, gate)["code"] == "BRANCH_MOVED"
-    again = f.approvals("merge")[0]["payload"]
+    again = f.until(lambda: f.approvals("merge"), "the new merge card")[0]["payload"]  # raised after the checks
     assert again["tests_with"] == gate["payload"]["tests_with"] and again["test_setup"] == ["conftest.py"]
 
 
@@ -276,7 +276,8 @@ def test_the_card_names_the_files_the_test_branch_changes_outside_the_tests(acc)
     assert gate["payload"]["tests_outside"] == ["helper.py"]
     commit_in(folder_of(f, "T-1"), {"add.py": GOOD_ADD + "# more\n"}, "more")
     assert merged(f, gate)["code"] == "BRANCH_MOVED"
-    assert f.approvals("merge")[0]["payload"]["tests_outside"] == ["helper.py"]
+    again = f.until(lambda: f.approvals("merge"), "the new merge card")[0]["payload"]  # raised after the checks
+    assert again["tests_outside"] == ["helper.py"]
 
 
 def test_tests_merged_during_the_request_are_checked_on_the_new_main(acc, monkeypatch):
