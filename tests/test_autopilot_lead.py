@@ -243,6 +243,16 @@ def test_the_verdict_is_not_asked_of_a_lead_moshpit_gave_up_on(quiet_lead):
     assert [r["action"] for r in said] == ["verdict not asked"]
 
 
+def test_what_is_missing_says_that_the_lead_stopped_not_that_it_did_not_answer(quiet_lead):
+    f = quiet_lead
+    write(f, "UPDATE discovery SET lead_silent = 1")
+    lead_gives_up(f)
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        missing = autopilot.discovery_gate(flow, c, "demo")
+    assert "the lead stopped and was not started again" in missing and "did not answer" not in missing
+
+
 def test_a_proposal_the_given_up_lead_was_not_told_of_is_told_after_a_persons_start(quiet_lead):
     f = quiet_lead
     lead_gives_up(f)
