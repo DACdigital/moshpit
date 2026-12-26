@@ -170,7 +170,7 @@ def test_the_ci_test_call_names_failures_and_prints_no_command_of_a_test(pyteste
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"][job]["steps"]
     script = next(s["run"] for s in steps if "scripts/test.sh" in s.get("run", "")).replace("\\\n", " ")
     call = shlex.split(next(line for line in script.splitlines() if "scripts/test.sh" in line))
-    plugins = [word for flag, word in zip(call, call[1:]) if flag == "-p"]
+    plugins = [word for flag, word in zip(call, call[1:], strict=False) if flag == "-p"]
     assert "tests.failure_annotations" in plugins
     flags = [word for word in call if word.startswith("-rf") or word == "--force-short-summary"]
     monkeypatch.setenv("CI", "true")  # pytest then prints whole messages in its summary
