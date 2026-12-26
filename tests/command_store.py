@@ -6,10 +6,10 @@ import sqlite3
 from moshpit import commands
 
 
-def accept(conn: sqlite3.Connection, pid: str = "demo") -> None:
+def accept(conn: sqlite3.Connection, pid: str = "demo", unasked: bool = False) -> None:
     """Adopt every waiting proposal, as the operator does on the review screen."""
     for p in commands.pending(conn, pid):
-        commands.adopt(conn, pid, p["name"], p["sha256"], by="po")
+        commands.adopt(conn, pid, p["name"], p["sha256"], by="po", unasked=unasked)
     conn.commit()
 
 
