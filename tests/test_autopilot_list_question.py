@@ -341,3 +341,56 @@ def test_a_crash_while_the_lead_has_the_question_is_no_try(lead):
     p.go_on()
     p.quiet()
     assert planners(p.f) == 1 and tries(p.f) == []
+
+
+def asks_each_time(p, path=""):
+    """A planner that asks a new question in every run and writes no plan."""
+    async def planner(client, text, tools):
+        p.told.append((planners(p.f), text))
+        if "Build planning for project" in text:
+            n = planners(p.f)
+            await tools.ask_batch([{"question": f"Question {n}?{path}", "why": "w", "suggested_answer": "a", "kind": "how"}])
+    p.f.script.on["planner"] = planner
+
+
+def run_asked_and_over(p, n):
+    until(lambda: len(two_questions(p)) == n, f"question {n}", wait_s=60)
+    p.quiet()
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == n  # no start while the answer is open
+    return two_questions(p)[-1]
+
+
+def test_a_planner_that_asks_a_new_question_each_time_is_given_up_after_six_runs(lead):
+    p = lead
+    asks_each_time(p, " See /home/someone/notes.txt")
+    p.start()
+    for n in range(1, 7):
+        last = run_asked_and_over(p, n)
+        assert len(tries(p.f)) == max(0, n - 3) and not p.stands()
+        decides(p, "lead", "b", last)
+        p.go_on()
+    p.given_up()
+    assert planners(p.f) == 6
+    assert len(rows(p.f, "autopilot waited for the lead")) == 3
+    detail = card(p.f)["detail"]
+    assert card(p.f)["title"] == "moshpit stopped trying"
+    assert "no plan in 6 runs" in detail and "Q-6 Question 6?" in detail and "/home/someone" not in detail
+
+    p.f.ok(p.f.post("/planning/start"), 201)  # a person's start: three runs are free again
+    run_asked_and_over(p, 7)
+    assert len(tries(p.f)) == 3 and len(rows(p.f, "autopilot waited for the lead")) == 4
+
+
+def test_a_cleared_give_up_frees_three_runs_again(lead):
+    p = lead
+    asks_each_time(p)
+    with p.f.c.app.state.flow.conn() as c:
+        for i in range(3):
+            autopilot.try_failed(c, "demo", "planning", f"A-02.{90 + i}", "the run failed")
+        autopilot.person_started_planning(c, "demo", "alex")
+        c.commit()
+    p.start()
+    run_asked_and_over(p, 1)
+    assert len(rows(p.f, "autopilot waited for the lead")) == 1 and len(tries(p.f)) == 3

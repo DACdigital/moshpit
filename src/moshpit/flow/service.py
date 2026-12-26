@@ -1219,8 +1219,7 @@ class FlowService:
             if p["autonomy"] != "autonomous" or p["current_phase"] != "build":
                 return False
             planned = autopilot.planned(c, pid)
-            waits = autopilot.lead_has_question(c, pid)
-        if not planned and not waits:  # waiting for the lead is no failed try
+        if not planned:
             why = "with an error" if failed else "with its question still open" if asking else "without a plan"
             self._count_try(pid, run_id, f"the planner's turn ended {why}", "planning")
         self._later(self._stop_idle_run, pid, run_id)
@@ -1241,7 +1240,7 @@ class FlowService:
                             " AND a.id = ? AND p.autonomy = 'autonomous'", (pid, agent_id)).fetchone()
             role = row and row["role_id"]
             step = "design" if role == "designer" else None
-            if role == "planner" and not autopilot.planned(c, pid) and not autopilot.lead_has_question(c, pid):
+            if role == "planner" and not autopilot.planned(c, pid):  # with a plan there is no step to count for
                 step = "planning"
         if step:
             self._count_try(pid, run_id, reason, step)
@@ -2982,7 +2981,8 @@ class FlowService:
                     if self.project(c, pid)["autonomy"] == "autonomous" and (
                             autopilot.specs_rejected_out(c, pid)  # the lead used up its rejects
                             or not autopilot.planned(c, pid) and (autopilot.gave_up(c, pid, "planning")
-                                                                  or autopilot.lead_has_question(c, pid))):
+                                                                  or autopilot.lead_has_question(c, pid)
+                                                                  or autopilot.tries(c, pid, "planning") >= autopilot.TRIES)):
                         return  # no planner starts until a person, or the lead, decides
             try:
                 started = await self.start_planning(pid, note=text)  # the full context, not only the note
