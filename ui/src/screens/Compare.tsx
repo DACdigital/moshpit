@@ -84,6 +84,7 @@ export default function Compare() {
                 <div className="row"><button className="btn btn-line btn-sm" onClick={time.reload}>Try again</button></div>
               </div>
             )}
+            <div className="cmp-box">
             <table className="t cmp">
               <thead>
                 <tr><th>Agent</th>{COLS.map((c) => <th key={c.key} className="num">{c.label}</th>)}
@@ -93,7 +94,7 @@ export default function Compare() {
                 {d.agents.map((r) => (
                   <tr key={r.agent.id}>
                     <td>
-                      <span className="row" style={{ gap: 8 }}>
+                      <span className="row who" style={{ gap: 8 }}>
                         <Avatar spec={specFor(roleObj(d.role), r.agent)} size={28} />
                         <b>{r.agent.stage_name}</b>
                         <RoleTag role={roleObj(d.role)} label={roleObj(d.role)?.label ?? d.role} bare />
@@ -117,6 +118,7 @@ export default function Compare() {
                 ))}
               </tbody>
             </table>
+            </div>
             <p className="sub">Median task time counts every agent who worked on a task; Done counts the assigned agent.</p>
           </>
         )}
