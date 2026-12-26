@@ -31,6 +31,9 @@ def _title(point: str, action: dict, action_str: str | None) -> str:
         return "Approve the spec (plan)"
     if point == "risky":
         title = f"Allow {action_str or 'a tool call'}"
+        if rule := action.get("asked_by"):  # it is the accepted test command: say why it is asked all the same
+            end = f" (asked by {rule})"
+            return f"{title[:200 - len(end)]}{end}"
         if action.get("tool") == NETWORK_TOOL and len(title) > 200:  # the end of a host name says who owns it
             return f"{title[:99]}...{title[-98:]}"
         return title[:200]

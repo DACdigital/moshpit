@@ -26,6 +26,11 @@ class Remove(BaseModel):
 class Adopt(BaseModel):
     name: str
     sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")  # of the proposal text the operator was shown
+    unasked: bool = False  # the page said that builders then run the command without asking
+
+
+class Unasked(BaseModel):
+    line: str  # the command the operator was shown
 
 
 def _error(status: int, code: str, message: str, hint: str = "") -> JSONResponse:
@@ -77,7 +82,16 @@ def _change(pid: str, name: str, request: Request,
 def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
     return _change(pid, body.name, request, lambda conn: {
         "name": body.name, "value" if body.name in commands.SETTINGS else "argv":
-        commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor)})
+        commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor, unasked=body.unasked)})
+
+
+@router.post("/unasked", response_model=None)
+def unasked(pid: str, body: Unasked, request: Request) -> dict | JSONResponse:
+    """Let builders run the accepted test command without asking."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.allow_unasked(conn, pid, body.line, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
 
 
 @router.post("/remove", response_model=None)

@@ -125,7 +125,10 @@ def calls(f, tool_input, before=None, early=None, first=(), tool="Bash", unasked
         yield result_msg()
 
     with f.c.app.state.flow.conn() as c:
-        accept(c, unasked=unasked)
+        accept(c)
+        if unasked:  # the fixture's project has its command accepted already: a person allows it
+            commands.allow_unasked(c, "demo", LINE, by="po")
+            c.commit()
     tid = f.plan_and_approve_specs()[0]
     f.sdk.behavior = builder
     if early:
@@ -265,3 +268,12 @@ def test_a_rule_that_somebody_wrote_is_asked_and_named(build_flow, written_rule,
 def test_an_unmarked_accept_raises_a_card(build_flow):  # noqa: F811
     _, cards = calls(build_flow, {"command": LINE}, unasked=False)
     until(cards, "a card")
+
+
+@pytest.mark.parametrize("autonomy", ["supervised", "autonomous"])
+def test_nobody_is_asked_person_or_lead(build_flow, autonomy):  # noqa: F811
+    """In an autonomous project the single runs went to the lead for the autonomy, not for a written rule."""
+    f = build_flow
+    answer, cards = calls(f, {"command": LINE}, written("UPDATE project SET autonomy = ?", autonomy))
+    until(lambda: answer, "answered")
+    assert isinstance(answer[0], PermissionResultAllow) and not cards()

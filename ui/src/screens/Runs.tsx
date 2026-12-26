@@ -232,6 +232,7 @@ function line(e: RunEvent): string {
       return JSON.stringify(p).slice(0, 400)
     }
     case 'permission_request':
+      if (p.asked_by) return `${p.input?.command}: the accepted test command, asked because of ${p.asked_by}`
       if (!p.accepted_test) return JSON.stringify(p).slice(0, 400)
       return `${p.input?.command}: ran without a card, it is the accepted test command`
     case 'turn_end': return `turn ended${p.reason ? `: ${p.reason}` : ''}`
