@@ -78,12 +78,13 @@ def test_a_server_kept_busy_by_a_connection_fails_its_owner_and_is_stopped():
     said = r"did not stop within 1 s and was then forced to: .* 1 connections were open, in .*kept_busy"
     app = FastAPI()
     app.get("/stream")(lambda: StreamingResponse(forever()))
-    with socket.socket() as reader, pytest.raises(AssertionError, match=said), serve(app, join_timeout=1) as base:
-        reader.settimeout(10)
-        reader.connect(("127.0.0.1", int(base.rsplit(":", 1)[1])))
-        reader.sendall(b"GET /stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        assert reader.recv(10)
-    assert asyncio.run(seven()) == 7  # no server is left for the check in conftest to find
+    with socket.socket() as reader:  # stays open to the end: the server has to end without its help
+        with pytest.raises(AssertionError, match=said), serve(app, join_timeout=1) as base:
+            reader.settimeout(10)
+            reader.connect(("127.0.0.1", int(base.rsplit(":", 1)[1])))
+            reader.sendall(b"GET /stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            assert reader.recv(10)
+        assert asyncio.run(seven()) == 7  # no server is left for the check in conftest to find
 
 
 def test_a_server_that_is_only_slow_to_stop_is_a_warning(monkeypatch):

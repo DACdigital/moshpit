@@ -39,6 +39,18 @@ class _Errors(logging.Handler):
         self.messages.append(record.getMessage())
 
 
+def _drop_connections(server: uvicorn.Server) -> None:
+    """Close every connection of a running server, on the server's own loop."""
+
+    def drop() -> None:
+        for connection in list(server.server_state.connections):
+            connection.transport.abort()
+
+    with contextlib.suppress(RuntimeError):  # the loop closed in the meantime: nothing is left to drop
+        for listener in getattr(server, "servers", []):
+            listener.get_loop().call_soon_threadsafe(drop)
+
+
 @contextlib.contextmanager
 def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) -> Iterator[str]:
     """Run `app` in a thread and give its base URL; on exit stop it. `sock` is a socket from `bound_socket`.
@@ -78,6 +90,7 @@ def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) ->
         if left:  # something keeps it serving: end it here, or a later test meets it
             open_connections = len(server.server_state.connections)
             server.force_exit = True
+            _drop_connections(server)  # force_exit alone leaves the server waiting for its clients to leave
             thread.join(join_timeout)
         if not thread.is_alive():
             sock.close()
