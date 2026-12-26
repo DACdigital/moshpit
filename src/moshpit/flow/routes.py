@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+from dataclasses import asdict
 from typing import BinaryIO, Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -11,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, session_import, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
@@ -155,6 +156,17 @@ def override_decision(pid: str, did: str, body: Override, request: Request, c: s
     """The PO replaces an answer; the old one stays in the file, marked replaced."""
     _proj(request, c, pid)
     return _flow(request).override_decision(c, pid, did, body.answer, body.note)
+
+
+@router.get("/discovery/sessions")
+def list_sessions(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """The person's Claude Code sessions of this project that can be imported: metadata only, never content.
+    Errors: FOREIGN_HOST, FOREIGN_ORIGIN (the request does not come from moshpit's own page)."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    p = _proj(request, c, pid)
+    return {"items": [asdict(s) for s in session_import.listed_sessions(c, p)]}
 
 
 @router.get("/discovery/sources")
