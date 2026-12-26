@@ -256,12 +256,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
         held_up = acceptance.person_needed(conn, p)
 
-        def scenarios_card():
+        def scenarios_card(held_up: dict):
             a, w = act("stuck", held_up["title"], held_up["detail"], "home", "Open")
             return a | {"retry_item": held_up["retry_item"]}, w
 
         if held_up and held_up["merge_waits"]:  # before the other work: until a task is built it comes after it
-            return scenarios_card()
+            return scenarios_card(held_up)
         if auto:
             screen = "home" if phase == "build" else phase
             out = phase == "build" and autopilot.specs_rejected_out(conn, pid)
@@ -369,7 +369,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 a["retry_task"] = s["id"]
             return a, w
         if held_up:
-            return scenarios_card()
+            return scenarios_card(held_up)
         if p["autonomy"] == "autonomous" and (n := conn.execute(
                 "SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'spec' AND"
                 " mode = 'lead'", (pid,)).fetchone()[0]):
