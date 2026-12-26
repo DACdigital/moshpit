@@ -104,7 +104,8 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | No
     waiting = set(acceptance.waiting_tasks(c, pid)) if acceptance.command_wait(c, project) else set()
     # reviewed tests that merge after the code wait on purpose; the code tasks have their own rows
     waiting |= {t["id"] for t in acceptance.tests_in_review(c, project)
-                if acceptance.merge_wait(c, project, t) and acceptance.reviewed_commit(c, project, t["id"])}
+                if acceptance.merge_wait(c, project, t) and acceptance.reviewed_commit(c, project, t["id"])
+                and c.execute(acceptance.OPEN_BUILDER, (pid, t["item_id"])).fetchone()}
     gated = {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND "
                                      "task_id IS NOT NULL", (pid,))}
     out = []

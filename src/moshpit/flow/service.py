@@ -2029,7 +2029,7 @@ class FlowService:
             if stops.stopped_at(c, pid):
                 return out
             for t in acceptance.tests_in_review(c, p):
-                if t["id"] in busy or not reviewed.approved(c, pid, t["id"]):
+                if t["id"] in busy or stops.work_stopped_at(c, pid, t["id"]) or not reviewed.approved(c, pid, t["id"]):
                     continue
                 try:
                     self._take_over(c, p, t["id"], gone_ok=True)
@@ -2540,7 +2540,9 @@ class FlowService:
         pid, key, kind, p = row["project_id"], row["task_id"], row["kind"], row["payload"]
         try:
             if kind == "review":
-                if self._approved(pid, key):  # queued before its approval, or by the stalled pass
+                # queued before its approval, or by the stalled pass. Tests with an unread commit need the reviewer: the
+                # review step would be refused again, park again and wake this drain without end
+                if self._approved(pid, key) and self._review_stands(pid, key):
                     self._spawn(self._retry_step(pid, key, person=False))
                 else:
                     await self.start_review(pid, key)
