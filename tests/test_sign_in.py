@@ -99,7 +99,7 @@ def test_a_run_says_where_the_command_is_and_the_terminal_shows_it_once(env, cap
     async def go():
         for n, told in enumerate([1, 1, 1, 2], start=1):  # once, not again, signed in, signed out again
             await env.mgr.start_run("demo", "A-05", env.task())
-            await env.until(lambda n=n: env.run(f"A-05.{n}")["status"] in ("failed", "completed", "done"))
+            await env.until(lambda n=n: env.run(f"A-05.{n}")["status"] in ("failed", "finished"))
             assert len(shown()) == told, n
 
     with caplog.at_level(logging.WARNING):
