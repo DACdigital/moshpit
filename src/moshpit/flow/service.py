@@ -592,8 +592,14 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
         return None
 
+    def _new_crew_round(self, c, p: dict, by: tuple[str, str] | None = None, **note: str) -> None:
+        """`by` None: the person at the screen."""
+        if autopilot.AUTOPILOT and p["autonomy"] == "autonomous":
+            autopilot.new_crew_round(c, p["id"], by or ("human", self.actor), **note)
+
     async def discovery_message(self, pid: str, text: str, to: str | None = None,
-                                replaces: str | None = None, *, person: bool = False) -> dict:
+                                replaces: str | None = None, *, person: bool = False,
+                                by: tuple[str, str] | None = None) -> dict:
         """A human chat message for the analyst, the architect or both. The first message starts their runs.
         `replaces` is the chat item this one is sent again for: its "not delivered" marks move here.
         `person`: it comes from moshpit's own pages, not from a program."""
@@ -607,6 +613,11 @@ class FlowService:
             prompts = {r: self.discovery_prompt(c, p, r, text) for r in roles if not live[r]}
             if discovery.state(c, p)["stage"] == "not_started":
                 discovery.set_state(c, p, self.bus, stage="working")
+            # after a give-up, a role that still owes something gets that along with the person's text
+            todo = (autopilot._owed(self, c, p, discovery.state(c, p)) if autopilot.AUTOPILOT
+                    and p["autonomy"] == "autonomous" and autopilot.gave_up(c, pid, "discovery_gate") else {})
+        add = {r: f"\n\n{todo[r]}" if r in todo else "" for r in roles}
+        prompts = {r: prompt + add[r] for r, prompt in prompts.items()}
         mid = db.new_uid()
         run_ids: dict[str, str] = {}
         failed: dict[str, GateError] = {}
@@ -615,7 +626,7 @@ class FlowService:
             running = live[r]
             if running:
                 run_ids[r] = running
-                self._chat_send(pid, r, text, f"{mid}/{r}", person=person)
+                self._chat_send(pid, r, text + add[r], f"{mid}/{r}", person=person)
                 continue
             try:
                 run_ids[r] = (await self._start(pid, r, prompts[r], f"{mid}/{r}"))["id"]
@@ -630,6 +641,10 @@ class FlowService:
                               **({"replaces": replaces} if replaces else {}), **({"person": True} if person else {}))
             audit.record(c, pid, "sent discovery message", "run", first,
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
+            self._new_crew_round(c, p, by)
+            # after the lead's last reject the reason stands, and the lead was told once
+            if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and not autopilot.rejected_out(c, pid):
+                autopilot.clear(c, pid, "discovery_gate")
             c.commit()
         return {"started": started, "run_ids": run_ids,
                 **({"failed": {r: clean_error(e, p["repo_path"]) for r, e in failed.items()}} if failed else {})}
@@ -945,6 +960,7 @@ class FlowService:
                 note = scrub_paths("\n".join([v["summary"], *(f"- {t}" for t in v["tradeoffs"])]))[:discovery.NOTE_MAX]
                 audit.record(c, pid, "opened fix round", "discovery", pid, {"round": n, "note": note},
                              actor_type="agent", actor_id=agent_id)
+                self._new_crew_round(c, p, ("agent", agent_id), note=note)
                 opened.append((n, note))
                 return {"stage": "working", "ba_ready": False, "architect_ready": False,
                         "ba_challenged": False, "architect_challenged": False}
@@ -1027,6 +1043,7 @@ class FlowService:
             raise GateError(409, "NOT_STARTED", "Discovery has not started")
         audit.record(c, pid, "sent back discovery", "discovery", pid, {"note": note[:2000]}, actor_id=self.actor)
         autopilot.clear(c, pid, "discovery_gate")
+        self._new_crew_round(c, p, note=note[:2000])
         gate = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
                          " AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone()
         if gate:  # it stays open, and there is no ready verdict behind it any more
@@ -1052,6 +1069,7 @@ class FlowService:
             with audit.approved(None, None):  # the person's own act, not a step that follows it
                 audit.record(c, p["id"], "sent back discovery", "discovery", p["id"],
                              {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
+        self._new_crew_round(c, p, note=(a.get("decision_note") or "")[:2000])
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
         if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and autopilot.rejected_out(c, p["id"]):
@@ -1949,6 +1967,16 @@ class FlowService:
                          actor_id="moshpit")
             c.commit()
         await self._tell_lead_stuck(pid, tid, "its build could not start", reason.rstrip(".") + ".", "BUILD_START_FAILED")
+
+    async def run_silent(self, pid: str, tid: str, reason: str) -> None:
+        """The run manager stopped a task's run that had no sign of life and marked the task stuck: the audit row and
+        one notice to the lead."""
+        reason = _stuck_cause_text(reason)
+        with self.conn() as c:
+            audit.record(c, pid, "stopped a silent run", "task", tid, {"message": reason}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+        await self._tell_lead_stuck(pid, tid, "its run was stopped", reason.rstrip(".") + ".", "RUN_SILENT")
 
     async def tell_lead_of_boot_stuck(self) -> None:
         """Tasks the run manager marked stuck at server start (a queued start was lost in the restart): tell the lead."""
