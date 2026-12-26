@@ -44,7 +44,7 @@ def test_a_decision_of_the_person_is_a_source(flow, status):
 
 
 @pytest.mark.parametrize("status, decider", [
-    ("approved", "lead"), ("approved", "auto"), ("approved", "reviewer"), ("approved", "mcp"), ("reversed", "lead"),
+    ("approved", "lead"), ("answered", "lead"), ("approved", "auto"), ("approved", "reviewer"), ("approved", "mcp"), ("reversed", "lead"),
     ("rejected", "human"), ("withdrawn", "human"), ("open", None)])
 def test_what_the_person_did_not_decide_is_no_source(flow, status, decider):
     aid = the_persons_gate(flow)
@@ -56,6 +56,39 @@ def test_what_the_person_did_not_decide_is_no_source(flow, status, decider):
 
     assert e.value.code == "NOT_A_SOURCE"
     assert scope(flow) == before
+
+
+def answered_by_the_person(f):
+    """(approval, decision) of a question that the person answered."""
+    out = f.c.app.state.flow.ask_po("demo", "A-01", "A-01.1", None, "lead", "Which output format?", "", ["text", "JSON"],
+                                    "text", False, None)
+    aid = out["approval"]["id"]
+    f.ok(f.post(f"/approvals/{aid}/decide", {"outcome": "answer", "answer": "text"}))
+    return aid, f.get("/decisions").json()["items"][0]["id"]
+
+
+@pytest.mark.parametrize("decider", ["human", "lead"])
+def test_an_answer_that_was_replaced_later_is_no_source(flow, decider):
+    aid, did = answered_by_the_person(flow)
+    before = scope(flow)
+    flow.ok(flow.post(f"/decisions/{did}/override", {"answer": "JSON"}), 201)
+    stored_as(flow, aid, "answered", decider)  # who gave the first answer does not matter once it is replaced
+
+    with pytest.raises(GateError) as e:
+        amend(flow, aid)
+
+    assert e.value.code == "ANSWER_REPLACED"
+    assert "moshpit_ask_po" in e.value.message
+    assert scope(flow) == before
+
+
+def test_an_answer_of_the_person_that_stands_is_a_source_beside_a_replaced_one(flow):
+    first, did = answered_by_the_person(flow)
+    flow.ok(flow.post(f"/decisions/{did}/override", {"answer": "JSON"}), 201)
+
+    amend(flow, the_persons_gate(flow))
+
+    assert scope(flow) == NEW
 
 
 def copy_row(c, table, where, **changed):
