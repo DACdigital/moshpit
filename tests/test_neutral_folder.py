@@ -116,11 +116,10 @@ def test_the_plane_server(project, tmp_path):
     assert_neutral(seen.read_text(), project)
 
 
-@pytest.mark.parametrize("entry", ["absolute", "relative"])
-def test_auth_status(project, tmp_path, monkeypatch, entry):
-    bin_dir = tmp_path / "bin" if entry == "absolute" else project / "bin"
-    fake_program(bin_dir, "claude", '{"loggedIn": true}')
-    monkeypatch.setenv("PATH", f"{bin_dir if entry == 'absolute' else 'bin'}:/usr/bin:/bin")
+def test_auth_status(project, tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    exe = fake_program(bin_dir, "claude", '{"loggedIn": true}')
+    monkeypatch.setattr(claude, "resolve_cli", lambda: str(exe))
     assert asyncio.run(claude.ClaudeAdapter().check(None)).ok
     assert_neutral((bin_dir / "claude.cwd").read_text(), project)
 

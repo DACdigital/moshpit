@@ -1,0 +1,121 @@
+"""The sign-in check asks the CLI that the runs use, and a person who is not signed in learns how to do it: the page says
+where to look, the server's terminal shows the command. The CLIs are fake."""
+
+import asyncio
+import logging
+import shlex
+
+import pytest
+
+from moshpit.workers import claude
+from moshpit.workers.base import AuthStatus, Seat
+from tests.test_neutral_folder import fake_program
+from tests.test_runs import env, finish_behavior  # noqa: F401  (env is a fixture)
+
+NO = '{"loggedIn": false, "authMethod": "none"}'
+YES = '{"loggedIn": true, "authMethod": "claude.ai"}'
+SAYS = "not signed in. The terminal of the moshpit server shows the command to sign in; then try again"
+
+
+@pytest.fixture
+def cli(tmp_path, monkeypatch):
+    """The CLI of the runs, in a folder that is not on PATH."""
+    def make(says):
+        exe = fake_program(tmp_path / "of the runs", "claude", says)
+        monkeypatch.setattr(claude, "resolve_cli", lambda: str(exe))
+        return exe
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return make
+
+
+def check(seat=None) -> AuthStatus:
+    return asyncio.run(claude.ClaudeAdapter().check(seat))
+
+
+def test_the_check_needs_no_claude_on_the_path(cli):
+    cli(YES)
+    assert check().ok
+
+
+@pytest.mark.parametrize(("runs", "path"), [(YES, NO), (NO, YES)], ids=["runs signed in", "path signed in"])
+def test_another_claude_on_the_path_is_not_asked(cli, tmp_path, monkeypatch, runs, path):
+    cli(runs)
+    fake_program(tmp_path / "bin", "claude", path)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    assert check().ok is (runs == YES)
+    assert not (tmp_path / "bin" / "claude.args").exists()
+
+
+@pytest.mark.parametrize("own_folder", [True, False])
+def test_the_command_to_sign_in_can_be_pasted_into_a_shell(cli, tmp_path, own_folder):
+    exe, folder = cli(NO), str(tmp_path / "it's a seat")
+    st = check(Seat("s1", folder if own_folder else None))
+    assert not st.ok and st.detail == SAYS and str(tmp_path) not in st.detail
+    assert shlex.split(st.sign_in) == [*([f"CLAUDE_CONFIG_DIR={folder}"] if own_folder else []), str(exe), "auth", "login"]
+    assert "s1" not in st.sign_in
+
+
+def test_the_command_names_the_config_folder_of_the_server_when_the_seat_has_none(cli, monkeypatch):
+    cli(NO)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/srv/claude")
+    assert check().sign_in.startswith("CLAUDE_CONFIG_DIR=/srv/claude ")
+
+
+def missing(monkeypatch):
+    monkeypatch.setattr(claude, "resolve_cli", lambda: "/no/such/claude")
+
+
+def not_found(monkeypatch):
+    def refuse():
+        raise RuntimeError("the claude CLI was not found")
+    monkeypatch.setattr(claude, "resolve_cli", refuse)
+
+
+@pytest.mark.parametrize("wrong", ["", "[]", missing, not_found])
+def test_a_check_with_no_answer_says_so(cli, monkeypatch, wrong):
+    cli(wrong if isinstance(wrong, str) else "")
+    if not isinstance(wrong, str):
+        wrong(monkeypatch)
+    st = check()
+    assert not st.ok and st.detail.strip() and "/no/such" not in st.detail and not st.sign_in
+
+
+# what a run says ---------------------------------------------------------------------------------------------------
+
+def test_a_run_says_where_the_command_is_and_the_terminal_shows_it_once(env, caplog):  # noqa: F811
+    signed_out = AuthStatus(False, None, SAYS, sign_in="'/a b/claude' auth login")
+    answers = [signed_out, signed_out, AuthStatus(True, "claude.ai"), signed_out]
+    env.sdk.behavior = finish_behavior()
+
+    async def auth(seat):
+        return answers.pop(0)
+
+    env.mgr.adapter.check = auth
+
+    def shown():
+        return [r.getMessage() for r in caplog.records if "auth login" in r.getMessage()]
+
+    async def go():
+        for n, told in enumerate([1, 1, 1, 2], start=1):  # once, not again, signed in, signed out again
+            await env.mgr.start_run("demo", "A-05", env.task())
+            await env.until(lambda n=n: env.run(f"A-05.{n}")["status"] in ("failed", "completed", "done"))
+            assert len(shown()) == told, n
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(go())
+    assert "'/a b/claude' auth login" in shown()[0]
+    assert env.events("A-05.1", "error")[0]["message"] == f"seat login failed: {SAYS}"
+
+
+def test_a_run_never_ends_with_an_empty_reason(env):  # noqa: F811
+    async def bad(seat):
+        return AuthStatus(False, None, " ")
+
+    env.mgr.adapter.check = bad
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", env.task())
+
+    asyncio.run(go())
+    assert env.events("A-05.1", "error")[0]["message"].removeprefix("seat login failed:").strip()
