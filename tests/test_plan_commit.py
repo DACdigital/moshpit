@@ -35,7 +35,7 @@ def _changed() -> dict:
     items = doc["milestones"][0]["items"]
     items[0]["spec"] += "\nAnd it says why."
     new = {**copy.deepcopy(items[0]), "id": "R-9", "title": "New"}
-    new["tasks"] = [{**new["tasks"][0], "title": "A new one"}]
+    new["tasks"] = [{"title": "A new one", "owns": ["new.py"]}]
     items.append(new)
     return doc
 
