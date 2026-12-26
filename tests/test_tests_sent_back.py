@@ -10,11 +10,12 @@ import pytest
 
 from moshpit import stops
 from moshpit.flow import acceptance, next_action
+from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 from moshpit.workers.mcp import build_tools, tool_names
 from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.raised_gates import open_gate
-from tests.test_acceptance import acc, approve_all, to_scenario_gate, waive  # noqa: F401 - acc is a fixture
+from tests.test_acceptance import acc, approve_all, to_scenario_gate, waive, writes_tests  # noqa: F401 - acc is a fixture
 from tests.test_judged_together import OUTCOMES, PASSING, both_in_review, folder_of, gate_of, merged, reviewed
 
 RED = {"S1": "pass", "S2": "fail"}
@@ -339,11 +340,41 @@ def test_the_lead_sends_wrong_tests_back_with_a_reason_in_the_audit_log(f, state
     assert (row["actor_type"], row["actor_id"]) == ("agent", "A-01") and "S2 asks for 4" in row["detail"]
 
 
+async def writes_once(client, text, tools):
+    """The test-agent writes the tests; sent back, it calls done without a new commit."""
+    if (Path(client.options.cwd) / OUTCOMES).exists():
+        await tools.done("the tests are right", [])
+    else:
+        await writes_tests(PASSING)(client, text, tools)
+
+
+@pytest.mark.parametrize("state", ["in review", "red on the merged code"])
+def test_tests_the_lead_sent_back_need_a_new_review_even_without_a_new_commit(f, state):
+    waits = []
+
+    async def reviewer(client, text, tools):
+        if "Review task T-2" in text:
+            with f.c.app.state.flow.conn() as c:
+                waits.append(acceptance.merge_wait(c, f.c.app.state.flow.project(c, "demo"), tasks.get(c, "demo", "T-1")))
+        await tools.review_report("approve", "ok", [])
+    both_in_review(f, reviewer=reviewer, tester=writes_once)
+    if state != "in review":
+        assert merged(f, gate_of(f))["outcome"] == "merged"
+        commit_in(f.repo, {"fake_accept.py": "raise SystemExit(1)\n"}, "main is red")
+        ask(f, "T-2")
+    f.real = True
+    lead_sends(f)
+    f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2, "the new review of T-2")
+    if state == "in review":
+        assert "acceptance tests not written yet" in waits[1]  # the code waits for the new review
+
+
 def test_the_fourth_send_back_by_the_lead_goes_to_a_person(f):
-    both_in_review(f)
-    for _ in range(3):
+    both_in_review(f, tester=writes_once)
+    f.real = True
+    for n in range(3):
         lead_sends(f)
-        in_review_again(f, "T-2")
+        f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == n + 2, "the new review of T-2")  # noqa: B023
     assert "a person decides" in lead_sends(f)
     assert f.task("T-2")["status"] == "stuck" and len(f.sent) == 3
     assert refusal(f) == "TESTS_NOT_IN_REVIEW"
