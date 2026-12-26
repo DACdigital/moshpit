@@ -186,8 +186,8 @@ def time_statistics(pid: str, period: Literal["24h", "7d", "30d", "all"] = "all"
     }
 
 
-_TASK_PARTS = ("building", "review_wait", "review", "fixes", "person", "crew_paused", "server_stopped", "unknown")
-_APART = {"wait_person": "person", "crew_paused": "crew_paused", "server_stopped": "server_stopped"}
+_TASK_PARTS = ("building", "review_wait", "review", "fixes", "limit", "person", "crew_paused", "server_stopped", "unknown")
+_APART = {"wait_limit": "limit", "wait_person": "person", "crew_paused": "crew_paused", "server_stopped": "server_stopped"}
 _PHASE = {"first_build": "building", "fixes": "fixes", "review": "review"}
 
 

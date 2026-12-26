@@ -4,7 +4,7 @@ import { Guard } from '../ui'
 import { duration } from './Time'
 
 const PARTS: [string, string][] = [['building', 'Building'], ['review_wait', 'Waiting for review'], ['review', 'Review'], ['fixes', 'Fixes']]
-const APART: [string, string][] = [['person', 'Waiting for a person'], ['crew_paused', 'Crew paused'], ['server_stopped', 'Server stopped'], ['unknown', 'Not known']]
+const APART: [string, string][] = [['limit', 'Waiting for the limit'], ['person', 'Waiting for a person'], ['crew_paused', 'Crew paused'], ['server_stopped', 'Server stopped'], ['unknown', 'Not known']]
 const HEAD = { merged: 'Start to merge', open: 'Since the start, still open', end_unknown: 'Start to merge: not known' }
 
 /** Where one task's time went. */
@@ -28,6 +28,7 @@ export function TaskTime({ pid, tid, tick }: { pid: string; tid: string; tick: n
             <table className="t" aria-label="Task time">
               <tbody>{rows(PARTS)}{rows(APART)}</tbody>
             </table>
+            <p className="sub">Within a run, idle time and waiting for the lead or CI count as part of that run.</p>
             <p className="sub">Waiting for review may include time the server was not running: a stop between runs is not recorded.</p>
           </>
         )}

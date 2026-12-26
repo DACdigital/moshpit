@@ -45,7 +45,7 @@ def two_rounds(c, merged=True):
     add(c, "review", uid="v1", task_id="T-1", verdict="changes", created_at=at(200))
     status(c, "T-1", 210, "review", "building")  # after the verdict: not a wait for review
     run(c, "B.2", "A-05", 220, 300, "T-1")
-    segments(c, "B.2", (220, 300, "commands"))
+    segments(c, "B.2", (220, 280, "commands"), (280, 300, "wait_limit"))
     status(c, "T-1", 300, "building", "review")
     add(c, "review", uid="v2", task_id="T-1", verdict="approve", created_at=at(330))
     approval(c, "AP-1", "human", "approved" if merged else "open", 350, 400 if merged else None)
@@ -61,7 +61,7 @@ def test_a_merged_task_is_split_exactly(client):  # noqa: F811
     two_rounds(client)
     body = get(client)
     assert (body["state"], body["started"], body["merged"]) == ("merged", at(0), at(400))
-    assert body["parts"] == {"building": 65, "review_wait": 80, "review": 50, "fixes": 80, "person": 60,
+    assert body["parts"] == {"building": 65, "review_wait": 80, "review": 50, "fixes": 60, "limit": 20, "person": 60,
                              "crew_paused": 10, "server_stopped": 10, "unknown": 45}
 
 
