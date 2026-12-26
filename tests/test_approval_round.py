@@ -16,6 +16,7 @@ from moshpit.marks import PERSON_MARK
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
+from tests.test_policy_settings import UI
 
 
 class Round:
@@ -70,7 +71,7 @@ class Round:
 
     def waive(self):
         """An event that makes the finished tasks of the item ask for their merge."""
-        self.f.ok(self.f.post("/acceptance/items/R-1/waive", {"note": "no browser here"}), 201)
+        self.f.ok(self.f.post("/acceptance/items/R-1/waive", {"note": "no browser here"}, headers=UI), 201)
 
     def gate(self):
         return self.f.ok(self.f.post(f"/tasks/{self.tid}/merge-request"), 201)["approval"]
