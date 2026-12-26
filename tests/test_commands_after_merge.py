@@ -223,6 +223,7 @@ def test_a_broken_project_file_on_main_changes_nothing_and_is_named_once(build_f
 UNREADABLE = {
     "the project file is gone": (PROJECT, None),
     "the project file is not text": (PROJECT, b"\xff\xfe\n"),
+    "the project file breaks the schema": (PROJECT, b"test_command: [a, b]\n"),
     "a role names a list to run": (ROLE, b"---\neval_command: [a, b]\n---\nrole\n"),
 }
 
@@ -240,6 +241,14 @@ def test_files_that_cannot_be_read_on_main_are_named_and_change_nothing(build_fl
     reread(f, before, run_git(f.repo, "rev-parse", "HEAD"))
     assert offered(f) == {} and in_force(f) == ["python3", "check.py"] and len(refused(f)) == 1
     assert "files" in refused(f)[0]["detail"]  # named as unreadable, not as a read that did not finish
+
+
+def test_a_merge_that_changed_no_command_looks_no_further(build_flow):
+    f = build_flow
+    before, after = on_main(f, "notes.txt", "a note\n")
+    on_main(f, PROJECT, "test_command: [\n")  # main breaks before this merge's read runs: that one's read names it
+    reread(f, before, after)
+    assert offered(f) == {} and refused(f) == []
 
 
 def test_a_read_that_cannot_finish_does_not_fail_the_merge(build_flow):
