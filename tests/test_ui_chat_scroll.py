@@ -11,6 +11,7 @@ import pytest
 
 from moshpit import db
 from moshpit.events import append_run_event
+from tests.test_ui_card_buttons import HOLD_FONT_LIMIT
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import pump
 from tests.ui_server import serve
@@ -130,8 +131,11 @@ def open_chat_before_the_roles_arrive(browser, base_url):
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
     held = []
+    page.add_init_script(HOLD_FONT_LIMIT)  # the app's limit on its wait for the project runs when the test says so
     page.route(ROLES, held.append)
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+    page.wait_for_function("window.fontLimit.length > 0")
+    page.evaluate("window.fontLimit.forEach(run => run())")  # the page is drawn without waiting for the roles
     page.get_by_text("Earlier message 29").wait_for()
     until(lambda: held, "the roles request was held", observe=lambda: len(held), pump=pump(page))
     assert page.locator(f"{LOG} .rl").count() == 0, "the rows must still be without role tags"

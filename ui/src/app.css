@@ -343,6 +343,8 @@ code, .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; 
 
 a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
+.page { display: contents; }
+.page-held { visibility: hidden; height: 0; overflow: hidden; }
 .top { gap: 10px; flex-wrap: nowrap; }
 .top > .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .top .meter, .top .btn, .top .seg2 { flex-shrink: 0; }
@@ -357,7 +359,7 @@ a.chip { text-decoration: none; }
 }
 /* up to here the row is often full: the meter keeps the room of its widest reading, so a late one rewraps nothing */
 @media (min-width: 901px) and (max-width: 1900px) {
-  .top .meter { flex: 0 0 360px; justify-content: flex-end; }
+  .top .meter { width: 360px; justify-content: flex-end; }
 }
 
 /* sources */

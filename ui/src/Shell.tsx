@@ -4,7 +4,7 @@ import { api, errText, STOPPED_EVENT, type MeterSeat, type MeterWindow, type Pro
 import { useAsync, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
-import { Confirm, Time, Toast } from './ui'
+import { Confirm, Loading, Time, Toast } from './ui'
 
 interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number }
 const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0 })
@@ -79,6 +79,8 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
   )
 }
 
+const PAGE_WAIT_MS = 3000
+
 export default function Shell() {
   const { theme, toggleTheme, overview, meter, refresh } = useStore()
   const nav = useNavigate()
@@ -91,6 +93,17 @@ export default function Shell() {
   const detail = useAsync(() => (pid ? api.project(pid) : Promise.resolve(null)), [pid], tick)
   useProjectEvents(pid, useCallback(() => { setTick((t) => t + 1); refresh() }, [refresh]))
   useEffect(() => { if (pid) try { localStorage.setItem('moshpit-last', pid) } catch { /* ignore */ } }, [pid])
+
+  // The top bar's chips come with the project's detail and can add a row to it. So the page under it is first shown
+  // when the detail has answered or failed, or after PAGE_WAIT_MS, and never taken away again for this project.
+  const arrived = !pid || detail.data?.id === pid || !!detail.error
+  const [shownFor, setShownFor] = useState<string>()
+  const held = !arrived && shownFor !== pid
+  useEffect(() => { if (arrived) setShownFor(pid) }, [arrived, pid])
+  useEffect(() => {
+    const t = setTimeout(() => setShownFor(pid), PAGE_WAIT_MS)
+    return () => clearTimeout(t)
+  }, [pid])
 
   const [killAsk, setKillAsk] = useState(false)
   const [menu, setMenu] = useState(false) // phone: the sidebar is a drawer
@@ -205,7 +218,7 @@ export default function Shell() {
         <div className="main" style={{ minWidth: 0 }}>
           <header className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
             <button ref={menuBtn} className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
-            <span className="ttl">{d?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
+            <span className="ttl">{d?.name ?? ov?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
             {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
               <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
             {d?.seat_waiting && <span className="chip" title={d.seat_waiting}><Icon name="user" />Claude seat: not accepted yet</span>}
@@ -245,7 +258,11 @@ export default function Shell() {
           {d?.gates_uncommitted && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.gates_uncommitted}</div></div>}
           {d?.push_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.push_note}</div>}
           {d?.review_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.review_note}</div>}
-          <main className="content"><Outlet /></main>
+          <main className="content">
+            {held && <Loading text="Loading the project" />}
+            {/* mounted while held, so that the page's own data loads meanwhile: it has no height and cannot be hit */}
+            <div className={held ? 'page-held' : 'page'}><Outlet /></div>
+          </main>
         </div>
       </div>
       <nav className="tabbar" aria-label="Quick links">
