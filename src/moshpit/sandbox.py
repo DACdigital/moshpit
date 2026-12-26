@@ -376,6 +376,8 @@ def project_env(extra: Mapping[str, str] | None, home: str, path: str,
 
 
 _probe: dict[str, str | None] = {}
+# bwrap's words when it could not get or set up its user namespace
+_NO_NAMESPACE = re.compile(r"namespace|uid map|gid map|setgroups|RTM_NEW")
 
 
 def available() -> tuple[bool, str]:
@@ -392,9 +394,11 @@ def available() -> tuple[bool, str]:
         r = subprocess.run([exe, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--die-with-parent", "true"],
                            capture_output=True, text=True, cwd=here,
                            stdin=subprocess.DEVNULL, timeout=20)
+        # the reason first, and short: a run error is cut at 200 characters
+        said = ("The system does not let bwrap make a user namespace" if _NO_NAMESPACE.search(r.stderr)
+                else "bwrap cannot start a sandbox here")
         _probe[exe] = None if r.returncode == 0 else (
-            "Allow bubblewrap to make its sandboxes (README, Linux sandbox), then restart moshpit. It cannot "
-            f"start one here: {short_reason(r.stderr)}")
+            f"{short_reason(r.stderr)[:80] or 'bwrap gave no reason'}. {said}: see README, Linux sandbox, then restart moshpit")
         if _probe[exe] is None:  # every source but the system dirs is bound by fd: a bwrap without it runs nothing
             fd = os.open("/usr", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
             try:
