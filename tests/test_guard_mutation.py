@@ -230,11 +230,19 @@ def test_a_guard_that_was_not_run_gets_a_line_with_no_tests(repo, capsys, extra,
     assert settled(out)[-1] == (f"{word} src/calc.py:8", 0), out
 
 
+# hangs, after saying so, only while the guard is gone: the unchanged copy runs this test too, earlier
+HANGS_WITHOUT_THE_GUARD = (
+    "import os\nimport threading\nfrom pathlib import Path\n\nimport loop\n\n\n"
+    "def test_negative():\n    if 'raise' not in Path(loop.__file__).read_text():\n"
+    "        Path({pid!r}).write_text(str(os.getpid()))\n        threading.Event().wait()\n"
+)
+
+
 def test_a_killed_run_has_already_written_the_guards_it_settled(repo, tmp_path):
     pid = tmp_path / "pid"
     test_calc = "import pytest\nfrom calc import div\n\n\ndef test_zero():\n    with pytest.raises(ValueError):\n        div(1, 0)\n"
     commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_calc.py": test_calc,
-                  "src/loop.py": COUNT_DOWN, "tests/test_loop.py": TEST_COUNT_DOWN.format(pid=str(pid))})
+                  "src/loop.py": COUNT_DOWN, "tests/test_loop.py": HANGS_WITHOUT_THE_GUARD.format(pid=str(pid))})
     log = tmp_path / "log"
     env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
     with log.open("wb") as out:  # a file, as in CI: not flushed means not written
@@ -526,7 +534,7 @@ def test_a_guard_added_to_a_moved_file_is_the_only_one_reported(tmp_path, capsys
     code, out = check(r, capsys)
 
     assert code == 1, out
-    (named,) = [ln for ln in out.splitlines() if " src/sums.py:" in ln]
+    (named,) = [ln for ln in out.splitlines() if ln.startswith("guard-mutation: ") and " src/sums.py:" in ln]
     assert " src/sums.py:8 " in named, out
 
 
