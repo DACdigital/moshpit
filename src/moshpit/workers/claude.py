@@ -39,7 +39,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from moshpit import gitsafe, netguard, neutral
+from moshpit import gitsafe, netguard, netpolicy, neutral
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.gates.engine import match_action
@@ -89,8 +89,7 @@ ISOLATION_REFUSED = "A subagent works in your own project folder: start it witho
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
 # Bash runs in the CLI sandbox (bubblewrap on Linux). Package registries stay reachable so builds can install
 # dependencies.
-SANDBOX_DOMAINS = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "github.com",
-                   "objects.githubusercontent.com"]
+SANDBOX_DOMAINS = list(netpolicy.DEFAULT_HOSTS)
 SUMMARY_LIMIT = 500
 STOP_GRACE_S = 5.0
 
