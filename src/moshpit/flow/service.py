@@ -39,6 +39,11 @@ from moshpit.workers import connectors
 from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
+ANSWER_LIMIT = 1000
+LATE_DUE, LATE_TOLD = "late answer for the lead", "told the lead of a late answer"
+LATE_REF = "late:"  # the ref of the message that carries one to the lead
+LATE_MOOT = "no late answer left for the lead"
+LATE_TRIES = 2  # to one lead run: a turn that fails gets one more
 
 # The reply when git has the new decision but the database does not (the audit row or the DB commit failed).
 KEPT = "the decision is in the decisions file but not in the database"
@@ -95,6 +100,18 @@ async def _in_daemon_thread[T](work: Callable[[], T]) -> T:
     if failed:
         raise failed[0]
     return out[0]
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _cut_answer(text: str, did: str, how: str = "in .moshpit/decisions.md") -> str:
+    """A decision's text on one line for a message; a long one is cut, and the cut says where the whole is."""
+    line = " ".join((text or "").split()).rstrip(".")
+    if len(line) <= ANSWER_LIMIT:
+        return line
+    return f"{line[:ANSWER_LIMIT].rsplit(' ', 1)[0]} (cut, read the decision {did} {how})"
 
 
 def _context_text(f: Path, fallback: str) -> str:
@@ -176,6 +193,8 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self._feas_lost: set[tuple[str, int]] = set()  # asks the architect was too busy for
+        self._late_sends: dict[tuple[str, str, str], int] = {}  # by project, approval and lead run
+        self._telling_late: set[tuple[str, str]] = set()  # a server start and a kept step: one notice, not two
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
@@ -3315,8 +3334,14 @@ class FlowService:
         changes = bool(pl.get("number")) and (bool(a["decision_note"]) or po.answer_text(a["answer"]).strip()
                                               != str(pl.get("suggested_answer") or "").strip())
         self._person_answer_lifts(c, p, a["agent_id"], self._person(a), changes)
+        late = self._late_for_the_lead(p, a, role)
+        if late:  # in the answer's commit: a server that stops now still tells the lead at its next start
+            audit.record(c, p["id"], LATE_DUE, "approval", a["id"], {"decision": ids[-1]},
+                         actor_type="moshpit", actor_id="moshpit")
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=ids[-1])
+        if late:
+            self._later(self._tell_lead_late, p["id"], a["id"])
         if pl.get("number") and a["run_id"]:  # one of a batch (moshpit_ask_batch): the run does not wait, tell it
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
                         f"Answer to Q-{pl['number']} ({cut_words(pl['question'], 300, ids[-1])}): "
@@ -3328,6 +3353,111 @@ class FlowService:
                 if other != role:
                     self._later(self._deliver_fyi, p["id"], other, text)
         return {"decisions": ids}
+
+    def _late_for_the_lead(self, p: dict, a: dict, role: str | None) -> bool:
+        """A person's answer to a list question that differs from what the asker went on with, or has a note. A planner
+        that asked is left out: it gets the answer and plans again. So is a Discovery role that is still at work."""
+        pl = a["payload"]
+        if not pl.get("number") or a["decider_kind"] != "human" or role == "planner":
+            return False
+        mgr = self.get_mgr()
+        if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE \
+                and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]):
+            return False
+        return bool(a["decision_note"]) or _plain(po.answer_text(a["answer"])) != _plain(str(pl.get("suggested_answer") or ""))
+
+    async def tell_lead_late_answers(self, pid: str | None = None) -> None:
+        """The late answers no lead has taken yet: at a server start, and for a project whose lead came up."""
+        with self.conn() as c:
+            due = c.execute("SELECT project_id, object_id FROM audit_event d WHERE action = ? AND NOT EXISTS (SELECT 1"
+                            " FROM audit_event t WHERE t.project_id = d.project_id AND t.object_id = d.object_id AND"
+                            " t.action IN (?, ?))", (LATE_DUE, LATE_TOLD, LATE_MOOT)).fetchall()
+        for row in due:
+            if pid in (None, row["project_id"]):  # not awaited; a stop's refusal keeps the step
+                self._later(self._tell_lead_late, row["project_id"], row["object_id"])
+
+    def lead_is_up(self, pid: str) -> None:
+        self._later(self.tell_lead_late_answers, pid)
+
+    def messages_delivered(self, pid: str, refs: list[str]) -> None:
+        """A worker answered the messages with these refs: a late answer among them is told now."""
+        told = [r.removeprefix(LATE_REF) for r in refs if r.startswith(LATE_REF)]
+        if not told:
+            return
+        with self.conn() as c:
+            for approval_id in told:
+                audit.record(c, pid, LATE_TOLD, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+
+    async def _tell_lead_late(self, pid: str, approval_id: str) -> None:
+        """Send one late answer to a lead that takes it now, never into a queue: the answer may be replaced while it
+        waits. It stays due until the lead has answered the message (`messages_delivered`), so a lead that ends first
+        leaves it to the next one. Only an autonomous project starts a lead for it. A stop's refusal goes through, so
+        the step is kept and run later."""
+        key, ref, mgr = (pid, approval_id), LATE_REF + approval_id, self.get_mgr()
+        if key in self._telling_late or ref in mgr.held_refs():
+            return
+        self._telling_late.add(key)
+        try:
+            text = self._late_now(pid, approval_id)
+            if text is None:
+                return
+            if live := mgr.lead_runs(pid):
+                rid = next((r for _, r in live if mgr.takes_now(pid, r)), None)
+                if rid and (sent := self._late_sends.get((*key, rid), 0)) < LATE_TRIES:  # else a turn end asks again
+                    self._late_sends[(*key, rid)] = sent + 1
+                    await mgr.send_message(pid, rid, text, ref)
+                return
+            with self.conn() as c:
+                autonomous = self.project(c, pid)["autonomy"] == "autonomous"
+            if autonomous:
+                run = await mgr.start_lead(pid)  # `lead_is_up` sends it
+                if run["status"] == "failed":
+                    raise GateError(409, "LEAD_FAILED", "the lead run did not start")
+        except Exception as e:  # noqa: BLE001 - whatever else refuses, the notice stays due
+            code = getattr(e, "code", None)
+            if code in stops.CODES:
+                raise
+            if code not in ("AGENT_BUSY", "RUN_NOT_ACTIVE"):  # a lead is starting or ending: the next one gets it
+                log.warning("the lead was not told of a late answer", exc_info=True)
+                with self.conn() as c:
+                    audit.record(c, pid, "could not tell the lead", "approval", approval_id, {"code": "LATE_ANSWER"},
+                                 actor_type="moshpit", actor_id="moshpit")
+                    c.commit()
+        finally:
+            self._telling_late.discard(key)
+
+    def _late_now(self, pid: str, approval_id: str) -> str | None:
+        """The notice as it is true now, with the newest answer. None: told already, or nothing is left to tell."""
+        with self.conn() as c:
+            if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action IN (?, ?)",
+                         (pid, approval_id, LATE_TOLD, LATE_MOOT)).fetchone():
+                return None
+            a = approvals.get(c, pid, approval_id)
+            did = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND"
+                                       " action = ?", (pid, approval_id, LATE_DUE)).fetchone()["detail"])["decision"]
+            repo = self.project(c, pid)["repo_path"]
+            answer, note, d = po.answer_text(a["answer"]), a["decision_note"], po.newest(repo, did)
+            if d and d["id"] != did:  # replaced since: else the question's own words are exact
+                answer, note, did = d["answer"], d["note"], d["id"]
+            if not note and _plain(answer) == _plain(str(a["payload"].get("suggested_answer") or "")):
+                audit.record(c, pid, LATE_MOOT, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+                return None
+        return self._late_text(a, did, answer, note)
+
+    @staticmethod
+    def _late_text(a: dict, did: str, answer: str, note: str) -> str:
+        pl = a["payload"]
+        lines = [f"A person's answer differs from the suggestion the {pl.get('asked_by') or 'agent'} went on with "
+                 f"({a['id']}).",
+                 f"Question: {_cut_answer(pl['question'], did)}",
+                 f"Suggestion it went on with: {pl.get('suggested_answer') or '(none)'}",
+                 f"The person's answer: {_cut_answer(answer, did)}"]
+        if note:
+            lines.append(f"Their note: {_cut_answer(note, did)}")
+        lines.append("Decide what has to change: a spec, a task, or nothing. moshpit changes nothing by itself.")
+        return scrub_paths("\n".join(lines))
 
     async def _deliver_fyi(self, pid: str, role: str, text: str) -> None:
         await self._deliver(pid, role, text, fresh=False)
@@ -3457,11 +3587,15 @@ class FlowService:
         d = po.add(c, p, *args, **kw)
         row = None
         if kw.get("approval_id"):
-            row = c.execute("SELECT agent_id, run_id FROM approval WHERE project_id = ? AND id = ?",
+            row = c.execute("SELECT agent_id, run_id, payload FROM approval WHERE project_id = ? AND id = ?",
                             (p["id"], kw["approval_id"])).fetchone()
         title = cut_words(" ".join((d["question"] or "").split()), 120, d["id"])
-        skip = {row["agent_id"]} if row and row["agent_id"] else set()
-        skip_runs = {row["run_id"]} if row and row["run_id"] else set()
+        title += f". Answer{' (a decision of the person)' if d['by'].startswith('human,') else ''}: " + _cut_answer(
+            d["answer"], d["id"], "ask the same question with moshpit_ask_po")
+        skip_runs = set()  # the runs that get the answer itself; the asker's other runs are told like any other
+        if row and row["run_id"]:
+            skip_runs = {row["run_id"], *json.loads(row["payload"] or "{}").get("folded_runs", [])}
+        skip = {row["agent_id"]} if row and row["agent_id"] and not row["run_id"] else set()
         self._later(self._announce_decision, p["id"], d["id"], title, skip, skip_runs)  # waits for the commit
         return d
 

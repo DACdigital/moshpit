@@ -1,0 +1,451 @@
+"""An answer that comes late and differs from the suggestion: the lead is told once, and decides what changes."""
+
+import threading
+from functools import partial
+
+import pytest
+from claude_agent_sdk import ResultMessage
+
+from moshpit import stops
+from tests.fakes import init_msg, rate_limit_msg, result_msg
+from tests.flow_env import GOOD_ADD, commit_in, tools_of
+from tests.test_discovery_next import flow  # noqa: F401  (a project in Discovery)
+from tests.test_runs import env, hang_behavior, run  # noqa: F401  (env is a fixture)
+from tests.test_ask_batch import PLAN1, asker, build, item, start  # noqa: F401  (build is a fixture)
+from tests.waiting import hold_open
+
+TOLD = "told the lead of a late answer"
+DUE = "late answer for the lead"
+ASKED = [item(question="Which port?", suggested_answer="80", kind="how")]
+
+
+async def done_behavior(client, text):
+    yield init_msg()
+    yield result_msg()
+
+
+def notices(f):
+    return [t for role, t in f.script.calls if role == "lead" and "differs from the suggestion" in t]
+
+
+def rows(f, action):
+    return f.sql("SELECT object_id FROM audit_event WHERE action = ?", action)
+
+
+def settled(f):
+    f.until(lambda: not f.c.app.state.flow.background, "background done")
+
+
+def looked(f):
+    """The looks for late answers are over."""
+    f.until(lambda: not [t for t in f.c.app.state.flow.background if "late" in t.get_coro().__name__], "looked")
+
+
+def lead_up(f):
+    f.ok(f.post("/lead"), 201)
+
+
+def lead_runs(f):
+    return f.sql("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                 " WHERE a.role_id = 'lead'")
+
+
+def autonomous(f):
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "autonomous"}))  # a "how" question is then the lead's
+
+
+def answered(f, **kw):
+    q = start(f, batch=ASKED)[0]
+    f.ok(f.decide(q["id"], "answer", **kw))
+    return q
+
+
+def told_once(f):
+    f.until(lambda: rows(f, TOLD), "lead told")
+    settled(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)  # another look sends nothing more
+    settled(f)
+    assert len(notices(f)) == 1 and len(rows(f, TOLD)) == 1
+
+
+def test_a_live_lead_gets_question_suggestion_and_answer(build):
+    f = build
+    lead_up(f)
+    q = answered(f, answer="Port 8080")
+    told_once(f)
+    assert all(part in notices(f)[0] for part in
+               ("Which port?", "80", "Port 8080", q["id"], "a spec, a task, or nothing"))
+
+
+def test_the_suggestion_in_other_spacing_and_case_tells_the_lead_nothing(build):
+    f = build
+    q = start(f, batch=[item(question="Which database?", suggested_answer="SQLite file", kind="how")])[0]
+    f.ok(f.decide(q["id"], "answer", answer="  sqlite   FILE "))
+    settled(f)
+    assert rows(f, DUE) == []
+
+
+def test_the_suggestion_with_a_note_is_told_with_the_note(build):
+    f = build
+    lead_up(f)
+    answered(f, answer="80", note="but only behind the proxy")
+    told_once(f)
+    assert "but only behind the proxy" in notices(f)[0]
+
+
+def test_a_supervised_project_starts_no_lead_and_tells_the_next_one(build):
+    f = build
+    before = lead_runs(f)  # the finished ones of Discovery
+    answered(f, answer="Port 8080")
+    settled(f)
+    assert lead_runs(f) == before and rows(f, TOLD) == [] and len(rows(f, DUE)) == 1
+    lead_up(f)
+    told_once(f)
+
+
+def test_an_autonomous_project_starts_a_lead_to_tell(build):
+    f = build
+    autonomous(f)
+    answered(f, answer="Port 8080")
+    told_once(f)
+
+
+def test_a_notice_that_only_waited_for_a_busy_lead_goes_to_the_next_one(build):
+    f = build
+    release = threading.Event()
+
+    async def busy(client, text, tools):
+        if "differs" not in text:
+            await hold_open(release)
+
+    f.script.on["lead"] = busy
+    lead_up(f)
+    f.until(lambda: any(role == "lead" for role, _ in f.script.calls), "the lead's turn runs")
+    answered(f, answer="Port 8080")
+    settled(f)
+    assert rows(f, TOLD) == []  # not sent yet
+    f.ok(f.post(f"/runs/{f.c.app.state.runs.lead_runs('demo')[0][1]}/stop"), 202)
+    f.until(lambda: not f.c.app.state.runs.lead_runs("demo"), "lead gone")
+    assert rows(f, TOLD) == [] and notices(f) == []
+    release.set()
+    lead_up(f)
+    told_once(f)
+
+
+def test_the_leads_own_answer_is_not_told_back_to_it(build):
+    f = build
+    autonomous(f)
+    q = start(f, batch=ASKED)[0]
+    lead = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'")[0]["id"]
+    gate = f.c.app.state.gate_client  # the path of the lead's moshpit_answer tool
+    f.c.portal.call(partial(gate.answer, q["id"], "Port 8080", "the port is taken", lead, project_id="demo"))
+    f.until(lambda: rows(f, "recorded decision"), "the lead answered")
+    settled(f)
+    assert rows(f, DUE) == []
+
+
+def test_a_planner_that_asked_gets_a_replan_and_the_lead_is_not_told(build):
+    f = build
+
+    async def asks(client, text, tools):
+        if not getattr(client, "asked", False):
+            client.asked = True
+            await tools.ask_batch(ASKED)
+
+    f.script.on["planner"] = asks
+    f.ok(f.post("/planning/start"), 201)
+    q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+    f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+    settled(f)
+    assert rows(f, DUE) == []
+
+
+def test_in_discovery_a_live_asker_gets_the_answer_and_the_lead_is_not_told(flow):
+    f = flow
+
+    async def asks(client, text, tools):
+        if not getattr(client, "asked", False):
+            client.asked = True
+            await tools.ask_batch(ASKED)
+
+    f.script.on["analyst"] = asks
+    f.ok(f.post("/discovery/messages", {"text": "Start.", "to": "analyst"}), 202)
+    q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+    f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+    f.until(lambda: any(role == "analyst" and "Port 8080" in t for role, t in f.script.calls), "the asker has it")
+    settled(f)
+    assert rows(f, DUE) == []
+
+
+def test_a_notice_that_could_not_be_given_goes_out_at_the_next_start(build):
+    f = build
+    autonomous(f)
+    q = start(f, batch=ASKED)[0]
+    with f.c.app.state.flow.conn() as c:
+        c.execute("CREATE TRIGGER no_lead BEFORE INSERT ON run WHEN NEW.agent_id IN (SELECT id FROM agent WHERE"
+                  " role_id = 'lead') BEGIN SELECT RAISE(ABORT, 'no'); END")
+        c.commit()
+    f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+    f.until(lambda: rows(f, "could not tell the lead"), "not delivered")
+    assert rows(f, TOLD) == []
+    with f.c.app.state.flow.conn() as c:
+        c.execute("DROP TRIGGER no_lead")
+        c.commit()
+
+    async def two_looks():
+        await f.c.app.state.flow.tell_lead_late_answers()
+        await f.c.app.state.flow.tell_lead_late_answers()
+
+    f.c.portal.call(two_looks)
+    told_once(f)
+
+
+def test_a_look_at_a_stopped_project_keeps_the_notice_for_later(build):
+    f = build
+    answered(f, answer="Port 8080")  # supervised: due, nobody to tell
+    settled(f)
+    autonomous(f)
+    assert f.c.post("/v1/stop-all").status_code == 200
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)  # as at a server start
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_tell_lead_late'"), "kept")
+    assert rows(f, TOLD) == [] and rows(f, "could not tell the lead") == []
+    with f.c.app.state.flow.conn() as c:
+        stops.lift(c, "demo")
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow.replay_held)
+    told_once(f)
+
+
+def test_the_next_run_of_the_asking_agent_gets_the_answer(build):
+    f = build
+    release = threading.Event()
+
+    async def builder(client, text, tools):
+        if text.startswith("Task") and "Do x" in text:
+            await tools.ask_batch(ASKED)
+            commit_in(client.options.cwd, {"x.py": GOOD_ADD})
+            await tools.done("done", [])
+        else:
+            await hold_open(release)
+
+    one = PLAN1["milestones"][0]["items"][0]
+    two = {"milestones": [{**PLAN1["milestones"][0], "items": [one, {
+        "id": "R-2", "title": "Y", "spec": one["spec"],
+        "tasks": [{"title": "Do y", "owns": ["y.py"], "description": "Write y.py.", "role": "backend-dev"}]}]}]}
+    f.script.on["backend-dev"] = builder
+    f.c.app.state.runs.idle_nudge = True
+    f.plan_and_approve_specs(two)
+    try:
+        f.ok(f.post("/build/dispatch"))
+        q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+        f.until(lambda: ("demo", q["run_id"]) not in f.c.app.state.runs.live, "the asking run is over")
+
+        def second():
+            f.post("/build/dispatch")
+            return [rid for pid, rid in f.c.app.state.runs.live if rid.startswith("A-05.") and rid != q["run_id"]]
+
+        second = f.until(second, "the second run")[0]
+        f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+        f.until(lambda: [e for e in f.get(f"/runs/{second}").json()["events"]
+                         if e["payload"].get("event") == "message_queued"
+                         and e["payload"]["text"].startswith("New decision")], "the second run is told")
+    finally:
+        release.set()
+
+
+def test_a_question_that_is_not_one_of_a_list_tells_the_lead_nothing(build):
+    f = build
+
+    async def waits(client, text, tools):
+        if text.startswith("Task"):
+            await tools.ask("Which port?", ["80", "8080"], "80", "how")  # the run waits for this answer
+
+    f.script.on["backend-dev"] = waits
+    f.plan_and_approve_specs(PLAN1)
+    f.ok(f.post("/build/dispatch"))
+    q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("question")], "asked")[0]
+    f.ok(f.decide(q["id"], "answer", answer="8080"))
+    f.until(lambda: rows(f, "recorded decision"), "answered")
+    settled(f)
+    assert rows(f, DUE) == []
+
+
+MOOT = "no late answer left for the lead"
+
+
+def replace_answer(f, answer):
+    did = f.until(lambda: f.get("/decisions").json()["items"], "the decision")[0]["id"]
+    f.ok(f.post(f"/decisions/{did}/override", {"answer": answer}), 201)
+
+
+def busy_lead(f):
+    """A lead whose first turn stays open until the returned event is set."""
+    release = threading.Event()
+
+    async def busy(client, text, tools):
+        if "differs" not in text:
+            await hold_open(release)
+
+    f.script.on["lead"] = busy
+    lead_up(f)
+    f.until(lambda: any(role == "lead" for role, _ in f.script.calls), "the lead's turn runs")
+    return release
+
+
+def test_an_answer_replaced_before_a_lead_is_there_is_told_as_it_is_now(build):
+    f = build
+    answered(f, answer="Port 8080")
+    replace_answer(f, "Port 9090")
+    lead_up(f)
+    told_once(f)
+    assert "Port 9090" in notices(f)[0] and "8080" not in notices(f)[0]
+
+
+def test_an_answer_replaced_while_the_lead_is_busy_is_told_as_it_is_now(build):
+    f = build
+    release = busy_lead(f)
+    answered(f, answer="Port 8080")
+    settled(f)
+    replace_answer(f, "Port 9090")
+    release.set()
+    told_once(f)
+    assert "Port 9090" in notices(f)[0] and "8080" not in notices(f)[0]
+
+
+def test_an_answer_taken_back_to_the_suggestion_tells_the_lead_nothing(build):
+    f = build
+    answered(f, answer="Port 8080")
+    replace_answer(f, "80")
+    lead_up(f)
+    f.until(lambda: rows(f, MOOT), "closed")
+    settled(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    settled(f)
+    assert notices(f) == [] and rows(f, TOLD) == [] and len(rows(f, MOOT)) == 1
+
+
+def test_a_lead_whose_turn_failed_gets_one_more_try_and_no_third(build):
+    f = build
+    real = f.sdk.behavior
+
+    async def failing(client, text):
+        if "differs from the suggestion" in text:
+            f.script.calls.append(("lead", text))
+            yield init_msg()
+            yield result_msg(is_error=True)
+            return
+        async for message in real(client, text):
+            assert not isinstance(message, ResultMessage) or not message.is_error
+            yield message
+
+    f.sdk.behavior = failing
+    lead_up(f)
+    answered(f, answer="Port 8080")
+    f.until(lambda: len(notices(f)) == 2, "a second try")
+    settled(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    settled(f)
+    assert len(notices(f)) == 2 and rows(f, TOLD) == []
+
+
+def test_an_idle_lead_on_a_paused_seat_is_told_when_the_seat_is_back(build):
+    f = build
+    reset = threading.Event()
+    mgr = f.c.app.state.runs
+    mgr.jitter_max_s = 0.0
+
+    async def until_reset(seconds):
+        if seconds > 1000:
+            await hold_open(reset)
+
+    mgr._sleep = until_reset
+    real = f.sdk.behavior
+
+    async def limited(client, text):
+        if not text.startswith("Task"):
+            async for message in real(client, text):
+                yield message
+            return
+        yield init_msg()
+        await f.script.on["backend-dev"](client, text, tools_of(client))
+        yield rate_limit_msg(five=1.0, status="rejected", window_status={"five_hour": "rejected"})
+        await hold_open(reset)
+        yield result_msg(subtype="error_during_execution", is_error=True)
+
+    async def asks(client, text, tools):
+        await tools.ask_batch(ASKED)
+
+    f.script.on["backend-dev"] = asks
+    lead_up(f)
+    f.plan_and_approve_specs(PLAN1)
+    f.sdk.behavior = limited
+    try:
+        f.ok(f.post("/build/dispatch"))
+        q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+        f.until(lambda: mgr.seat_paused("default"), "paused")
+        lead = mgr.lead_runs("demo")[0][1]
+        f.until(lambda: not mgr.live[("demo", lead)].turn_active, "the lead is idle")
+        f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+        looked(f)  # the asker's own answer waits for the seat, so not everything is done
+        assert notices(f) == [] and mgr.outbox("demo", lead) == []
+        reset.set()
+        told_once(f)
+    finally:
+        reset.set()
+
+
+def rewrite_decisions(f, change):
+    path = f.repo / ".moshpit" / "decisions.md"
+    path.write_bytes(change(path.read_bytes()))
+
+
+@pytest.mark.parametrize("points_at, told", [("{first}", "Port 9090"), ("{second}", "Port 9090"), ("D-99", "Port 9090")],
+                         ids=["two name each other", "one names itself", "the next is not there"])
+def test_a_broken_chain_of_replaced_answers_is_told_once_with_the_last_one_found(build, points_at, told):
+    f = build  # the file is the project's: a hand edit or a merge can leave any of these
+    answered(f, answer="Port 8080")
+    replace_answer(f, "Port 9090")
+    first, second = (d["id"] for d in sorted(f.get("/decisions").json()["items"], key=lambda d: int(d["id"][2:])))
+    target = points_at.format(first=first, second=second)
+    head = f"### {second}:".encode()
+
+    def point(text):
+        end = text.index(b"\n", text.index(head)) + 1  # under the newest entry's heading
+        rest = text[end:].split(b"\n### ", 1)
+        rest[0] = rest[0].rstrip(b"\n") + f"\n- Replaced by: {target}\n".encode()
+        return text[:end] + b"\n### ".join(rest)
+
+    rewrite_decisions(f, point)
+    lead_up(f)
+    told_once(f)
+    assert told in notices(f)[0] and rows(f, "could not tell the lead") == []
+
+
+@pytest.mark.parametrize("content", [b"", b"\xff\xfe"], ids=["no entry", "not text"])
+def test_a_decision_that_cannot_be_found_is_told_with_the_answer_of_the_question(build, content):
+    f = build
+    release = busy_lead(f)  # up already: a lead cannot start while the file is not text
+    answered(f, answer="Port 8080")
+    settled(f)
+    rewrite_decisions(f, lambda text: content)
+    release.set()
+    told_once(f)
+    assert "Port 8080" in notices(f)[0] and rows(f, "could not tell the lead") == []
+
+
+@pytest.mark.parametrize("in_the_way", ["nothing", "a turn", "a paused seat", "a message still queued"])
+def test_a_run_takes_a_message_now_only_with_nothing_in_the_way(env, in_the_way):  # noqa: F811
+    env.sdk.behavior = hang_behavior() if in_the_way == "a turn" else done_behavior
+
+    async def go():
+        run_id = (await env.mgr.start_run("demo", "A-05", env.task("work", "ready")))["id"]
+        await env.settle()
+        if in_the_way in ("a paused seat", "a message still queued"):
+            env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 100}
+        if in_the_way == "a message still queued":
+            await env.mgr.send_message("demo", run_id, "x", "chat-1")
+            env.mgr.seats["default"]["paused_until"] = None
+        assert env.mgr.takes_now("demo", run_id) is (in_the_way == "nothing")
+        await env.mgr.stop_all()
+
+    run(go())

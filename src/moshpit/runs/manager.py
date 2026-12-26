@@ -899,6 +899,7 @@ class RunManager:
             text += "\n\nMessages sent to the earlier lead that it did not see:\n\n" + "\n\n".join(m["text"] for m in orphans)
         entry = self._entry(project_id, agent_id, run_id, text, None, True, agent)
         entry.manual = manual or entry.manual
+        entry.refs = _refs(orphans)
         try:
             return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
         except Exception:
@@ -929,6 +930,12 @@ class RunManager:
             out.update(lv.entry.refs, _refs(list(lv.outbox)))
         return out
 
+    def takes_now(self, pid: str, run_id: str) -> bool:
+        """True when a message sent now goes out at once: no turn, no queue, no switch and no pause in its way."""
+        lv = self.live.get((pid, run_id))
+        return lv is not None and not (lv.turn_active or lv.outbox or lv.paused or self.seat_paused(lv.seat_key)
+                                 or self.switching.get(pid) == run_id)
+
     def _note_answer(self, live: _Live, ev: WorkerEvent) -> None:
         """An accepted send is not yet a delivery: a chat message counts once the worker answers it. A turn that
         fails with no answer loses it; a turn cut by the seat pause goes on after the reset."""
@@ -941,6 +948,8 @@ class RunManager:
         elif (turn_end and not ev.data.get("is_error")) or (ev.kind in ANSWERED and not ev.data.get("error")):
             live.entry.refs = []
             self._event(live, None, "system", {"event": "chat_delivered", "chat": refs})
+            if delivered := getattr(self.flow, "messages_delivered", None):
+                delivered(live.project_id, refs)
 
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
         """(project id, run id) of live lead sessions, of one project or of all."""
@@ -1149,7 +1158,7 @@ class RunManager:
         while live.outbox:
             m = live.outbox[0]
             try:
-                await self.send_message(live.project_id, new_id, m["text"], person=None)
+                await self.send_message(live.project_id, new_id, m["text"], *m.get("refs", ())[:1], person=None)
             except Exception as ex:
                 self._event(live, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
                 return
@@ -2012,6 +2021,8 @@ class RunManager:
                 live.shadow = False  # live: the agent row is this run's now
                 self._set_agent(live.project_id, live.agent_id, status="running", session_id=live.handle.session_id,
                                 ended_at=None)
+                if live.lead and (up := getattr(self.flow, "lead_is_up", None)):
+                    up(live.project_id)
             async for ev in self.adapter.events(live.handle):
                 live.began = True
                 await self._on_event_safe(live, ev)
@@ -2487,6 +2498,9 @@ class RunManager:
                     lv.outbox = queued + lv.outbox  # kept: sent at the next turn end, or reported at run end
                     lv.entry.refs = [r for r in lv.entry.refs if r not in given]
                     self._event(lv, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
+        for pid, rid in self.lead_runs():
+            if self.live[(pid, rid)].seat_key == seat_key and (up := getattr(self.flow, "lead_is_up", None)):
+                up(pid)  # an idle lead has no turn end to wait for
         if self.flow is not None:  # what was kept for a planner while the seat was paused
             await self.flow.deliver_all_planner_notes()
         await self._drain()
@@ -2495,6 +2509,8 @@ class RunManager:
 
     async def _on_turn_end(self, live: _Live, d: dict) -> None:
         live.turn_active = False
+        if live.lead and (up := getattr(self.flow, "lead_is_up", None)):
+            up(live.project_id)  # what waited for a lead with no turn
         # Read only here and cleared by the next send: this handler runs again when the database is busy.
         settled, uncut, asking = live.settled, live.uncut, live.asking  # read before anything below changes them
         failed = bool(d.get("is_error"))

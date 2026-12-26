@@ -197,6 +197,17 @@ def get(repo: Path | str, did: str) -> dict:
     raise GateError(404, "DECISION_NOT_FOUND", f"no decision {did}")
 
 
+def newest(repo: Path | str, did: str) -> dict | None:
+    """The last entry on the "Replaced by" chain from `did`, None when `did` is not there. The file is the project's,
+    so a chain can lead to a missing entry or back to one it passed: it ends at the last entry found."""
+    by_id = {d["id"]: d for d in _readable_decisions(repo)}
+    last, seen = by_id.get(did), {did}
+    while last and last["replaced_by"] not in seen and last["replaced_by"] in by_id:
+        seen.add(last["replaced_by"])
+        last = by_id[last["replaced_by"]]
+    return last
+
+
 def live_decision(repo: Path | str, did: str, pattern: str, also: tuple[str, ...] = ()) -> bool:
     """True when `did` is a decision that is not replaced, whose question or answer matches the regex `pattern`
     (case-insensitive) and, when `also` is given, contains one of those phrases."""
