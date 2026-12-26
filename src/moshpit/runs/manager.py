@@ -468,6 +468,7 @@ class _Live:
     handle: RunHandle | None = None
     driver: asyncio.Task | None = None
     done: bool = False
+    said: str = ""  # the summary of its done call: a designer's is the reason of a failed try
     notes_retry: bool | None = None  # set when the team notes had a wrong form: True while one more send is open
     note_path: str | None = None
     team_notes: tuple[str, list[str]] = ("", [])  # the block for the run that takes over, and its ids
@@ -2519,6 +2520,8 @@ class RunManager:
         if live.paused:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
+        if live.role_id == "architect" and self.flow:
+            self.flow.on_architect_turn_end(live.project_id)
         if live.done:
             await self._complete(live)
             self._flow_turn_over(live, uncut, failed, asking)
@@ -2599,7 +2602,7 @@ class RunManager:
     def _flow_turn_over(self, live: _Live, settled: bool, failed: bool, asking: bool = False) -> None:
         """`asking`: the run is done with its question still open."""
         if settled and live.role_id == "designer" and self.flow:
-            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking)
+            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking, said=live.said)
         elif settled and live.role_id == "planner" and self.flow and not live.wrote_plan:
             if self.flow.on_planner_turn_end(live.project_id, live.run_id, failed=failed, asking=asking):
                 self._ended_without_plan(live)
@@ -3826,7 +3829,7 @@ class _Tools:
             raise ValueError("the advisor ends with moshpit_advisor_report (what you read and the checklist)")
         if lv.notes_retry is not None:
             return await self._second_send(findings)
-        lv.done = True
+        lv.done, lv.said = True, summary
         self.m.watch_done(lv)
         self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits})
         if not lv.task_id:

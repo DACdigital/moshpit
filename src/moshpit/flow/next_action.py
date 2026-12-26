@@ -11,7 +11,7 @@ from datetime import datetime
 from moshpit import commands, seat
 from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
                           stall)
-from moshpit.gates import routing
+from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
 
@@ -208,7 +208,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             g = gates[0]
             screen = "design" if g["payload"].get("phase_id") == "design" else "discovery"
             title = discovery.GATE_TITLE if screen == "discovery" else "Approve the design"
-            return act("sign", title, g["title"] + " is waiting for your decision.", screen, "Review", 1)
+            why = g["payload"].get("lead_rounds") and g["payload"].get("human_reason")  # the lead's rejects made it yours
+            return act("sign", title, g["title"] + " is waiting for your decision" + (f": {why}." if why else "."),
+                       screen, "Review", 1)
         qs = [a for a in open_ap if a["gate"] == "stuck" and routing.is_crew_question(a["gate"], a["payload"])]
         if qs:
             roles = {role_of.get(a["agent_id"]) for a in qs}
@@ -237,11 +239,28 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
         if auto:
             screen = "home" if phase == "build" else phase
+            out = phase == "build" and autopilot.specs_rejected_out(conn, pid)
+            unchanged = (autopilot.unchanged_gave_up(conn, pid) or "") if phase == "build" else ""
+            back = approvals.sent_back_notes(conn, pid) if out or unchanged else []
+            if not busy and drafts and (out or unchanged and back):
+                if out:
+                    _, _, item, why = approvals.lead_spec_rounds(conn, pid)
+                    said = f"The lead sent the spec of {item} back {autopilot.SPEC_ROUNDS} times."
+                else:
+                    item, why = back[0]
+                    said = f"{unchanged[:1].upper()}{unchanged[1:]}."
+                a, w = act("stuck", "moshpit stopped trying", f"{said} The last reason for {item}: {why or 'none'}. Still sent "
+                           f"back: {', '.join(i for i, _ in back)}. A person decides now. Start planning: the planner gets the reasons.", "home", "Start planning")
+                a["item"], a["replan"] = item, True
+                return a, w
             # Build stays after its planning step: once there is work, the card is about the work again
             not_yet = phase == "discovery" and st["stage"] == "ready" and (st.get("verdict") or {}).get("best") is False
             # after a "not yet" the send-back card below says it, in the lead's words
             if not not_yet and (why := _gave_up(conn, pid, phase)) and not (phase == "build" and planned()):
-                return act("stuck", "moshpit stopped trying", why, screen, "Open")
+                a, w = act("stuck", "moshpit stopped trying", why, screen, "Open")
+                if phase == "build":  # planning has no screen with a start of its own: the card carries the button
+                    a["replan"] = True
+                return a, w
             # a phase gate still open here is the lead's: the person's were handled above
             if conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase'"
                             " AND json_extract(payload, '$.phase_id') = ?", (pid, phase)).fetchone():
