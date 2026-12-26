@@ -669,28 +669,30 @@ def _last_error(conn, pid: str, item: str) -> str | None:
 
 
 def person_needed(conn, project: dict) -> dict | None:
-    """The first item whose scenarios are not being written while builder tasks need them, for the home card: title,
-    detail, the item to try again and `merge_waits` (a task of it is in review)."""
+    """An item whose scenarios are not being written while builder tasks need them, for the home card: title, detail,
+    the item to try again and `merge_waits` (a task of it is in review). Such an item comes before the others."""
     if not settings(project)["on"]:
         return None
-    pid = project["id"]
+    pid, found = project["id"], None
     for s in conn.execute("SELECT item_id, exempt FROM scenario_set WHERE project_id = ? AND status = 'writing'"
                           " ORDER BY item_id", (pid,)).fetchall():
         item, exempt = s["item_id"], json.loads(s["exempt"] or "[]")
-        ids = [t["id"] for t in conn.execute(OPEN_BUILDER, (pid, item)) if t["id"] not in exempt]
-        if not ids:
+        open_ = [t for t in conn.execute(OPEN_BUILDER, (pid, item)).fetchall() if t["id"] not in exempt]
+        waits = any(t["status"] == "review" for t in open_)
+        if not open_ or (found and not waits) or not (why := _not_written_why(conn, pid, item)):
             continue
+        ids = [t["id"] for t in open_]
         tasks = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
-        if why := _not_written_why(conn, pid, item):
-            row = latest_row(conn, pid, item)
-            gave_up = row["action"] != PO_WAITS
-            ran = gave_up and row["action"] == PO_GAVE_UP  # a refused start made no run: the code says why
-            last = _last_error(conn, pid, item) if ran else None
-            return {"merge_waits": any(t["status"] == "review" for t in conn.execute(OPEN_BUILDER, (pid, item))
-                                        if t["id"] not in exempt), "title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
-                    "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {last}. ' if last else ''}"
-                              f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
-    return None
+        row = latest_row(conn, pid, item)
+        gave_up = row["action"] != PO_WAITS
+        ran = gave_up and row["action"] == PO_GAVE_UP  # a refused start made no run: the code says why
+        last = _last_error(conn, pid, item) if ran else None
+        found = {"merge_waits": waits, "title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
+                 "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {last}. ' if last else ''}"
+                           f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
+        if waits:
+            break
+    return found
 
 
 def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:
