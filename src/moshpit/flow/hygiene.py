@@ -64,14 +64,26 @@ def shown(text: str) -> str:
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
 
 
+def _project_hygiene(project: dict, key: str) -> object:
+    """`hygiene.<key>` of the project's .moshpit/project.yaml, else None."""
+    try:
+        data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
+        return (data.get("hygiene") or {}).get(key)
+    except (OSError, ValueError, yaml.YAMLError, RecursionError, AttributeError, KeyError, TypeError):
+        # ValueError: not UTF-8. RecursionError: nested too deep
+        return None
+
+
+def ai_attribution_on(project: dict) -> bool:
+    """May the workers' commits carry AI attribution? Only when the project says so (`hygiene.ai_attribution`), and
+    never while the rule that blocks it is on."""
+    return _project_hygiene(project, "ai_attribution") is True and not attribution_rule_on(project)
+
+
 def attribution_rule_on(project: dict) -> bool:
     """The no-AI-attribution rule: the project's `hygiene.no_ai_attribution` in .moshpit/project.yaml wins, else the
     user config, else off."""
-    try:
-        data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
-        value = (data.get("hygiene") or {}).get("no_ai_attribution")
-    except (OSError, ValueError, yaml.YAMLError, AttributeError, KeyError, TypeError):  # ValueError: not UTF-8
-        value = None
+    value = _project_hygiene(project, "no_ai_attribution")
     if isinstance(value, bool):
         return value
     return userconfig.no_ai_attribution()

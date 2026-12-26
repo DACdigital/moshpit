@@ -73,6 +73,7 @@ class RunSpec:
     repo: str | None = None  # the project's main checkout: no tool inside it is opened to Bash
     main_branch: str = "main"  # the project's, for texts that name it
     task_root: str = ".worktrees"  # the top folder of the project that holds the task folders
+    ai_attribution: bool = False  # the CLI adds its Co-Authored-By and session lines to commits and PR texts
 
 
 @dataclass
@@ -155,7 +156,8 @@ class GateClient(Protocol):
                                context: dict) -> Decision: ...
 
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
-                     project_id: str) -> dict:
+                     project_id: str, inside_scope: bool | None = None,
+                     to_person: bool = False) -> dict:
         """Lead agent decision on an open approval (moshpit_decide). `decided_by` is the lead agent id.
         Only the lead's own run calls this; the public HTTP API cannot decide as the lead."""
         ...
@@ -178,7 +180,8 @@ class UnwiredGate:
         return Decision(False, "The gate engine is not wired yet; refused.")
 
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
-                     project_id: str) -> dict:
+                     project_id: str, inside_scope: bool | None = None,
+                     to_person: bool = False) -> dict:
         raise RuntimeError("The gate engine is not wired yet.")
 
     async def escalate(self, approval_id: str, reason: str, decided_by: str, *, project_id: str) -> dict:

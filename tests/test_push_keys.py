@@ -612,3 +612,23 @@ def test_a_hand_off_wished_for_before_the_key_broke_keeps_no_message_back(env): 
 
     asyncio.run(go())
 
+
+
+def test_a_message_for_the_lead_that_is_no_longer_due_after_the_wait_is_not_sent(build_api):
+    client, _ = build_api()
+    with client:
+        flow = client.app.state.flow
+        data = client.app.state.runs.data_dir
+        write(data, "other: {push: oops}\n")
+        wanted = [True]
+
+        async def sleep(seconds):
+            wanted[0] = False
+            write(data, "other: {push: {}}\n")
+
+        flow.get_mgr()._sleep = sleep
+
+        async def go():
+            return await flow._ask_lead("demo", "hello", due=lambda: wanted[0])
+
+        assert client.portal.call(go) is False and not flow.get_mgr().lead_runs("demo")

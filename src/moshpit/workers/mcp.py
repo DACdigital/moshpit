@@ -18,6 +18,32 @@ KIND_HELP = f"Always set kind: {KINDS_TEXT}. A call without a kind is refused."
 KIND = {"description": "One of the kinds in the tool text."}
 
 
+def _said(description: str) -> dict:
+    return {"description": description}
+
+
+# The shape of an estimate, in words only below the top: a `type` or `required` there would have the server refuse a
+# call before `discovery.normalize_estimate`, whose answer says what is missing.
+ESTIMATE_TASK = {"properties": {
+    "id": _said("Required. Unique in the estimate, for example T1."),
+    "title": _said("Required."),
+    "role": _said("The crew role that does the task."),
+    "hours": _said("A number."),
+    "priority": _said("must, should or could."),
+    "input": _said("What the task starts from."),
+    "output": _said("What it delivers."),
+    "refs": _said("A list of references, such as requirement ids."),
+    "blocker": _said("What holds it, naming task ids."),
+    "assumption": _said("What the hours assume.")}}
+ESTIMATE_EPIC = {"properties": {
+    "id": _said("Required, for example E1."),
+    "title": _said("Required."),
+    "conditional": _said("true or false."),
+    "tasks": {"description": "A list of tasks.", "items": ESTIMATE_TASK}}}
+ESTIMATE = {"type": "object", "properties": {"epics": {"description": "A list of epics, at least one.",
+                                                      "items": ESTIMATE_EPIC}}}
+
+
 class RunTools(Protocol):
     async def status(self, text: str) -> str: ...
     async def ask(self, question: str, options: list[str], recommendation: str | None,
@@ -26,7 +52,8 @@ class RunTools(Protocol):
                      blocking: bool, kind: str | None = None) -> str: ...
     async def answer(self, approval_id: str, answer: str, reason: str) -> str: ...
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
-                      changes: str, confidence: str) -> str: ...
+                      changes: str, confidence: str,
+                      cost_change: str | None = None, touches: list | None = None) -> str: ...
     async def advisor_report(self, read: dict, checklist: dict, summary: str) -> str: ...
     async def brief_amend(self, proposal_id: str, section: str, text: str) -> str: ...
     async def replan(self, proposal_id: str, note: str) -> str: ...
@@ -43,7 +70,8 @@ class RunTools(Protocol):
     def lead_findings(self) -> bool: ...  # the lead's team finding tools are offered
     async def findings_list(self) -> str: ...
     async def finding_drop(self, finding_id: str, reason: str) -> str: ...
-    async def decide(self, approval_id: str, decision: str, reason: str) -> str: ...
+    async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
+                     to_person: bool = False) -> str: ...
     async def escalate(self, approval_id: str, recommendation: str) -> str: ...
     async def propose_role(self, role: dict) -> str: ...
     async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str: ...
@@ -177,10 +205,18 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
     all_tools = [status, ask, handoff, done, html_text] + ([] if role_id in NO_PO else [ask_po])
 
     if lead:
-        @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject.",
-              {"approval_id": str, "decision": str, "reason": str})
+        @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject. To approve an "
+              "advisor proposal also say inside_scope (true only inside the agreed scope and cost, with no earlier "
+              "decision of the person changed); "
+              "to_person true passes it to the PO.",
+              {"type": "object", "properties": {
+                  "approval_id": {"type": "string"}, "decision": {"type": "string"}, "reason": {"type": "string"},
+                  "inside_scope": {"type": "boolean"},
+                  "to_person": {"type": "boolean"}},
+               "required": ["approval_id", "decision", "reason"]})
         async def decide(args):
-            return await guarded(tools.decide, args["approval_id"], args["decision"], args["reason"])
+            return await guarded(tools.decide, args["approval_id"], args["decision"], args["reason"],
+                                 args.get("inside_scope"), args.get("to_person", False))
 
         @tool("moshpit_escalate",
               "Lead only: hand an open approval to the human, with your recommendation.",
@@ -302,7 +338,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
               "Write the estimate: {epics: [{id, title, conditional, tasks: [{id, title, role, hours, priority "
               "(must, should or could), input, output, refs, blocker, assumption}]}]}. It replaces the earlier "
               "estimate. Returns the totals per role and priority, the overhead, and the problems to fix.",
-              {"type": "object", "properties": {"estimate": {"type": "object"}}, "required": ["estimate"]})
+              {"type": "object", "properties": {"estimate": ESTIMATE}, "required": ["estimate"]})
         async def estimate_write(args):
             return await guarded(tools.estimate_write, args["estimate"])
 
@@ -457,17 +493,23 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_propose",
               "Advisor only: propose a change for the PO to decide. kind is change, add, cut or pivot. why says what you "
               "saw, with numbers. effect_goal, effect_cost and effect_risk give the expected effect on each. changes "
-              "says what would change in the brief and the plan. confidence is low, medium or high. At most 3 per run.",
+              "says what would change in the brief and the plan. cost_change says whether the cost is less, the same or "
+              "more; touches lists what of role, model, worker_type, prompt and brief it changes, [] for none. "
+              "confidence is low, medium or high. At most 3 per run.",
               {"type": "object", "properties": {
                   "kind": {"type": "string", "enum": ["change", "add", "cut", "pivot"]}, "title": {"type": "string"},
                   "why": {"type": "string"}, "effect_goal": {"type": "string"}, "effect_cost": {"type": "string"},
                   "effect_risk": {"type": "string"}, "changes": {"type": "string"},
-                  "confidence": {"type": "string", "enum": ["low", "medium", "high"]}},
+                  "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+                  "cost_change": {"type": "string", "enum": ["less", "same", "more"]},
+                  "touches": {"type": "array", "items": {"type": "string",
+                                                         "enum": ["role", "model", "worker_type", "prompt", "brief"]}}},
                "required": ["kind", "title", "why", "effect_goal", "effect_cost", "effect_risk", "changes",
-                            "confidence"]})
+                            "confidence", "cost_change", "touches"]})
         async def propose(args):
             return await guarded(tools.propose, args["kind"], args["title"], args["why"], args["effect_goal"],
-                                 args["effect_cost"], args["effect_risk"], args["changes"], args.get("confidence", ""))
+                                 args["effect_cost"], args["effect_risk"], args["changes"], args.get("confidence", ""),
+                                 args.get("cost_change"), args.get("touches"))
         all_tools.append(propose)
 
     if "advisor_report" in wanted:

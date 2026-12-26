@@ -129,7 +129,7 @@ def test_a_person_can_see_the_approvals_when_an_answer_never_comes(browser, serv
         close_page(page)
 
 
-def _wide_fallback(route):
+def wide_fallback(route):
     """The app's stylesheet with a much wider font than Barlow as the fallback, the same on every computer."""
     css = route.fetch().text()
     assert "system-ui" in css
@@ -140,7 +140,7 @@ def _open_with_font(browser, url, pattern, on_font):
     """The Approvals screen on a phone with every other answer in; `on_font(route)` handles the font at `pattern`."""
     page = browser.new_page(viewport=SIZES["phone"])
     page.add_init_script(HOLD_FONT_LIMIT)
-    page.route("**/assets/*.css", _wide_fallback)
+    page.route("**/assets/*.css", wide_fallback)
     page.route(pattern, on_font)
     held = _open_holding(page, url, DRAWN)
     for name in DRAWN:
