@@ -9,7 +9,7 @@ import pytest
 
 from moshpit import db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
-from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_demo import DEMO_ID, add_events, seed_demo
 from tests.ui_server import serve
 
 NOTE = ("A task counts in the period it was marked done, with all its agent time, for every agent who worked on it, so "
@@ -28,6 +28,7 @@ def seed_runs(path):
         c.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
                   " created_at) VALUES (?, ?, ?, ?, 'build', 'finished', 'completed', ?, ?, ?)",
                   (DEMO_ID, rid, rid, agent, start.isoformat(), end.isoformat(), start.isoformat()))
+        add_events(c, rid, start, end)
     c.commit()
     c.close()
 
