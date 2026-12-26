@@ -450,12 +450,14 @@ def project_from_text(text: str) -> ProjectDef:
     return project
 
 
-def eval_command_from_text(name: str, text: str) -> str | None:
-    """The eval_command of a role file from a text. Raises LoadError."""
-    value = _front_matter(name, text)[0].get("eval_command")
-    if value is not None and not isinstance(value, str):
-        raise LoadError([f"{name}: eval_command must be text"])
-    return value
+def role_from_text(name: str, text: str) -> RoleDef:
+    """A role file from a text, checked as `load_definition` checks it. Raises LoadError."""
+    meta, prompt = _front_matter(name, text)
+    problems: list[str] = []
+    role = _parse(RoleDef, name, {**meta, "prompt": prompt}, problems)
+    if problems or role is None:
+        raise LoadError(problems)
+    return role
 
 
 def _fmt(name: str, e: ValidationError) -> list[str]:

@@ -9,8 +9,8 @@ from pathlib import Path
 from moshpit import audit, commands, db
 from moshpit.db import dumps, new_uid, now
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
-from moshpit.loader import (Definition, LoadError, ProjectDef, eval_command_from_text, load_definition,
-                            project_from_text)
+from moshpit.loader import (Definition, LoadError, ProjectDef, RoleDef, load_definition, project_from_text,
+                            role_from_text)
 from moshpit.project_types import dump_stored
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.template import head_commit
@@ -251,22 +251,22 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
         )
 
 
-def _commands_of(project: ProjectDef, evals: dict[str, str | None]) -> dict[str, tuple[str, str]]:
-    """Name -> (text, file) of every command and policy setting the files offer. `evals` is role id -> eval_command."""
+def _commands_of(project: ProjectDef, roles: list[RoleDef]) -> dict[str, tuple[str, str]]:
+    """Name -> (text, file) of every command and policy setting the files offer."""
     hosts, owner = project.sandbox_hosts, (project.seat_owner or "").strip()
     found = {"setup": (project.setup_command, PROJECT_FILE), "test": (project.test_command, PROJECT_FILE),
              "acceptance": (project.acceptance_command, PROJECT_FILE),
              "sandbox_hosts": (None if hosts is None else json.dumps(hosts), PROJECT_FILE),
              "seat_owner": (json.dumps(owner) if owner else None, PROJECT_FILE),
              "mobile_start": (project.mobile_check and project.mobile_check.start_command, PROJECT_FILE),
-             **{f"eval:{rid}": (cmd, _role_file(rid)) for rid, cmd in evals.items()}}
+             **{f"eval:{r.id}": (r.eval_command, _role_file(r.id)) for r in roles}}
     return {name: (text, source) for name, (text, source) in found.items() if text and text.strip()}
 
 
 def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None, committed_files: set[str]) -> None:
     """Offer the repository's commands and policy settings to the operator."""
     pid = d.project.id
-    wanted = _commands_of(d.project, {r.id: r.eval_command for r in d.roles.values()})
+    wanted = _commands_of(d.project, list(d.roles.values()))
     for p in commands.pending(conn, pid):
         if p["name"] not in wanted:
             commands.withdraw(conn, pid, p["name"])
@@ -302,11 +302,10 @@ def _commands_at(repo: str, commit: str) -> dict[str, tuple[str, str]]:
     try:
         project = project_from_text(show(PROJECT_FILE))
         listed = git(repo, "ls-tree", "-z", "--name-only", commit, "--", ".moshpit/roles/").stdout.split("\0")
-        evals = {path[len(".moshpit/roles/"):-3]: eval_command_from_text(path, show(path))
-                 for path in listed if path.endswith(".md")}
+        roles = [role_from_text(path, show(path)) for path in listed if path.endswith(".md")]
     except UnicodeDecodeError:
         raise LoadError(["a file of .moshpit is not valid UTF-8 text"]) from None
-    return _commands_of(project, evals)
+    return _commands_of(project, roles)
 
 
 def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after: str) -> None:
