@@ -219,7 +219,7 @@ class LeadAgent:
                 return
             text = "\n\n".join(self._pending[project_id])
             try:
-                await mgr.send_message(project_id, runs[0][1], text)
+                await mgr.send_message(project_id, runs[0][1], text, person=None)  # moshpit's own text
             except RunError as e:
                 if e.code not in RETRY_CODES:
                     raise
