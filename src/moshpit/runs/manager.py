@@ -574,6 +574,7 @@ class RunManager:
         self.db_path, self.bus, self.adapter, self.gate = Path(db_path), bus, adapter, gate
         self.data_dir = Path(data_dir)
         self.run_dir = Path(run_dir or data_dir)  # the run scratch folders and uv caches are made beside it
+        self.cache_tag = uvcache.server_tag(self.data_dir, self.run_dir)  # its uv caches, among other servers'
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
         self.ask_wait_s, self.auth_check = ask_wait_s, auth_check
         self.jitter_max_s, self.backoff_base_s, self.backoff_cap_s = jitter_max_s, backoff_base_s, backoff_cap_s
@@ -1973,7 +1974,8 @@ class RunManager:
             closed = scratch.private_root(self.run_dir, "uv-cache")
             if live.task_id:
                 async with self._cache_lock:
-                    cache, held = uvcache.open_task(self.run_dir, live.project_id, live.task_id)
+                    cache, held = uvcache.open_task(self.run_dir, live.project_id, live.task_id,
+                                                     self.cache_tag)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
                                             closed_roots=(str(closed), str(Path(self.data_dir).resolve())))
             if e.resume_session_id:
@@ -2017,14 +2019,14 @@ class RunManager:
     def _kept_caches(self) -> set[str]:
         """The cache names of the tasks that are not over: merged (done) and cancelled tasks lose theirs."""
         with self._db() as c:
-            return {uvcache.name(r["project_id"], r["id"]) for r in
+            return {uvcache.name(r["project_id"], r["id"], self.cache_tag) for r in
                     c.execute("SELECT project_id, id FROM task WHERE status NOT IN ('done', 'cancelled')")}
 
     async def prune_caches(self) -> None:
         """Remove finished tasks' uv caches and hold the rest to the size caps. Never raises."""
         async with self._cache_lock:
             try:
-                await asyncio.to_thread(uvcache.prune, self.run_dir, keep=self._kept_caches())
+                await asyncio.to_thread(uvcache.prune, self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
             except (OSError, sqlite3.Error) as ex:
                 log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
 
@@ -3237,7 +3239,7 @@ class RunManager:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.run_dir)
         try:
-            uvcache.prune(self.run_dir, keep=self._kept_caches())
+            uvcache.prune(self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
         except (OSError, sqlite3.Error) as ex:
             log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
         with self._db() as c:
@@ -3330,6 +3332,19 @@ class RunManager:
             return "paused" if lv.paused else "waiting" if lv.waiting else "running"
         return None
 
+    def stale_runs(self, c: sqlite3.Connection, pid: str) -> dict[str, str]:
+        """Runs the database calls running while no process is behind them: run id -> agent id. A finishing run has
+        left `live` before its row is written, so it is not one. Nothing is written here: a stop ends such a run."""
+        rows = c.execute("SELECT id, agent_id FROM run WHERE project_id = ? AND status = 'running'", (pid,))
+        return {r["id"]: r["agent_id"] for r in rows
+                if (pid, r["id"]) not in self.live and (pid, r["id"]) not in self._finishing}
+
+    def stale_agents(self, c: sqlite3.Connection, pid: str) -> set[str]:
+        """Agents with a stale run and no other run that is live, starting or queued."""
+        held = {lv.agent_id for lv in list(self.live.values()) if lv.project_id == pid}  # a worker thread reads this
+        held |= {e.agent_id for e in [*self.queue, *list(self._starting.values())] if e.project_id == pid}
+        return set(self.stale_runs(c, pid).values()) - held
+
     def get_run(self, pid: str, run_id: str, after_seq: int = 0) -> dict:
         with self._db() as c:
             row = c.execute("SELECT * FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
@@ -3343,7 +3358,8 @@ class RunManager:
                 (pid, run_id, after_seq))]
             cost = c.execute("SELECT COALESCE(SUM(cost_estimate_usd_micro), 0) AS m FROM usage_record"
                              " WHERE project_id = ? AND run_id = ?", (pid, run_id)).fetchone()["m"]
-        out["state"] = self.run_state(pid, run_id) or out["status"]
+            stale = run_id in self.stale_runs(c, pid)
+        out["state"] = self.run_state(pid, run_id) or ("stale" if stale else out["status"])
         out["cost_estimate_usd_micro"] = cost
         out["events"] = [{k: v for k, v in ev.items() if k not in ("uid", "created_at")} for ev in events]
         return out

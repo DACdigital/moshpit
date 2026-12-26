@@ -136,8 +136,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     open_ap = [dict(r) | {"payload": json.loads(r["payload"] or "{}")} for r in conn.execute(
         "SELECT * FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'human' ORDER BY rowid", (pid,))]
     role_of = {r["id"]: r["role_id"] for r in conn.execute("SELECT id, role_id FROM agent WHERE project_id = ?", (pid,))}
-    running = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND status IN ('starting', 'running')",
-                           (pid,)).fetchone()[0]
+    stale = mgr.stale_agents(conn, pid) if mgr is not None else set()
+    running = sum(r["id"] not in stale for r in conn.execute(
+        "SELECT id FROM agent WHERE project_id = ? AND status IN ('starting', 'running')", (pid,)))
     queued = sum(1 for e in mgr.queue if e.project_id == pid) if mgr is not None else 0
     flow = getattr(mgr, "flow", None) if mgr is not None else None
     checking = sorted((t, k) for (p_, t), k in dict(getattr(flow, "checking", None) or {}).items() if p_ == pid)
@@ -214,10 +215,26 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
             return act("answer", f"Answer {_plural(len(qs), f'{who} question', f'{who} questions')}",
                        "The crew is waiting for your answer.", "questions", "Answer", len(qs))
-        rest = [a for a in open_ap if a not in qs]
+        # business questions and proposals are answered in the inbox; the Approvals screen lists neither
+        asked = sorted((a for a in open_ap if a["gate"] == "question"), key=lambda a: not a["payload"].get("blocking"))
+        rest = [a for a in open_ap if a not in qs and a["gate"] not in ("question", "proposal")]
+
+        def answer_in_inbox():
+            roles = {role_of.get(a["agent_id"]) for a in asked}
+            who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
+            text = asked[0]["payload"].get("question") or asked[0]["title"]
+            return act("answer", f"Answer {_plural(len(asked), f'{who} question', f'{who} questions')}",
+                       str(text)[:300], "inbox", "Answer", len(asked))
+
+        if asked and (asked[0]["payload"].get("blocking") or not rest):
+            return answer_in_inbox()
         if rest:
             return act("approve", f"Check {_plural(len(rest), 'backstage pass', 'backstage passes')}",
                        "Approvals are waiting for your decision.", "approvals", "Check", len(rest))
+        proposals = [a for a in open_ap if a["gate"] == "proposal"]
+        if proposals:
+            return act("approve", f"Decide {_plural(len(proposals), 'proposal', 'proposals')}",
+                       proposals[0]["title"], "inbox", "Decide", len(proposals))
         if auto:
             screen = "home" if phase == "build" else phase
             # Build stays after its planning step: once there is work, the card is about the work again
@@ -327,6 +344,10 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                 return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")
             return act("wait", n["text"], "You will see a card here when the crew needs you.", "discovery", "Open",
                        waiting_on="agents")
+        if stale:  # never "All quiet" while a run waits for a stop
+            agent = sorted(stale)[0]
+            return act("stuck", f"{agent}'s run has no process. Stop it.", "It shows as running. Stop it on its run page.",
+                       "runs", "Look", len(stale))
         return act("idle", "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open.",
                    "home", "Open")
 
