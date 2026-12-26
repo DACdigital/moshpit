@@ -303,8 +303,8 @@ export const api = {
       }),
   commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
   /** `sha256` is of the proposal text shown to the operator: any other is refused. */
-  adoptCommand: (pid: string, name: string, sha256: string, unasked = false) =>
-    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked }),
+  adoptCommand: (pid: string, name: string, sha256: string, unasked = false, line?: string) =>
+    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked, line }),
   keepAsking: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/asking`, { line }),
   askEachTime: (pid: string) => post<{ name: string }>(`${P(pid)}/commands/ask-each-time`),
   allowUnasked: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/unasked`, { line }),
