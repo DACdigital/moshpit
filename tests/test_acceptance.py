@@ -835,7 +835,9 @@ def test_evidence_in_a_path_that_names_two_scenarios_goes_to_the_test_not_to_the
     ({"test_other": False}, "the tests"),
     ({}, "the tests"),
     ({"test_s1[phone]": "fail", "test_s1[desktop]": False}, "the feature"),
-], ids=["skipped", "a viewport missing", "no test of the scenario", "no test case", "a test failed"])
+    ({"tests.acceptance.R-1.test_story": "fail"}, "the feature"),
+], ids=["skipped", "a viewport missing", "no test of the scenario", "no test case", "a test failed",
+        "the test file did not load"])
 def test_the_builder_is_told_to_fix_the_feature_only_when_a_test_of_it_failed(tmp_path, cases, at_fault):
     tags = {True: "<skipped/>", "fail": '<failure message="boom"/>', False: ""}
     body = "".join(f'<testcase name="{n}">{tags[how]}</testcase>' for n, how in cases.items())
