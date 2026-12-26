@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from moshpit import db
+from moshpit import db, safe_yaml
 from moshpit.flow.discovery import PARTS, ddir, rel
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.privacy import expand_home, scrub_paths
@@ -72,7 +72,7 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     except ReadError as e:
         raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None
     except yaml.YAMLError as e:
-        raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e}")
+        raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse{safe_yaml.place(e)}") from None
     out: dict[str, dict] = {}
     for kid, k in raw.items():
         k = k or {}

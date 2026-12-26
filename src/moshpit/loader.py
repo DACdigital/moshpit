@@ -10,6 +10,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from moshpit.gates.engine import STRICTNESS
+from moshpit import safe_yaml
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import check_worktree_dir
 
@@ -400,7 +401,7 @@ def _parse_yaml_text(name: str, text: str) -> dict:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as e:
-        raise LoadError([f"{name}: invalid YAML: {e}"]) from e
+        raise LoadError([f"{name}: invalid YAML{safe_yaml.place(e)}"]) from None
     if not isinstance(data, dict):
         raise LoadError([f"{name}: expected a mapping at the top level"])
     return data
@@ -431,7 +432,7 @@ def _read_front_matter(path: Path, texts: dict[str, str] | None = None) -> tuple
     try:
         meta = yaml.safe_load(parts[1]) or {}
     except yaml.YAMLError as e:
-        raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e
+        raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter{safe_yaml.place(e)}"]) from None
     if not isinstance(meta, dict):
         raise LoadError([f"{path.parent.name}/{path.name}: front matter must be a mapping"])
     return meta, parts[2].strip()

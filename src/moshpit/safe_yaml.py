@@ -70,6 +70,13 @@ class _Loader(yaml.SafeLoader):
             raise YamlRefused(f"YAML has more than max_nodes={self.max_nodes} nodes once aliases are expanded")
 
 
+def place(e: yaml.YAMLError) -> str:
+    """" at line N, column M" for a parse error, "" when it has no place. All that a message may take from the
+    error: its own words quote tags, alias names and lines of the file."""
+    mark = getattr(e, "problem_mark", None)
+    return f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
+
+
 def load(text: str | bytes, *, max_depth: int = MAX_DEPTH, max_nodes: int = MAX_NODES) -> Any:
     """Parse one YAML document like `yaml.safe_load`. It can raise:
       YamlRefused           too deep, too many nodes, or an alias to its own collection (a ValueError)
