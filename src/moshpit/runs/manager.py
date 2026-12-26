@@ -3102,9 +3102,10 @@ class RunManager:
                                               (pid, run.rpartition(".")[0], role_id)).fetchone()
                        for p, run in list(self._finishing))
 
-    def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False) -> bool:
+    def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False, open_asks: bool = True) -> bool:
         """A run of the role is queued, starting, at work (a turn, a rate limit pause, a question) or ending
-        (`role_ending`). `or_idle`: a live run that only waits counts too."""
+        (`role_ending`). `or_idle`: a live run that only waits counts too. Without `open_asks`, a question whose turn has
+        ended does not count."""
         with self._db() as c:
             mine = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ?",
                                                (pid, role_id))}
@@ -3113,7 +3114,8 @@ class RunManager:
         if self.role_ending(pid, role_id):
             return True
         return any(lv.project_id == pid and lv.agent_id in mine and
-                   (or_idle or lv.turn_active or lv.paused or lv.po_wait or lv.asks) for lv in list(self.live.values()))
+                   (or_idle or lv.turn_active or lv.paused or lv.po_wait or open_asks and lv.asks)
+                   for lv in list(self.live.values()))
 
     async def stop_all(self) -> None:
         self._closing = True
