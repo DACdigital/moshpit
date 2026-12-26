@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml
 
+from moshpit import safe_yaml
 from moshpit.safe_read import ReadError, read_text_safe
 
 FILE = "integrations.yaml"
@@ -32,14 +33,11 @@ class ConfigError(ValueError):
 
 
 def _reason(e: Exception) -> str:
-    """The exception type and a short reason. Never the path or a snippet of the file: the text reaches API
-    replies, the audit log and pushed events."""
+    """The exception type and a short reason. Never the path, a snippet of the file or the parser's own words (they
+    quote tags and alias names): the text reaches API replies, the audit log and pushed events."""
     name = type(e).__name__
     if isinstance(e, yaml.YAMLError):
-        mark = getattr(e, "problem_mark", None)
-        problem = getattr(e, "problem", None) or "invalid YAML"
-        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
-        return f"{name}: {problem}{where}"
+        return f"{name}: invalid YAML{safe_yaml.place(e)}"
     if isinstance(e, UnicodeDecodeError):
         return f"{name}: {e.reason}"
     if isinstance(e, OSError):
@@ -52,7 +50,7 @@ def parse(text: str) -> object:
     try:
         return yaml.safe_load(text)
     except yaml.YAMLError as e:
-        raise ConfigError(f"{FILE} cannot be read: {_reason(e)}") from e
+        raise ConfigError(f"{FILE} cannot be read: {_reason(e)}") from None
     except Exception as e:  # dates, numbers and tagged values are built by plain Python, which raises its own errors
         key = _bad_key(text)
         raise ConfigError(f"{FILE}: {key or 'a value'} is not a valid value ({type(e).__name__})") from None
@@ -78,9 +76,11 @@ def _bad_key(text: str) -> str | None:
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
             for k, v in node.value:
-                if fails(k):  # the key is the bad value: name the mapping it is in, never the key
+                merge = k.tag == "tag:yaml.org,2002:merge"  # `<<`: no value of its own, its keys are this mapping's
+                if not merge and fails(k):  # the key is the bad value: name the mapping it is in, never the key
                     return ".".join(path) or None
-                if found := find(v, [*path, str(k.value) if isinstance(k, yaml.ScalarNode) else "?"]):
+                name = str(k.value) if isinstance(k, yaml.ScalarNode) else "?"
+                if found := find(v, path if merge else [*path, name]):
                     return found
         elif isinstance(node, yaml.SequenceNode):
             for i, v in enumerate(node.value):
