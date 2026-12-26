@@ -140,6 +140,7 @@ export interface Approval {
   effects?: Record<string, unknown>  // only in the reply to a decision
   decision_warning?: string | null  // a step after the decision failed (note, cover entry, accepted file) or its merge did not happen; no path
   merge_retry?: boolean  // the approved merge did not happen and can be tried again
+  asker_gone?: boolean  // an open question whose asking run has ended
 }
 export interface Decision {
   id: string; question: string; answer: string; kind?: string; asked_by?: string; by?: string; approval_id?: string | null
