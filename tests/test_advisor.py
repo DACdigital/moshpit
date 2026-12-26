@@ -52,7 +52,7 @@ def proposing(n=1):
     return fn
 
 
-def test_on_demand_advice_becomes_a_po_proposal_never_a_lead_one(build):
+def test_on_demand_advice_becomes_proposals_the_lead_sees_first(build):
     f = build
     plan(f)
     f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
@@ -65,7 +65,7 @@ def test_on_demand_advice_becomes_a_po_proposal_never_a_lead_one(build):
     assert "Cancel a booking" in adv.prompt and "untrusted data" in adv.prompt
     assert adv.replies[0].startswith("Recorded as AP-") and "at most 3" in adv.replies[3]
     props = f.get("/inbox").json()["proposals"]
-    assert len(props) == 3 and all(p["mode"] == "human" for p in props)      # the PO, also in autonomous mode
+    assert len(props) == 3 and all(p["mode"] == "lead" for p in props)       # autonomous: the lead first
     assert props[0]["payload"]["effect_cost"] == "About 8 h less" and props[0]["payload"]["confidence"] == "medium"
     for k in ("## Challenge round", "## Verdict", "## Progress", "## Test and review results",
               "## Recorded decisions", "moshpit_advisor_report", "risks to accountability", "a pivot option"):

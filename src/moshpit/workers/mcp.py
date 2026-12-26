@@ -26,12 +26,14 @@ class RunTools(Protocol):
                      blocking: bool, kind: str | None = None) -> str: ...
     async def answer(self, approval_id: str, answer: str, reason: str) -> str: ...
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
-                      changes: str, confidence: str) -> str: ...
+                      changes: str, confidence: str,
+                      cost_change: str | None = None, touches: list | None = None) -> str: ...
     async def advisor_report(self, read: dict, checklist: dict, summary: str) -> str: ...
     async def brief_amend(self, proposal_id: str, section: str, text: str) -> str: ...
     async def replan(self, proposal_id: str, note: str) -> str: ...
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
     async def retry_review(self, task_id: str) -> str: ...
+    async def approval_read(self, approval_id: str, offset: int = 0) -> str: ...
     async def task_restart(self, task_id: str) -> str: ...
     async def task_cancel(self, task_id: str, reason: str) -> str: ...
     async def handoff(self, note: str) -> str: ...
@@ -42,7 +44,8 @@ class RunTools(Protocol):
     def lead_findings(self) -> bool: ...  # the lead's team finding tools are offered
     async def findings_list(self) -> str: ...
     async def finding_drop(self, finding_id: str, reason: str) -> str: ...
-    async def decide(self, approval_id: str, decision: str, reason: str) -> str: ...
+    async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
+                     to_person: bool = False) -> str: ...
     async def escalate(self, approval_id: str, recommendation: str) -> str: ...
     async def propose_role(self, role: dict) -> str: ...
     async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str: ...
@@ -83,7 +86,7 @@ ROLE_TOOLS = {"analyst": ["brief_update", "discovery_ready", "challenge_write"],
               **{r: ["add_dependency"] for r in BUILDERS},
               "fetcher": ["source_save", "source_failed"], "advisor": ["propose", "advisor_report"]}
 LEAD_TOOLS = ["decide", "escalate", "propose_role", "verdict_write", "answer", "brief_amend", "replan", "proposal_applied", "retry_review", "task_restart",
-              "findings_list", "finding_drop"]
+              "findings_list", "finding_drop", "approval_read"]
 NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
@@ -176,10 +179,18 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
     all_tools = [status, ask, handoff, done, html_text] + ([] if role_id in NO_PO else [ask_po])
 
     if lead:
-        @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject.",
-              {"approval_id": str, "decision": str, "reason": str})
+        @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject. To approve an "
+              "advisor proposal also say inside_scope (true only inside the agreed scope and cost, with no earlier "
+              "decision of the person changed); "
+              "to_person true passes it to the PO.",
+              {"type": "object", "properties": {
+                  "approval_id": {"type": "string"}, "decision": {"type": "string"}, "reason": {"type": "string"},
+                  "inside_scope": {"type": "boolean"},
+                  "to_person": {"type": "boolean"}},
+               "required": ["approval_id", "decision", "reason"]})
         async def decide(args):
-            return await guarded(tools.decide, args["approval_id"], args["decision"], args["reason"])
+            return await guarded(tools.decide, args["approval_id"], args["decision"], args["reason"],
+                                 args.get("inside_scope"), args.get("to_person", False))
 
         @tool("moshpit_escalate",
               "Lead only: hand an open approval to the human, with your recommendation.",
@@ -242,7 +253,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         async def task_restart(args):
             return await guarded(tools.task_restart, args["task_id"])
 
-        all_tools += [decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
+        @tool("moshpit_approval_read",
+              "Lead only: read one approval whole, when the digest or a message shows it cut. offset continues a "
+              "long one.", {"type": "object", "properties": {"approval_id": {"type": "string"},
+                                                             "offset": {"type": "integer"}},
+                            "required": ["approval_id"]})
+        async def approval_read(args):
+            return await guarded(tools.approval_read, args["approval_id"], args.get("offset") or 0)
+
+        all_tools += [approval_read, decide, escalate, propose_role, verdict_write, answer, brief_amend, replan, proposal_applied,
                       retry_review, task_restart]
 
     if lead and getattr(tools, "lead_findings", False):
@@ -448,17 +467,23 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_propose",
               "Advisor only: propose a change for the PO to decide. kind is change, add, cut or pivot. why says what you "
               "saw, with numbers. effect_goal, effect_cost and effect_risk give the expected effect on each. changes "
-              "says what would change in the brief and the plan. confidence is low, medium or high. At most 3 per run.",
+              "says what would change in the brief and the plan. cost_change says whether the cost is less, the same or "
+              "more; touches lists what of role, model, worker_type, prompt and brief it changes, [] for none. "
+              "confidence is low, medium or high. At most 3 per run.",
               {"type": "object", "properties": {
                   "kind": {"type": "string", "enum": ["change", "add", "cut", "pivot"]}, "title": {"type": "string"},
                   "why": {"type": "string"}, "effect_goal": {"type": "string"}, "effect_cost": {"type": "string"},
                   "effect_risk": {"type": "string"}, "changes": {"type": "string"},
-                  "confidence": {"type": "string", "enum": ["low", "medium", "high"]}},
+                  "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+                  "cost_change": {"type": "string", "enum": ["less", "same", "more"]},
+                  "touches": {"type": "array", "items": {"type": "string",
+                                                         "enum": ["role", "model", "worker_type", "prompt", "brief"]}}},
                "required": ["kind", "title", "why", "effect_goal", "effect_cost", "effect_risk", "changes",
-                            "confidence"]})
+                            "confidence", "cost_change", "touches"]})
         async def propose(args):
             return await guarded(tools.propose, args["kind"], args["title"], args["why"], args["effect_goal"],
-                                 args["effect_cost"], args["effect_risk"], args["changes"], args.get("confidence", ""))
+                                 args["effect_cost"], args["effect_risk"], args["changes"], args.get("confidence", ""),
+                                 args.get("cost_change"), args.get("touches"))
         all_tools.append(propose)
 
     if "advisor_report" in wanted:

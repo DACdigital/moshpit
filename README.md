@@ -78,7 +78,7 @@ The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`. 
 
 Each agent run gets its own temporary folder (`TMPDIR`) under `~/.moshpit-scratch`, wherever the database is. moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep your home folder's path short. The shell of a read-only role is kept in `~/.moshpit-shell`, which stays.
 
-The runs of one task share one uv cache under `~/.moshpit-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first.
+The runs of one task share one uv cache under `~/.moshpit-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first. A server whose database is not in `~/.moshpit` marks its caches with a tag of its data folder; each server removes and counts only its own, so the two limits hold per server. A server that is never started again leaves its caches behind, up to 10 GB. `ls ~/.moshpit-uv-cache` lists them: `task-<tag>-...` belongs to the server whose data folder gives that tag (`printf %s /full/path/of/the/folder | sha256sum | cut -c1-6`), a name without a tag to the server in `~/.moshpit`. Once that server is gone for good, delete its folders by hand.
 
 Agent Bash reads only:
 
@@ -149,11 +149,11 @@ Main settings, all optional:
 
 Gate rules on Bash commands match each simple command in the text: `Bash(git push*)` also matches `cd web && git push`. A heredoc body or a quoted argument, such as a commit message, does not count.
 
-When you approve a risky call, a spec or a merge, you can tick "Remember". This writes a decision with a `Covers:` line, for example `risky Bash(npm install*)` or `spec T-35`. From then on, a gate it covers is approved at once, and the approval says "Answered by D-n". To stop that, replace the decision in the inbox. A cover must be narrow: one command (with its subcommand) or one task or spec, never a wider wildcard. Decisions made by the lead agent never cover gates, and gates that are always the human's (proposals, new dependencies, blocking questions) are never covered. When several specs wait, "Review specs" shows all of them with their diffs on one page.
+When you approve a risky call, a spec or a merge, you can tick "Remember". This writes a decision with a `Covers:` line, for example `risky Bash(npm install*)` or `spec T-35`. From then on, a gate it covers is approved at once, and the approval says "Answered by D-n". To stop that, replace the decision in the inbox. A cover must be narrow: one command (with its subcommand) or one task or spec, never a wider wildcard. Decisions made by the lead agent never cover gates, and advisor proposals, new dependencies and blocking questions are never covered. When several specs wait, "Review specs" shows all of them with their diffs on one page.
 
 An approval with an exception is a decision too. A merge that touches files outside the owns of its task, or a note with `exception: scope`, `exception: spec` or `exception: hours`, writes a decision of the kind `exception`. It names the approval, the kinds, who decided and under which authority (product owner, `mcp_can_decide`, lead mode, gate policy, or the decision that covers it). Gates approved at once by gate policy get an entry too. A reject gets nothing, and deciding the same approval twice does not write a second entry.
 
-**Lead and advisor.** The lead is a long-lived agent that handles approvals sent to it and escalates the rest to a human. The advisor checks the plan against the brief and files proposals. A human accepts or rejects each proposal.
+**Lead and advisor.** The lead is a long-lived agent that handles approvals sent to it and escalates the rest to a human. The advisor checks the plan against the brief and files proposals. A human accepts or rejects each proposal. In autonomous mode the lead decides first: it may reject any, and accept one only inside the agreed scope and cost; the rest goes to a human. Proposals to add, cut or pivot, with a higher cost, about roles, models, worker types or prompts, or naming the brief or an earlier decision always go to a human. The advisor states the cost (less, the same or more) and what a proposal changes in fixed fields; a missing one goes to a human too. The brief changes only for a proposal a human accepted.
 
 **Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, the seat owner named in `.moshpit/project.yaml` is not accepted yet, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.
 
@@ -252,7 +252,8 @@ my-project:
   - A failure does not undo the push. The project page shows the reason, and the next push of the task tries again.
   - Once the pull request is open, review rounds are posted on it (`review_posting`, on by default).
 - **Push:** runs after a merge.
-  - It checks that the remote URL equals `remote` and that the branch is in `branches`.
+  - moshpit tries it only when `branches` names the main branch; otherwise the merge writes nothing about a push.
+  - It checks that the remote URL equals `remote`.
   - Push also needs the forge host key confirmed (`mirror trust-host`, see "Push mirror" below).
   - The push of main is refused for now: it will run from the mirror, and that step is not built yet. For task branches, see "Task branches" above.
   - A project that uses git-lfs (its own git config sets it up, or an attributes file names `lfs`) is not pushed, task branches neither: push it yourself.
