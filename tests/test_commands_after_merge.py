@@ -239,6 +239,7 @@ def test_files_that_cannot_be_read_on_main_are_named_and_change_nothing(build_fl
     run_git(f.repo, "commit", "-q", "-m", "a merge")
     reread(f, before, run_git(f.repo, "rev-parse", "HEAD"))
     assert offered(f) == {} and in_force(f) == ["python3", "check.py"] and len(refused(f)) == 1
+    assert "files" in refused(f)[0]["detail"]  # named as unreadable, not as a read that did not finish
 
 
 def test_a_read_that_cannot_finish_does_not_fail_the_merge(build_flow):
