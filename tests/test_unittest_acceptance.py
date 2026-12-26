@@ -97,7 +97,14 @@ def test_the_test_agent_is_told_which_tests_to_write(build_api, test_line, own, 
                 commands.note_repo(c, "demo", "acceptance", "run-them {item}", ".moshpit/project.yaml", None)
                 c.commit()
             said = builder_prompt.builder_prompt(c, tasks.get(c, "demo", "T-2"))
+            c.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, status, branch,"
+                      " created_by, created_at) VALUES ('demo', 'T-9', 'u9', 'R-1', 'build', 'Another', 'test-agent',"
+                      " 'ready', 'task/T-9', 'po', 'now')")
+            other = acceptance.writing_guide(c, tasks.get(c, "demo", "T-9"))
+            c.rollback()
     for words in ("unittest.TestCase", "IsolatedAsyncioTestCase", "self.subTest(viewport="):
         assert (words in said) is unittest_text
     assert ("parametrize" in said) is not unittest_text
     assert "test_s1_" in said and "S1, S2" in said
+    assert ("this replaces what the task text says about pytest" in said) is unittest_text
+    assert other is None  # only the item's own test task is told
