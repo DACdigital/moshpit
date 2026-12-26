@@ -892,6 +892,7 @@ class ClaudeAdapter:
 
     async def check(self, seat: Seat | None) -> AuthStatus:
         """`auth status` of the CLI that the runs use, with the seat's config dir. Never reads the token."""
+        forget_cli()  # an update can have replaced it, and the run that follows starts the one found here
         try:
             exe = resolve_cli()
         except RuntimeError:
