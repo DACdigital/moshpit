@@ -303,7 +303,8 @@ def test_no_planner_starts_while_the_lead_has_another_question(lead, first, by, 
     until(lambda: planners(p.f) == 2, "no planner once the lead has none left", wait_s=30)
     p.quiet()
     assert planners(p.f) == 2
-    assert any(n == 2 and "Answer to Q-1 (Which grid?): b" in t for n, t in p.told)  # the kept note is not lost
+    first_prompt = next(t for n, t in p.told if n == 2)  # the kept answer goes with the start, not after it
+    assert "Build planning for project" in first_prompt and "Answer to Q-1 (Which grid?): b" in first_prompt
 
 
 @pytest.mark.parametrize("first_by", ["human", "lead"])
