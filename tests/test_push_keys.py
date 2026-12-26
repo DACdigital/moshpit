@@ -1,6 +1,7 @@
 """The sandbox and the runs hide every push key file named in integrations.yaml. While one of them cannot be told,
 no project command and no run starts, and the message names the file or the key, never a value."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -238,3 +239,38 @@ def test_a_relative_key_stops_no_run(tmp_path, repo, monkeypatch):
     run(go())
     assert env.sdk.clients
     env.close()
+
+
+def test_a_waiting_run_starts_by_itself_once_the_key_can_be_told(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 3:  # the operator corrects the entry while the run waits
+            write(tmp_path / "data", "other: {push: {}}\n")
+        await asyncio.sleep(0)
+
+    env.mgr._sleep = sleep
+    can_start = env.mgr._can_start
+    monkeypatch.setattr(env.mgr, "_can_start", lambda e: False)
+
+    async def go():
+        assert (await env.mgr.start_run("demo", "A-05", tid))["state"] == "queued"
+        write(tmp_path / "data", "other: {push: oops}\n")
+        monkeypatch.setattr(env.mgr, "_can_start", can_start)
+        await env.mgr._drain()  # nobody drains after this: the timer has to
+        await env.until(lambda: env.sdk.clients and env.run("A-05.1")["status"] != "running")
+
+    run(go())
+    assert len(waits) >= 3
+    env.close()
+
+
+def test_a_relative_key_that_names_a_folder_hides_no_tree(tmp_path):
+    write(tmp_path / "data", "demo: {push: {key: .}}\n")
+    (tmp_path / "work").mkdir()
+
+    assert sandbox._push_keys(tmp_path / "data", [tmp_path / "work"]) == []
