@@ -99,7 +99,8 @@ def test_a_run_denied_at_the_stuck_gate_takes_no_message(env):  # noqa: F811
     run(go())
 
 
-def test_a_stop_that_comes_during_a_redirect_leaves_the_text_with_the_sender(env):  # noqa: F811
+@pytest.mark.parametrize("how", ["a person stops it", "it took too long"])
+def test_a_run_that_begins_to_close_during_a_redirect_leaves_the_text_with_the_sender(env, how):  # noqa: F811
     env.sdk.behavior = hang_behavior()
 
     async def go():
@@ -107,13 +108,19 @@ def test_a_stop_that_comes_during_a_redirect_leaves_the_text_with_the_sender(env
         begun, release = held(env, "interrupt")
         redirect = asyncio.create_task(env.mgr.redirect("demo", run_id, "one more thing", person=True))
         await asyncio.wait_for(begun.wait(), 10)
-        stop = asyncio.create_task(env.mgr.stop("demo", run_id))
-        await asyncio.sleep(0)
+        if how == "it took too long":
+            flow = flow_of(env)
+            flow.wait_run_s = 0.05
+            ending = asyncio.create_task(flow._wait_run_end("demo", run_id))
+            await env.until(lambda: env.mgr.live[("demo", run_id)].ending, 15)
+        else:
+            ending = asyncio.create_task(env.mgr.stop("demo", run_id))
+            await asyncio.sleep(0)
         release.set()
         with pytest.raises(RunError) as e:
             await redirect
         assert e.value.code == "RUN_NOT_ACTIVE"
-        await stop
+        await ending
 
     run(go())
 
