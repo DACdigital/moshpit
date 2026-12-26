@@ -121,7 +121,9 @@ def test_after_three_send_backs_of_the_tests_a_person_decides(f):
     with pytest.raises(Exception, match="a person decides"):
         f.c.portal.call(lambda: flow.retry_review("demo", "T-2", by="lead"))
     with flow.conn() as c:
-        assert next_action.compute(c, "demo")["action"]["retry_task"] == "T-2"
+        card = next_action.compute(c, "demo")["action"]
+    assert (card["kind"], card["retry_task"], card["waive_item"]) == ("stuck", "T-2", "R-1")
+    assert "went back 3 times" in card["detail"]
     f.ok(f.post("/tasks/T-2/retry-review"))
     f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2, "the new review of T-2")
     ask(f)
