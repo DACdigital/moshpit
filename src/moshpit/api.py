@@ -489,19 +489,22 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                 number += 1
             except ReadError:  # a link or a file in place of a folder
                 raise ApiError(422, "AGENT_NOT_SAVED", "agents is a link or cannot be written") from None
+        rel = f".moshpit/agents/{aid}.md"
         try:
             sync_project(conn, repo, actor_id=app.state.actor)
+            commit = commit_paths(repo, [rel], f"Add agent {aid} ({stage})")
         except LoadError as e:
             unlink_under(repo, (".moshpit", "agents"), f"{aid}.md")
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
-        rel = f".moshpit/agents/{aid}.md"
-        try:
-            commit = commit_paths(repo, [rel], f"Add agent {aid} ({stage})")
         except Exception:  # no agent without its committed file: take the file away, then the row the sync made
             try:
-                if snapshot(repo, rel) == text.encode():  # what somebody else put there meanwhile stays
-                    restore_file(repo, rel, None)
-                sync_project(conn, repo, actor_id=app.state.actor)
+                if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND agent_id = ? UNION ALL "
+                                "SELECT 1 FROM run WHERE project_id = ? AND agent_id = ?", (pid, aid) * 2).fetchone():
+                    log.warning("agent %s was not committed but already has work: it is kept", aid)
+                else:
+                    if snapshot(repo, rel) == text.encode():  # what somebody else put there meanwhile stays
+                        restore_file(repo, rel, None)
+                    sync_project(conn, repo, actor_id=app.state.actor)
             except Exception:  # the first error is the one to tell
                 log.exception("agent %s was not committed and could not be taken back", aid)
             raise
