@@ -21,6 +21,9 @@ from tests.waiting import until
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 SIZES = [{"width": 390, "height": 844}, {"width": 1280, "height": 900}]
 ROLE_FILE = ".moshpit/roles/backend-dev.md"
+# The editor's one GET of a prompt view (ui/src/api.ts promptPath). The `/preview` POST and the save PUT end in
+# another segment, so this matches the view alone; the role and the agent kind are both the editor's first answer.
+PROMPT_VIEW = re.compile(r"/v1/projects/demo/prompts/(role|agent)/[^/?]+$")
 
 
 class Site:
@@ -91,10 +94,18 @@ def page(browser, request):
 
 
 def open_editor(page, site, button="Edit the role text"):
+    """Open the prompt editor and wait for the text it shows.
+
+    The editor draws `<Loading/>` until its GET of the prompt view comes back, and the notice, the text field, the
+    difference and the versions are all drawn from that one answer. Waiting for the response is what lets every
+    assertion after this call read an answer that is there; watching for the notice instead only measures how long
+    the server took to answer it."""
     page.goto(f"{site.url}/#/p/demo/crew")
     page.locator(".crewgrid .card", has_text="A-05").click(position={"x": 30, "y": 30})
     dialog = page.get_by_role("dialog")
-    dialog.get_by_role("button", name=button).click()
+    with page.expect_response(PROMPT_VIEW) as loaded:
+        dialog.get_by_role("button", name=button).click()
+    loaded.value.finished()  # the whole answer, not only the bytes that arrived first
     return dialog
 
 
