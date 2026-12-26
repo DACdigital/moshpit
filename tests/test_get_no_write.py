@@ -30,7 +30,7 @@ def app(tmp_path, monkeypatch):
         conn.execute("DELETE FROM discovery")
         # An ended run whose time split nobody stored yet, as one from before the statistics.
         conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
-                     " created_at) VALUES (?, 'R-90', ?, 'A-05', 'build', 'finished', 'completed', ?, ?, ?)",
+                     " created_at) VALUES (?, 'R-91', ?, 'A-05', 'build', 'finished', 'completed', ?, ?, ?)",
                      (DEMO_ID, db.new_uid(), "2026-01-01T00:00:00+00:00", "2026-01-01T00:01:00+00:00",
                       "2026-01-01T00:00:00+00:00"))
         conn.commit()
