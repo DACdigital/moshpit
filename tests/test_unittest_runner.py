@@ -121,9 +121,10 @@ def test_an_async_test_case_runs_and_passes(tmp_path):
 
 
 @pytest.mark.parametrize("second,tag,name", [
-    ("self.fail('too wide')", "failure", "test_s1 (viewport='desktop')"),
+    ("self.fail('too wide')", "failure", "test_s1[desktop]"),
     ("self.skipTest('no browser')", "skipped", "test_s1"),
-], ids=["a size fails", "a size is skipped"])
+    ("pass", "pass", "test_s1[phone desktop]"),  # the sizes that passed: moshpit sees a size that never ran
+], ids=["a size fails", "a size is skipped", "every size passes"])
 def test_one_screen_size_decides_the_whole_test(tmp_path, second, tag, name):
     _, cases, _ = run(tmp_path, case(f"""
         def test_s1(self):
