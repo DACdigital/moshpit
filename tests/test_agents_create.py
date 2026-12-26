@@ -87,3 +87,61 @@ def test_validation_limits(client, project):
     assert r.status_code == 422
     r = client.post(url(), json={"role": role, "stage_name": "   "})
     assert r.status_code == 422
+
+
+def commit_hook(repo, script):
+    """Plant a pre-commit hook: every commit of the repo runs `script` and then fails for real."""
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(f"#!/bin/sh\n{script}\nexit 1\n")
+    hook.chmod(0o755)
+    return hook
+
+
+def names(client):
+    return [a["stage_name"] for a in client.get(url()).json()["items"]]
+
+
+def status(repo):
+    return subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "-uall", ".moshpit/agents"],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def add(client, project, name="Night Owl"):
+    return client.post(url(), json={"role": project["roles"][0]["id"], "stage_name": name})
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_failed_commit_leaves_no_agent_and_the_same_name_works_again(client, project, repo):
+    before, hook = names(client), commit_hook(repo, "")
+
+    r = add(client, project)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "GIT_FAILED", r.text
+    assert names(client) == before
+    assert not (repo / ".moshpit" / "agents" / "A-17.md").exists() and status(repo) == ""
+
+    hook.unlink()
+    again = add(client, project)
+    assert again.status_code == 201 and again.json()["id"] == "A-17", again.text
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_file_somebody_else_wrote_meanwhile_stays_and_so_does_its_agent(client, project, repo):
+    commit_hook(repo, "sed -i 's/^stage_name: .*/stage_name: Somebody Else/' .moshpit/agents/A-17.md")
+
+    r = add(client, project)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "GIT_FAILED", r.text
+    assert "stage_name: Somebody Else" in (repo / ".moshpit" / "agents" / "A-17.md").read_text()
+    assert "Somebody Else" in names(client) and "Night Owl" not in names(client)
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_the_first_error_is_told_when_the_files_cannot_be_read_again(client, project, repo, caplog):
+    commit_hook(repo, "echo 'not an agent' > .moshpit/agents/A-17.md")
+
+    r = add(client, project)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "GIT_FAILED", r.text
+    assert "agent A-17 was not committed and could not be taken back" in caplog.text
