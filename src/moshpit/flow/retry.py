@@ -14,6 +14,7 @@ from moshpit.flow import replan
 TESTS_BACK = "sent the acceptance tests back"  # audit action
 VIA = "review step"  # what review_step_failed writes on the transition
 PERSON_VIA = "acceptance tests"  # the test task went back too often: only a person retries it
+RED_VIA = "tests on merged code"  # the acceptance tests fail on the merged code: the lead may send them back
 LEAD_CAP = 2  # lead retries per task since a person last acted on it
 CHECKS_CAP = 3  # merge checks of a code task that fail with the same acceptance tests, at which it stops
 TESTS_CAP = 3  # times the test task goes back; the next one is a person's call
@@ -44,7 +45,7 @@ def review_step_stuck(c: sqlite3.Connection, pid: str, tid: str) -> bool:
     if not row or row["status"] != "stuck":
         return False
     via = stuck_via(c, pid, tid)  # or a person's stop took it out of review
-    return via in (VIA, PERSON_VIA) or (via == stops.VIA and row["status_before_stuck"] == "review")
+    return via in (VIA, PERSON_VIA, RED_VIA) or (via == stops.VIA and row["status_before_stuck"] == "review")
 
 
 def _by_a_person(row: sqlite3.Row) -> bool:

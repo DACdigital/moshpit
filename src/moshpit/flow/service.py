@@ -134,11 +134,11 @@ def exception_kinds(a: dict) -> list[str]:
 
 class MergeCheckFailed(GateError):
     """A merge check that failed because of one task. `task` is that task and `why` what it is told. `stops`: the task
-    is stuck instead of sent back."""
+    is stuck with this kind of `review_step_failed` instead of sent back; `tests` is the test task then."""
 
-    def __init__(self, code: str, message: str, task: str, why: str, *, stops: bool = False):
+    def __init__(self, code: str, message: str, task: str, why: str, *, stops: str | None = None, tests: str = ""):
         super().__init__(409, code, message)
-        self.task, self.why, self.stops = task, why, stops
+        self.task, self.why, self.stops, self.tests = task, why, stops, tests
 
 
 def _failed_scenarios(m: dict) -> str:
@@ -2091,10 +2091,11 @@ class FlowService:
         message is scrubbed of home paths here, whoever calls. `notice` is more text for the lead only."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
-        # The same marking, in words that name the step that failed. `retry.VIA` and `retry.PERSON_VIA` offer another review.
+        # The same marking, in words that name the step that failed. the vias of `retry.review_step_stuck` offer another review.
         action, what, via = {
             "builder_restart": ("builder restart failed", "its builder could not be restarted", "builder restart"),
             "merge_request": ("merge request failed", "its merge request failed", retry.VIA),
+            "tests_red": ("merge request failed", "its merge request failed", retry.RED_VIA),
             "acceptance_tests": ("acceptance tests need a person", "its tests went back too often", retry.PERSON_VIA),
             "credential": ("credential in a commit", "a commit of its branch has a credential", "credential"),
         }.get(kind, ("review step failed", "its review step failed", retry.VIA))
@@ -2193,7 +2194,35 @@ class FlowService:
         with self._working(pid, tid):
             return await self._send_back_step(pid, tid, text, stuck_note)
 
-    async def _tests_back(self, pid: str, tid: str, why: str) -> str:
+    async def send_tests_back(self, pid: str, tid: str, reason: str, agent_id: str) -> str:
+        """The lead sends wrong acceptance tests back to the test-agent, with a reason for the audit log. Only the test
+        task of an item, reviewed or stopped because its tests fail on the merged code."""
+        reason = " ".join((reason or "").split())[:2000]
+        if not reason:
+            raise GateError(422, "REASON_REQUIRED", "say which test is wrong, and what its scenario says")
+        with self.conn() as c:
+            db.begin_write(c)
+            p, t = self.project(c, pid), tasks.get(c, pid, tid)
+            if not acceptance.is_test_task(c, p, t):
+                raise GateError(409, "NOT_THE_TEST_TASK", f"{tid} does not write the acceptance tests of an item")
+            if at := stops.work_stopped_at(c, pid, tid):
+                raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
+            if (pid, tid) in self.checking:
+                raise GateError(409, "MERGE_CHECK_RUNNING", f"a check of {tid} is running; try again when it has ended")
+            red = t["status"] == "stuck" and retry.stuck_via(c, pid, tid) == retry.RED_VIA
+            if not red and not acceptance.reviewed_commit(c, p, tid):
+                raise GateError(409, "TESTS_NOT_IN_REVIEW", f"{tid} is {t['status']}: only reviewed tests, or tests that "
+                                "fail on the merged code, are sent back")
+            if red:  # through review, where every send-back starts
+                for to in ("building", "review"):
+                    tasks.apply_transition(c, pid, tid, to, actor_type="agent", actor_id=agent_id,
+                                           note="the lead sends the tests back", via="tests send back")
+            c.commit()
+        done = await self._tests_back(pid, tid, f"The lead sent the tests back: {reason}", by=agent_id)
+        return (f"The tests of {tid} went back too often: a person decides now." if done == "stuck" else
+                f"ok. {tid} goes back to the test-agent; its new tests are reviewed again.")
+
+    async def _tests_back(self, pid: str, tid: str, why: str, by: str | None = None) -> str:
         """The test task goes back to the test-agent, at most retry.TESTS_CAP times: then a person decides."""
         with self.conn() as c:
             n = retry.tests_sent_back(c, pid, tid)
@@ -2204,7 +2233,7 @@ class FlowService:
         with self._working(pid, tid):
             return await self._send_back_step(
                 pid, tid, f"{why} Merge main into your branch if it moved (do not rebase, and do not merge the branch "
-                "of a code task). Write the tests from the approved scenarios, not from the code.", tests_back=why)
+                "of a code task). Write the tests from the approved scenarios, not from the code.", tests_back=why, by=by)
 
     @staticmethod
     def _tests_leave_review(c, pid: str, tid: str) -> list[dict]:
@@ -2213,9 +2242,9 @@ class FlowService:
         return approvals.withdraw_gates_with_tests(c, pid, tid, note=f"the acceptance tests of {tid} are changed")
 
     async def _send_back_step(self, pid: str, tid: str, text: str, stuck_note: str | None = None,
-                              tests_back: str | None = None) -> str:
+                              tests_back: str | None = None, by: str | None = None) -> str:
         """Failed checks or a review with changes: back to building and the builder works on it again.
-        `tests_back`: the reason of a send-back that counts for the test task."""
+        `tests_back`: the reason of a send-back that counts for the test task; `by`: the lead, when it asked."""
         gave_up = None
         with self.conn() as c:
             t = tasks.get(c, pid, tid)
@@ -2235,8 +2264,8 @@ class FlowService:
             out = tasks.apply_transition(c, pid, tid, "building", actor_type="moshpit", actor_id="moshpit",
                                          note="sent back to the builder", via="checks")
             if tests_back:
-                audit.record(c, pid, retry.TESTS_BACK, "task", tid, {"reason": tests_back}, actor_type="moshpit",
-                             actor_id="moshpit")
+                audit.record(c, pid, retry.TESTS_BACK, "task", tid, {"reason": tests_back},
+                             actor_type="agent" if by else "moshpit", actor_id=by or "moshpit")
             closed = self._tests_leave_review(c, pid, tid)
             c.execute("INSERT OR REPLACE INTO builder_note (project_id, task_id, note) VALUES (?,?,?)", (pid, tid, text))
             c.commit()
@@ -2553,8 +2582,9 @@ class FlowService:
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n\n"
                   + ("The tests are not run on this branch: they need the code, and run at its merge check after "
-                     "the code is merged. Judge them by reading them against the scenarios; that they fail now is "
-                     "not a finding.\n" if last else "")
+                     "the code is merged. Judge them by reading them against the approved scenarios, never against "
+                     "the code: a test that asks for something else than its scenario is blocking. That they fail now "
+                     "is not a finding.\n" if last else "")
                   + (f"This task's scope: {desc}\n" if desc else "")
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
@@ -2707,7 +2737,9 @@ class FlowService:
             await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
         except MergeCheckFailed as e:
             if e.stops:
-                await self.review_step_failed(pid, tid, "MERGE_CHECK", e.why, kind="merge_request")
+                await self.review_step_failed(
+                    pid, tid, "MERGE_CHECK", e.why, kind=e.stops, notice=" If a test does not say what its scenario "
+                    f"says, send the tests of {e.tests} back with moshpit_tests_send_back.")
             else:
                 await self._tests_back(pid, e.task, e.why)
         except GateError as e:
@@ -2823,13 +2855,15 @@ class FlowService:
                                     f"{merge_check_message(merged, p['main_branch'])}")
                 said = merge_check_message(merged, p["main_branch"], tests)
                 text = f"task {tid}: {said}\n" + merged.get("log_tail", "")[-800:]
-                if failed_with and (n := retry.failed_with_tests(c, pid, tid, failed_with)) >= retry.CHECKS_CAP:
+                if tests and failed_with and (n := retry.failed_with_tests(c, pid, tid, failed_with)) >= retry.CHECKS_CAP:
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"{n} merge checks in a row failed with the "
-                                           f"same acceptance tests. The last one: {said}", stops=True)
+                                           f"same acceptance tests. The last one: {said}", stops="merge_request",
+                                           tests=tests["task"])
                 if last and not fault and merged["reason"] != "conflict":  # the tests are never fitted to the code
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, "its check on the merged code failed: "
                                            f"{_failed_scenarios(merged) or merged['reason']}. If the code is wrong, add a "
-                                           "code task to the item, and retry this review when it is merged", stops=True)
+                                           "code task to the item, and retry this review when it is merged",
+                                           stops="tests_red", tests=tid)
                 if last:
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"The branch {fault}." if fault else said)
                 raise GateError(409, "MERGE_CHECK", text)
