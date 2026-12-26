@@ -6,8 +6,9 @@ import threading
 
 import pytest
 
+from moshpit import audit
 from moshpit.events import EventBus, append_run_event
-from moshpit.flow import next_action
+from moshpit.flow import acceptance, next_action
 from moshpit.gates import approvals
 from moshpit.sync import sync_project
 from moshpit.template import write_template
@@ -111,10 +112,10 @@ def pid(conn, repo):
     return "demo"
 
 
-def task(conn, status):
-    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, role_id, branch, created_by, created_at, owns)"
-                 " VALUES ('demo', 'T-9', 'u9', 'build', 'Add sum', ?, 'backend-dev', 'moshpit/t-9', 'test',"
-                 " strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), '[]')", (status,))
+def task(conn, status, item=None, tid="T-9"):
+    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, item_id, title, status, role_id, branch, created_by,"
+                 " created_at, owns) VALUES ('demo', ?, ?, 'build', ?, 'Add sum', ?, 'backend-dev', 'moshpit/t', 'test',"
+                 " strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), '[]')", (tid, tid, item, status))
     conn.commit()
 
 
@@ -140,3 +141,41 @@ def test_an_open_task_is_never_all_quiet(conn, pid, status, verdict, lead_gate, 
         conn.commit()
     a = next_action.compute(conn, pid)["action"]
     assert a["title"].startswith("T-9 waits") and says in a["detail"]
+
+
+def held(conn, item="R-1", tid="T-9"):
+    """A builder task in review whose item's scenarios the po-agent was given up on."""
+    task(conn, "review", item, tid)
+    conn.execute("INSERT INTO scenario_set (project_id, item_id, status, updated_at) VALUES ('demo', ?, 'writing', '')", (item,))
+    audit.record(conn, "demo", "po-agent gave up", "scenarios", item, {"restarts": 3}, actor_type="moshpit",
+                 actor_id="moshpit")
+    conn.commit()
+
+
+def needed(conn):
+    return acceptance.person_needed(conn, dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone()))
+
+
+@pytest.mark.parametrize("why_not", ["switched off", "exempt", "no open task"])
+def test_no_card_where_no_merge_waits_for_the_scenarios(conn, repo, pid, why_not):
+    held(conn)
+    assert needed(conn)
+    if why_not == "switched off":
+        (repo / ".moshpit" / "project.yaml").write_text("acceptance: false\n")
+    else:
+        conn.execute("UPDATE scenario_set SET exempt = '[\"T-9\"]'" if why_not == "exempt" else "UPDATE task SET status = 'done'")
+    assert needed(conn) is None
+
+
+def test_the_last_error_is_from_a_run_of_the_same_item_and_is_short_without_addresses(conn, pid):
+    held(conn)
+    held(conn, "R-2", "T-10")
+    agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'po-agent'").fetchone()["id"]
+    for rid, item, said in (("run-1", "R-1", "cannot reach http://host.example/x " + "y" * 300), ("run-2", "R-2", "other")):
+        conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, started_at, created_at)"
+                     " VALUES ('demo', ?, ?, ?, 'build', '', '')", (rid, rid, agent))
+        append_run_event(conn, None, "demo", rid, "tool_call", {"input": {"item_id": item}})
+        append_run_event(conn, None, "demo", rid, "error", {"message": said})
+    conn.commit()
+    error = needed(conn)["detail"].split("Last error: ")[1].split(". T-9")[0]
+    assert error.startswith("cannot reach <url> yyy") and len(error) == 200
