@@ -4,6 +4,7 @@ where to look, the server's terminal shows the command. The CLIs are fake."""
 import asyncio
 import logging
 import shlex
+import subprocess
 
 import pytest
 
@@ -70,8 +71,19 @@ def test_the_command_to_sign_in_can_be_pasted_into_a_shell(cli, tmp_path, own_fo
     exe, folder = cli(NO), str(tmp_path / "it's a seat")
     st = check(Seat("s1", folder if own_folder else None))
     assert not st.ok and st.detail == SAYS and str(tmp_path) not in st.detail
-    assert shlex.split(st.sign_in) == [*([f"CLAUDE_CONFIG_DIR={folder}"] if own_folder else []), str(exe), "auth", "login"]
+    start = [f"CLAUDE_CONFIG_DIR={folder}"] if own_folder else ["env", "-u", "CLAUDE_CONFIG_DIR"]
+    assert shlex.split(st.sign_in) == [*start, str(exe), "auth", "login"]
     assert "s1" not in st.sign_in
+
+
+@pytest.mark.parametrize("own_folder", [True, False])
+def test_a_config_folder_set_in_the_persons_terminal_is_not_used(cli, tmp_path, own_folder):
+    exe = cli(NO)
+    sign_in = check(Seat("s1", str(tmp_path / "a seat") if own_folder else None)).sign_in
+    exe.write_text('#!/bin/sh\necho "${CLAUDE_CONFIG_DIR-none}"\n')
+    ran = subprocess.run(["sh", "-c", sign_in], env={"PATH": "/usr/bin:/bin", "CLAUDE_CONFIG_DIR": "/another"},
+                         capture_output=True, text=True, timeout=30)
+    assert ran.stdout.strip() == (str(tmp_path / "a seat") if own_folder else "none")
 
 
 def test_the_command_names_the_config_folder_of_the_server_when_the_seat_has_none(cli, monkeypatch):
