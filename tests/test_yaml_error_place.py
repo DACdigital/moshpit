@@ -16,7 +16,12 @@ BAD = [  # the text, the error type, the line and column in the text
     pytest.param(f"a: !!float {SECRET}\n", "ValueError", (1, 4), id="tagged-float"),
     pytest.param(f"a: !!bool {SECRET}\n", "KeyError", (1, 4), id="tagged-bool"),
     pytest.param(f"a: !!timestamp {SECRET}\n", "AttributeError", (1, 4), id="tagged-date"),
+    pytest.param(f"a: {SECRET}\x01\n", "ReaderError", None, id="control-character"),
 ]
+
+
+def where(at, lines_above=0):
+    return f" at line {at[0] + lines_above}, column {at[1]}" if at else ""
 
 
 def refusal(read):
@@ -32,7 +37,7 @@ def refusal(read):
 def test_a_project_file(text, kind, at):
     message = refusal(lambda: loader._parse_yaml_text("project.yaml", text))
 
-    assert f"project.yaml: invalid YAML: {kind} at line {at[0]}, column {at[1]}" in message
+    assert f"project.yaml: invalid YAML: {kind}{where(at)}" in message
 
 
 @pytest.mark.parametrize(("text", "kind", "at"), BAD)
@@ -43,7 +48,7 @@ def test_the_front_matter_of_a_role(tmp_path, text, kind, at):
     message = refusal(lambda: loader._read_front_matter(role))
 
     # the text starts on the line after the opening `---`
-    assert f"extra.md: invalid YAML in front matter: {kind} at line {at[0] + 1}, column {at[1]}" in message
+    assert f"extra.md: invalid YAML in front matter: {kind}{where(at, 1)}" in message
 
 
 @pytest.mark.parametrize(("text", "kind", "at"), BAD)
@@ -52,4 +57,4 @@ def test_a_source_kinds_file(monkeypatch, text, kind, at):
 
     message = refusal(sources.kinds)
 
-    assert f"sources.yaml does not parse: {kind} at line {at[0]}, column {at[1]}" in message
+    assert f"sources.yaml does not parse: {kind}{where(at)}" in message

@@ -93,15 +93,17 @@ class _Placed(yaml.SafeLoader):
 def read(text: str) -> Any:
     """`yaml.safe_load` for a file whose failure is shown to a user. Raises only Unreadable: dates and tagged values
     are built by plain Python, so a YAMLError is not the only failure and any error's words may quote the file."""
-    loader = _Placed(text)
+    loader = None
     try:
+        loader = _Placed(text)  # it checks the characters here, before anything is read
         return loader.get_single_data()
     except yaml.YAMLError as e:
         raise Unreadable(f"{type(e).__name__}{place(e)}") from None
     except Exception as e:
-        raise Unreadable(f"{type(e).__name__}{_at(loader.failed_at)}") from None
+        raise Unreadable(f"{type(e).__name__}{_at(loader.failed_at if loader else None)}") from None
     finally:
-        loader.dispose()
+        if loader:
+            loader.dispose()
 
 
 def place(e: yaml.YAMLError) -> str:
