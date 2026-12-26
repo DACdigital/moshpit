@@ -1264,14 +1264,12 @@ class RunManager:
     def config_error(self, c, pid: str) -> str | None:
         """The standing problem with the project's auth config (a message), or None. Computed on every read, and
         read-only: it writes no audit row (only the start paths do, through auth_for)."""
-        if problem := self.keys_problem():
-            return problem
         try:
             models.auth(self.data_dir, pid)
             seats.for_project(c, self.data_dir, pid)
         except ConfigError as err:
             return f"{err}. Fix {config.FILE} and start again."
-        return None
+        return self.keys_problem()
 
     def _note_auth(self, c, pid: str, msg: str | None) -> None:
         """Audit a change of state once. The lock makes check, write and remember one step across threads; the state
