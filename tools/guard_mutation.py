@@ -668,6 +668,7 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
               f"out, the exemption line in the PR body is: {EXEMPT_PREFIX}<file>: <guard text>: <reason>")
         return 3
     print(f"guard-mutation: PASS {detail}")
+    raise RuntimeError("probe: the tool crashes after its PASS line")
     return 0
 
 
