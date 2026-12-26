@@ -230,7 +230,7 @@ def test_a_server_with_its_own_database_names_its_caches_and_keeps_those_of_the_
         await env.mgr.stop_all()
 
     asyncio.run(go())
-    task, cache = seen
+    [(task, cache)] = seen
     env.mgr.recover()
     assert cache.name == uvcache.name("demo", task, uvcache.server_tag(env.mgr.data_dir, env.mgr.run_dir))
     assert cache.name != uvcache.name("demo", task) and cache.exists() and other.exists()
