@@ -19,8 +19,6 @@ from moshpit.privacy import scrub_paths
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
 
-log = logging.getLogger("moshpit.autopilot")
-
 AUTOPILOT = False
 log = logging.getLogger(__name__)
 TRIES = 3
