@@ -131,16 +131,62 @@ def routing_functions(tree: ast.Module) -> set[str]:
         found |= more
 
 
+CONTEXT_NAMES = {"ctx", "context"}
+
+
+def _handler_nodes(handler: ast.expr, defs: dict[str, list[ast.AST]]) -> list[ast.AST]:
+    """A handler argument as the node or nodes to look into: itself, or every definition of its name."""
+    return defs.get(handler.id, [handler]) if isinstance(handler, ast.Name) else [handler]
+
+
+def _reads_a_response(node: ast.AST) -> bool:
+    """True when the subtree holds a `.fetch()` call — a route handler reading its response."""
+    return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "fetch"
+               for c in ast.walk(node))
+
+
+def _registers_a_fetching_route(node: ast.AST, defs: dict[str, list[ast.AST]]) -> bool:
+    """True when node registers a route whose handler reads a fetched response."""
+    return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "route"
+               and len(c.args) >= 2 and any(_reads_a_response(h) for h in _handler_nodes(c.args[1], defs))
+               for c in ast.walk(node))
+
+
 def bare_closes(source: str) -> list[str]:
-    """Functions that add a route (or use one that does) and close a page with `page.close()`."""
+    """Functions that add a route (or use one that does) and close bare: `page.close()` without `close_page`, or a
+    context closed while one of their handlers still reads its response with `.fetch()` and nothing mutes the
+    handlers first (`close_page`, `unroute` or `unroute_all`)."""
     tree = ast.parse(source)
     routing = routing_functions(tree)
+    defs: dict[str, list[ast.AST]] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.FunctionDef):
+            defs.setdefault(n.name, []).append(n)
+        elif isinstance(n, ast.Assign):
+            for target in n.targets:
+                if isinstance(target, ast.Name):
+                    defs.setdefault(target.id, []).append(n.value)
     bad = []
     for fn in ast.walk(tree):
-        if isinstance(fn, ast.FunctionDef) and fn.name in routing:
-            for c in ast.walk(fn):
-                if (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "close"
-                        and isinstance(c.func.value, ast.Name) and c.func.value.id == "page"):
+        if not (isinstance(fn, ast.FunctionDef) and fn.name in routing):
+            continue
+        muted = any(isinstance(c, ast.Call) and ((isinstance(c.func, ast.Name) and c.func.id == "close_page")
+                   or (isinstance(c.func, ast.Attribute) and c.func.attr in ("unroute", "unroute_all")))
+                   for c in ast.walk(fn))
+        fetches, seen, stack = False, set(), [fn]
+        while stack and not fetches:
+            node = stack.pop()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            fetches = _registers_a_fetching_route(node, defs)
+            stack.extend(defn for x in ast.walk(node) if isinstance(x, ast.Name) for defn in defs.get(x.id, ()))
+        for c in ast.walk(fn):
+            if (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "close"
+                    and isinstance(c.func.value, ast.Name)):
+                if c.func.value.id == "page":
+                    bad.append(f"{fn.name}:{c.lineno}")
+                elif c.func.value.id in CONTEXT_NAMES and fetches and not muted:
                     bad.append(f"{fn.name}:{c.lineno}")
     return bad
 
@@ -154,15 +200,24 @@ def bare_closes(source: str) -> list[str]:
      "    run(page)\n    page.close()\n", True),
     ("def t(page):\n    page.route('x', h)\n    close_page(page)\n", False),
     ("def t(page):\n    page.goto('x')\n    page.close()\n", False),
+    ("def t(page, ctx):\n    def h(route):\n        route.fetch()\n    page.route('x', h)\n    ctx.close()\n", True),
+    ("def h(route):\n    route.fetch()\n\ndef t(page, ctx):\n    page.route('x', h)\n    ctx.close()\n", True),
+    ("def s(page, ctx):\n    page.route('x', lambda r: r.fetch())\n\ndef t(page, ctx):\n    s(page, ctx)\n"
+     "    ctx.close()\n", True),
+    ("def t(page, ctx):\n    page.route('x', lambda r: r.fetch())\n    page.unroute('x')\n    ctx.close()\n", False),
+    ("def t(page, ctx):\n    def h(route):\n        route.fetch()\n    page.route('x', h)\n    close_page(page)\n"
+     "    ctx.close()\n", False),
+    ("def t(page, ctx):\n    page.route('x', lambda r: r.fulfill())\n    ctx.close()\n", False),
 ], ids=["direct", "through a helper", "through a parametrize table", "through a derived table", "close_page",
-     "no route"])
+     "no route", "fetch and context close", "module-level fetching handler", "fetch through a helper",
+     "unroute mutes", "close_page mutes the context close", "no fetch"])
 def test_the_guard_flags(source, flagged):
     assert bool(bare_closes(source)) is flagged
 
 
 def test_every_page_with_a_route_is_closed_through_close_page():
-    """A routed page closed with `page.close()` can leave a handler's fetch in flight; `close_page` mutes the
-    handlers first."""
+    """A routed page closed with `page.close()`, or a context closed while a handler's fetch is in flight, can fail
+    the next browser call; `close_page` mutes the handlers first."""
     bad = {}
     for f in sorted(TESTS.glob("test_*.py")):
         if f.name == Path(__file__).name:

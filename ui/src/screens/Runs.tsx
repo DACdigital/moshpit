@@ -232,6 +232,10 @@ function line(e: RunEvent): string {
       if (ev === 'message_carried') return `queued message(s) carried to the next session (${((p.ids as string[]) ?? []).join(', ')})`
       return JSON.stringify(p).slice(0, 400)
     }
+    case 'permission_request':
+      if (p.asked_by) return `${p.input?.command}: the accepted test command, asked because of ${p.asked_by}`
+      if (!p.accepted_test) return JSON.stringify(p).slice(0, 400)
+      return `${p.input?.command}: ran without a card, it is the accepted test command`
     case 'turn_end': return `turn ended${p.reason ? `: ${p.reason}` : ''}`
     case 'usage': return `usage ${p.context_used != null ? `context ${ctxPct(Number(p.context_used))}%` : JSON.stringify(p)}`.slice(0, 200)
     default: return JSON.stringify(p).slice(0, 400)

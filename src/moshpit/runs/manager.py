@@ -30,6 +30,8 @@ from moshpit.flow import hygiene, retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
+from moshpit.gates.engine import Decision as GateDecision
+from moshpit.gates.engine import Policy, decide_mode, load_policy, match_action
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
@@ -51,10 +53,19 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, may_commit, sets_custom_headers, without_merge_commands
+from moshpit.workers.claude import (
+    HEADERS_IGNORED,
+    edit_scopes,
+    in_root,
+    may_commit,
+    sets_custom_headers,
+    tool_allowed,
+    without_merge_commands,
+)
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
+RESUME_STEP_S = 60.0  # a wait for a usage reset looks at the clock this often
 HANDOFF_PROMPT = (
     "Your context is getting full. Write a handoff note for a fresh session of you and save it "
     "with moshpit_handoff. Include: goal, what is done, current state of the code and tests, "
@@ -428,6 +439,17 @@ def _refs(messages: list[dict]) -> list[str]:
     return [r for m in messages for r in m.get("refs", ())]
 
 
+def _rule_words(policy: Policy, role: str, action: str, gate: GateDecision) -> str:
+    """The rule that asks although the command is the accepted one, in words."""
+    if gate.level in (1, 2):
+        for r in policy.rules:
+            if (r.gate == "risky" and r.role_id in (None, role) and r.action_pattern and r.mode == gate.configured_mode
+                    and match_action(r.action_pattern, action)):
+                return f"the gate rule {r.action_pattern}: {r.mode}"
+    of = f" of the role {role}" if gate.level == 3 else ""
+    return f"the rule of the risky gate{of}: {gate.configured_mode}"
+
+
 @dataclass
 class _Entry:
     """A run that waits in the queue, or is about to start."""
@@ -609,6 +631,7 @@ class RunManager:
         self._disk_lock = threading.Lock()  # guards the state above: the overview route reconciles on a worker thread
         self._poll_locks: dict[str, asyncio.Lock] = {}
         self.known_seats: dict[str, Seat] = {"default": Seat("default", None)}
+        self._sign_in_shown: dict[str, str] = {}  # seat -> the command the terminal shows, until the seat is signed in
         self._auth_seen: dict[str, str] = {}  # project id -> its auth config problem, so a state change is audited once
         self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
@@ -1646,7 +1669,8 @@ class RunManager:
             return
 
         async def wake() -> None:
-            await self._sleep(max(0.0, min(resets) - self._clock()) + 1)
+            due = max(min(resets), self._clock()) + 1
+            await self._sleep_until(lambda: due)
             self._timers.pop("drain", None)
             await self._drain()
 
@@ -1800,12 +1824,18 @@ class RunManager:
                 self._refuse_stopped(e)  # a stop that came meanwhile is what ends this start
                 self._fail_start(e, "auth", f"the seat login check gave no answer in {SEAT_CHECK_S} s")
                 return
-            if not st.ok:
+            if st.ok:
+                self._sign_in_shown.pop(e.seat_key, None)
+            else:
+                if st.sign_in and self._sign_in_shown.get(e.seat_key) != st.sign_in:  # once, not at every start
+                    self._sign_in_shown[e.seat_key] = st.sign_in
+                    log.warning("A Claude seat is not signed in, so its agents do not start. To sign in, run this in a "
+                                "terminal on this machine, then try again:\n  %s", st.sign_in)
                 with self._db() as c:
                     if seat.user_id != "default":
                         c.execute("UPDATE user SET seat_status = 'auth_failed' WHERE id = ?", (seat.user_id,))
                         c.commit()
-                self._fail_start(e, "auth", f"seat login failed: {st.detail}")
+                self._fail_start(e, "auth", f"seat login failed: {st.detail.strip() or 'the check gave no reason'}")
                 return
         if task and self.flow is not None:  # first: the filter check and the run read the task branch
             await asyncio.to_thread(self._take_over, project, task)
@@ -2199,13 +2229,18 @@ class RunManager:
         refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
         if refusal:
             payload["handed_back"] = True
+        unasked, rule = self._accepted_test(live, ev.data) if ev.kind == "permission_request" else (False, None)
+        if unasked:
+            payload["accepted_test"] = True  # the run page says why there is no card
+        if rule:
+            payload["asked_by"] = rule
         self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
         self._event(live, None, kind, payload)
         d = ev.data
         if ev.kind == "started":
             self._set_run(live.project_id, live.run_id, worker_version=d.get("version"))
         elif ev.kind in ("permission_request", "question"):
-            t = asyncio.create_task(self._gate_request(live, ev, refusal))
+            t = asyncio.create_task(self._gate_request(live, ev, refusal, unasked, rule))
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
         elif ev.kind == "usage":
@@ -2235,8 +2270,45 @@ class RunManager:
             return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
         return Decision(False, ASK_WITH_KIND) if autonomous else None
 
-    async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None) -> None:
+    def _accepted_test(self, live: _Live, d: dict) -> tuple[bool, str | None]:
+        """(True, None) for a builder's call that is the accepted test command, in a run nothing stops or holds, when
+        no rule somebody wrote says otherwise. Such a rule gives (False, its name). All else and any doubt is asked as
+        always: (False, None)."""
+        call, spec = d.get("input") or {}, live.spec
+        command = call.get("command")
+        # any other key (run in the background, sandbox off) makes it another call
+        if d.get("tool") != "Bash" or not isinstance(command, str) or not set(call) <= {"command", "description", "timeout"}:
+            return False, None
+        if spec.mode != "build" or spec.main_checkout or spec.connectors is not None:
+            return False, None
+        if live.exit_reason or live.stopping or live.ending or live.paused or live.cut_by_person:
+            return False, None
+        if live.entry.kills != self._kills:
+            return False, None
+        try:
+            e = live.entry  # person=False: a stop or a pause holds the run whoever started it
+            if self._blocked(e.project_id, e.task_id, e.agent_id, e.lead, False):
+                return False, None
+            with self._db() as c:
+                if not commands.runs_unasked(c, live.project_id, command):
+                    return False, None
+                policy = load_policy(c, live.project_id)[0]
+            gate = decide_mode(policy, "risky", role=live.role_id, action=f"Bash({command})")
+            if gate.mode == "deny" or tool_allowed(spec.disallowed_tools, "Bash", call):
+                return False, None
+            # the accept replaces the default question only: the gate-wide default or nothing at all
+            if gate.configured_mode == "auto" or (gate.level in (0, 4) and gate.configured_mode == "human"):
+                return True, None
+            return False, _rule_words(policy, live.role_id, f"Bash({command})", gate)
+        except Exception:
+            log.warning("could not check the command of %s: it is asked", live.run_id, exc_info=True)
+            return False, None
+
+    async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None,
+                            unasked: bool = False, rule: str | None = None) -> None:
         d = ev.data
+        if unasked:  # what was compared is what runs, from the root of the run's own folder
+            refusal = Decision(True, updated_input=in_root(d["input"], live.spec.workdir))
         if refusal:
             with contextlib.suppress(UnknownRequest):
                 await self.adapter.answer(live.run_handle, d["request_id"], refusal)
@@ -2247,6 +2319,8 @@ class RunManager:
             point, action = "spec", {"tool": "ExitPlanMode", "plan": d["input"].get("plan", "")}
         else:
             point, action = "risky", {"tool": d["tool"], "input": d["input"]}
+            if rule:
+                action["asked_by"] = rule
         decision = await self._ask_gate(live, point, action, {"request_id": d["request_id"]})
         try:
             await self.adapter.answer(live.run_handle, d["request_id"], decision)
@@ -2446,11 +2520,24 @@ class RunManager:
         for lv in runs:
             self._event(lv, None, kind, payload)
 
+    async def _sleep_until(self, end: Callable[[], float | None]) -> None:
+        """Until the time `end` gives, or until it gives None. In short steps that read the clock again: a sleep stands
+        still while the computer sleeps. The time slept counts too, so a clock set back does not stretch the wait."""
+        start, slept = self._clock(), 0.0
+        while (at := end()) is not None:
+            left = min(at - self._clock(), at - start - slept)
+            if left <= 0:
+                return
+            step = min(left, RESUME_STEP_S)
+            await self._sleep(step)
+            slept += step
+
     async def _resume_seat(self, seat_key: str) -> None:
         seat = self.seats[seat_key]
         backoff = min(self.backoff_cap_s, self.backoff_base_s * 2 ** (seat["fails"] - 1))
-        wait = max(0.0, seat["paused_until"] - self._clock()) + backoff * self._jitter(0.5, 1.0)
-        await self._sleep(wait)
+        start, extra = self._clock(), backoff * self._jitter(0.5, 1.0)
+        await self._sleep_until(  # `paused_until` is read at every step: it may move or be cleared
+            lambda: None if seat["paused_until"] is None else max(seat["paused_until"], start) + extra)
         seat["paused_until"] = None
         seat["windows"] = {}  # the old readings are stale after the reset
         seat.pop("last_seen", None)
@@ -2524,7 +2611,7 @@ class RunManager:
         if live.role_id == "architect" and self.flow:
             self.flow.on_architect_turn_end(live.project_id)
         if live.done:
-            await self._complete(live)
+            await self.close(live)
             self._flow_turn_over(live, uncut, failed, asking)
             return
         held = live.cut_by_person and live.role_id in ("designer", "planner")
@@ -2557,7 +2644,7 @@ class RunManager:
                 return
         answer_due = bool(live.waiting or live.asks or live.po_wait)  # a person owes this run an answer
         if live.wrote_plan and not answer_due:
-            await self._complete(live)
+            await self.close(live)
             return
         if ctx and ctx["fraction"] >= live.setup["context"]["handoff_at"] and not d.get("is_error") and not held:
             live.handoff_wanted, live.handoff_attempts = True, 1
@@ -2578,7 +2665,7 @@ class RunManager:
             if not live.task_id:
                 if live.planned:
                     self._ended_without_plan(live)
-                await self._complete(live)
+                await self.close(live)
                 return
             t = asyncio.create_task(self._idle_stuck(live, str(d.get("result") or "")[:500]))
             live.gate_tasks.add(t)
@@ -2588,10 +2675,10 @@ class RunManager:
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
-    async def _complete(self, live: _Live) -> None:
-        """End a run whose work is over. From here on it takes no message: a send is refused, not lost."""
+    async def close(self, live: _Live, reason: str = "completed") -> None:
+        """End a run by moshpit. From here on it takes no message: a send is refused, not lost."""
         live.ending = True
-        await self.adapter.stop(live.run_handle, "completed")
+        await self.adapter.stop(live.run_handle, reason)
 
     def _ended_without_plan(self, live: _Live) -> None:
         self._event(live, None, "system", {"event": "ended_without_plan"})
@@ -2624,7 +2711,7 @@ class RunManager:
             if (live.project_id, live.run_id) in self.live and not live.paused:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
                 uncut, asking = live.uncut, live.asking
-                await self._complete(live)
+                await self.close(live)
                 self._flow_turn_over(live, uncut, False, asking)  # not even the interrupt may bring a turn end
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
@@ -2641,7 +2728,7 @@ class RunManager:
             await self._send(live, "Continue. " + (d.message or "Finish the task, then call moshpit_done."))
         else:
             self._set_agent(live.project_id, live.agent_id, status="stuck", step="ended without done")
-            await self.adapter.stop(live.run_handle, "stopped")
+            await self.close(live, "stopped")
 
     async def _finish(self, live: _Live) -> None:
         self._note_cut(live)  # before the run counts as over: the next step of the flow reads it
@@ -3017,6 +3104,8 @@ class RunManager:
 
     def _report_undelivered(self, live: _Live) -> None:
         """The run ended with messages still queued: say so, do not lose them silently."""
+        for m in live.outbox:
+            m["lost"] = True  # a redirect that still waits for its cut tells its sender
         if live.outbox:
             self._event(live, None, "system", {"event": "messages_undelivered",
                                                "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
@@ -3085,6 +3174,15 @@ class RunManager:
                 await self._sleep(wait_s)
         return False
 
+    @staticmethod
+    def _being_ended(lv: _Live) -> bool:
+        """The run is being stopped or ended: it would take a message and lose it."""
+        return lv.ending or lv.exit_reason in ("stopped", "silent")
+
+    def _refuse_closing(self, lv: _Live, run_id: str) -> None:
+        if self._being_ended(lv):
+            raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
+
     async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None, *,
                            person: bool | None = False) -> dict | None:
         """Send at once, or queue (and return the queue entry) while a turn runs. `person`: a person wrote it; None: the
@@ -3093,8 +3191,7 @@ class RunManager:
         lv = self._live(pid, run_id)
         text = self._to_lead(lv.lead, text, person)
         refs = [ref] if ref else []
-        if lv.ending:
-            raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
+        self._refuse_closing(lv, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             if refs:
                 return self._queue(lv, text, refs, person=person)
@@ -3165,6 +3262,7 @@ class RunManager:
     async def redirect(self, pid: str, run_id: str, text: str, *, person: bool) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
         lv = self._live(pid, run_id)
+        self._refuse_closing(lv, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
         if not lv.turn_active:
@@ -3180,6 +3278,12 @@ class RunManager:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             raise
+        if message in lv.outbox and self._being_ended(lv):  # it began to close during the cut
+            lv.outbox.remove(message)
+            self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
+            self._refuse_closing(lv, run_id)
+        if message.get("lost"):  # the run ended altogether during the cut
+            raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' ended; the message was not sent")
         if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
                 and message in lv.outbox:
             await self._flush_outbox(lv)
@@ -3719,9 +3823,9 @@ class _Tools:
         self.m.watch_done(self.lv)
         return "Report saved for the PO. Stop now."
 
-    async def brief_amend(self, proposal_id: str, section: str, text: str) -> str:
+    async def brief_amend(self, source_id: str, section: str, text: str) -> str:
         self._lead_only()
-        return await self._flow().brief_amend(self.lv.project_id, self.lv.agent_id, proposal_id, section, text)
+        return await self._flow().brief_amend(self.lv.project_id, self.lv.agent_id, source_id, section, text)
 
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
