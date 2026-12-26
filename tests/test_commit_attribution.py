@@ -6,7 +6,7 @@ import json
 import pytest
 import yaml
 
-from moshpit.flow.hygiene import ai_attribution_on
+from moshpit.flow import hygiene
 from moshpit.loader import LoadError, load_definition
 from moshpit.template import write_template
 from moshpit.workers.claude import ClaudeAdapter
@@ -115,7 +115,7 @@ def test_settings_that_do_not_contradict_load(repo, project_file, user_config, h
 def test_a_project_file_of_nested_brackets_does_not_stop_a_start(tmp_path):
     (tmp_path / ".moshpit").mkdir()
     (tmp_path / ".moshpit" / "project.yaml").write_text("[" * 100_000)
-    assert ai_attribution_on({"repo_path": str(tmp_path)}) is False
+    assert hygiene.ai_attribution_on({"repo_path": str(tmp_path)}) is False
 
 
 @pytest.mark.parametrize("value", ["true", 1])
@@ -123,4 +123,4 @@ def test_only_a_real_true_or_false_is_taken(repo, project_file, value):
     set_hygiene(project_file, ai_attribution=value)
     with pytest.raises(LoadError) as e:
         load_definition(repo)
-    assert any("hygiene.ai_attribution" in p for p in e.value.problems), e.value.problems
+    assert any("hygiene.ai_attribution" in p and "boolean" in p for p in e.value.problems), e.value.problems
