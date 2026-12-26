@@ -225,3 +225,14 @@ def test_a_broken_project_file_is_left_alone(app):
     r = click(app, pending(app)["test"]["sha256"])
     assert r.json()["error"]["code"] == "PROJECT_FILE_UNREADABLE", r.text
     assert accepted(app) is None and state(app) == before
+
+
+def test_a_project_file_that_cannot_be_read_as_text_is_left_alone(app):
+    name(app, "python3 a.py")
+    (app.repo / PROJECT).write_bytes((app.repo / PROJECT).read_bytes() + b"# \xff\n")
+    run_git(app.repo, "commit", "-q", "-am", "not text")
+    before = (app.repo / PROJECT).read_bytes(), run_git(app.repo, "rev-parse", "HEAD")
+    r = click(app, pending(app)["test"]["sha256"])
+    assert r.json()["error"]["code"] == "PROJECT_FILE_UNREADABLE", r.text
+    assert accepted(app) is None
+    assert ((app.repo / PROJECT).read_bytes(), run_git(app.repo, "rev-parse", "HEAD")) == before

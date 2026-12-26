@@ -197,6 +197,15 @@ def test_a_task_that_is_stuck_for_something_else_by_now_is_left(empty):
     assert not marked(f)
 
 
+def test_a_task_that_another_step_stuck_without_a_command_is_left(empty):
+    f = empty
+    stuck(f)
+    db_do(f, back_in_review)
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "NO_TEST_COMMAND", "no builder",
+                    "builder_restart")
+    assert not marked(f)
+
+
 def test_a_task_stuck_for_another_command_is_left(empty):
     f = empty
     stuck(f)
