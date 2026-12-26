@@ -353,9 +353,38 @@ def is_builder(task: dict) -> bool:
     return (task.get("role_id") or "backend-dev") not in WRITERS
 
 
+def is_test_task(conn, project: dict, task: dict) -> bool:
+    """The task that writes the acceptance tests of its item. Its tests need the code: they are not run on its branch
+    alone, it merges after the code, and its merge check is its test result."""
+    s = get_set(conn, project["id"], task["item_id"]) if task.get("item_id") and settings(project)["on"] else None
+    return s is not None and s["test_task_id"] == task["id"]
+
+
+def tests_to_merge(conn, project: dict) -> list[str]:
+    """Test tasks in review whose approved commit waits for nothing and has had no merge gate yet."""
+    out = []
+    for r in conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'review' AND role_id ="
+                          " 'test-agent'", (project["id"],)).fetchall():
+        task = dict(r)
+        if not is_test_task(conn, project, task) or merge_wait(conn, project, task):
+            continue
+        head = reviewed_commit(conn, project, task["id"])
+        if head and not conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                                     " AND json_extract(payload, '$.head') = ?",
+                                     (project["id"], task["id"], head)).fetchone():
+            out.append(task["id"])
+    return out
+
+
 def merge_wait(conn, project: dict, task: dict) -> str | None:
-    """Why a builder task cannot be merged yet, or None."""
+    """Why a task cannot be merged yet, or None: a builder task waits for the tests, the test task for the code."""
     item = task.get("item_id")
+    if is_test_task(conn, project, task):
+        code = conn.execute(OPEN_BUILDER, (project["id"], item)).fetchall()
+        if not code:
+            return None
+        return ("the acceptance tests merge after the code; waiting for "
+                + ", ".join(f"{r['id']} ({r['status']})" for r in code))
     if not item or not is_builder(task) or not settings(project)["on"]:
         return None
     s = get_set(conn, project["id"], item)
@@ -430,14 +459,20 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
     the flow's merge lock. It runs for a builder task when the item has approved scenarios and a test task, unless
     another builder task of the item is still unfinished (spec, ready, building or stuck): that one runs it later.
     Other tasks of the item that are finished (in review) are merged into the scratch tree too, so two finished
-    tasks checked together both see the whole feature. `extra` lists their branches."""
+    tasks checked together both see the whole feature. `extra` lists their branches.
+    It runs for the test task too, on main with its branch: the code is on main by then (merge_wait)."""
     item, pid = task.get("item_id"), project["id"]
     st = settings(project)
-    if not item or not st["on"] or not is_builder(task):
+    last = is_test_task(conn, project, task)
+    if not item or not st["on"] or not (last or is_builder(task)):
         return None
     s = get_set(conn, pid, item)
     if not s or s["status"] != "approved" or not s["scenarios"] or not s["test_task_id"]:
         return None
+    spec = {"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid, "extra": [],
+            "tests": None, "viewports": st["viewports"]}
+    if last:
+        return spec
     others = [r for r in conn.execute(OPEN_BUILDER + " AND id != ?", (pid, item, task["id"]))]
     if any(r["status"] != "review" for r in others):
         return None
@@ -445,8 +480,7 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
              for r in others]
     commit = reviewed_commit(conn, project, s["test_task_id"])  # not merged yet: its branch is checked together
     tests = {"task": s["test_task_id"], "commit": commit} if commit else None
-    return {"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid, "extra": extra,
-            "tests": tests, "viewports": st["viewports"]}
+    return spec | {"extra": extra, "tests": tests}
 
 
 # running ----------------------------------------------------------------------------------------

@@ -2470,6 +2470,7 @@ class FlowService:
                                  "branch was cut). Do not report differences from the branch copy.\n")
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
+            last = acceptance.is_test_task(c, p, t)
             setup = self._steers_tests(p, t, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
@@ -2479,6 +2480,9 @@ class FlowService:
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n\n"
+                  + ("The tests are not run on this branch: they need the code, and run at its merge check after "
+                     "the code is merged. Judge them by reading them against the scenarios; that they fail now is "
+                     "not a finding.\n" if last else "")
                   + (f"This task's scope: {desc}\n" if desc else "")
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
@@ -2672,7 +2676,8 @@ class FlowService:
         if t["status"] != "review":
             raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
         self._take_over(c, p, tid)
-        ok, why = checks.passing(c, p, t)
+        last = acceptance.is_test_task(c, p, t)  # its test result comes from the merge check below
+        ok, why = checks.passing(c, p, t, at_merge_check=last)
         if not ok:
             raise GateError(409, "CHECKS_REQUIRED", f"task {tid}: {why}")
         rev = self.review_of(c, pid, tid)
@@ -2713,9 +2718,14 @@ class FlowService:
             open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
             if open_gate:
                 return {"outcome": "pending", "approval": open_gate}
-            merged = checks.merged_with_main(p, t, **checks.merge_commands(c, p, t, acc_spec),
-                                             timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
+            run = checks.merge_commands(c, p, t, acc_spec)
+            merged = checks.merged_with_main(p, t, **run, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha)  # the pinned commits
+            tested = merged["ok"] or merged["reason"] in ("tests_fail", "acceptance_fail", "acceptance_missing")
+            if last and tested:
+                outcome = "pass" if merged["ok"] else "fail"
+                checks.store_result(c, self.bus, p, t, self.get_mgr().data_dir, kind="tests", cmd=run["test"],
+                                    commit=head_sha, outcome=outcome, exit_code=None, text=merged.get("log_tail", ""))
             if not merged["ok"]:  # a clash with the current main never reaches a human
                 audit.record(c, pid, "merge check failed", "task", tid,
                              {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
@@ -2786,6 +2796,9 @@ class FlowService:
             p = self.project(c, pid)
             if not acceptance.settings(p)["on"]:
                 return
+            if self.auto_merge_request:  # asked from the pass, so a restart loses no test task
+                for tid in acceptance.tests_to_merge(c, p):
+                    self._spawn(self._auto_merge_request(pid, tid))
             items = acceptance.items_to_start(c, pid)
             stalled = [] if self._po_busy(c, pid) else [i for i in acceptance.stalled(c, pid)
                                                          if (pid, i) not in self._po_sending
