@@ -23,7 +23,8 @@ from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
-from moshpit.digest import cut_words, lead_prompt
+from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
+from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
@@ -492,6 +493,8 @@ class _Live:
     filed_batch: dict[str, int] = field(default_factory=dict)  # batch questions filed by this run, never dropped
     cut_by_person: bool = False  # a person interrupted a turn and did not write since: no turn end finishes anything
     cut_noted: bool = False  # that cut is stored
+    cutting: int = 0  # cuts on their way to the worker
+    cut_kept: bool = False  # a cut worked and stands: one that fails takes nothing back
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
@@ -570,6 +573,7 @@ class RunManager:
         self.db_path, self.bus, self.adapter, self.gate = Path(db_path), bus, adapter, gate
         self.data_dir = Path(data_dir)
         self.run_dir = Path(run_dir or data_dir)  # the run scratch folders and uv caches are made beside it
+        self.cache_tag = uvcache.server_tag(self.data_dir, self.run_dir)  # its uv caches, among other servers'
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
         self.ask_wait_s, self.auth_check = ask_wait_s, auth_check
         self.jitter_max_s, self.backoff_base_s, self.backoff_cap_s = jitter_max_s, backoff_base_s, backoff_cap_s
@@ -928,6 +932,11 @@ class RunManager:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
 
+    def lead_idle(self, pid: str, run_id: str) -> bool:
+        """The run is up and has nothing to do: no turn, nothing queued, no pause."""
+        lv = self.live.get((pid, run_id))
+        return bool(lv and lv.handle and not (lv.turn_active or lv.outbox or lv.paused or self.seat_paused(lv.seat_key)))
+
     async def request_handoff(self, pid: str, run_id: str) -> None:
         """Ask a run to write its handoff note now. At the turn end it stops and a fresh session starts."""
         lv = self._live(pid, run_id)
@@ -1126,7 +1135,7 @@ class RunManager:
         while live.outbox:
             m = live.outbox[0]
             try:
-                await self.send_message(live.project_id, new_id, m["text"])
+                await self.send_message(live.project_id, new_id, m["text"], person=None)
             except Exception as ex:
                 self._event(live, None, "error", {"kind": "message_send", "message": agent_error(ex)[:300]})
                 return
@@ -1148,7 +1157,8 @@ class RunManager:
             project, agent, task, role = self._load(c, project_id, agent_id, None)
             self._check_free(project_id, agent_id)
             n = db.next_id(c, project_id, "run:" + agent_id)
-            text = prompt or "Continue."
+            said = self._to_lead(project["lead_role"] == role["id"], prompt, manual) if prompt else prompt
+            text = said or "Continue."
             if task and role["id"] != "reviewer" and (note := kept_note(c, project_id, task["id"], text)):
                 text += "\n\n" + note  # a resumed builder reads why its task was sent back
             c.commit()
@@ -1963,7 +1973,8 @@ class RunManager:
             closed = scratch.private_root(self.run_dir, "uv-cache")
             if live.task_id:
                 async with self._cache_lock:
-                    cache, held = uvcache.open_task(self.run_dir, live.project_id, live.task_id)
+                    cache, held = uvcache.open_task(self.run_dir, live.project_id, live.task_id,
+                                                     self.cache_tag)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
                                             closed_roots=(str(closed), str(Path(self.data_dir).resolve())))
             if e.resume_session_id:
@@ -2007,14 +2018,14 @@ class RunManager:
     def _kept_caches(self) -> set[str]:
         """The cache names of the tasks that are not over: merged (done) and cancelled tasks lose theirs."""
         with self._db() as c:
-            return {uvcache.name(r["project_id"], r["id"]) for r in
+            return {uvcache.name(r["project_id"], r["id"], self.cache_tag) for r in
                     c.execute("SELECT project_id, id FROM task WHERE status NOT IN ('done', 'cancelled')")}
 
     async def prune_caches(self) -> None:
         """Remove finished tasks' uv caches and hold the rest to the size caps. Never raises."""
         async with self._cache_lock:
             try:
-                await asyncio.to_thread(uvcache.prune, self.run_dir, keep=self._kept_caches())
+                await asyncio.to_thread(uvcache.prune, self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
             except (OSError, sqlite3.Error) as ex:
                 log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
 
@@ -2388,9 +2399,9 @@ class RunManager:
             return  # the turn was cut by the rate-limit pause; it continues after the reset
         if live.done:
             await self._complete(live)
-            self._design_turn_over(live, uncut, failed, asking)
+            self._flow_turn_over(live, uncut, failed, asking)
             return
-        held = live.cut_by_person and live.role_id == "designer"
+        held = live.cut_by_person and live.role_id in ("designer", "planner")
         if held:  # a fresh run would not know of the cut: no handoff before a person goes on
             live.handoff_wanted = False
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
@@ -2409,7 +2420,7 @@ class RunManager:
             else:
                 live.handoff_wanted = False
                 self._event(live, None, "error", {"kind": "handoff", "message": "no handoff note written"})
-                self._design_turn_over(live, settled, failed)  # no fresh run will come: the turn is judged
+                self._flow_turn_over(live, settled, failed)  # no fresh run will come: the turn is judged
             return
         if live.role_id == "planner" and self.flow is not None and not live.lead:
             try:  # what was kept for the planner reaches this run before it may end
@@ -2447,7 +2458,7 @@ class RunManager:
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
             return
-        self._design_turn_over(live, settled, failed)
+        self._flow_turn_over(live, settled, failed)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
@@ -2463,10 +2474,13 @@ class RunManager:
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
 
-    def _design_turn_over(self, live: _Live, settled: bool, failed: bool, asking: bool = False) -> None:
+    def _flow_turn_over(self, live: _Live, settled: bool, failed: bool, asking: bool = False) -> None:
         """`asking`: the run is done with its question still open."""
         if settled and live.role_id == "designer" and self.flow:
             self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking)
+        elif settled and live.role_id == "planner" and self.flow and not live.wrote_plan:
+            if self.flow.on_planner_turn_end(live.project_id, live.run_id, failed=failed, asking=asking):
+                self._ended_without_plan(live)
 
     def _count_failed_run(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
         """Tell the flow about a run that crashed or did not start. Never raises: ending the run matters more."""
@@ -2485,7 +2499,7 @@ class RunManager:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
                 uncut, asking = live.uncut, live.asking
                 await self._complete(live)
-                self._design_turn_over(live, uncut, False, asking)  # not even the interrupt may bring a turn end
+                self._flow_turn_over(live, uncut, False, asking)  # not even the interrupt may bring a turn end
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)
@@ -2867,7 +2881,7 @@ class RunManager:
                                                "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
             live.outbox = []
 
-    def _queue(self, live: _Live, text: str, refs: list[str] | None = None, *, person: bool = False) -> dict:
+    def _queue(self, live: _Live, text: str, refs: list[str] | None = None, *, person: bool | None = False) -> dict:
         key = (live.project_id, live.agent_id)
         self._msg_seq[key] = self._msg_seq.get(key, 0) + 1
         m = {"id": f"m{self._msg_seq[key]}", "text": text, "at": db.now(), **({"refs": refs} if refs else {}),
@@ -2887,7 +2901,7 @@ class RunManager:
         """A person's text goes out now, or the cut failed. moshpit's own texts take nothing back."""
         if live.cut_noted:
             self._cut_row(live, "went on after a cut turn")
-        live.cut_by_person = live.cut_noted = False
+        live.cut_by_person = live.cut_noted = live.cut_kept = False
 
     def _cut_row(self, live: _Live, action: str) -> bool:
         try:
@@ -2931,10 +2945,12 @@ class RunManager:
         return False
 
     async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None, *,
-                           person: bool = False) -> dict | None:
-        """Send at once, or queue (and return the queue entry) while a turn runs. `person`: a person wrote it. A chat message (`ref`) is also
+                           person: bool | None = False) -> dict | None:
+        """Send at once, or queue (and return the queue entry) while a turn runs. `person`: a person wrote it; None: the
+        text was treated already (see `_to_lead`). A chat message (`ref`) is also
         queued while the seat is paused and goes out at the resume; any other send is refused then."""
         lv = self._live(pid, run_id)
+        text = self._to_lead(lv.lead, text, person)
         refs = [ref] if ref else []
         if lv.ending:
             raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
@@ -2959,6 +2975,14 @@ class RunManager:
         self._set_agent(pid, lv.agent_id, status="running", step=None)
         return None
 
+    @staticmethod
+    def _to_lead(lead: bool, text: str, person: bool | None) -> str:
+        """The lead tells a person's words by moshpit's mark. `person`: they are. False: the mark inside is reworded.
+        None: a queued text, already treated."""
+        if not lead or person is None:
+            return text
+        return from_person(text) if person else unmark(text)
+
     def outbox(self, pid: str, run_id: str) -> list[dict]:
         lv = self._live(pid, run_id)
         return [dict(m) for m in lv.outbox]
@@ -2978,38 +3002,43 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
-        was = lv.cut_by_person
+        await self._cut(lv)
+
+    async def _cut(self, lv: _Live) -> None:
+        """Interrupt the turn for a person. When several cuts overlap, one that worked is enough; only when the last
+        of them failed too, and no cut stood before, nothing was cut."""
         if lv.turn_active:
             lv.cut_by_person = True
+        lv.cutting += 1
         try:
             await self.adapter.interrupt(lv.run_handle)
-        except BaseException:  # nothing was cut
-            if not was:
+        except BaseException:
+            if lv.cutting == 1 and not lv.cut_kept:
                 self._take_back_cut(lv)
             raise
+        finally:
+            lv.cutting -= 1
+        lv.cut_kept = lv.cut_by_person
         self._note_cut(lv)
 
-    async def redirect(self, pid: str, run_id: str, text: str) -> dict:
+    async def redirect(self, pid: str, run_id: str, text: str, *, person: bool) -> dict:
         """Cut the current turn and send the message as the next one. The run and its session go on."""
         lv = self._live(pid, run_id)
         if lv.paused or self.seat_paused(lv.seat_key):
             raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
         if not lv.turn_active:
-            await self.send_message(pid, run_id, text, person=True)
+            await self.send_message(pid, run_id, text, person=person)
             return {"interrupted": False}
+        text = self._to_lead(lv.lead, text, person)
         self._event(lv, None, "system", {"event": "redirect"})
-        was, lv.cut_by_person = lv.cut_by_person, True
         message = self._queue(lv, text, person=True)  # first: a turn end that comes with the cut must find it
         try:
-            await self.adapter.interrupt(lv.run_handle)
+            await self._cut(lv)
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
-            if not was:
-                self._take_back_cut(lv)
             if message in lv.outbox:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             raise
-        self._note_cut(lv)
         if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
                 and message in lv.outbox:
             await self._flush_outbox(lv)
@@ -3214,7 +3243,7 @@ class RunManager:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.run_dir)
         try:
-            uvcache.prune(self.run_dir, keep=self._kept_caches())
+            uvcache.prune(self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
         except (OSError, sqlite3.Error) as ex:
             log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
         with self._db() as c:
@@ -3307,6 +3336,19 @@ class RunManager:
             return "paused" if lv.paused else "waiting" if lv.waiting else "running"
         return None
 
+    def stale_runs(self, c: sqlite3.Connection, pid: str) -> dict[str, str]:
+        """Runs the database calls running while no process is behind them: run id -> agent id. A finishing run has
+        left `live` before its row is written, so it is not one. Nothing is written here: a stop ends such a run."""
+        rows = c.execute("SELECT id, agent_id FROM run WHERE project_id = ? AND status = 'running'", (pid,))
+        return {r["id"]: r["agent_id"] for r in rows
+                if (pid, r["id"]) not in self.live and (pid, r["id"]) not in self._finishing}
+
+    def stale_agents(self, c: sqlite3.Connection, pid: str) -> set[str]:
+        """Agents with a stale run and no other run that is live, starting or queued."""
+        held = {lv.agent_id for lv in list(self.live.values()) if lv.project_id == pid}  # a worker thread reads this
+        held |= {e.agent_id for e in [*self.queue, *list(self._starting.values())] if e.project_id == pid}
+        return set(self.stale_runs(c, pid).values()) - held
+
     def get_run(self, pid: str, run_id: str, after_seq: int = 0) -> dict:
         with self._db() as c:
             row = c.execute("SELECT * FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
@@ -3320,7 +3362,8 @@ class RunManager:
                 (pid, run_id, after_seq))]
             cost = c.execute("SELECT COALESCE(SUM(cost_estimate_usd_micro), 0) AS m FROM usage_record"
                              " WHERE project_id = ? AND run_id = ?", (pid, run_id)).fetchone()["m"]
-        out["state"] = self.run_state(pid, run_id) or out["status"]
+            stale = run_id in self.stale_runs(c, pid)
+        out["state"] = self.run_state(pid, run_id) or ("stale" if stale else out["status"])
         out["cost_estimate_usd_micro"] = cost
         out["events"] = [{k: v for k, v in ev.items() if k not in ("uid", "created_at")} for ev in events]
         return out
@@ -3474,11 +3517,12 @@ class _Tools:
         return " ".join(out)
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
-                      changes: str, confidence: str) -> str:
+                      changes: str, confidence: str, cost_change: str | None = None,
+                      touches: list | None = None) -> str:
         if self.lv.role_id != "advisor":
             raise PermissionError("only the advisor proposes")
         a = self._flow().propose(self.lv.project_id, self.lv.agent_id, self.lv.run_id, kind, title, why, effect_goal,
-                                 effect_cost, effect_risk, changes, confidence)
+                                 effect_cost, effect_risk, changes, confidence, cost_change, touches)
         if "known" in a:
             d = a["known"]
             return (f"Not recorded: already decided in {d['id']} ({d['kind']}): {d['answer']}. "
@@ -3533,6 +3577,21 @@ class _Tools:
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+
+    async def approval_read(self, approval_id: str, offset: int = 0) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            try:
+                text = approval_text(c, self.lv.project_id, approval_id)
+            except KeyError:
+                raise ValueError(f"no approval {approval_id} in this project") from None
+        start = max(int(offset), 0)
+        if start >= len(text):
+            raise ValueError(f"{approval_id} ends at {len(text)} characters")
+        part, end = text[start:start + READ_LIMIT], start + READ_LIMIT
+        if end < len(text):
+            part += f"\n({len(text) - end} more characters: moshpit_approval_read({approval_id}, offset={end}))"
+        return part
 
     async def retry_review(self, task_id: str) -> str:
         self._lead_only()
@@ -3745,12 +3804,14 @@ class _Tools:
         self.m.watch_done(self.lv)
         return out
 
-    async def decide(self, approval_id: str, decision: str, reason: str) -> str:
+    async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
+                     to_person: bool = False) -> str:
         if decision not in ("approve", "reject"):
             raise ValueError("decision must be approve or reject")
         self._lead_only()
         out = await self.m.gate.decide(approval_id, decision, reason, self.lv.agent_id,
-                                       project_id=self.lv.project_id)
+                                       project_id=self.lv.project_id, inside_scope=inside_scope,
+                                       to_person=to_person)
         return json.dumps(out)
 
     async def escalate(self, approval_id: str, recommendation: str) -> str:

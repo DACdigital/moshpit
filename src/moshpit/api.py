@@ -39,7 +39,7 @@ from moshpit.gates.errors import GateError
 from moshpit.gates.client import EngineGate
 from moshpit.gates.routes import install as install_gate_routes
 from moshpit.loader import LoadError
-from moshpit.runs.manager import RunError
+from moshpit.runs.manager import RunError, RunManager
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import ProjectExists, gates_note, sync_project
 from moshpit.integrations import config as integrations_config
@@ -169,8 +169,10 @@ def _lfs_note(project: dict) -> str | None:
         return None
 
 
-def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None) -> dict:
-    """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from."""
+def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | None,
+                   runs: RunManager | None = None) -> dict:
+    """`data_dir` is the run manager's data dir: the one folder integrations.yaml is read from. With `runs`, an agent
+    whose run has no process behind it shows as stale."""
     p = _row(_project(conn, pid), ("budget_cap",))
     q = lambda t, order: conn.execute(  # noqa: E731
         f"SELECT * FROM {t} WHERE project_id = ? ORDER BY {order}", (pid,)).fetchall()
@@ -187,13 +189,19 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["lfs_note"] = _lfs_note(p)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
+    if runs is not None:
+        stale = runs.stale_agents(conn, pid)
+        for a in p["agents"]:
+            if a["id"] in stale and a["status"] in ("starting", "running", "waiting"):
+                a["status"] = "stale"
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
     p["stopped"] = stops.line(conn, pid)
     return p
 
 
-async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
+async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject,
+                              person: bool = False) -> dict:
     """The wizard: register (and maybe create) the repo, add the sources, start Discovery. Shared by REST and MCP."""
     try:
         typed = str(Path(body.repo_path).expanduser())
@@ -248,13 +256,13 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
                                                    src.text if src.kind == "text" else None)["id"])
         except GateError as e:
             failed.append({"ref": src.ref[:200], "code": e.code, "message": clean_error(e, repo)})
-    detail = project_detail(conn, pid, app.state.runs.data_dir)
+    detail = project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
     if body.sources:
         detail["sources"] = {"added": added, "failed": failed}
     if body.first_message and body.first_message.strip():
         # The wizard's "what do you want to build?" starts Discovery right away.
         try:
-            detail["discovery"] = await app.state.flow.start_discovery(pid, body.first_message.strip())
+            detail["discovery"] = await app.state.flow.start_discovery(pid, body.first_message.strip(), person)
         except (GateError, RunError) as e:
             detail["first_message_error"] = {"code": e.code, "message": clean_error(e, repo)}
     return detail
@@ -387,7 +395,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
         with stops.by_person():  # a first message starts the analyst
-            return await create_project_from(app, conn, body)
+            return await create_project_from(app, conn, body, person=True)
 
     @app.get("/v1/source-kinds")
     def source_kinds():
@@ -409,7 +417,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
 
     @app.get("/v1/projects/{pid}")
     def get_project(pid: str, conn: sqlite3.Connection = Conn):
-        p = project_detail(conn, pid, app.state.runs.data_dir)
+        p = project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
         p["config_error"] = app.state.runs.config_error(conn, pid)  # a standing problem with integrations.yaml, or None
         p["remote_token"] = gitsafe.remote_token(p["repo_path"])  # never the address itself
         return p
@@ -424,7 +432,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         flow = getattr(app.state, "flow", None)
         if flow:  # a sync can add or activate agents, or drop an unaccepted seat owner: what waited can go now
             flow.dispatch_resumed()
-        return project_detail(conn, pid, app.state.runs.data_dir)
+        return project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
 
     @app.get("/v1/projects/{pid}/agents")
     def list_agents(pid: str, conn: sqlite3.Connection = Conn):

@@ -27,6 +27,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
 from moshpit.worktree import review_key
+from moshpit.marks import unmark
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
@@ -152,7 +153,10 @@ def merge_check_message(m: dict, main: str) -> str:
                 "in project.yaml and that the app starts in a fresh worktree (dependencies installed). A changed command "
                 f"runs only after the operator accepted it under {commands.WHERE}.")
     if m["reason"] == "mobile_fail":
-        return ("the mobile check fails: " + (mobilecheck.summary(m.get("findings") or []) or m.get("message", ""))
+        found, message = mobilecheck.summary(m.get("findings") or []), m.get("message", "")
+        if found and message.startswith("the mobile check timed out"):
+            found = f"{message}. {found}"  # or the worker does not learn that pages were never looked at
+        return ("the mobile check fails: " + (found or message)
                 + ". The app must work on a phone (390x844): no sideways scroll, nothing cut off, touch targets of "
                 "44px or more, text of 12px or more, a meta viewport. Fix the layout.")
     return f"the merge check with {main} could not run"
@@ -251,7 +255,7 @@ class FlowService:
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         self._loop = asyncio.get_running_loop()
         with audit.approved(None, None):  # work started while a decision is carried out begins without its decider
-            t = stops.dated_task(coro, kills)
+            t = audit.lasting_task(lambda: stops.dated_task(coro, kills))
         if step:  # a kept step names its project first, too
             name = f"{step[0]} {step[1][0]}"
         if name:
@@ -492,13 +496,13 @@ class FlowService:
         run = await self._start(pid, "fetcher", self.fetch_prompt(p, items))
         return {"started": True, "run_id": run["id"], "pending": [s_["id"] for s_ in items]}
 
-    async def start_discovery(self, pid: str, text: str) -> dict:
+    async def start_discovery(self, pid: str, text: str, person: bool = False) -> dict:
         """The wizard's first message: fetch the pending sources first, then start the analyst and the architect,
         so they read the sources before they ask. Without pending sources, Discovery starts at once."""
         with self.conn() as c:
             p = self.project(c, pid)
         if not sources.pending(p["repo_path"]):
-            return await self.discovery_message(pid, text)
+            return await self.discovery_message(pid, text, person=person)
         fetch = await self.fetch_sources(pid)
 
         async def later():
@@ -507,7 +511,7 @@ class FlowService:
                 end = loop.time() + self.fetch_wait_s
                 while (pid, fetch["run_id"]) in self.get_mgr().live and loop.time() < end:
                     await asyncio.sleep(self.poll_s)
-            await self.discovery_message(pid, text)
+            await self.discovery_message(pid, text, person=person)
 
         self._bg(later(), "start discovery after fetching sources", pid)
         return {"started": [], "fetching": fetch, "run_ids": {}}
@@ -600,7 +604,8 @@ class FlowService:
                                 replaces: str | None = None, *, person: bool = False,
                                 by: tuple[str, str] | None = None) -> dict:
         """A human chat message for the analyst, the architect or both. The first message starts their runs.
-        `replaces` is the chat item this one is sent again for: its "not delivered" marks move here."""
+        `replaces` is the chat item this one is sent again for: its "not delivered" marks move here.
+        `person`: it comes from moshpit's own pages, not from a program."""
         if to not in (None, "both", *discovery.DOC_OF_ROLE):
             raise GateError(422, "BAD_RECIPIENT", "to must be analyst, architect or both")
         roles = list(discovery.DOC_OF_ROLE) if to in (None, "both") else [to]
@@ -636,7 +641,7 @@ class FlowService:
         first = next(iter(run_ids.values()))
         with self.conn() as c:
             self._human_event(c, pid, first, id=mid, roles=roles, text=text, to=to or "both",
-                              **({"replaces": replaces} if replaces else {}))
+                              **({"replaces": replaces} if replaces else {}), **({"person": True} if person else {}))
             audit.record(c, pid, "sent discovery message", "run", first,
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
             self._new_crew_round(c, p, by)
@@ -852,7 +857,7 @@ class FlowService:
             live = mgr.lead_runs(pid)
             if not live:
                 with self.conn() as c:
-                    prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + text
+                    prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + unmark(text)
                 try:
                     run = await mgr.start_lead(pid, prompt)
                     if run["status"] == "failed":  # such as an expired login: written as a run, nothing is raised
@@ -1151,6 +1156,7 @@ class FlowService:
             "design": ("the design", "It waits for the person's start."),
             "design_gate": ("the design gate", "It waits for the person to approve the design or ask for changes; a"
                                                " gate rule that refuses it must change first."),
+            "planning": ("the planning", "It waits for the person's start."),
         }[step]
 
         async def tell() -> None:
@@ -1177,24 +1183,44 @@ class FlowService:
         if not finished:
             why = "with an error" if failed else "with its question still open" if asking else "without a screen"
             self._count_try(pid, run_id, f"the designer's turn ended {why}")
-        self._later(self._stop_designer, pid, run_id)
+        self._later(self._stop_idle_run, pid, run_id)
 
-    async def _stop_designer(self, pid: str, run_id: str) -> None:
+    def on_planner_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False) -> bool:
+        """A planner turn ended on its own and wrote no plan. In an autonomous project in Build moshpit stops the run,
+        which would else stay open with nobody to answer it; True then. Without a plan it is also a failed try.
+        `asking`: the run is done with its question still open."""
+        if not autopilot.AUTOPILOT:
+            return False
+        with self.conn() as c:
+            p = self.project(c, pid)
+            if p["autonomy"] != "autonomous" or p["current_phase"] != "build":
+                return False
+            planned = autopilot.planned(c, pid)
+        if not planned:
+            why = "with an error" if failed else "with its question still open" if asking else "without a plan"
+            self._count_try(pid, run_id, f"the planner's turn ended {why}", "planning")
+        self._later(self._stop_idle_run, pid, run_id)
+        return True
+
+    async def _stop_idle_run(self, pid: str, run_id: str) -> None:
         mgr = self.get_mgr()
         live = mgr.live.get((pid, run_id))
         if live and not live.turn_active and not live.done:  # a message may have started a turn meanwhile
             await mgr.stop(pid, run_id, by_moshpit=True)
 
     def on_run_failed(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
-        """A run crashed or did not start: in the autonomous flow a designer's is a failed try."""
+        """A run crashed or did not start: in the autonomous flow a designer's or a planner's is a failed try."""
         if not autopilot.AUTOPILOT:
             return
         with self.conn() as c:
-            counts = c.execute("SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ? AND"
-                               " a.id = ? AND a.role_id = 'designer' AND p.autonomy = 'autonomous'",
-                               (pid, agent_id)).fetchone()
-        if counts:
-            self._count_try(pid, run_id, reason)
+            row = c.execute("SELECT a.role_id FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ?"
+                            " AND a.id = ? AND p.autonomy = 'autonomous'", (pid, agent_id)).fetchone()
+            role = row and row["role_id"]
+            step = "design" if role == "designer" else None
+            if role == "planner" and not autopilot.planned(c, pid):  # with a plan there is no step to count for
+                step = "planning"
+        if step:
+            self._count_try(pid, run_id, reason, step)
         self._later(self.go_on)  # a start that failed has no run end
 
     def _count_try(self, pid: str, run_id: str, reason: str, step: str = "design") -> None:
@@ -1444,6 +1470,8 @@ class FlowService:
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
+            if not autopilot.planned(c, pid) and self.get_mgr().role_busy(pid, "planner", or_idle=True):
+                raise GateError(409, "AGENT_BUSY", "a planner is already at work")  # also with a second planner agent
             self.check_build_start(c, pid)
             try:
                 design.write_accepted(c, p)
@@ -1480,7 +1508,13 @@ class FlowService:
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
-        return await self._start(pid, "planner", "\n".join(prompt))
+        run = await self._start(pid, "planner", "\n".join(prompt))
+        if stops.asked():
+            self._uncounted.pop(pid, None)  # the tries count anew
+            with self.conn() as c:
+                autopilot.person_started_planning(c, pid, self.actor)
+                c.commit()
+        return run
 
     def replan_state(self, c, pid: str) -> dict | None:
         """The replan that runs now (proposal, planner agent, items it changes), read from the database."""
@@ -3438,8 +3472,10 @@ class FlowService:
         return run["id"]
 
     def propose(self, pid: str, agent_id: str, run_id: str, kind: str, title: str, why: str, effect_goal: str,
-                effect_cost: str, effect_risk: str, changes: str, confidence: str) -> dict:
-        payload = advisor.check_proposal(kind, title, why, (effect_goal, effect_cost, effect_risk), changes, confidence)
+                effect_cost: str, effect_risk: str, changes: str, confidence: str, cost_change: str | None = None,
+                touches: list | None = None) -> dict:
+        payload = advisor.check_proposal(kind, title, why, (effect_goal, effect_cost, effect_risk), changes, confidence,
+                                         cost_change, touches)
         with self.conn() as c:
             known = po.covering_decision(self.project(c, pid)["repo_path"], payload["title"], kind)  # read now, not at run start
             if known:
@@ -3518,12 +3554,14 @@ class FlowService:
         return rep
 
     def proposal_decided(self, c, a: dict) -> dict:
-        """The PO accepted or rejected a proposal: write it down; an accepted one goes to the lead to apply."""
+        """The PO or the lead accepted or rejected a proposal: write it down; an accepted one goes to the lead to
+        apply."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
         ok = a["status"] == "approved"
         d = self._add_decision(c, p, f"{pl.get('kind', 'change').capitalize()}: {pl.get('title') or a['title']}",
                    pl.get("changes", "") if ok else ("Rejected: " + (a["decision_note"] or "no reason given")),
-                   kind="proposal accepted" if ok else "proposal rejected", by="human", asked_by="advisor",
+                   kind="proposal accepted" if ok else "proposal rejected",
+                   by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="advisor",
                    approval_id=a["id"], context=pl.get("why", ""), note=a["decision_note"] or "")
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
@@ -3549,12 +3587,14 @@ class FlowService:
     @staticmethod
     def apply_message(a: dict) -> str:
         pl = a["payload"]
-        return (f"The PO accepted advisor proposal {a['id']} ({pl.get('kind')}): {pl.get('title')}\n"
+        who = "You" if a.get("decider_kind") == "lead" else "The PO"
+        return (f"{who} accepted advisor proposal {a['id']} ({pl.get('kind')}): {pl.get('title')}\n"
                 f"Why: {pl.get('why')}\nEffect on the goal: {pl.get('effect_goal')}\nCost: {pl.get('effect_cost')}\n"
                 f"Risk: {pl.get('effect_risk')}\nWhat changes: {pl.get('changes')}\n"
-                + (f"PO note: {a['decision_note']}\n" if a.get("decision_note") else "") +
-                f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), "
-                f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
+                + (f"Decision note: {a['decision_note']}\n" if a.get("decision_note") else "")
+                + ("Apply it: the brief stays as it is, because only you accepted this. " if who == "You" else
+                   f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), ")
+                + f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
                 f"roadmap item you change by its exact id), then call "
                 f"moshpit_proposal_applied({a['id']}, note). Do not change anything the proposal does not cover.")
 
@@ -3568,7 +3608,9 @@ class FlowService:
 
     async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
         with self.conn() as c:
-            self._approved_proposal(c, pid, aid)
+            if self._approved_proposal(c, pid, aid)["decider_kind"] != "human":
+                raise GateError(409, "PERSON_NOT_ASKED", f"{aid} was accepted without a person, so the brief stays as "
+                                "it is. Apply it without a change of the brief, or leave the brief to the PO.")
             p = self.project(c, pid)
             discovery.update_section(c, self.bus, p, section, text, None, actor_type="agent", actor_id=agent_id)
             audit.record(c, pid, "amended brief for proposal", "approval", aid, {"section": section}, actor_type="agent",
@@ -3595,7 +3637,7 @@ class FlowService:
             items = replan.named_items(c, pid, note)
             c.commit()
         text = "\n".join([
-            f"Replan for project '{p['name']}' after the PO accepted proposal {aid}. You are the planner.",
+            f"Replan for project '{p['name']}' after proposal {aid} was accepted. You are the planner.",
             self.apply_message(a).split("Apply it:")[0].strip(), f"The lead's note: {note}", "",
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "

@@ -156,9 +156,8 @@ def test_repo_hooks_do_not_run_on_push(env):
 def test_branch_must_be_in_the_allow_list(env):
     env.configure(branches=["release"])
     sha = env.commit()
-    out = env.run(sha)
-    assert out["outcome"] == "refused" and "allow list" in out["reason"]
-    assert env.actions() == ["push refused"]
+    assert env.run(sha) == {"outcome": "off"}
+    assert env.actions() == []
     assert run_git(env.bare, "rev-parse", "main") != sha
 
 

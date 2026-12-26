@@ -4,7 +4,6 @@ SDK. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI 
 
 import asyncio
 import re
-import socket
 import threading
 
 import pytest
@@ -14,8 +13,10 @@ from moshpit.gates import approvals
 from moshpit.workers.base import AuthStatus
 from tests.fakes import init_msg
 from tests.run_env import Env
+from tests.test_stop_dead_runs import dead_run
 from tests.test_ui_resume import DIST, browser  # noqa: F401  (browser is a fixture)
 from tests.ui_routes import close_page
+from tests.ui_server import serve
 from tests.waiting import until
 
 BACKOFF_S = 3.0  # longer than it takes to press the button
@@ -23,11 +24,10 @@ STOPPED = "Nothing starts until you start the lead."
 
 
 @pytest.fixture
-def server(tmp_path, repo, monkeypatch):
+def server(tmp_path, repo, monkeypatch, short_stop_grace):  # the fake worker ignores the interrupt: with the real
+    # wait, stopping the app takes longer than serve() waits, and the server outlives the test
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     e = Env(tmp_path, repo, monkeypatch)
@@ -50,17 +50,9 @@ def server(tmp_path, repo, monkeypatch):
     e.mgr.adapter.check = check
     app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, True  # no real Claude behind the app
     app.state.lead.restart_base_s = BACKOFF_S
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=srv.run, daemon=True)
-    t.start()
-    until(lambda: srv.started, "the test server started", observe=lambda: f"started={srv.started}")
-    yield f"http://127.0.0.1:{port}", e, crash, logged_out
-    crash.set()
-    srv.should_exit = True
-    t.join(timeout=5)
+    with serve(app) as base:
+        yield base, e, crash, logged_out
+        crash.set()
     e.close()
 
 
@@ -235,6 +227,31 @@ def test_the_run_page_says_a_stop_of_a_starting_run_was_taken(browser, server, t
         assert note.count() == 0  # the note belongs to the stopped run, not to the one that goes on from it
     finally:
         gate.set()
+        close_page(page)
+
+
+def test_a_run_with_no_process_shows_as_stale_and_can_be_stopped(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    e.conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = 'A-05'")
+    dead_run(e, "demo", "A-05.1", "A-05")
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        page.goto(f"{base}/#/p/demo/crew")
+        card = page.locator(".card.m", has_text="A-05")
+        card.get_by_text("No process is behind its run.").wait_for()
+        assert card.get_by_text("stale", exact=True).count() == 1
+        page.screenshot(path=str(tmp_path / "stale-crew.png"))
+        page.goto(f"{base}/#/p/demo/runs")
+        page.locator("span.pill.warn", has_text="stale").wait_for()
+        page.goto(f"{base}/#/p/demo/runs/A-05.1")
+        page.get_by_text("No process is behind this run. Stop ends it.").wait_for()
+        assert page.get_by_role("button", name="Interrupt").is_disabled()
+        page.screenshot(path=str(tmp_path / "stale-run.png"))
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        page.get_by_role("button", name="Resume run").wait_for()
+        assert e.run("A-05.1")["status"] == "interrupted"
+    finally:
         close_page(page)
 
 
