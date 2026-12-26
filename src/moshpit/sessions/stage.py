@@ -42,6 +42,7 @@ def _said(obj: dict) -> str:
     if obj.get("isSidechain") or obj.get("isMeta") or not isinstance(message, dict):
         return ""
     content = message.get("content")
+    blocks: list[object]
     if isinstance(content, str):
         blocks = [content]
     elif isinstance(content, list):
