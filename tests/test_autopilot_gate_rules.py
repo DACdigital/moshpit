@@ -151,8 +151,8 @@ def test_only_a_rejection_of_the_lead_counts(conn, repo, on):
     assert design_gate(conn, bus, 3)["mode"] == "lead"
 
 
-@pytest.mark.parametrize("autonomy,phase", [("supervised", "design"), ("autonomous", "build")])
-def test_no_other_phase_gate_has_the_timeout(conn, repo, on, autonomy, phase):
+@pytest.mark.parametrize("autonomy,phase,mode", [("supervised", "design", "lead"), ("autonomous", "build", "human")])
+def test_every_phase_gate_of_an_autonomous_project_has_the_timeout(conn, repo, on, autonomy, phase, mode):
     bus = design_project(conn, repo, autonomy=autonomy)
     set_rules(conn, "demo", ("phase", "lead", None, None), autonomy=autonomy)
     conn.execute("UPDATE phase SET status = 'active', exit_gate = 'phase' WHERE project_id = 'demo' AND id = ?",
@@ -162,4 +162,4 @@ def test_no_other_phase_gate_has_the_timeout(conn, repo, on, autonomy, phase):
     at = datetime.fromisoformat(gate["created_at"]).timestamp()
     path = conn.execute("PRAGMA database_list").fetchone()["file"]
     LeadAgent(lambda: None, path, bus, clock=lambda: at + 24 * 3600).escalate_unanswered()
-    assert approvals.get(conn, "demo", gate["id"])["mode"] == "lead"
+    assert approvals.get(conn, "demo", gate["id"])["mode"] == mode

@@ -930,6 +930,11 @@ class RunManager:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
 
+    def lead_idle(self, pid: str, run_id: str) -> bool:
+        """The run is up and has nothing to do: no turn, nothing queued, no pause."""
+        lv = self.live.get((pid, run_id))
+        return bool(lv and lv.handle and not (lv.turn_active or lv.outbox or lv.paused or self.seat_paused(lv.seat_key)))
+
     async def request_handoff(self, pid: str, run_id: str) -> None:
         """Ask a run to write its handoff note now. At the turn end it stops and a fresh session starts."""
         lv = self._live(pid, run_id)
@@ -3093,9 +3098,10 @@ class RunManager:
                                               (pid, run.rpartition(".")[0], role_id)).fetchone()
                        for p, run in list(self._finishing))
 
-    def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False) -> bool:
+    def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False, open_asks: bool = True) -> bool:
         """A run of the role is queued, starting, at work (a turn, a rate limit pause, a question) or ending
-        (`role_ending`). `or_idle`: a live run that only waits counts too."""
+        (`role_ending`). `or_idle`: a live run that only waits counts too. Without `open_asks`, a question whose turn has
+        ended does not count."""
         with self._db() as c:
             mine = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ?",
                                                (pid, role_id))}
@@ -3104,7 +3110,8 @@ class RunManager:
         if self.role_ending(pid, role_id):
             return True
         return any(lv.project_id == pid and lv.agent_id in mine and
-                   (or_idle or lv.turn_active or lv.paused or lv.po_wait or lv.asks) for lv in list(self.live.values()))
+                   (or_idle or lv.turn_active or lv.paused or lv.po_wait or open_asks and lv.asks)
+                   for lv in list(self.live.values()))
 
     async def stop_all(self) -> None:
         self._closing = True
