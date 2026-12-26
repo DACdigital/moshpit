@@ -131,7 +131,7 @@ def test_a_lead_that_works_or_comes_back_is_not_reminded(quiet_lead, state):
         "seat paused": (lambda: mgr.seats.setdefault(lv.seat_key, {}).update(paused_until=mgr._clock() + 9999),
                         lambda: mgr.seats[lv.seat_key].pop("paused_until")),
     }[state]
-    put()
+    f.c.portal.call(put)  # on moshpit's loop: not in the middle of its work at the end of the lead's turn
     try:
         for _ in range(4):
             advance(f)
