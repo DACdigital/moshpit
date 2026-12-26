@@ -133,19 +133,25 @@ def settings(repo: Path | str) -> DiscoveryDef:
         return DiscoveryDef()
 
 
+def _row(conn: sqlite3.Connection, project: dict) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM discovery WHERE project_id = ?", (project["id"],)).fetchone()
+
+
 def ensure_row(conn: sqlite3.Connection, project: dict) -> None:
-    # Read first: an INSERT, even an ignored one, opens a write transaction that holds the database lock until
-    # the connection commits or closes. GET requests call this.
-    if conn.execute("SELECT 1 FROM discovery WHERE project_id = ?", (project["id"],)).fetchone():
+    """For a writer only: an INSERT, even an ignored one, holds the database lock until commit or close."""
+    if _row(conn, project):
         return
     conn.execute("INSERT OR IGNORE INTO discovery (project_id, project_type, updated_at) VALUES (?,?,?)",
                  (project["id"], dump_stored(settings(project["repo_path"]).type), db.now()))
 
 
 def state(conn: sqlite3.Connection, project: dict) -> dict:
-    ensure_row(conn, project)
-    r = conn.execute("SELECT * FROM discovery WHERE project_id = ?", (project["id"],)).fetchone()
-    d = dict(r)
+    """Reads only. A project without a row (an older database) reads as one where Discovery has not started."""
+    r = _row(conn, project)
+    d = dict(r) if r else {
+        "project_id": project["id"], "stage": "not_started", "verdict": None, "updated_at": None,
+        "project_type": dump_stored(settings(project["repo_path"]).type), "ba_ready": 0, "architect_ready": 0,
+        "ba_challenged": 0, "architect_challenged": 0, "lead_silent": 0}
     d["project_type"] = parse_stored(d["project_type"])
     d["verdict"] = json.loads(d["verdict"]) if d["verdict"] else None
     for k in ("ba_ready", "architect_ready", "ba_challenged", "architect_challenged", "lead_silent"):
