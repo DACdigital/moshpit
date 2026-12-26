@@ -84,6 +84,25 @@ def test_a_run_that_is_stopped_for_taking_too_long_takes_no_message(env):  # noq
     run(go())
 
 
+def test_a_run_that_is_ended_for_silence_takes_no_message(env):  # noqa: F811
+    env.sdk.behavior = hang_behavior()
+
+    async def go():
+        run_id = await working(env)
+        begun, release = held(env, "interrupt")
+        env.now += 31 * 60
+        ending = asyncio.create_task(env.mgr.end_silent())
+        await asyncio.wait_for(begun.wait(), 10)
+        await refused(env, run_id)
+        with pytest.raises(RunError) as e:  # not only a person's: what moshpit or a tool sends would be lost too
+            await env.mgr.send_message("demo", run_id, "one more thing")
+        assert e.value.code == "RUN_NOT_ACTIVE"
+        release.set()
+        await ending
+
+    run(go())
+
+
 def test_a_run_denied_at_the_stuck_gate_takes_no_message(env):  # noqa: F811
     env.sdk.behavior = idle
     env.mgr.idle_nudge = True
@@ -99,7 +118,7 @@ def test_a_run_denied_at_the_stuck_gate_takes_no_message(env):  # noqa: F811
     run(go())
 
 
-@pytest.mark.parametrize("how", ["a person stops it", "it took too long"])
+@pytest.mark.parametrize("how", ["a person stops it", "it took too long", "it went silent"])
 def test_a_run_that_begins_to_close_during_a_redirect_leaves_the_text_with_the_sender(env, how):  # noqa: F811
     env.sdk.behavior = hang_behavior()
 
@@ -113,6 +132,10 @@ def test_a_run_that_begins_to_close_during_a_redirect_leaves_the_text_with_the_s
             flow.wait_run_s = 0.05
             ending = asyncio.create_task(flow._wait_run_end("demo", run_id))
             await env.until(lambda: env.mgr.live[("demo", run_id)].ending, 15)
+        elif how == "it went silent":
+            env.now += 31 * 60
+            ending = asyncio.create_task(env.mgr.end_silent())
+            await asyncio.sleep(0)
         else:
             ending = asyncio.create_task(env.mgr.stop("demo", run_id))
             await asyncio.sleep(0)
