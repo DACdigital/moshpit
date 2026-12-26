@@ -5,6 +5,7 @@ from functools import partial
 
 from moshpit import stops
 from tests.flow_env import GOOD_ADD, commit_in
+from tests.test_discovery_next import flow  # noqa: F401  (a project in Discovery)
 from tests.test_ask_batch import PLAN1, asker, build, item, start  # noqa: F401  (build is a fixture)
 from tests.waiting import hold_open
 
@@ -79,9 +80,10 @@ def test_the_suggestion_with_a_note_is_told_with_the_note(build):
 
 def test_a_supervised_project_starts_no_lead_and_tells_the_next_one(build):
     f = build
+    before = lead_runs(f)  # the finished ones of Discovery
     answered(f, answer="Port 8080")
     settled(f)
-    assert lead_runs(f) == [] and rows(f, TOLD) == [] and len(rows(f, DUE)) == 1
+    assert lead_runs(f) == before and rows(f, TOLD) == [] and len(rows(f, DUE)) == 1
     lead_up(f)
     told_once(f)
 
@@ -107,7 +109,7 @@ def test_a_notice_that_only_waited_for_a_busy_lead_goes_to_the_next_one(build):
     answered(f, answer="Port 8080")
     settled(f)
     assert rows(f, TOLD) == []  # queued only
-    f.ok(f.post(f"/runs/{lead_runs(f)[0]['id']}/stop"), 202)
+    f.ok(f.post(f"/runs/{f.c.app.state.runs.lead_runs('demo')[0][1]}/stop"), 202)
     f.until(lambda: not f.c.app.state.runs.lead_runs("demo"), "lead gone")
     assert rows(f, TOLD) == [] and notices(f) == []
     release.set()
@@ -143,8 +145,8 @@ def test_a_planner_that_asked_gets_a_replan_and_the_lead_is_not_told(build):
     assert rows(f, DUE) == []
 
 
-def test_in_discovery_a_live_asker_gets_the_answer_and_the_lead_is_not_told(build):
-    f = build
+def test_in_discovery_a_live_asker_gets_the_answer_and_the_lead_is_not_told(flow):
+    f = flow
 
     async def asks(client, text, tools):
         if not getattr(client, "asked", False):
@@ -211,18 +213,23 @@ def test_the_next_run_of_the_asking_agent_gets_the_answer(build):
         else:
             await hold_open(release)
 
-    two = {"milestones": [{**PLAN1["milestones"][0], "items": [{**PLAN1["milestones"][0]["items"][0], "tasks": [
-        *PLAN1["milestones"][0]["items"][0]["tasks"],
-        {"title": "Do y", "owns": ["y.py"], "description": "Write y.py.", "role": "backend-dev"}]}]}]}
+    one = PLAN1["milestones"][0]["items"][0]
+    two = {"milestones": [{**PLAN1["milestones"][0], "items": [one, {
+        "id": "R-2", "title": "Y", "spec": one["spec"],
+        "tasks": [{"title": "Do y", "owns": ["y.py"], "description": "Write y.py.", "role": "backend-dev"}]}]}]}
     f.script.on["backend-dev"] = builder
     f.c.app.state.runs.idle_nudge = True
     f.plan_and_approve_specs(two)
     try:
         f.ok(f.post("/build/dispatch"))
         q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
-        second = f.until(lambda: [t for role, t in f.script.calls if role == "backend-dev" and "Do y" in t] and
-                         [r for r in f.c.app.state.runs.live if r[1] != q["run_id"]], "the second run")[0][1]
         f.until(lambda: ("demo", q["run_id"]) not in f.c.app.state.runs.live, "the asking run is over")
+
+        def second():
+            f.post("/build/dispatch")
+            return [rid for pid, rid in f.c.app.state.runs.live if rid.startswith("A-05.") and rid != q["run_id"]]
+
+        second = f.until(second, "the second run")[0]
         f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
         f.until(lambda: [e for e in f.get(f"/runs/{second}").json()["events"]
                          if e["payload"].get("event") == "message_queued"
