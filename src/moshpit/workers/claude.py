@@ -850,6 +850,19 @@ class _Session:
         self.calls: dict[str, int] = {}  # model call id -> context size (input + cache read + cache write)
 
 
+async def _end_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
+    """Kill the process group of a process that was started, or still is starting. The start is never cancelled: cut
+    off midway, asyncio kills the leader alone and can wait for ever for pipes it has not connected."""
+    await asyncio.wait([start])
+    if start.cancelled() or start.exception():
+        return
+    proc = start.result()
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(TimeoutError):  # a child that left the group may hold the pipes: no wait without a limit
+        await asyncio.wait_for(proc.wait(), STOP_GRACE_S)
+
+
 class ClaudeAdapter:
     name = "claude"
     # The longest TMPDIR, in bytes, that the CLI's sandbox supports. A longer one is refused.
@@ -877,16 +890,15 @@ class ClaudeAdapter:
             here = neutral.folder()
         except neutral.Refused as e:
             return AuthStatus(False, None, e.reason)
-        proc = await asyncio.create_subprocess_exec(
-            os.path.abspath(exe), "auth", "status", env=env, cwd=here,  # abspath: a relative PATH entry too
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            start_new_session=True)  # its own group, so its children can be ended with it
+        # its own group, so its children can be ended with it; abspath: a relative PATH entry too
+        start = asyncio.ensure_future(asyncio.create_subprocess_exec(
+            os.path.abspath(exe), "auth", "status", env=env, cwd=here,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True))
         try:
+            proc = await asyncio.shield(start)
             out, err = await proc.communicate()
         except asyncio.CancelledError:  # the caller gave up: nothing in the group may stay, also after claude ended
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
+            await _end_group(start)
             raise
         try:
             data = json.loads(out)
