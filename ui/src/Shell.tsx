@@ -221,13 +221,15 @@ export default function Shell() {
             )}
             <span className={`chip ${running ? 'live' : ''}`} title="Agents running now"><Icon name="zap" />{running} agent{running === 1 ? '' : 's'} running</span>
             <span className="grow" />
-            <Meter seats={meter} />
-            <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
-              <Icon name="power" />Kill the amps
-            </button>
-            <div className="seg2" role="group" aria-label="Theme">
-              <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" /></button>
-              <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
+            <div className="tools">
+              <Meter seats={meter} />
+              <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
+                <Icon name="power" />Kill the amps
+              </button>
+              <div className="seg2" role="group" aria-label="Theme">
+                <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" /></button>
+                <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
+              </div>
             </div>
             {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
               <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div>

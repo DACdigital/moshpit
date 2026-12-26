@@ -42,7 +42,7 @@
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
 .top.warn { flex-wrap: wrap; }
 @media (min-width: 901px) {  /* the meter has its own row, after the buttons: a late reading rewraps nothing */
-  .top.warn > .meter { order: 1; flex: 1 0 100%; justify-content: flex-end; }
+  .top.warn .meter { order: 1; flex: 1 0 100%; justify-content: flex-end; }
   .top.warn > .sandbox-warn { order: 2; }
 }
 .chip .hc { top: 36px; left: 0; width: 240px; }
@@ -345,7 +345,9 @@ a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
 .top { gap: 10px; flex-wrap: nowrap; }
 .top > .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
-.top > .meter, .top > .btn, .top > .seg2 { flex-shrink: 0; }
+.top .meter, .top .btn, .top .seg2 { flex-shrink: 0; }
+/* the meter, the emergency stop and the theme stay together at the right edge, whatever wraps before them */
+.top > .tools { display: flex; align-items: center; justify-content: flex-end; gap: inherit; margin-left: auto; }
 .top .ttl { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 /* beside the sidebar every chip does not always fit in one row: wrap rather than cut */
 @media (min-width: 901px) {
@@ -353,10 +355,9 @@ a.chip { text-decoration: none; }
   .top > .chip { flex-shrink: 0; overflow: visible; }
   .top > .ttl { flex-shrink: 0; }
 }
-/* up to here the row is often full: the meter comes last and keeps the room of its widest reading, so a late one
-   rewraps nothing */
+/* up to here the row is often full: the meter keeps the room of its widest reading, so a late one rewraps nothing */
 @media (min-width: 901px) and (max-width: 1900px) {
-  .top > .meter { order: 1; flex: 1 0 360px; justify-content: flex-end; }
+  .top .meter { flex: 0 0 360px; justify-content: flex-end; }
 }
 
 /* sources */
@@ -411,11 +412,12 @@ pre.diff .del { color: var(--danger); }
   .top > .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
   .top .ttl { order: 1; flex: 1 1 calc(100% - 60px); min-width: 0; font-size: 22px; max-width: none; }
   .top .menu-btn { order: 0; }
-  .top > .btn-kill { order: 2; }
-  .top > .seg2 { order: 3; }
+  .top > .tools { display: contents; }
+  .top .btn-kill { order: 2; }
+  .top .seg2 { order: 3; }
   .top > .grow { display: none; }
-  .top > .chip, .top > .meter { order: 4; }
-  .top > .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
+  .top > .chip, .top .meter { order: 4; }
+  .top .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
   .menu-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px; border: 2px solid var(--ink-hard); background: var(--panel); color: var(--text); padding: 0; }
   [data-theme="neon"] .menu-btn { border-color: #332C3F; }
   .hc { display: none; }

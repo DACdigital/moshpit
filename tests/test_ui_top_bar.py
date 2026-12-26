@@ -30,3 +30,20 @@ def test_the_top_bar_cuts_no_text(browser, served, width):  # noqa: F811
         assert page.evaluate(CUT) == []
     finally:
         close_page(page)
+
+
+@pytest.mark.parametrize("width", [901, 1041, 1280, 1440, 1920])
+def test_the_emergency_stop_stands_at_the_right_edge_beside_the_meter(browser, served, width):  # noqa: F811
+    url, _ = served
+    page = browser.new_page(viewport={"width": width, "height": 800})
+    try:
+        page.goto(f"{url}/#/p/{DEMO_ID}")
+        page.locator(".top > .chip", has_text="Seats").wait_for()
+        page.wait_for_function("document.fonts.status === 'loaded'")
+        bar, meter, kill, theme = (page.locator(f".top{part}").bounding_box()
+                                   for part in ("", " .meter", " .btn-kill", " .seg2"))
+        assert bar["x"] + bar["width"] - (theme["x"] + theme["width"]) == pytest.approx(24, abs=1)
+        assert 0 <= kill["x"] - (meter["x"] + meter["width"]) <= 16 and theme["x"] > kill["x"]
+        assert abs((kill["y"] + kill["height"] / 2) - (meter["y"] + meter["height"] / 2)) < 2
+    finally:
+        close_page(page)
