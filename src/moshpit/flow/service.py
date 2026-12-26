@@ -53,7 +53,6 @@ REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the r
                 "COMMAND_UNUSABLE": "Then retry the review",
                 "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
 MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # a merge request that waits, not one that failed
-COMMAND_WAITS = ("NO_ACCEPTANCE_COMMAND", "COMMAND_NOT_ACCEPTED")  # these wait too while acceptance.command_wait says so
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
 # start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
 KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
@@ -2621,7 +2620,7 @@ class FlowService:
                                       f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
                 return
             with self.conn() as c:  # one card on the home page says what is missing, so no task is stuck for it
-                for_command = e.code in COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
+                for_command = e.code in acceptance.COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
             if e.code in MERGE_WAITS or for_command:  # nothing failed: someone is on it, or something is still to come
                 with self.conn() as c:
                     audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
@@ -2937,17 +2936,12 @@ class FlowService:
             self._later(self._auto_merge_request, pid, r["id"])
 
     def release_command_waiting(self, pid: str) -> list[str]:
-        """A command was accepted: the tasks whose merge request waited for one ask again. Returns their ids."""
+        """A command was accepted or a sync changed what is needed: the tasks whose merge request waited ask again.
+        Returns their ids."""
         if not self.auto_merge_request:
             return []
-        out = []
         with self.conn() as c:
-            for r in c.execute("SELECT id FROM task WHERE project_id = ? AND status = 'review'", (pid,)).fetchall():
-                last = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND"
-                                 " object_id = ? AND action IN ('changed task status', 'auto merge request failed')"
-                                 " ORDER BY id DESC LIMIT 1", (pid, r["id"])).fetchone()
-                if last and json.loads(last["detail"] or "{}").get("code") in COMMAND_WAITS:  # its newest step
-                    out.append(r["id"])
+            out = acceptance.waiting_tasks(c, pid)
         for tid in out:
             self._later(self._auto_merge_request, pid, tid)
         return out

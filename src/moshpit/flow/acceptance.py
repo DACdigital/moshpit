@@ -125,6 +125,22 @@ def no_command(test: list[str]) -> str:
     return NO_COMMAND.format(test[2] if test[:2] == ["sh", "-c"] and len(test) > 2 else shlex.join(test))
 
 
+# the codes of a merge request that waits for a command, as long as command_wait says something is missing
+COMMAND_WAITS = ("NO_ACCEPTANCE_COMMAND", "COMMAND_NOT_ACCEPTED")
+
+
+def waiting_tasks(conn, pid: str) -> list[str]:
+    """The tasks in review whose newest step is a merge request refused for a command."""
+    out = []
+    for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status = 'review' ORDER BY rowid", (pid,)).fetchall():
+        last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                            " AND action IN ('changed task status', 'auto merge request failed') ORDER BY id DESC LIMIT 1",
+                            (pid, r["id"])).fetchone()
+        if last and json.loads(last["detail"] or "{}").get("code") in COMMAND_WAITS:
+            out.append(r["id"])
+    return out
+
+
 def command_wait(conn, project: dict) -> str | None:
     """What is missing before the acceptance tests that wait for a run can run, else None (also when the test command
     itself is missing: that has a card of its own)."""
