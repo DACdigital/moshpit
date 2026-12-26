@@ -242,6 +242,23 @@ def test_the_lead_is_shown_the_whole_proposal(env):
     assert "the end" in text and "risk at the end" in text and "inside_scope" in text
 
 
+def test_the_words_at_the_end_of_a_long_proposal_reach_the_lead(env):
+    autonomous(env)
+    a = raised(env, changes="Sort by date. " + "Keep the columns. " * 200 + "Then delete the old lists.")
+    assert "Then delete the old lists." in digest.approval_message(env.conn, "demo", a["id"])
+    assert "Then delete the old lists." in digest.build_digest(env.conn, "demo")
+
+
+def test_a_proposal_of_the_lead_goes_to_the_person_and_the_lead_cannot_decide_it(env):
+    autonomous(env)
+    a = approvals.raise_gate(env.conn, env.bus, "demo", "proposal", "Change: sort", role="lead", agent_id=LEAD,
+                             payload=PLAIN).approval
+    assert a["mode"] == "human" and "the lead made it" in a["payload"]["human_reason"]
+    with pytest.raises(GateError):
+        lead(env, a["id"], inside_scope=True)
+    assert row(env, a["id"])["status"] == "open"
+
+
 @pytest.mark.parametrize("by_person", [False, True], ids=["lead", "person"])
 def test_the_brief_changes_only_for_a_proposal_a_person_accepted(build, by_person):
     f = build
