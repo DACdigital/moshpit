@@ -2,6 +2,7 @@
 
 import pytest
 
+from moshpit.flow import team_findings
 from tests.flow_env import run_git
 from tests.test_team_findings import GOOD, flow  # noqa: F401  (flow is a fixture)
 
@@ -59,11 +60,21 @@ def test_a_refused_drop_changes_nothing(flow, fid, reason, status):  # noqa: F81
     assert listed(flow)["F-1"]["state"] == "not merged"
 
 
-def test_only_the_ui_may_drop(flow):  # noqa: F811
+@pytest.mark.parametrize("headers", [{**UI, "origin": "http://evil.example"}, {}], ids=["foreign", "not-a-browser"])
+def test_only_the_ui_may_drop(flow, headers):  # noqa: F811
     seed(flow, "F-1")
-    r = flow.c.post(flow.p + "/findings/F-1/drop", json={"reason": "no"},
-                    headers={**UI, "origin": "http://evil.example"})
+    r = flow.c.post(flow.p + "/findings/F-1/drop", json={"reason": "no"}, headers=headers)
     assert r.status_code == 403 and listed(flow)["F-1"]["state"] == "not merged"
+
+
+@pytest.mark.parametrize("branch,base", [("gone", None), ("main", "0" * 40)],
+                         ids=["no-main-branch", "unknown-merge-commit"])
+def test_git_without_an_answer_is_not_checked_rather_than_stale(flow, branch, base):  # noqa: F811
+    seed(flow, "F-1", base=base or run_git(flow.repo, "rev-parse", "HEAD"), files="check.py")
+    with flow.c.app.state.flow.conn() as c:
+        rows, _ = team_findings.rows(c, str(flow.repo), branch, "demo")
+        lead = team_findings.listing(c, str(flow.repo), branch, "demo")
+    assert [r["state"] for r in rows] == ["not checked"] and "[not checked]" in lead
 
 
 def test_an_unknown_project_is_not_found(flow):  # noqa: F811

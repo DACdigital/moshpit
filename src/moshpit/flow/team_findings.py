@@ -225,14 +225,14 @@ def _main(repo: str, main_branch: str, budget_s: float) -> str | None:
         return None
 
 
-def _fresh(repo: str, row: sqlite3.Row | dict, files: list[str], main: str | None, deadline: float) -> bool:
-    """False also when git cannot say."""
+def _fresh(repo: str, row: sqlite3.Row | dict, files: list[str], main: str | None, deadline: float) -> bool | None:
+    """None when git cannot say."""
     if main is None:
-        return False
+        return None
     try:
         return not any(_stale(repo, row["base_commit"], main, f, deadline) for f in files)
     except (GateError, OSError, ValueError):  # TimeoutError is an OSError
-        return False
+        return None
 
 
 def active_count(conn: sqlite3.Connection, project_id: str) -> int:
@@ -263,10 +263,9 @@ def _state(repo: str, row: sqlite3.Row, files: list[str], main: str | None, dead
     """The state of an active row."""
     if row["base_commit"] is None:
         return "not merged"
-    if _fresh(repo, row, files, main, deadline):
-        return "active"
-    # no time left is not the same as out of date: a drop cannot be undone
-    return "stale" if time.monotonic() < deadline else "not checked"
+    fresh = _fresh(repo, row, files, main, deadline)
+    # no answer from git is not the same as out of date: a drop cannot be undone
+    return "not checked" if fresh is None else "active" if fresh else "stale"
 
 
 def rows(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: str,
