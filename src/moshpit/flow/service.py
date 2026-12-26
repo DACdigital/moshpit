@@ -2028,6 +2028,16 @@ class FlowService:
             c.commit()
         await self._tell_lead_stuck(pid, tid, "its build could not start", reason.rstrip(".") + ".", "BUILD_START_FAILED")
 
+    async def run_silent(self, pid: str, tid: str, reason: str) -> None:
+        """The run manager stopped a task's run that had no sign of life and marked the task stuck: the audit row and
+        one notice to the lead."""
+        reason = _stuck_cause_text(reason)
+        with self.conn() as c:
+            audit.record(c, pid, "stopped a silent run", "task", tid, {"message": reason}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
+        await self._tell_lead_stuck(pid, tid, "its run was stopped", reason.rstrip(".") + ".", "RUN_SILENT")
+
     async def tell_lead_of_boot_stuck(self) -> None:
         """Tasks the run manager marked stuck at server start (a queued start was lost in the restart): tell the lead."""
         for pid, tid, reason in self.get_mgr().take_boot_stuck():
