@@ -212,7 +212,9 @@ def test_a_look_at_a_stopped_project_keeps_the_notice_for_later(build):
     with f.c.app.state.flow.conn() as c:
         stops.lift(c, "demo")
         c.commit()
-    f.c.portal.call(f.c.app.state.flow.replay_held)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    f.until(lambda: rows(f, TOLD), "told by another look")
+    f.c.portal.call(f.c.app.state.flow.replay_held)  # the kept step finds it told
     told_once(f)
 
 

@@ -190,7 +190,6 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self._late_sends: dict[tuple[str, str, str], int] = {}  # by project, approval and lead run
-        self._telling_late: set[tuple[str, str]] = set()  # a server start and a kept step: one notice, not two
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
@@ -3186,11 +3185,9 @@ class FlowService:
         """Send one late answer to a lead that takes it now, never into a queue: the answer may be replaced while it
         waits. It stays due until the lead has answered the message (`messages_delivered`), so a lead that ends first
         leaves it to the next one. Only an autonomous project starts a lead for it. A stop's refusal goes through, so
-        the step is kept and run later."""
+        the step is kept and run later.
+        Two looks cannot both send: a send makes the lead busy before it waits for anything."""
         key, ref, mgr = (pid, approval_id), LATE_REF + approval_id, self.get_mgr()
-        if key in self._telling_late or ref in mgr.held_refs():
-            return
-        self._telling_late.add(key)
         try:
             text = self._late_now(pid, approval_id)
             if text is None:
@@ -3217,8 +3214,6 @@ class FlowService:
                     audit.record(c, pid, "could not tell the lead", "approval", approval_id, {"code": "LATE_ANSWER"},
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
-        finally:
-            self._telling_late.discard(key)
 
     def _late_now(self, pid: str, approval_id: str) -> str | None:
         """The notice as it is true now, with the newest answer. None: told already, or nothing is left to tell."""
