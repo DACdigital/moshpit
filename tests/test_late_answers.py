@@ -3,8 +3,11 @@
 import threading
 from functools import partial
 
+from claude_agent_sdk import ResultMessage
+
 from moshpit import stops
-from tests.flow_env import GOOD_ADD, commit_in
+from tests.fakes import init_msg, rate_limit_msg, result_msg
+from tests.flow_env import GOOD_ADD, commit_in, tools_of
 from tests.test_discovery_next import flow  # noqa: F401  (a project in Discovery)
 from tests.test_ask_batch import PLAN1, asker, build, item, start  # noqa: F401  (build is a fixture)
 from tests.waiting import hold_open
@@ -108,7 +111,7 @@ def test_a_notice_that_only_waited_for_a_busy_lead_goes_to_the_next_one(build):
     f.until(lambda: any(role == "lead" for role, _ in f.script.calls), "the lead's turn runs")
     answered(f, answer="Port 8080")
     settled(f)
-    assert rows(f, TOLD) == []  # queued only
+    assert rows(f, TOLD) == []  # not sent yet
     f.ok(f.post(f"/runs/{f.c.app.state.runs.lead_runs('demo')[0][1]}/stop"), 202)
     f.until(lambda: not f.c.app.state.runs.lead_runs("demo"), "lead gone")
     assert rows(f, TOLD) == [] and notices(f) == []
@@ -253,3 +256,127 @@ def test_a_question_that_is_not_one_of_a_list_tells_the_lead_nothing(build):
     f.until(lambda: rows(f, "recorded decision"), "answered")
     settled(f)
     assert rows(f, DUE) == []
+
+
+MOOT = "no late answer left for the lead"
+
+
+def replace_answer(f, answer):
+    did = f.until(lambda: f.get("/decisions")["decisions"], "the decision")[0]["id"]
+    f.ok(f.post(f"/decisions/{did}/override", {"answer": answer}), 201)
+
+
+def busy_lead(f):
+    """A lead whose first turn stays open until the returned event is set."""
+    release = threading.Event()
+
+    async def busy(client, text, tools):
+        if "differs" not in text:
+            await hold_open(release)
+
+    f.script.on["lead"] = busy
+    lead_up(f)
+    f.until(lambda: any(role == "lead" for role, _ in f.script.calls), "the lead's turn runs")
+    return release
+
+
+def test_an_answer_replaced_before_a_lead_is_there_is_told_as_it_is_now(build):
+    f = build
+    answered(f, answer="Port 8080")
+    replace_answer(f, "Port 9090")
+    lead_up(f)
+    told_once(f)
+    assert "Port 9090" in notices(f)[0] and "8080" not in notices(f)[0]
+
+
+def test_an_answer_replaced_while_the_lead_is_busy_is_told_as_it_is_now(build):
+    f = build
+    release = busy_lead(f)
+    answered(f, answer="Port 8080")
+    settled(f)
+    replace_answer(f, "Port 9090")
+    release.set()
+    told_once(f)
+    assert "Port 9090" in notices(f)[0] and "8080" not in notices(f)[0]
+
+
+def test_an_answer_taken_back_to_the_suggestion_tells_the_lead_nothing(build):
+    f = build
+    answered(f, answer="Port 8080")
+    replace_answer(f, "80")
+    lead_up(f)
+    f.until(lambda: rows(f, MOOT), "closed")
+    settled(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    settled(f)
+    assert notices(f) == [] and rows(f, TOLD) == [] and len(rows(f, MOOT)) == 1
+
+
+def test_a_lead_whose_turn_failed_gets_one_more_try_and_no_third(build):
+    f = build
+    real = f.sdk.behavior
+
+    async def failing(client, text):
+        if "differs from the suggestion" in text:
+            f.script.calls.append(("lead", text))
+            yield init_msg()
+            yield result_msg(is_error=True)
+            return
+        async for message in real(client, text):
+            assert not isinstance(message, ResultMessage) or not message.is_error
+            yield message
+
+    f.sdk.behavior = failing
+    lead_up(f)
+    answered(f, answer="Port 8080")
+    f.until(lambda: len(notices(f)) == 2, "a second try")
+    settled(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    settled(f)
+    assert len(notices(f)) == 2 and rows(f, TOLD) == []
+
+
+def test_an_idle_lead_on_a_paused_seat_is_told_when_the_seat_is_back(build):
+    f = build
+    reset = threading.Event()
+    mgr = f.c.app.state.runs
+    mgr.jitter_max_s = 0.0
+
+    async def until_reset(seconds):
+        if seconds > 1000:
+            await hold_open(reset)
+
+    mgr._sleep = until_reset
+    real = f.sdk.behavior
+
+    async def limited(client, text):
+        if not text.startswith("Task"):
+            async for message in real(client, text):
+                yield message
+            return
+        yield init_msg()
+        await f.script.on["backend-dev"](client, text, tools_of(client))
+        yield rate_limit_msg(five=1.0, status="rejected", window_status={"five_hour": "rejected"})
+        await hold_open(reset)
+        yield result_msg(subtype="error_during_execution", is_error=True)
+
+    async def asks(client, text, tools):
+        await tools.ask_batch(ASKED)
+
+    f.script.on["backend-dev"] = asks
+    lead_up(f)
+    f.plan_and_approve_specs(PLAN1)
+    f.sdk.behavior = limited
+    try:
+        f.ok(f.post("/build/dispatch"))
+        q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+        f.until(lambda: mgr.seat_paused("default"), "paused")
+        lead = mgr.lead_runs("demo")[0][1]
+        f.until(lambda: not mgr.live[("demo", lead)].turn_active, "the lead is idle")
+        f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+        settled(f)
+        assert notices(f) == [] and mgr.outbox("demo", lead) == []
+        reset.set()
+        told_once(f)
+    finally:
+        reset.set()
