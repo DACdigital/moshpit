@@ -129,6 +129,47 @@ def test_a_detail_that_fails_draws_the_page(browser, app):  # noqa: F811
         close_page(page)
 
 
+def test_a_button_waits_for_the_overview_and_its_warning_too(browser, app):  # noqa: F811
+    held = Detail()
+    page = browser.new_page(viewport=SIZES["laptop"])
+    try:
+        page.add_init_script(HOLD_FONT_LIMIT)
+        page.route("**/v1/overview", held)
+        page.goto(f"{app[0]}/#/p/{DEMO_ID}/discovery")
+        page.locator(".top > .chip", has_text="Seats").wait_for()
+        _send(page).wait_for(state="attached")
+        _drawn(page)
+        assert _place(page) is None
+        warning = {"ok": False, "missing": ["socat"], "message": "The sandbox cannot start: socat is missing."}
+        held.let_in(lambda route: route.fulfill(json=route.fetch().json() | {"sandbox": warning}))
+        _send(page).wait_for()
+        first = _place(page)
+        page.locator(".sandbox-warn").wait_for()
+        page.wait_for_function("document.fonts.status === 'loaded'")
+        _drawn(page)
+        assert _place(page) == first
+    finally:
+        close_page(page)
+
+
+def test_the_project_after_a_failed_one_is_waited_for_too(browser, app):  # noqa: F811
+    held = Detail()
+    page = browser.new_page(viewport=SIZES["desktop"])
+    try:
+        page.add_init_script(HOLD_FONT_LIMIT)
+        with page.expect_response(re.compile(r"/v1/projects/no-such$")):
+            page.goto(f"{app[0]}/#/p/no-such/discovery")
+        page.locator(".page").wait_for(state="attached")
+        _drawn(page)
+        page.route(DETAIL, held)
+        page.evaluate(f"location.hash = '#/p/{DEMO_ID}/discovery'")
+        _send(page).wait_for(state="attached")
+        _drawn(page)
+        assert _place(page) is None
+    finally:
+        close_page(page)
+
+
 def test_a_later_reload_takes_nothing_away(browser, app):  # noqa: F811
     base, built = app
     held, answered = Detail(), []

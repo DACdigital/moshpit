@@ -82,7 +82,7 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
 const PAGE_WAIT_MS = 3000
 
 export default function Shell() {
-  const { theme, toggleTheme, overview, meter, refresh } = useStore()
+  const { theme, toggleTheme, overview, overviewLoading, meter, refresh } = useStore()
   const nav = useNavigate()
   const loc = useLocation()
   const m = useMatch('/p/:pid/*')
@@ -90,13 +90,15 @@ export default function Shell() {
   const last = (() => { try { return localStorage.getItem('moshpit-last') || undefined } catch { return undefined } })()
   const navPid = pid || last || overview?.projects[0]?.id
   const [tick, setTick] = useState(0)
-  const detail = useAsync(() => (pid ? api.project(pid) : Promise.resolve(null)), [pid], tick)
+  const [failedFor, setFailedFor] = useState<string>() // the error itself stays one render longer than its project
+  const detail = useAsync(() => (pid ? api.project(pid).catch((e) => { setFailedFor(pid); throw e }) : Promise.resolve(null)), [pid], tick)
   useProjectEvents(pid, useCallback(() => { setTick((t) => t + 1); refresh() }, [refresh]))
   useEffect(() => { if (pid) try { localStorage.setItem('moshpit-last', pid) } catch { /* ignore */ } }, [pid])
 
-  // The top bar's chips come with the project's detail and can add a row to it. So the page under it is first shown
-  // when the detail has answered or failed, or after PAGE_WAIT_MS, and never taken away again for this project.
-  const arrived = !pid || detail.data?.id === pid || !!detail.error
+  // The top bar's chips come with the project's detail and its sandbox warning with the overview; both can add a row
+  // to it. So the page under it is first shown when both have answered or failed, or after PAGE_WAIT_MS, and never
+  // taken away again for this project.
+  const arrived = !pid || (!overviewLoading && (detail.data?.id === pid || failedFor === pid))
   const [shownFor, setShownFor] = useState<string>()
   const held = !arrived && shownFor !== pid
   useEffect(() => { if (arrived) setShownFor(pid) }, [arrived, pid])
@@ -104,6 +106,15 @@ export default function Shell() {
     const t = setTimeout(() => setShownFor(pid), PAGE_WAIT_MS)
     return () => clearTimeout(t)
   }, [pid])
+
+  const bar = useRef<HTMLElement>(null)
+  useEffect(() => { // the bar can take more than one row: what stands or jumps below it reads its height
+    const el = bar.current
+    if (!el) return
+    const seen = new ResizeObserver(() => document.documentElement.style.setProperty('--top-h', `${el.offsetHeight}px`))
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [])
 
   const [killAsk, setKillAsk] = useState(false)
   const [menu, setMenu] = useState(false) // phone: the sidebar is a drawer
@@ -216,7 +227,7 @@ export default function Shell() {
 
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
         <div className="main" style={{ minWidth: 0 }}>
-          <header className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
+          <header ref={bar} className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
             <button ref={menuBtn} className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
             <span className="ttl">{d?.name ?? ov?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
             {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}

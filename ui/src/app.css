@@ -41,10 +41,6 @@
 .chip.warn { color: var(--amber); }
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
 .top.warn { flex-wrap: wrap; }
-@media (min-width: 901px) {  /* the meter has its own row, after the buttons: a late reading rewraps nothing */
-  .top.warn .meter { order: 1; flex: 1 0 100%; justify-content: flex-end; }
-  .top.warn > .sandbox-warn { order: 2; }
-}
 .chip .hc { top: 36px; left: 0; width: 240px; }
 .chip:hover .hc, .chip:focus .hc { opacity: 1; transform: none; }
 .chip .hc.seats { width: 280px; text-transform: none; letter-spacing: 0; white-space: normal; }
@@ -356,9 +352,7 @@ a.chip { text-decoration: none; }
   .top { flex-wrap: wrap; }
   .top > .chip { flex-shrink: 0; overflow: visible; }
   .top > .ttl { flex-shrink: 0; }
-}
-/* up to here the row is often full: the meter keeps the room of its widest reading, so a late one rewraps nothing */
-@media (min-width: 901px) and (max-width: 1900px) {
+  /* the meter keeps the room of its widest reading, so a late one rewraps nothing */
   .top .meter { width: 360px; justify-content: flex-end; }
 }
 
@@ -386,6 +380,7 @@ a.chip { text-decoration: none; }
 .cmd-argv code { background: var(--well); border-radius: 3px; padding: 0 4px; }
 .cmd-act { margin-top: 8px; }
 .cmds { scroll-margin-top: 72px; }  /* the jump to it keeps its heading in view */
+@media (min-width: 901px) { .cmds { scroll-margin-top: calc(var(--top-h, 60px) + 12px); } }  /* under a bar of rows */
 
 /* remember a decision, batch spec review */
 .remember { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 0.9em; }

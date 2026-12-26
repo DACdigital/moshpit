@@ -32,13 +32,22 @@ def test_the_top_bar_cuts_no_text(browser, served, width):  # noqa: F811
         close_page(page)
 
 
+def _warned(route):
+    warning = {"ok": False, "missing": ["socat"], "message": "The sandbox cannot start: socat is missing."}
+    route.fulfill(json=route.fetch().json() | {"sandbox": warning})
+
+
+@pytest.mark.parametrize("sandbox", ["works", "warns"])
 @pytest.mark.parametrize("width", [901, 1041, 1280, 1440, 1920])
-def test_the_emergency_stop_stands_at_the_right_edge_beside_the_meter(browser, served, width):  # noqa: F811
+def test_the_emergency_stop_stands_at_the_right_edge_beside_the_meter(browser, served, width, sandbox):  # noqa: F811
     url, _ = served
     page = browser.new_page(viewport={"width": width, "height": 800})
     try:
+        if sandbox == "warns":
+            page.route("**/v1/overview", _warned)
         page.goto(f"{url}/#/p/{DEMO_ID}")
         page.locator(".top > .chip", has_text="Seats").wait_for()
+        page.locator(".sandbox-warn").wait_for(state="visible" if sandbox == "warns" else "detached")
         page.wait_for_function("document.fonts.status === 'loaded'")
         bar, meter, kill, theme = (page.locator(f".top{part}").bounding_box()
                                    for part in ("", " .meter", " .btn-kill", " .seg2"))
