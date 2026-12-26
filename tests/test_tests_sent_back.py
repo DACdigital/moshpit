@@ -4,11 +4,13 @@ task when the code is cancelled or the acceptance is waived."""
 import asyncio
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
 from moshpit.flow import acceptance, next_action
 from tests.flow_env import GOOD_ADD, builder, commit_in
+from tests.raised_gates import open_gate
 from tests.test_acceptance import acc, approve_all, to_scenario_gate, waive  # noqa: F401 - acc is a fixture
 from tests.test_judged_together import OUTCOMES, PASSING, both_in_review, folder_of, gate_of, merged, reviewed
 
@@ -53,9 +55,9 @@ def in_review_again(f, tid):
     change(f, "UPDATE task SET status = 'review' WHERE id = ?", tid)
 
 
-def review_again(f):
-    f.c.portal.call(f.c.app.state.flow.start_review, "demo", "T-2")
-    f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2, "the new review of T-2")
+def review_again(f, tid="T-2"):
+    f.c.portal.call(f.c.app.state.flow.start_review, "demo", tid)
+    f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = ?", tid)) == 2, f"the new review of {tid}")
 
 
 def spoil(f, how):
@@ -104,6 +106,7 @@ def test_the_failures_of_the_code_count_only_for_the_same_tests_and_since_a_pers
         f.ok(f.post("/tasks/T-1/transition", {"to": "stuck"}))
         f.ok(f.post("/tasks/T-1/transition", {"to": "building"}))
         in_review_again(f, "T-1")
+        review_again(f, "T-1")  # a person sent it back: a new round
     ask(f)
     assert statuses(f) == ("building", "review")
 
@@ -164,6 +167,71 @@ def test_red_tests_on_the_merged_code_stop_the_test_task_and_never_go_to_the_tes
     ask(f, "T-2")
     assert f.task("T-2")["status"] == "stuck" and not f.sent
     assert "T-2 is stuck" in f.told[-1] and "merged code" in f.told[-1]
+
+
+def new_code_task(f, files, **scripts):
+    """The tests of T-2 are red on the merged code, and a new code task of the item is built and reviewed for real, with
+    automatic merge requests as in a real project."""
+    good = (f.repo / "fake_accept.py").read_text()
+    both_in_review(f, **scripts)
+    assert merged(f, gate_of(f))["outcome"] == "merged"
+    commit_in(f.repo, {"fake_accept.py": "raise SystemExit(1)\n"}, "main is red")
+    f.c.app.state.flow.auto_merge_request = True
+    ask(f, "T-2")
+    assert f.task("T-2")["status"] == "stuck"
+    f.script.on["backend-dev"] = builder({"fake_accept.py": good} | files)
+    tid = f.ok(f.post("/tasks", {"title": "Fix the code", "item_id": "R-1", "role_id": "backend-dev"}), 201)["id"]
+    f.ok(f.post(f"/tasks/{tid}/transition", {"to": "spec"}))
+    f.ok(f.decide(open_gate(f.c.app, gate="spec", title="Fix the code", task_id=tid)["id"]))
+    f.wait_task(tid, "ready")
+    f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+    return tid
+
+
+def gate_for(f, tid):
+    return f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == tid], f"the merge gate of {tid}")[0]
+
+
+def test_new_code_is_checked_with_the_red_tests_and_then_moshpit_asks_for_their_merge(f):
+    tid = new_code_task(f, {"add.py": GOOD_ADD + "# fixed\n"})
+    gate = gate_for(f, tid)
+    assert gate["payload"]["tests_with"] == {"task": "T-2", "commit": f.git("rev-parse", "task/T-2")}
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
+    assert f.task("T-2")["status"] == "stuck"  # not before the new code is merged
+    assert merged(f, gate)["outcome"] == "merged"
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")  # the dispatch pass
+    assert merged(f, gate_for(f, "T-2"))["outcome"] == "merged"
+    assert statuses(f) == ("done", "done") and not f.sent
+
+
+def test_red_tests_are_not_asked_again_when_no_new_code_was_merged(f):
+    tid = new_code_task(f, {"add.py": GOOD_ADD + "# fixed\n"})
+    assert merged(f, gate_for(f, tid))["outcome"] == "merged"
+    commit_in(f.repo, {"fake_accept.py": "raise SystemExit(1)\n"}, "main is red again")
+    flow = f.c.app.state.flow
+    f.c.portal.call(flow.acceptance_step, "demo")
+    f.until(lambda: len([t for t in f.told if "T-2 is stuck" in t]) == 2, "T-2 is stuck again")
+    retried = "SELECT 1 FROM audit_event WHERE action = 'review retried'"
+    assert len(f.sql(retried)) == 1
+    f.c.portal.call(flow.acceptance_step, "demo")
+    assert len(f.sql(retried)) == 1 and f.task("T-2")["status"] == "stuck"
+
+
+def test_red_tests_that_conflict_with_the_new_code_go_back(f):
+    async def tester(client, text, tools):
+        if text.startswith("Task"):
+            folder = Path(client.options.cwd)
+            (folder / OUTCOMES).parent.mkdir(parents=True)
+            commit_in(folder, {OUTCOMES: json.dumps(PASSING), "helper.py": "# for the tests\n"})
+            await tools.done("wrote the tests", [])
+
+    async def reviewer(client, text, tools):
+        await tools.review_report("approve", "ok", [{"severity": "nit", "file": "helper.py", "text": "used by tests"}]
+                                  if "Review task T-2" in text else [])
+    new_code_task(f, {"helper.py": "# for the code\n"}, tester=tester, reviewer=reviewer)
+    f.until(lambda: f.sent, "T-2 is sent back")
+    assert f.sent[0][0] == "T-2" and "conflicts in helper.py" in f.sent[0][1]
+    assert f.task("T-2")["status"] == "building"
 
 
 def test_a_test_task_that_conflicts_with_main_goes_back_to_merge_it(f):
