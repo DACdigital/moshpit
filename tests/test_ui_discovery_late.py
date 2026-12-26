@@ -38,6 +38,10 @@ def test_send_stays_where_it_first_shows(browser, app, last, size):  # noqa: F81
         release = {"overview": lambda: held.let_in(_tall), "fonts": lambda: fonts.let_in()}
         first, final = sorted(release, key=lambda n: n == last)
         release[first]()
+        if first == "overview":  # in before the look: an answer still on its way would pass it for the wrong reason
+            page.locator(".sandbox-warn").wait_for()
+        else:
+            page.wait_for_function("document.fonts.status === 'loaded'")
         _drawn(page)
         assert _place(page) is None
         release[final]()
