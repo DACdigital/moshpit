@@ -2,8 +2,6 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
-import os
-
 import pytest
 
 from moshpit import audit, db
@@ -38,11 +36,6 @@ def open_home(serve, browser, width):  # noqa: F811
     return page, path
 
 
-def shot(page, name):
-    if out := os.environ.get("GIVEUP_SHOTS"):
-        page.screenshot(path=f"{out}/{name}.png")
-
-
 def fits(page):
     return page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
@@ -56,8 +49,6 @@ def test_the_card_of_a_given_up_po_agent_has_try_again(serve, browser, width):  
         button = page.get_by_role("button", name="Try again")
         button.wait_for()
         assert fits(page)
-        button.scroll_into_view_if_needed()
-        shot(page, f"retry-{width}")
         with page.expect_request(lambda r: r.url.endswith("/acceptance/items/R-90/retry") and r.method == "POST"):
             button.click()
     finally:
