@@ -335,9 +335,16 @@ def signs_off(f):
 
 
 def verdict_comes(f):
+    """The lead calls its tool, which raises the gate, too."""
+    return f.c.app.state.flow.verdict_write("demo", agent(f, "lead"), True, "Good.", ["none"])
+
+
+def verdict_is_stored(f):
+    """The same verdict before its gate is raised."""
     flow = f.c.app.state.flow
     with flow.conn() as c:
-        discovery.write_verdict(c, flow.bus, flow.project(c, "demo"), True, "Good.", ["none"], actor_id=agent(f, "lead"))
+        discovery.write_verdict(c, flow.bus, flow.project(c, "demo"), True, "Good.", ["none"], actor_id=agent(f, "lead"),
+                                then=lambda v: {"stage": "ready"})
 
 
 def then(f, *steps):
@@ -367,12 +374,13 @@ def test_what_changes_between_the_decision_and_the_send_stops_the_reminder(owing
     assert reminded(f, role) == [] and tries_stored(f) == 0
 
 
-def test_a_verdict_between_the_decision_and_the_send_stops_the_reminder(quiet_lead):
+@pytest.mark.parametrize("change, gates", [(verdict_comes, 1), (verdict_is_stored, 0)])
+def test_a_verdict_between_the_decision_and_the_send_stops_the_reminder(quiet_lead, change, gates):
     f = quiet_lead
-    then(f, decide, verdict_comes)
+    then(f, decide, change)
     nothing_on_its_way(f)
     assert reminded(f, "lead") == [] and tries_stored(f) == 0
-    assert f.approvals("phase") == []  # the look only looks: the gate is for the next step
+    assert len(f.approvals("phase")) == gates  # the look itself raises none
 
 
 def test_a_give_up_while_the_reminder_waits_stops_it(waiting_reminder):
