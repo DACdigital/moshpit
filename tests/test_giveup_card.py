@@ -112,6 +112,7 @@ def test_a_po_agent_a_person_stopped_is_waiting_not_given_up(acc):  # noqa: F811
 
 def test_cancelled_acceptance_tests_are_on_the_card_until_waived(acc):  # noqa: F811
     acc.ok(acc.decide(to_scenario_gate(acc)["id"]))
+    built(acc)
     with acc.c.app.state.flow.conn() as c:
         c.execute("UPDATE task SET status = 'cancelled' WHERE id = 'T-2'")
         c.commit()
