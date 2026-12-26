@@ -104,15 +104,18 @@ def test_after_a_new_commit_the_lead_gets_the_gate_with_the_changes(build_flow):
     assert again["payload"]["same_commit"] is True and again["payload"]["since_review"]["files"] == ["late.py"]
 
 
-def test_after_a_mobile_check_a_gate_raised_again_stays_with_a_person(build_flow, fake):  # noqa: F811
+@pytest.mark.parametrize("autonomy, mode", [("supervised", "human"), ("autonomous", "lead")])
+def test_after_a_mobile_check_a_gate_raised_again_is_the_leads_only_in_an_autonomous_project(build_flow, fake, autonomy,  # noqa: F811
+                                                                                             mode):
     f = build_flow
     settings(f, **CONFIG)
-    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": autonomy}))
     tid = to_review(f, "frontend-dev")
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     _owns(f, tid, "other.py")
     f.decide(a["id"])
-    assert _reopened(f, a)["mode"] == "human"
+    new = _reopened(f, a)
+    assert new["mode"] == mode and new["payload"].get("mobile_checked", False) is (mode == "lead")
 
 
 def test_a_switch_to_supervised_takes_an_open_gate_raised_again_back(build_flow):

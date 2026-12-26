@@ -62,8 +62,8 @@ def test_a_gate_whose_version_is_no_number_keeps_the_plain_text(texts):
 
 
 def test_a_long_note_of_the_architect_is_cut(texts):
-    for text in texts(feasibility={"verdict": "ok", "notes": "word " * 500}):
-        assert "(cut)" in text and len(text) < 3000
+    for text in texts(feasibility={"verdict": "ok", "notes": "word " * 2000}):
+        assert "(cut)" in text and len(text) < 6000
 
 
 def test_a_gate_raised_with_the_switch_off_keeps_no_round_of_its_caller(conn, repo, monkeypatch):

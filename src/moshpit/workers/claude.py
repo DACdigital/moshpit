@@ -719,7 +719,8 @@ def in_root(tool_input: dict, workdir: str, clean: bool = False) -> dict:
 
 
 MAIN_CHECKOUT_DENY = ("You work in the project's main checkout, which only reviewed changes may touch. Bash here "
-                      "may only read, and the edit tools are off. Write through your moshpit tools.")
+                      "may only read, and the edit tools are off. To read a file, use the Read tool; with Bash, run one reading "
+                      "command at a time, without pipes, \";\" or \"&&\". Write through your moshpit tools.")
 
 
 def read_deny_rules(path: str) -> list[str]:
