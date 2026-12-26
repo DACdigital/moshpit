@@ -64,6 +64,13 @@ def test_a_main_push_nobody_asked_for_is_not_tried(env, no_git, branches):
     assert env.actions() == [] and env.bus.events == []
 
 
+def test_a_broken_allow_list_is_still_reported_after_a_merge(env, no_git):
+    env.configure(branches="main")  # not a list: nobody can tell what it asks for
+    out = env.run("0" * 40)
+    assert out["outcome"] == "failed" and "must be a list" in out["error"]
+    assert env.actions() == ["push failed"]
+
+
 def test_the_merge_completes_locally_with_a_push_config(build_flow, tmp_path, data_dir):
     f = build_flow
     tid, branch, bare, m = merged_flow(f, data_dir, push_on=True)
