@@ -100,3 +100,17 @@ def test_the_agent_dialog_shows_its_time(browser, base_url, size):  # noqa: F811
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         ctx.close()
+
+
+def test_on_a_phone_the_rows_of_the_summary_tables_end_at_the_same_place(browser, base_url):  # noqa: F811
+    ctx = browser.new_context(viewport=SIZES["phone"])
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base_url}#/p/{DEMO_ID}/time")
+        page.wait_for_selector("table[aria-label='By activity']")
+        ends = [round(page.locator(f"table[aria-label='{name}'] thead tr").bounding_box()["width"])
+                for name in ("By activity", "By kind of work")]
+        assert ends[0] == ends[1], ends
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        ctx.close()
