@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow import acceptance
+from moshpit.flow import acceptance, service
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
 
@@ -51,6 +51,12 @@ def acc(build_api, repo):
         f.scenarios, f.note = [S1, S2], None
         f.script.on["po-agent"] = po
         yield f
+
+
+def waive(f, body):
+    """As the button in moshpit's own UI: only a person may waive."""
+    return f.c.post(f"{f.p}/acceptance/items/R-1/waive", json=body,
+                    headers={"Host": "127.0.0.1", "Sec-Fetch-Site": "same-origin"})
 
 
 def scenario_gates(f, status="open"):
@@ -196,6 +202,14 @@ def test_approving_the_scenarios_creates_the_test_agent_task(acc):
     assert json.loads(t["owns"]) == ["tests/acceptance/R-1"]
     assert ".moshpit/scenarios/R-1.md" in t["description"] and "S1, S2" in t["description"]
     assert f.get("/acceptance/items/R-1").json()["test_task_id"] == "T-2"
+
+
+def test_the_list_says_which_task_writes_the_tests_and_how_far_it_is(acc):
+    """The Outcomes list shows "Tests written" or "the test agent writes the tests (T-n)" from these two."""
+    f = acc
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    [item] = f.get("/acceptance").json()["items"]
+    assert (item["test_task_id"], item["test_task_status"]) == ("T-2", "ready")
 
 
 def test_a_project_without_the_new_roles_skips_the_flow(acc):
@@ -408,17 +422,17 @@ def test_waive_needs_a_note_records_a_decision_and_lets_the_builder_go(acc):
     f.ok(f.post("/tasks/T-2/transition", {"to": "cancelled"}))
     r = f.post("/tasks/T-1/merge-request")
     msg = r.json()["error"]["message"]
-    assert r.json()["error"]["code"] == "ACCEPTANCE_PENDING" and "cancelled" in msg and "waive" in msg.lower()
-    assert f.post("/acceptance/items/R-1/waive", {"note": ""}).status_code == 422
+    assert r.json()["error"]["code"] == "ACCEPTANCE_PENDING" and "cancelled" in msg and "without the check" in msg
+    assert waive(f, {"note": ""}).status_code == 422
     asked.clear()
-    out = f.ok(f.post("/acceptance/items/R-1/waive", {"note": "no browser here"}), 201)
+    out = f.ok(waive(f, {"note": "no browser here"}), 201)
     assert out["status"] == "waived"
     f.until(lambda: asked == ["T-1"], "waiting builder released")
     assert f.get("/acceptance/items/R-1").json()["status"] == "waived"
     decisions = f.get("/decisions").json()
     assert any("Acceptance waived for R-1: no browser here" in d["question"] for d in decisions["items"] if "items" in decisions) \
         or "Acceptance waived for R-1: no browser here" in json.dumps(decisions)
-    assert f.post("/acceptance/items/R-1/waive", {"note": "again"}).status_code == 409
+    assert waive(f, {"note": "again"}).status_code == 409
     gate = f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]      # the wait is gone and no acceptance runs
     assert gate["gate"] == "merge"
 
@@ -499,7 +513,9 @@ def test_symlinked_evidence_is_not_copied(tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("s")
     cmd = ["python3", "-c", "import sys, os; print(sys.argv[1]); d = sys.argv[2] + '/test-s1'; os.makedirs(d); "
-           "os.symlink(sys.argv[3], d + '/shot.png'); open(d + '/ok.png', 'w').write('x')", "{item}", "{evidence}", str(secret)]
+           "os.symlink(sys.argv[3], d + '/shot.png'); open(d + '/ok.png', 'w').write('x'); "
+           "open(sys.argv[4], 'w').write('<testsuite><testcase name=\"test_s1\"/></testsuite>')",
+           "{item}", "{evidence}", str(secret), "{results}"]
     spec = {"item": "R-1", "command": cmd, "pid": "demo", "scenarios": [{"id": "S1"}]}
     out = acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
     assert out["ok"] and "R-1" in out["log_tail"]
@@ -578,7 +594,7 @@ def test_a_restart_after_a_reject_keeps_the_note_and_no_second_run_starts_while_
 def test_waive_closes_the_open_scenarios_gate(acc):
     f = acc
     gate = to_scenario_gate(f)
-    f.ok(f.post("/acceptance/items/R-1/waive", {"note": "a desktop tool, tests come later"}), 201)
+    f.ok(waive(f, {"note": "a desktop tool, tests come later"}), 201)
     closed = [a for a in f.get("/approvals").json()["items"] if a["id"] == gate["id"]][0]
     assert closed["status"] == "expired" and "waived" in closed["decision_note"]
     assert f.get("/acceptance/items/R-1").json()["status"] == "waived"
@@ -695,7 +711,7 @@ def test_a_scenario_start_refused_as_busy_is_queued_and_made_at_run_end_with_the
     f.until(lambda: queued(f) == [], "queue empty")
 
 
-def test_a_scenario_start_that_fails_three_times_skips_the_item_with_an_audit_row(acc, monkeypatch):
+def test_a_scenario_start_that_fails_three_times_is_given_up_with_an_audit_row(acc, monkeypatch):
     from moshpit.flow import acceptance as acc_mod, start_queue
     from moshpit.runs.manager import RunError
     f = acc
@@ -716,10 +732,9 @@ def test_a_scenario_start_that_fails_three_times_skips_the_item_with_an_audit_ro
         assert repo not in f.sql("SELECT last_error FROM start_queue")[0]["last_error"]
     f.c.portal.call(flow.drain_start_queue)
     assert queued(f) == []
-    skipped = f.sql("SELECT status, note FROM scenario_set WHERE item_id = 'R-1'")[0]
-    assert skipped["status"] == "skipped" and repo not in skipped["note"] and "<repo>/worktree" in skipped["note"]
-    rows_ = f.sql("SELECT detail FROM audit_event WHERE action = 'acceptance flow skipped' AND object_id = 'R-1'")
-    assert len(rows_) == 1 and repo not in rows_[0]["detail"]
+    assert f.sql("SELECT status FROM scenario_set WHERE item_id = 'R-1'")[0]["status"] == "writing"
+    rows_ = f.sql("SELECT detail FROM audit_event WHERE action = 'scenarios not started' AND object_id = 'R-1'")
+    assert len(rows_) == 1 and repo not in rows_[0]["detail"] and "<repo>/worktree" in rows_[0]["detail"]
     assert f.po_calls == []
 
 
@@ -753,3 +768,88 @@ def test_two_drains_at_once_start_one_scenario_writer_for_one_item_even_with_two
     f.until(lambda: f.po_calls, "a scenario writer ran")
     f.c.portal.call(flow.drain_start_queue)  # an event round trip: a second writer would have started by now
     assert len(f.po_calls) == 1 and queued(f) == []
+
+
+@pytest.mark.parametrize("written", [None, "", "not xml", "<testsuite></testsuite>",
+                                     '<testsuite><testcase name="test_s2_other"/></testsuite>'],
+                         ids=["no file", "empty file", "not xml", "no test case", "no case of the scenario"])
+def test_a_scenario_without_a_test_result_does_not_pass(tmp_path, written):
+    write = "" if written is None else f"import sys; open(sys.argv[1], 'w').write({written!r})"
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": "S1"}], "command": ["python3", "-c", write, "{results}"]}
+    out = acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    assert out["exit_code"] == 0 and not out["ok"]
+    [s1] = out["scenarios"]
+    assert s1["outcome"] == "fail" and "test_s1" in s1["message"]
+
+
+def run_cases(tmp_path, ids, cases, **spec):
+    """An acceptance run whose results file has these test cases: {name: skipped}. Exit code 0."""
+    body = "".join(f'<testcase name="{n}">{"<skipped/>" if skipped else ""}</testcase>' for n, skipped in cases.items())
+    write = f"import sys; open(sys.argv[1], 'w').write({f'<testsuite>{body}</testsuite>'!r})"
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": i} for i in ids],
+            "command": ["python3", "-c", write, "{results}"], **spec}
+    out = acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    return out, {s["id"]: s["outcome"] for s in out["scenarios"]}
+
+
+@pytest.mark.parametrize("ids,name,passed", [
+    (["S1", "S1-2"], "test_s1_2_adds", "S1-2"),
+    (["login", "login-fails"], "test_login_fails", "login-fails"),
+    (["S1", "S2"], "test_s2_x[test_s1]", "S2"),
+    (["S1", "S2"], "test_total[test_s1]", None),
+    (["S1", "S2"], "test_s2_follows_test_s1", "S2"),
+], ids=["a longer id", "a longer word id", "an id in the parameter", "an id only in the parameter", "two ids in a name"])
+def test_one_test_counts_for_one_scenario(tmp_path, ids, name, passed):
+    out, outcomes = run_cases(tmp_path, ids, {name: False})
+    assert not out["ok"] and outcomes == {i: "pass" if i == passed else "fail" for i in ids}
+
+
+@pytest.mark.parametrize("cases,outcome", [
+    ({"test_s1[phone]": False, "test_s1[desktop]": True}, "not-run"),
+    ({"test_s1_a": False, "test_s1_b": True}, "not-run"),
+    ({"test_s1[phone]": False}, "not-run"),
+    ({"test_s1[chromium-phone]": False, "test_s1[chromium-desktop]": False}, "pass"),
+    ({"test_s1_saves_the_phone_number": False}, "pass"),
+], ids=["one viewport skipped", "one test skipped", "a viewport missing", "both viewports", "a word in the name"])
+def test_a_scenario_passes_only_when_all_its_tests_ran_at_every_viewport_they_name(tmp_path, cases, outcome):
+    out, outcomes = run_cases(tmp_path, ["S1"], cases, viewports=["phone", "desktop"])
+    assert outcomes == {"S1": outcome} and out["ok"] == (outcome == "pass")
+
+
+def test_a_run_that_did_not_run_a_scenario_replaces_the_old_pass_on_the_page(tmp_path):
+    for skipped in (False, True):
+        run_cases(tmp_path, ["S1"], {"test_s1": skipped})
+    view = acceptance.scenario_view(tmp_path / "data", "p", "R-1", {"id": "S1"})
+    assert view["status"] == "not-run" and view["message"]
+
+
+def test_evidence_in_a_path_that_names_two_scenarios_goes_to_the_test_not_to_the_file(tmp_path):
+    ids, path = ["S1", "S2", "S2-1"], "tests-acceptance-r-1-test-s1-py-test-s2-adds-chromium-phone/trace.zip"
+    write = ("import os, sys; out = sys.argv[1] + '/' + " + repr(path) + "; os.makedirs(os.path.dirname(out));"
+             " open(out, 'w').write('x'); open(sys.argv[2], 'w').write('<testsuite/>')")
+    acceptance.run({}, {"item": "R-1", "pid": "p", "scenarios": [{"id": i} for i in ids],
+                        "command": ["python3", "-c", write, "{evidence}", "{results}"]},
+                   tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    held = {i: len(acceptance.scenario_view(tmp_path / "data", "p", "R-1", {"id": i})["evidence"]["trace"]) for i in ids}
+    assert held == {"S1": 0, "S2": 1, "S2-1": 0}
+
+
+@pytest.mark.parametrize("cases,at_fault", [
+    ({"test_s1": True}, "the tests"),
+    ({"test_s1[phone]": False}, "the tests"),
+    ({"test_other": False}, "the tests"),
+    ({}, "the tests"),
+    ({"test_s1[phone]": "fail", "test_s1[desktop]": False}, "the feature"),
+    ({"tests.acceptance.R-1.test_story": "fail"}, "the feature"),
+], ids=["skipped", "a viewport missing", "no test of the scenario", "no test case", "a test failed",
+        "the test file did not load"])
+def test_the_builder_is_told_to_fix_the_feature_only_when_a_test_of_it_failed(tmp_path, cases, at_fault):
+    tags = {True: "<skipped/>", "fail": '<failure message="boom"/>', False: ""}
+    body = "".join(f'<testcase name="{n}">{tags[how]}</testcase>' for n, how in cases.items())
+    write = f"import sys; open(sys.argv[1], 'w').write({f'<testsuite>{body}</testsuite>'!r})"
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": "S1"}], "viewports": ["phone", "desktop"],
+            "command": ["python3", "-c", write, "{results}"]}
+    out = acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    said = service.merge_check_message({"reason": "acceptance_fail", "item": "R-1", "scenarios": out["scenarios"]}, "main")
+    assert ("fix the feature" in said) == (at_fault == "the feature")
+    assert ("waive the acceptance" in said) == (at_fault == "the tests")

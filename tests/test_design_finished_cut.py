@@ -1,15 +1,17 @@
 """A turn that did not end on its own records no finished design version."""
 
 import asyncio
+from functools import partial
 import sqlite3
 import threading
 
 import pytest
 
-from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop, turn_ended  # noqa: F401  (flow is a fixture)
+from tests.test_design_finished import flow, draws, autonomous, markers, designer, start, turn_over, stop, turn_ended, run_over, switched_off  # noqa: F401  (flow is a fixture)
 from tests.waiting import hold_open, until_async
 
 
+@pytest.mark.usefixtures("switched_off")
 @pytest.mark.parametrize("cut", ["interrupt", "redirect"])
 def test_a_turn_a_person_cut_marks_nothing_and_the_next_one_does(flow, cut):
     f = flow
@@ -76,6 +78,7 @@ def test_a_redirect_whose_turn_end_comes_first_marks_nothing(flow):
     f.until(lambda: markers(f), "the next turn marks it")
 
 
+@pytest.mark.usefixtures("switched_off")
 def test_an_interrupt_between_turns_does_not_void_the_next_one(flow):
     f = flow
     autonomous(f)
@@ -200,10 +203,13 @@ def test_a_cut_that_fails_changes_nothing(flow, monkeypatch, cut, earlier):
     monkeypatch.setattr(mgr.adapter, "interrupt", boom)
     with pytest.raises(RuntimeError):
         f.c.portal.call(mgr.interrupt, "demo", run) if cut == "interrupt" else \
-            f.c.portal.call(mgr.redirect, "demo", run, "stop that")
+            f.c.portal.call(partial(mgr.redirect, person=True), "demo", run, "stop that")
     monkeypatch.setattr(mgr.adapter, "interrupt", real)
     release.set()
-    turn_over(f)
+    if earlier == "cut before":
+        turn_over(f)  # a cut turn leaves the run open
+    else:
+        run_over(f, run)  # the turn ended on its own: moshpit stops the run
     assert markers(f) == ([] if earlier == "cut before" else [("v1", run)])
 
 
@@ -235,7 +241,7 @@ def test_a_cut_that_fails_after_the_next_turn_began_does_not_cut_that_turn(flow,
     monkeypatch.setattr(mgr.adapter, "interrupt", boom)
     with pytest.raises(RuntimeError):
         f.c.portal.call(mgr.interrupt, "demo", run) if cut == "interrupt" else \
-            f.c.portal.call(mgr.redirect, "demo", run, "stop that")
+            f.c.portal.call(partial(mgr.redirect, person=True), "demo", run, "stop that")
     second.set()
     f.until(lambda: markers(f), "the next turn marks it")
 

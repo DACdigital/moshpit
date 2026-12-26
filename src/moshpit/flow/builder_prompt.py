@@ -100,6 +100,9 @@ def builder_prompt(c: sqlite3.Connection, task: dict, note: str | None = None, d
     parts = [f"Task {tid}: {task['title']}", f"Branch: {task['branch']}", BACKGROUND]
     if task.get("description"):
         parts.append(task["description"])
+    from moshpit.flow import acceptance
+    if how := acceptance.writing_guide(c, task):
+        parts.append(how)
     scenarios = _scenarios(c, pid, task.get("item_id"))
     if scenarios:
         parts.append(scenarios)

@@ -1,10 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
 import { api, errText, STOPPED_EVENT, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
-import { useAsync, useProjectEvents } from './hooks'
+import { useAsync, useCardFonts, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
-import { Confirm, Time, Toast } from './ui'
+import { Confirm, Loading, Time, Toast } from './ui'
+import { agentWords } from './lib/counts'
 
 interface ProjectCtx { pid?: string; detail: ProjectDetail | null; detailError: unknown; reload: () => void; tick: number }
 const PC = createContext<ProjectCtx>({ detail: null, detailError: null, reload: () => {}, tick: 0 })
@@ -79,8 +80,10 @@ function Meter({ seats }: { seats: MeterSeat[] | null }) {
   )
 }
 
+const PAGE_WAIT_MS = 3000
+
 export default function Shell() {
-  const { theme, toggleTheme, overview, meter, refresh } = useStore()
+  const { theme, toggleTheme, overview, overviewLoading, meter, refresh } = useStore()
   const nav = useNavigate()
   const loc = useLocation()
   const m = useMatch('/p/:pid/*')
@@ -88,9 +91,36 @@ export default function Shell() {
   const last = (() => { try { return localStorage.getItem('moshpit-last') || undefined } catch { return undefined } })()
   const navPid = pid || last || overview?.projects[0]?.id
   const [tick, setTick] = useState(0)
-  const detail = useAsync(() => (pid ? api.project(pid) : Promise.resolve(null)), [pid], tick)
+  const [failedFor, setFailedFor] = useState<string>() // the error itself stays one render longer than its project
+  useEffect(() => { setFailedFor(undefined) }, [pid]) // coming back to a project that failed is a first load again
+  const detail = useAsync(() => (pid ? api.project(pid).catch((e) => { setFailedFor(pid); throw e }) : Promise.resolve(null)), [pid], tick)
   useProjectEvents(pid, useCallback(() => { setTick((t) => t + 1); refresh() }, [refresh]))
   useEffect(() => { if (pid) try { localStorage.setItem('moshpit-last', pid) } catch { /* ignore */ } }, [pid])
+
+  // The top bar's chips come with the project's detail and its sandbox warning with the overview; both can add a row
+  // to it, and text in a fallback font wraps differently. So the page under it is first shown when both have answered
+  // or failed and the fonts are in, or after PAGE_WAIT_MS, and never taken away again for this project.
+  // Home and Approvals hold only their pass cards for the fonts, and offer to show them at once: the page is not held.
+  const fonts = useCardFonts()
+  const home = useMatch('/p/:pid')
+  const approvals = useMatch('/p/:pid/approvals')
+  const arrived = !pid || ((fonts || !!home || !!approvals) && !overviewLoading && (detail.data?.id === pid || failedFor === pid))
+  const [shownFor, setShownFor] = useState<string>()
+  const held = !arrived && shownFor !== pid
+  useEffect(() => { if (arrived) setShownFor(pid) }, [arrived, pid])
+  useEffect(() => {
+    const t = setTimeout(() => setShownFor(pid), PAGE_WAIT_MS)
+    return () => clearTimeout(t)
+  }, [pid])
+
+  const bar = useRef<HTMLElement>(null)
+  useEffect(() => { // the bar can take more than one row: what stands or jumps below it reads its height
+    const el = bar.current
+    if (!el) return
+    const seen = new ResizeObserver(() => document.documentElement.style.setProperty('--top-h', `${el.offsetHeight}px`))
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [])
 
   const [killAsk, setKillAsk] = useState(false)
   const [menu, setMenu] = useState(false) // phone: the sidebar is a drawer
@@ -107,8 +137,10 @@ export default function Shell() {
   }, [menu])
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
   const ov = overview?.projects.find((p) => p.id === pid)
-  const totalRunning = overview ? overview.projects.reduce((n, p) => n + p.agents_running, 0) : 0
-  const running = pid ? ov?.agents_running ?? detail.data?.agents.filter((a) => a.status === 'running').length ?? 0 : totalRunning
+  const counted = pid
+    ? [ov ?? { agents_running: detail.data?.agents.filter((a) => a.status === 'running').length ?? 0 }]
+    : overview?.projects ?? []
+  const running = counted.reduce((n, p) => n + (p.agents_running ?? 0), 0)
 
   const kill = async () => {
     setKillAsk(false)
@@ -158,6 +190,7 @@ export default function Shell() {
     ['design', 'image', 'Design', 'Album art'],
     ['crew', 'users', 'Crew', 'The band'],
     ['compare', 'compare', 'Compare', 'Side by side'],
+    ['time', 'activity', 'Time', 'Stage time'],
     ['roadmap', 'list', 'Roadmap', 'The setlist order'],
     ['outcomes', 'play', 'Outcomes', 'The live show'],
     ['runs', 'activity', 'Runs', 'Sets'],
@@ -203,9 +236,9 @@ export default function Shell() {
 
         {menu && <div className="side-scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
         <div className="main" style={{ minWidth: 0 }}>
-          <header className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
+          <header ref={bar} className={`top${overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message ? ' warn' : ''}`}>
             <button ref={menuBtn} className="menu-btn" onClick={() => setMenu((v) => !v)} aria-label="Menu" aria-expanded={menu} aria-controls="side"><Icon name="menu" /></button>
-            <span className="ttl">{d?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
+            <span className="ttl">{d?.name ?? ov?.name ?? (loc.pathname === '/new' ? 'New project' : 'All projects')}</span>
             {d && <span className="chip" tabIndex={0} title={`${PHASE_FUN[d.current_phase] ?? ''} (${phaseName})`}><Icon name="map" />{phaseName}
               <span className="hc" role="tooltip"><b>{PHASE_FUN[d.current_phase] ?? phaseName}</b><br />Current phase: {phaseName}.</span></span>}
             {d?.seat_waiting && <span className="chip" title={d.seat_waiting}><Icon name="user" />Claude seat: not accepted yet</span>}
@@ -219,15 +252,17 @@ export default function Shell() {
                 <Icon name={d.autonomy === 'autonomous' ? 'flame' : 'lock'} />{d.autonomy === 'autonomous' ? 'Let it rip' : 'Crowd control'}
               </Link>
             )}
-            <span className={`chip ${running ? 'live' : ''}`} title="Agents running now"><Icon name="zap" />{running} agent{running === 1 ? '' : 's'} running</span>
+            <span className={`chip ${running ? 'live' : ''}`} title="Agents now. Idle: never ran, or its run waits for a message."><Icon name="zap" />{agentWords(counted)}</span>
             <span className="grow" />
-            <Meter seats={meter} />
-            <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
-              <Icon name="power" />Kill the amps
-            </button>
-            <div className="seg2" role="group" aria-label="Theme">
-              <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" /></button>
-              <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
+            <div className="tools">
+              <Meter seats={meter} />
+              <button className="btn btn-kill btn-sm" onClick={() => setKillAsk(true)} title="Pause all: stop every live run in every project" disabled={!overview}>
+                <Icon name="power" />Kill the amps
+              </button>
+              <div className="seg2" role="group" aria-label="Theme">
+                <button aria-pressed={theme === 'neon'} onClick={() => theme !== 'neon' && toggleTheme()} title="Stage theme (dark)" aria-label="Stage theme"><Icon name="zap" /></button>
+                <button aria-pressed={theme === 'jacket'} onClick={() => theme !== 'jacket' && toggleTheme()} title="Jacket theme (denim, light)" aria-label="Jacket theme"><Icon name="needle" /></button>
+              </div>
             </div>
             {overview?.sandbox && !overview.sandbox.ok && overview.sandbox.message && (
               <div className="sandbox-warn" role="alert"><Icon name="lock" />{overview.sandbox.message}</div>
@@ -242,8 +277,13 @@ export default function Shell() {
           {d?.config_error && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.config_error}</div></div>}
           {d?.gates_uncommitted && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.gates_uncommitted}</div></div>}
           {d?.push_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.push_note}</div>}
+          {d?.model_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.model_note}</div>}
           {d?.review_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.review_note}</div>}
-          <main className="content"><Outlet /></main>
+          <main className="content">
+            {held && <Loading text="Loading the project" />}
+            {/* mounted while held, so that the page's own data loads meanwhile: it has no height and cannot be hit */}
+            <div className={held ? 'page-held' : 'page'}><Outlet /></div>
+          </main>
         </div>
       </div>
       <nav className="tabbar" aria-label="Quick links">
@@ -260,7 +300,7 @@ export default function Shell() {
       </nav>
       {killAsk && (
         <Confirm danger title="Kill the amps?" ok="Stop all runs" onOk={kill} onCancel={() => setKillAsk(false)}
-          text={<>This stops every live and queued run in every project ({totalRunning} agent{totalRunning === 1 ? '' : 's'} running now). Work in progress is saved in its branch. You can start runs again later.</>} />
+          text={<>This stops every live and queued run in every project (agents now: {agentWords(overview?.projects ?? [], true)}). Work in progress is saved in its branch. You can start runs again later.</>} />
       )}
       {toast && <Toast text={toast.text} kind={toast.kind} onDone={() => setToast(null)} />}
     </PC.Provider>

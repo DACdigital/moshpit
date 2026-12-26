@@ -15,7 +15,6 @@ ROLE_LINES = {
     "moshpit_ask_batch": "questions go in the batch tool",
     "call per turn": "one batch call per turn",
     "3 questions in Open questions": "the one-line chat note",
-    "in the Open questions list": "the other role's questions are read in the list",
     "go on with your suggested answers": "do not wait for the answers",
 }
 ROADMAP_LINE = ("Whenever scope or phases come up, update the architecture section roadmap with "
@@ -62,6 +61,41 @@ def test_each_discovery_role_text_has_its_batch_lines(definition, role, needle):
 @pytest.mark.parametrize("bad", ["plain text", "answers in the chat", "questions in the chat", "end your turn"])
 def test_no_discovery_role_is_told_to_ask_in_the_chat(definition, role, bad):
     assert bad not in built(definition, role)
+
+
+# The questions are split by subject: a role cannot read the other role's list.
+ANALYST_SUBJECTS = "goal, metric, owner, users, scope, acceptance, pre-work, business rules, law, privacy and money"
+ARCHITECT_SUBJECTS = "technical limits, existing systems, data, access, quality targets, deployment and running it"
+
+
+@pytest.mark.parametrize("role, needle", [
+    ("analyst", f"Yours are the {ANALYST_SUBJECTS}."),
+    ("analyst", f"The architect asks only about {ARCHITECT_SUBJECTS}; do not ask those."),
+    ("architect", f"Ask only about {ARCHITECT_SUBJECTS}."),
+    ("architect", f"The analyst covers the {ANALYST_SUBJECTS}; do not ask those."),
+])
+def test_the_questions_are_split_by_subject(definition, role, needle):
+    assert needle in built(definition, role)
+
+
+@pytest.mark.parametrize("role", DISCOVERY_ROLES)
+def test_no_discovery_role_is_told_to_read_a_list_it_cannot_read(definition, role):
+    assert "in the Open questions list" not in built(definition, role)
+
+
+@pytest.mark.parametrize("ptype", discovery.read_bank(), ids=lambda t: t["id"])
+def test_the_question_bank_gives_each_group_and_question_to_one_role(ptype):
+    groups = [{g["group"] for g in ptype[role]} for role in DISCOVERY_ROLES]
+    asked = [q for role in DISCOVERY_ROLES for g in ptype[role] for q in g["questions"]]
+    assert not groups[0] & groups[1]
+    assert len(asked) == len(set(asked))
+    assert {"budget", "privacy"} <= groups[0]  # money and law are the analyst's
+
+
+def test_the_designer_role_text_asks_for_one_page_without_a_user_interface(definition):
+    text = definition.roles["designer"].prompt
+    assert "A product without a user interface gets one page in total" in text
+    assert "one page per command" not in text
 
 
 def test_the_footer_names_no_batch_tool():

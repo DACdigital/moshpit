@@ -55,7 +55,10 @@ def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None
             raise GateError(409, "COMMAND_NOT_ACCEPTED", commands.unread(name))
         return argv
     if acceptance_spec:
-        acceptance_spec = {**acceptance_spec, "command": accepted("acceptance", acceptance_spec) or acceptance.DEFAULT_COMMAND}
+        command = accepted("acceptance", acceptance_spec) or acceptance.default_command(test)
+        if command is None:
+            raise GateError(409, "NO_ACCEPTANCE_COMMAND", acceptance.no_command(test))
+        acceptance_spec = {**acceptance_spec, "command": command}
     mobile = mobilecheck.plan(conn, project, task)
     if mobile and mobile["config"]:
         start = accepted("mobile_start", mobile)
@@ -207,12 +210,12 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 warnings.append(m["message"])
         extra = {"warnings": warnings} if warnings else {}
         if mobile_ran:
-            extra["mobile_checked"] = True  # the gate then goes to the human: this pass is not a final approval
+            extra["mobile_checked"] = True  # someone then decides: this pass is not a final approval (human_only)
         if acceptance_spec and data_dir:
             a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                timeout=timeout)
             if not a["ok"]:
-                return {"ok": False, "reason": "acceptance_fail", "scenarios": a["scenarios"],
+                return {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"], "scenarios": a["scenarios"],
                         "log_tail": a["log_tail"][-LOG_TAIL:], **extra}
             return {"ok": True, "reason": "acceptance_pass", "scenarios": a["scenarios"], "log_tail": text[-LOG_TAIL:],
                     **extra}

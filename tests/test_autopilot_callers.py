@@ -1,7 +1,9 @@
 """Who makes the autonomous flow go on: a run end, a start that failed, the server start and the dispatcher's tick."""
 
 import asyncio
+from functools import partial
 import threading
+from functools import partial
 
 import pytest
 
@@ -9,7 +11,7 @@ from moshpit.gates import approvals
 from moshpit.workers.base import AuthStatus
 from tests.autopilot_world import SWITCH
 from tests.flow_env import make_api
-from tests.test_autopilot_advance import (autonomous, busy_designer, designers, draws, flow, gates,  # noqa: F401
+from tests.test_autopilot_advance import (advance, autonomous, busy_designer, designers, draws, flow, gates,  # noqa: F401
                                           goes_on, rows, stop_designer, told)
 from tests.test_autopilot_failed_runs import crashes, gave_up
 from tests.test_autopilot_no_run import sql_now
@@ -225,6 +227,19 @@ def test_no_second_run_starts_while_the_end_of_the_first_is_not_stored(goes_on):
     assert designers(f) == len(tries(f)) == 3
 
 
+OPEN_TRY = "the designer's turn ended with its question still open. It said: I go on when you answer"
+
+
+def refuse_rows(f, action):
+    """Every audit row with this action fails, as on a broken database."""
+    sql_now(f, f"CREATE TRIGGER no_row BEFORE INSERT ON audit_event WHEN NEW.action = '{action}'"
+               " BEGIN SELECT RAISE(ABORT, 'boom'); END")
+
+
+async def draws_nothing(client, text, tools):
+    pass
+
+
 def asks_and_is_done(how, drawn):
     async def turn(client, text, tools):
         if drawn:
@@ -244,6 +259,73 @@ def answer(f):
         approvals.decide(c, f.c.app.state.flow.bus, "demo", q["id"], "answer", decider_kind="human", decider_id="alex", answer="a")
 
 
+@pytest.mark.parametrize("ends", [crashes, draws_nothing, "no start"], ids=["crash", "no screen", "failed start"])
+def test_nothing_starts_until_a_failed_try_is_stored(goes_on, ends):
+    f = goes_on
+    refuse_rows(f, "autopilot try failed")
+    if ends == "no start":
+        refuse_starts(f)
+    else:
+        f.script.on["designer"] = ends
+    go_on(f)
+    f.until(lambda: card(f)[0] == "moshpit waits for you", "the card says that nothing starts")
+    go_on(f, 5)
+    assert designers(f) == 1 and tries(f) == [] and gave_up(f) == []
+    assert "cannot store a failed try" in card(f)[1] and card(f)[2] == "you"
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)  # as the tick does
+    f.until(lambda: gave_up(f), "gave up")
+    settled(f)
+    assert gave_up(f) == [("design", 3)] and designers(f) == len(tries(f)) == 3  # none lost, none twice
+
+
+def test_a_give_up_that_cannot_be_stored_is_on_the_card_and_starts_nothing(goes_on):
+    f = goes_on
+    refuse_rows(f, "autopilot gave up")
+    f.script.on["designer"] = crashes
+    go_on(f)
+    f.until(lambda: card(f)[0] == "moshpit waits for you", "the card")
+    go_on(f, 5)
+    assert designers(f) == 3 and "The server log says why" in card(f)[1]
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)
+    assert gave_up(f) == [("design", 3)] and card(f)[0] == "moshpit stopped trying"
+
+
+def test_the_card_forgets_an_error_that_is_over(goes_on):
+    f = goes_on
+    refuse_rows(f, "autopilot try failed")
+    f.script.on["designer"] = crashes
+    go_on(f)
+    f.until(lambda: "cannot store a failed try" in card(f)[1], "the card")
+    settled(f)
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)  # the try is stored now; the pause holds the start
+    assert len(tries(f)) == 1 and "dispatch is paused" in card(f)[1]
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go"}))
+    assert card(f)[0] == "moshpit goes on"
+    sql_now(f, "ALTER TABLE phase RENAME TO phase_away")
+    go_on(f)
+    sql_now(f, "ALTER TABLE phase_away RENAME TO phase")
+    assert "The next step failed" in card(f)[1]  # another error is not taken for the stored try
+
+
+def test_a_persons_start_forgets_a_try_that_was_not_stored(goes_on):
+    f = goes_on
+    refuse_rows(f, "autopilot try failed")
+    f.script.on["designer"] = crashes
+    go_on(f)
+    f.until(lambda: card(f)[0] == "moshpit waits for you", "the card")
+    settled(f)
+    release = busy_designer(f)
+    f.ok(f.post("/design/start"), 201)
+    sql_now(f, "DROP TRIGGER no_row")
+    go_on(f)
+    assert tries(f) == [] and designers(f) == 2
+    release.set()
+
+
 @pytest.mark.parametrize("drawn", [False, True], ids=["no screen", "screen"])
 @pytest.mark.parametrize("how", ["ask", "ask_po"])
 def test_a_designer_done_with_its_question_open_is_a_try_and_waits_for_the_answer(goes_on, how, drawn):
@@ -259,7 +341,7 @@ def test_a_designer_done_with_its_question_open_is_a_try_and_waits_for_the_answe
         answer(f)
         go_on(f)
     f.until(lambda: gave_up(f), "gave up")
-    assert set(tries(f)) == {"the designer's turn ended with its question still open"}
+    assert set(tries(f)) == {OPEN_TRY}
     assert gave_up(f) == [("design", 3)] and designers(f) == 3 and gates(f) == []
 
 
@@ -400,7 +482,7 @@ def cut_rows(f):
 
 def cuts(f, run, how):
     mgr = f.c.app.state.runs
-    f.c.portal.call(*((mgr.interrupt, "demo", run) if how == "interrupt" else (mgr.redirect, "demo", run, "stop that")))
+    f.c.portal.call(*((mgr.interrupt, "demo", run) if how == "interrupt" else (partial(mgr.redirect, person=True), "demo", run, "stop that")))
 
 
 @pytest.mark.parametrize("how", ["interrupt", "redirect"])
@@ -442,6 +524,54 @@ def test_a_cut_that_fails_leaves_everything_as_it_was(goes_on, monkeypatch, befo
     else:
         f.until(lambda: gave_up(f), "the flow goes on")
     assert cut_rows(f) == (["cut a turn"] if before else [])
+
+
+@pytest.mark.parametrize("how", ["interrupt", "redirect"])
+@pytest.mark.parametrize("ends", [("fails", "works"), ("works", "fails"), ("fails", "fails")], ids=" then ".join)
+def test_of_two_cuts_at_once_one_that_works_is_enough(goes_on, monkeypatch, ends, how):
+    """Two cuts of one turn overlap; `ends` says how the first and the second one end, in this order."""
+    f = goes_on
+    mgr = f.c.app.state.runs
+    release, held = threading.Event(), []
+
+    async def works(client, text, tools):
+        held.append(text)
+        if len(held) == 1:
+            await hold_open(release)
+    f.script.on["designer"] = works
+    f.c.portal.call(f.c.app.state.flow.go_on)
+    f.until(lambda: held, "the turn")
+    run = f.c.app.state.flow.live_run("demo", "designer")
+
+    async def both():
+        doors = []
+
+        async def on_its_way(handle):
+            door = asyncio.get_running_loop().create_future()
+            doors.append(door)
+            await door
+        with monkeypatch.context() as m:
+            m.setattr(mgr.adapter, "interrupt", on_its_way)
+            calls = []
+            for one in (lambda: mgr.interrupt("demo", run),
+                        lambda: mgr.interrupt("demo", run) if how == "interrupt" else mgr.redirect("demo", run, "stop that", person=True)):
+                calls.append(asyncio.create_task(one()))
+                while len(doors) < len(calls):
+                    await asyncio.sleep(0)
+            for door, call, end in zip(doors, calls, ends, strict=True):
+                door.set_exception(RuntimeError("no")) if end == "fails" else door.set_result(None)
+                await asyncio.wait([call])
+        return [bool(c.exception()) for c in calls]
+    assert f.c.portal.call(both) == [e == "fails" for e in ends]
+    cut = "works" in ends
+    assert cut_rows(f) == (["cut a turn"] if cut else [])
+    release.set()
+    if not cut or how == "redirect" and ends[1] == "works":  # nothing was cut, or the person's text goes out
+        f.until(lambda: gave_up(f), "the flow goes on")
+    else:
+        settled(f)
+        go_on(f, 3)
+        assert designers(f) == 1 and tries(f) == [] and "You cut the designer's turn" in card(f)[1]
 
 
 @pytest.mark.parametrize("works", [True, False], ids=["the cut works", "the cut fails"])
@@ -503,6 +633,20 @@ def test_a_persons_request_for_changes_takes_back_their_cut(goes_on):
     f.until(lambda: gates(f), "the design gate of the next version")
 
 
+def test_a_list_question_holds_nothing(goes_on):
+    f = goes_on
+
+    async def goes_ahead(client, text, tools):
+        await tools.ask_batch([{"question": "Which grid?", "why": "w", "suggested_answer": "a", "kind": "how"}])
+        await draws(client, text, tools)
+        await tools.done("drawn", [])
+    f.script.on["designer"] = goes_ahead
+    go_on(f)
+    f.until(lambda: gates(f), "the design gate")
+    assert f.sql("SELECT status FROM approval WHERE gate = 'stuck'")[0]["status"] == "open"
+    assert tries(f) == [] and designers(f) == 1
+
+
 def test_a_question_that_another_role_asked_first_holds_the_designer_too(goes_on):
     f = goes_on
     f.script.on["designer"] = asks_and_is_done("ask_po", False)
@@ -551,7 +695,7 @@ def test_a_done_run_that_moshpit_closes_itself_counts_its_open_question(goes_on)
     f.c.portal.call(f.c.app.state.flow.go_on)
     try:
         f.until(lambda: tries(f), "a try")
-        assert tries(f) == ["the designer's turn ended with its question still open"]
+        assert tries(f) == [OPEN_TRY]
     finally:
         never.set()
 
@@ -693,3 +837,58 @@ def test_the_card_does_not_say_moshpit_goes_on_while_nothing_will_start(goes_on,
     before = designers(f)
     go_on(f)
     assert designers(f) == before
+
+
+@pytest.fixture
+def at_discovery_gate(tmp_path, repo, monkeypatch):
+    """(f, id of the open Discovery gate) in an autonomous project where no run is left to end."""
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        monkeypatch.setattr(f, "decide", lambda aid: client.get(f"{f.p}/discovery"))  # the gate stays open
+        monkeypatch.setattr(f, "phase", lambda: {"design": "active"})
+        f.sign_discovery()
+        aid = f.sql("SELECT id FROM approval WHERE project_id = 'demo' AND status = 'open'")[0]["id"]
+        mgr = client.app.state.runs
+        for project, run in list(mgr.live):
+            client.portal.call(partial(mgr.stop, project, run, by_moshpit=True))
+        f.until(lambda: not mgr.live, "no run is left")
+        monkeypatch.setattr(SWITCH, True)
+        autonomous(f)
+        settled(f)
+        assert designers(f) == 0
+        yield f, aid
+
+
+@pytest.mark.parametrize("who", ["person", "lead"])
+def test_a_decision_on_a_gate_takes_the_next_step_at_once(at_discovery_gate, who):
+    f, aid = at_discovery_gate
+    f.script.on["designer"] = draws
+    if who == "person":
+        f.ok(f.post(f"/approvals/{aid}/decide", {"outcome": "approve"}))
+    else:
+        f.c.portal.call(partial(f.c.app.state.gate_client.decide, aid, "approve", "fits", "A-01",
+                                project_id="demo"))
+
+    f.until(lambda: designers(f) == 1, "the designer")  # nobody calls go_on here
+    settled(f)
+
+
+def test_a_decision_and_the_tick_at_the_same_moment_start_one_run(at_discovery_gate):
+    f, aid = at_discovery_gate
+    release = threading.Event()
+
+    async def slow(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["designer"] = slow
+
+    async def both():
+        await f.c.app.state.gate_client.decide(aid, "approve", "fits", "A-01", project_id="demo")
+        await f.c.app.state.flow.go_on()
+
+    f.c.portal.call(both)
+    f.until(lambda: designers(f) == 1, "the designer")
+    settled(f)
+    assert designers(f) == 1
+    release.set()

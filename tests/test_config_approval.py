@@ -63,6 +63,8 @@ NEEDS_A_PERSON = {
     "a file in a subfolder of the roles": ({".moshpit/roles/sub/x.md": (FILE, "x\n")}, [".moshpit/roles/sub/x.md"]),
     "an agent": ({AGENT: (FILE, "new\n")}, [AGENT]),
     "a rule set": ({RULE: (FILE, "new\n")}, [RULE]),
+    "the record of the person's decisions": ({".moshpit/decisions.md": (FILE, "Answered by: human\n")},
+                                             [".moshpit/decisions.md"]),
     "mcp.json at the top": ({"mcp.json": (FILE, "{}\n")}, ["mcp.json"]),
     ".mcp.json at the top": ({".mcp.json": (FILE, "{}\n")}, [".mcp.json"]),
     "mcp.json in a folder": ({"tools/mcp.json": (FILE, "[]\n")}, ["tools/mcp.json"]),

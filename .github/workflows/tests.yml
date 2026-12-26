@@ -99,7 +99,7 @@ jobs:
     needs: [pick-tests, queue-run]
     # pick-tests is skipped on a push to main and queue-run off it, and neither's failure must skip the tests
     if: ${{ !cancelled() && needs.pick-tests.outputs.docs_only != 'true' && needs.queue-run.outputs.green != 'true' }}
-    name: pytest part ${{ matrix.part }}
+    name: pytest part
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -381,7 +381,7 @@ jobs:
     # Ubuntu 24.04 — and on the latest stable from the git-core PPA. The pytest job above runs the suite on the
     # runner's own git; this job pins the range. A skipped test would hide a git difference, so the `git matrix` job
     # fails on any skipped test that ALLOWED_SKIPS does not list exactly (one "node id: reason" entry per skip).
-    name: git matrix part (${{ matrix.git }}, ${{ matrix.part }})
+    name: git matrix part
     needs: [pick-tests, queue-run]
     if: >-
       ${{ !cancelled() && github.event_name != 'pull_request' && needs.pick-tests.outputs.docs_only != 'true'

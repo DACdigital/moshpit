@@ -13,7 +13,7 @@ from moshpit.flow import discovery, discovery_next
 from moshpit.flow.discovery_next import ACCEPTS, ACTIONS, next_actor
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
-from tests.flow_env import ARCH, BRIEF, make_api
+from tests.flow_env import ARCH, BRIEF, ESTIMATE, make_api
 from tests.waiting import hold_open
 
 PID = "demo"
@@ -173,7 +173,7 @@ def svc(flow, monkeypatch):
     s = flow.c.app.state.flow
     s.sent, s.lead_texts = [], []
 
-    async def deliver(pid, role, text, *, fresh=True):
+    async def deliver(pid, role, text, *, fresh=True, person=False):
         s.sent.append((role, text))
 
     async def ask_lead(pid, text):
@@ -408,6 +408,8 @@ def test_verdict_write_reply_names_the_human(flow, svc):
 
 def test_verdict_write_reply_names_the_lead_in_autonomous_mode(flow, svc):
     complete(flow)
+    with svc.conn() as c:  # with the autonomous flow on, the gate waits for the estimate too
+        discovery.write_estimate(c, svc.bus, svc.project(c, PID), ESTIMATE, actor_type="agent", actor_id="A-02")
     assert flow.c.put(flow.p + "/autonomy", json={"autonomy": "autonomous"}).status_code == 200
     project_state(flow, stage="verdict", **DONE)
     reply = flow.c.portal.call(svc.verdict_write, PID, "A-01", True, "good", [])
@@ -459,6 +461,8 @@ class FakeMgr:
 
     def busy_agents(self, pid):
         return {aid for p, aid in self.live if p == pid}
+    def stale_agents(self, c, pid):
+        return set()  # every run it holds is live
 
 
 def test_next_action_and_the_discovery_view_agree_while_runs_start_and_end(flow, monkeypatch):

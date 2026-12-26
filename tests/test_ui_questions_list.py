@@ -5,11 +5,10 @@ list and has no second answer box of its own.
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import contextlib
 import json
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ import pytest
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals
+from tests import ui_server
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, pump
 from tests.waiting import until
@@ -39,11 +39,10 @@ def serve(tmp_path):
     `raises` is the list of payloads; the default is the one questions-list approval the other tests answer."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     servers: list = []
+    stack = contextlib.ExitStack()
 
     def make(raises=None, role="backend-dev"):
         tmp = tmp_path / f"s{len(servers)}"
@@ -57,20 +56,11 @@ def serve(tmp_path):
         made = [approvals.raise_gate(conn, EventBus(), DEMO_ID, "stuck", "Question: ask", role=role, agent_id=agent,
                                      payload=p).approval for p in (raises if raises is not None else [{"questions": QUESTIONS}])]
         conn.close()
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-        servers.append((server, t))
-        return f"http://127.0.0.1:{port}", path, made
+        servers.append(stack.enter_context(ui_server.serve(create_app(path, ui_dist=DIST))))
+        return servers[-1], path, made
 
     yield make
-    for server, t in servers:
-        server.should_exit = True
-        t.join(timeout=5)
+    stack.close()
 
 
 @pytest.fixture(scope="module")

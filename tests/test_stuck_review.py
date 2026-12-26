@@ -259,8 +259,7 @@ def test_planning_that_moshpit_gave_up_on_can_be_started_by_a_person(conn, pid, 
                  actor_type="moshpit", actor_id="moshpit")
     conn.commit()
     act = next_action.compute(conn, pid)["action"]
-    assert (act["kind"], act["do"], act["primary"]) == ("stuck", "plan", "Start planning")
-
+    assert (act["kind"], act["replan"], act["primary"]) == ("stuck", True, None)  # the page draws the button under it
 
 
 def test_a_stuck_task_ranks_above_a_task_that_is_only_stalled(conn, pid):

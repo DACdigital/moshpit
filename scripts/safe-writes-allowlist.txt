@@ -21,7 +21,6 @@ src/moshpit/flow/checks.py:_run_cmds:write: not agent-writable: makes the operat
 src/moshpit/runs/manager.py:_write_note:write: not agent-writable: makes the operator's data folder itself; the note in it goes through write_bytes_under
 src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
 src/moshpit/neutral.py:folder:write: not agent-writable: a folder in the operator's data folder, which no project command may see; lstat then refuses a link, another owner or another mode
-src/moshpit/flow/mobilecheck.py:drive:write: not agent-writable: a log in a fresh temporary folder, opened before the app starts
 src/moshpit/flow/render_driver.py:drive:write: not agent-writable: a log in a fresh temporary folder, opened before Chrome starts
 src/moshpit/gitsafe.py:_scratch_dir:write: not agent-writable: a private folder made by mkdtemp as HOME and TMPDIR of one host git call, then removed
 src/moshpit/gitsafe.py:_empty_dir:write: not agent-writable: a scratch folder the calling code names, refused unless an empty 0700 folder of this user; no link is followed when it is emptied
@@ -54,3 +53,4 @@ src/moshpit/runs/scratch.py:private_root:write: not agent-writable: a root besid
 src/moshpit/runs/scratch.py:remove_in:write: agent-writable, already safe: only a prefixed folder directly in a private root of this user; rmtree follows no link
 src/moshpit/runs/uvcache.py:open_task:write: not agent-writable: a fixed hashed name in the private cache root (no run can write the root); a link there is refused and utime is set on the locked folder fd
 src/moshpit/runs/scratch.py:_reopened:write: agent-writable, already safe: the folder is opened O_PATH and O_NOFOLLOW and the mode is set on that fd
+src/moshpit/sandbox.py:_project_repos:write: not agent-writable: opens the operator's database read only

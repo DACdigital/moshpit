@@ -20,4 +20,4 @@ Answer the review checklist in the PR body: see "Checklist before ready" in sect
 ## Commands
 
 - Tests: `scripts/test.sh [pytest args]`. Do not call `pytest` directly.
-- Before every push: `scripts/prepush.sh`.
+- Before every push: `scripts/prepush.sh --ci-set`.

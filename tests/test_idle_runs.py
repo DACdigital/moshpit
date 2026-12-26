@@ -6,6 +6,8 @@ import threading
 
 import pytest
 
+from moshpit.flow import acceptance
+from moshpit.flow.service import PO_RESTARTS
 from moshpit.runs.manager import RunError
 from tests.test_acceptance import acc, po_run_ids, scenario_gates  # noqa: F401  (acc is a fixture)
 from tests.flow_env import PLAN
@@ -201,10 +203,21 @@ def test_two_starts_at_once_do_not_start_one_agent_twice(acc):
 def test_a_second_start_picks_an_agent_that_is_not_launching(acc):
     f = acc
     f.ok(f.post("/agents", {"role": "planner", "stage_name": "Second Planner"}), 201)
+    f.plan_and_approve_specs()  # with a plan, two planners may work at once
+    before = len(runs_of(f, "planner"))
     flow = f.c.app.state.flow
     out = both(f, *[lambda: flow.start_planning("demo")] * 2)
     assert not [x for x in out if isinstance(x, BaseException)], out
-    assert len({r["agent_id"] for r in runs_of(f, "planner")}) == 2
+    assert len({r["agent_id"] for r in runs_of(f, "planner")[before:]}) == 2
+
+
+def test_without_a_plan_a_second_planner_is_refused_while_one_is_launching(acc):
+    f = acc
+    f.ok(f.post("/agents", {"role": "planner", "stage_name": "Second Planner"}), 201)
+    flow = f.c.app.state.flow
+    out = both(f, *[lambda: flow.start_planning("demo")] * 2)
+    assert [x.code for x in out if isinstance(x, BaseException)] == ["AGENT_BUSY"], out
+    assert len(runs_of(f, "planner")) == 1
 
 
 def test_a_po_agent_still_launching_is_not_restarted_by_the_dispatcher(acc):
@@ -247,6 +260,48 @@ def test_a_po_agent_a_person_stopped_waits_and_says_so_once(acc):
     release.set()
     f.ok(f.post(f"/runs/{rid}/resume", {}))
     f.until(lambda: f.get("/acceptance/items/R-1").json()["warning"] is None, "no warning once a person started it")
+
+
+def specs_approved_while_stopped(f, plan=PLAN):
+    """A plan whose specs a person approves after Kill the amps: every start of a po-agent is refused."""
+    async def planner(client, text, tools):
+        await tools.plan_write(plan)
+    f.script.on["planner"] = planner
+    f.ok(f.post("/planning/start"), 201)
+    gates = f.until(lambda: [a["id"] for a in f.approvals("spec")], "spec gates")
+    f.until(ended(f, "planner", 1), "planner run ended")
+    assert f.c.post("/v1/stop-all").status_code == 200
+    for gate in gates:
+        f.ok(f.decide(gate))
+    f.until(lambda: not f.c.app.state.flow.background, "the approvals were handled")
+
+
+def test_a_first_start_that_a_stop_refuses_is_not_a_try(acc):
+    f = acc
+    specs_approved_while_stopped(f)
+    for _ in range(PO_RESTARTS):
+        pass_over(f)
+    assert f.get("/acceptance/items/R-1").json()["status"] == "writing" and f.po_calls == []
+    assert actions(f, "scenarios not started") == []
+    assert f.post("/lead").status_code in (200, 201)  # the person's own start lifts the stop
+    pass_over(f)
+    f.until(lambda: f.po_calls, "the po-agent started")
+
+
+def test_a_refused_start_ends_the_pass_before_the_next_item(acc):
+    f = acc
+    second = {"id": "R-2", "title": "Subtract function", "spec": "Context: a toy.\n\n1. sub(2, 1) returns 1.",
+              "tasks": [{"title": "Implement sub()", "owns": ["sub.py"], "description": "Write sub.py.",
+                         "role": "backend-dev"}]}
+    specs_approved_while_stopped(f, {"milestones": [{**PLAN["milestones"][0],
+                                                     "items": [*PLAN["milestones"][0]["items"], second]}]})
+    with f.c.app.state.flow.conn() as c:  # the approvals made their own passes: start again from no claim
+        for item in ("R-1", "R-2"):
+            acceptance.release(c, "demo", item)
+        c.commit()
+    pass_over(f)
+    with f.c.app.state.flow.conn() as c:
+        assert acceptance.items_to_start(c, "demo") == ["R-2"]
 
 
 def test_a_stalled_item_with_no_po_agent_left_is_skipped(acc):

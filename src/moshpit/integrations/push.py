@@ -58,14 +58,13 @@ def branch_allowed(entries, branch: str) -> bool:
     one more path segment (`task/*` matches `task/T-1`, not `task/a/b`). Any other wildcard is a ConfigError."""
     if not isinstance(entries, (list, tuple)):
         raise config.ConfigError("push.branches must be a list of branch names")
-    allowed = False
-    if any(c in "*?[:~^ \\" or ord(c) < 32 or ord(c) == 127 for c in branch):
-        for e in entries:  # a bad entry is still a config error
-            branch_allowed([e], "x")
-        return False
-    for e in entries:
+    for n, e in enumerate(entries, 1):  # every entry is checked, whatever the branch
         if not isinstance(e, str) or not e or e.startswith("/") or any(c in e[:-2 if e.endswith("/*") else None] for c in "*?["):
-            raise config.ConfigError(f"push.branches entry {e!r}: use an exact branch name or a pattern ending in '/*'")
+            raise config.ConfigError(f"push.branches entry {n}: use an exact branch name or a pattern ending in '/*'")
+    if any(c in "*?[:~^ \\" or ord(c) < 32 or ord(c) == 127 for c in branch):
+        return False
+    allowed = False
+    for e in entries:
         if e.endswith("/*"):
             rest = branch[len(e) - 1:] if branch.startswith(e[:-1]) else ""
             allowed = allowed or bool(rest) and "/" not in rest
@@ -347,7 +346,7 @@ def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit:
     pid, repo, branch = project["id"], project["repo_path"], project["main_branch"]
     try:
         cfg = config.section(config.data_dir_of(conn), pid, "push")
-        if not cfg:
+        if not cfg or not branch_allowed(cfg.get("branches") or [], branch):  # nobody asked for this push
             return {"outcome": "off"}
         if mirror_source(project) is None:  # the gate: before any git call; the merge itself is done
             return _report(conn, bus, pid, "push refused",
@@ -382,11 +381,8 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
     def refuse(reason):
         return _report(conn, bus, pid, "push refused", {**base, "reason": reason}, actor_type, actor_id)
 
-    allowed = cfg.get("branches") or []
     if not remote or not cfg.get("key"):
         return refuse("push config needs remote and key")
-    if not branch_allowed(allowed, branch):
-        return refuse(f"branch '{branch}' is not in the allow list")
     try:
         env = _env(cfg, config.data_dir_of(conn), pid)
     except PushRefused as e:
