@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 AUTOPILOT = False
 TRIES = 3
+DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
                         "PHASE_NOT_ACTIVE"})
@@ -47,7 +48,7 @@ def discovery_gate(flow: "FlowService", c: sqlite3.Connection, pid: str) -> str 
     """The gate at the end of Discovery: raise it once everything for it is there. Returns what is missing, else
     None. When nobody works on what is missing, moshpit gives up with it as the reason. `c` has no transaction open.
     A person who signs at the same moment is refused or refuses this call: `sign_discovery` allows one open gate."""
-    if gave_up(c, pid, "discovery_gate") and _moved_since_give_up(c, pid):
+    if gave_up(c, pid, "discovery_gate") and _moved_since_give_up(c, pid) and not rejected_out(c, pid):
         clear(c, pid, "discovery_gate")
         c.commit()
     try:
@@ -68,10 +69,22 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     p = flow.project(c, pid)
     if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "discovery":
         return None, None
+    if held(c, pid, "discovery_gate") or gave_up(c, pid, "discovery_gate"):
+        return None, None
+    from moshpit.gates import approvals  # not at import time: the gates import this module
+    if rejected_out(c, pid) and not c.execute(  # an open gate here is one a person raised
+            "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'phase' AND"
+            " json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone():
+        why = f"the lead rejected the Discovery gate {DISCOVERY_REJECTS} times, that was the last round"
+        said = " ".join(scrub_paths(approvals.lead_rejects(c, pid, "discovery")[1] or "").split()).rstrip(".")
+        if said:  # cut here, between words: the whole line has room for 300 characters
+            from moshpit.digest import cut_words  # not at import time: the digest imports this module
+
+            why += ". The lead's last words: "
+            why += cut_words(said, 300 - len(why))
+        return why, why
     st = discovery.state(c, p)
-    if (st["stage"] == "not_started" or held(c, pid, "discovery_gate") or _cutting(flow, pid)
-            or gave_up(c, pid, "discovery_gate")
-            or _gate_stands(c, pid, st)):
+    if st["stage"] == "not_started" or _cutting(flow, pid) or _gate_stands(c, pid, st):
         return None, None
     missing = _missing(c, p, st)
     if busy := [r for r in CREW if mgr.role_busy(pid, r, open_asks=False)]:
@@ -91,6 +104,12 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     if flow.step_on_way(pid):
         return f"{missing}; a step is on its way", None
     return missing, missing
+
+
+def rejected_out(c: sqlite3.Connection, pid: str) -> bool:
+    """The lead has used up its rejects of the Discovery gate: only a person takes the next step."""
+    from moshpit.gates import approvals  # not at import time: the gates import this module
+    return approvals.lead_rejects(c, pid, "discovery")[0] >= DISCOVERY_REJECTS
 
 
 def _cutting(flow: "FlowService", pid: str) -> bool:
