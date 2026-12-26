@@ -11,9 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import digest
+from moshpit import control_mcp, db, digest
 from moshpit.marks import PERSON_MARK
-from moshpit import control_mcp
 from moshpit.safe_read import ReadError
 from tests.flow_env import MOCKUP, make_api
 from tests.raised_gates import open_gate
@@ -716,6 +715,18 @@ def test_discovery_post_starts_the_analyst_and_is_audited(mc):
     e = tool_rows(audit_of(f, "mcp"))
     assert [x["action"] for x in e] == ["mcp discovery_post"]
     assert e[0]["actor_id"] == "orchestrator" and e[0]["detail"]["args"] == {"text": "A tiny add function.", "to": "analyst"}
+
+
+def test_add_sources_whose_fetcher_cannot_start_keeps_links_and_texts(mc, tmp_path):
+    f, m = mc
+    conn = db.connect(tmp_path / "db" / "api.db")
+    conn.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'fetcher'")
+    conn.commit()
+    conn.close()
+    out = m.ok("add_sources", project_id="demo", links_text="https://example.com/a", text_sources=["a note"])
+    assert out["links"]["fetch"] is None and "no active agent with role 'fetcher'" in out["links"]["fetch_error"]
+    assert len(out["texts"]) == 1
+    assert [e["action"] for e in tool_rows(audit_of(f, "mcp"))] == ["mcp add_sources"]
 
 
 def test_add_sources_text_and_links_without_fetch(mc):
