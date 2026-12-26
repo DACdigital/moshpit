@@ -60,7 +60,7 @@ PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 # background steps that bring Discovery something: while one is there, nothing is reported missing
-ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "_reject_notice")
+ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
@@ -575,10 +575,13 @@ class FlowService:
         self._bg(send(), "send message", pid)
 
     async def _deliver(self, pid: str, role: str, text: str, *, fresh: bool = True,
-                       ref: str | None = None, person: bool = False) -> str | None:
+                       ref: str | None = None, person: bool = False, due: Callable[[], bool] | None = None) -> str | None:
         """Send text to the live run of a role. The run may be mid-turn: try again shortly. With no live run,
-        start one (its first prompt carries the documents) when `fresh` is set. Returns the run id."""
+        start one (its first prompt carries the documents) when `fresh` is set. Returns the run id. `due` is asked
+        before every try: once it says no, nothing is sent."""
         for _ in range(self.max_tries):
+            if due and not due():
+                return None
             run = self.live_run(pid, role)
             if not run:
                 if not fresh:
@@ -844,12 +847,14 @@ class FlowService:
                                      for x in chk["checks"] if x["id"] != "verdict"]
         return "\n".join([*lines, "", self.next_line(c, project["id"], ("lead",))])
 
-    async def _ask_lead(self, pid: str, text: str) -> bool:
+    async def _ask_lead(self, pid: str, text: str, *, due: Callable[[], bool] | None = None) -> bool:
         """Message the live lead, or start one whose first prompt is the digest plus `text`.
         Returns True when it gave up because the lead never took the message. It writes nothing then: only a caller
-        that waits for an answer (the verdict ask) says so on the Discovery stage."""
+        that waits for an answer (the verdict ask) says so on the Discovery stage. `due`: as in `_deliver`."""
         mgr = self.get_mgr()
         for _ in range(self.max_tries):
+            if due and not due():
+                return False
             live = mgr.lead_runs(pid)
             if not live:
                 with self.conn() as c:
@@ -1278,9 +1283,13 @@ class FlowService:
             await autopilot.advance(self, pid)
             self.step_error.pop(pid, None)
         except Exception:  # the next call tries again; the step is read from the database, so it is not stored
-            log.exception("the next step of %s failed", pid)
-            what = "moshpit cannot store a failed try, so it starts nothing." if pid in self._uncounted else "The next step failed."
-            self.step_error[pid] = f"{what} The server log says why. It tries again every minute and then goes on by itself."
+            self.step_failed(pid)
+
+    def step_failed(self, pid: str) -> None:
+        """Called while an error is handled: log it and tell the home card."""
+        log.exception("the next step of %s failed", pid)
+        what = "moshpit cannot store a failed try, so it starts nothing." if pid in self._uncounted else "The next step failed."
+        self.step_error[pid] = f"{what} The server log says why. It tries again every minute and then goes on by itself."
 
     def on_architect_turn_end(self, pid: str) -> None:
         """The architect is free: a request it was too busy for is made again, and the flow goes on."""
