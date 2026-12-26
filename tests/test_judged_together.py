@@ -8,7 +8,7 @@ import pytest
 
 from moshpit.flow import merge
 from tests.flow_env import GOOD_ADD, builder, commit_in
-from tests.test_acceptance import acc, approve_all, merge_tests_by_hand, to_scenario_gate, writes_tests  # noqa: F401
+from tests.test_acceptance import acc, approve_all, merge_tests_by_hand, to_scenario_gate, waive, writes_tests  # noqa: F401
 
 OUTCOMES = "tests/acceptance/R-1/outcomes.json"
 PASSING = {"S1": "pass", "S2": "pass"}
@@ -100,7 +100,7 @@ def test_tests_that_change_while_the_gate_is_open_stop_the_merge(acc, change):
             c.commit()
     main = f.git("rev-parse", "main")
     if change == "sent back and waived":  # the tests no longer count
-        f.ok(f.post("/acceptance/items/R-1/waive", {"note": "no tests"}))
+        f.ok(waive(f, {"note": "no tests"}))
         assert merged(f, gate)["outcome"] == "merged"
         return
     out = merged(f, gate)

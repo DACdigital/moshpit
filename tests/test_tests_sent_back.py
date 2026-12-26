@@ -9,7 +9,7 @@ import pytest
 
 from moshpit.flow import next_action
 from tests.flow_env import GOOD_ADD, builder, commit_in
-from tests.test_acceptance import acc, approve_all, to_scenario_gate  # noqa: F401 - acc is a fixture
+from tests.test_acceptance import acc, approve_all, to_scenario_gate, waive  # noqa: F401 - acc is a fixture
 from tests.test_judged_together import OUTCOMES, PASSING, both_in_review, folder_of, gate_of, merged, reviewed
 
 RED = {"S1": "pass", "S2": "fail"}
@@ -184,7 +184,7 @@ def test_a_waive_cancels_the_open_test_task_and_what_runs_for_it(f, state):
             f.ok(f.post("/tasks/T-2/assign"), 201)
             f.until(lambda: runs_of(f, "T-2"), "the test-agent runs")
     flow.queue_start("demo", "T-2", "builder_restart", "builder", {"prompt": "x", "agent_id": "nobody"})
-    f.ok(f.post("/acceptance/items/R-1/waive", {"note": "no browser here"}), 201)
+    f.ok(waive(f, {"note": "no browser here"}), 201)
     assert f.task("T-2")["status"] == "cancelled" and f.task("T-1")["status"] == "review"
     assert not f.sql("SELECT 1 FROM start_queue WHERE task_id = 'T-2'")
     f.until(lambda: not runs_of(f, "T-2"), "its run is stopped")
