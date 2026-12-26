@@ -289,31 +289,37 @@ PASTED = "-----BEGIN KEY-----\nc2VjcmV0aHVudGVyMg\n-----END KEY-----\n"
 LONG = "hunter2" + "k" * 300
 
 
-def closed_folder(tmp_path):
-    if os.geteuid() == 0:
-        pytest.skip("root may look into every folder")
+def refuse_look(monkeypatch, refused):
+    """The look at `refused` fails as in a folder that may not be entered, also for root."""
+    real = os.stat
+
+    def stat(path, *args, **kwargs):
+        if kwargs.get("follow_symlinks", True) and str(path) == str(refused):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def closed_file(tmp_path):
     (tmp_path / "closed").mkdir()
     (tmp_path / "closed" / "deploy").write_text("x")
-    (tmp_path / "closed").chmod(0)
-    return tmp_path / "closed"
+    return tmp_path / "closed" / "deploy"
 
 
 @pytest.mark.parametrize("case", ["long-relative", "long-absolute", "pasted", "closed-relative", "closed-absolute", "loop"])
 def test_a_key_path_that_cannot_be_looked_at_is_named_without_its_value(tmp_path, monkeypatch, caplog, case):
     (tmp_path / "data").mkdir()
     monkeypatch.chdir(tmp_path)
-    closed = closed_folder(tmp_path) if case.startswith("closed") else None
+    if case.startswith("closed"):
+        refuse_look(monkeypatch, closed_file(tmp_path))
     (tmp_path / "hunter2loop").symlink_to(tmp_path / "hunter2loop")
     value = {"long-relative": LONG, "long-absolute": f"/{LONG}", "pasted": PASTED,
              "closed-relative": "closed/deploy", "closed-absolute": f"{tmp_path}/closed/deploy",
              "loop": str(tmp_path / "hunter2loop")}[case]
     write(tmp_path / "data", json.dumps({"demo": {"push": {"key": value}}}))
-    try:
-        with pytest.raises(sandbox.SecretsUnknown) as e:
-            sandbox.secret_paths(tmp_path / "data")
-    finally:
-        if closed:
-            closed.chmod(0o700)
+    with pytest.raises(sandbox.SecretsUnknown) as e:
+        sandbox.secret_paths(tmp_path / "data")
 
     assert "demo.push.key" in e.value.message
     for part in (SECRET, "c2VjcmV0", "closed/deploy"):
@@ -324,13 +330,11 @@ def test_a_key_path_that_cannot_be_looked_at_is_named_without_its_value(tmp_path
 def test_a_linked_file_in_a_closed_folder_is_said_and_the_home_page_answers(tmp_path, repo, monkeypatch):
     client, _ = make_api(tmp_path, repo, monkeypatch)
     with client as c:
-        closed = closed_folder(tmp_path)
         (tmp_path / "data").mkdir(exist_ok=True)
-        (tmp_path / "data" / "integrations.yaml").symlink_to(closed / "deploy")
-        try:
-            r = c.get("/v1/overview")
-        finally:
-            closed.chmod(0o700)
+        link = tmp_path / "data" / "integrations.yaml"
+        link.symlink_to(closed_file(tmp_path))
+        refuse_look(monkeypatch, link)
+        r = c.get("/v1/overview")
 
     assert r.status_code == 200 and "integrations.yaml cannot be read" in r.json()["settings_problem"]
 
