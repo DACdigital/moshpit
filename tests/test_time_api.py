@@ -3,9 +3,10 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from moshpit import db, run_time_store
+from moshpit import db, run_time_store, time_api
 from moshpit.api import create_app
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -84,16 +85,15 @@ def test_the_server_start_stores_the_runs_from_before(client):
 
 
 def test_an_error_while_storing_old_runs_is_logged_and_the_server_still_stops(tmp_path, caplog):
-    path, stopped = tmp_path / "db" / "broken.db", []
-    app = create_app(path)
+    stopped = []
+    app = FastAPI()  # only the statistics: other parts of the server need the database to start
+    app.state.db_path = tmp_path  # a folder: the start's work cannot open it
+    time_api.install(app)
 
     async def later():
         stopped.append(True)
 
     app.router.on_shutdown.append(later)
-    for f in path.parent.glob("broken.db*"):
-        f.unlink()
-    path.mkdir()  # the start's work cannot open it
     with TestClient(app):
         pass
     assert stopped == [True]
