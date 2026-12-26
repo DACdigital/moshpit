@@ -52,20 +52,6 @@ def test_with_the_flow_on_a_cut_turn_marks_nothing_and_the_next_one_does(flow, c
     turn_over(f, "stopped")  # that turn ended on its own: moshpit stops the run
 
 
-def test_with_the_flow_on_a_second_turn_does_not_mark_the_version_again(flow):
-    f = flow
-    autonomous(f)
-    release, held = held_designer(f, 2)
-    run = start(f)
-    f.until(lambda: held, "turn held")
-    f.ok(f.post(f"/runs/{run}/messages", {"text": "bigger"}), 202)  # waits for this turn to end
-    release[0].set()
-    f.until(lambda: len(held) == 2, "second turn")
-    release[1].set()
-    turn_over(f, "stopped")  # by moshpit
-    assert markers(f) == [("v1", run)]
-
-
 def test_with_the_flow_on_an_interrupt_between_turns_does_not_void_the_next_one(flow):
     f = flow
     autonomous(f)

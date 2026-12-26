@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from moshpit import commands, db
+from moshpit.flow import testline
 from tests.command_store import accept as accept_all
+from tests.conftest import run_git
 from tests.command_store import offer_setting, set_setting
 from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
@@ -366,7 +368,7 @@ def test_the_button_to_the_commands_is_off_until_the_list_has_loaded(server, ope
     assert review.count() == 1
 
 
-@pytest.mark.parametrize("width", [360, 1280])
+@pytest.mark.parametrize("width", [360, 1041, 1280])
 def test_the_waiting_card_leads_to_the_command(server, open_home, width):
     change(server[1], propose=[("setup", "uv run " + "x" * 300)])
     page, review = open_home(width)
@@ -381,6 +383,8 @@ def test_the_waiting_card_leads_to_the_command(server, open_home, width):
           "the focus on the commands", pump=pump(page))
     box = review.bounding_box()
     assert 0 < box["y"] < 400  # its heading is in view too
+    bar = page.locator("header.top").bounding_box()
+    assert page.locator(".cmds").first.bounding_box()["y"] >= bar["y"] + bar["height"]  # not under the top bar
     if width < 480:
         assert go.bounding_box()["height"] >= 44
 
@@ -665,3 +669,21 @@ def test_one_click_takes_the_yes_back(server, open_home, width, tmp_path):
     back.click()
     accepted.get_by_role("button", name="Run it without asking").wait_for()
     assert back.count() == 0 and stored(server[1], "test") == ["python3", "-m", "unittest"]
+
+
+def test_the_architects_command_can_be_retyped_and_is_committed(server, open_home):
+    base, path, app = server
+    change(path)
+    conn = db.connect(path)
+    repo = Path(conn.execute("SELECT repo_path FROM project WHERE id = ?", (DEMO_ID,)).fetchone()[0])
+    testline.name_it(conn, DEMO_ID, "A-01", "python3 -m pytest")
+    conn.close()
+    page, card = open_home()
+    field = card.get_by_label("Or type the test command yourself")
+    assert field.input_value() == "python3 -m pytest"
+    field.fill("  ")
+    assert card.get_by_role("button", name="Adopt test").is_disabled()
+    field.fill("python3 -m unittest")
+    card.get_by_role("button", name="Adopt test").click()
+    until(lambda: stored(path, "test") == ["python3", "-m", "unittest"], "the typed command in force", pump=pump(page))
+    assert 'test_command: "python3 -m unittest"' in run_git(repo, "show", "main:.moshpit/project.yaml")
