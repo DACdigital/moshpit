@@ -308,13 +308,15 @@ def _commands_at(repo: str, commit: str) -> dict[str, tuple[str, str]]:
     return _commands_of(project, roles)
 
 
-def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after: str) -> None:
-    """After main moved from `before` to `after`: offer each command line that changed, as main holds it now (a later
+def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after: str | None = None) -> None:
+    """After main moved from `before` to `after` (None: to where main is now): offer each command line that changed, as main holds it now (a later
     merge may have moved it on, and its read may have run first). A line the move did not change is left as it is, so the operator's own command stays. A removed line takes its waiting offer
     along; an accepted command stays in force and shows as dropped. Nothing is accepted here. Files that cannot be read
-    at `after` change nothing and are named once. Call it with no transaction open; it never raises."""
+    at `after` change nothing and are named once. Files that cannot be read at `before` are compared with what moshpit
+    read last. Call it with no transaction open; it never raises, and a read that cannot finish is named too."""
     pid, repo = project["id"], project["repo_path"]
     try:
+        after = after or branch_sha(repo, project["main_branch"])
         try:
             new = _commands_at(repo, after)
         except LoadError as e:
@@ -323,7 +325,8 @@ def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after:
         try:
             old = _commands_at(repo, before)
         except LoadError:
-            old = {}  # nothing to compare with: offer what is there; an accepted line is not offered twice
+            old = {r["name"]: (r["text"], r["source_file"]) for r in conn.execute(
+                "SELECT name, text, source_file FROM repo_command WHERE project_id = ?", (pid,))}
         changed = [name for name in {*old, *new} if old.get(name) != new.get(name)]
         if not changed:
             return
@@ -345,6 +348,13 @@ def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after:
     except Exception:  # the merge is done: nothing here may fail it
         conn.rollback()
         log.warning("the commands of project %s were not read again", pid, exc_info=True)
+        try:
+            audit.record(conn, pid, "commands not read", "project", pid,
+                         {"commit": after, "why": "the read did not finish; sync the project"},
+                         actor_type="moshpit", actor_id="sync")
+            conn.commit()
+        except Exception:  # the database is why, most likely: the log line above stays
+            conn.rollback()
 
 
 def _name_unread(conn: sqlite3.Connection, pid: str, commit: str, error: LoadError) -> None:

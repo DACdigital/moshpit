@@ -166,7 +166,7 @@ def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None
         before = branch_sha(project["repo_path"], project["main_branch"])
         out = _join(conn, project, sha, ask)
         if out["outcome"] == "taken":
-            sync.reread_commands(conn, project, before, branch_sha(project["repo_path"], project["main_branch"]))
+            sync.reread_commands(conn, project, before)  # reads where main is now itself, and never raises
     except _Held:
         return dict(_HELD)
     except _Off:

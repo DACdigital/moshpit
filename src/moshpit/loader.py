@@ -455,6 +455,8 @@ def role_from_text(name: str, text: str) -> RoleDef:
     meta, prompt = _front_matter(name, text)
     problems: list[str] = []
     role = _parse(RoleDef, name, {**meta, "prompt": prompt}, problems)
+    if role and role.id != Path(name).stem:
+        problems.append(f"{name}: id '{role.id}' must match the file name")
     if problems or role is None:
         raise LoadError(problems)
     return role
