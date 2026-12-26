@@ -11,6 +11,7 @@ import pytest
 
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -183,7 +184,8 @@ def test_best_value_is_marked_per_column(browser, base_url):
     try:
         show_analyst(page)
         assert page.locator("table.cmp thead th").all_text_contents() == [
-            "Agent", "Runs", "Done", "Open", "First pass", "Test fails", "Stuck", "Cost", "Per done", "Median run"]
+            "Agent", "Runs", "Done", "Open", "First pass", "Test fails", "Stuck", "Cost", "Per done", "Median run",
+            "Agent hours", "Tests and checks", "Review rounds", "Median task time", "Tokens in / out"]
         # rows are ordered by agent id: A-02 (no work), A-90, A-91
         names = [page.locator("table.cmp tbody tr").nth(i).locator("td b").text_content() for i in range(3)]
         assert names == ["Null Pointer Sister", "Echo Vale", "Silent Sol"]
@@ -284,4 +286,81 @@ def test_fits_a_390_px_phone(browser, base_url):
         page_fits()
         last_column_reachable()
     finally:
+        ctx.close()
+
+
+def test_the_time_figures_are_extra_columns(browser, base_url):
+    """A-90 ran 10 and 40 minutes on no task, with usage records that hold no tokens; A-02 has no runs."""
+    ctx, page = open_compare(browser, base_url)
+    try:
+        show_analyst(page)
+
+        def cells(row):
+            return [cell(page, row, col).text_content().strip() for col in range(10, 15)]
+
+        page.wait_for_selector("table.cmp tbody td:text-is('50 min')")
+        assert cells(0) == ["n/a"] * 5
+        assert cells(1) == ["50 min", "0 s", "n/a (0 tasks)", "n/a (0 tasks)", "0 / 0"]
+        assert page.get_by_text("Median task time counts every agent who worked on a task; Done counts the assigned agent.").is_visible()
+    finally:
+        ctx.close()
+
+
+def test_a_failed_time_request_is_shown_and_can_be_tried_again(browser, base_url):
+    ctx = browser.new_context(viewport=PHONE)
+    page = ctx.new_page()
+    try:
+        page.route("**/time?*", lambda route: route.fulfill(status=500, json={"detail": "boom"}))
+        page.goto(f"{base_url}#/p/{DEMO_ID}/compare")
+        alert = page.get_by_role("alert")
+        alert.get_by_text("Could not load the time figures.").wait_for()
+        page.unroute("**/time?*")
+        page.get_by_role("button", name="Try again").click()
+        alert.wait_for(state="detached")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1440], ids=["phone", "laptop", "desktop"])
+def test_a_table_wider_than_the_window_scrolls_inside_itself(browser, base_url, width):
+    ctx = browser.new_context(viewport={"width": width, "height": 800})
+    page = ctx.new_page()
+    name = "W" * 40  # the longest name an agent can have, with no place to break
+
+    def long_names(route):
+        response = route.fetch()
+        data = response.json()
+        for row in data["agents"]:
+            row["agent"]["stage_name"] = name
+        route.fulfill(response=response, json=data)
+
+    def big_numbers(route):
+        response = route.fetch()
+        data = response.json()
+        data["agents"] = [{"agent_id": "A-11", "agent_seconds": 3_600_000, "kinds": {"tests": 3_600_000},
+                           "review_rounds": 12.5, "reviewed_tasks": 4000, "median_task_seconds": 3_600_000,
+                           "tasks_done": 4000, "tokens_in": 9_999_999_999, "tokens_out": 9_999_999_999}]
+        route.fulfill(response=response, json=data)
+
+    try:
+        page.route(lambda url: "/v1/" in url and "/compare" in url, long_names)
+        page.route(lambda url: "/v1/" in url and "/time" in url, big_numbers)
+        page.goto(f"{base_url}#/p/{DEMO_ID}/compare")
+        page.wait_for_selector("table.cmp td:text-is('9,999,999,999 / 9,999,999,999')", state="attached")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        # scrolled to the last column, the name is still on screen and leaves room beside it
+        seen = page.evaluate("""(() => {
+            const table = document.querySelector('table.cmp')
+            const box = table.scrollWidth > table.clientWidth ? table : table.parentElement
+            box.scrollLeft = box.scrollWidth
+            const b = box.getBoundingClientRect(), cell = table.querySelector('tbody td').getBoundingClientRect()
+            const last = table.querySelector('tbody td:last-child').getBoundingClientRect()
+            return {scrolled: box.scrollLeft, left: cell.left - b.left, share: cell.width / b.width,
+                    past: last.right - b.right}
+        })()""")
+        assert seen["scrolled"] > 0 or width == 1440, seen  # with the name wrapped it fits a 1440 px window
+        assert abs(seen["left"]) <= 1 and seen["share"] <= 0.6 and seen["past"] <= 1, seen
+    finally:
+        close_page(page)  # a reload's handler can still be reading its response
         ctx.close()

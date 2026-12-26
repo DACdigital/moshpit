@@ -2,6 +2,7 @@ import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { api, type AgentDetail as Detail, type PromptKind } from '../api'
 import { useAsync } from '../hooks'
 import { ErrorBox, Loading, Modal, Time } from '../ui'
+import { AgentTime } from './AgentTime'
 import { PromptEditor } from './PromptEditor'
 
 const LIMITS: Record<string, string> = {
@@ -81,7 +82,7 @@ export function AgentDetail({ pid, aid, name, onClose }: { pid: string; aid: str
         )}
         {error ? <ErrorBox error={error} what="Could not load this agent." /> : !data ? <Loading />
           : edit ? <PromptEditor key={edit} pid={pid} kind={edit} id={edit === 'role' ? data.role.id : aid} onDirty={onDirty} onSaved={reload} />
-            : <Config a={data} onEdit={setEdit} />}
+            : <><AgentTime pid={pid} aid={aid} /><Config a={data} onEdit={setEdit} /></>}
       </div>
     </Modal>
   )
