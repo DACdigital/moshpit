@@ -4,7 +4,7 @@ lead's tools."""
 import contextlib
 import sqlite3
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -28,13 +28,14 @@ def _project(conn: sqlite3.Connection, pid: str) -> sqlite3.Row | None:
 
 
 @router.get("", response_model=None)
-def list_findings(pid: str, request: Request) -> dict | JSONResponse:
-    """`on`: builders of this project get and leave findings. `total` also counts the older ones not listed."""
+def list_findings(pid: str, request: Request, ids: list[str] = Query([], alias="id")) -> dict | JSONResponse:
+    """`on`: builders of this project get and leave findings. `total` also counts the older ones not listed.
+    With `id`, only those findings, however old."""
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
         project = _project(conn, pid)
         if not project:
             return _error(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
-        findings, total = team_findings.rows(conn, project["repo_path"], project["main_branch"], pid)
+        findings, total = team_findings.rows(conn, project["repo_path"], project["main_branch"], pid, ids=ids)
     return {"on": team_findings.switched_on(request.app.state.runs.data_dir, pid), "findings": findings,
             "total": total}
 

@@ -269,17 +269,22 @@ def _state(repo: str, row: sqlite3.Row, files: list[str], main: str | None, dead
 
 
 def rows(conn: sqlite3.Connection, repo: str, main_branch: str, project_id: str,
-         *, budget_s: float = READ_BUDGET_S) -> tuple[list[dict], int]:
-    """The person's list: active and dropped findings, newest first, and how many there are in all. A replaced
-    finding is left out. The agent's text is cleaned again."""
+         *, ids: list[str] | None = None, budget_s: float = READ_BUDGET_S) -> tuple[list[dict], int]:
+    """The person's list: active and dropped findings, newest first, and how many there are in all; with `ids`,
+    only those. A replaced finding is left out. The agent's text is cleaned again."""
     where = "FROM team_finding WHERE project_id = ? AND state IN ('active','dropped')"
-    total = conn.execute(f"SELECT COUNT(*) {where}", (project_id,)).fetchone()[0]
+    args = [project_id]
+    if ids:
+        ids = ids[:MAX_ON_PAGE]
+        where += f" AND id IN ({','.join('?' * len(ids))})"
+        args += ids
+    total = conn.execute(f"SELECT COUNT(*) {where}", args).fetchone()[0]
     if not total:
         return [], 0
     deadline = time.monotonic() + budget_s
     main = _main(repo, main_branch, budget_s)
     out = []
-    for row in conn.execute(f"SELECT * {where} ORDER BY rowid DESC LIMIT ?", (project_id, MAX_ON_PAGE)):
+    for row in conn.execute(f"SELECT * {where} ORDER BY rowid DESC LIMIT ?", (*args, MAX_ON_PAGE)):
         files = json.loads(row["files"])
         dropped = row["state"] == "dropped"
         out.append({"id": row["id"], "task_id": row["task_id"], "fact": _clean(row["fact"]),

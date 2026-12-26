@@ -54,7 +54,7 @@ function FindingCard({ f, pid, onDone }: { f: Finding; pid: string; onDone: () =
 export function ShownFindings({ pid, events }: { pid: string; events: RunEvent[] }) {
   const ids = events.filter((e) => e.kind === 'system' && e.payload?.event === 'team_findings_shown').flatMap((e) => (e.payload.ids as string[]) ?? [])
   const key = ids.join(',')
-  const q = useAsync(() => (key ? api.findings(pid) : Promise.resolve(null)), [pid, key])
+  const q = useAsync(() => (key ? api.findings(pid, key.split(',')) : Promise.resolve(null)), [pid, key])
   if (!ids.length) return null
   return (
     <section className="card" aria-label="Findings shown to this builder">

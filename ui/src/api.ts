@@ -268,7 +268,7 @@ export type Finding = {
 }
 
 export const api = {
-  findings: (pid: string) => get<{ on: boolean; findings: Finding[]; total: number }>(`${P(pid)}/findings`),
+  findings: (pid: string, ids: string[] = []) => get<{ on: boolean; findings: Finding[]; total: number }>(`${P(pid)}/findings?${ids.map((id) => `id=${encodeURIComponent(id)}`).join('&')}`),
   dropFinding: (pid: string, id: string, reason: string) => post<{ id: string }>(`${P(pid)}/findings/${id}/drop`, { reason }),
   health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
   overview: () => get<Overview>('/v1/overview'),
