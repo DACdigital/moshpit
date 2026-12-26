@@ -423,18 +423,39 @@ def _read_front_matter(path: Path, texts: dict[str, str] | None = None) -> tuple
         raise LoadError([f"{path.parent.name}/{e}"]) from None
     if texts is not None:
         texts[f".moshpit/{path.parent.name}/{path.name}"] = text
+    return _front_matter(f"{path.parent.name}/{path.name}", text)
+
+
+def _front_matter(name: str, text: str) -> tuple[dict, str]:
     if not text.startswith("---"):
-        raise LoadError([f"{path.parent.name}/{path.name}: missing YAML front matter (file must start with ---)"])
+        raise LoadError([f"{name}: missing YAML front matter (file must start with ---)"])
     parts = text.split("---", 2)
     if len(parts) < 3:
-        raise LoadError([f"{path.parent.name}/{path.name}: front matter is not closed with ---"])
+        raise LoadError([f"{name}: front matter is not closed with ---"])
     try:
         meta = yaml.safe_load(parts[1]) or {}
     except yaml.YAMLError as e:
-        raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e
+        raise LoadError([f"{name}: invalid YAML in front matter: {e}"]) from e
     if not isinstance(meta, dict):
-        raise LoadError([f"{path.parent.name}/{path.name}: front matter must be a mapping"])
+        raise LoadError([f"{name}: front matter must be a mapping"])
     return meta, parts[2].strip()
+
+
+def project_from_text(text: str) -> ProjectDef:
+    """project.yaml from a text, such as the one a commit holds. Raises LoadError."""
+    problems: list[str] = []
+    project = _parse(ProjectDef, "project.yaml", _parse_yaml_text("project.yaml", text), problems)
+    if problems or project is None:
+        raise LoadError(problems)
+    return project
+
+
+def eval_command_from_text(name: str, text: str) -> str | None:
+    """The eval_command of a role file from a text. Raises LoadError."""
+    value = _front_matter(name, text)[0].get("eval_command")
+    if value is not None and not isinstance(value, str):
+        raise LoadError([f"{name}: eval_command must be text"])
+    return value
 
 
 def _fmt(name: str, e: ValidationError) -> list[str]:

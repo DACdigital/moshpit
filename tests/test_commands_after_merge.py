@@ -1,6 +1,8 @@
 """After a merge into main moshpit reads the commands again from the committed main. A line the merge changed is
 offered to the operator; the accepted one stays in force, and nothing is ever accepted by the read."""
 
+import pytest
+
 from moshpit import commands, sync
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
@@ -17,7 +19,8 @@ OLD = "test_command: python3 check.py"
 
 
 def offered(f) -> dict:
-    return {p["name"]: p["text"] for p in f.ok(f.get("/commands"))["pending"]}
+    with f.c.app.state.flow.conn() as c:
+        return {p["name"]: p["text"] for p in commands.pending(c, "demo")}
 
 
 def in_force(f, name="test"):
@@ -69,7 +72,8 @@ def test_a_line_the_merge_did_not_change_is_not_offered_again(build_flow):
 def test_a_removed_line_keeps_the_accept_and_shows_it_as_dropped(build_flow):
     f = build_flow
     reread(f, *on_main(f, PROJECT, project_text(f).replace(OLD + "\n", "")))
-    test = next(c for c in f.ok(f.get("/commands"))["accepted"] if c["name"] == "test")
+    with f.c.app.state.flow.conn() as c:
+        test = next(x for x in commands.accepted(c, "demo") if x["name"] == "test")
     assert test["dropped"] is True and in_force(f) == ["python3", "check.py"]
 
 
@@ -107,13 +111,42 @@ def test_a_broken_project_file_on_main_changes_nothing_and_is_named_once(build_f
     assert offered(f) == {"test": "python3 -m unittest"}
 
 
+UNREADABLE = {
+    "the project file is gone": (PROJECT, None),
+    "the project file is not text": (PROJECT, b"\xff\xfe\n"),
+    "a role names a list to run": (ROLE, b"---\neval_command: [a, b]\n---\nrole\n"),
+}
+
+
+@pytest.mark.parametrize("path, content", UNREADABLE.values(), ids=UNREADABLE)
+def test_files_that_cannot_be_read_on_main_are_named_and_change_nothing(build_flow, path, content):
+    f = build_flow
+    before = run_git(f.repo, "rev-parse", "HEAD")
+    if content is None:
+        run_git(f.repo, "rm", "-q", path)
+    else:
+        (f.repo / path).write_bytes(content)
+        run_git(f.repo, "add", path)
+    run_git(f.repo, "commit", "-q", "-m", "a merge")
+    reread(f, before, run_git(f.repo, "rev-parse", "HEAD"))
+    assert offered(f) == {} and in_force(f) == ["python3", "check.py"] and len(refused(f)) == 1
+
+
+def test_a_read_that_cannot_run_does_not_fail_the_merge(build_flow, tmp_path):
+    f = build_flow
+    with f.c.app.state.flow.conn() as c:
+        sync.reread_commands(c, {"id": "demo", "repo_path": str(tmp_path / "gone")}, "a", "b")
+    assert offered(f) == {}
+
+
 def test_a_merged_task_that_changes_the_line_offers_it(build_flow):
     f = build_flow
     changed = project_text(f).replace(OLD, "test_command: python3  check.py -v")
-    _, gate = _to_merge_request(f, builder({"add.py": GOOD_ADD, PROJECT: changed}), outside=(PROJECT,))
+    tid = _to_merge_request(f, builder({"add.py": GOOD_ADD, PROJECT: changed}), outside=(PROJECT,))
+    gate = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     assert offered(f) == {}  # in the task's worktree only: not on main yet
     f.ok(f.decide(gate["id"]))
-    f.wait_task("T-1", "done")
+    f.wait_task(tid, "done")
     assert offered(f) == {"test": "python3  check.py -v"} and in_force(f) == ["python3", "check.py"]
     assert f.sql("SELECT id FROM audit_event WHERE action = 'command.adopted' AND id > (SELECT max(id) FROM"
                  " audit_event WHERE action = 'command.proposed')") == []
