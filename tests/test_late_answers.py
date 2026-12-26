@@ -3,6 +3,7 @@
 import threading
 from functools import partial
 
+import pytest
 from claude_agent_sdk import ResultMessage
 
 from moshpit import stops
@@ -385,3 +386,42 @@ def test_an_idle_lead_on_a_paused_seat_is_told_when_the_seat_is_back(build):
         told_once(f)
     finally:
         reset.set()
+
+
+def rewrite_decisions(f, change):
+    path = f.repo / ".moshpit" / "decisions.md"
+    path.write_bytes(change(path.read_bytes()))
+
+
+@pytest.mark.parametrize("points_at, told", [("{first}", "Port 9090"), ("{second}", "Port 9090"), ("D-99", "Port 9090")],
+                         ids=["two name each other", "one names itself", "the next is not there"])
+def test_a_broken_chain_of_replaced_answers_is_told_once_with_the_last_one_found(build, points_at, told):
+    f = build  # the file is the project's: a hand edit or a merge can leave any of these
+    answered(f, answer="Port 8080")
+    replace_answer(f, "Port 9090")
+    first, second = (d["id"] for d in sorted(f.get("/decisions").json()["items"], key=lambda d: int(d["id"][2:])))
+    target = points_at.format(first=first, second=second)
+    head = f"### {second}:".encode()
+
+    def point(text):
+        end = text.index(b"\n", text.index(head)) + 1  # under the newest entry's heading
+        rest = text[end:].split(b"\n### ", 1)
+        rest[0] = rest[0].rstrip(b"\n") + f"\n- Replaced by: {target}\n".encode()
+        return text[:end] + b"\n### ".join(rest)
+
+    rewrite_decisions(f, point)
+    lead_up(f)
+    told_once(f)
+    assert told in notices(f)[0] and rows(f, "could not tell the lead") == []
+
+
+@pytest.mark.parametrize("content", [b"", b"\xff\xfe"], ids=["no entry", "not text"])
+def test_a_decision_that_cannot_be_found_is_told_with_the_answer_of_the_question(build, content):
+    f = build
+    release = busy_lead(f)  # up already: a lead cannot start while the file is not text
+    answered(f, answer="Port 8080")
+    settled(f)
+    rewrite_decisions(f, lambda text: content)
+    release.set()
+    told_once(f)
+    assert "Port 8080" in notices(f)[0] and rows(f, "could not tell the lead") == []
