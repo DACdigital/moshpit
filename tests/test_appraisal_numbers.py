@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from moshpit import appraisal_numbers, run_time
 from tests.test_time_api import add, at, client, run, task  # noqa: F401  (client is a fixture)
 
@@ -43,6 +45,7 @@ def test_an_agents_figures_are_those_of_the_period_and_the_period_before_stands_
     review(client, "v2", "T-2", "changes", DAY + 100)
     review(client, "v3", "T-2", "approve", DAY + 400)
     run(client, "A-05.1", "A-05", DAY, DAY + 60, "T-2")
+    run(client, "A-07.1", "A-07", DAY + 70, DAY + 900, "T-2", "plan")
     add(client, "usage_record", uid="u1", run_id="A-05.1", ts=at(DAY), model="m", tokens_in=7, tokens_out=3,
         created_at=at(DAY))
     check(client, "r1", "T-2", "fail", DAY + 10)
@@ -56,6 +59,7 @@ def test_an_agents_figures_are_those_of_the_period_and_the_period_before_stands_
         "role_id": out["now"]["agents"]["A-05"]["role_id"], "tasks_done": 1, "median_task_seconds": 60,
         "reviewed_tasks": 1, "review_rounds": 2, "first_pass": 0, "test_runs": 2, "test_fail_rate": 0.5,
         "stuck": 1, "tokens_in": 7, "tokens_out": 3}
+    assert sorted(out["now"]["agents"]) == ["A-05", "A-07"]  # agents with nothing in the period are left out
     before = out["before"]["agents"]["A-05"]
     assert (before["tasks_done"], before["first_pass"], before["stuck"], before["test_fail_rate"]) == (1, 1, 1, None)
 
@@ -69,7 +73,7 @@ def test_the_whole_history_has_no_period_before(client):  # noqa: F811
 def test_agents_of_a_role_are_compared_per_task_size_only_with_three_tasks_each(client):  # noqa: F811
     client.db.execute("UPDATE agent SET role_id = 'builder' WHERE id IN ('A-05', 'A-06', 'A-07')")
     n = 0
-    for agent, sizes in (("A-05", (1, 1, 1, 2, 2, 2, 4)), ("A-06", (1, 1, 1, 3, 3, 5)), ("A-07", (1, 1))):
+    for agent, sizes in (("A-05", (1, 1, 1, 2, 2, 2, 4)), ("A-06", (1, 1, 1, 3, 3, 5, 0)), ("A-07", (1, 1))):  # 0: size not known
         for paths in sizes:
             n += 1
             done(client, f"T-{n}", agent, DAY + n, owns=[f"{p}.py" for p in range(paths)])
@@ -85,6 +89,7 @@ def test_the_evidence_lists_mistakes_and_good_work_with_ids_and_links(client):  
         {"severity": "major", "file": "a.py", "line": 3, "text": "no check"},
         {"severity": "nit", "file": "a.py", "line": 4, "text": "a name"}])
     review(client, "v2", "T-1", "changes", DAY + 200, summary="still no check")
+    review(client, "v6", "T-1", "approve", DAY + 450)  # not the first review: no first pass
     check(client, "r1", "T-1", "fail", DAY + 300)
     stuck(client, "AP-1", "A-05", DAY + 400)
     done(client, "T-2", "A-05", DAY + 600)
@@ -92,6 +97,14 @@ def test_the_evidence_lists_mistakes_and_good_work_with_ids_and_links(client):  
     check(client, "r2", "T-2", "pass", DAY + 560)
     done(client, "T-3", "A-05", 100)  # done and reviewed before the period
     review(client, "v4", "T-3", "approve", 90)
+    check(client, "r3", "T-2", "skipped", DAY + 570)
+    stuck(client, "AP-2", "A-05", 50)  # before the period
+    task(client, "T-4", "building")  # not done: its passing check is not finished work
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T-4'")
+    check(client, "r4", "T-4", "pass", DAY + 580)
+    task(client, "T-5")  # no builder: nothing to name
+    review(client, "v5", "T-5", "changes", DAY + 590, summary="whose?")
+    check(client, "r5", "T-5", "fail", DAY + 595)
     found = appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY)
     assert [(e["id"], e["good"], e["link"]) for e in found] == [
         ("finding:v1:0", False, "/p/demo/runs/A-07.1"),
@@ -106,9 +119,11 @@ def test_the_evidence_lists_mistakes_and_good_work_with_ids_and_links(client):  
     assert found[0]["text"] == "a.py:3: no check" and found[1]["text"] == "still no check"
 
 
-def test_a_stored_findings_list_in_a_wrong_form_is_left_out(client):  # noqa: F811
+@pytest.mark.parametrize("stored", ["not json", "{\"text\": \"x\"}", "[1, \"x\"]", "7"],
+                         ids=["no-json", "object", "not-objects", "number"])
+def test_a_stored_findings_list_in_a_wrong_form_gives_the_summary(client, stored):  # noqa: F811
     done(client, "T-1", "A-05", DAY + 500)
     add(client, "review", uid="v1", task_id="T-1", run_id=None, verdict="changes", summary="see above",
-        findings="not json", created_at=at(DAY + 100))
+        findings=stored, created_at=at(DAY + 100))
     found = appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY)
     assert [e["text"] for e in found] == ["see above"]
