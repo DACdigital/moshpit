@@ -282,6 +282,11 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
     # the app's own gate, as the server gives it to its runs: a lead's decision has the same effects as a person's
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), app.state.gate_client,
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
+    # and its lead hooks: a lead's crash reaches the lead agent (it starts no new one here: auto start is off), and the
+    # lead learns of a run that ended or worked
+    app.state.runs.lead_exit_hook = app.state.lead.on_lead_exit
+    app.state.runs.lead_gone_hook = app.state.lead.escalate_run_ended
+    app.state.runs.lead_worked_hook = app.state.lead.lead_worked
     app.state.flow.auto_review = auto_review
     app.state.flow.auto_merge_request = auto_merge_request  # tests ask for the merge themselves
     app.state.flow.feasibility_delay_s = 0.05

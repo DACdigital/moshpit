@@ -11,6 +11,7 @@ import pytest
 
 from moshpit import db
 from moshpit.events import append_run_event
+from tests.test_ui_card_buttons import HOLD_FONT_LIMIT
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import pump
 from tests.ui_server import serve
@@ -130,8 +131,11 @@ def open_chat_before_the_roles_arrive(browser, base_url):
     ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
     page = ctx.new_page()
     held = []
+    page.add_init_script(HOLD_FONT_LIMIT)  # the app's limit on its wait for the project runs when the test says so
     page.route(ROLES, held.append)
     page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+    page.wait_for_function("window.fontLimit.length > 0")
+    page.evaluate("window.fontLimit.forEach(run => run())")  # the page is drawn without waiting for the roles
     page.get_by_text("Earlier message 29").wait_for()
     until(lambda: held, "the roles request was held", observe=lambda: len(held), pump=pump(page))
     assert page.locator(f"{LOG} .rl").count() == 0, "the rows must still be without role tags"
@@ -416,6 +420,33 @@ def test_the_chat_opens_at_the_newest_message_when_the_messages_arrive_before_th
         finally:
             ctx.close()
     assert not above, f"{len(above)}/3 loads opened above the newest message, first: load {above[0][0]}, {above[0][1]} px up"
+
+
+@pytest.mark.parametrize("above, writing", [(0, False), (0, True), (300, False)],
+                         ids=["at the bottom", "at the bottom, writing", "reading above"])
+def test_a_chat_that_gets_lower_keeps_the_readers_place(browser, chat, above, writing):
+    """The chat is as high as the room under the top bar, which can take one more row at any time."""
+    ctx = browser.new_context(viewport=DESKTOP)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{chat[0]}/#/p/{DEMO_ID}/discovery")
+        page.get_by_text("Earlier message 29").wait_for()
+        page.locator(f"{LOG} .rl").first.wait_for()
+        page.evaluate("() => document.fonts.ready")
+        next_frames(page)
+        page.locator(LOG).evaluate("(e, up) => { e.scrollTop = e.scrollHeight - e.clientHeight - up }", above)
+        if writing:
+            page.get_by_role("textbox", name="Message").focus()
+        high = page.locator(LOG).evaluate("e => [e.clientHeight, e.scrollTop]")
+        page.locator(".top").evaluate("e => { e.style.minHeight = (e.offsetHeight + 90) + 'px' }")
+        page.wait_for_function("([sel, h]) => document.querySelector(sel).clientHeight < h", arg=[LOG, high[0]])
+        next_frames(page)
+        if above:
+            assert page.locator(LOG).evaluate("e => e.scrollTop") == high[1]
+        else:
+            assert gap_to_bottom(page) <= 1
+    finally:
+        ctx.close()
 
 
 def test_a_redraw_without_new_content_does_not_move_the_reader(browser, chat):
