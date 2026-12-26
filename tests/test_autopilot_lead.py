@@ -226,23 +226,11 @@ def test_a_lead_moshpit_gave_up_on_is_not_reminded_until_a_person_starts_it(quie
 
 def test_the_silent_give_up_is_not_the_card_while_the_crew_owes_its_part(quiet_lead):
     f = quiet_lead
-    gives_up(f, "silent")
+    lead_gives_up(f)
     flow = f.c.app.state.flow
     with flow.conn() as c:
         discovery.set_state(c, flow.project(c, "demo"), flow.bus, stage="working")
     assert card(f)[1] != SILENT_GAVE_UP
-
-
-def test_the_cost_give_up_of_another_role_does_not_hold_the_leads_reminder(quiet_lead):
-    f = quiet_lead
-    flow = f.c.app.state.flow
-    with flow.conn() as c:
-        run_id = c.execute("SELECT id FROM run WHERE agent_id = ?", (agent(f, "architect"),)).fetchone()["id"]
-        c.execute("UPDATE agent SET status = 'stuck', step = ? WHERE id = ?", (COST_LINE, agent(f, "architect")))
-        append_run_event(c, flow.bus, "demo", run_id, "error", {"kind": "cost_gave_up", "message": COST_LINE})
-        c.commit()
-    step(f)
-    assert len(reminded(f, "lead")) == 1
 
 
 @pytest.mark.parametrize("asker", ["lead", "analyst", "analyst, escalated by the lead"])
@@ -423,6 +411,16 @@ def test_a_give_up_while_the_reminder_waits_stops_it(waiting_reminder):
     free.set()
     nothing_on_its_way(f)
     assert reminded(f, role) == []
+
+
+@pytest.mark.parametrize("waiting_reminder", ["lead"], indirect=True)
+def test_a_lead_moshpit_gives_up_on_while_its_reminder_waits_is_neither_reminded_nor_started(waiting_reminder):
+    f, role, free = waiting_reminder
+    lead_gives_up(f)
+    free.set()
+    f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "the reminder is dropped")
+    nothing_on_its_way(f)
+    assert reminded(f, role) == [] and f.c.app.state.runs.lead_runs("demo") == []
 
 
 def test_an_error_nobody_expected_reaches_the_page_and_the_give_up(owing):

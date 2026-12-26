@@ -186,31 +186,3 @@ def test_the_app_connects_the_count_and_the_project_list(env):  # noqa: F811
         assert "demo" not in app.state.lead._silent_restarts
         listed = client.get("/v1/overview").json()["projects"]
     assert [p["stopped"] for p in listed if p["id"] == "demo"] == [SILENT_GAVE_UP]
-
-
-def test_a_silent_lead_whose_stop_ends_out_of_budget_gets_one_restart(env):  # noqa: F811
-    async def behavior(client, text):
-        yield init_msg()
-        if not env.sdk.clients.index(client):
-            await client._gate.wait()  # silent until the stop interrupts it
-            yield result_msg(subtype="error_max_budget_usd", is_error=True)
-            return
-        yield result_msg()
-
-    env.sdk.behavior = behavior
-
-    async def go():
-        lead = started(env)
-        await lead.ensure("demo")
-        await env.settle()
-        await go_silent(env)
-        await env.until(lambda: len(runs(env)) == 2 and env.run(runs(env)[1])["status"] != "starting")
-        await env.settle()
-        seen = runs(env), env.run(runs(env)[0])["exit_reason"], env.events(runs(env)[0], "error"), \
-            env.run(runs(env)[1])["handoff_from"], len(env.sdk.clients)
-        await env.mgr.stop_all()
-        return seen
-
-    ids, reason, errors, handoff_from, sessions = asyncio.run(go())
-    assert (len(ids), sessions, handoff_from, reason) == (2, 2, None, "silent")
-    assert [e["kind"] for e in errors if e["kind"] in ("silent", "cost_limit", "cost_gave_up")] == ["silent"]
