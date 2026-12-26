@@ -24,7 +24,7 @@ from moshpit.worktree import WorktreeManager
 
 MESSAGES = {
     "agent_repo": "the task folder or the project repo is not one that moshpit can read",
-    "no_sandbox": "there is no sandbox here, so the task folder cannot be read",
+    "no_sandbox": "the task folder cannot be read: moshpit cannot make a sandbox here (the Home page says why)",
     "bad_task_id": "the task id cannot name a branch",
     "no_task_branch": "no commit could be read on the task branch of the task folder",
     "too_large": "the task's history is larger than the import limit",
