@@ -2128,7 +2128,7 @@ class RunManager:
             return False
         if live.exit_reason or live.stopping or live.ending or live.paused or live.cut_by_person:
             return False
-        if live.entry.kills != self._kills or self.seat_paused(live.seat_key):
+        if live.entry.kills != self._kills:
             return False
         try:
             e = live.entry  # person=False: a stop or a pause holds the run whoever started it

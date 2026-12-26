@@ -72,6 +72,12 @@ def test_a_program_name_that_a_shell_reads_as_an_assignment_is_asked(store):
     assert not commands.runs_unasked(store, "p", "X=1 pytest")
 
 
+def test_a_word_a_shell_would_change_is_asked(store):
+    commands.set(store, "p", "test", ["echo", "$HOME"], by="po")
+    commands.note_repo(store, "p", "test", "echo $HOME", "x", None)
+    assert not commands.runs_unasked(store, "p", "echo $HOME")
+
+
 def test_a_command_the_repository_marks_unusable_is_asked(store):
     offered(store, "pytest -q")
     store.execute("UPDATE repo_command SET code = 'NO', reason = 'no' WHERE project_id = 'p'")
@@ -103,7 +109,7 @@ def test_a_removed_command_is_asked(store):
 
 # ---- a run -------------------------------------------------------------------------------------
 
-def calls(f, tool_input, before=None, early=None, first=()):
+def calls(f, tool_input, before=None, early=None, first=(), tool="Bash"):
     """A builder makes one Bash call, after `before` changed something under its live run. Returns (the box the answer
     lands in, the run's cards)."""
     answer, go, release = [], threading.Event(), threading.Event()
@@ -113,7 +119,7 @@ def calls(f, tool_input, before=None, early=None, first=()):
         await hold_open(go)
         for message in first:
             yield message
-        answer.append(await client.call_tool_gate("Bash", tool_input))
+        answer.append(await client.call_tool_gate(tool, tool_input))
         await hold_open(release)
         yield result_msg()
 
@@ -191,6 +197,11 @@ unreadable = written("UPDATE project_command SET argv = 'x' WHERE name = 'test'"
     {"first": (rate_limit_msg(status="rejected"),)}], ids=["interrupted", "check fails", "seat paused"])
 def test_a_cut_or_paused_run_and_a_failed_check_ask(build_flow, change):  # noqa: F811
     _, cards = calls(build_flow, {"command": LINE}, **change)
+    until(cards, "a card")
+
+
+def test_another_tool_with_the_same_text_raises_a_card(build_flow):  # noqa: F811
+    _, cards = calls(build_flow, {"command": LINE}, tool="Monitor")
     until(cards, "a card")
 
 
