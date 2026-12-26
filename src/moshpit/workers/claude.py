@@ -924,8 +924,8 @@ class ClaudeAdapter:
         if not data.get("loggedIn"):
             folder = env.get("CLAUDE_CONFIG_DIR")
             # the person's terminal can have another folder set: always set or unset it
-            start = f"CLAUDE_CONFIG_DIR={shlex.quote(folder)}" if folder else "env -u CLAUDE_CONFIG_DIR"
-            return AuthStatus(False, data.get("authMethod"), NOT_SIGNED_IN, f"{start} {shlex.quote(exe)} auth login")
+            setting = f"CLAUDE_CONFIG_DIR={shlex.quote(folder)}" if folder else "env -u CLAUDE_CONFIG_DIR"
+            return AuthStatus(False, data.get("authMethod"), NOT_SIGNED_IN, f"{setting} {shlex.quote(exe)} auth login")
         return AuthStatus(True, data.get("authMethod"), data.get("subscriptionType") or "")
 
     async def usage(self, seat: Seat | None, timeout_s: float = 30.0) -> dict | None:
