@@ -7,6 +7,7 @@ import threading
 import urllib.request
 
 import pytest
+import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 
@@ -83,3 +84,17 @@ def test_a_server_kept_busy_by_a_connection_fails_its_owner_and_is_stopped():
         reader.sendall(b"GET /stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
         assert reader.recv(10)
     assert asyncio.run(seven()) == 7  # no server is left for the check in conftest to find
+
+
+def test_a_server_that_is_only_slow_to_stop_is_a_warning(monkeypatch):
+    real = uvicorn.Server.shutdown
+
+    async def slow(self, sockets=None):  # ends only once it is forced, with no connection open
+        while not self.force_exit:
+            await asyncio.sleep(0.01)
+        await real(self, sockets)
+
+    monkeypatch.setattr(uvicorn.Server, "shutdown", slow)
+    said = r"did not stop within 1 s and was then forced to: .* 0 connections were open, in .*only_slow"
+    with pytest.warns(UserWarning, match=said), serve(FastAPI(), join_timeout=1):
+        pass
