@@ -598,3 +598,9 @@ CREATE TABLE IF NOT EXISTS run_time (
   kind TEXT NOT NULL,
   PRIMARY KEY (project_id, run_id, started)
 );
+
+-- Time statistics (schema 38): when the server did not run although it was started (the computer slept).
+CREATE TABLE IF NOT EXISTS server_gap (
+  started TEXT NOT NULL,
+  ended TEXT NOT NULL
+);

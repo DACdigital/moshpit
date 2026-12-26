@@ -100,6 +100,7 @@ export default function Time() {
             </table>
             <p className="sub">{TASK_NOTE}</p>
             <p className="sub">Thinking, commands and tests are worked out from the times of run events, not measured.</p>
+            <p className="sub">Not known: background or unfinished commands, and long silences that could be work, a wait or sleep.</p>
           </div>
         )}
       </Guard>

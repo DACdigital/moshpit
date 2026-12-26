@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from datetime import UTC, datetime
 
 from moshpit import commands, run_time
 
@@ -53,11 +54,22 @@ def store(conn: sqlite3.Connection, pid: str, run_id: str) -> None:
     segments = run_time.split(
         run["started_at"], run["ended_at"], events, _waits(conn, pid, run_id), _pauses(conn, pid),
         project_commands=_commands(conn, pid),
-        cut_by_restart=run["exit_reason"] == "interrupted")  # only the next start of the server writes this reason
+        cut_by_restart=run["exit_reason"] == "interrupted",  # only the next start of the server writes this reason
+        gaps=[(g["started"], g["ended"]) for g in conn.execute("SELECT started, ended FROM server_gap")])
     conn.execute("DELETE FROM run_time WHERE project_id = ? AND run_id = ?", (pid, run_id))
     conn.executemany("INSERT INTO run_time (project_id, run_id, started, ended, kind) VALUES (?,?,?,?,?)",
                      [(pid, run_id, *s) for s in segments])
     conn.commit()
+
+
+def record_gap(conn: sqlite3.Connection, since: float, until: float) -> None:
+    """Keep that the server did not run from `since` to `until`, and split again the runs that ended after it began:
+    one of them may have been stored before the gap was seen."""
+    since_at, until_at = (datetime.fromtimestamp(t, UTC).isoformat() for t in (since, until))
+    conn.execute("INSERT INTO server_gap (started, ended) VALUES (?,?)", (since_at, until_at))
+    conn.commit()
+    for r in conn.execute("SELECT DISTINCT project_id, run_id FROM run_time WHERE ended > ?", (int(since),)).fetchall():
+        store(conn, r["project_id"], r["run_id"])
 
 
 def fill_missing(conn: sqlite3.Connection, pid: str) -> None:

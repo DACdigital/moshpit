@@ -69,7 +69,9 @@ def _agent_row(c: sqlite3.Connection, pid: str, a: sqlite3.Row) -> dict:
                 " WHERE r.project_id = ? AND r.agent_id = ?")
     cost = micro / 1_000_000
 
-    spans = [_minutes(r["started_at"], r["ended_at"]) for r in c.execute(
+    gaps = [(g["started"], g["ended"]) for g in c.execute("SELECT started, ended FROM server_gap")]
+    spans = [_minutes(r["started_at"], r["ended_at"]) - sum(
+        max(0.0, _minutes(max(r["started_at"], a), min(r["ended_at"], b))) for a, b in gaps) for r in c.execute(
         "SELECT started_at, ended_at FROM run WHERE project_id = ? AND agent_id = ? AND ended_at IS NOT NULL",
         (pid, aid))]
     return {
