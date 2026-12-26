@@ -2953,13 +2953,18 @@ class RunManager:
             c.commit()
         if task:
             with self._db() as c:
-                repo = c.execute("SELECT repo_path FROM project WHERE id = ?", (live.project_id,)).fetchone()[0]
+                project = dict(c.execute("SELECT * FROM project WHERE id = ?", (live.project_id,)).fetchone())
+                repo = project["repo_path"]
             if task["status"] in ("ready", "building"):  # a builder: the one prompt, with the findings from the db
                 with self._db() as c:
                     prompt = builder_prompt(c, task, None, decisions_block(repo), handoff=note,
                                             team_notes=live.team_notes[0])
             else:  # a reviewer
                 prompt = build_prompt(task, note, decisions_block(repo))
+                if self.flow:
+                    with self._db() as c:
+                        told = self.flow.review_results(c, project, task)
+                    prompt += f"\n\n{told}" if told else ""
         elif live.lead:  # the lead: a fresh digest plus its own note
             with self._db() as c:
                 prompt = lead_prompt(c, live.project_id, note, self.data_dir)

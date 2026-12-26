@@ -37,6 +37,7 @@ def review(t, look=lambda cwd: None):
         if text.startswith("Review"):
             await tools.review_report("approve", "fine", [])
 
+    t.checks()  # an approval needs passing results for the commit
     t.f.script.on["reviewer"] = reviewer
     run = t.f.c.portal.call(t.flow.start_review, "demo", t.id)["id"]
     t.f.until(lambda: seen and ended(t, run), "the review ran")

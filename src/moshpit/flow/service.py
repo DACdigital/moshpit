@@ -2394,6 +2394,13 @@ class FlowService:
         with self.conn() as c:
             return (acceptance.get_set(c, pid, item) or {}).get("status") == "writing"
 
+    def review_results(self, c, project: dict, task: dict, head: str | None = None) -> str:
+        """What the reviewer of a task with its own folder is told of the checks. Empty for any other task."""
+        if not takeover.has_own_folder(project, task["id"]):
+            return ""
+        head = head or branch_sha(project["repo_path"], task["branch"])
+        return checks.for_reviewer(c, project["id"], task["id"], head)
+
     async def start_review(self, pid: str, tid: str) -> dict:
         """Start the reviewer agent on the task branch (it reads the diff and may run tests)."""
         with self.conn() as c:
@@ -2412,6 +2419,7 @@ class FlowService:
             summary = ", ".join(f"{k}: {v['outcome']}" for k, v in res.items()) or "no check results"
             # Ids, not names: a tag an agent makes can shadow a bare branch name. The prompt names the same ids.
             main_sha, head_sha = branch_sha(p["repo_path"], p["main_branch"]), branch_sha(p["repo_path"], t["branch"])
+            results = self.review_results(c, p, t, head_sha) or f"Checks: {summary}.\n"
             spec = f"Spec: .moshpit/specs/{t['item_id']}.md\n" if t["item_id"] else ""
             if t["item_id"]:  # the spec as approved on main now; the branch may hold an older copy
                 rel = f".moshpit/specs/{t['item_id']}.md"
@@ -2432,7 +2440,7 @@ class FlowService:
         main_map = codemap.code_map(p["repo_path"], main_sha)
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
-                  f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n\n"
+                  f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}{results}\n"
                   + (f"This task's scope: {desc}\n" if desc else "")
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
@@ -2487,6 +2495,11 @@ class FlowService:
             raise ValueError("rework needs verdict changes")
         with self.conn() as c:  # each file outside the task's owns gets its own verdict
             p, t = self.project(c, pid), tasks.get(c, pid, tid)
+            if verdict == "approve" and takeover.has_own_folder(p, tid):  # its reviewer runs nothing
+                passed, why = checks.passing(c, p, t)
+                if not passed:
+                    raise ValueError(f"you cannot approve: {why}. Say so in your answer and stop: a person runs the "
+                                     "checks and starts the review again")
         owns = json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or []
         if t.get("branch"):
             outside = hygiene.outside_owns(p["repo_path"], branch_sha(p["repo_path"], p["main_branch"]),
