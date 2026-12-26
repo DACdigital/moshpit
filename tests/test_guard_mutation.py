@@ -182,6 +182,96 @@ def test_over_the_mutant_cap_the_rest_is_named_and_the_run_is_not_a_pass(repo, c
     assert "need a look by hand" in out and "CI does not" not in out  # CI runs this check itself
 
 
+def test_the_parts_take_each_guard_once_and_one_survivor_makes_its_part_red(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+
+    first, second = check(repo, capsys, "--part", "1/2"), check(repo, capsys, "--part", "2/2")
+
+    assert first[0] == 0 and [ln.split()[2] for ln in lines_of(first[1], "caught")] == ["src/calc.py:2"], first[1]
+    assert not lines_of(first[1], "SURVIVED"), first[1]
+    assert second[0] == 1 and [ln.split()[2] for ln in lines_of(second[1], "SURVIVED")] == ["src/calc.py:8"], second[1]
+    assert not lines_of(second[1], "caught"), second[1]
+
+
+@pytest.mark.parametrize("value", ["0/2", "3/2", "1", "a/b", "1/0"])
+def test_a_part_that_does_not_exist_is_an_error_and_not_a_pass(repo, capsys, value):
+    commit(repo, {"src/calc.py": ONE_GUARD})
+
+    code, out = check(repo, capsys, "--part", value)
+
+    assert code == 2 and "PASS" not in out, out
+
+
+NESTED = (
+    "class Ledger:\n"                                   # 1
+    "    def _check(self, n):\n"                        # 2
+    "        if n < 0:\n"                               # 3
+    "            raise ValueError\n"                    # 4
+    "\n"
+    "    def _add(self, n):\n"
+    "        self._check(n)\n"
+    "\n"
+    "    def post(self, n):\n"
+    "        self._add(n)\n"
+    "\n"
+    "    def other(self):\n"
+    "        pass\n"
+)
+
+
+def test_a_private_function_is_named_with_those_that_lead_to_it():
+    assert guard_mutation.names_near(NESTED, 3) == {"Ledger", "_check", "_add", "post"}
+
+
+def test_a_dunder_method_is_named_by_its_class_alone():
+    source = "class Ledger:\n    def __init__(self, n):\n        assert n\n"
+
+    assert guard_mutation.names_near(source, 3) == {"Ledger"}
+
+
+FILES = {"both": "Ledger().post(1)", "none": "reposted()", "often": "post(); post()", "once": "post()", "spare": "x",
+         "zlate": "post()"}
+
+
+@pytest.mark.parametrize(("cap", "names", "expected"), [
+    (3, {"post", "Ledger"}, ["both", "often", "once"]),
+    (3, {"Ledger"}, ["both", "none", "often"]),
+    (6, {"reposted"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (7, {"reposted"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (3, {"nowhere"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (3, set(), ["both", "none", "often", "once", "spare", "zlate"]),
+], ids=["ranked and cut", "few name it: filled up to the cap", "as many as the cap", "fewer than the cap",
+        "no file mentions any", "no name"])
+def test_only_a_wide_list_is_cut_and_those_that_mention_the_guard_come_first(monkeypatch, cap, names, expected):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
+
+    assert guard_mutation.narrow(sorted(FILES), names, FILES.__getitem__) == expected
+
+
+@pytest.mark.parametrize(("cap", "exempt", "word", "code"), [
+    (1, False, "not checked (files left out)", 3),
+    (1, True, "exempt", 0),
+    (2, False, "SURVIVED", 1),
+], ids=["cut", "cut and exempt", "every file ran"])
+def test_a_guard_is_not_called_survived_while_files_were_left_out(repo, capsys, monkeypatch, cap, exempt, word, code):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
+    idle = "from calc import div\n\n\ndef test_{0}():\n    assert div(4, 2) == 2\n"
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_one.py": idle.format("one"),
+                  "tests/test_two.py": idle.format("two")})
+    run_git(repo, "branch", "-f", "main", "HEAD")  # the tests are not the branch's own
+    run_git(repo, "rm", "-q", "tests/test_calc.py")
+    commit(repo, {"src/calc.py": ONE_GUARD.replace('"b is zero"', '"zero"')})
+    body = 'guard-mutation exempt: src/calc.py: if b == 0: raise ValueError("zero"): reason' if exempt else None
+
+    got, out = check(repo, capsys, body=body)
+
+    line, = lines_of(out, word)
+    assert got == code and ("1 of the 2 further test files" in line) is (word.startswith("not")), out
+    if word.startswith("not"):
+        assert "name that test in the exemption line" in line
+        assert "guard-mutation exempt: <file>: <guard text>: <reason>" in lines_of(out, "INCOMPLETE")[0]
+
+
 def test_without_time_left_nothing_runs_and_every_guard_is_named(repo, capsys):
     commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
     code, out = check(repo, capsys, "--max-seconds", "0")

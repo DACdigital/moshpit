@@ -21,7 +21,9 @@ from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
 from moshpit.gates.engine import Decision, decide_mode, load_policy
 from moshpit.gates.errors import GateError
-from moshpit.gates.routing import classify, is_crew_question, known_kind, settle_prompt, settle_question
+from moshpit.gates.proposals import why_for_the_human
+from moshpit.gates.routing import (classify, is_crew_question, known_kind, settle_prompt, settle_proposal,
+                                    settle_question)
 from moshpit.gitsafe import host_env, no_programs
 from moshpit.safe_read import write_bytes_under
 
@@ -293,6 +295,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
     payload.pop("lead_rounds", None)  # moshpit's count, see lead_rejects
     payload.pop("lead_note", None)
     payload.pop("round", None)
+    payload.pop("for_person", None)  # set when the lead's acceptance was passed to the human
     crew_question = is_crew_question(gate, payload)
     if crew_question:  # every crew question is classified: no kind, or one we do not know, is "not classified"
         payload["kind"] = known_kind(payload.get("kind"))
@@ -315,6 +318,11 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
             payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected {what} {count} times")
     if human_only(gate, payload):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
+    if gate == "proposal":
+        decision, why = settle_proposal(conn, project_id, decision, role=role, lead_role=policy.lead_role,
+                                        autonomy=autonomy)
+        if why:
+            payload["human_reason"] = why
     if crew_question:
         decision, why = settle_question(conn, project_id, decision, kind=payload["kind"], role=role,
                                         lead_role=policy.lead_role, autonomy=autonomy)
@@ -548,7 +556,7 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
 
 
 def human_only(gate: str, payload: dict) -> bool:
-    """Proposals, new dependencies (D-29), blocking PO questions, a design or Discovery gate after the lead's rejections, a merge that changes the project's own setup
+    """A proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or Discovery gate after the lead's rejections, a merge that changes the project's own setup
     (merge_guard.config_changes) and a merge that went through the mobile check always go to the human (the PO),
     whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile check pass comes from code
     the agent wrote and can be forged, so it is never the final approval.)
@@ -561,7 +569,7 @@ def human_only(gate: str, payload: dict) -> bool:
         return classify(payload["kind"]).to_human
     if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt)
         return bool((payload.get("prompt") or {}).get("human"))
-    return (gate in ("proposal", "dependency") or (gate == "question" and bool(payload.get("blocking")))
+    return (gate == "dependency" or (gate == "proposal" and bool(payload.get("for_person"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
             or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS)
                                      or bool(payload.get("reopened")) and payload.get("lead_may") is not True)))
@@ -602,7 +610,8 @@ def _announce_decided(conn, bus, a: dict, effects: Callable[[dict], None] | None
 
 def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, outcome: str, *,
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
-           reason: str | None = None, effects: Callable[[dict], None] | None = None) -> dict:
+           reason: str | None = None, effects: Callable[[dict], None] | None = None,
+           inside_scope: bool | None = None, to_person: bool = False) -> dict:
     """`effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
     reloads on that event reads the result, for example the recorded decisions. outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
     (an outside agent through the control MCP; the caller checks `mcp_can_decide`; `reason` is required)."""
@@ -625,6 +634,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"]):
         raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} is always the human's call; "
                         "only a human can decide it")
+    if decider_kind == "mcp" and outcome != "withdraw" and a["gate"] == "proposal":
+        raise GateError(403, "HUMAN_ONLY", "a proposal is decided in the moshpit UI or by the lead agent")
     if decider_kind == "mcp" and outcome != "withdraw" and is_prompt_change(a):
         raise GateError(403, "HUMAN_ONLY", "a prompt change is decided in the moshpit UI or by the lead agent")
     if decider_kind == "lead":
@@ -640,6 +651,17 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     if outcome == "approve" and is_crew_question(a["gate"], a["payload"]):
         raise GateError(422, "ANSWER_OR_REJECT", "This is a question. Answer it with moshpit_answer."
                         if decider_kind == "lead" else "This is a question: answer it or reject it.")
+    if decider_kind == "lead" and outcome == "approve" and a["gate"] == "proposal":
+        if inside_scope is None:
+            raise GateError(422, "SCOPE_REQUIRED", "say inside_scope: true if this stays inside the agreed scope and "
+                            "cost and changes no earlier decision of the person, else false")
+        why = why_for_the_human(a["payload"], inside_scope=inside_scope)
+        if why and not to_person:  # the lead chooses knowingly: a harmless word must not call a person by chance
+            raise GateError(409, "GOES_TO_A_PERSON", f"This would go to a person, because {why}. Turn it down with a "
+                            "reason, or send it again with to_person true.")
+        if why or to_person:
+            return escalate(conn, bus, project_id, approval_id, decider_id=decider_id, for_person=why,
+                            note=f"The lead would accept it (inside_scope {str(inside_scope).lower()}): {note}")
     if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
         stage, gap = _verdict_gap(conn, project_id)
         # before Discovery starts there is no verdict to wait for: an agent's decision is not refused there
@@ -657,6 +679,7 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
     actor = _actor(decider_kind, decider_id)
     audit.record(conn, project_id, f"{status} approval", "approval", approval_id,
                  {"decider_kind": decider_kind, "note": note,
+                  **({"inside_scope": inside_scope} if a["gate"] == "proposal" and inside_scope is not None else {}),
                   **({"reason": reason} if decider_kind == "mcp" else {})}, **actor)
     a = get(conn, project_id, approval_id)
     with audit.approved(decider_kind, decider_id):
@@ -844,17 +867,24 @@ def take_over(conn, bus, project_id: str, approval_id: str, *, decider_id: str) 
     return new
 
 
-def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, note: str) -> dict:
-    """The lead agent declines to decide. In autonomous mode the task is parked as stuck."""
+def escalate(conn, bus, project_id: str, approval_id: str, *, decider_id: str, note: str,
+             for_person: str | None = None) -> dict:
+    """The lead agent declines to decide. In autonomous mode the task is parked as stuck. `for_person` is moshpit's
+    own reason that only the human may decide it from now on."""
     a = get(conn, project_id, approval_id)
     _check_open(conn, bus, a)
     _check_lead(conn, a, decider_id)
     if not (note or "").strip():
         raise GateError(422, "NOTE_REQUIRED", "an escalation needs the lead's recommendation")
+    if a["gate"] == "proposal":  # once the lead passed it on, a change of the mode does not give it back
+        for_person = for_person or "the lead passed it on"
     if not _update_if(conn, project_id, approval_id, {"status": "open", "mode": "lead"}, mode="human", escalated=1,
-                      decision_note=note):
+                      decision_note=note,
+                      **({"payload": db.dumps({**a["payload"], "for_person": True, "human_reason": for_person})}
+                         if for_person else {})):
         raise _too_late(approval_id)
-    audit.record(conn, project_id, "escalated approval", "approval", approval_id, {"note": note},
+    audit.record(conn, project_id, "escalated approval", "approval", approval_id,
+                 {"note": note, **({"reason": for_person} if for_person else {})},
                  actor_type="agent", actor_id=decider_id)
     _, autonomy = load_policy(conn, project_id)
     parked = None
@@ -883,6 +913,8 @@ def escalate_unanswered(conn, bus, project_id: str, approval_id: str, reason: st
     twice. Returns the row, or None when it was left alone. This function owns the transaction: it commits on
     success and rolls back when there was nothing to write."""
     a = get(conn, project_id, approval_id)
+    if a["gate"] == "proposal":  # the page says who did not answer
+        reason = reason.replace("the lead did", "the lead agent did").replace(" min", " minutes")
     payload = {**_payload(a), "human_reason": reason}  # only moshpit says why the human is needed
     cur = conn.execute("UPDATE approval SET mode = 'human', escalated = 1, payload = ?"
                        " WHERE project_id = ? AND id = ? AND status = 'open' AND mode = 'lead' AND escalated = 0",

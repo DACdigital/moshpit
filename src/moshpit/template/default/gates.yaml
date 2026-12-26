@@ -9,7 +9,7 @@ gates:
   stuck: { mode: human }
   role: { mode: human }       # prompt changes too; auto also applies the lead's for other agents, nobody looks first
   question: { mode: human }   # PO questions; blocking ones always go to the human
-  proposal: { mode: human }   # advisor proposals; always the human (the PO)
+  proposal: { mode: human }   # advisor proposals: the human (the PO); in autonomous mode the lead first
   risky:
     default: human
     actions:
