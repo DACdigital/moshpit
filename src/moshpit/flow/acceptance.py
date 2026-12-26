@@ -683,9 +683,9 @@ def person_needed(conn, project: dict) -> dict | None:
         if why := _not_written_why(conn, pid, item):
             row = latest_row(conn, pid, item)
             gave_up = row["action"] != PO_WAITS
-            error = _last_error(conn, pid, item) if gave_up else None
+            last = _last_error(conn, pid, item) if gave_up else None
             return {"title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
-                    "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {error}. ' if error else ''}"
+                    "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {last}. ' if last else ''}"
                               f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
     return None
 
