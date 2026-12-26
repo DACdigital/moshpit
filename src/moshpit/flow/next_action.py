@@ -133,7 +133,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
               for r in conn.execute("SELECT * FROM phase WHERE project_id = ? ORDER BY position", (pid,))]
     progress = next((x["progress"] for x in phases if x["id"] == phase), {"done": 0, "total": 0, "label": ""})
 
-    from moshpit.lead import silent_give_up_line  # not at import time: lead imports the flow
+    from moshpit.lead import give_up_line  # not at import time: lead imports the flow
 
     open_ap = [dict(r) | {"payload": json.loads(r["payload"] or "{}")} for r in conn.execute(
         "SELECT * FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'human' ORDER BY rowid", (pid,))]
@@ -237,7 +237,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if proposals:
             return act("approve", f"Decide {_plural(len(proposals), 'proposal', 'proposals')}",
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
-        if (gave_up := silent_give_up_line(conn, pid, mgr)) and conn.execute(  # what waits for the lead is not decided
+        if (gave_up := give_up_line(conn, pid, mgr)) and conn.execute(  # what waits for the lead is not decided
                 "SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead'", (pid,)).fetchone():
             return act("stuck", "The lead stopped. Start the lead.", gave_up, "home", "Open")
         if auto:
@@ -361,14 +361,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             # supervised now, after the lead's last reject: the crew got no note
             if autopilot.rejected_out(conn, pid) and (why := _gave_up(conn, pid, phase)):
                 return act("stuck", "moshpit stopped trying", why, "discovery", "Open")
-            if st["stage"] == "verdict" and (gave_up := silent_give_up_line(conn, pid, mgr)):
+            if st["stage"] == "verdict" and (gave_up := give_up_line(conn, pid, mgr)):
                 return act("stuck", "The lead stopped. Start the lead.", gave_up, "home", "Open")
             n = discovery_next.for_project(conn, p, mgr)
             if n["actor"] == "human":
                 return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")
             return act("wait", n["text"], "You will see a card here when the crew needs you.", "discovery", "Open",
                        waiting_on="agents")
-        if gave_up := silent_give_up_line(conn, pid, mgr):
+        if gave_up := give_up_line(conn, pid, mgr):
             return act("stuck", "The lead stopped. Start the lead.", gave_up, "home", "Open")
         if stale:  # never "All quiet" while a run waits for a stop
             agent = sorted(stale)[0]

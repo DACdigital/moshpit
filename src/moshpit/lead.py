@@ -48,22 +48,32 @@ STILL_OPEN = "Still open, you have not decided it. "
 
 SILENT_GAVE_UP = ("The lead stopped: it showed no sign of life again and again, so moshpit did not start it again. "
                   "Press Start the lead on the project page.")
+CRASHED_GAVE_UP = ("The lead stopped: its run failed again and again, so moshpit did not start it again. "
+                   "Press Start the lead on the project page.")
 
 
 def silent_give_up_line(conn: sqlite3.Connection, project_id: str, mgr: RunManager | None = None) -> str | None:
-    """What to tell the person while moshpit has given up on a silent lead and no lead run came after, else None.
+    """`give_up_line` for a silent lead only: nothing starts such a lead again but a person."""
+    line = give_up_line(conn, project_id, mgr)
+    return line if line == SILENT_GAVE_UP else None
+
+
+def give_up_line(conn: sqlite3.Connection, project_id: str, mgr: RunManager | None = None) -> str | None:
+    """What to tell the person while moshpit has given up restarting the lead and no lead run came after, else None.
     With `mgr`, a lead start that still waits ends the give-up too."""
     if mgr is not None and mgr.lead_coming(project_id):
         return None
     r = conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'gave up restarting lead'"
                      " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
-    if not r or json.loads(r["detail"]).get("reason") != "silent":
+    if not r:
         return None
     later = conn.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                          " JOIN project p ON p.id = r.project_id WHERE r.project_id = ? AND a.role_id = p.lead_role"
                          " AND r.rowid > (SELECT rowid FROM run WHERE project_id = r.project_id AND id = ?)",
                          (project_id, r["object_id"])).fetchone()
-    return None if later else SILENT_GAVE_UP
+    if later:
+        return None
+    return SILENT_GAVE_UP if json.loads(r["detail"]).get("reason") == "silent" else CRASHED_GAVE_UP
 
 
 class LeadAgent:
