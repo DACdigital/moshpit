@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 
 from moshpit import userconfig
 from moshpit.gates.engine import STRICTNESS
+from moshpit import safe_yaml
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import check_worktree_dir
 
@@ -400,9 +401,9 @@ class Definition(BaseModel):
 
 def _parse_yaml_text(name: str, text: str) -> dict:
     try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        raise LoadError([f"{name}: invalid YAML: {e}"]) from e
+        data = safe_yaml.read(text)
+    except safe_yaml.Unreadable as e:
+        raise LoadError([f"{name}: invalid YAML: {e.message}"]) from None
     if not isinstance(data, dict):
         raise LoadError([f"{name}: expected a mapping at the top level"])
     return data
@@ -431,9 +432,9 @@ def _read_front_matter(path: Path, texts: dict[str, str] | None = None) -> tuple
     if len(parts) < 3:
         raise LoadError([f"{path.parent.name}/{path.name}: front matter is not closed with ---"])
     try:
-        meta = yaml.safe_load(parts[1]) or {}
-    except yaml.YAMLError as e:
-        raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e
+        meta = safe_yaml.read(parts[1]) or {}
+    except safe_yaml.Unreadable as e:
+        raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e.message}"]) from None
     if not isinstance(meta, dict):
         raise LoadError([f"{path.parent.name}/{path.name}: front matter must be a mapping"])
     return meta, parts[2].strip()

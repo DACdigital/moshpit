@@ -66,6 +66,7 @@ def test_a_merge_request_that_failed_sends_the_task_back_with_no_order_to_rebase
     flow._open_merge_gate.return_value = None
     flow.request_merge.side_effect = GateError(409, code, message)
     flow._send_back = AsyncMock()
+    flow._wait_for_keys = AsyncMock()
 
     asyncio.run(FlowService._auto_merge_request(flow, "demo", "T-1"))
 
