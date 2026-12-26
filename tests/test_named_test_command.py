@@ -3,9 +3,9 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import commands, db
+from moshpit import audit, commands, db
 from moshpit.api import create_app
-from moshpit.flow import testline
+from moshpit.flow import retry, testline
 from moshpit.template import write_template
 from tests.conftest import run_git
 from tests.test_command_routes import LOCAL, OWN
@@ -145,3 +145,44 @@ def test_only_the_moshpit_page_can_accept(app):
     before = state(app)
     r = app.post(ADOPT, json={"name": "test", "sha256": pending(app)["test"]["sha256"]})
     assert r.status_code == 403 and accepted(app) is None and state(app) == before
+
+
+def test_a_line_from_the_project_file_is_accepted_without_a_new_commit(app):
+    (app.repo / PROJECT).write_text((app.repo / PROJECT).read_text() + "test_command: python3 one.py\n")
+    run_git(app.repo, "commit", "-q", "-am", "a command")
+    assert app.post("/v1/projects/demo/sync").status_code == 200
+    before = state(app)
+    r = click(app, pending(app)["test"]["sha256"], line="python3 other.py")  # no line can be typed over a file's
+    assert r.status_code == 200, r.text
+    assert accepted(app) == ["python3", "one.py"] and state(app) == before
+
+
+def test_a_project_file_the_line_cannot_be_added_to_is_left_alone(app):
+    (app.repo / PROJECT).write_text((app.repo / PROJECT).read_text() + "test_command: |\n  make\n")
+    run_git(app.repo, "commit", "-q", "-am", "a block")
+    name(app, "python3 one.py")
+    before = state(app)
+    r = click(app, pending(app)["test"]["sha256"])
+    assert r.json()["error"]["code"] == "PROJECT_FILE_UNREADABLE", r.text
+    assert accepted(app) is None and state(app) == before
+
+
+def test_the_architect_is_told_when_the_name_is_refused(app):
+    said = app.portal.call(app.app.state.flow.doc_update, "demo", "A-03", "architecture", "decisions", "Python.", True,
+                           "python3 a.py\nrm x")
+    assert "refused" in said and pending(app) == {}
+
+
+@pytest.mark.parametrize("code, waits", [("NO_TEST_COMMAND", True), ("COMMAND_NOT_ACCEPTED", True),
+                                         ("TEST_FAILURES", False)])
+def test_only_a_task_stuck_for_the_command_goes_on_after_the_accept(app, code, waits):
+    c = conn(app)
+    c.execute("INSERT INTO task (project_id, id, uid, phase_id, title, status, status_before_stuck, branch, created_by,"
+              " created_at) VALUES ('demo', 'T-1', 'u1', (SELECT id FROM phase LIMIT 1), 't', 'stuck', 'review', 'b',"
+              " 'x', 't')")
+    audit.record(c, "demo", "changed task status", "task", "T-1", {"to": "stuck", "via": retry.VIA},
+                 actor_type="moshpit", actor_id="moshpit")
+    audit.record(c, "demo", "review step failed", "task", "T-1", {"code": code}, actor_type="moshpit",
+                 actor_id="moshpit")
+    assert retry.stuck_for_no_command(c, "demo", "T-1") is waits
+    c.close()

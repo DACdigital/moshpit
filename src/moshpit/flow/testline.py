@@ -54,7 +54,6 @@ def accept(conn: sqlite3.Connection, project: dict, sha256: str, line: str | Non
         raise commands.CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
                                     "reload the project commands and review the new text")
     text = _one_line(line or "") or offered
-    commands.offer(text)  # refuses what cannot be a command, before anything is written
     if text != offered:  # the store first: what it refuses is refused before the file changes
         own = commands.propose(conn, pid, "test", text, PROJECT_FILE, None, commands.ARCHITECT, actor_type="human",
                                actor_id=by)
