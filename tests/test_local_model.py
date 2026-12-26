@@ -178,7 +178,7 @@ def test_a_broken_config_refuses_every_start_clearly_seat_and_local(tmp_path, re
     env.close()
 
 
-def test_a_queued_local_agent_fails_visibly_when_the_config_breaks_before_the_launch(tmp_path, repo, monkeypatch):
+def test_a_queued_local_agent_stays_queued_when_the_file_breaks_before_the_launch(tmp_path, repo, monkeypatch):
     env = Env(tmp_path, repo, monkeypatch)
     write_cfg(tmp_path / "data", {"box": BOX})
     set_model(env.conn, "A-05", "local:box/qwen")
@@ -193,10 +193,8 @@ def test_a_queued_local_agent_fails_visibly_when_the_config_breaks_before_the_la
         await env.mgr._drain()
 
     run(go())
-    agent = env.conn.execute("SELECT status, step FROM agent WHERE project_id = 'demo' AND id = 'A-05'").fetchone()
-    assert agent["status"] == "failed" and "integrations.yaml" in agent["step"]
-    row = env.conn.execute("SELECT status, exit_reason FROM run WHERE project_id = 'demo' AND agent_id = 'A-05'").fetchone()
-    assert row["status"] == "failed" and not env.mgr.queued()
+    assert [e["agent_id"] for e in env.mgr.queued()] == ["A-05"] and not env.sdk.clients
+    assert not env.conn.execute("SELECT 1 FROM run WHERE project_id = 'demo' AND status = 'failed'").fetchone()
     env.close()
 
 

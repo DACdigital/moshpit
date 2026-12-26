@@ -15,6 +15,7 @@ export default function Home() {
         <Link to="/new" className="btn btn-go"><Icon name="plus" />New project</Link>
       </PageHead>
       {overviewError && <ErrorBox error={overviewError} what="Could not load projects." />}
+      {overview?.settings_problem && <div className="errbox" role="alert" style={{ marginBottom: 14 }}><Icon name="alert" /><div>{overview.settings_problem}</div></div>}
       {overviewLoading && !overview && <Loading />}
       {fallback && <div className="note" style={{ marginBottom: 14 }}>The backend has no overview endpoint yet, so progress and next actions are simplified.</div>}
       {overview && list.length === 0 && (

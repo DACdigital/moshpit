@@ -128,7 +128,7 @@ def _trust_host(pid: str, db_path: Path) -> int:
     except config.ConfigError:
         return _no(f"{config.FILE} cannot be read")
     except mirror.MirrorUnavailable as e:
-        return _no(mirror.MESSAGES[e.category])
+        return _no(e.message)
     except sqlite3.Error:  # its text can name the file
         return _no("the moshpit database cannot be read or written")
     except KeyboardInterrupt:  # Ctrl-C outside a prompt, before or after the write: no traceback
@@ -220,7 +220,7 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
             return _no("the forge's main branch could not be fetched, nothing was set. Check the network, the deploy "
                        f"key, that the forge has the branch, and that {_ALIAS_NOTE}; {trust} if the host key is not "
                        "confirmed or has changed")
-        return _no(mirror.MESSAGES[e.category])
+        return _no(e.message)
     except mirror.MirrorUnavailable as e:
         hint = f": run `moshpit mirror setup {pid}`" if e.category == "not_waiting" else ""
         return _no(f"{mirror.MESSAGES[e.category]}{hint}")

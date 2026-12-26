@@ -52,7 +52,7 @@ REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the r
                 "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
                 "COMMAND_UNUSABLE": "Then retry the review",
                 "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
-MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # a merge request that waits, not one that failed
+MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING", "PUSH_KEYS_UNKNOWN")  # a merge request that waits, not one that failed
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
 # start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
 KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
@@ -866,6 +866,9 @@ class FlowService:
                 return False
             live = mgr.lead_runs(pid)
             if not live:
+                await self._wait_for_keys()  # no lead can start: the message waits, nothing is given up
+                if due and not due():
+                    return False
                 with self.conn() as c:
                     prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + unmark(text)
                 try:
@@ -1379,7 +1382,7 @@ class FlowService:
         async def later():
             await asyncio.sleep(self.feasibility_delay_s)
             self._feas.pop(key, None)
-            with contextlib.suppress(GateError):  # AGENT_BUSY: its start is still queued
+            with stops.by_moshpit(), contextlib.suppress(GateError):  # nobody waits; AGENT_BUSY: still queued
                 if await self.request_feasibility(pid, version):
                     return
             self._feas_lost.add(key)
@@ -1911,6 +1914,7 @@ class FlowService:
     async def _check_and_review(self, pid: str, tid: str) -> None:
         """The review step: run the checks, and when they pass start the reviewer (or queue it for a free one).
         A builder's done goes through it, and so does a retry."""
+        await self._wait_for_keys()  # a check that cannot start is no failed check
         if await self._run_left(pid, tid):
             await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
             return
@@ -1928,6 +1932,11 @@ class FlowService:
                 if e.code not in start_queue.BUSY_CODES:
                     raise  # not a busy refusal: the one place a failed review step goes
                 self.park_start(pid, tid, "review", "reviewer", {}, e)
+
+    async def _wait_for_keys(self) -> None:
+        """Hold a step while a push key cannot be told. Looks again every minute."""
+        while self.get_mgr().keys_problem():
+            await self.get_mgr()._sleep(60)
 
     async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
         """Send a task whose review step failed through the step again. The one function behind the card button, the
@@ -2574,6 +2583,7 @@ class FlowService:
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """After an approving review, ask for the merge gate without waiting for a person. The merge check and
         the human merge gate still hold: a clash with main or a hygiene blocker goes back to the builder."""
+        await self._wait_for_keys()
         def work():
             with self.conn() as c:
                 if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge' AND "
@@ -2614,6 +2624,8 @@ class FlowService:
         return approvals.get(c, pid, row["id"]) if row else None
 
     def request_merge(self, c, pid: str, tid: str) -> dict:
+        if problem := self.get_mgr().keys_problem():
+            raise GateError(409, "PUSH_KEYS_UNKNOWN", problem)
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         if t["status"] != "review":
             raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
@@ -3564,7 +3576,7 @@ class FlowService:
 
     async def _check_later(self, pid: str) -> None:
         await asyncio.sleep(self.watch_debounce_s)
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception), stops.by_moshpit():
             await self.advisor_check(pid)
 
     async def advisor_check(self, pid: str) -> dict:

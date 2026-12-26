@@ -6,6 +6,7 @@ A guard test (tests/test_project_command_guard.py) fails when another module run
 """
 
 import errno
+import contextlib
 import logging
 import os
 import re
@@ -24,8 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moshpit import gitsafe, neutral
+from moshpit.integrations import config as integrations_config
 from moshpit.privacy import short_reason
-from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
 BIND_REFUSED = "a bind source was refused (see the server log)"  # the detail can hold a path: it stays in the log
@@ -439,6 +440,15 @@ class BindRefused(ValueError):
     """A bind source the sandbox must not bind: a symlink, HOME, the root, or a tree that is or holds a secret."""
 
 
+class SecretsUnknown(BindRefused):
+    """A file to hide cannot be told. `message` is moshpit's own text: it names the config file or key, never a
+    value."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
 def _unsafe_source(p: Path, home: Path, secrets: Sequence[Path], *, holds_secret: bool = False,
                    inside_secret: bool = False) -> str | None:
     """Why the resolved tree `p` must not be bound, or None. HOME, the root and a tree above HOME are never bound.
@@ -559,7 +569,7 @@ def borrowed_lfs(objects: str) -> str | None:
 
 
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
-                 config_paths: Sequence[Path] | None = None) -> list[Path]:
+                 config_paths: Sequence[Path] | None = None, *, roots: Sequence[Path | str] = ()) -> list[Path]:
     """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
     read-programs.json), every project's push key named in integrations.yaml, the operator's private home files, and
     the private entries of every Claude config dir."""
@@ -569,7 +579,7 @@ def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
     dirs = [Path(d).resolve() for d in ([data_dir] if data_dir else [])] + list(_protected)
     for d in dirs:
         out.append(d)
-        out.extend(_push_keys(d))
+        out.extend(_push_keys(d, roots))
     out.extend(Path(p) for p in extra)
     seen, res = set(), []
     for p in out:
@@ -584,19 +594,58 @@ def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
     return res
 
 
-def _push_keys(data_dir: Path) -> list[Path]:
-    """The `push.key` paths of integrations.yaml (best effort: an unreadable file hides nothing more)."""
-    import yaml
+def _push_keys(data_dir: Path, roots: Sequence[Path | str] = ()) -> list[Path]:
+    """The `push.key` files of integrations.yaml. SecretsUnknown when one cannot be told: nothing may start then."""
     try:
-        data = yaml.safe_load(read_text_safe(data_dir / "integrations.yaml", max_bytes=1_000_000))
-    except (OSError, ValueError, yaml.YAMLError):
-        return []
-    keys = []
-    for proj in (data.values() if isinstance(data, dict) else ()):
-        push = proj.get("push") if isinstance(proj, dict) else None
-        if isinstance(push, dict) and push.get("key"):
-            keys.append(Path(str(push["key"])).expanduser())
-    return keys
+        keys = integrations_config.push_keys(data_dir)
+        projects = _project_repos() if any(not file.is_absolute() for _, file in keys) else []
+        return [place for pid, file in keys for place in key_places(data_dir, pid, file, projects, roots)]
+    except integrations_config.ConfigError as e:
+        raise SecretsUnknown(keys_unknown(e)) from None
+
+
+def keys_unknown(problem: integrations_config.ConfigError) -> str:
+    """The whole message for a key that cannot be told."""
+    what = "this entry is corrected or removed" if problem.entry else "the file is corrected"
+    return f"{problem.message}. No project starts runs or commands until {what}."
+
+
+def key_places(data_dir: Path, pid: str, file: Path, projects: Sequence[tuple[str, str]],
+               roots: Sequence[Path | str] = ()) -> list[Path]:
+    """The files `push.key` can mean, resolved. A relative path is no working setting (the push refuses it), but it is
+    hidden at every place it could be read from: moshpit's folders, the project, its mirror and the trees of this
+    command. Only files are taken, so that `.` does not hide a tree. ConfigError when a place cannot be looked at: no
+    text of the system's error goes on, it holds the value."""
+    try:
+        if file.is_absolute():
+            return [_looked_at(file)[0]]
+        bases = [Path.cwd(), data_dir, Path.home(), data_dir / "mirrors" / f"{pid}.git",
+                 *(Path(repo) for project, repo in projects if project == pid), *(Path(r) for r in roots)]
+        found = [_looked_at(base / file) for base in bases]
+        return [place for place, mode in found if mode is not None and stat.S_ISREG(mode)]
+    except (OSError, RuntimeError, ValueError):
+        raise integrations_config.ConfigError(
+            f"{integrations_config.FILE}: {pid}.push.key is a path that moshpit cannot look at", entry=True) from None
+
+
+def _looked_at(path: Path) -> tuple[Path, int | None]:
+    """`path` resolved, and its mode; None when nothing is there. Raises for every other reason."""
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        mode = None
+    return path.resolve(), mode
+
+
+def _project_repos() -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for db_path in list(_seat_dbs):
+        try:
+            with contextlib.closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5)) as c:
+                out += c.execute("SELECT id, repo_path FROM project").fetchall()
+        except sqlite3.Error:
+            continue
+    return out
 
 
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
@@ -655,7 +704,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     exe = os.path.abspath(found) if (found := shutil.which("bwrap")) else "bwrap"  # as `available` asks it
     home = Path.home()
     config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
-    secrets = secret_paths(data_dir, hide, config_paths)
+    secrets = secret_paths(data_dir, hide, config_paths, roots=[r for r in (cwd, repo) if r])
     hidden_home = private_home_paths() + config_paths
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
@@ -958,6 +1007,8 @@ def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeo
             plain = build_bwrap(inner, cwd=Path(cwd), kind=kind, env=env,
                                 data_dir=Path(data_dir) if data_dir else None, hide=hide, ro=ro, rw=rw,
                                 cwd_rw=cwd_rw, fds=fds, repo=repo)
+        except SecretsUnknown as e:
+            return RunResult(None, limit="unavailable", reason=e.message)
         except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
             log.warning("a bind source was refused: %s", e)
             return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
@@ -998,6 +1049,8 @@ def run_beside(app: Sequence[str], check: Sequence[str], launcher: Callable[[dic
                                         own_network=False),
                    "app_fds": app_fds, "check_fds": check_fds}
             here = neutral.folder()
+        except SecretsUnknown as e:
+            return RunResult(None, limit="unavailable", reason=e.message)
         except BindRefused as e:
             log.warning("a bind source was refused: %s", e)
             return RunResult(None, limit="unavailable", reason=BIND_REFUSED)

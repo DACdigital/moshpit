@@ -294,20 +294,16 @@ def ignored_env_files(repo: Path, worktree_dir: str, task_folders: list[str]) ->
     return tuple(out)
 
 
-def _deploy_keys(c, data_dir) -> list[Path]:
-    """The `push.key` path of every project in integrations.yaml (a config that cannot be read gives none)."""
-    out = []
-    for r in c.execute("SELECT id FROM project"):
-        try:
-            push = config.section(data_dir, r["id"], "push") or {}
-            key = push.get("key") if isinstance(push, dict) else None
-            if key and str(key).strip():
-                path = Path(str(key)).expanduser()
-                if path.is_absolute():  # a relative key means a different file to ssh than to moshpit: it is refused
-                    out.append(path.resolve())  # at the forge config, and no guess is added here
-        except Exception:  # a broken file must not stop a run from starting: the data dir entry still holds
-            continue
-    return out
+def _deploy_keys(c, data_dir, *, default: bool = False) -> list[Path]:
+    """The `push.key` files of integrations.yaml. RunError when one cannot be told."""
+    try:
+        keys = config.push_keys(data_dir)
+        projects = c.execute("SELECT id, repo_path FROM project").fetchall() if c else []
+        repos = [(r[0], r[1]) for r in projects]
+        return [place for pid, file in keys for place in sandbox.key_places(Path(data_dir), pid, file, repos)]
+    except config.ConfigError as e:
+        where = " (the one in the default data folder)" if default else ""
+        raise RunError(409, "PUSH_KEYS_UNKNOWN", sandbox.keys_unknown(e) + where) from None
 
 
 def _task_root(project: dict) -> str:
@@ -340,7 +336,7 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
     # dir entry above is ever narrowed.
     cands.append(Path(data_dir).resolve() / "forge")
-    cands += _deploy_keys(c, data_dir) + _deploy_keys(c, Path.home() / ".moshpit")
+    cands += _deploy_keys(c, data_dir) + _deploy_keys(c, Path.home() / ".moshpit", default=True)
     if (src / "pyproject.toml").is_file():
         cands.append(src)
     cands += [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project WHERE id != ?",
@@ -946,6 +942,11 @@ class RunManager:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
 
+    def lead_agents(self, pid: str) -> set[str]:
+        with self._db() as c:
+            return {r[0] for r in c.execute("SELECT a.id FROM agent a JOIN project p ON p.id = a.project_id AND "
+                                            "p.lead_role = a.role_id WHERE p.id = ?", (pid,))}
+
     def lead_idle(self, pid: str, run_id: str) -> bool:
         """The run is up and has nothing to do: no turn, nothing queued, no pause."""
         lv = self.live.get((pid, run_id))
@@ -977,7 +978,7 @@ class RunManager:
         not start, this run goes on. `on_switch(new run id, None)` or `on_switch(None, error)` reports the outcome.
         `on_abandon(new run id, reason)` is called when the fresh run dies after it went live and this run stays."""
         lv = self._live(pid, run_id)
-        if lv.handoff_wanted or self.switching.get(pid):
+        if lv.handoff_wanted or self.switching.get(pid) or self.keys_problem():  # a fresh run would only wait
             return False
         lv.note_builder, lv.on_switch, lv.handoff_wanted, lv.handoff_attempts = build, on_switch, True, 1
         lv.on_abandon = on_abandon
@@ -1258,16 +1259,32 @@ class RunManager:
     def auth_for(self, c, pid: str, seats_only: bool = False) -> tuple[str, dict[str, str]]:
         """models.auth for a start, and the project seats check. A broken integrations.yaml is a 422 that names the
         file and what to do, and the change of state (broken, fixed) is audited once, not once per refused start.
-        `seats_only`: a local model run uses no credentials, so only the seats are checked."""
+        `seats_only`: a local model run uses no credentials, so only the seats are checked.
+
+        While a push key cannot be told, a start that is asked for is refused with the reason. One that moshpit makes
+        by itself is not refused: it waits in the queue (`_can_start`), so no caller counts a failed try."""
         try:
             res = ("seat", {}) if seats_only else models.auth(self.data_dir, pid)
             seats.for_project(c, self.data_dir, pid)
         except ConfigError as err:
+            if stops.own() and self.keys_problem():
+                return "seat", {}
             msg = f"{err}. Fix {config.FILE} and start again."
             self._note_auth(c, pid, msg)
             raise RunError(422, "AUTH_CONFIG", msg) from None
         self._note_auth(c, pid, None)
+        if not stops.own() and (problem := self.keys_problem()):
+            raise RunError(422, "PUSH_KEYS_UNKNOWN", problem)
         return res
+
+    def keys_problem(self) -> str | None:
+        """Why no run of any project starts now (a push key cannot be told), None when runs may start."""
+        try:
+            _deploy_keys(None, self.data_dir)
+            _deploy_keys(None, Path.home() / ".moshpit", default=True)
+        except RunError as e:
+            return e.message
+        return None
 
     def config_error(self, c, pid: str) -> str | None:
         """The standing problem with the project's auth config (a message), or None. Computed on every read, and
@@ -1277,7 +1294,7 @@ class RunManager:
             seats.for_project(c, self.data_dir, pid)
         except ConfigError as err:
             return f"{err}. Fix {config.FILE} and start again."
-        return None
+        return self.keys_problem()
 
     def _note_auth(self, c, pid: str, msg: str | None) -> None:
         """Audit a change of state once. The lock makes check, write and remember one step across threads; the state
@@ -1579,6 +1596,9 @@ class RunManager:
         if self.disk_block():  # the disk is nearly full: the run waits in the queue, the recheck timer drains it
             self._schedule_disk_recheck()
             return False
+        if self.keys_problem():  # nothing may start: the run waits in the queue, and the recheck timer drains it
+            self._schedule_disk_recheck()
+            return False
         with self._db() as c:
             p = c.execute("SELECT max_parallel_agents, queue_at FROM project WHERE id = ?",
                           (e.project_id,)).fetchone()
@@ -1704,7 +1724,7 @@ class RunManager:
 
     def _schedule_disk_recheck(self) -> None:
         """While runs wait on the disk, recheck every 60 s (one timer, key "disk"): queued runs start by
-        themselves once space is back. The timer stops when the queue empties or a reading that succeeded says
+        themselves once space is back, or once a push key that could not be told can be again. The timer stops when the queue empties or a reading that succeeded says
         the disk is ok again; a failed reading says nothing, so it keeps the timer going."""
         if "disk" in self._timers and not self._timers["disk"].done():
             return
@@ -1714,7 +1734,7 @@ class RunManager:
                 await self._sleep(60)
                 await self._drain()
                 low, _ = self._disk_check()
-                if low is False or self.min_free_bytes <= 0:  # space is back, or the check is off: the drain launched what it could
+                if (low is False or self.min_free_bytes <= 0) and not self.keys_problem():  # space is back, or the check is off: the drain launched what it could
                     break
             self._timers.pop("disk", None)
 
@@ -2530,6 +2550,10 @@ class RunManager:
         held = live.cut_by_person and live.role_id in ("designer", "planner")
         if held:  # a fresh run would not know of the cut: no handoff before a person goes on
             live.handoff_wanted = False
+        if (live.note_builder and live.handoff_wanted and self.switching.get(live.project_id) != live.run_id
+                and self.keys_problem()):  # a switch in flight keeps its wish: its messages go to the fresh run
+            # a fresh run would only wait: the wish is dropped, so the queued messages go on; it is asked for again
+            live.handoff_wanted, live.note_builder, live.on_switch, live.on_abandon = False, None, None, None
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
             return

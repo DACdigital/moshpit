@@ -305,55 +305,59 @@ class Dispatcher:
         """Start every ready task that passes the rules. One pass per project at a time."""
         st = self.state(pid)
         async with st.lock:
-            kills = self.flow.get_mgr().kills  # what this pass starts is decided here
-            try:
-                await self.flow.acceptance_step(pid)  # scenarios for items whose spec was just approved
-            except Exception:
-                log.exception("dispatcher: acceptance step for %s failed", pid)
-            await self._refresh_health(pid)
-            await self._refresh_readings(pid)
-            with self.flow.conn() as c:
-                plan_ = self.evaluate(c, pid)
-                for row in plan_:
-                    if row["reason"] and st.reasons.get(row["task_id"]) != row["reason"]:
-                        st.reasons[row["task_id"]] = row["reason"]
-                        audit.record(c, pid, "dispatch waits", "task", row["task_id"], {"reason": row["reason"]},
-                                     actor_type="moshpit", actor_id=ACTOR)
-                c.commit()
-            started, waiting = [], [r for r in plan_ if r["reason"]]
-            with self.flow.conn() as c:  # once per pass: the state covers every item
-                replanning = self.flow.replan_state(c, pid)
+            with stops.as_own():  # the ticker has no mark; a person's still wins
+                return await self._pass(pid, st)
+
+    async def _pass(self, pid: str, st) -> dict:
+        kills = self.flow.get_mgr().kills  # what this pass starts is decided here
+        try:
+            await self.flow.acceptance_step(pid)  # scenarios for items whose spec was just approved
+        except Exception:
+            log.exception("dispatcher: acceptance step for %s failed", pid)
+        await self._refresh_health(pid)
+        await self._refresh_readings(pid)
+        with self.flow.conn() as c:
+            plan_ = self.evaluate(c, pid)
             for row in plan_:
-                if not row["agent_id"]:
-                    continue
-                with self.flow.conn() as c:  # a manual start since evaluate() may have taken the task
-                    still = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?",
-                                      (pid, row["task_id"])).fetchone()
-                if not still or still["status"] != "ready":
-                    continue
-                if replanning and still["item_id"] in replanning["items"]:  # the planner is about to rewrite it
-                    row["reason"] = f"its item is being replanned for {replanning['proposal']}"
-                    waiting.append(row)
-                    continue
-                try:
-                    with stops.decision(kills):
-                        run = await self.flow.get_mgr().start_run(pid, row["agent_id"], row["task_id"], actor_id=ACTOR)
-                except Exception as e:  # a refused start waits for the next pass
-                    row["reason"] = f"start refused: {getattr(e, 'message', e)}"
-                    waiting.append(row)
-                    continue
-                st.reasons.pop(row["task_id"], None)
-                entry = {"at": db.now(), "task_id": row["task_id"], "agent_id": row["agent_id"], "run_id": run["id"]}
-                st.history = [entry, *st.history][:HISTORY]
-                with self.flow.conn() as c:
-                    audit.record(c, pid, "dispatched", "task", row["task_id"],
-                                 {"agent": row["agent_id"], "run": run["id"],
-                                  "checks": ["ready", "no plan hold", "no open gate", "no owns overlap", "under WIP",
-                                             "free agent of the role"]},
+                if row["reason"] and st.reasons.get(row["task_id"]) != row["reason"]:
+                    st.reasons[row["task_id"]] = row["reason"]
+                    audit.record(c, pid, "dispatch waits", "task", row["task_id"], {"reason": row["reason"]},
                                  actor_type="moshpit", actor_id=ACTOR)
-                    c.commit()
-                started.append(entry)
-            return {"started": started, "waiting": [{"task_id": r["task_id"], "reason": r["reason"]} for r in waiting]}
+            c.commit()
+        started, waiting = [], [r for r in plan_ if r["reason"]]
+        with self.flow.conn() as c:  # once per pass: the state covers every item
+            replanning = self.flow.replan_state(c, pid)
+        for row in plan_:
+            if not row["agent_id"]:
+                continue
+            with self.flow.conn() as c:  # a manual start since evaluate() may have taken the task
+                still = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?",
+                                  (pid, row["task_id"])).fetchone()
+            if not still or still["status"] != "ready":
+                continue
+            if replanning and still["item_id"] in replanning["items"]:  # the planner is about to rewrite it
+                row["reason"] = f"its item is being replanned for {replanning['proposal']}"
+                waiting.append(row)
+                continue
+            try:
+                with stops.decision(kills):
+                    run = await self.flow.get_mgr().start_run(pid, row["agent_id"], row["task_id"], actor_id=ACTOR)
+            except Exception as e:  # a refused start waits for the next pass
+                row["reason"] = f"start refused: {getattr(e, 'message', e)}"
+                waiting.append(row)
+                continue
+            st.reasons.pop(row["task_id"], None)
+            entry = {"at": db.now(), "task_id": row["task_id"], "agent_id": row["agent_id"], "run_id": run["id"]}
+            st.history = [entry, *st.history][:HISTORY]
+            with self.flow.conn() as c:
+                audit.record(c, pid, "dispatched", "task", row["task_id"],
+                             {"agent": row["agent_id"], "run": run["id"],
+                              "checks": ["ready", "no plan hold", "no open gate", "no owns overlap", "under WIP",
+                                         "free agent of the role"]},
+                             actor_type="moshpit", actor_id=ACTOR)
+                c.commit()
+            started.append(entry)
+        return {"started": started, "waiting": [{"task_id": r["task_id"], "reason": r["reason"]} for r in waiting]}
 
     # human control -----------------------------------------------------------------------------
 
