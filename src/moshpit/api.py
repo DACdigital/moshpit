@@ -193,7 +193,8 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     return p
 
 
-async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject) -> dict:
+async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: CreateProject,
+                              person: bool = False) -> dict:
     """The wizard: register (and maybe create) the repo, add the sources, start Discovery. Shared by REST and MCP."""
     try:
         typed = str(Path(body.repo_path).expanduser())
@@ -254,7 +255,7 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
     if body.first_message and body.first_message.strip():
         # The wizard's "what do you want to build?" starts Discovery right away.
         try:
-            detail["discovery"] = await app.state.flow.start_discovery(pid, body.first_message.strip())
+            detail["discovery"] = await app.state.flow.start_discovery(pid, body.first_message.strip(), person)
         except (GateError, RunError) as e:
             detail["first_message_error"] = {"code": e.code, "message": clean_error(e, repo)}
     return detail
@@ -387,7 +388,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     @app.post("/v1/projects", status_code=201)
     async def create_project(body: CreateProject, conn: sqlite3.Connection = Conn):
         with stops.by_person():  # a first message starts the analyst
-            return await create_project_from(app, conn, body)
+            return await create_project_from(app, conn, body, person=True)
 
     @app.get("/v1/source-kinds")
     def source_kinds():
