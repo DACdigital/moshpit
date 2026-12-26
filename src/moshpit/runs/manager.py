@@ -927,6 +927,11 @@ class RunManager:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
 
+    def lead_agents(self, pid: str) -> set[str]:
+        with self._db() as c:
+            return {r[0] for r in c.execute("SELECT a.id FROM agent a JOIN project p ON p.id = a.project_id AND "
+                                            "p.lead_role = a.role_id WHERE p.id = ?", (pid,))}
+
     def lead_idle(self, pid: str, run_id: str) -> bool:
         """The run is up and has nothing to do: no turn, nothing queued, no pause."""
         lv = self.live.get((pid, run_id))
@@ -958,7 +963,7 @@ class RunManager:
         not start, this run goes on. `on_switch(new run id, None)` or `on_switch(None, error)` reports the outcome.
         `on_abandon(new run id, reason)` is called when the fresh run dies after it went live and this run stays."""
         lv = self._live(pid, run_id)
-        if lv.handoff_wanted or self.switching.get(pid):
+        if lv.handoff_wanted or self.switching.get(pid) or self.keys_problem():  # a fresh run would only wait
             return False
         lv.note_builder, lv.on_switch, lv.handoff_wanted, lv.handoff_attempts = build, on_switch, True, 1
         lv.on_abandon = on_abandon
@@ -971,7 +976,7 @@ class RunManager:
         """One switch per project at a time. While it runs, messages for the old run are queued, and a turn end of
         the old run does not start another handoff."""
         pid = live.project_id
-        if pid in self.switching:
+        if pid in self.switching or self.keys_problem():  # the fresh run would only wait: this one goes on
             return
         self.switching[pid] = live.run_id
         try:
@@ -1239,17 +1244,22 @@ class RunManager:
     def auth_for(self, c, pid: str, seats_only: bool = False) -> tuple[str, dict[str, str]]:
         """models.auth for a start, and the project seats check. A broken integrations.yaml is a 422 that names the
         file and what to do, and the change of state (broken, fixed) is audited once, not once per refused start.
-        `seats_only`: a local model run uses no credentials, so only the seats are checked."""
+        `seats_only`: a local model run uses no credentials, so only the seats are checked.
+
+        While a push key cannot be told, a start that is asked for is refused with the reason. One that moshpit makes
+        by itself is not refused: it waits in the queue (`_can_start`), so no caller counts a failed try."""
         try:
             res = ("seat", {}) if seats_only else models.auth(self.data_dir, pid)
             seats.for_project(c, self.data_dir, pid)
         except ConfigError as err:
+            if stops.own() and self.keys_problem():
+                return "seat", {}
             msg = f"{err}. Fix {config.FILE} and start again."
             self._note_auth(c, pid, msg)
             raise RunError(422, "AUTH_CONFIG", msg) from None
         self._note_auth(c, pid, None)
-        if problem := self.keys_problem():
-            raise RunError(409, "PUSH_KEYS_UNKNOWN", problem)
+        if not stops.own() and (problem := self.keys_problem()):
+            raise RunError(422, "PUSH_KEYS_UNKNOWN", problem)
         return res
 
     def keys_problem(self) -> str | None:

@@ -8,8 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import mirror_import, sandbox
+from moshpit import mirror_import, sandbox, stops
+from moshpit.flow.service import MERGE_WAITS
+from moshpit.gates.errors import GateError
 from moshpit.integrations import config, task_push
+from moshpit.lead import LeadAgent
 from moshpit.runs.manager import RunError, _deploy_keys
 from tests.flow_env import make_api
 from tests.run_env import Env
@@ -198,7 +201,7 @@ def test_no_run_starts_while_a_key_of_any_project_is_unknown(tmp_path, repo, mon
     with pytest.raises(RunError) as e:
         run(env.mgr.start_run("demo", "A-05", env.task()))
 
-    assert e.value.status == 409 and "integrations.yaml: other.push must be a mapping" in e.value.message
+    assert e.value.status == 422 and "integrations.yaml: other.push must be a mapping" in e.value.message
     assert not env.sdk.clients
     env.close()
 
@@ -336,3 +339,132 @@ def test_a_broken_file_says_to_correct_the_file(tmp_path):
 
     assert "until the file is corrected" in e.value.message
 
+
+
+@pytest.mark.parametrize("broken", ["other: {push: oops}\n", "demo: [unclosed\n"], ids=["entry", "file"])
+def test_moshpits_own_start_waits_and_runs_once_after_the_fix(tmp_path, repo, monkeypatch, broken):
+    env = Env(tmp_path, repo, monkeypatch)
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+    write(tmp_path / "data", broken)
+
+    async def go():
+        with stops.by_moshpit():
+            assert (await env.mgr.start_run("demo", "A-05", tid))["state"] == "queued"
+            for _ in range(3):  # further ticks: the queued run is the one, nothing is added
+                with pytest.raises(RunError) as e:
+                    await env.mgr.start_run("demo", "A-05", tid)
+                assert e.value.code in ("AGENT_BUSY", "TASK_BUSY")
+                await env.mgr._drain()
+        assert not env.sdk.clients and len(env.mgr.queued()) == 1
+        write(tmp_path / "data", "other: {push: {}}\n")
+        await env.mgr._drain()
+        await env.until(lambda: env.sdk.clients and env.run("A-05.1")["status"] != "running")
+
+    run(go())
+    assert len(env.sdk.clients) == 1 and not env.mgr.queued()
+    env.close()
+
+
+@pytest.mark.parametrize("broken", ["other: {push: oops}\n", "demo: [unclosed\n"], ids=["entry", "file"])
+def test_a_start_that_is_asked_for_is_refused_at_once(tmp_path, repo, monkeypatch, broken):
+    env = Env(tmp_path, repo, monkeypatch)
+    tid = env.task()
+    write(tmp_path / "data", broken)
+
+    async def go():
+        with stops.by_person():
+            await env.mgr.start_run("demo", "A-05", tid)
+
+    with pytest.raises(RunError) as e:
+        run(go())
+
+    assert e.value.status == 422 and "integrations.yaml" in e.value.message and not env.mgr.queued()
+    env.close()
+
+
+def test_a_lead_that_waits_is_started_once(tmp_path, build_api):
+    client, _ = build_api()
+    with client:
+        flow = client.app.state.flow
+        mgr = flow.get_mgr()
+        write(client.app.state.runs.data_dir, "other: {push: oops}\n")
+
+        lead = LeadAgent(flow.get_mgr, flow.db_path, flow.bus)
+
+        async def go():
+            with stops.by_moshpit():
+                return [await lead.ensure("demo") for _ in range(3)]
+
+        got = client.portal.call(go)
+
+    assert len({run_id for run_id, _ in got}) == 1 and len(mgr.queued()) == 1
+
+
+def test_a_message_for_the_lead_waits_and_is_not_given_up(tmp_path, build_api):
+    client, _ = build_api()
+    with client:
+        flow = client.app.state.flow
+        mgr = flow.get_mgr()
+        write(client.app.state.runs.data_dir, "other: {push: oops}\n")
+        waits = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+            if len(waits) == flow.max_tries + 2:
+                write(client.app.state.runs.data_dir, "other: {push: {}}\n")
+
+        mgr._sleep = sleep
+
+        async def go():
+            with stops.by_moshpit():
+                return await flow._ask_lead("demo", "hello")
+
+        assert client.portal.call(go) is False and len(waits) > flow.max_tries
+
+
+def test_the_review_step_waits_for_the_key_and_counts_nothing(tmp_path, repo, monkeypatch):
+    client, _ = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        flow = client.app.state.flow
+        write(tmp_path / "data", "other: {push: oops}\n")
+        ran = []
+
+        async def checks_run(pid, tid, auto=False):
+            ran.append(flow.get_mgr().keys_problem())
+            return {"passed": False}
+
+        async def sleep(seconds):
+            assert not ran
+            write(tmp_path / "data", "other: {push: {}}\n")
+
+        async def no_run_left(pid, tid):
+            return False
+
+        monkeypatch.setattr(flow, "run_checks", checks_run)
+        monkeypatch.setattr(flow, "_run_left", no_run_left)
+        flow.get_mgr()._sleep = sleep
+
+        client.portal.call(flow._check_and_review, "demo", "T-1")
+
+    assert ran == [None]
+
+
+def test_a_merge_request_waits_for_the_key(tmp_path, build_api):
+    client, _ = build_api()
+    with client:
+        flow = client.app.state.flow
+        write(client.app.state.runs.data_dir, "other: {push: oops}\n")
+
+        with pytest.raises(GateError) as e, flow.conn() as c:
+            flow.request_merge(c, "demo", "T-1")
+        waited = []
+
+        async def sleep(seconds):
+            waited.append(seconds)
+            write(client.app.state.runs.data_dir, "other: {push: {}}\n")
+
+        flow.get_mgr()._sleep = sleep
+        client.portal.call(flow._wait_for_keys)
+
+    assert e.value.code == "PUSH_KEYS_UNKNOWN" and e.value.code in MERGE_WAITS and waited

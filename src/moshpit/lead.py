@@ -137,7 +137,10 @@ class LeadAgent:
             if manual:
                 mgr.lift_for_live_lead(project_id)
             return live[0][1], False
-        run = await mgr.start_lead(project_id, manual=manual)
+        if waiting := [e["run_id"] for e in mgr.queued(project_id) if e["agent_id"] in mgr.lead_agents(project_id)]:
+            return waiting[0], False
+        with contextlib.nullcontext() if manual or stops.asked() else stops.by_moshpit():
+            run = await mgr.start_lead(project_id, manual=manual)
         return run["id"], True
 
     async def _ensure_unasked(self, project_id: str) -> tuple[str, bool] | None:

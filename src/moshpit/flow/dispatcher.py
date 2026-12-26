@@ -336,7 +336,7 @@ class Dispatcher:
                     waiting.append(row)
                     continue
                 try:
-                    with stops.decision(kills):
+                    with stops.decision(kills), stops.as_own():
                         run = await self.flow.get_mgr().start_run(pid, row["agent_id"], row["task_id"], actor_id=ACTOR)
                 except Exception as e:  # a refused start waits for the next pass
                     row["reason"] = f"start refused: {getattr(e, 'message', e)}"
