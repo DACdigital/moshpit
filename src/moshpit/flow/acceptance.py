@@ -518,13 +518,18 @@ def is_test_task(conn, project: dict, task: dict) -> bool:
     return s is not None and s["test_task_id"] == task["id"]
 
 
+def tests_in_review(conn, project: dict) -> list[dict]:
+    """The test tasks of the project's items that are in review."""
+    rows = conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'review' AND role_id ="
+                        " 'test-agent'", (project["id"],)).fetchall()
+    return [dict(r) for r in rows if is_test_task(conn, project, dict(r))]
+
+
 def tests_to_merge(conn, project: dict) -> list[str]:
     """Test tasks in review whose approved commit waits for nothing and has had no merge gate yet."""
     out = []
-    for r in conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'review' AND role_id ="
-                          " 'test-agent'", (project["id"],)).fetchall():
-        task = dict(r)
-        if not is_test_task(conn, project, task) or merge_wait(conn, project, task):
+    for task in tests_in_review(conn, project):
+        if merge_wait(conn, project, task):
             continue
         head = reviewed_commit(conn, project, task["id"])
         if head and not conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"

@@ -1,12 +1,13 @@
 """The test task goes last: its tests are not run on its branch alone, it waits for the code, and its merge check is
 its test result. The project's test command here also collects the acceptance tests, so it is red without the code."""
 
+import json
 from pathlib import Path
 
 import pytest
 
-from tests.flow_env import GOOD_ADD, commit_in
-from tests.test_acceptance import acc, writes_tests  # noqa: F401 - acc is a fixture
+from tests.flow_env import GOOD_ADD, builder, commit_in
+from tests.test_acceptance import acc, approve_all, to_scenario_gate, writes_tests  # noqa: F401 - acc is a fixture
 from tests.test_judged_together import OUTCOMES, PASSING, ask, both_in_review, gate_of, merged
 
 # red while the acceptance tests are there and the code is not
@@ -108,3 +109,67 @@ def test_after_a_restart_the_dispatch_pass_asks_for_the_tests_merge(both):
         assert not f.approvals("merge")
     finally:
         f.c.portal.call(flow.dispatcher.stop)
+
+
+def test_a_test_task_sent_back_by_moshpit_is_reviewed_again_and_the_code_asks(acc):
+    f = acc
+    flow = f.c.app.state.flow
+    runs, asked = [], []
+
+    async def tester(client, text, tools):
+        if text.startswith("Task"):
+            runs.append(1)
+            (Path(client.options.cwd) / "tests/acceptance/R-1").mkdir(parents=True, exist_ok=True)
+            commit_in(client.options.cwd, {"tests/acceptance/R-1/outcomes.json": json.dumps({"S1": "pass", "S2": "pass"}),
+                                           "tests/acceptance/R-1/round.txt": str(len(runs))})
+            await tools.done("wrote the tests", [])
+
+    async def fake(pid, tid):
+        asked.append(tid)
+    flow.auto_merge_request = True
+    flow._auto_merge_request = fake
+    f.script.on["reviewer"] = approve_all
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD + "# built\n"})
+    f.script.on["test-agent"] = tester
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    for tid in ("T-1", "T-2"):
+        f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+        f.wait_task(tid, "review")
+        f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"the review of {tid}")
+    f.until(lambda: "T-1" in asked, "T-1 asked")
+    before = asked.count("T-1")
+    f.c.portal.call(flow._send_back, "demo", "T-2", "Fix the tests.")
+    f.until(lambda: len(f.get("/tasks/T-2/checks").json()["reviews"]) == 2, "the second review of T-2")
+    f.until(lambda: asked.count("T-1") > before, "T-1 asks again")
+
+
+def reviews_of(f, tid):
+    return len(f.get(f"/tasks/{tid}/checks").json()["reviews"])
+
+
+def test_a_late_commit_of_the_tests_is_reviewed_by_the_pass(acc):
+    f = acc
+    both_in_review(f)
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
+    assert reviews_of(f, "T-2") == 1  # reviewed commit: nothing to do
+    folder = f.sql("SELECT worktree_path FROM task WHERE id = 'T-2'")[0]["worktree_path"]
+    commit_in(folder, {"tests/acceptance/R-1/late.txt": "more"}, "late")
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
+    f.until(lambda: reviews_of(f, "T-2") == 2, "the review of the late commit")
+
+
+def test_tests_back_in_review_with_the_reviewed_commit_ask_for_the_code_again(acc):
+    f = acc
+    flow = f.c.app.state.flow
+    both_in_review(f)
+    asked = []
+
+    async def fake(pid, tid):
+        asked.append(tid)
+    flow.auto_merge_request = True
+    flow._auto_merge_request = fake
+    f.c.portal.call(flow.review_step_failed, "demo", "T-2", "TEST_FAILURES", "three failed runs")
+    assert f.task("T-2")["status"] == "stuck"
+    f.ok(f.post("/tasks/T-2/retry-review"))
+    f.until(lambda: "T-1" in asked, "the code asks again")
+    assert reviews_of(f, "T-2") == 1
