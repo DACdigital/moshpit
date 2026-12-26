@@ -96,8 +96,10 @@ export default function Compare() {
                     <td>
                       <span className="row who" style={{ gap: 8 }}>
                         <Avatar spec={specFor(roleObj(d.role), r.agent)} size={28} />
-                        <b>{r.agent.stage_name}</b>
-                        <RoleTag role={roleObj(d.role)} label={roleObj(d.role)?.label ?? d.role} bare />
+                        <span className="whom">
+                          <b>{r.agent.stage_name}</b>
+                          <RoleTag role={roleObj(d.role)} label={roleObj(d.role)?.label ?? d.role} bare />
+                        </span>
                       </span>
                     </td>
                     {COLS.map((c) => {
