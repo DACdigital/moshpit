@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, sources, stall, start_queue, takeover, testline
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
@@ -749,11 +749,18 @@ class FlowService:
     # tools of the Discovery agents ---
 
     async def doc_update(self, pid: str, agent_id: str, doc: str, section: str, text: str | None,
-                         complete: bool | None) -> str:
+                         complete: bool | None, test_command: str | None = None) -> str:
         with self.conn() as c:
             p = self.project(c, pid)
             out = discovery.update_section(c, self.bus, p, section, text, complete, actor_type="agent", actor_id=agent_id, doc=doc)
-        return f"ok. {out['required_complete']} of {out['required_total']} required {doc} sections complete."
+            said = ""
+            if test_command and test_command.strip():
+                try:
+                    said = " " + testline.name_it(c, pid, agent_id, test_command)
+                except commands.CommandError as e:
+                    said = f" The test command was refused: {e.message}."
+                publish(self.bus, pid, "commands", name="test")
+        return f"ok. {out['required_complete']} of {out['required_total']} required {doc} sections complete.{said}"
 
     async def estimate_write(self, pid: str, agent_id: str, raw: dict) -> str:
         with self.conn() as c:
@@ -1920,6 +1927,14 @@ class FlowService:
                 if e.code not in start_queue.BUSY_CODES:
                     raise  # not a busy refusal: the one place a failed review step goes
                 self.park_start(pid, tid, "review", "reviewer", {}, e)
+
+    def test_command_accepted(self, pid: str) -> None:
+        """A task that is stuck only for want of an accepted test command goes through its review step again."""
+        with self.conn() as c:
+            waiting = [r["id"] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND status = 'stuck'", (pid,))
+                       if retry.stuck_for_no_command(c, pid, r["id"])]
+        for tid in waiting:
+            self._later(self.retry_review, pid, tid)
 
     async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
         """Send a task whose review step failed through the step again. The one function behind the card button, the

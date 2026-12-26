@@ -76,7 +76,8 @@ class RunTools(Protocol):
     async def propose_role(self, role: dict) -> str: ...
     async def propose_prompt(self, kind: str, id: str, text: str, reason: str) -> str: ...
     async def brief_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
-    async def architecture_update(self, section: str, text: str | None, complete: bool | None) -> str: ...
+    async def architecture_update(self, section: str, text: str | None, complete: bool | None,
+                                  test_command: str | None = None) -> str: ...
     async def estimate_write(self, estimate: dict) -> str: ...
     async def roadmap_draft_write(self, draft: Any) -> str: ...
     async def discovery_ready(self, note: str) -> str: ...
@@ -324,12 +325,15 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_architecture_update",
               "Write or update one section of the architecture, and set whether it is complete. section is one of "
               "current_state, decisions, risks, roadmap, costs. Give text (the full new text of the section, "
-              "Markdown), complete, or both.",
+              "Markdown), complete, or both. When you choose the technology, give test_command too: the one line that "
+              "runs the project's tests, without a shell (for example `python3 -m pytest`). A person accepts it.",
               {"type": "object", "properties": {
-                  "section": {"type": "string"}, "text": {"type": "string"}, "complete": {"type": "boolean"}},
+                  "section": {"type": "string"}, "text": {"type": "string"}, "complete": {"type": "boolean"},
+                  "test_command": {"type": "string"}},
                "required": ["section"]})
         async def architecture_update(args):
-            return await guarded(tools.architecture_update, args["section"], args.get("text"), args.get("complete"))
+            return await guarded(tools.architecture_update, args["section"], args.get("text"), args.get("complete"),
+                                 args.get("test_command"))
 
         all_tools.append(architecture_update)
 

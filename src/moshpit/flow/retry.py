@@ -34,6 +34,15 @@ def review_step_stuck(c: sqlite3.Connection, pid: str, tid: str) -> bool:
     return via == VIA or (via == stops.VIA and row["status_before_stuck"] == "review")
 
 
+def stuck_for_no_command(c: sqlite3.Connection, pid: str, tid: str) -> bool:
+    """The review step failed because no test command was accepted, and nothing has happened to it since."""
+    if not review_step_stuck(c, pid, tid):
+        return False
+    row = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                    " AND action = 'review step failed' ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
+    return bool(row) and json.loads(row["detail"] or "{}").get("code") in ("NO_TEST_COMMAND", "COMMAND_NOT_ACCEPTED")
+
+
 def _by_a_person(row: sqlite3.Row) -> bool:
     """The audit row is a person's doing: their own act, or a step moshpit took because of their decision."""
     return row["actor_type"] == "human" or (json.loads(row["detail"] or "{}").get("approved_by") or {}).get("kind") == "person"

@@ -268,7 +268,7 @@ def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | Non
     pid = d.project.id
     wanted = _commands_of(d.project, list(d.roles.values()))
     for p in commands.pending(conn, pid):
-        if p["name"] not in wanted:
+        if p["name"] not in wanted and p["reason"] != commands.ARCHITECT:  # that one waits for a file to hold it
             commands.withdraw(conn, pid, p["name"])
     conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
     for name, (text, source) in wanted.items():
