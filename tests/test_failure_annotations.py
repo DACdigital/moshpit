@@ -14,6 +14,11 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "test
 PLUGIN = ("-p", "tests.failure_annotations", "-p", "no:cacheprovider")
 
 
+@pytest.fixture(autouse=True)
+def plugin_path(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(WORKFLOW.parents[2]))  # the inner runs load the plugin from this checkout
+
+
 @pytest.fixture
 def on_actions(monkeypatch):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -133,7 +138,7 @@ def test_a_test_name_and_message_cannot_end_the_annotation_or_start_a_command(py
         @pytest.mark.parametrize("n", [0], ids=["a,b::c%d"])
         def test_hostile(n):
             raise ValueError("50% done\\r::warning::from the test\\n::error::from the test")
-    """)
+    """, "--tb=no", "-rN")  # pytest prints no message itself: every command line here is the plugin's
 
     assert commands(result) == [
         "::error file=test_it.py,line=3,title=test_it.py%3A%3Atest_hostile[a%2Cb%3A%3Ac%25d]::ValueError: 50%25 done"]
