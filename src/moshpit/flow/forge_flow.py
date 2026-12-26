@@ -201,8 +201,9 @@ SUPERVISED_NOTE = "No pull requests in supervised mode. Switch to autonomous on 
 
 
 def supervised_note(conn: sqlite3.Connection, project: dict) -> str | None:
-    """For the project page: a supervised project opens no pull request, though its settings are complete and
-    autonomous mode would open them. None where the switch alone would not change that."""
+    """For the project page: a supervised project opens no pull request, though its push and forge sections
+    are complete and name GitHub. The key file, the host key and the push mirror are not looked at: in autonomous mode
+    `waiting` names what is missing."""
     if project["autonomy"] != "supervised":
         return None
     mode = _wanted(conn, project, if_autonomous=True)
