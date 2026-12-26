@@ -15,16 +15,16 @@ from typing import TYPE_CHECKING
 from moshpit import audit, db, stops
 from moshpit.flow import discovery
 from moshpit.gates.errors import GateError
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import agent_text, scrub_paths
 
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
 
-log = logging.getLogger("moshpit.autopilot")
-
 AUTOPILOT = False
 log = logging.getLogger(__name__)
 TRIES = 3
+FREE_WAITS = 3  # ends of a planner of a first plan that are no try, while the lead has its question
+WAITED, FAILED = "autopilot waited for the lead", "autopilot try failed"
 SPEC_ROUNDS = 3  # lead rejects of one spec, after which no planner starts for the rejected specs
 DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
@@ -74,9 +74,15 @@ async def _planning(flow: "FlowService", pid: str) -> None:
         if mgr.role_busy(pid, "planner", or_idle=True):  # running, queued for a slot, or waiting for someone
             return
         count, reason = _failed(c, pid, "planning")
+        if count >= TRIES:
+            reason = _asked_in_vain(c, pid, count) or reason
     if count >= TRIES:
         give_up(flow, pid, "planning", reason, count)
         return
+    if flow._waiting_notes(pid):  # an answer that was kept while the lead had a question goes with the start
+        await flow.deliver_planner_notes(pid)
+        if mgr.role_busy(pid, "planner", or_idle=True):
+            return
     try:
         await flow.start_planning(pid)  # a run that does not start counts itself (`on_run_failed`)
     except GateError as e:
@@ -531,33 +537,60 @@ def cut(conn: sqlite3.Connection, pid: str, role: str) -> bool:
     return bool(row) and row["action"] == "cut a turn"
 
 
+def lead_has_question(conn: sqlite3.Connection, pid: str) -> bool:
+    """The lead has a question of the planner that the plan waits for."""
+    question = open_question(conn, pid, "planner")
+    return question is not None and question[0] == "lead"
+
+
 def open_question(conn: sqlite3.Connection, pid: str, role: str) -> tuple[str, str] | None:
     """Who has to answer a question that the role's work waits for ("lead" or "you"), and the line that says so. A
-    question the agent goes on without (not blocking, or sent in a list: it has a number) holds nothing. One that
-    another role asked first holds too, once a run of this role asked the same. It looks at the role, not at the task:
-    right for a role with one piece of work (designer, planner), too wide for the Build crew, where one builder's
-    question would hold every task."""
+    question the agent goes on without (not blocking, or sent in a list: it has a number) holds nothing, but the
+    planner of a first plan waits while the lead has one. One that another role asked first holds too, once a run of
+    this role asked the same. It looks at the role, not at the task: right for a role with one piece of work
+    (designer, planner), too wide for the Build crew, where one builder's question would hold every task."""
     row = conn.execute(
         "SELECT q.mode FROM approval q WHERE q.project_id = ? AND EXISTS (SELECT 1 FROM agent a WHERE"
         " a.project_id = q.project_id AND a.role_id = ? AND (a.id = q.agent_id OR a.id IN (SELECT r.agent_id FROM run r"
         " JOIN json_each(q.payload, '$.folded_runs') f ON f.value = r.id WHERE r.project_id = q.project_id)))"
-        " AND q.status = 'open' AND (q.gate = 'stuck' AND json_extract(q.payload, '$.number') IS NULL OR q.gate = 'question'"
-        " AND json_extract(q.payload, '$.blocking')) ORDER BY q.mode = 'lead', q.rowid LIMIT 1", (pid, role)).fetchone()
+        " AND q.status = 'open' AND (q.gate = 'stuck' AND (json_extract(q.payload, '$.number') IS NULL"
+        " OR q.mode = 'lead' AND ?) OR q.gate = 'question'"
+        " AND json_extract(q.payload, '$.blocking')) ORDER BY q.mode = 'lead', q.rowid LIMIT 1",
+        (pid, role, role == "planner" and not planned(conn, pid))).fetchone()  # a first plan waits for the lead's answer
     if not row:
         return None
     who = "lead" if row["mode"] == "lead" else "you"
     return who, f"The {role}'s question waits for {'the lead' if who == 'lead' else 'your answer'}."
 
 
-def _failed(conn: sqlite3.Connection, pid: str, step: str) -> tuple[int, str]:
-    """The failed tries since a person last started the step or its give-up was cleared, and the newest reason."""
-    rows = conn.execute(
+def _since_anew(conn: sqlite3.Connection, pid: str, step: str, action: str) -> list:
+    """The audit rows of `action` since a person last started the step or its give-up was cleared."""
+    return conn.execute(
         "SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'autopilot' AND object_id = ? AND"
-        " action = 'autopilot try failed' AND id > COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ? AND"
+        " action = ? AND id > COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ? AND"
         " (action = ? OR action = 'autopilot give-up cleared' AND object_id = ? OR action = 'started design version'"
         " AND ? = 'design')), 0) ORDER BY id",
-        (pid, step, pid, f"started {step}", step, step)).fetchall()
+        (pid, step, action, pid, f"started {step}", step, step)).fetchall()
+
+
+def _failed(conn: sqlite3.Connection, pid: str, step: str) -> tuple[int, str]:
+    """The failed tries since the count began anew, and the newest reason."""
+    rows = _since_anew(conn, pid, step, FAILED)
     return len(rows), json.loads(rows[-1]["detail"])["reason"] if rows else ""
+
+
+def _asked_in_vain(conn: sqlite3.Connection, pid: str, tries: int) -> str | None:
+    """Why the planner is given up when it waited for the lead on the way: how often it ran, and its last question."""
+    waits = len(_since_anew(conn, pid, "planning", WAITED))
+    last = waits and conn.execute(
+        "SELECT payload FROM approval WHERE project_id = ? AND gate = 'stuck' AND json_extract(payload, '$.asked_by')"
+        " = 'planner' ORDER BY json_extract(payload, '$.number') DESC LIMIT 1", (pid,)).fetchone()
+    if not last:
+        return None
+    from moshpit.digest import cut_words  # not at import time: digest imports this module
+    question = json.loads(last["payload"])
+    return (f"the planner wrote no plan in {tries + waits} runs and asked the lead questions. The last one: "
+            f"Q-{question['number']} {cut_words(' '.join(agent_text(question['question']).split()), 170)}")
 
 
 def tries(conn: sqlite3.Connection, pid: str, step: str) -> int:
@@ -573,11 +606,14 @@ def _line(reason: str) -> str:
 
 
 def try_failed(conn: sqlite3.Connection, pid: str, step: str, run_id: str, reason: str) -> None:
-    """Count a run that ended without the step's result, once per run. No commit."""
-    if not conn.execute(
-            "SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'autopilot try failed' AND"
-            " json_extract(detail, '$.run') = ?", (pid, run_id)).fetchone():
-        _record(conn, pid, "autopilot try failed", step, {"run": run_id, "reason": _line(reason)})
+    """Count a run that ended without the step's result, once per run. A planner of a first plan whose question the
+    lead has is let off as a wait the first FREE_WAITS times. No commit."""
+    if conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action IN (?, ?) AND"
+                    " json_extract(detail, '$.run') = ?", (pid, FAILED, WAITED, run_id)).fetchone():
+        return
+    waits = lead_has_question(conn, pid) \
+        and len(_since_anew(conn, pid, step, WAITED)) < FREE_WAITS
+    _record(conn, pid, WAITED if waits else FAILED, step, {"run": run_id, "reason": _line(reason)})
 
 
 def gave_up(conn: sqlite3.Connection, pid: str, step: str) -> bool:
