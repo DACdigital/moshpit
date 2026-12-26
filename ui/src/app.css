@@ -347,6 +347,17 @@ a.chip { text-decoration: none; }
 .top > .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .top > .meter, .top > .btn, .top > .seg2 { flex-shrink: 0; }
 .top .ttl { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+/* beside the sidebar every chip does not always fit in one row: wrap rather than cut */
+@media (min-width: 901px) {
+  .top { flex-wrap: wrap; }
+  .top > .chip { flex-shrink: 0; overflow: visible; }
+  .top > .ttl { flex-shrink: 0; }
+}
+/* up to here the row is often full: the meter comes last and keeps the room of its widest reading, so a late one
+   rewraps nothing */
+@media (min-width: 901px) and (max-width: 1900px) {
+  .top > .meter { order: 1; flex: 1 0 360px; justify-content: flex-end; }
+}
 
 /* sources */
 .srcs { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
