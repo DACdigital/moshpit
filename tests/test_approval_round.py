@@ -383,6 +383,18 @@ def test_a_task_with_an_approval_that_counts_is_not_stalled(one):
     assert [s["kind"] for s in stall.find(one, "p", set())] == ["review"]
 
 
+@pytest.mark.parametrize("action, obj", [("changed task status", "T-1"), ("started review", "T-1"), (approvals.STEP_FAILED, "AP-1")])
+def test_an_audit_row_that_cannot_be_read_is_skipped(one, action, obj):
+    started(one, "r1", A)
+    report(one, "r1")
+    approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": A, "main_head": B})
+    one.execute("UPDATE approval SET status = 'approved', decided_by = 'po'")
+    one.execute("INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id, detail,"
+                " created_at) VALUES ('bad', 'p', 't', 'human', 'po', ?, 'task', ?, '{not json', 't')", (action, obj))
+    assert reviewed.approved(one, "p", "T-1") and reviewed.merge_left(one, "p", "T-1", A)
+    assert stall.find(one, "p", set()) == []
+
+
 def test_a_step_that_never_ends_does_not_hold_the_request_for_ever(build_flow):  # noqa: F811
     r = Round(build_flow, "auto")
     flow = r.f.c.app.state.flow
