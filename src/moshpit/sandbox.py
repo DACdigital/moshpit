@@ -17,7 +17,7 @@ import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -602,7 +602,7 @@ def _push_keys(data_dir: Path) -> list[Path]:
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
                 data_dir: Path | None = None, hide: Sequence[Path | str] = (), ro: Sequence[Path | str] = (),
                 rw: Sequence[Path | str] = (), cwd_rw: bool = True, fds: list[int],
-                repo: Path | str | None = None) -> list[str]:
+                repo: Path | str | None = None, own_network: bool = True) -> list[str]:
     """The bwrap command line. Read-only system dirs, the worktree read-write, a private /tmp, HOME and /proc, and
     nothing else: the hidden paths are masked even when they sit inside a bound tree. `repo` is the project's main
     checkout: a worktree's `.git` file is accepted only when it names the git dir `repo` records for it (else
@@ -611,11 +611,12 @@ def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str,
     Only the fixed system dirs are bound by path. Every other source (BIND_SOURCES) is opened here with no symlink
     in its path, checked on that open fd, and bound by the fd (--bind-fd, --ro-bind-fd): an agent that swaps a source
     for a symlink after the check still gets the dir that was checked. The fds are appended to `fds`: the caller
-    passes them to bwrap and closes them after the spawn (on an error here they are closed already)."""
+    passes them to bwrap and closes them after the spawn (on an error here they are closed already).
+    `own_network=False`: the sandbox stays in the network of the process that starts it (see run_beside)."""
     start = len(fds)
     try:
         return _build_bwrap(inner, cwd=cwd, kind=kind, env=env, data_dir=data_dir, hide=hide, ro=ro, rw=rw,
-                            cwd_rw=cwd_rw, fds=fds, repo=repo)
+                            cwd_rw=cwd_rw, fds=fds, repo=repo, own_network=own_network)
     except BaseException:
         for fd in fds[start:]:
             os.close(fd)
@@ -649,7 +650,8 @@ def _ids(paths: Sequence[Path]) -> set[tuple[int, int]]:
 
 def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None,
                  data_dir: Path | None, hide: Sequence[Path | str], ro: Sequence[Path | str],
-                 rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None) -> list[str]:
+                 rw: Sequence[Path | str], cwd_rw: bool, fds: list[int], repo: Path | str | None,
+                 own_network: bool) -> list[str]:
     exe = os.path.abspath(found) if (found := shutil.which("bwrap")) else "bwrap"  # as `available` asks it
     home = Path.home()
     config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
@@ -657,8 +659,9 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     hidden_home = private_home_paths() + config_paths
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
-         "--new-session", "--cap-drop", "ALL", "--clearenv",
-         "--unshare-net"]  # a new network namespace: its own loopback, no host network at all
+         "--new-session", "--cap-drop", "ALL", "--clearenv"]
+    if own_network:
+        a.append("--unshare-net")  # a new network namespace: its own loopback, no host network at all
     roots: list[Path] = []     # every tree bound so far
     ro_roots: list[Path] = []  # the read-only ones: a read-only bind inside one of them adds nothing
 
@@ -965,9 +968,53 @@ def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeo
             os.close(fd)
 
 
-def spawn_group(cmd: Sequence[str], *, cwd, stdout, env: Mapping[str, str] | None = None) -> subprocess.Popen:
-    """Start a long-running command in its own process group, for code that is already inside the sandbox: the
-    mobile check driver starts the app, the render driver starts Chrome. An argv list, no shell."""
+def _own_network(argv: Sequence[str]) -> list[str]:
+    """`argv` in a network of its own, with the files as they are: nothing is hidden and nothing an agent names is
+    bound. For moshpit's own launcher of run_beside, so that the sandboxes it starts are made as any other."""
+    return [os.path.abspath(shutil.which("bwrap") or "bwrap"), "--unshare-net", "--die-with-parent", "--dev-bind", "/",
+            "/", "--", *argv]
+
+
+def run_beside(app: Sequence[str], check: Sequence[str], launcher: Callable[[dict], Sequence[str]], *, kind: str,
+               cwd: Path | str, timeout: float, ro: Sequence[Path | str] = (), repo: Path | str | None = None,
+               input_data: bytes | None = None) -> RunResult:
+    """A project command and moshpit's check of it, in two sandboxes beside each other: each has its own processes,
+    files and temp folders, and they share only a private loopback. `check` gets the worktree read-only.
+
+    `launcher` is moshpit's own code and runs outside both: it gets the two bwrap command lines and their bind fds
+    ({app, app_fds, check, check_fds}), and returns the argv that starts them. Its network is private already."""
+    app, check = _argv(app), _argv(check)
+    if kind not in KINDS:
+        raise ValueError(f"unknown project command kind: {kind}")
+    ok, why = available()
+    if not ok:
+        return RunResult(None, limit="unavailable", reason=why)
+    app_fds: list[int] = []
+    check_fds: list[int] = []
+    try:
+        try:
+            job = {"app": build_bwrap(app, cwd=Path(cwd), kind=kind, ro=ro, fds=app_fds, repo=repo, own_network=False),
+                   "check": build_bwrap(check, cwd=Path(cwd), kind=kind, ro=ro, cwd_rw=False, fds=check_fds, repo=repo,
+                                        own_network=False),
+                   "app_fds": app_fds, "check_fds": check_fds}
+            here = neutral.folder()
+        except BindRefused as e:
+            log.warning("a bind source was refused: %s", e)
+            return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
+        except neutral.Refused as e:
+            return RunResult(None, limit="unavailable", reason=e.reason)
+        return _run_group(_own_network(launcher(job)), cwd=here, env={"PATH": os.environ.get("PATH", DEFAULT_PATH)}, timeout=timeout,
+                          max_output=DEFAULT_MAX_OUTPUT, pass_fds=[*app_fds, *check_fds], input_data=input_data)
+    finally:
+        for fd in (*app_fds, *check_fds):
+            os.close(fd)
+
+
+def spawn_group(cmd: Sequence[str], *, cwd, stdout, env: Mapping[str, str] | None = None,
+                pass_fds: Sequence[int] = ()) -> subprocess.Popen:
+    """Start a long-running command in its own process group, for moshpit's own drivers: the mobile check driver
+    starts the app's sandbox, the render driver starts Chrome. An argv list, no shell."""
     return subprocess.Popen(_argv(cmd), cwd=cwd,
                             env=None if env is None else dict(env),
-                            stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True)
+                            stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True,
+                            pass_fds=tuple(pass_fds))

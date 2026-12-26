@@ -492,6 +492,8 @@ class _Live:
     filed_batch: dict[str, int] = field(default_factory=dict)  # batch questions filed by this run, never dropped
     cut_by_person: bool = False  # a person interrupted a turn and did not write since: no turn end finishes anything
     cut_noted: bool = False  # that cut is stored
+    cutting: int = 0  # cuts on their way to the worker
+    cut_kept: bool = False  # a cut worked and stands: one that fails takes nothing back
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
@@ -2887,7 +2889,7 @@ class RunManager:
         """A person's text goes out now, or the cut failed. moshpit's own texts take nothing back."""
         if live.cut_noted:
             self._cut_row(live, "went on after a cut turn")
-        live.cut_by_person = live.cut_noted = False
+        live.cut_by_person = live.cut_noted = live.cut_kept = False
 
     def _cut_row(self, live: _Live, action: str) -> bool:
         try:
@@ -2978,15 +2980,23 @@ class RunManager:
 
     async def interrupt(self, pid: str, run_id: str) -> None:
         lv = self._live(pid, run_id)
-        was = lv.cut_by_person
+        await self._cut(lv)
+
+    async def _cut(self, lv: _Live) -> None:
+        """Interrupt the turn for a person. When several cuts overlap, one that worked is enough; only when the last
+        of them failed too, and no cut stood before, nothing was cut."""
         if lv.turn_active:
             lv.cut_by_person = True
+        lv.cutting += 1
         try:
             await self.adapter.interrupt(lv.run_handle)
-        except BaseException:  # nothing was cut
-            if not was:
+        except BaseException:
+            if lv.cutting == 1 and not lv.cut_kept:
                 self._take_back_cut(lv)
             raise
+        finally:
+            lv.cutting -= 1
+        lv.cut_kept = lv.cut_by_person
         self._note_cut(lv)
 
     async def redirect(self, pid: str, run_id: str, text: str) -> dict:
@@ -2998,18 +3008,14 @@ class RunManager:
             await self.send_message(pid, run_id, text, person=True)
             return {"interrupted": False}
         self._event(lv, None, "system", {"event": "redirect"})
-        was, lv.cut_by_person = lv.cut_by_person, True
         message = self._queue(lv, text, person=True)  # first: a turn end that comes with the cut must find it
         try:
-            await self.adapter.interrupt(lv.run_handle)
+            await self._cut(lv)
         except BaseException:  # nothing was cut: the caller is told, so the text must not go out later
-            if not was:
-                self._take_back_cut(lv)
             if message in lv.outbox:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             raise
-        self._note_cut(lv)
         if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
                 and message in lv.outbox:
             await self._flush_outbox(lv)
@@ -3087,9 +3093,10 @@ class RunManager:
                                               (pid, run.rpartition(".")[0], role_id)).fetchone()
                        for p, run in list(self._finishing))
 
-    def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False) -> bool:
+    def role_busy(self, pid: str, role_id: str, *, or_idle: bool = False, open_asks: bool = True) -> bool:
         """A run of the role is queued, starting, at work (a turn, a rate limit pause, a question) or ending
-        (`role_ending`). `or_idle`: a live run that only waits counts too."""
+        (`role_ending`). `or_idle`: a live run that only waits counts too. Without `open_asks`, a question whose turn has
+        ended does not count."""
         with self._db() as c:
             mine = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ?",
                                                (pid, role_id))}
@@ -3098,7 +3105,8 @@ class RunManager:
         if self.role_ending(pid, role_id):
             return True
         return any(lv.project_id == pid and lv.agent_id in mine and
-                   (or_idle or lv.turn_active or lv.paused or lv.po_wait or lv.asks) for lv in list(self.live.values()))
+                   (or_idle or lv.turn_active or lv.paused or lv.po_wait or open_asks and lv.asks)
+                   for lv in list(self.live.values()))
 
     async def stop_all(self) -> None:
         self._closing = True
