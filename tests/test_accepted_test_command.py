@@ -9,7 +9,7 @@ import pytest
 from moshpit import audit, commands, stops
 from moshpit.workers.claude import PermissionResultAllow
 from tests.command_store import accept
-from tests.fakes import init_msg, result_msg
+from tests.fakes import init_msg, rate_limit_msg, result_msg
 from tests.test_commands_store import add_project, sha
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
 from tests.waiting import hold_open, until
@@ -66,6 +66,25 @@ def test_a_proposal_of_an_agent_does_not_count(store):
     assert not commands.runs_unasked(store, "p", "pytest -q")
 
 
+def test_a_program_name_that_a_shell_reads_as_an_assignment_is_asked(store):
+    commands.set(store, "p", "test", ["X=1", "pytest"], by="po")
+    commands.note_repo(store, "p", "test", "X=1 pytest", "x", None)
+    assert not commands.runs_unasked(store, "p", "X=1 pytest")
+
+
+def test_a_command_the_repository_marks_unusable_is_asked(store):
+    offered(store, "pytest -q")
+    store.execute("UPDATE repo_command SET code = 'NO', reason = 'no' WHERE project_id = 'p'")
+    assert not commands.runs_unasked(store, "p", "pytest -q")
+
+
+def test_a_command_stored_without_the_persons_accept_is_asked(store):
+    offered(store, "pytest -q")
+    store.execute("UPDATE project_command SET argv = ? WHERE project_id = 'p'", ('["pytest", "-x"]',))
+    store.execute("UPDATE repo_command SET text = 'pytest -x' WHERE project_id = 'p'")
+    assert not commands.runs_unasked(store, "p", "pytest -x")
+
+
 @pytest.mark.parametrize("now", [None, "pytest -q -x"])
 def test_a_command_changed_or_dropped_in_the_repository_is_asked(store, now):
     offered(store, "pytest -q")
@@ -84,7 +103,7 @@ def test_a_removed_command_is_asked(store):
 
 # ---- a run -------------------------------------------------------------------------------------
 
-def calls(f, tool_input, before=None):
+def calls(f, tool_input, before=None, early=None, first=()):
     """A builder makes one Bash call, after `before` changed something under its live run. Returns (the box the answer
     lands in, the run's cards)."""
     answer, go, release = [], threading.Event(), threading.Event()
@@ -92,6 +111,8 @@ def calls(f, tool_input, before=None):
     async def builder(client, text):
         yield init_msg()
         await hold_open(go)
+        for message in first:
+            yield message
         answer.append(await client.call_tool_gate("Bash", tool_input))
         await hold_open(release)
         yield result_msg()
@@ -100,6 +121,8 @@ def calls(f, tool_input, before=None):
         accept(c)
     tid = f.plan_and_approve_specs()[0]
     f.sdk.behavior = builder
+    if early:
+        early(f)
     f.until(lambda: f.task(tid)["status"] == "ready", "ready")
     f.ok(f.post("/build/dispatch"))
     if before:
@@ -152,6 +175,29 @@ def dispatch_paused(f):
     ({"command": LINE}, project_stopped), ({"command": LINE}, dispatch_paused)])
 def test_another_call_or_a_held_run_raises_a_card(build_flow, tool_input, before):  # noqa: F811
     _, cards = calls(build_flow, tool_input, before)
+    until(cards, "a card")
+
+
+def interrupted(f):
+    run = f.sql("SELECT id FROM run WHERE ended_at IS NULL")[0]["id"]
+    f.ok(f.post(f"/runs/{run}/interrupt"), 202)
+
+
+unreadable = written("UPDATE project_command SET argv = 'x' WHERE name = 'test'")
+
+
+@pytest.mark.parametrize("change", [
+    {"before": interrupted}, {"before": unreadable},
+    {"first": (rate_limit_msg(status="rejected"),)}], ids=["interrupted", "check fails", "seat paused"])
+def test_a_cut_or_paused_run_and_a_failed_check_ask(build_flow, change):  # noqa: F811
+    _, cards = calls(build_flow, {"command": LINE}, **change)
+    until(cards, "a card")
+
+
+def test_a_deny_of_the_role_wins(build_flow):  # noqa: F811
+    deny_it = written("UPDATE role SET tools = json_set(tools, '$.deny', json_array('Bash(python3*)'))"
+                      " WHERE id = 'backend-dev'")
+    _, cards = calls(build_flow, {"command": LINE}, early=deny_it)
     until(cards, "a card")
 
 
