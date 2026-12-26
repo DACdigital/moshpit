@@ -30,12 +30,20 @@ class Lead(Runs):
 @pytest.fixture
 def world(tmp_path, repo):
     w = World(tmp_path, repo)
-    set_rules(w.conn, "demo", ("spec", "lead", None, None), ("risky", "lead", None, None),
+    set_rules(w.conn, "demo", ("spec", "lead", None, None), ("phase", "lead", None, None), ("risky", "lead", None, None),
               ("stuck", "human", None, None), autonomy="autonomous")
     w.runs = Lead()
     w.lead = LeadAgent(lambda: w.runs, w.db_path, w.bus, clock=w.clock)
     yield w
     w.close()
+
+
+@pytest.fixture(params=["spec", "phase"])
+def gate(request, monkeypatch):
+    """A gate the lead waits for at a restart. A phase gate is the lead's only with the autonomous flow on."""
+    if request.param == "phase":
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+    return request.param
 
 
 def step(world, minutes):
@@ -79,8 +87,8 @@ def test_a_lead_that_worked_past_the_deadline_is_reminded_first(world):
     assert step(world, 60) == ([], [aid])
 
 
-def test_a_restart_does_not_start_the_count_again_and_tells_once(world):
-    aid = world.gate("spec")["id"]
+def test_a_restart_does_not_start_the_count_again_and_tells_once(world, gate):
+    aid = world.gate(gate)["id"]
     step(world, 5)
     step(world, 10)
     world.lead = LeadAgent(lambda: world.runs, world.db_path, world.bus, clock=world.clock)
@@ -176,8 +184,8 @@ def test_with_no_live_lead_one_start_covers_every_waiting_approval(world, monkey
     assert told == ids[:1]
 
 
-def test_an_overdue_approval_at_a_restart_goes_to_the_new_lead_first(world, monkeypatch):
-    aid = world.gate("spec")["id"]
+def test_an_overdue_approval_at_a_restart_goes_to_the_new_lead_first(world, gate, monkeypatch):
+    aid = world.gate(gate)["id"]
     world.runs.live.clear()
     world.runs.idle = False
 
@@ -205,8 +213,8 @@ def test_an_overdue_approval_at_a_restart_goes_to_the_new_lead_first(world, monk
     assert step(world, 24 * 60 + 90) == ([], [aid])
 
 
-def test_a_lead_told_again_at_a_restart_has_five_minutes_before_the_next_word(world):
-    aid = world.gate("spec")["id"]
+def test_a_lead_told_again_at_a_restart_has_five_minutes_before_the_next_word(world, gate):
+    aid = world.gate(gate)["id"]
     step(world, 5)
     step(world, 10)
     world.lead = LeadAgent(lambda: world.runs, world.db_path, world.bus, clock=world.clock)
