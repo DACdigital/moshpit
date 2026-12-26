@@ -15,6 +15,7 @@ from tests.test_autopilot_crew import reminded, silent, slow_analyst, step  # no
 from tests.test_autopilot_crew import only_the_tests_steps  # noqa: F401  (autouse: no callers of moshpit's own)
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gave_up, nothing_on_its_way, switch_on,  # noqa: F401
                                             talk, turn_down, write)
+from tests.waiting import hold_open
 
 
 @pytest.fixture
@@ -143,6 +144,26 @@ def test_a_lead_that_works_or_comes_back_is_not_reminded(quiet_lead, state):
         take()
     step(f)
     assert len(reminded(f, "lead")) == 1
+
+
+def test_no_give_up_while_the_lead_works_on_the_last_reminder(quiet_lead):
+    f = quiet_lead
+    for _ in range(2):
+        step(f)
+    release = threading.Event()
+
+    async def slow(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["lead"] = slow
+    try:
+        advance(f)
+        f.until(lambda: len(reminded(f, "lead")) == 3, "the last reminder")
+        f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "sent")
+        advance(f)
+        assert len(reminded(f, "lead")) == 3 and gave_up(f) == []
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("hold", ["paused", "stopped", "cut", "cut on its way", "asked", "asked and waits",
