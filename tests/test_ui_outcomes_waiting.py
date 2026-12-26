@@ -38,8 +38,9 @@ def test_the_item_says_why_its_scenarios_are_not_written(browser, base_url, path
     try:
         shown = page.locator("main.content").inner_text()
         why = "could not be started (UNKNOWN_MCP_SERVER)"
-        assert (why in shown) == ("/" in path)  # the list only says that they are not written
-        assert "not written yet" in shown and "is writing" not in shown
+        assert why in shown  # the row shows the warning too, minus the wording of the button it does not have
+        assert "is writing" not in shown  # nobody is writing them
+        assert ("not written yet" in shown) == ("/" in path)  # the item page keeps the status sentence; the row shows the warning instead
     finally:
         ctx.close()
 
