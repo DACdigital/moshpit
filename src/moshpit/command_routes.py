@@ -103,6 +103,15 @@ def asking(pid: str, body: Unasked, request: Request) -> dict | JSONResponse:
     return _change(pid, "test", request, change)
 
 
+@router.post("/ask-each-time", response_model=None)
+def ask_each_time(pid: str, request: Request) -> dict | JSONResponse:
+    """Take back that builders run the accepted test command without asking. It stays accepted."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.ask_each_time(conn, pid, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
+
+
 @router.post("/remove", response_model=None)
 def remove(pid: str, body: Remove, request: Request) -> dict | JSONResponse:
     """Take an accepted command back. One that the repository still has waits for the operator again."""

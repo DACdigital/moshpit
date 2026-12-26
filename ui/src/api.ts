@@ -292,6 +292,7 @@ export const api = {
   adoptCommand: (pid: string, name: string, sha256: string, unasked = false) =>
     post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked }),
   keepAsking: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/asking`, { line }),
+  askEachTime: (pid: string) => post<{ name: string }>(`${P(pid)}/commands/ask-each-time`),
   allowUnasked: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/unasked`, { line }),
   removeCommand: (pid: string, name: string) => post<{ name: string }>(`${P(pid)}/commands/remove`, { name }),
   startLead: (pid: string) => post<{ run_id: string; started: boolean; state: string; reason: string | null }>(`${P(pid)}/lead`),

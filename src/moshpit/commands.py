@@ -370,11 +370,11 @@ def _unasked_line(conn: sqlite3.Connection, project_id: str) -> str | None:
 
 
 def _allowed_unasked(conn: sqlite3.Connection, project_id: str) -> bool:
-    """A person accepted this command knowing that builders run it without asking. The newest record of an accept
-    decides, and one that does not say so (every accept before the sentence) means no."""
+    """A person accepted this command knowing that builders run it without asking. The newest answer of a person
+    decides, and one that does not say yes (every accept before the sentence) means no."""
     accept = conn.execute("SELECT actor_type, detail FROM audit_event WHERE project_id = ? AND object_id = 'test'"
-                          " AND action IN ('command.adopted', 'command.set', 'command.unasked')"
-                          " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+                          " AND action IN ('command.adopted', 'command.set', 'command.unasked',"
+                          " 'command.asking', 'command.ask_each_time') ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
     if not accept or accept["actor_type"] != "human":
         return False
     detail = json.loads(accept["detail"])
@@ -391,7 +391,8 @@ def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> boo
 def _declined(conn: sqlite3.Connection, project_id: str) -> bool:
     """A person was offered to let this command run unasked and said to keep asking: it is not offered again."""
     last = conn.execute("SELECT action FROM audit_event WHERE project_id = ? AND object_id = 'test' AND action"
-                        " IN ('command.adopted', 'command.set', 'command.asking') ORDER BY id DESC LIMIT 1",
+                        " IN ('command.adopted', 'command.set', 'command.unasked', 'command.asking', 'command.ask_each_time')"
+                        " ORDER BY id DESC LIMIT 1",
                         (project_id,)).fetchone()
     return bool(last) and last["action"] == "command.asking"
 
@@ -405,6 +406,18 @@ def keep_asking(conn: sqlite3.Connection, project_id: str, line: str, by: str) -
                            "reload the project commands and review it")
     audit.record(conn, project_id, "command.asking", "command", "test",
                  {"name": "test", "argv": get(conn, project_id, "test")}, actor_type="human", actor_id=by)
+
+
+def ask_each_time(conn: sqlite3.Connection, project_id: str, by: str) -> None:
+    """A person takes the yes back: the command stays accepted and builders are asked again, from their next call. It
+    only makes things stricter, so it needs no line to compare; the offer is shown again."""
+    by = _actor(by)
+    _lock(conn)
+    argv = get(conn, project_id, "test")
+    if argv is None:
+        raise CommandError("NOT_ACCEPTED", "no accepted command has this name", "reload the project commands")
+    audit.record(conn, project_id, "command.ask_each_time", "command", "test", {"name": "test", "argv": argv},
+                 actor_type="human", actor_id=by)
 
 
 def allow_unasked(conn: sqlite3.Connection, project_id: str, line: str, by: str) -> None:

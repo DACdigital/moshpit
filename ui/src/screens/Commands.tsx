@@ -39,7 +39,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
 // Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
-// recorded by commands.adopt(..., unasked=True) alone.
+// recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
@@ -59,8 +59,8 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
   const act = useAction()
   const [asked, setAsked] = useState<Commands['accepted'][number] | null>(null)
   const [offered, setOffered] = useState<string | null>(null)  // the command shown beside the button that allows it
-  const answer = async (call: typeof api.allowUnasked, line: string) => {
-    await act.run(() => call(pid, line))
+  const answer = async (call: () => Promise<unknown>) => {
+    await act.run(call)
     setOffered(null)
     reload()
   }
@@ -77,21 +77,23 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
     <>
       <h2 className="sec">{ACCEPTED} <small>{d.accepted.length} in use</small></h2>
       <section className="card stack cmds" aria-label={ACCEPTED} tabIndex={-1}>
-        {act.error && <ErrorBox error={act.error} what="Not removed." />}
+        {act.error && <ErrorBox error={act.error} what="Not saved." />}
         {d.accepted.map((c) => {
           const unchanged = asked?.name === c.name && same([asked.argv, asked.value], [c.argv, c.value])
           return (
           <div key={c.name} role="group" aria-label={`Accepted ${c.argv ? 'command' : 'setting'} ${title(c.name)}`}>
             <h3>{title(c.name)}</h3>
             {c.argv ? <Argv argv={c.argv} /> : <div><Setting name={c.name} value={c.value} /></div>}
-            {c.unasked && <div className="cmd-meta">Builders run it without asking you. Files in the task folder can change what it does.</div>}
+            {c.unasked && <div className="cmd-meta">Builders run it without asking you. Files in the task folder can change what it does.{' '}
+              <button className="btn btn-line btn-sm" disabled={act.busy} onClick={() => answer(() => api.askEachTime(pid))}>Ask each time</button>
+            </div>}
             {c.offer && (offered === c.offer
               ? <div className="note">
                   <code className="cmd-line"><Exact text={c.offer} /></code>
                   <div>{UNASKED}</div>
                   <div className="row wrap cmd-act">
-                    <button className="btn btn-go" disabled={act.busy} onClick={() => answer(api.allowUnasked, c.offer!)}>Yes, run it without asking</button>
-                    <button className="btn btn-line" disabled={act.busy} onClick={() => answer(api.keepAsking, c.offer!)}>Keep asking</button>
+                    <button className="btn btn-go" disabled={act.busy} onClick={() => answer(() => api.allowUnasked(pid, c.offer!))}>Yes, run it without asking</button>
+                    <button className="btn btn-line" disabled={act.busy} onClick={() => answer(() => api.keepAsking(pid, c.offer!))}>Keep asking</button>
                   </div>
                 </div>
               : <div className="cmd-meta">You are asked before a builder runs it.{' '}

@@ -337,7 +337,7 @@ def test_a_live_run_is_asked_at_its_next_call_after_ask_each_time(build_flow):  
     until(lambda: answers, "the first call")
     cards = lambda: f.sql("SELECT * FROM approval WHERE gate = 'risky'")  # noqa: E731
     assert isinstance(answers[0], PermissionResultAllow) and not cards()
-    f.ok(f.post("/commands/ask-each-time", headers={"origin": "http://testserver", "host": "testserver"}))
+    f.ok(f.post("/commands/ask-each-time", headers={"origin": "http://127.0.0.1", "host": "127.0.0.1", "sec-fetch-site": "same-origin"}))
     go.set()
     until(cards, "a card for the next call")
 

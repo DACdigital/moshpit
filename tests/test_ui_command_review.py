@@ -317,7 +317,7 @@ def test_a_removal_that_is_refused_is_said(server, open_home):
     page.route("**/commands/remove", lambda route: (change(server[1]), route.continue_()))  # removed in another window
     card.get_by_role("button", name="Remove test").click()
     card.get_by_role("button", name="Yes, remove test").click()
-    page.get_by_role("alert").filter(has_text="Not removed. no accepted command has this name").wait_for()
+    page.get_by_role("alert").filter(has_text="Not saved. no accepted command has this name").wait_for()
 
 
 def test_a_change_made_in_another_window_shows_at_once(server, open_home):
