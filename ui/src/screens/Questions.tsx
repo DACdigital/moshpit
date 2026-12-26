@@ -4,6 +4,7 @@ import { api, errText, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
+import { waitLine } from '../lib/waits'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 /** True when the approval carries a non-empty questions list (the AskUserQuestion shape): `questions` is an array
@@ -65,6 +66,7 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
         <div className="t">{p.number ? <span className="plain">{label} </span> : null}{String(p.question)}</div>
         {p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
         {p.why && <p className="detail">Why it matters: {String(p.why)}</p>}
+        {waitLine(a, d) && <p className="detail">{waitLine(a, d)}</p>}
         {suggested && <p className="detail">Suggested answer: <b>{suggested}</b></p>}
         {opts.length > 0 && (
           <div className="row wrap">{opts.map((o) => <button key={o} className={`btn btn-sm ${answer === o ? 'btn-go' : 'btn-no'}`} aria-pressed={answer === o} onClick={() => setAnswer(o)}>{o}</button>)}</div>
@@ -110,6 +112,7 @@ function QuestionListRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail 
       <div className="body" style={{ overflowWrap: 'anywhere' }}>
         <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={a.created_at} /></span></div>
         {p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
+        {waitLine(a, d) && <p className="detail">{waitLine(a, d)}</p>}
         {qs.map((q, i) => (
           <div key={`${i}:${q.text}`} className="stack" style={{ marginBottom: 10 }}>
             <div className="t">{q.text}</div>

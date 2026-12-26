@@ -122,6 +122,12 @@ def test_each_required_check_name_belongs_to_its_gate_and_to_no_other_job():
             assert [job_id for name, job_id in every if name == required] == [gate]
 
 
+@pytest.mark.parametrize(("job_id", "name"), [("pytest-part", "pytest part"), ("git-matrix-part", "git matrix part")])
+def test_a_part_job_has_a_name_that_needs_no_evaluation(job_id, name):
+    # GitHub does not evaluate the name of a job it skips; it adds the matrix values to a running one itself
+    assert JOBS[job_id]["name"] == name
+
+
 def test_a_stacked_pull_request_has_none_of_the_required_check_names_and_no_git_matrix():
     # moved to main, it then waits for a run of its own: a skipped or missing check must not count as passed
     every = [name for job_id in JOBS for name in names_of(job_id, "stacked")]

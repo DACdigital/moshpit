@@ -49,14 +49,15 @@ export function CrewCard({ a, d, onOpen }: { a: Agent; d: ProjectDetail; onOpen?
         </div>
         <div className="sub">
           <span>{a.id}</span>
-          <span title={info ? `${info.name}: ${info.plain}` : 'Off stage: idle, no run yet'}>{stale ? 'stale' : info ? info.plain : 'idle'}</span>
+          <span title={isQueued(a) ? 'Queued: it has no free slot yet' : info ? `${info.name}: ${info.plain}` : a.status === 'done' ? 'Off stage: idle, no run yet' : 'Off stage: its run waits for a message'}>{stale ? 'stale' : isQueued(a) ? 'queued' : info ? info.plain : a.status === 'done' && !a.started_at ? 'idle, no run yet' : 'idle'}</span>
           {a.task_id && <span>on {a.task_id}</span>}
         </div>
         <div className="sub" title="The model this agent runs on">
           <span>{a.runs_on?.startsWith('local:') ? `local: ${a.runs_on.slice(6)}/${localModel(a.model ?? role?.model)}` : 'Claude seat'}</span>
         </div>
         {stale && <div className="ln">No process is behind its run. Stop the run to clear this.</div>}
-        {!stale && a.step && a.step !== 'idle' && st && <div className="ln">{a.step}</div>}
+        {a.silent && <div className="ln">running, {a.silent}</div>}
+        {!stale && !isQueued(a) && a.step && a.step !== 'idle' && st && <div className="ln">{a.step}</div>}
         {a.status === 'paused' && (a.step ?? '').startsWith(RESTART_STEP) && <ResumeButton a={a} pid={d.id} />}
       </div>
     </div>
@@ -69,14 +70,17 @@ export function crewSorted(d: ProjectDetail): Agent[] {
 }
 
 /** The states the crew page can be filtered by. All is the filter that shows every agent. */
-export const CREW_STATES = ['All', 'Running', 'Waiting', 'Paused', 'Done', 'Failed', 'Idle'] as const
+export const CREW_STATES = ['All', 'Running', 'Waiting', 'Queued', 'Paused', 'Done', 'Failed', 'Idle'] as const
 export type CrewState = (typeof CREW_STATES)[number]
+
+const isQueued = (a: Agent) => a.status === 'starting' && a.step === 'queued'
 
 /** The filter state of an agent: the state its card shows, in the words of the filter. An agent that is starting is
  *  on its way, one that is stopped is paused, and a stuck or a failed run needs help, so both are Failed. An agent
  *  whose card shows no state has none here either: one that never ran and one that is in a live run but waits for a
  *  message are both off stage, Idle (the two cases `stateOf` leaves undefined). */
 export function crewState(a: Agent): CrewState {
+  if (isQueued(a)) return 'Queued'
   switch (stateOf(a.status, a.started_at, a.step)) {
     case 'working': return 'Running'
     case 'waiting': return 'Waiting'

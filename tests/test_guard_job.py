@@ -1,6 +1,8 @@
 """The guard check as a CI job: it reads only, and answers a branch without guards before it installs anything."""
 
 import os
+import select
+import signal
 import stat
 import subprocess
 from pathlib import Path
@@ -92,8 +94,9 @@ def test_the_result_is_green_only_with_a_pass_line_of_every_part(tmp_path, pick,
         ln for ln in summary.splitlines() if any(ln.startswith(n) for n in named)] and all(n in summary for n in named)
 
 
-def run_step(tmp_path, pick, program, body):
-    """The step's shell text as the runner runs it (`bash -e`), with `program` replaced by a stub of `body`."""
+def step_command(tmp_path, pick, program, body):
+    """(the shell text of the step that holds `pick`, run as the runner runs it (`bash -e`), its environment), with
+    `program` replaced by a stub of `body`."""
     stub = tmp_path / "bin" / program
     stub.parent.mkdir()
     stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
@@ -102,7 +105,12 @@ def run_step(tmp_path, pick, program, body):
            "PART": "2", "PARTS": "3", "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "output"),
            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
     run = next(s["run"] for job in JOBS.values() for s in job["steps"] if pick in s.get("run", ""))
-    done = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    return ["bash", "-e", "-c", run], env
+
+
+def run_step(tmp_path, pick, program, body):
+    command, env = step_command(tmp_path, pick, program, body)
+    done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     read = {name: (tmp_path / name).read_text(encoding="utf-8") if (tmp_path / name).exists() else ""
             for name in ("output", "summary")}
     return done, read["output"], read["summary"]
@@ -116,6 +124,37 @@ def test_the_check_step_ends_with_the_tools_own_code_and_reports_its_lines(tmp_p
     assert done.returncode == code, done.stdout + done.stderr
     assert "part 2 of 3" in summary and "--part 2/3 " in summary
     assert f"guard-mutation: PASS said {code}" in summary and "other noise" not in summary
+
+
+def test_the_log_shows_a_line_of_the_tool_while_the_tool_still_runs(tmp_path):
+    # a job that is cancelled or cut keeps only what had reached its log by then
+    os.mkfifo(tmp_path / "go")
+    command, env = step_command(tmp_path, "--max-seconds", "uv",
+                                'echo "settled: caught a:1"\nread _ < "$RUNNER_TEMP/go"\necho "guard-mutation: PASS"')
+    step = subprocess.Popen(command, cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    try:
+        assert select.select([step.stdout], [], [], 30)[0], "nothing reached the log while the tool ran"
+        assert os.read(step.stdout.fileno(), 1000) == b"settled: caught a:1\n" and step.poll() is None
+
+        (tmp_path / "go").write_text("\n")
+
+        assert step.wait(timeout=30) == 0
+    finally:
+        if step.poll() is None:
+            os.killpg(step.pid, signal.SIGKILL)
+            step.wait()
+
+
+def test_the_tool_runs_unbuffered_so_a_pipe_holds_nothing_back():
+    check, = [step for step in PART["steps"] if step.get("name") == "Guard mutation"]
+    assert "uv run python -u -m tools.guard_mutation " in check["run"]
+
+
+def test_a_tool_that_crashes_makes_the_step_red_and_the_log_shows_why(tmp_path):
+    done, _, _ = run_step(tmp_path, "--max-seconds", "uv", 'echo "Traceback: boom" >&2\nexit 1')
+
+    assert done.returncode == 1 and "Traceback: boom" in done.stdout, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize("output", ["", "guard-mutation: said something", "a traceback"])
