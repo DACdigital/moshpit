@@ -12,6 +12,7 @@ from moshpit.template import write_template
 from tests.conftest import run_git
 from tests.flow_env import (ARCH, ESTIMATE, GOOD_ADD, PLAN, _analyst_script, _designer_script, builder, make_api)
 from tests.test_command_routes import LOCAL, OWN
+from tests.waiting import until_async
 
 NAMED = "python3 add.py"
 PROJECT = ".moshpit/project.yaml"
@@ -177,3 +178,54 @@ def test_a_task_stuck_for_another_command_is_left(empty):
     db_do(f, back_in_review, lambda c: commands.set(c, "demo", "test", ["python3", "add.py"], by="local"))
     f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "COMMAND_NOT_ACCEPTED", "the setup command")
     assert not marked(f)
+
+
+def actions(f, action: str) -> list:
+    return f.sql("SELECT id FROM audit_event WHERE action = ?", action)
+
+
+def reviews(f) -> list:
+    return f.sql("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                 " WHERE a.role_id = 'reviewer'")
+
+
+def test_a_kill_during_the_retried_checks_keeps_the_reviewer_from_starting(empty):
+    f = empty
+    stuck(f)
+    f.ok(accept(f, line="sleep 3"))  # the checks take long enough for the person to press Kill
+    f.until(lambda: actions(f, "review retried"), "the retry")
+    db_do(f, lambda c: stops.stop(c, "demo", stops.PROJECT))
+    f.until(lambda: actions(f, "review not started") or reviews(f), "the end of the checks", wait_s=60)
+    assert reviews(f) == []
+
+
+def test_a_step_replayed_while_a_persons_request_is_open_is_still_moshpits_own(empty):
+    f = empty
+    stuck(f)
+    db_do(f, set_paused("2026-12-26T00:00:00+00:00"))
+    f.ok(accept(f, line="sleep 3"))
+    f.until(lambda: f.sql("SELECT step FROM held_step WHERE step = 'retry_after_accept'"), "the kept step")
+    db_do(f, set_paused(None))
+
+    async def replay():
+        with stops.by_person():
+            await f.c.app.state.flow.retry_after_accept("demo", "T-1")
+            db_do(f, lambda c: stops.stop(c, "demo", stops.PROJECT))
+            await until_async(lambda: actions(f, "review not started") or reviews(f), "the end of the checks", wait_s=60)
+
+    f.c.portal.call(replay)
+    assert reviews(f) == []
+
+
+def test_a_kept_step_of_a_task_that_moved_on_does_nothing(empty):
+    f = empty
+    stuck(f)
+    db_do(f, set_paused("2026-12-26T00:00:00+00:00"))
+    f.ok(accept(f))
+    f.until(lambda: f.sql("SELECT step FROM held_step WHERE step = 'retry_after_accept'"), "the kept step")
+    db_do(f, back_in_review)
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "CONFLICT", "a conflict", "merge_request")
+    db_do(f, set_paused(None))
+    f.c.app.state.flow.dispatch_resumed()
+    f.until(lambda: not f.sql("SELECT step FROM held_step WHERE step = 'retry_after_accept'"), "the step is done with")
+    assert untouched(f)
