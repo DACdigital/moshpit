@@ -61,7 +61,7 @@ class Recorder(unittest.TextTestResult):
         if RANK[outcome] > RANK[case["outcome"]]:
             label = ""
             if outcome in ("failure", "error"):  # which subTest
-                size = getattr(test, "params", {}).get("viewport")
+                size = test.params.get("viewport") if whole is not test else None  # a test may have its own params
                 label = f"[{size}]" if size else test.id()[len(whole.id()):]
             case.update(outcome=outcome, message=message, trace=trace, label=label)
         return case
@@ -97,8 +97,8 @@ class Recorder(unittest.TextTestResult):
             self.failed(subtest, err)
             return
         case = self.record(subtest, "pass")
-        if size := subtest.params.get("viewport"):
-            case["sizes"] += f" {size}"
+        if (size := subtest.params.get("viewport")) and f" {size} " not in f"{case['sizes']} ":
+            case["sizes"] += f" {size}"  # each once: a long name is cut, and a size cut out reads as not run
 
     def addSkip(self, test: Any, reason: str) -> None:
         super().addSkip(test, reason)

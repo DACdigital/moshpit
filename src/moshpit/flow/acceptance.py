@@ -139,18 +139,23 @@ def default_command(test: list[str]) -> list[str] | None:
     return None
 
 
-def _task_tests(conn, pid: str, first: str) -> str:
-    """The part of the test task about how to write the tests: it depends on what will run them."""
+def writing_guide(conn, task: dict) -> str | None:
+    """How the test-agent writes the tests of its test task, else None. It depends on what will run them, so it is read
+    at each start: the test command may be accepted after the task was made."""
+    pid, item = task["project_id"], task.get("item_id")
+    s = get_set(conn, pid, item) if task.get("role_id") == "test-agent" and item else None
+    if not s or s["test_task_id"] != task["id"] or not s["scenarios"]:
+        return None
     test = commands.get(conn, pid, "test")
-    one = f"One test per scenario ({{ids}}), named after the scenario id: test_{first}_<what it checks>."
+    own = commands.get(conn, pid, "acceptance") is not None or commands.waiting(conn, pid, "acceptance") is not None
     ui = ("Use Playwright (Python) for a user interface, or httpx/requests where the product has no UI. Test through "
           "the user interface or the public API only. For a UI, run every test at each viewport in the env var "
           "MOSHPIT_VIEWPORTS (for example phone,desktop; sizes in MOSHPIT_VIEWPORT_SIZES, like phone=390x844): ")
-    if (test and commands.get(conn, pid, "acceptance") is None and _unittest_python(test)):
+    if test and not own and _unittest_python(test):
         return (f"This project uses unittest, not pytest: write unittest.TestCase classes in files named test_*.py. "
-                f"{one} A test method returns nothing; an async test needs IsolatedAsyncioTestCase (or the project's "
+                "A test method returns nothing; an async test needs IsolatedAsyncioTestCase (or the project's "
                 f"async plug-in). {ui}one `with self.subTest(viewport=...)` for each.")
-    return f"{one} {ui}parametrize with a fixture so the test id has the viewport, e.g. test_s1_adds[phone]."
+    return f"{ui}parametrize with a fixture so the test id has the viewport, e.g. test_s1_adds[phone]."
 
 
 def command_wait(conn, project: dict) -> str | None:
@@ -423,7 +428,8 @@ def create_test_task(conn, bus, project: dict, item: str, actor_id: str = "moshp
     ids = ", ".join(x["id"] for x in s["scenarios"])
     desc = (f"Write the acceptance tests of item {item}. Scenarios: {s['path']} (read it first). Spec: "
             f".moshpit/specs/{item}.md.\n\nPut them in tests/acceptance/{item}/ and nowhere else. "
-            f"{_task_tests(conn, pid, norm(s['scenarios'][0]['id'])).replace('{ids}', ids)} "
+            f"One test per scenario ({ids}), named after the scenario id: "
+            f"test_{norm(s['scenarios'][0]['id'])}_<what it checks>. "
             "The tests fail until the feature is built; that is expected.")
     conn.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, description, role_id, branch,"
                  " created_by, created_at, owns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -566,6 +572,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
            "MOSHPIT_VIEWPORTS": ",".join(vps),
            "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
     code, text = _run_group(cmd, worktree, env, timeout, data_dir=data_dir, rw=[tmp], repo=project.get("repo_path"))
+    wrote = results.is_file()
     problem = None
     try:
         cases = _read_junit(results)
@@ -597,7 +604,11 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
                 outcome, msg = "not-run", f"no test result at: {', '.join(missing)}"
         elif cases:
             outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
-            untested = not any(c["outcome"] == "fail" for c in cases)  # a test file that did not load fails too
+            # a test file that did not load fails too; without pytest, a file written for it has no test to run
+            untested = not any(c["outcome"] == "fail" and "No module named 'pytest'" not in c["message"] for c in cases)
+        elif code == 5 and wrote:  # pytest and the unittest runner: no test was found
+            outcome, untested = "fail", True
+            msg = f"no test found in tests/acceptance/{item}/"
         elif code == 0:  # no result says nothing ran: never a pass
             outcome, untested = "fail", True
             msg = f"no test result for test_{norm(sc['id'])}: the command must write JUnit XML to {{results}}"

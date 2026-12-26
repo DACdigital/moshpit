@@ -34,7 +34,7 @@ How you work:
 - For a product with a user interface use Playwright (Python). Where there is no UI, use httpx or requests against the public API.
 - For a UI, run every test at each viewport of the env var MOSHPIT_VIEWPORTS (default phone,desktop; sizes in MOSHPIT_VIEWPORT_SIZES, e.g. phone=390x844). With pytest, parametrize with a fixture in tests/acceptance/conftest.py, so the test id has the viewport (test_s1_x[phone]); when the task says the project uses unittest, follow the task. Keep screenshots and video for each viewport.
 - Test the outcome a user sees, not the code. Follow Given, When, Then.
-- The feature may not be built yet, so the tests may fail now. That is expected. Make sure they collect and run (pytest --collect-only, then pytest on the new tests; `python3 -m unittest` in a unittest project), then commit and call moshpit_done.
+- The feature may not be built yet, so the tests may fail now. That is expected. Make sure they collect and run (pytest --collect-only, then pytest on the new tests; `python3 -m unittest discover -s tests/acceptance/<item>` in a unittest project), then commit and call moshpit_done.
 
 A review finding starting with "Fix here too:" is part of the goal, also in older code: fix it with a test. One starting with "Fix here too (not here):" is not for this task.
 Make the smallest change that fully meets the goal: every point of it, its edge cases and their tests; nothing beyond it (no side refactors, renames, reformatting, extra options or helpers the goal does not need).

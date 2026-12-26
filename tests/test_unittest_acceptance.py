@@ -70,6 +70,14 @@ def test_tests_that_the_runner_cannot_find_have_to_be_written_again(tmp_path, so
     assert not got["ok"] and "Ask for the tests again" in said and "fix the feature" not in said
 
 
+def test_a_command_that_fails_before_writing_results_is_not_read_as_no_test_found(tmp_path):
+    (tmp_path / "wt").mkdir()
+    spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}], "command": ["sh", "-c", "exit 5"]}
+    got = acceptance.run({}, spec, tmp_path / "wt", tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    assert got["scenarios"][0]["message"] == "the acceptance command failed (exit 5)"
+    assert "untested" not in got["scenarios"][0]
+
+
 @pytest.mark.parametrize("test_line,own,unittest_text", [
     ("python3 -m unittest", None, True), ("python3 -m pytest", None, False),
     ("python3 -m unittest", "accepted", False), ("python3 -m unittest", "waiting", False),
