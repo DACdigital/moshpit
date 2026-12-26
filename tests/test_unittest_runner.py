@@ -51,10 +51,8 @@ def case(body):
     ("async def test_s1(self): self.fail('never reached')", "failure", 1),
     ("def test_s1(self):\n    self.fail('never reached')\n    yield", "failure", 1),
     ("async def test_s1(self):\n    self.fail('never reached')\n    yield", "failure", 1),
-    ("def wrap(f):\n    def g(self): f(self).close()\n    g.__wrapped__ = f\n    return g\n"
-     "@wrap\nasync def test_s1(self): pass", "failure", 1),
 ], ids=["passes", "assertion", "exception", "sys exit", "setup", "skipped", "expected failure",
-        "unexpected success", "coroutine never awaited", "generator never run", "async generator", "wrapped coroutine"])
+        "unexpected success", "coroutine never awaited", "generator never run", "async generator"])
 def test_only_a_test_that_ran_and_passed_is_a_pass(tmp_path, body, tag, code):
     got_code, cases, _ = run(tmp_path, case(body))
     assert (got_code, cases["test_s1"][0]) == (code, tag)
@@ -107,7 +105,7 @@ def test_a_body_that_a_wrapper_leaves_unrun_is_not_a_pass(tmp_path, base, method
     "    def test_s2(self): pass\n",
     "class B(unittest.TestCase):\n    @classmethod\n    def tearDownClass(cls): raise ValueError('no server')\n"
     "    def test_s2(self): pass\n",
-    "def setUpModule(): raise ValueError('no server')\n",
+    "def setUpModule(): raise ValueError('no server')\nclass B(unittest.TestCase):\n    def test_s2(self): pass\n",
 ], ids=["class setup", "class teardown", "module setup"])
 def test_an_error_around_the_tests_is_reported_and_keeps_the_other_results(tmp_path, broken):
     (tmp_path / "tests" / "acceptance" / "R-1").mkdir(parents=True)

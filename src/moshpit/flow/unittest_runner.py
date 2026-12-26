@@ -5,6 +5,7 @@ the standard library. One test case per test: a pass only when the test ran and 
 after the last test; a run that ends early leaves none and exits with a failure.
 """
 
+import functools
 import inspect
 import os
 import re
@@ -25,6 +26,26 @@ def _clean(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[:limit // 3]} ... {text[-(limit - limit // 3 - 5):]}"
 
 
+def _returns_nothing(test: Any, method: Any) -> Any:
+    """`method` as a test method that fails when it returns something: a body behind a coroutine or a generator that
+    nobody runs would pass otherwise."""
+    def check(result: Any) -> None:
+        if result is not None:
+            raise test.failureException("the test returned something, so its body may never have run (an async test "
+                                        "needs IsolatedAsyncioTestCase)")
+
+    if isinstance(test, unittest.IsolatedAsyncioTestCase) and inspect.iscoroutinefunction(method):
+        @functools.wraps(method)
+        async def awaited() -> None:
+            check(await method())
+        return awaited
+
+    @functools.wraps(method)
+    def called() -> None:
+        check(method())
+    return called
+
+
 class Recorder(unittest.TextTestResult):
     """The text output of unittest, plus the outcome of every test."""
 
@@ -41,21 +62,17 @@ class Recorder(unittest.TextTestResult):
             case.update(outcome=outcome, message=message, trace=trace, name=case["name"] + label)
 
     def failed(self, test: Any, err: Any) -> None:
-        assertion = getattr(getattr(test, "test_case", test), "failureException", AssertionError)
+        # None for the stand-in unittest reports a class or module setup error with.
+        assertion = getattr(getattr(test, "test_case", test), "failureException", None) or AssertionError
         outcome = "failure" if issubclass(err[0], assertion) else "error"
         self.record(test, outcome, f"{err[0].__name__}: {err[1]}", "".join(traceback.format_exception(*err)))
 
     def startTest(self, test: Any) -> None:
         super().startTest(test)
-        method = getattr(test, getattr(test, "_testMethodName", ""), None)
-        if method is None:
-            return
-        method = inspect.unwrap(method)
-        awaited = isinstance(test, unittest.IsolatedAsyncioTestCase)
-        if (inspect.isgeneratorfunction(method) or inspect.isasyncgenfunction(method)
-                or inspect.iscoroutinefunction(method) and not awaited):
-            self.record(test, "failure", "the test body never runs: it is a generator, or async in a class that is "
-                                         "not an IsolatedAsyncioTestCase")
+        name = getattr(test, "_testMethodName", "")
+        method = getattr(test, name, None)
+        if method is not None:
+            setattr(test, name, _returns_nothing(test, method))  # unittest takes the method after startTest
 
     def addSuccess(self, test: Any) -> None:
         super().addSuccess(test)
