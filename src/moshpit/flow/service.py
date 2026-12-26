@@ -2626,7 +2626,9 @@ class FlowService:
                 await self._send_back(pid, tid, f"The review approved the task, but the merge request failed "
                                       f"({e.code}):\n\n{e.message}\n\nFix it, rerun the tests, and call moshpit_done again.")
                 return
-            if e.code in MERGE_WAITS:  # nothing failed: a person or another request is on it, or scenarios are pending
+            with self.conn() as c:  # one card on the home page says what is missing, so no task is stuck for it
+                for_command = e.code in acceptance.COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
+            if e.code in MERGE_WAITS or for_command:  # nothing failed: someone is on it, or something is still to come
                 with self.conn() as c:
                     audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
                                  actor_type="moshpit", actor_id="moshpit")
@@ -2938,6 +2940,33 @@ class FlowService:
                            " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')",
                            (pid, item)).fetchall():
             self._later(self._auto_merge_request, pid, r["id"])
+
+    def release_command_waiting(self, pid: str) -> list[str]:
+        """A command was accepted or a sync changed what is needed: the tasks whose merge request waited ask again.
+        Returns their ids."""
+        if not self.auto_merge_request:
+            return []
+        with self.conn() as c:
+            out = acceptance.waiting_tasks(c, pid)
+        for tid in out:
+            self._later(self._ask_again, pid, tid)
+        return out
+
+    async def _ask_again(self, pid: str, tid: str) -> None:
+        """The merge request of a task that waited, after its checks when they are not from the commands accepted now."""
+        def current():
+            with self.conn() as c:
+                return checks.passing(c, self.project(c, pid), tasks.get(c, pid, tid))[0]
+        try:
+            if not await asyncio.to_thread(current):
+                if (pid, tid) in self.checking:  # no await from here to the marker of run_checks
+                    return
+                if not (await self.run_checks(pid, tid, auto=True))["passed"]:
+                    return
+        except Exception as e:  # noqa: BLE001 - a failure of the step must show, never only reach a log
+            await self.review_step_failed(pid, tid, getattr(e, "code", type(e).__name__), self._cause_of(pid, e))
+            return
+        await self._auto_merge_request(pid, tid)
 
     def waive_acceptance(self, c, pid: str, item: str, note: str) -> dict:
         """The PO gives up the acceptance check of an item (the tests will not come, or cannot run). Records the
