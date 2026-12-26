@@ -84,7 +84,7 @@ def _read_screens_raw(repo: Path | str, version: int) -> list:
         return []
     try:
         data = yaml.safe_load(read_text_safe(f))
-    except (yaml.YAMLError, RecursionError):  # agent-written: a fixed sentence, never the parser's text
+    except (yaml.YAMLError, RecursionError, ValueError):  # agent-written: a fixed sentence, never the parser's text
         raise ReadError("screens.yaml cannot be read: not valid YAML") from None
     screens = data.get("screens") if isinstance(data, dict) else None
     return screens if isinstance(screens, list) else []
