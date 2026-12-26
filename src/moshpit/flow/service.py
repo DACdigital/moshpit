@@ -3742,14 +3742,31 @@ class FlowService:
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
 
-    async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
-        with self.conn() as c:
+    def _brief_source(self, c, pid: str, aid: str) -> None:
+        """What the brief may be changed for: a proposal that a person accepted and that is not applied, or a gate of
+        this project that the person approved or answered."""
+        a = approvals.get(c, pid, aid)
+        if a["gate"] == "proposal":
             if self._approved_proposal(c, pid, aid)["decider_kind"] != "human":
                 raise GateError(409, "PERSON_NOT_ASKED", f"{aid} was accepted without a person, so the brief stays as "
                                 "it is. Apply it without a change of the brief, or leave the brief to the PO.")
+        elif c.execute("SELECT 1 FROM audit_event r JOIN audit_event o ON o.project_id = r.project_id AND o.object_id ="
+                       " r.object_id AND o.action = 'overrode decision' WHERE r.project_id = ? AND r.action ="
+                       " 'recorded decision' AND json_extract(r.detail, '$.approval') = ?", (pid, aid)).fetchone():
+            raise GateError(409, "ANSWER_REPLACED", f"the person replaced the answer of {aid} later, so it is no source:"
+                                                    " ask the person with moshpit_ask_po, as a new question, for example"
+                                                    " whether this section may change")
+        elif a["decider_kind"] != "human" or a["status"] not in ("approved", "answered"):
+            raise GateError(409, "NOT_A_SOURCE", f"{aid} is not a decision of the person: give an accepted proposal, "
+                                                 "or a gate the person approved or answered")
+
+    async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
+        with self.conn() as c:
+            db.begin_write(c)  # nobody changes the source before the brief is written
+            self._brief_source(c, pid, aid)
             p = self.project(c, pid)
             discovery.update_section(c, self.bus, p, section, text, None, actor_type="agent", actor_id=agent_id)
-            audit.record(c, pid, "amended brief for proposal", "approval", aid, {"section": section}, actor_type="agent",
+            audit.record(c, pid, "amended brief", "approval", aid, {"section": section}, actor_type="agent",
                          actor_id=agent_id)
             c.commit()
         return f"ok. Section {section} rewritten for {aid}."
