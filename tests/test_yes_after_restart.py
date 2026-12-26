@@ -2,14 +2,16 @@
 for something else is left alone."""
 
 import asyncio
+import concurrent.futures
+import threading
 
 import pytest
 
 from moshpit import db, stops
-from moshpit.flow import acceptance, merge
+from moshpit.flow import acceptance, checks, merge
 from tests.flow_env import make_api
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
-from tests.test_approval_round import Round
+from tests.test_approval_round import Round, merge_gates
 from tests.test_merge_after_restart import snapshot
 
 
@@ -65,3 +67,35 @@ def test_a_start_leaves_a_task_alone_that_waits_for_something_else(build_flow, m
     r.f.c.portal.call(flow._ask_left_merges)
     r.f.c.portal.call(asyncio.sleep, 0.1)
     assert asked == [r.tid]
+
+
+@pytest.mark.parametrize("by, again", [("human", "a stop is lifted"), ("lead", "a stop is lifted"), ("human", "a person asks")])
+def test_a_merge_that_ends_while_it_is_asked_for_again_leaves_no_second_gate(build_flow, monkeypatch, by, again):  # noqa: F811
+    r = Round(build_flow, by)
+    gate, flow = r.gate(), r.f.c.app.state.flow
+    checking, merged = threading.Event(), threading.Event()
+    real_check, real_merge, asked = checks.merged_with_main, merge.merge_task, []
+
+    def check(*a, **kw):  # of the second request: it goes on when the merge has ended
+        checking.set()
+        assert merged.wait(30)
+        return real_check(*a, **kw)
+
+    def merge_task(*a, **kw):  # of the approved gate: it goes on when the second request is in its check
+        if again == "a person asks":
+            asked.append(pool.submit(r.f.post, f"/tasks/{r.tid}/merge-request"))
+        else:
+            r.f.c.portal.call(flow.pick_up_left_work)
+        assert checking.wait(30)
+        return real_merge(*a, **kw)
+
+    monkeypatch.setattr(checks, "merged_with_main", check)
+    monkeypatch.setattr(merge, "merge_task", merge_task)
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        assert r.decide(gate, by) is None and r.f.task(r.tid)["status"] == "done"
+        merged.set()
+        if asked:
+            assert asked[0].result(30).json()["error"]["code"] == "NOT_IN_REVIEW"
+        else:
+            r.f.until(lambda: r.actions("auto merge request failed") or len(merge_gates(r.f)) > 1, "the second request ends")
+    assert merge_gates(r.f) == [("approved", gate["payload"]["head"])]
