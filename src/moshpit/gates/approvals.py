@@ -301,10 +301,13 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
-    # someone looks at these files, or at a gate raised again: no auto, no cover
-    outside = gate == "merge" and bool(payload.get("outside_owns") or payload.get("reopened"))
+    # someone looks at these files, at a gate raised again or at a mobile check: no auto, no cover
+    outside = gate == "merge" and any(payload.get(k) for k in ("outside_owns", "reopened", *LEAD_WHEN_AUTONOMOUS))
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
+    if gate == "merge" and decision.refused:  # the lead's own task: denied, nobody at all could merge it
+        decision = Decision(decision.configured_mode, "human", decision.level, reason="the lead cannot decide its own")
+        outside = True  # and no recorded decision answers it as the lead
     phase = payload.get("phase_id") if gate == "phase" else None
     if (autopilot.AUTOPILOT and phase in ("design", "discovery")
             # an auto or deny rule stays as written, and so does a lead rule of a supervised project
@@ -316,7 +319,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
             payload["round"] = count + 1
         if count >= limit:
             payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected {what} {count} times")
-    if human_only(gate, payload):
+    autonomous = autonomy == "autonomous"
+    if human_only(gate, payload, autonomous):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
     if gate == "proposal":
         decision, why = settle_proposal(conn, project_id, decision, role=role, lead_role=policy.lead_role,
@@ -351,7 +355,7 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         phase_id = phases.prepare_exit(conn, project_id, payload)
         payload["phase_id"] = phase_id
     covered = None
-    if decision.mode in ("human", "lead") and not human_only(gate, payload) and not outside:
+    if decision.mode in ("human", "lead") and not human_only(gate, payload, autonomous) and not outside:
         covered = _covered(conn, project_id, gate, action, task_id, payload)
         if covered:
             payload["covered_by"] = covered[0]["id"]
@@ -528,6 +532,7 @@ def _side_effects_rejected(conn, a: dict, actor_type: str, actor_id: str) -> Non
 
 # What a merge gate can carry that only a person may decide
 MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "github_main")
+LEAD_WHEN_AUTONOMOUS = ("mobile_checked",)  # the lead's in an autonomous project, never automatic
 LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
 
 
@@ -551,11 +556,12 @@ def lead_rejects(conn, pid: str, phase: str) -> tuple[int, str | None]:
     return len(notes), notes[0] if notes else None
 
 
-def human_only(gate: str, payload: dict) -> bool:
-    """A proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or Discovery gate after the lead's rejections, a merge that changes the project's own setup
-    (merge_guard.config_changes) and a merge that went through the mobile check always go to the human (the PO),
-    whatever the rules and the autonomy mode say. Only the human can decide them. (A mobile check pass comes from code
-    the agent wrote and can be forged, so it is never the final approval.)
+def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
+    """A proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or Discovery gate after
+    the lead's rejections and a merge that changes the project's own setup (merge_guard.config_changes) always go to the
+    human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. A merge that went
+    through the mobile check is the human's too, unless `autonomous` (the project is autonomous and the lead or moshpit
+    asks): then it is the lead's.
 
     A question or stuck gate whose payload has a `kind` key follows its kind (gates/routing.py), with or without a
     question text: only how, what and why may go to an agent seat, a blocking one included ("blocking" means the asker
@@ -567,7 +573,8 @@ def human_only(gate: str, payload: dict) -> bool:
         return bool((payload.get("prompt") or {}).get("human"))
     return (gate == "dependency" or (gate == "proposal" and bool(payload.get("for_person"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
-            or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS)
+            or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS
+                                         if not (autonomous and k in LEAD_WHEN_AUTONOMOUS))
                                      or bool(payload.get("reopened")) and payload.get("lead_may") is not True)))
 
 
@@ -584,7 +591,9 @@ def _check_lead(conn, a: dict, lead_agent_id: str) -> None:
     policy, _ = load_policy(conn, pid)
     if _agent_role(conn, pid, lead_agent_id) != policy.lead_role:
         raise GateError(403, "NOT_LEAD", f"agent '{lead_agent_id}' is not the lead agent")
-    if a["agent_id"] == lead_agent_id or _agent_role(conn, pid, a["agent_id"]) == policy.lead_role:
+    task_role = conn.execute("SELECT role_id FROM task WHERE project_id = ? AND id = ?", (pid, a["task_id"])).fetchone()
+    if (a["agent_id"] == lead_agent_id or _agent_role(conn, pid, a["agent_id"]) == policy.lead_role
+            or a["gate"] == "merge" and task_role and task_role[0] == policy.lead_role):  # moshpit asks for a merge
         raise GateError(403, "SELF_APPROVAL", "the lead agent cannot decide its own request")
     if a["mode"] != "lead":
         why = _payload(a).get("human_reason")
@@ -627,7 +636,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
         raise GateError(403, "LEAD_CANNOT_WITHDRAW", "the lead agent rejects or escalates; only a human withdraws a gate")
     if outcome == "withdraw":
         _check_withdraw_safe(a)
-    if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"]):
+    lead_in_autonomy = decider_kind == "lead" and load_policy(conn, project_id)[1] == "autonomous"
+    if decider_kind in ("lead", "mcp") and outcome != "withdraw" and human_only(a["gate"], a["payload"], lead_in_autonomy):
         raise GateError(403, "HUMAN_ONLY", f"approval {approval_id} is always the human's call; "
                         "only a human can decide it")
     if decider_kind == "mcp" and outcome != "withdraw" and a["gate"] == "proposal":
@@ -702,6 +712,69 @@ def _check_design_screens(conn, pid: str, version: int | None) -> None:
 
 
 # ---- reverse, take over, escalate, expire ----
+
+def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None, str | None]:
+    """In how many passes the lead sent the same spec back since a person decided a spec or started the planner: the
+    most passes of one spec. A spec has an approval for each task, so a new pass
+    begins only with an approval that was raised after the first decision of the pass before, and it counts once if
+    anything in it was rejected. A pass without a reject sets the spec to zero. Also how many specs have that many when
+    the newest reject made it so, else 0, and the spec and note of the newest reject of such a spec. A set of
+    acceptance scenarios is not a spec."""
+    rows = conn.execute(
+        "SELECT e.id, e.action, e.actor_type, e.detail, json_extract(a.payload, '$.item_id') AS item,"
+        " (SELECT MIN(r.id) FROM audit_event r WHERE r.project_id = e.project_id AND r.object_type = 'approval' AND"
+        " r.object_id = a.id AND r.action = 'raised approval') AS raised"
+        " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
+        " AND a.id = e.object_id WHERE e.project_id = ? AND (e.action = 'started planning'"
+        " OR (a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
+        " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
+        " ORDER BY e.id DESC", (pid,))
+    since = []  # what the lead decided, newest first
+    for r in rows:
+        if r["actor_type"] == "human":
+            break
+        since.append(r)
+    before: dict[str, int] = {}  # passes with a reject before the spec's latest pass
+    began: dict[str, int] = {}  # the first decision of the spec's latest pass
+    notes: dict[str, str | None] = {}  # of the latest pass, if it has a reject; the spec rejected last at the end
+    new = None  # the spec of the newest reject, when that reject is the first one of its pass
+    for r in reversed(since):
+        item, detail = r["item"], json.loads(r["detail"] or "{}")
+        rejected = r["action"] == "rejected approval" and detail.get("decider_kind") == "lead"
+        if not rejected and r["action"] != "approved approval":
+            continue
+        if (r["raised"] or 0) > began.get(item, -1):
+            before[item] = before[item] + 1 if item in notes else 0
+            began[item] = r["id"]
+            notes.pop(item, None)
+        if rejected:
+            new = None if item in notes else item
+            notes.pop(item, None)
+            notes[item] = detail.get("note")
+    if not notes:
+        return 0, 0, None, None
+    passes = {item: before[item] + 1 for item in notes}
+    most = max(passes.values())
+    at_most = list(passes.values()).count(most) if new and passes.get(new) == most else 0
+    spec = next(i for i in reversed(notes) if passes[i] == most)
+    return most, at_most, spec, notes[spec]
+
+
+def specs_sent_back(conn, pid: str) -> list[str]:
+    """The roadmap items with a spec that is not approved and whose newest spec gate was rejected."""
+    return [item for item, _ in sent_back_notes(conn, pid)]
+
+
+def sent_back_notes(conn, pid: str) -> list[tuple[str, str]]:
+    """Each spec that is sent back, with the note of the reject."""
+    newest = {r["item"]: r for r in conn.execute(
+        "SELECT json_extract(payload, '$.item_id') AS item, status, decision_note FROM approval WHERE project_id = ?"
+        " AND gate = 'spec' AND json_extract(payload, '$.kind') IS NOT 'scenarios' ORDER BY rowid", (pid,))}
+    return [(r[0], newest[r[0]]["decision_note"] or "No note given.") for r in conn.execute(
+        "SELECT i.id FROM roadmap_item i LEFT JOIN spec s ON s.project_id = i.project_id AND s.item_id = i.id"
+        " WHERE i.project_id = ? AND s.status IS NOT 'approved' ORDER BY i.rowid", (pid,))
+        if r[0] in newest and newest[r[0]]["status"] == "rejected"]
+
 
 def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, note: str | None = None) -> dict:
     """A human overturns a lead, reviewer or auto decision. The original decider stays on the record."""

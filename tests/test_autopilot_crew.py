@@ -8,6 +8,7 @@ import pytest
 
 from moshpit.flow.service import FlowService
 from moshpit.flow import autopilot
+from moshpit.runs.manager import RunError
 from tests.flow_env import ARCH, _analyst_script, _lead_script
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, nothing_on_its_way,  # noqa: F401
                                             question, quiet, switch_on, talk, turn_down, write)
@@ -61,6 +62,25 @@ def told(f):
 def step(f):
     advance(f)
     nothing_on_its_way(f)
+
+
+def then(f, *steps):
+    """Take the steps on the loop in one go: no background step runs in between."""
+    async def go():
+        for s in steps:
+            out = s(f)
+            if out is not None:
+                await out
+        assert f.c.app.state.flow.step_on_way("demo")  # decided, not sent
+    f.c.portal.call(go)
+
+
+def decide(f):
+    return autopilot.advance(f.c.app.state.flow, "demo")
+
+
+def tries_stored(f):
+    return len(f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'"))
 
 
 def test_an_idle_run_is_reminded_three_times_then_one_give_up(slow_analyst):
@@ -174,9 +194,10 @@ def test_a_try_that_cannot_be_stored_sends_nothing(slow_analyst):
     with sqlite3.connect(db) as c:
         c.execute("CREATE TRIGGER full BEFORE INSERT ON audit_event WHEN NEW.action = 'autopilot try failed'"
                   " BEGIN SELECT RAISE(ABORT, 'full'); END")
-    for _ in range(2):
-        with pytest.raises(sqlite3.DatabaseError):
-            advance(f)
+    step(f)
+    assert reminded(f) == []
+    with pytest.raises(sqlite3.DatabaseError):  # from now on no step at all, until the try is stored
+        advance(f)
     assert reminded(f) == []
     with sqlite3.connect(db) as c:
         c.execute("DROP TRIGGER full")
@@ -364,3 +385,76 @@ def test_a_reminder_that_cannot_start_a_run_says_why_at_the_give_up(slow_analyst
     for _ in range(5):
         step(f)
     assert len(gave_up(f)) == 1 and "no agent for the analyst" in gave_up(f)[0]
+
+
+@pytest.fixture
+def both_owe(flow, monkeypatch):
+    """Autonomous, the flow on: the analyst and the architect both ended their turns without a word."""
+    f = flow
+    f.script.on.update({"analyst": silent, "architect": silent})
+    autonomous(f)
+    switch_on(monkeypatch)
+    f.ok(f.post("/discovery/messages", {"text": "A tiny add function."}), 202)
+    f.until(lambda: {"analyst", "architect"} <= {r for r, _ in f.script.calls}, "both ran")
+    quiet(f)
+    return f
+
+
+def test_when_both_owe_something_each_step_reminds_both(both_owe):
+    f = both_owe
+    for n in (1, 2, 3):
+        step(f)
+        assert (len(reminded(f)), len(reminded(f, "architect"))) == (n, n)
+    step(f)
+    assert len(gave_up(f)) == 1
+
+
+def test_the_architect_is_reminded_while_the_reminded_analyst_works(both_owe):
+    f = both_owe
+    release = threading.Event()
+
+    async def slow(client, text, tools):
+        await hold_open(release)
+
+    f.script.on["analyst"] = slow
+    try:
+        advance(f)
+        f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "sent")
+        f.until(lambda: reminded(f) and reminded(f, "architect"), "both reminded")
+        advance(f)
+        assert tries_stored(f) == 2 and gave_up(f) == []
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("role", ["analyst", "architect"])
+def test_other_work_between_the_decision_and_the_send_stops_both_reminders(both_owe, role):
+    f = both_owe
+    run = f.c.app.state.runs.live["demo", f.c.app.state.flow.live_run("demo", role)]
+
+    def starts_work(f):  # not by a reminder
+        run.turn_active = True
+
+    then(f, decide, starts_work)
+    f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "looked")
+    run.turn_active = False
+    quiet(f)
+    assert reminded(f) == reminded(f, "architect") == [] and tries_stored(f) == 0
+
+
+def test_other_work_while_both_reminders_wait_stops_both(both_owe):
+    f = both_owe
+    mgr, tried = f.c.app.state.runs, set()
+    run = mgr.live["demo", f.c.app.state.flow.live_run("demo", "analyst")]
+
+    async def send_message(pid, run_id, text, *args, **kw):
+        tried.add(run_id)
+        raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
+
+    mgr.send_message = send_message
+    advance(f)
+    f.until(lambda: len(tried) == 2, "both wait")
+    run.turn_active = True
+    f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "both are dropped")
+    run.turn_active = False
+    assert reminded(f) == reminded(f, "architect") == []
