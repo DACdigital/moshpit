@@ -457,6 +457,13 @@ def test_a_session_note_is_a_fetched_source_and_the_same_session_updates_it(repo
     assert "Update discovery source S-001" in run_git(repo, "log", "--format=%s")
 
 
+def test_a_source_of_another_kind_with_the_session_id_is_not_taken_over(repo):
+    p = {"repo_path": str(repo)}
+    sources.add(p, "text", ONE, added_by="tester", content="pasted")
+    assert sources.save_session_note(p, ONE, "t", "the note", added_by="tester")["id"] == "S-002"
+    assert sources.read(repo, "S-001")[1] == "pasted"
+
+
 @pytest.mark.parametrize("earlier", [False, True], ids=["new", "update"])
 def test_an_empty_session_note_is_refused(repo, earlier):
     p = {"repo_path": str(repo)}
