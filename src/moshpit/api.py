@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 
 import moshpit
-from moshpit import agent_view, audit, commands, db, gitsafe, models, neutral, seat, seats, startup, stops
+from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, models, neutral, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
@@ -29,7 +29,7 @@ from moshpit.host_guard import HostOriginGuard
 from moshpit.pathguard import FsError, check_dir
 from moshpit.safe_read import ReadError, unlink_under, write_new_under
 from moshpit.flow import sources as sources_mod
-from moshpit.flow.gitio import clean_error, commit_paths
+from moshpit.flow.gitio import clean_error, commit_paths, restore_file, snapshot
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
@@ -50,6 +50,7 @@ from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
+from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
 from moshpit.workers.claude import sandbox_status, stage_wrapper
@@ -158,6 +159,19 @@ def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | No
     return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
 
 
+def _model_note(data_dir: Path | str | None, pid: str) -> str | None:
+    """The local model endpoints with a wrong setting, for the project page. None for a broken integrations.yaml:
+    `config_error` shows that."""
+    try:
+        problems = [e.problem for e in models.endpoints(data_dir, pid).values() if e.problem]
+    except ConfigError:
+        return None
+    if not problems:
+        return None
+    text = "; ".join(problems)
+    return f"{text[0].upper()}{text[1:]}. Fix integrations.yaml; other endpoints work."
+
+
 LFS_NOTE = "This project uses git-lfs, and moshpit does not push such a project: push it yourself."
 
 
@@ -188,6 +202,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
     p["lfs_note"] = _lfs_note(p)
+    p["model_note"] = _model_note(data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     if runs is not None:
@@ -283,9 +298,11 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                                " AND mode = 'human'", (p["id"],)).fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM agent WHERE project_id = ? AND def_status = 'active'",
                              (p["id"],)).fetchone()[0]
+        agents = agent_counts.count(conn, p["id"], mgr.stale_agents(conn, p["id"]))
         out.append({"id": p["id"], "name": p["name"], "autonomy": p["autonomy"], "phase": nxt["phase"],
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
-                    "agents_running": sum(1 for (pid, _) in mgr.live if pid == p["id"]),
+                    **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
+                    **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"]) or silent_give_up_line(conn, p["id"])})
     q = mgr.overview_queue()
@@ -352,6 +369,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(command_router)
     app.include_router(prompt_router)
     install_compare_routes(app)
+    install_time_routes(app)
     install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)
@@ -494,12 +512,25 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                 number += 1
             except ReadError:  # a link or a file in place of a folder
                 raise ApiError(422, "AGENT_NOT_SAVED", "agents is a link or cannot be written") from None
+        rel = f".moshpit/agents/{aid}.md"
         try:
             sync_project(conn, repo, actor_id=app.state.actor)
+            commit = commit_paths(repo, [rel], f"Add agent {aid} ({stage})")
         except LoadError as e:
             unlink_under(repo, (".moshpit", "agents"), f"{aid}.md")
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
-        commit = commit_paths(repo, [f".moshpit/agents/{aid}.md"], f"Add agent {aid} ({stage})")
+        except Exception:  # no agent without its committed file: take the file away, then the row the sync made
+            try:
+                if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND agent_id = ? UNION ALL "
+                                "SELECT 1 FROM run WHERE project_id = ? AND agent_id = ?", (pid, aid) * 2).fetchone():
+                    log.warning("agent %s was not committed but already has work: it is kept", aid)
+                else:
+                    if snapshot(repo, rel) == text.encode():  # what somebody else put there meanwhile stays
+                        restore_file(repo, rel, None)
+                    sync_project(conn, repo, actor_id=app.state.actor)
+            except Exception:  # the first error is the one to tell
+                log.exception("agent %s was not committed and could not be taken back", aid)
+            raise
         audit.record(conn, pid, "created agent", "agent", aid,
                      {"stage_name": stage, "role": body.role, "commit": commit}, actor_id=app.state.actor)
         conn.commit()

@@ -3,7 +3,7 @@ import { api, type AcceptanceItem, type ScenarioView } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
-import { Empty, Guard, PageHead, useAction } from '../ui'
+import { Empty, Guard, PageHead, Time, useAction } from '../ui'
 
 /** Outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
  * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
@@ -27,12 +27,13 @@ function AllItems({ pid, tick }: { pid: string; tick: number }) {
       <Guard loading={q.loading} error={q.error} what="outcomes">
         {q.data && !q.data.enabled && <div className="note">Acceptance scenarios are off for this project (acceptance: false).</div>}
         {items.length === 0
-          ? <Empty icon="play" title="No scenarios yet">When a spec is approved, the PO agent writes scenarios for it. You approve them, the test agent turns them into tests, and every build shows its result here.</Empty>
+          ? (q.data && !q.data.enabled ? null
+            : <Empty icon="play" title="No scenarios yet">When a spec is approved, the PO agent writes scenarios for it. You approve them, the test agent turns them into tests, and every build shows its result here.</Empty>)
           : <div className="stack">{items.map((it) => (
             <Link key={it.item_id} to={`/p/${pid}/outcomes/${encodeURIComponent(it.item_id)}`} className="card outcome-row">
               <span className="t">{it.item_id}</span>
               <Totals it={it} />
-              <span className="detail">{statusText(it)}</span>
+              <span className="detail">{it.warning?.replace(" Press Try again.", "") || statusText(it)}</span>
             </Link>
           ))}</div>}
       </Guard>
@@ -88,7 +89,7 @@ function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
 function ScenarioCard({ s }: { s: ScenarioView }) {
   const shot = s.evidence.screenshot[s.evidence.screenshot.length - 1]
   return (
-    <article className={`card scenario ${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
+    <article className={`card scenario s-${s.status}`} aria-label={`${s.id}: ${s.title}, ${s.status}`}>
       <div className="row wrap">
         <span className={`verdict ${s.status === 'pass' ? 'approved' : s.status === 'fail' ? 'rejected' : 'open'}`}>
           <Icon name={s.status === 'pass' ? 'check' : s.status === 'fail' ? 'x' : 'clock'} />{s.status === 'not-run' ? 'not run' : s.status}
@@ -116,7 +117,7 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
           </>}
       <div className="row wrap">
         {s.evidence.trace.map((t) => <a key={t} className="btn btn-line btn-sm" href={t} download><Icon name="folder" />Trace</a>)}
-        {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran {s.ran_at.replace('T', ' ').slice(0, 16)}{s.task_id ? ` for ${s.task_id}` : ''}</span>}
+        {s.ran_at && <span className="detail" style={{ margin: 0 }}>Ran <Time ts={s.ran_at} />{s.task_id ? ` for ${s.task_id}` : ''}</span>}
       </div>
     </article>
   )
@@ -135,7 +136,7 @@ function statusText(it: AcceptanceItem): string {
   switch (it.status) {
     case 'writing': return it.warning ? 'The scenarios are not written yet.' : 'The PO agent is writing the scenarios.'
     case 'review': return 'The scenarios wait for your approval.'
-    case 'approved': return it.test_task_status === 'done' ? 'Tests written; each build runs them.' : `Approved; the test agent writes the tests${it.test_task_id ? ` (${it.test_task_id})` : ''}.`
+    case 'approved': return it.test_task_status === 'done' ? (it.warning ? 'Tests written.' : 'Tests written; each build runs them.') : `Approved; the test agent writes the tests${it.test_task_id ? ` (${it.test_task_id})` : ''}.`
     case 'skipped': return 'Skipped: this project has no PO agent or test agent.'
     default: return 'No scenarios yet.'
   }

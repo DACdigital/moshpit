@@ -8,7 +8,7 @@ import threading
 import pytest
 
 from moshpit import stops
-from moshpit.flow import autopilot
+from moshpit.flow import autopilot, design
 from moshpit.gates import approvals
 from moshpit.workers.base import AuthStatus
 from tests.fakes import result_msg
@@ -272,9 +272,7 @@ def status(f, step):
     ("reversed", "lead", True), ("approved", "lead", True), ("phase reopened", None, True)])
 def test_who_holds_the_design_steps(auto, gate, decider, held):
     f = auto
-    f.script.on["designer"] = draws
-    advance(f)
-    idle(f)
+    finished(f)
     advance(f)
     with f.c.app.state.flow.conn() as c:
         if gate == "phase reopened":
@@ -356,9 +354,7 @@ def test_a_persons_change_request_counts_the_tries_anew(auto):
 
 def test_a_persons_approve_clears_a_gate_give_up(auto):
     f = auto
-    f.script.on["designer"] = draws
-    advance(f)
-    idle(f)
+    finished(f)
     with f.c.app.state.flow.conn() as c:
         set_rules(c, "demo", ("phase", "deny", None, None), autonomy="autonomous")
     advance(f)
@@ -372,6 +368,8 @@ def finished(f):
     f.script.on["designer"] = draws
     advance(f)
     idle(f)
+    with f.c.app.state.flow.conn() as c:  # the architect's note is in: one advance raises the gate
+        design.write_feasibility(c, None, f.c.app.state.flow.project(c, "demo"), 1, "ok", "fine", actor_id="A-02")
 
 
 @pytest.mark.parametrize("hold", ["killed", "dispatch paused"])
