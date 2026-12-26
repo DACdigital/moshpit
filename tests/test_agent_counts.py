@@ -89,3 +89,22 @@ def test_a_retired_agent_is_not_counted(env):
     env.conn.execute("UPDATE agent SET status = 'stopped', def_status = 'retired' WHERE project_id = 'demo' AND id = 'A-05'")
     env.conn.commit()
     assert counts(env) == only()
+
+
+@pytest.mark.parametrize(("run_state", "status", "step"), [
+    (None, "waiting", "idle"),  # no live run: the caller falls back to the run's row
+    ("queued", "paused", "rate limit"),
+    ("paused", "waiting", "idle"),
+    ("waiting", "paused", "rate limit"),
+])
+def test_only_a_running_run_takes_the_agents_word(run_state, status, step):
+    from moshpit.agent_counts import shown_state  # inside: the other tests of this file do not need the module
+
+    agent = {"status": status, "step": step, "started_at": "2026-01-01T00:00:00Z"}
+    assert shown_state(run_state, agent) == run_state
+
+
+def test_a_running_run_without_an_agent_row_stays_running():
+    from moshpit.agent_counts import shown_state
+
+    assert shown_state("running", None) == "running"
