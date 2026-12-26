@@ -230,7 +230,7 @@ def install(app: FastAPI) -> MCPServer:
     @tool
     async def discovery_post(ctx: Context, project_id: str, text: str, to: str | None = None) -> dict:
         """Post a message to the Discovery chat. `to`: analyst, architect or both (default both)."""
-        out = await flow().discovery_message(project_id, text, to)
+        out = await flow().discovery_message(project_id, text, to, by=("mcp", caller_of(ctx)))
         record(ctx, "discovery_post", project_id, text=text, to=to)
         return out
 
