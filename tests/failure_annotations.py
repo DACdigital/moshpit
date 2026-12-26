@@ -1,7 +1,8 @@
 """Pytest plugin: on GitHub Actions, write one error annotation for each failed test, so that `gh run view` names it.
 
 Load it with `-p tests.failure_annotations`. A failed setup, call, teardown or collection counts; a test is named
-once, and one run (one CI job) names LIMIT tests at most. The lines are written at the end of the run, each at the
+once, and one run (one CI job) names LIMIT tests at most. The test id is the title and also starts the message,
+because `gh run view` prints no titles. The lines are written at the end of the run, each at the
 start of a line; under xdist the controller's lines are the ones in the log. A run that is killed writes none."""
 
 import os
@@ -40,7 +41,7 @@ class Annotations:
         # a collection report has no location: the node id starts with the file
         file, line, _ = getattr(report, "location", None) or (report.nodeid.split("::")[0], 0, "")
         self.failed[report.nodeid] = (f"::error file={escape_property(file)},line={(line or 0) + 1},"
-                                      f"title={escape_property(report.nodeid)}::{escape(first_line(report))}")
+                                      f"title={escape_property(report.nodeid)}::{escape(f'{report.nodeid}: {first_line(report)}')}")
 
     def pytest_runtest_logreport(self, report):
         self.record(report)

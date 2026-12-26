@@ -43,7 +43,7 @@ def test_a_failed_test_is_named_with_its_file_line_and_first_error_line(pytester
             raise ValueError("first line\\nsecond line")
     """)
 
-    assert commands(result) == ["::error file=test_it.py,line=1,title=test_it.py%3A%3Atest_broken::ValueError: first line"]
+    assert commands(result) == ["::error file=test_it.py,line=1,title=test_it.py%3A%3Atest_broken::test_it.py::test_broken: ValueError: first line"]
 
 
 @pytest.mark.parametrize("when", ["setup", "teardown"])
@@ -63,7 +63,7 @@ def test_a_fixture_error_is_named_too(pytester, on_actions, when):
             pass
     """)
 
-    assert [line.split("::", 2)[2] for line in commands(result)] == ["OSError: no disk"]
+    assert [line.split("::", 2)[2] for line in commands(result)] == ["test_it.py::test_uses_it: OSError: no disk"]
 
 
 def test_a_test_that_fails_and_then_errs_in_teardown_is_named_once(pytester, on_actions):
@@ -79,7 +79,7 @@ def test_a_test_that_fails_and_then_errs_in_teardown_is_named_once(pytester, on_
             raise ValueError("sooner")
     """)
 
-    assert [line.split("::", 2)[2] for line in commands(result)] == ["ValueError: sooner"]
+    assert [line.split("::", 2)[2] for line in commands(result)] == ["test_it.py::test_both: ValueError: sooner"]
 
 
 def test_a_test_file_that_does_not_load_is_named(pytester, on_actions):
@@ -144,7 +144,7 @@ def test_a_test_name_and_message_cannot_end_the_annotation_or_start_a_command(py
     """, "--tb=no", "-rN")  # pytest prints no message itself: every command line here is the plugin's
 
     assert commands(result) == [
-        "::error file=test_it.py,line=3,title=test_it.py%3A%3Atest_hostile[a%2Cb%3A%3Ac%25d]::ValueError: 50%25 done"]
+        "::error file=test_it.py,line=3,title=test_it.py%3A%3Atest_hostile[a%2Cb%3A%3Ac%25d]::test_it.py::test_hostile[a,b::c%25d]: ValueError: 50%25 done"]
 
 
 def test_a_file_name_with_separators_is_escaped(pytester, on_actions):
@@ -180,7 +180,7 @@ def test_a_failure_with_an_empty_message_is_still_named():
     annotations.pytest_runtest_logreport(SimpleNamespace(failed=True, nodeid="t.py::t", location=("t.py", 0, "t"),
                                                          longrepr=""))
 
-    assert list(annotations.failed.values()) == ["::error file=t.py,line=1,title=t.py%3A%3At::"]
+    assert list(annotations.failed.values()) == ["::error file=t.py,line=1,title=t.py%3A%3At::t.py::t: "]
 
 
 @pytest.mark.parametrize("job", ["pytest-part", "git-matrix-part"])
@@ -199,4 +199,4 @@ def test_the_ci_test_call_names_failures_and_prints_no_command_of_a_test(pyteste
     """, *flags)
 
     assert any(line.startswith("FAILED test_it.py::test_hostile") for line in result.outlines)
-    assert [line.split("::", 2)[2] for line in commands(result)] == ["ValueError: boom"]
+    assert [line.split("::", 2)[2] for line in commands(result)] == ["test_it.py::test_hostile: ValueError: boom"]
