@@ -7,11 +7,13 @@ import shlex
 
 import pytest
 
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 from moshpit.workers import claude
 from moshpit.workers.base import AuthStatus, Seat
 from tests.test_neutral_folder import fake_program
 from tests.test_runs import env, finish_behavior  # noqa: F401  (env is a fixture)
 
+RESOLVE_CLI = claude.resolve_cli  # taken at import: tests/conftest.py replaces it for every test
 NO = '{"loggedIn": false, "authMethod": "none"}'
 YES = '{"loggedIn": true, "authMethod": "claude.ai"}'
 SAYS = "not signed in. The terminal of the moshpit server shows the command to sign in; then try again"
@@ -45,6 +47,22 @@ def test_another_claude_on_the_path_is_not_asked(cli, tmp_path, monkeypatch, run
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
     assert check().ok is (runs == YES)
     assert not (tmp_path / "bin" / "claude.args").exists()
+
+
+def test_an_update_that_removes_the_old_cli_is_seen_by_the_check(cli, tmp_path, monkeypatch):
+    """An own CLI: the name is a link to one file per version. Only the SDK's search, which finds its own CLI, is replaced."""
+    old, new = fake_program(tmp_path / "v1", "claude", NO), fake_program(tmp_path / "v2", "claude", YES)
+    link = tmp_path / "claude"
+    link.symlink_to(old)
+    monkeypatch.setattr(claude, "resolve_cli", RESOLVE_CLI)
+    monkeypatch.setattr(claude, "_cli_path", None)
+    monkeypatch.setattr(SubprocessCLITransport, "_find_cli", lambda self: str(link))
+    assert str(old) in check().sign_in
+    link.unlink()
+    link.symlink_to(new)
+    old.unlink()
+    assert check().ok
+    assert claude.resolve_cli() == str(new.resolve()), "the run that follows starts the CLI that was asked"
 
 
 @pytest.mark.parametrize("own_folder", [True, False])
