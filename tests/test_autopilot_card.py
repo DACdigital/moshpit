@@ -36,6 +36,7 @@ def test_the_card_shows_why_moshpit_gave_up_until_that_is_cleared(conn, bus, pha
     out = card(conn)
     assert out["action"]["title"] == "moshpit stopped trying" and "failed 3 times" in out["action"]["detail"]
     assert out["waiting_on"] == "you"
+    assert out["action"].get("replan", False) == (step == "planning")  # the one give-up with a button of its own
     gave_up(conn, step, "autopilot give-up cleared")
     assert card(conn)["action"]["title"] != "moshpit stopped trying"
 
@@ -98,15 +99,14 @@ def test_after_planning_was_given_up_the_card_is_about_the_tasks_again(conn, bus
     assert card(conn)["action"]["kind"] == "dispatch"
 
 
-def test_a_roadmap_without_tasks_ends_the_planning_give_up(conn, bus, monkeypatch):
+def test_a_roadmap_without_tasks_keeps_the_planning_give_up(conn, bus, monkeypatch):
     monkeypatch.setattr("moshpit.flow.buildstart.setup_text", lambda c, pid: None)
     conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
     gave_up(conn, "planning")
     conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path)"
                  " VALUES ('demo', 'I-1', 'M-1', 'An item', 1, 'spec.md')")
     conn.commit()
-    out = card(conn)["action"]
-    assert out["title"] != "moshpit stopped trying" and out["kind"] not in OFFERS
+    assert card(conn)["action"]["title"] == "moshpit stopped trying"
 
 
 def version(conn, repo, n):

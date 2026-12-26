@@ -98,10 +98,11 @@ export function RoleTag({ role, label, bare }: { role?: Pick<Role, 'id' | 'label
 export function stateOf(status?: string, startedAt?: string | null, step?: string | null): AvatarState | undefined {
   if (status === 'done' && !startedAt) return undefined
   if (status === 'waiting' && step === 'idle') return undefined
+  if (status === 'starting' && step === 'queued') return 'waiting' // it has no slot yet
   switch (status) {
     case 'running': case 'starting': return 'working'
     case 'waiting': return 'waiting'
-    case 'stuck': case 'failed': return 'stuck'
+    case 'stuck': case 'failed': case 'stale': return 'stuck' // stale: its run has no process
     case 'paused': case 'stopped': return 'paused'
     case 'done': return 'done'
     default: return undefined

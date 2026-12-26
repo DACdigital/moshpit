@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, type Approval, type Decision, type ProjectDetail } from '../api'
+import { waitLine } from '../lib/waits'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
@@ -34,16 +35,19 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
   const rec = p.recommendation ? String(p.recommendation) : ''
   const open = a.status === 'open'
   const blocking = !!p.blocking
+  const waits = waitLine(a, d)
   const act = useAction()
+  const [sent, setSent] = useState(false) // a decided card takes no second call while the list reloads
+  const busy = act.busy || sent
   const [answer, setAnswer] = useState('')
   const [dlg, setDlg] = useState(false)
-  const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSent(true) }); onDone() }
   return (
     <article className={`pass ${open ? '' : 'done'} ${blocking && open ? 'g-pyro' : 'g-mic'}`} aria-label={`Question: ${p.question || a.title}`}>
       <div className="strip"><span className="hole" /><Icon name={blocking && open ? 'hourglass' : 'mic'} /><span className="vt">{blocking && open ? 'Blocking' : 'Question'}</span><span className="hole" /></div>
       <div className="body">
         <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={open ? a.created_at : a.decided_at} /></span></div>
-        {blocking && open && <p className="detail" style={{ color: 'var(--danger)', fontWeight: 700, margin: '6px 0 0' }}>The agent's task is paused until you answer.</p>}
+        {waits && <p className="detail" style={blocking ? { color: 'var(--danger)', fontWeight: 700, margin: '6px 0 0' } : undefined}>{waits}</p>}
         <div className="t">{String(p.question || a.title)}</div>
         {open && p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
         {p.context && <p className="detail">{String(p.context)}</p>}
@@ -66,8 +70,8 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
               <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" rows={2} aria-label="Your answer" style={{ background: 'var(--card-2)', color: 'var(--card-text)' }} />
             </div>
             <div className="acts">
-              <button className="btn btn-go" disabled={act.busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
-              <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg(true)}><Icon name="x" />Reject</button>
+              <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg(true)}><Icon name="x" />Reject</button>
             </div>
           </>
         )}
@@ -89,8 +93,10 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
   const p = a.payload || {}
   const open = a.status === 'open'
   const act = useAction()
+  const [sent, setSent] = useState(false) // as in QuestionCard: a decided card takes no second call while the list reloads
+  const busy = act.busy || sent
   const [dlg, setDlg] = useState<null | 'approve' | 'reject'>(null)
-  const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSent(true) }); onDone() }
   const eff: [string, string, unknown][] = [['Goal', 'target', p.effect_goal], ['Cost', 'coins', p.effect_cost], ['Risk', 'flame', p.effect_risk]]
   return (
     <article className={`pass ${open ? '' : 'done'} g-pass`} aria-label={`Proposal: ${p.title || a.title}`}>
@@ -124,8 +130,8 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
         )}
         {open && (
           <div className="acts">
-            <button className="btn btn-go" disabled={act.busy} onClick={() => setDlg('approve')}><Icon name="check" />Approve</button>
-            <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
+            <button className="btn btn-go" disabled={busy} onClick={() => setDlg('approve')}><Icon name="check" />Approve</button>
+            <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
           </div>
         )}
         {act.error && <ErrorBox error={act.error} />}

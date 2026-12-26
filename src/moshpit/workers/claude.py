@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import tempfile
 import uuid
@@ -194,6 +195,11 @@ async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float
 _KEY_IN_USE = {"loggedIn": True, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}
 KEY_NOT_USED = ("No run starts in API key mode: the CLI did not say it uses this key. Update it (`uv sync`, `claude "
                 "update`), remove a login in its own config, or retry if it did not answer in time.")
+
+
+NO_CLI = "the claude CLI was not found or could not be started"
+# For the page, which shows no path; the command itself is in `AuthStatus.sign_in`.
+NOT_SIGNED_IN = "not signed in. The terminal of the moshpit server shows the command to sign in; then try again"
 
 
 def _uid() -> int:
@@ -547,9 +553,9 @@ REMOVED_REFUSAL = ("The Bash sandbox switch is no longer supported: unset its va
 
 
 def _nested_refusal(why: str) -> str:
-    """The action first: a run's error is cut at 200 characters."""
-    return ("Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. No run "
-            f"starts: agent commands need it and this system refuses it ({why})")
+    """The reason first: a run's error is cut at 200 characters."""
+    return (f"{why[:80] or 'no reason was given'}. Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. "
+            "No run starts: agent commands need it and this system refuses it")
 
 
 def sandbox_status() -> dict:
@@ -850,6 +856,23 @@ class _Session:
         self.calls: dict[str, int] = {}  # model call id -> context size (input + cache read + cache write)
 
 
+def _kill_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
+    if not start.cancelled() and not start.exception():
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(start.result().pid, signal.SIGKILL)
+
+
+async def _end_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
+    """Kill the process group of a process that was started, or still is starting. The start is never cancelled: cut
+    off midway, asyncio kills the leader alone and can wait for ever for pipes it has not connected."""
+    start.add_done_callback(_kill_group)  # runs even if a second cancel ends the waits below
+    await asyncio.wait([start])
+    if start.cancelled() or start.exception():
+        return
+    with contextlib.suppress(TimeoutError):  # a child that left the group may hold the pipes: no wait without a limit
+        await asyncio.wait_for(start.result().wait(), STOP_GRACE_S)
+
+
 class ClaudeAdapter:
     name = "claude"
     # The longest TMPDIR, in bytes, that the CLI's sandbox supports. A longer one is refused.
@@ -868,24 +891,42 @@ class ClaudeAdapter:
                             interrupt=True, usage_cost=True, rate_limit_events=True, seats=True)
 
     async def check(self, seat: Seat | None) -> AuthStatus:
-        """`claude auth status` with the seat's config dir. Never reads the token."""
-        exe = shutil.which("claude")
-        if not exe:
-            return AuthStatus(False, None, "claude CLI not found")
+        """`auth status` of the CLI that the runs use, with the seat's config dir. Never reads the token."""
+        forget_cli()  # an update can have replaced it, and the run that follows starts the one found here
+        try:
+            exe = resolve_cli()
+        except RuntimeError:
+            return AuthStatus(False, None, NO_CLI)
         env = clean_env(os.environ, seat)
         try:
             here = neutral.folder()
         except neutral.Refused as e:
             return AuthStatus(False, None, e.reason)
-        proc = await asyncio.create_subprocess_exec(
-            os.path.abspath(exe), "auth", "status", env=env, cwd=here,  # abspath: a relative PATH entry too
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err = await proc.communicate()
+        # its own group, so its children can be ended with it
+        start = asyncio.ensure_future(asyncio.create_subprocess_exec(
+            exe, "auth", "status", env=env, cwd=here,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True))
+        try:
+            proc = await asyncio.shield(start)
+            out, err = await proc.communicate()
+        except asyncio.CancelledError:  # the caller gave up: nothing in the group may stay, also after claude ended
+            await _end_group(start)
+            raise
+        except OSError:  # its text names the path
+            return AuthStatus(False, None, NO_CLI)
         try:
             data = json.loads(out)
-        except json.JSONDecodeError:
-            return AuthStatus(False, None, (err or out).decode()[:200])
-        return AuthStatus(bool(data.get("loggedIn")), data.get("authMethod"), data.get("subscriptionType") or "")
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            said = (err or out).decode(errors="replace").strip()[:200]
+            return AuthStatus(False, None, said or "the claude CLI did not say whether you are signed in")
+        if not data.get("loggedIn"):
+            folder = env.get("CLAUDE_CONFIG_DIR")
+            # the person's terminal can have another folder set: always set or unset it
+            setting = f"CLAUDE_CONFIG_DIR={shlex.quote(folder)}" if folder else "env -u CLAUDE_CONFIG_DIR"
+            return AuthStatus(False, data.get("authMethod"), NOT_SIGNED_IN, f"{setting} {shlex.quote(exe)} auth login")
+        return AuthStatus(True, data.get("authMethod"), data.get("subscriptionType") or "")
 
     async def usage(self, seat: Seat | None, timeout_s: float = 30.0) -> dict | None:
         """Seat windows without spending tokens: start a bare session and send the CLI's
@@ -1096,7 +1137,8 @@ class ClaudeAdapter:
         if _read_only(spec):
             pinned.update({"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
                            "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""})  # only the clean shell sets the marker
-        kw["settings"] = json.dumps({**json.loads(settings or "{}"), "env": pinned})
+        unsigned = {} if spec.ai_attribution else {"attribution": {"commit": "", "pr": "", "sessionUrl": False}}
+        kw["settings"] = json.dumps({**json.loads(settings or "{}"), **unsigned, "env": pinned})
         if resume:
             kw["resume"] = resume
         else:
@@ -1136,7 +1178,12 @@ class ClaudeAdapter:
         if launcher := runspace.launcher():
             options.env[runspace.ENV] = launcher
         sess.client = self._factory(options)
-        await sess.client.connect()
+        try:
+            await sess.client.connect()
+        except asyncio.CancelledError:  # a start that hung is given up: no CLI is left behind
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(sess.client.disconnect(), timeout=STOP_GRACE_S)
+            raise
         try:
             sess.space = runspace.Space.of(sess.client) if runspace.ENV in options.env else None
         except RuntimeError:

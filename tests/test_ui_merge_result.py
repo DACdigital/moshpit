@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from moshpit import db
+from moshpit import audit, db
 from tests.command_store import set_command
 from tests.conftest import run_git
 from tests.test_merge_guard import FILE, commit
@@ -22,10 +22,20 @@ ROLE = ".moshpit/roles/backend-dev.md"
 SIZES = {"phone": {"width": 390, "height": 844}, "desktop": {"width": 1280, "height": 800}}
 
 
+def _approving_review(conn, head):
+    """A review of T-2 at this commit approved it: a merge waits for one."""
+    run = f"reviewed-{head[:8]}"
+    audit.record(conn, DEMO_ID, "started review", "task", "T-2", {"run": run, "commit": head}, actor_type="moshpit")
+    conn.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
+                 " VALUES (?,?,'T-2',?,'approve','ok','[]',?)", (DEMO_ID, db.new_uid(), run, db.now()))
+    audit.record(conn, DEMO_ID, "reported review", "task", "T-2", {"run": run, "verdict": "approve"}, actor_type="agent")
+    conn.commit()
+
+
 @pytest.fixture
 def served(tmp_path):
-    """(base url, repo): the demo project; its merge gate is for a branch that adds cart.txt, and the person has an
-    untracked cart.txt."""
+    """(base url, repo): the demo project; its merge gate is for a reviewed branch that adds cart.txt, and the person has
+    an untracked cart.txt."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     from moshpit.api import create_app
@@ -46,6 +56,7 @@ def served(tmp_path):
     conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, ran_at)"
                  " VALUES (?,?,'T-2','tests','fake-test',?,'pass',?)", (DEMO_ID, db.new_uid(), head, db.now()))
     set_command(conn, "test", "fake-test", DEMO_ID)
+    _approving_review(conn, head)
     conn.close()
     with serve(create_app(path, ui_dist=DIST)) as base:
         yield base, repo
@@ -67,7 +78,7 @@ def _only_setup_change(repo, tmp_path, text):
         conn.execute("UPDATE approval SET payload = ? WHERE project_id = ? AND gate = 'merge'",
                      (json.dumps({"branch": "task/T-2", "head": head}), DEMO_ID))
         conn.execute("UPDATE test_result SET commit_sha = ? WHERE project_id = ? AND task_id = 'T-2'", (head, DEMO_ID))
-        conn.commit()
+        _approving_review(conn, head)
     return head
 
 

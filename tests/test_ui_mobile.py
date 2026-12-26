@@ -2,6 +2,7 @@
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
+import contextlib
 import shutil
 from itertools import pairwise
 from pathlib import Path
@@ -15,7 +16,7 @@ DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
 TABLET = {"width": 820, "height": 1180}
 PAGES = ["", "/new", f"/p/{DEMO_ID}", f"/p/{DEMO_ID}/approvals", f"/p/{DEMO_ID}/inbox", f"/p/{DEMO_ID}/discovery",
-         f"/p/{DEMO_ID}/design", f"/p/{DEMO_ID}/crew", f"/p/{DEMO_ID}/compare", f"/p/{DEMO_ID}/runs",
+         f"/p/{DEMO_ID}/design", f"/p/{DEMO_ID}/crew", f"/p/{DEMO_ID}/compare", f"/p/{DEMO_ID}/time", f"/p/{DEMO_ID}/runs",
          f"/p/{DEMO_ID}/gates", f"/p/{DEMO_ID}/audit", f"/p/{DEMO_ID}/outcomes", f"/p/{DEMO_ID}/roadmap"]
 
 
@@ -51,11 +52,17 @@ def browser():
 
 def open_page(browser, base_url, path, viewport):
     ctx = browser.new_context(viewport=viewport, is_mobile=True, has_touch=True)
-    page = ctx.new_page()
-    page.goto(f"{base_url}/#{path}")
-    page.wait_for_selector("main.content *")
-    page.wait_for_function("!document.querySelector('main.content .spin')")
-    page.wait_for_timeout(400)
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base_url}/#{path}")
+        page.wait_for_selector("main.content *")
+        page.wait_for_function("!document.querySelector('main.content .spin')")
+        page.wait_for_timeout(400)
+    except BaseException:  # a page left open keeps its connection to the server, and a server that cannot stop
+        # fails whoever owns it: close the context, then let the original error (a slow goto, a failed wait) through
+        with contextlib.suppress(Exception):
+            ctx.close()
+        raise
     return ctx, page
 
 

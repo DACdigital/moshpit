@@ -7,7 +7,7 @@ from typing import NoReturn
 
 import yaml
 
-from moshpit import audit, db, push_scan
+from moshpit import audit, db, push_scan, sync
 from moshpit.flow import checks, hygiene, merge_guard, po, reviewed, team_findings
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes, head
@@ -334,6 +334,7 @@ def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_ty
     out, merge_commit, removed, keep = merged["out"], merged["merge_commit"], merged["removed"], merged["keep"]
     tasks.publish_task(bus, pid, out)
     publish(bus, pid, "merge", task_id=tid, outcome="merged", commit=merge_commit)
+    sync.reread_commands(conn, project, f"{merge_commit}^1", merge_commit)
     # Only a removed worktree frees the branch for deletion; a leftover one keeps it checked out.
     try:  # the merge is done: nothing below may fail it
         branches = _delete_branches(conn, bus, project, task, keep=keep, actor_type=actor_type,

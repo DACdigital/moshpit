@@ -143,7 +143,7 @@ def test_a_timeout_kills_the_whole_group_and_names_the_limit(world):
     marker = _sleep_marker()
     r = world.run(f"{marker} & {marker}", timeout=1)
     assert r.limit == "timeout" and "timed out after 1s" in r.reason and r.returncode is None
-    assert not _alive(marker)
+    until(lambda: not _alive(marker), "the sandboxed command to end", wait_s=10)
 
 
 def test_an_output_cap_kills_the_command_and_names_the_limit(world):
@@ -151,7 +151,7 @@ def test_an_output_cap_kills_the_command_and_names_the_limit(world):
     r = world.run(f"yes | head -c 50000000; {marker}", max_output=20_000, timeout=60)
     assert r.limit == "output" and "output over 20000 bytes" in r.reason  # the cap, not the 60 s timeout, ended it
     assert len(r.stdout) <= 20_000
-    assert not _alive(marker)
+    until(lambda: not _alive(marker), "the sandboxed command to end", wait_s=10)
 
 
 def test_no_sandboxed_process_outlives_moshpit(world):

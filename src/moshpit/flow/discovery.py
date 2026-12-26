@@ -155,6 +155,7 @@ def state(conn: sqlite3.Connection, project: dict) -> dict:
 
 def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> None:
     ensure_row(conn, project)
+    shown = "stage" in fields or "lead_silent" in fields  # the page shows both
     if "stage" in fields or "verdict" in fields:  # a new stage or a verdict ends "the lead did not answer"
         fields.setdefault("lead_silent", False)
     if "verdict" in fields and fields["verdict"] is not None:
@@ -166,7 +167,7 @@ def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> No
     cols = ", ".join(f"{k} = ?" for k in fields)
     conn.execute(f"UPDATE discovery SET {cols} WHERE project_id = ?", (*fields.values(), project["id"]))
     conn.commit()
-    if "stage" in fields or fields.get("lead_silent"):
+    if shown:
         publish(bus, project["id"], "discovery", stage=state(conn, project)["stage"])
 
 
@@ -725,21 +726,32 @@ def read_bank(repo: Path | str | None = None) -> list[dict]:
     return (yaml.safe_load(text) or {}).get("types", [])
 
 
-def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
-    """The question groups of one role for the project's types, as prompt text. Several types give the union:
-    a group of the same name is merged, and a question that two types share is asked once."""
+def _role_groups(repo: Path | str | None, ptypes: list[str] | str, role: str) -> tuple[list[dict], dict[str, list[str]]]:
+    """The project's types in its bank, and one role's question groups in them. Several types give the union:
+    a group of the same name is merged, and a question that two types share is in it once."""
     bank = read_bank(repo)
     ids = as_list(ptypes) if ptypes else list(DEFAULT_TYPES)
     found = [t for i in ids if (t := next((x for x in bank if x["id"] == i), None))]
     if not found:
         found = [t for t in bank if t["id"] == "generic"][:1]
-    if not found:
-        return ""
     groups: dict[str, list[str]] = {}
     for t in found:
         for g in t.get(role, []):
             seen = groups.setdefault(g["group"], [])
             seen.extend(q for q in g["questions"] if q not in seen)
+    return found, groups
+
+
+def group_names(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
+    """What one role covers, in the words of the project's bank; "" when the bank gives it no group."""
+    return ", ".join(" ".join(str(n).split())[:40] for n in _role_groups(repo, ptypes, role)[1])
+
+
+def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
+    """The question groups of one role for the project's types, as prompt text."""
+    found, groups = _role_groups(repo, ptypes, role)
+    if not found:
+        return ""
     if len(found) == 1:
         head = f"Question bank for project type '{found[0]['id']}' ({found[0]['name']}), your groups:"
     else:

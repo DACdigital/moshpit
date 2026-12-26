@@ -392,6 +392,30 @@ def test_a_step_that_never_ends_does_not_hold_the_request_for_ever(build_flow): 
     r.f.wait_task(r.tid, "done")
 
 
+def test_an_open_gate_for_the_commit_is_not_asked_for_again(build_flow):  # noqa: F811
+    """A later red result of the same commit leaves the card to the person: the task does not get stuck beside it."""
+    r = Round(build_flow)
+    gate = r.gate()
+    with db.connect(r.f.c.app.state.db_path) as c:
+        c.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, ran_at)"
+                  " SELECT project_id, ?, task_id, kind, command, commit_sha, 'fail', ? FROM test_result WHERE commit_sha = ?"
+                  " LIMIT 1", (db.new_uid(), db.now(), r.head()))
+        c.commit()
+    r.f.c.portal.call(r.f.c.app.state.flow._auto_merge_request, "demo", r.tid)
+    assert r.f.task(r.tid)["status"] == "review" and [g["id"] for g in r.f.approvals("merge")] == [gate["id"]]
+
+
+def test_a_gate_for_a_newer_commit_leaves_a_given_yes_as_it_is(build_flow):  # noqa: F811
+    r = Round(build_flow)
+    gate = r.gate()
+    (r.f.repo / "add.py").write_text("mine")  # the merge would replace it, so it is refused
+    assert r.decide(gate, "human")
+    r.commit("late")
+    r.waive()
+    r.open_gate()
+    assert sorted(merge_gates(r.f)) == sorted([("approved", gate["payload"]["head"]), ("open", r.head())])
+
+
 def test_a_failed_merge_check_closes_the_gate_of_the_earlier_commit(build_flow, monkeypatch):  # noqa: F811
     r = Round(build_flow)
     r.gate()
@@ -628,6 +652,11 @@ def on_main(repo, files):
     run_git(repo, "checkout", "-q", "task")
 
 
+def test_the_reviewed_commit_itself_is_no_change_also_when_git_cannot_read(tmp_path):
+    assert merge_guard.since_review(tmp_path / "gone", A, B, B) == {}
+    assert merge_guard.since_review(tmp_path / "gone", A, A, B) == {"since_review": {"unknown": True, "reviewed": A}}
+
+
 def test_no_change_and_a_clean_merge_of_main_are_nothing_to_read(branch):
     repo, sha = branch
     assert since(repo, sha) is None
@@ -734,6 +763,21 @@ def test_who_decides_an_automatic_merge(one, autonomy, payload, mode):
     one.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at) VALUES ('p', 'g', 'merge', 'auto', 2, 't')")
     a = approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": B, "main_head": A, **payload}).approval
     assert a["mode"] == mode and a["status"] == ("approved" if mode == "auto" else "open")
+
+
+def test_a_task_that_never_had_a_review_has_no_changes_since_one(one):
+    """Without automatic review its automatic merge goes on by itself. A review whose commit is not stored is another case."""
+    one.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at) VALUES ('p', 'g', 'merge', 'auto', 2, 't')")
+
+    def ask():
+        since = reviewed.changes_since(one, {"id": "p", "repo_path": "/r"}, "T-1", A, B)
+        gate = approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": B, "main_head": A, **since}).approval
+        return since, gate["mode"], gate["status"]
+
+    assert ask() == ({}, "auto", "approved")
+    started(one, "r1", None)
+    report(one, "r1")
+    assert ask() == ({"since_review": {"unknown": True, "reviewed": None}}, "lead", "open")
 
 
 def test_the_changes_cannot_pass_for_words_of_the_person(one):

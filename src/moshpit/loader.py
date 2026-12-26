@@ -7,9 +7,11 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
+from moshpit import userconfig
 from moshpit.gates.engine import STRICTNESS
+from moshpit import safe_yaml
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import check_worktree_dir
 
@@ -108,7 +110,8 @@ class Discovery(Strict):
 
 
 class HygieneSettings(Strict):
-    no_ai_attribution: bool | None = None  # None: follow the user config
+    no_ai_attribution: bool | None = None  # None: follow the user config. A merge with such a line is blocked
+    ai_attribution: StrictBool | None = None  # None or false: the workers are told to add no such line to their commits
 
 
 class BranchSettings(Strict):
@@ -398,9 +401,9 @@ class Definition(BaseModel):
 
 def _parse_yaml_text(name: str, text: str) -> dict:
     try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        raise LoadError([f"{name}: invalid YAML: {e}"]) from e
+        data = safe_yaml.read(text)
+    except safe_yaml.Unreadable as e:
+        raise LoadError([f"{name}: invalid YAML: {e.message}"]) from None
     if not isinstance(data, dict):
         raise LoadError([f"{name}: expected a mapping at the top level"])
     return data
@@ -423,18 +426,43 @@ def _read_front_matter(path: Path, texts: dict[str, str] | None = None) -> tuple
         raise LoadError([f"{path.parent.name}/{e}"]) from None
     if texts is not None:
         texts[f".moshpit/{path.parent.name}/{path.name}"] = text
+    return _front_matter(f"{path.parent.name}/{path.name}", text)
+
+
+def _front_matter(name: str, text: str) -> tuple[dict, str]:
     if not text.startswith("---"):
-        raise LoadError([f"{path.parent.name}/{path.name}: missing YAML front matter (file must start with ---)"])
+        raise LoadError([f"{name}: missing YAML front matter (file must start with ---)"])
     parts = text.split("---", 2)
     if len(parts) < 3:
-        raise LoadError([f"{path.parent.name}/{path.name}: front matter is not closed with ---"])
+        raise LoadError([f"{name}: front matter is not closed with ---"])
     try:
-        meta = yaml.safe_load(parts[1]) or {}
-    except yaml.YAMLError as e:
-        raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e
+        meta = safe_yaml.read(parts[1]) or {}
+    except safe_yaml.Unreadable as e:
+        raise LoadError([f"{name}: invalid YAML in front matter: {e.message}"]) from None
     if not isinstance(meta, dict):
-        raise LoadError([f"{path.parent.name}/{path.name}: front matter must be a mapping"])
+        raise LoadError([f"{name}: front matter must be a mapping"])
     return meta, parts[2].strip()
+
+
+def project_from_text(text: str) -> ProjectDef:
+    """project.yaml from a text, such as the one a commit holds. Raises LoadError."""
+    problems: list[str] = []
+    project = _parse(ProjectDef, "project.yaml", _parse_yaml_text("project.yaml", text), problems)
+    if problems or project is None:
+        raise LoadError(problems)
+    return project
+
+
+def role_from_text(name: str, text: str) -> RoleDef:
+    """A role file from a text, checked as `load_definition` checks it. Raises LoadError."""
+    meta, prompt = _front_matter(name, text)
+    problems: list[str] = []
+    role = _parse(RoleDef, name, {**meta, "prompt": prompt}, problems)
+    if role and role.id != Path(name).stem:
+        problems.append(f"{name}: id '{role.id}' must match the file name")
+    if problems or role is None:
+        raise LoadError(problems)
+    return role
 
 
 def _fmt(name: str, e: ValidationError) -> list[str]:
@@ -477,6 +505,18 @@ def _gate_rules(g: GatesFile, problems: list[str]) -> list[dict]:
     return rules
 
 
+def _attribution_conflict(hygiene: HygieneSettings | None) -> str | None:
+    """The two settings have nearly opposite names: both true is said, not settled quietly."""
+    if not hygiene or not hygiene.ai_attribution:
+        return None
+    rule = hygiene.no_ai_attribution
+    if rule is False or (rule is None and not userconfig.no_ai_attribution()):
+        return None
+    where = "this file" if rule else "the user config"
+    return ("hygiene.ai_attribution is true (workers add AI attribution to their commits) and hygiene.no_ai_attribution "
+            f"is true in {where} (a merge with such a line is blocked): set one of the two to false")
+
+
 def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] | None = None) -> Definition:
     """`gates_source(main_branch)` gives the text of gates.yaml as committed on main, or None when main has never
     had the file: then the default rules apply and only the stricter rules of the uncommitted working-tree copy
@@ -504,6 +544,8 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
             project = _parse(ProjectDef, "project.yaml", data, problems)
             if project and (why := check_worktree_dir(repo, project.worktree_dir)):
                 problems.append(f"project.yaml: worktree_dir: {why}")
+            if project and (why := _attribution_conflict(project.hygiene)):
+                problems.append(f"project.yaml: {why}")
     committed = None
     unreadable = False
     uncommitted_gates: GatesFile | None = None

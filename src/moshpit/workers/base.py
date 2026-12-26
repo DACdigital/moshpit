@@ -73,6 +73,7 @@ class RunSpec:
     repo: str | None = None  # the project's main checkout: no tool inside it is opened to Bash
     main_branch: str = "main"  # the project's, for texts that name it
     task_root: str = ".worktrees"  # the top folder of the project that holds the task folders
+    ai_attribution: bool = False  # the CLI adds its Co-Authored-By and session lines to commits and PR texts
 
 
 @dataclass
@@ -105,6 +106,7 @@ class AuthStatus:
     ok: bool
     method: str | None = None
     detail: str = ""
+    sign_in: str = ""  # the shell command that signs this seat in: for the server's terminal, it names paths
 
 
 @dataclass
