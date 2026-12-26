@@ -143,7 +143,7 @@ _MIRROR = {
 def _mirror_stop(e: mirror.MirrorUnavailable) -> _Stop:
     if isinstance(e, mirror_remote.RemoteFailed):
         return _Stop("failed", "REMOTE_FAILED", _failed("the call to the server failed", e))
-    return _Stop(*_MIRROR.get(e.category, ("refused", "MIRROR_UNAVAILABLE", mirror.MESSAGES[e.category])))
+    return _Stop(*_MIRROR.get(e.category, ("refused", "MIRROR_UNAVAILABLE", e.message)))
 
 
 def _failed(what: str, e: mirror_remote.RemoteFailed) -> str:

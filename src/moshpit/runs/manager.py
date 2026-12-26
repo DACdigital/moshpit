@@ -288,18 +288,21 @@ def ignored_env_files(repo: Path, worktree_dir: str, task_folders: list[str]) ->
     return tuple(out)
 
 
-def _deploy_keys(data_dir) -> list[Path]:
-    """The `push.key` path of every project in integrations.yaml. RunError when one cannot be told."""
+def _deploy_keys(c, data_dir, *, default: bool = False) -> list[Path]:
+    """The `push.key` files of integrations.yaml. RunError when one cannot be told."""
     try:
         keys = config.push_keys(data_dir)
     except config.ConfigError as e:
-        raise RunError(409, "PUSH_KEYS_UNKNOWN", e.message) from None
+        where = " (the one in the default data folder)" if default else ""
+        raise RunError(409, "PUSH_KEYS_UNKNOWN", sandbox.keys_unknown(e.message) + where) from None
+    projects = c.execute("SELECT id, repo_path FROM project").fetchall() if c else []
     out = []
-    for key in keys:
-        try:
-            out.append(key.resolve())
-        except (OSError, RuntimeError):  # a link loop: the name stays on the list
-            out.append(key)
+    for pid, file in keys:
+        for place in sandbox.key_places(Path(data_dir), pid, file, [(r[0], r[1]) for r in projects]):
+            try:
+                out.append(place.resolve())
+            except (OSError, RuntimeError):  # a link loop: the name stays on the list
+                out.append(place)
     return out
 
 
@@ -333,7 +336,7 @@ def deny_read(c, project: dict, data_dir) -> tuple[str, ...]:
     # The forge token files and every project's deploy key, named on their own: they stay denied even if the data
     # dir entry above is ever narrowed.
     cands.append(Path(data_dir).resolve() / "forge")
-    cands += _deploy_keys(data_dir) + _deploy_keys(Path.home() / ".moshpit")
+    cands += _deploy_keys(c, data_dir) + _deploy_keys(c, Path.home() / ".moshpit", default=True)
     if (src / "pyproject.toml").is_file():
         cands.append(src)
     cands += [Path(r["repo_path"]).resolve() for r in c.execute("SELECT repo_path FROM project WHERE id != ?",
@@ -1251,7 +1254,18 @@ class RunManager:
             self._note_auth(c, pid, msg)
             raise RunError(422, "AUTH_CONFIG", msg) from None
         self._note_auth(c, pid, None)
+        if problem := self.keys_problem():
+            raise RunError(409, "PUSH_KEYS_UNKNOWN", problem)
         return res
+
+    def keys_problem(self) -> str | None:
+        """Why no run of any project starts now (a push key cannot be told), None when runs may start."""
+        try:
+            _deploy_keys(None, self.data_dir)
+            _deploy_keys(None, Path.home() / ".moshpit", default=True)
+        except RunError as e:
+            return e.message
+        return None
 
     def config_error(self, c, pid: str) -> str | None:
         """The standing problem with the project's auth config (a message), or None. Computed on every read, and
@@ -1261,7 +1275,7 @@ class RunManager:
             seats.for_project(c, self.data_dir, pid)
         except ConfigError as err:
             return f"{err}. Fix {config.FILE} and start again."
-        return None
+        return self.keys_problem()
 
     def _note_auth(self, c, pid: str, msg: str | None) -> None:
         """Audit a change of state once. The lock makes check, write and remember one step across threads; the state
@@ -1563,6 +1577,9 @@ class RunManager:
         if self.disk_block():  # the disk is nearly full: the run waits in the queue, the recheck timer drains it
             self._schedule_disk_recheck()
             return False
+        if self.keys_problem():  # nothing may start: the run waits in the queue, and the recheck timer drains it
+            self._schedule_disk_recheck()
+            return False
         with self._db() as c:
             p = c.execute("SELECT max_parallel_agents, queue_at FROM project WHERE id = ?",
                           (e.project_id,)).fetchone()
@@ -1688,7 +1705,7 @@ class RunManager:
 
     def _schedule_disk_recheck(self) -> None:
         """While runs wait on the disk, recheck every 60 s (one timer, key "disk"): queued runs start by
-        themselves once space is back. The timer stops when the queue empties or a reading that succeeded says
+        themselves once space is back, or once a push key that could not be told can be again. The timer stops when the queue empties or a reading that succeeded says
         the disk is ok again; a failed reading says nothing, so it keeps the timer going."""
         if "disk" in self._timers and not self._timers["disk"].done():
             return
@@ -1698,7 +1715,7 @@ class RunManager:
                 await self._sleep(60)
                 await self._drain()
                 low, _ = self._disk_check()
-                if low is False or self.min_free_bytes <= 0:  # space is back, or the check is off: the drain launched what it could
+                if (low is False or self.min_free_bytes <= 0) and not self.keys_problem():  # space is back, or the check is off: the drain launched what it could
                     break
             self._timers.pop("disk", None)
 

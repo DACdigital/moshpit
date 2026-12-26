@@ -747,3 +747,14 @@ def test_an_import_does_not_start_while_a_push_key_is_unknown(data, made, clone,
         _direct(made, clone, sha, data)
 
     assert "other.push must be a mapping" in str(e.value)
+
+
+def test_the_import_says_which_push_key_it_waits_for(data, made, clone, monkeypatch):
+    (data / "integrations.yaml").write_text("other: {push: oops}\n")
+    monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
+
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        imp(data, clone)
+
+    assert e.value.category == "push_keys" and "other.push must be a mapping" in str(e.value)
+    assert str(data) not in str(e.value)

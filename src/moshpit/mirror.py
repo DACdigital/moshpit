@@ -79,6 +79,7 @@ MESSAGES = {
     "git_failed": "git could not be run here, or it ran over a limit",
     "git_too_old": "git on this host is too old for moshpit, or its version cannot be read",
     "no_sandbox": "there is no sandbox here, so the project repo cannot be read",
+    "push_keys": "a push key in integrations.yaml cannot be told, so the project repo is not read",
     "agent_repo": "the project repo is not one that moshpit can read",
     "no_branch": "no commit could be read on the main branch of the project repo",
     "main_set": "the mirror already has a main branch",
@@ -117,8 +118,9 @@ def _time_limit_ok(timeout: object) -> bool:
 class MirrorUnavailable(Exception):
     """The mirror may not be used (or made). `state` is `missing` or `refused`; `category` is a key of MESSAGES."""
 
-    def __init__(self, category: str):
-        super().__init__(MESSAGES[category])
+    def __init__(self, category: str, why: str | None = None):
+        self.message = why or MESSAGES[category]  # `why` is moshpit's own text, never git's or a path
+        super().__init__(self.message)
         self.category = category
         self.state = "missing" if category == "missing" else "refused"
 

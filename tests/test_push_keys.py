@@ -1,15 +1,19 @@
 """The sandbox and the runs hide every push key file named in integrations.yaml. While one of them cannot be told,
 no project command and no run starts, and the message names the file or the key, never a value."""
 
+from pathlib import Path
+
 import pytest
 
-from moshpit import sandbox
-from moshpit.integrations import config
-from moshpit.runs.manager import RunError
+from moshpit import mirror_import, sandbox
+from moshpit.integrations import config, task_push
+from moshpit.runs.manager import RunError, _deploy_keys
+from tests.flow_env import make_api
 from tests.run_env import Env
-from tests.test_runs import run
+from tests.test_runs import finish_behavior, run
 
 SECRET = "hunter2"
+needs_sandbox = pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
 
 
 def write(data_dir, text):
@@ -22,13 +26,14 @@ UNKNOWN = [
     pytest.param(f"demo: {{push: {{key: !!bool {SECRET}}}}}\n", "demo.push.key", id="tagged-bool"),
     pytest.param(f"demo: {{push: {{key: !!timestamp {SECRET}}}}}\n", "demo.push.key", id="tagged-date"),
     pytest.param(f"demo: {{push: {{key: *{SECRET}}}}}\n", "cannot be read", id="alias"),
-    pytest.param("demo: {push: {key: /k}}\nother: {since: 2026-02-30}\n", "other.since", id="bad-value-elsewhere"),
     pytest.param(f"- {SECRET}\n", "must be a mapping of project ids", id="not-a-mapping"),
     pytest.param(f"demo: {SECRET}\n", "demo must be a mapping", id="project-not-a-mapping"),
     pytest.param(f"other: {{push: {SECRET}}}\n", "other.push must be a mapping", id="push-not-a-mapping"),
     pytest.param(f"demo: {{push: {{key: [{SECRET}]}}}}\n", "demo.push.key", id="key-not-text"),
     pytest.param("demo: {push: {key: 17}}\n", "demo.push.key", id="key-a-number"),
-    pytest.param(f"demo: {{push: {{key: keys/{SECRET}}}}}\n", "demo.push.key", id="key-relative"),
+    pytest.param(f"demo: {{push: {{key: '~nosuchuser_{SECRET}/k'}}}}\n", "demo.push.key", id="key-no-such-user"),
+    pytest.param(f'demo: {{push: {{key: "/{SECRET}\\0k"}}}}\n', "demo.push.key", id="key-with-nul"),
+    pytest.param(f'demo: {{push: {{key: "/{SECRET}\\ud800"}}}}\n', "demo.push.key", id="key-not-encodable"),
 ]
 
 
@@ -60,6 +65,115 @@ def test_the_keys_of_a_linked_file_are_hidden(tmp_path):
     (tmp_path / "data" / config.FILE).symlink_to(tmp_path / "real" / config.FILE)
 
     assert key in sandbox.secret_paths(tmp_path / "data")
+
+
+def test_the_message_says_that_every_project_waits_and_how_to_go_on(tmp_path):
+    write(tmp_path, "other: {push: {key: 17}}\n")
+
+    with pytest.raises(sandbox.BindRefused) as e:
+        sandbox.secret_paths(tmp_path)
+
+    assert "other.push.key" in str(e.value)
+    assert "No project starts runs or commands until this entry is corrected or removed." in str(e.value)
+
+
+@pytest.mark.parametrize("text", [
+    "other: {forge: {approved: {at: 2026-02-30}}}\ndemo: {push: {key: /keys/deploy}}\n",
+    "other: {push: {key: /keys/other, branches: [2026-02-30]}, models: !unknown x}\ndemo: {push: {key: /keys/deploy}}\n",
+], ids=["another-section", "beside-a-key"])
+def test_a_wrong_value_that_is_no_key_stops_no_other_project(tmp_path, text):
+    write(tmp_path, text)
+
+    assert Path("/keys/deploy") in sandbox.secret_paths(tmp_path)
+    assert config.section(tmp_path, "demo", "push") == {"key": "/keys/deploy"}
+    with pytest.raises(config.ConfigError, match="integrations.yaml"):  # its own project still reads as broken
+        config.project_strict(tmp_path, "other")
+
+
+def test_a_relative_key_is_hidden_wherever_it_could_be_meant_and_stops_nothing(tmp_path, monkeypatch):
+    for base in ("data", "cwd", "work"):
+        (tmp_path / base / "keys").mkdir(parents=True)
+        (tmp_path / base / "keys" / "deploy").write_text("x")
+    write(tmp_path / "data", "demo: {push: {key: keys/deploy}}\n")
+    monkeypatch.chdir(tmp_path / "cwd")
+
+    hidden = sandbox.secret_paths(tmp_path / "data", roots=[tmp_path / "work"])
+
+    for base in ("data", "cwd", "work"):
+        assert (tmp_path / base / "keys" / "deploy").resolve() in hidden
+    assert (tmp_path / "work").resolve() not in hidden
+
+
+def test_a_link_to_a_file_that_is_gone_refuses_the_sandbox(tmp_path):
+    (tmp_path / config.FILE).symlink_to(tmp_path / "gone.yaml")
+
+    with pytest.raises(sandbox.BindRefused, match="integrations.yaml cannot be read"):
+        sandbox.secret_paths(tmp_path)
+
+
+def test_the_keys_are_read_through_a_linked_data_folder(tmp_path):
+    write(tmp_path / "real", "demo: {push: {key: /keys/deploy}}\n")
+    (tmp_path / "data").symlink_to(tmp_path / "real")
+
+    assert Path("/keys/deploy") in sandbox.secret_paths(tmp_path / "data")
+
+
+@needs_sandbox
+def test_a_project_command_cannot_read_a_key_that_a_linked_file_names(tmp_path):
+    work = tmp_path / "work"
+    (work / "keys").mkdir(parents=True)
+    (work / "keys" / "deploy").write_text(SECRET)
+    write(tmp_path / "real", f"demo: {{push: {{key: {work / 'keys' / 'deploy'}}}}}\n")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / config.FILE).symlink_to(tmp_path / "real" / config.FILE)
+
+    r = sandbox.run_project_command(["cat", "keys/deploy"], kind="test", cwd=work, timeout=30,
+                                    data_dir=tmp_path / "data")
+
+    assert r.limit is None and SECRET not in r.stdout + r.stderr
+
+
+def test_a_run_waits_in_the_queue_and_goes_on_after_the_fix(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    env.sdk.behavior = finish_behavior()
+    tid = env.task()
+    can_start = env.mgr._can_start
+    monkeypatch.setattr(env.mgr, "_can_start", lambda e: False)
+
+    async def go():
+        assert (await env.mgr.start_run("demo", "A-05", tid))["state"] == "queued"
+        write(tmp_path / "data", "other: {push: oops}\n")
+        monkeypatch.setattr(env.mgr, "_can_start", can_start)
+        await env.mgr._drain()
+        assert len(env.mgr.queue) == 1 and not env.sdk.clients
+        write(tmp_path / "data", "other: {push: {}}\n")
+        await env.mgr._drain()
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+
+    run(go())
+    assert env.sdk.clients
+    env.close()
+
+
+def test_the_project_page_and_the_home_page_show_the_problem(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    write(tmp_path / "data", "other: {push: oops}\n")
+
+    with env.mgr._db() as c:
+        shown = env.mgr.config_error(c, "demo")
+
+    assert "other.push must be a mapping" in shown and env.mgr.keys_problem() == shown
+    env.close()
+
+
+def test_a_wrong_file_in_the_default_data_folder_is_named_as_such(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    write(tmp_path / "home" / ".moshpit", "demo: {push: {key: 17}}\n")
+
+    with pytest.raises(RunError) as e:
+        _deploy_keys(None, tmp_path / "home" / ".moshpit", default=True)
+
+    assert "in the default data folder" in e.value.message and str(tmp_path) not in e.value.message
 
 
 def test_a_project_command_does_not_start_and_says_why(tmp_path, monkeypatch):
@@ -96,3 +210,31 @@ def test_the_check_beside_a_command_does_not_start(tmp_path, monkeypatch):
                            cwd=tmp_path / "work", timeout=5)
 
     assert r.limit == "unavailable" and "other.push must be a mapping" in r.reason
+
+
+def test_the_home_page_data_carries_the_problem(tmp_path, repo, monkeypatch):
+    client, _ = make_api(tmp_path, repo, monkeypatch)
+    with client as c:
+        write(tmp_path / "data", "other: {push: oops}\n")
+
+        assert "other.push must be a mapping" in c.get("/v1/overview").json()["settings_problem"]
+
+
+def test_a_refused_task_push_keeps_the_reason():
+    stop = task_push._mirror_stop(mirror_import.ImportRefused("push_keys", "other.push must be a mapping"))
+
+    assert "other.push must be a mapping" in stop.text
+
+
+def test_a_relative_key_stops_no_run(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    env.sdk.behavior = finish_behavior()
+    write(tmp_path / "data", "demo: {push: {key: keys/deploy}}\n")
+
+    async def go():
+        await env.mgr.start_run("demo", "A-05", env.task())
+        await env.until(lambda: env.run("A-05.1")["status"] != "running")
+
+    run(go())
+    assert env.sdk.clients
+    env.close()

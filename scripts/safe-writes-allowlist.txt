@@ -53,3 +53,4 @@ src/moshpit/runs/scratch.py:private_root:write: not agent-writable: a root besid
 src/moshpit/runs/scratch.py:remove_in:write: agent-writable, already safe: only a prefixed folder directly in a private root of this user; rmtree follows no link
 src/moshpit/runs/uvcache.py:open_task:write: not agent-writable: a fixed hashed name in the private cache root (no run can write the root); a link there is refused and utime is set on the locked folder fd
 src/moshpit/runs/scratch.py:_reopened:write: agent-writable, already safe: the folder is opened O_PATH and O_NOFOLLOW and the mode is set on that fd
+src/moshpit/sandbox.py:_project_repos:write: not agent-writable: opens the operator's database read only

@@ -23,6 +23,7 @@ from moshpit.safe_read import FileMissing, ReadError, unlink_under
 from moshpit.worktree import WorktreeManager
 
 MESSAGES = {
+    "push_keys": "a push key in integrations.yaml cannot be told, so the task folder is not read",
     "agent_repo": "the task folder or the project repo is not one that moshpit can read",
     "no_sandbox": "there is no sandbox here, so the task folder cannot be read",
     "bad_task_id": "the task id cannot name a branch",
@@ -101,7 +102,7 @@ def _check_filters(repo: Path | str, main_branch: str, incoming: str, branch: st
 
 def _fetch(project: Path | str, folder: Path, task_id: str, sha: str, incoming: str, data_dir: Path | str,
            timeout: float) -> None:
-    with mirror_import._clone_refusals():
+    with mirror_import._clone_refusals(data_dir):
         r = gitsafe.fetch_import(project, folder, sha, incoming, data_dir=data_dir, timeout=timeout,
                                  into_project=True)
     # git can exit 0 and still leave the ref unset (a shallow folder): it is read back
@@ -183,7 +184,7 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
         try:
             if folder.is_symlink():  # a link would name another folder to read
                 raise TakeoverRefused("agent_repo")
-            with mirror_import._clone_refusals():
+            with mirror_import._clone_refusals(data_dir):
                 sha = mirror_import._claimed_head(folder, f"task/{task_id}", data_dir, "no_task_branch", repo)
             if _value(repo, ref) == sha:
                 return sha
@@ -208,6 +209,8 @@ def take_over(conn: sqlite3.Connection, bus: Any, project: dict, task_id: str, f
         except TakeoverRefused:
             raise
         except mirror.MirrorUnavailable as e:  # how the reads of the task folder refuse
+            if e.category == "push_keys":
+                raise TakeoverRefused(e.category, e.message) from None
             raise TakeoverRefused(e.category if e.category in MESSAGES else "import_failed") from None
         except ReadError:  # the lock's folder is a link
             raise TakeoverRefused("import_failed") from None

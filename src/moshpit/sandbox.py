@@ -6,6 +6,7 @@ A guard test (tests/test_project_command_guard.py) fails when another module run
 """
 
 import errno
+import contextlib
 import logging
 import os
 import re
@@ -568,7 +569,7 @@ def borrowed_lfs(objects: str) -> str | None:
 
 
 def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
-                 config_paths: Sequence[Path] | None = None) -> list[Path]:
+                 config_paths: Sequence[Path] | None = None, *, roots: Sequence[Path | str] = ()) -> list[Path]:
     """Everything no project command may see: the data dirs (database, mcp.token, forge tokens,
     read-programs.json), every project's push key named in integrations.yaml, the operator's private home files, and
     the private entries of every Claude config dir."""
@@ -578,7 +579,7 @@ def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
     dirs = [Path(d).resolve() for d in ([data_dir] if data_dir else [])] + list(_protected)
     for d in dirs:
         out.append(d)
-        out.extend(_push_keys(d))
+        out.extend(_push_keys(d, roots))
     out.extend(Path(p) for p in extra)
     seen, res = set(), []
     for p in out:
@@ -593,12 +594,43 @@ def secret_paths(data_dir: Path | None, extra: Sequence[Path | str] = (),
     return res
 
 
-def _push_keys(data_dir: Path) -> list[Path]:
-    """The `push.key` paths of integrations.yaml. SecretsUnknown when one cannot be told: nothing may start then."""
+def _push_keys(data_dir: Path, roots: Sequence[Path | str] = ()) -> list[Path]:
+    """The `push.key` files of integrations.yaml. SecretsUnknown when one cannot be told: nothing may start then."""
     try:
-        return integrations_config.push_keys(data_dir)
+        keys = integrations_config.push_keys(data_dir)
     except integrations_config.ConfigError as e:
-        raise SecretsUnknown(e.message) from None
+        raise SecretsUnknown(keys_unknown(e.message)) from None
+    projects = _project_repos() if any(not file.is_absolute() for _, file in keys) else []
+    return [place for pid, file in keys for place in key_places(data_dir, pid, file, projects, roots)]
+
+
+def keys_unknown(problem: str) -> str:
+    """The whole message for a key that cannot be told."""
+    what = "this entry is corrected or removed" if ".push" in problem or ": " in problem else "the file is corrected"
+    return f"{problem}. No project starts runs or commands until {what}."
+
+
+def key_places(data_dir: Path, pid: str, file: Path, projects: Sequence[tuple[str, str]],
+               roots: Sequence[Path | str] = ()) -> list[Path]:
+    """The files `push.key` can mean. A relative path is no working setting (the push refuses it), but it is hidden at
+    every place it could be read from: moshpit's folders, the project, its mirror and the trees of this command.
+    Only files are taken, so that `.` does not hide a tree."""
+    if file.is_absolute():
+        return [file]
+    bases = [Path.cwd(), data_dir, Path.home(), data_dir / "mirrors" / f"{pid}.git",
+             *(Path(repo) for project, repo in projects if project == pid), *(Path(r) for r in roots)]
+    return [base / file for base in bases if (base / file).is_file()]
+
+
+def _project_repos() -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for db_path in list(_seat_dbs):
+        try:
+            with contextlib.closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5)) as c:
+                out += c.execute("SELECT id, repo_path FROM project").fetchall()
+        except sqlite3.Error:
+            continue
+    return out
 
 
 def build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str, str] | None = None,
@@ -657,7 +689,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     exe = os.path.abspath(found) if (found := shutil.which("bwrap")) else "bwrap"  # as `available` asks it
     home = Path.home()
     config_paths = hidden_config_paths(_seat_config_dirs())  # one database read per command
-    secrets = secret_paths(data_dir, hide, config_paths)
+    secrets = secret_paths(data_dir, hide, config_paths, roots=[r for r in (cwd, repo) if r])
     hidden_home = private_home_paths() + config_paths
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
