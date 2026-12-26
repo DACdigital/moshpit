@@ -170,6 +170,25 @@ def test_the_project_after_a_failed_one_is_waited_for_too(browser, app):  # noqa
         close_page(page)
 
 
+def test_a_project_that_failed_before_is_waited_for_again(browser, app):  # noqa: F811
+    held = Detail()
+    page = browser.new_page(viewport=SIZES["desktop"])
+    try:
+        page.add_init_script(HOLD_FONT_LIMIT)
+        page.route(DETAIL, lambda route: route.fulfill(status=500, body="no"))
+        page.goto(f"{app[0]}/#/p/{DEMO_ID}/discovery")
+        _box(page).wait_for()
+        page.evaluate("location.hash = '#/new'")
+        page.get_by_role("heading", name="New project").first.wait_for()
+        page.route(DETAIL, held)
+        page.evaluate(f"location.hash = '#/p/{DEMO_ID}/discovery'")
+        _send(page).wait_for(state="attached")
+        _drawn(page)
+        assert _place(page) is None
+    finally:
+        close_page(page)
+
+
 def test_a_later_reload_takes_nothing_away(browser, app):  # noqa: F811
     base, built = app
     held, answered = Detail(), []

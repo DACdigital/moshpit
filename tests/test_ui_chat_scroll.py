@@ -422,6 +422,30 @@ def test_the_chat_opens_at_the_newest_message_when_the_messages_arrive_before_th
     assert not above, f"{len(above)}/3 loads opened above the newest message, first: load {above[0][0]}, {above[0][1]} px up"
 
 
+@pytest.mark.parametrize("above", [0, 300], ids=["at the bottom", "reading above"])
+def test_a_chat_that_gets_lower_keeps_the_readers_place(browser, chat, above):
+    """The chat is as high as the room under the top bar, which can take one more row at any time."""
+    ctx = browser.new_context(viewport=DESKTOP)
+    page = ctx.new_page()
+    try:
+        page.goto(f"{chat[0]}/#/p/{DEMO_ID}/discovery")
+        page.get_by_text("Earlier message 29").wait_for()
+        page.locator(f"{LOG} .rl").first.wait_for()
+        page.evaluate("() => document.fonts.ready")
+        next_frames(page)
+        page.locator(LOG).evaluate("(e, up) => { e.scrollTop = e.scrollHeight - e.clientHeight - up }", above)
+        high = page.locator(LOG).evaluate("e => [e.clientHeight, e.scrollTop]")
+        page.locator(".top").evaluate("e => { e.style.minHeight = (e.offsetHeight + 90) + 'px' }")
+        page.wait_for_function("([sel, h]) => document.querySelector(sel).clientHeight < h", arg=[LOG, high[0]])
+        next_frames(page)
+        if above:
+            assert page.locator(LOG).evaluate("e => e.scrollTop") == high[1]
+        else:
+            assert gap_to_bottom(page) <= 1
+    finally:
+        ctx.close()
+
+
 def test_a_redraw_without_new_content_does_not_move_the_reader(browser, chat):
     """A redraw that adds no message must leave the reader where they are. Switching the document tab is such a
     redraw: the chat's watched values do not change, but the screen commits. The appearing-log effect runs after

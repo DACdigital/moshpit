@@ -32,6 +32,45 @@ def test_the_top_bar_cuts_no_text(browser, served, width):  # noqa: F811
         close_page(page)
 
 
+def _open_demo(browser, url, size, sandbox, where=""):
+    page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+    if sandbox == "warns":
+        page.route("**/v1/overview", _warned)
+    page.goto(f"{url}/#/p/{DEMO_ID}{where}")
+    page.locator(".top > .chip", has_text="Seats").wait_for()
+    page.locator(".sandbox-warn").wait_for(state="visible" if sandbox == "warns" else "detached")
+    page.wait_for_function("document.fonts.status === 'loaded'")
+    return page
+
+
+def test_the_warning_moves_no_stop_button_on_a_phone(browser, served):  # noqa: F811
+    boxes = {}
+    for sandbox in ("works", "warns"):
+        page = _open_demo(browser, served[0], (390, 844), sandbox)
+        try:
+            boxes[sandbox] = page.locator(".top .btn-kill").bounding_box()
+            if sandbox == "warns":
+                warning = page.locator(".sandbox-warn").bounding_box()
+                assert warning["y"] + warning["height"] <= page.locator(".tabbar").bounding_box()["y"]
+        finally:
+            close_page(page)
+    assert boxes["works"] == boxes["warns"]
+
+
+@pytest.mark.parametrize("sandbox", ["works", "warns"])
+@pytest.mark.parametrize("width", [1041, 1280])
+def test_the_chat_box_for_writing_is_on_the_screen_under_a_bar_of_rows(browser, served, width, sandbox):  # noqa: F811
+    page = _open_demo(browser, served[0], (width, 768), sandbox, "/discovery")
+    try:
+        send = page.get_by_role("button", name="Send", exact=True)
+        page.wait_for_function("""() => { const b = [...document.querySelectorAll('.chat button')]
+            .find(e => e.textContent.trim() === 'Send'); return b && b.getBoundingClientRect().bottom <= innerHeight }""")
+        box = send.bounding_box()
+        assert box["y"] + box["height"] <= 768
+    finally:
+        close_page(page)
+
+
 def _warned(route):
     warning = {"ok": False, "missing": ["socat"], "message": "The sandbox cannot start: socat is missing."}
     route.fulfill(json=route.fetch().json() | {"sandbox": warning})

@@ -45,11 +45,24 @@ export function useStickToBottom(log: RefObject<HTMLElement | null>, deps: unkno
   // it there). Appearing is invisible to `deps`, so this runs after every commit and acts only when the element
   // itself is new. Same guards as above: a reader who scrolled away or is typing is not moved.
   const seen = useRef<HTMLElement | null>(null)
+  const sized = useRef<ResizeObserver | null>(null)
   useLayoutEffect(() => {
     const el = log.current
     if (!el || el === seen.current) return
     seen.current = el
     follow(el)
+    // The log's own height follows the top bar's. A reader who was at the bottom before it shrank stays there.
+    let height = el.clientHeight
+    sized.current?.disconnect()
+    sized.current = new ResizeObserver(() => {
+      const before = height
+      height = el.clientHeight
+      if (height === before) return
+      wasNear.current = el.scrollHeight - before - el.scrollTop <= NEAR
+      follow(el)
+    })
+    sized.current.observe(el)
   })
+  useLayoutEffect(() => () => { sized.current?.disconnect(); seen.current = null }, [])
   return { armJump: (count: number) => { armedAt.current = count }, cancelJump: () => { armedAt.current = null } }
 }
