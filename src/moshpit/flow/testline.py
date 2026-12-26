@@ -10,7 +10,8 @@ from typing import cast
 
 from moshpit import commands, db
 from moshpit.flow import merge
-from moshpit.flow.gitio import REPO_LOCK, commit_paths, head, restoring
+from moshpit.flow.gitio import REPO_LOCK, clean_error, commit_paths, head, restoring
+from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError, project_from_text
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 from moshpit.sync import PROJECT_FILE
@@ -63,7 +64,11 @@ def accept(conn: sqlite3.Connection, project: dict, sha256: str, line: str | Non
         sha256 = own["sha256"]
     with REPO_LOCK:
         merge.require_checkout(str(repo), project["main_branch"])
-        _commit_line(repo, text)
+        try:
+            _commit_line(repo, text)
+        except (GateError, ReadError, OSError) as e:
+            raise commands.CommandError("COMMIT_FAILED", f"the line was not committed and nothing was accepted:"
+                                        f" {clean_error(e, repo)}") from None
         commit = head(repo)
     conn.execute("DELETE FROM repo_command WHERE project_id = ? AND name = 'test'", (pid,))
     commands.note_repo(conn, pid, "test", text, PROJECT_FILE, commit)

@@ -112,7 +112,7 @@ def test_a_commit_that_fails_accepts_nothing(app):
     before = (app.repo / PROJECT).read_text()
     r = click(app, sha)
     (app.repo / ".git" / "index.lock").unlink()
-    assert r.status_code >= 400, r.text
+    assert r.json()["error"]["code"] == "COMMIT_FAILED" and str(app.repo) not in r.text, r.text
     assert accepted(app) is None and (app.repo / PROJECT).read_text() == before and pending(app)["test"]["sha256"] == sha
 
 
