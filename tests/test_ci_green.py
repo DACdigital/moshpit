@@ -39,9 +39,9 @@ def test_a_green_queue_run_of_this_commit_is_green(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("other", [
-    {"conclusion": "failure"}, {"conclusion": "cancelled"}, {"status": "in_progress", "conclusion": None},
+    {"conclusion": "failure"}, {"conclusion": "cancelled"}, {"status": "in_progress", "conclusion": None}, {"status": "in_progress"},
     {"event": "push"}, {"event": "pull_request"}, {"path": ".github/workflows/audit.yml"}, {"head_sha": "0" * 40},
-    {"id": None}], ids=["red", "cancelled", "running", "push", "pr", "workflow", "sha", "no id"])
+    {"id": None}], ids=["red", "cancelled", "running", "running, success", "push", "pr", "workflow", "sha", "no id"])
 def test_any_other_run_does_not_count(tmp_path, monkeypatch, other):
     assert run(tmp_path, monkeypatch, lambda argv: answer({**GREEN, **other})) == "green=false\n"
 
@@ -49,8 +49,8 @@ def test_any_other_run_does_not_count(tmp_path, monkeypatch, other):
 @pytest.mark.parametrize("reply", [
     answer(), (1, "", "gh: Resource not accessible by integration (HTTP 403)"), (0, "", ""), (0, "<html>", ""),
     (0, "[]", ""), (0, "null", ""), (0, '{"workflow_runs": 3}', ""), (0, '{"workflow_runs": [3]}', ""),
-    (0, "[" * 100000, "")],
-    ids=["none", "403", "empty", "html", "list", "null", "not a list", "not a run", "too deep"])
+    (0, "[" * 100000, ""), (1, *answer(GREEN)[1:])],
+    ids=["none", "403", "empty", "html", "list", "null", "not a list", "not a run", "too deep", "exit 1"])
 def test_no_run_or_no_usable_answer_is_not_green(tmp_path, monkeypatch, reply):
     assert run(tmp_path, monkeypatch, lambda argv: reply) == "green=false\n"
 
