@@ -1,0 +1,133 @@
+"""The test command the architect names: offered to the person, written and committed only by their click."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from moshpit import commands, db
+from moshpit.api import create_app
+from moshpit.flow import testline
+from moshpit.template import write_template
+from tests.conftest import run_git
+from tests.test_command_routes import LOCAL, OWN
+
+PROJECT = ".moshpit/project.yaml"
+ADOPT = "/v1/projects/demo/commands/adopt"
+
+
+@pytest.fixture
+def app(tmp_path, repo):
+    write_template(repo, "Demo", "demo")
+    path = tmp_path / "db" / "api.db"
+    with TestClient(create_app(path), base_url=LOCAL) as c:
+        assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
+        c.db_path, c.repo = path, repo
+        yield c
+
+
+def conn(app):
+    return db.connect(app.db_path)
+
+
+def name(app, text: str) -> str:
+    c = conn(app)
+    try:
+        return testline.name_it(c, "demo", "A-03", text)
+    finally:
+        c.close()
+
+
+def pending(app) -> dict:
+    c = conn(app)
+    try:
+        return {p["name"]: p for p in commands.pending(c, "demo")}
+    finally:
+        c.close()
+
+
+def accepted(app):
+    c = conn(app)
+    try:
+        return commands.get(c, "demo", "test")
+    finally:
+        c.close()
+
+
+def click(app, sha256: str, **body):
+    return app.post(ADOPT, headers=OWN, json={"name": "test", "sha256": sha256, **body})
+
+
+def state(app) -> tuple[str, str, str]:
+    return ((app.repo / PROJECT).read_text(), run_git(app.repo, "rev-parse", "HEAD"),
+            run_git(app.repo, "status", "--porcelain"))
+
+
+def test_a_named_command_is_only_offered(app):
+    before = state(app)
+    name(app, "python3 -m pytest")
+    assert pending(app)["test"]["text"] == "python3 -m pytest" and accepted(app) is None and state(app) == before
+    assert app.post("/v1/projects/demo/sync").status_code == 200
+    assert "test" in pending(app)  # no file holds it yet: a sync does not take it away
+
+
+def test_a_later_name_replaces_the_offer_and_a_click_on_the_old_one_is_refused(app):
+    name(app, "python3 one.py")
+    old = pending(app)["test"]["sha256"]
+    name(app, "python3 two.py")
+    before = state(app)
+    assert click(app, old).json()["error"]["code"] == "PROPOSAL_CHANGED"
+    assert accepted(app) is None and state(app) == before
+
+
+def test_the_persons_own_text_wins(app):
+    name(app, "python3 one.py")
+    r = click(app, pending(app)["test"]["sha256"], line='python3 -m unittest -k "a b"')
+    assert r.status_code == 200, r.text
+    assert accepted(app) == ["python3", "-m", "unittest", "-k", "a b"]
+    assert run_git(app.repo, "status", "--porcelain") == ""
+    assert run_git(app.repo, "show", "--name-only", "--format=", "HEAD") == PROJECT
+    name(app, "python3 three.py")  # after the accept the architect changes nothing
+    assert pending(app) == {} and accepted(app) == ["python3", "-m", "unittest", "-k", "a b"]
+    assert app.post("/v1/projects/demo/sync").status_code == 200
+    assert pending(app) == {}
+
+
+def test_a_commit_that_fails_accepts_nothing(app):
+    name(app, "python3 one.py")
+    sha = pending(app)["test"]["sha256"]
+    (app.repo / ".git" / "index.lock").write_text("")
+    before = (app.repo / PROJECT).read_text()
+    r = click(app, sha)
+    (app.repo / ".git" / "index.lock").unlink()
+    assert r.status_code >= 400, r.text
+    assert accepted(app) is None and (app.repo / PROJECT).read_text() == before and pending(app)["test"]["sha256"] == sha
+
+
+@pytest.mark.parametrize("line", ["python3 a.py\nrm x", "   \x00  "], ids=["two lines", "a control character"])
+def test_a_typed_text_that_cannot_be_a_command_writes_nothing(app, line):
+    name(app, "python3 one.py")
+    before = state(app)
+    r = click(app, pending(app)["test"]["sha256"], line=line)
+    assert r.status_code == 422, r.text
+    assert accepted(app) is None and state(app) == before
+
+
+def test_the_architect_cannot_name_two_lines(app):
+    with pytest.raises(commands.CommandError):
+        name(app, "python3 a.py\nrm x")
+    assert pending(app) == {}
+
+
+def test_a_checkout_on_another_branch_is_left_alone(app):
+    name(app, "python3 one.py")
+    run_git(app.repo, "checkout", "-q", "-b", "mine")
+    before = state(app)
+    r = click(app, pending(app)["test"]["sha256"])
+    assert r.json()["error"]["code"] == "WRONG_BRANCH", r.text
+    assert accepted(app) is None and state(app) == before
+
+
+def test_only_the_moshpit_page_can_accept(app):
+    name(app, "python3 one.py")
+    before = state(app)
+    r = app.post(ADOPT, json={"name": "test", "sha256": pending(app)["test"]["sha256"]})
+    assert r.status_code == 403 and accepted(app) is None and state(app) == before

@@ -17,12 +17,20 @@ from moshpit.sync import PROJECT_FILE
 _LINE = re.compile(r"^test_command:.*$", re.MULTILINE)
 
 
+def _one_line(text: str) -> str:
+    """The card shows one line and one line is committed: a second one would be a script."""
+    text = text.strip()
+    if len(text.splitlines()) > 1:
+        raise commands.CommandError("COMMAND_INVALID", "the test command must be one line")
+    return text
+
+
 def name_it(conn: sqlite3.Connection, pid: str, agent_id: str, text: str) -> str:
     """Offer the architect's command to the person. A later one replaces the offer. Once a command is accepted the
     person's own text wins and nothing is offered. Returns the words for the architect."""
     if commands.get(conn, pid, "test") is not None:
         return "The project has an accepted test command already, so yours was not offered."
-    commands.propose(conn, pid, "test", text.strip(), None, None, commands.ARCHITECT, actor_type="agent",
+    commands.propose(conn, pid, "test", _one_line(text), None, None, commands.ARCHITECT, actor_type="agent",
                      actor_id=agent_id)
     conn.commit()
     return "The test command waits for the person to accept it."
@@ -43,7 +51,7 @@ def accept(conn: sqlite3.Connection, project: dict, sha256: str, line: str | Non
     if offered is None:
         raise commands.CommandError("PROPOSAL_CHANGED", "the proposal changed since it was shown",
                                     "reload the project commands and review the new text")
-    text = (line or "").strip() or offered
+    text = _one_line(line or "") or offered
     commands.offer(text)  # refuses what cannot be a command, before anything is written
     with REPO_LOCK:
         merge.require_checkout(str(repo), project["main_branch"])
