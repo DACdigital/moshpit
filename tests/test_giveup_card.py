@@ -216,3 +216,11 @@ def test_the_card_comes_first_only_while_a_merge_waits(conn, pid, status, other_
         task(conn, "ready", tid="T-10")
     conn.commit()
     assert next_action.compute(conn, pid)["action"]["title"] == title
+
+
+@pytest.mark.parametrize("first", ["ready", "building"])
+def test_the_item_whose_merge_waits_is_named_before_an_earlier_one(conn, pid, first):
+    held(conn)
+    conn.execute("UPDATE task SET status = ? WHERE id = 'T-9'", (first,))
+    held(conn, "R-2", "T-10")
+    assert next_action.compute(conn, pid)["action"]["title"] == "The PO agent gave up on T-10"
