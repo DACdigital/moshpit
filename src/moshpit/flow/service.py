@@ -1191,7 +1191,8 @@ class FlowService:
             if p["autonomy"] != "autonomous" or p["current_phase"] != "build":
                 return False
             planned = autopilot.planned(c, pid)
-        if not planned:
+            question = autopilot.open_question(c, pid, "planner")
+        if not planned and not (question and question[0] == "lead"):  # waiting for the lead is no failed try
             why = "with an error" if failed else "with its question still open" if asking else "without a plan"
             self._count_try(pid, run_id, f"the planner's turn ended {why}", "planning")
         self._later(self._stop_idle_run, pid, run_id)
@@ -1496,9 +1497,12 @@ class FlowService:
                            f"{(t['description'] or '').split(chr(10))[0][:200]}" for t in current]
             prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
                        "not. An item left out is refused unless its id is in plan.remove."]
+            if not current and (asked := self._asked_and_open(c, pid)):  # answered ones are among the decisions
+                prompt += ["", "Questions a planner asked before that have no answer yet:"] + asked
             if note and note.strip():
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
-                           "owns list and spec as it is. Name every roadmap item you change by its exact id.", note.strip()]
+                           "owns list and spec as it is. Name every roadmap item you change by its exact id."
+                           if current else "Also for this plan:", note.strip()]
         run = await self._start(pid, "planner", "\n".join(prompt))
         if stops.asked():
             self._uncounted.pop(pid, None)  # the tries count anew
@@ -1506,6 +1510,21 @@ class FlowService:
                 autopilot.person_started_planning(c, pid, self.actor)
                 c.commit()
         return run
+
+    def _asked_and_open(self, c, pid: str) -> list[str]:
+        rows = c.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'stuck' AND status = 'open' AND"
+                         " json_extract(payload, '$.asked_by') = 'planner' ORDER BY json_extract(payload, '$.number')", (pid,))
+        return [f"- Q-{q['number']}: {q['question']} Go on with the suggestion \"{q['suggested_answer']}\","
+                " do not ask this again." for q in (json.loads(r["payload"]) for r in rows)]
+
+    def _person_answer_lifts(self, c, p: dict, a: dict, changes: bool) -> None:
+        """A person's different answer to the planner's list question starts a given-up first plan again, as their own
+        start of the planner does. An agent's answer does not. No commit."""
+        if autopilot.AUTOPILOT and changes and a["decider_kind"] == "human" and a["payload"].get("asked_by") == "planner" \
+                and p["autonomy"] == "autonomous" and p["current_phase"] == "build" \
+                and not autopilot.planned(c, p["id"]) and autopilot.gave_up(c, p["id"], "planning"):
+            self._uncounted.pop(p["id"], None)
+            autopilot.person_started_planning(c, p["id"], a["decided_by"] or self.actor)
 
     def replan_state(self, c, pid: str) -> dict | None:
         """The replan that runs now (proposal, planner agent, items it changes), read from the database."""
@@ -2883,6 +2902,11 @@ class FlowService:
                                                        (pid,))}
             if planners & mgr.busy_agents(pid) or self._note_starts.get(pid, 0) >= NOTE_STARTS:
                 return  # one planner is on its way: it gets the notes at its turn end
+            if autopilot.AUTOPILOT:
+                with self.conn() as c:
+                    if self.project(c, pid)["autonomy"] == "autonomous" and not autopilot.planned(c, pid) \
+                            and autopilot.gave_up(c, pid, "planning"):
+                        return  # no planner starts until a person decides
             try:
                 started = await self.start_planning(pid, note=text)  # the full context, not only the note
             except GateError as e:
@@ -3180,14 +3204,15 @@ class FlowService:
             audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "by": by},
                          actor_type="agent" if a["decider_kind"] == "lead" else "human",
                          actor_id=a["decided_by"] or self.actor)
+        changes = bool(pl.get("number")) and (bool(a["decision_note"]) or po.answer_text(a["answer"]).strip()
+                                              != str(pl.get("suggested_answer") or "").strip())
+        self._person_answer_lifts(c, p, a, changes)
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=ids[-1])
         if pl.get("number") and a["run_id"]:  # one of a batch (moshpit_ask_batch): the run does not wait, tell it
             self._later(self._tell_asker, p["id"], a["run_id"], a["id"],
                         f"Answer to Q-{pl['number']} ({cut_words(pl['question'], 300, ids[-1])}): "
-                        f"{po.answer_text(a['answer'])}",
-                        bool(a["decision_note"]) or
-                        po.answer_text(a["answer"]).strip() != str(pl.get("suggested_answer") or "").strip())
+                        f"{po.answer_text(a['answer'])}", changes)
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE:
             text = "\n".join([f"FYI: {audit.words(a['decider_kind'], a['decided_by'], 'the PO')} answered the {role} ({a['id']}). Use it if it touches your document."] +
                               [f"Q: {q}\nA: {ans}" for q, ans in pairs])
@@ -3766,6 +3791,7 @@ class FlowService:
                                    "Not answered" + (f": {note}" if note else "") + ". Go with the suggested answer: "
                                    + str(pl.get("suggested_answer") or ""), by=po.answered_by(a), asked_by=a["agent_id"] or "moshpit", approval_id=a["id"],
                                    note=note)
+            self._person_answer_lifts(c, p, a, bool(note))
             c.commit()
             publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
             self._later(self._tell_asker, a["project_id"], a["run_id"], a["id"],

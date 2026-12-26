@@ -100,7 +100,7 @@ def test_a_different_answer_reaches_the_running_planner_and_every_later_one(pers
     gate.set()
     p.given_up()
     assert any(n == during and "Answer to Q-1 (Which grid?): b" in t for n, t in p.told)
-    assert ["Answered: b" in t for t in p.prompts()] == [False] * during + [True] * (3 - during)
+    assert ["Which grid? -> b" in t for t in p.prompts()] == [False] * during + [True] * (3 - during)
     assert len(tries(p.f)) == 3
 
 
@@ -113,7 +113,7 @@ def test_the_suggestion_as_answer_is_in_the_next_prompt(person):
     gate.set()
     p.given_up()
     assert not any("Answer to Q-1" in t for _, t in p.told)
-    assert "Answered: a" in p.prompts()[2]
+    assert "Which grid? -> a" in p.prompts()[2]
 
 
 def test_a_persons_different_answer_after_a_give_up_starts_one_planner(person):
@@ -125,7 +125,7 @@ def test_a_persons_different_answer_after_a_give_up_starts_one_planner(person):
     until(lambda: planners(p.f) == 4, "the answer started no planner", wait_s=30)
     p.quiet()
     assert planners(p.f) == 4 and not p.stands()
-    assert "Answered: b" in p.prompts()[3]
+    assert "Which grid? -> b" in p.prompts()[3]
     assert "replan" not in p.prompts()[3]  # there is no plan yet
 
 
@@ -173,7 +173,7 @@ def test_the_leads_answer_lets_the_next_planner_start(lead, text):
     p.go_on()
     until(lambda: planners(p.f) == 2, "no planner after the answer", wait_s=30)
     p.quiet()
-    assert f"Answered: {text}" in p.prompts()[1]
+    assert f"Which grid? -> {text}" in p.prompts()[1]
 
 
 @pytest.mark.parametrize("kind", ["lead", "mcp"])
