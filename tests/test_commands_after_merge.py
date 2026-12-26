@@ -122,6 +122,18 @@ def test_two_merges_read_in_the_wrong_order_offer_what_main_holds(build_flow):
     assert offered(f) == {"test": "python3 two.py"}
 
 
+def test_a_main_that_broke_before_the_read_offers_nothing(build_flow):
+    f = build_flow
+    good = say(f, "python3 one.py")
+    on_main(f, PROJECT, "test_command: [\n")
+    reread(f, *good)
+    reread(f, *good)
+    assert offered(f) == {} and len(refused(f)) == 1
+    with f.c.app.state.flow.conn() as c:  # no write lock was left behind
+        c.execute("BEGIN IMMEDIATE")
+        c.rollback()
+
+
 def test_a_click_on_an_offer_that_a_merge_replaced_accepts_nothing(build_flow):
     f = build_flow
     reread(f, *say(f, "python3 one.py"))
