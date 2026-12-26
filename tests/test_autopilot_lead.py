@@ -1,14 +1,17 @@
 """`advance` reminds the lead of an autonomous project when it still owes the Discovery verdict and does nothing: at most
 three times per round, never while it works, is held or waits for an answer. Then the give-up."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 
 from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
+from moshpit.runs.manager import RunError
 from tests.flow_env import _lead_script
-from tests.test_autopilot_crew import reminded, silent, step
+from tests.test_autopilot_crew import reminded, silent, slow_analyst, step  # noqa: F401
 from tests.test_autopilot_crew import only_the_tests_steps  # noqa: F401  (autouse: no callers of moshpit's own)
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gave_up, nothing_on_its_way, switch_on,  # noqa: F401
                                             talk, turn_down, write)
@@ -233,3 +236,50 @@ def test_a_reminder_the_lead_did_not_get_is_named_at_the_give_up(quiet_lead, how
     assert silent_mark(f)
     assert len(gave_up(f)) == 1 and "the lead could not be reminded: " in gave_up(f)[0] and why in gave_up(f)[0]
     assert len(f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'")) == 3
+
+
+@pytest.fixture(params=["lead", "analyst"])
+def waiting_reminder(request):
+    """(flow, role, the event that lets it go): a rate limit comes just before the reminder, so its send waits."""
+    f = request.getfixturevalue("quiet_lead" if request.param == "lead" else "slow_analyst")
+    mgr, free, tried = f.c.app.state.runs, threading.Event(), []
+    send = mgr.send_message
+
+    async def send_message(pid, run_id, text, *args, **kw):
+        if not free.is_set():
+            tried.append(text)
+            raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
+        return await send(pid, run_id, text, *args, **kw)
+
+    mgr.send_message = send_message
+    first = tick(f)
+    try:
+        f.until(lambda: tried, "the reminder waits")
+        yield f, request.param, free
+    finally:
+        free.set()
+        first.result(30)
+
+
+def tick(f):
+    return f.c.portal.start_task_soon(autopilot.advance, f.c.app.state.flow, "demo")
+
+
+def test_another_step_of_the_project_goes_on_while_a_reminder_waits(waiting_reminder):
+    f, role, free = waiting_reminder
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            assert pool.submit(f.post, "/design/start").result(10).status_code == 409  # refused at once: still Discovery
+        finally:
+            free.set()
+    nothing_on_its_way(f)
+    assert len(reminded(f, role)) == 1
+
+
+def test_a_second_tick_does_not_send_a_waiting_reminder_again(waiting_reminder):
+    f, role, free = waiting_reminder
+    tick(f).result(10)
+    free.set()
+    nothing_on_its_way(f)
+    assert len(reminded(f, role)) == 1
+    assert len(f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'")) == 1
