@@ -187,3 +187,42 @@ def test_an_agents_answer_does_not_lift_a_give_up(lead, kind):
     p.go_on()
     p.quiet()
     assert planners(p.f) == 1 and p.stands()
+
+
+@pytest.mark.parametrize("note, starts", [("Use two columns.", 1), ("", 0)])
+def test_dismissing_the_question_after_a_give_up_starts_a_planner_only_with_a_note(person, note, starts):
+    p = person
+    p.writes = {4}
+    p.start()
+    p.given_up()
+    p.f.ok(p.f.decide(p.question()["id"], "reject", note=note))
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 3 + starts and p.stands() is (not starts)
+
+
+def test_the_leads_question_holds_nothing_once_there_is_a_plan(lead):
+    p = lead
+    p.writes = {1}
+    p.start()
+    until(lambda: p.told, "the first planner", wait_s=30)
+    p.quiet()
+    assert p.question()["mode"] == "lead"
+    with p.f.c.app.state.flow.conn() as c:
+        assert autopilot.open_question(c, "demo", "planner") is None
+
+
+@pytest.mark.parametrize("text, starts", [("b", 1), ("a", 0)])
+def test_a_persons_different_answer_to_the_planners_po_question_starts_it_too(person, text, starts):
+    p = person
+    p.writes = {4}
+    p.start()
+    p.given_up()
+    [run] = p.f.sql("SELECT r.id, r.agent_id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                    " WHERE a.role_id = 'planner' ORDER BY r.rowid DESC LIMIT 1")
+    asked = p.f.c.app.state.flow.ask_po("demo", run["agent_id"], run["id"], None, "planner", "Which colour?", "c",
+                                        ["a", "b"], "a", False, None)
+    p.f.ok(p.f.decide(asked["approval"]["id"], "answer", answer=text))
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 3 + starts and p.stands() is (not starts)

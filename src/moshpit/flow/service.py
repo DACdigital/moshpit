@@ -1518,9 +1518,10 @@ class FlowService:
                 " do not ask this again." for q in (json.loads(r["payload"]) for r in rows)]
 
     def _person_answer_lifts(self, c, p: dict, a: dict, changes: bool) -> None:
-        """A person's different answer to the planner's list question starts a given-up first plan again, as their own
+        """A person's different answer to a question of the planner starts a given-up first plan again, as their own
         start of the planner does. An agent's answer does not. No commit."""
-        if autopilot.AUTOPILOT and changes and a["decider_kind"] == "human" and a["payload"].get("asked_by") == "planner" \
+        if autopilot.AUTOPILOT and changes and a["decider_kind"] == "human" \
+                and approvals._agent_role(c, p["id"], a["agent_id"]) == "planner" \
                 and p["autonomy"] == "autonomous" and p["current_phase"] == "build" \
                 and not autopilot.planned(c, p["id"]) and autopilot.gave_up(c, p["id"], "planning"):
             self._uncounted.pop(p["id"], None)
@@ -3172,10 +3173,11 @@ class FlowService:
                    context=pl.get("context") or "", note=a["decision_note"] or "")
         audit.record(c, p["id"], "recorded decision", "decision", d["id"], {"approval": a["id"], "by": by},
                      actor_type="agent" if a["decider_kind"] == "lead" else "human", actor_id=a["decided_by"] or self.actor)
-        c.commit()
-        publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         changes = bool(a["decision_note"]) or \
             (a["status"] == "answered" and answer.strip() != (pl.get("recommendation") or "").strip())
+        self._person_answer_lifts(c, p, a, changes)
+        c.commit()
+        publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
         for rid in dict.fromkeys([a["run_id"], *pl.get("folded_runs", [])]):
             if rid:
                 self._later(self._tell_asker, p["id"], rid, a["id"],
