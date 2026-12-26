@@ -7,6 +7,7 @@ import logging
 import pytest
 
 from moshpit.flow import plan
+from moshpit.flow.gitio import commit_paths, restoring
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.test_safe_spec_writers import PLAN, project  # noqa: F401  (project is a fixture)
@@ -106,3 +107,55 @@ def test_a_restore_that_fails_keeps_the_first_error_and_says_which_file(repo, co
     conn.rollback()
     assert e.value.code == "GIT_FAILED"
     assert any(ROADMAP in r.getMessage() for r in caplog.records)
+
+
+R2 = ".moshpit/specs/R-2.md"  # the changed plan leaves this spec as it was
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+@pytest.mark.parametrize("fails", [False, True], ids=["commit works", "commit fails"])
+def test_an_edit_of_a_spec_the_plan_does_not_change_survives(repo, conn, project, fails):
+    _write(conn, project)
+    (repo / R2).write_text("a person's edit\n")
+    if fails:
+        _break_commits(repo)
+        with pytest.raises(GateError):
+            _write(conn, project, _changed())
+        conn.rollback()
+    else:
+        _write(conn, project, _changed())
+    assert (repo / R2).read_text() == "a person's edit\n"
+    assert R2 in run_git(repo, "status", "--porcelain")  # still theirs to commit
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_file_changed_during_the_failed_commit_is_left_and_named(repo, conn, project, caplog):
+    _write(conn, project)
+    _break_commits(repo)
+    (repo / ".git" / "hooks" / "pre-commit").write_text(f"#!/bin/sh\necho theirs > {ROADMAP}\nexit 1\n")
+    with caplog.at_level(logging.ERROR), pytest.raises(GateError) as e:
+        plan.set_after(conn, project, "item", "R-2", ["R-1"], actor_id="t")
+    conn.rollback()
+    assert e.value.code == "GIT_FAILED" and (repo / ROADMAP).read_text() == "theirs\n"
+    assert any(ROADMAP in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_file_that_cannot_be_read_is_named(repo, conn, project, caplog):
+    _write(conn, project)
+    (repo / ".moshpit" / "specs" / "R-1.md").chmod(0)  # the changed plan writes over it
+    _break_commits(repo)
+    with caplog.at_level(logging.ERROR), pytest.raises(GateError) as e:
+        _write(conn, project, _changed())
+    conn.rollback()
+    assert e.value.code == "GIT_FAILED"
+    assert any(".moshpit/specs/R-1.md" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failure_after_the_commit_keeps_what_was_committed(repo):
+    with pytest.raises(RuntimeError), restoring(repo, ["a.txt"]) as wrote:
+        (repo / "a.txt").write_bytes(b"new\n")
+        wrote["a.txt"] = b"new\n"
+        commit_paths(repo, ["a.txt"], "Add a")
+        raise RuntimeError("a later step")
+    assert (repo / "a.txt").read_bytes() == b"new\n" and run_git(repo, "status", "--porcelain") == ""
