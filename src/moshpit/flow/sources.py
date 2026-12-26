@@ -72,7 +72,7 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     except ReadError as e:
         raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None
     except safe_yaml.Unreadable as e:
-        raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e}") from None
+        raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e.message}") from None
     out: dict[str, dict] = {}
     for kid, k in raw.items():
         k = k or {}

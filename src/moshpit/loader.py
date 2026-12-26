@@ -401,7 +401,7 @@ def _parse_yaml_text(name: str, text: str) -> dict:
     try:
         data = safe_yaml.read(text)
     except safe_yaml.Unreadable as e:
-        raise LoadError([f"{name}: invalid YAML: {e}"]) from None
+        raise LoadError([f"{name}: invalid YAML: {e.message}"]) from None
     if not isinstance(data, dict):
         raise LoadError([f"{name}: expected a mapping at the top level"])
     return data
@@ -432,7 +432,7 @@ def _read_front_matter(path: Path, texts: dict[str, str] | None = None) -> tuple
     try:
         meta = safe_yaml.read(parts[1]) or {}
     except safe_yaml.Unreadable as e:
-        raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from None
+        raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e.message}"]) from None
     if not isinstance(meta, dict):
         raise LoadError([f"{path.parent.name}/{path.name}: front matter must be a mapping"])
     return meta, parts[2].strip()
