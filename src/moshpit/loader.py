@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
+from moshpit import userconfig
 from moshpit.gates.engine import STRICTNESS
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.worktree import check_worktree_dir
@@ -108,7 +109,8 @@ class Discovery(Strict):
 
 
 class HygieneSettings(Strict):
-    no_ai_attribution: bool | None = None  # None: follow the user config
+    no_ai_attribution: bool | None = None  # None: follow the user config. A merge with such a line is blocked
+    ai_attribution: StrictBool | None = None  # None or false: the workers are told to add no such line to their commits
 
 
 class BranchSettings(Strict):
@@ -477,6 +479,18 @@ def _gate_rules(g: GatesFile, problems: list[str]) -> list[dict]:
     return rules
 
 
+def _attribution_conflict(hygiene: HygieneSettings | None) -> str | None:
+    """The two settings have nearly opposite names: both true is said, not settled quietly."""
+    if not hygiene or not hygiene.ai_attribution:
+        return None
+    rule = hygiene.no_ai_attribution
+    if rule is False or (rule is None and not userconfig.no_ai_attribution()):
+        return None
+    where = "this file" if rule else "the user config"
+    return ("hygiene.ai_attribution is true (workers add AI attribution to their commits) and hygiene.no_ai_attribution "
+            f"is true in {where} (a merge with such a line is blocked): set one of the two to false")
+
+
 def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] | None = None) -> Definition:
     """`gates_source(main_branch)` gives the text of gates.yaml as committed on main, or None when main has never
     had the file: then the default rules apply and only the stricter rules of the uncommitted working-tree copy
@@ -504,6 +518,8 @@ def load_definition(repo: Path | str, gates_source: Callable[[str], str | None] 
             project = _parse(ProjectDef, "project.yaml", data, problems)
             if project and (why := check_worktree_dir(repo, project.worktree_dir)):
                 problems.append(f"project.yaml: worktree_dir: {why}")
+            if project and (why := _attribution_conflict(project.hygiene)):
+                problems.append(f"project.yaml: {why}")
     committed = None
     unreadable = False
     uncommitted_gates: GatesFile | None = None
