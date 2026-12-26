@@ -242,9 +242,10 @@ def merge_commands(conn, repo):
     return go
 
 
-def test_a_project_that_offers_no_command_gets_moshpits_own_acceptance_and_a_warning(merge_commands):
+def test_a_project_that_offers_no_command_gets_the_runner_of_its_tests_and_a_warning(merge_commands, conn):
+    set_command(conn, "test", "python3 -m pytest -q --ignore=tests/acceptance")
     out = merge_commands()
-    assert out["acceptance_spec"]["command"] == acceptance.DEFAULT_COMMAND
+    assert out["acceptance_spec"]["command"] == acceptance.default_command(["python3", "-m", "pytest"])
     assert out["mobile_spec"]["config"] is None and "not configured" in out["mobile_spec"]["warnings"][0]
     for half in ({"url": "http://127.0.0.1:{port}/"}, {"start_command": "serve-app {port}"}):  # one without the other
         out = merge_commands(mobile_check=half)
@@ -390,3 +391,34 @@ def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):
     project = {"id": "demo", "repo_path": str(repo)}
     out = acceptance.settings(project), mobilecheck.plan(conn, project, {"role_id": "frontend-dev"})
     assert "secret-text" not in json.dumps(out) and all(x["offers_command"] is True for x in out)
+
+
+@pytest.mark.parametrize("argv,runner", [
+    (["pytest"], ["pytest"]),
+    (["pytest", "-q", "tests", "--ignore=tests/acceptance"], ["pytest"]),
+    ([".venv/bin/pytest", "-x"], [".venv/bin/pytest"]),
+    (["python3", "-m", "pytest", "tests"], ["python3", "-m", "pytest"]),
+    ([".venv/bin/python3.12", "-m", "pytest"], [".venv/bin/python3.12", "-m", "pytest"]),
+    (["uv", "run", "pytest", "-q"], ["uv", "run", "pytest"]),
+    (["uv", "run", "--frozen", "--extra", "test", "python", "-m", "pytest"],
+     ["uv", "run", "--frozen", "--extra", "test", "python", "-m", "pytest"]),
+    (["python3", "-m", "unittest"], None),
+    (["npm", "test"], None),
+    (["make", "pytest"], None),
+    (["echo", "pytest"], None),
+    (["sh", "-c", "pytest && mypy"], None),
+    (["python3", "check.py", "pytest"], None),
+    (["uv", "run", "other", "pytest"], None),
+    (["uv", "run", "--extra"], None),
+], ids=["bare", "with arguments", "in a venv", "python -m", "a versioned python", "uv", "uv with options",
+        "unittest", "npm", "make", "echo", "a shell line", "a script", "uv and another program", "uv cut short"])
+def test_only_a_pytest_call_gives_the_acceptance_runner(argv, runner):
+    want = None if runner is None else [*runner, "tests/acceptance/{item}", "-q", "--junitxml={results}"]
+    assert acceptance.default_command(argv) == want
+
+
+def test_without_a_usable_command_acceptance_waits_and_says_what_is_missing(merge_commands):
+    with pytest.raises(GateError) as e:
+        merge_commands()  # the accepted test command of this project is `make test`
+    assert e.value.code == "NO_ACCEPTANCE_COMMAND"
+    assert "acceptance_command" in e.value.message and WHERE in e.value.message
