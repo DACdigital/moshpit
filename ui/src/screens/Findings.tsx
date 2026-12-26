@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, type Finding } from '../api'
+import { api, type Finding, type RunEvent } from '../api'
 import { useAsync } from '../hooks'
 import { ErrorBox, Time, useAction } from '../ui'
 
@@ -46,6 +46,28 @@ function FindingCard({ f, pid, onDone }: { f: Finding; pid: string; onDone: () =
         </div>
       )}
       {act.error && <p className="detail" role="alert">{act.error}</p>}
+    </section>
+  )
+}
+
+/** The findings a builder run got in its prompt, with their text and the state they have now. */
+export function ShownFindings({ pid, events }: { pid: string; events: RunEvent[] }) {
+  const ids = events.filter((e) => e.kind === 'system' && e.payload?.event === 'team_findings_shown').flatMap((e) => (e.payload.ids as string[]) ?? [])
+  const key = ids.join(',')
+  const q = useAsync(() => (key ? api.findings(pid) : Promise.resolve(null)), [pid, key])
+  if (!ids.length) return null
+  return (
+    <section className="card" aria-label="Findings shown to this builder">
+      <div className="lbl" style={{ marginBottom: 6 }}>Findings shown to this builder</div>
+      {q.error != null && <ErrorBox error={q.error} what="Could not load their text." />}
+      {ids.map((id) => {
+        const f = q.data?.findings.find((x) => x.id === id)
+        return (
+          <p key={id} style={{ fontSize: 13, margin: '6px 0 0' }}>
+            <b>{id}</b> {f ? <><span className={`pill ${PILL[f.state]}`}>now {f.state}</span> {f.fact}</> : q.data ? 'no longer listed' : ''}
+          </p>
+        )
+      })}
     </section>
   )
 }

@@ -35,9 +35,9 @@ def test_the_run_page_says_which_findings_the_builder_was_shown(browser, project
     conn = db.connect(tmp_path / "m.db")
     try:
         rid = conn.execute("SELECT id FROM run WHERE project_id = ? ORDER BY id LIMIT 1", (DEMO_ID,)).fetchone()[0]
-        conn.execute("INSERT INTO run_event (project_id, run_id, seq, ts, kind, payload) SELECT ?, ?,"
-                     " COALESCE(MAX(seq), 0) + 1, '2026-01-01T00:00:00+00:00', 'system', ? FROM run_event"
-                     " WHERE project_id = ? AND run_id = ?",
+        conn.execute("INSERT INTO run_event (project_id, run_id, seq, uid, ts, kind, payload, created_at) SELECT ?, ?,"
+                     " COALESCE(MAX(seq), 0) + 1, 'e-shown', '2026-01-01T00:00:00+00:00', 'system', ?,"
+                     " '2026-01-01T00:00:00+00:00' FROM run_event WHERE project_id = ? AND run_id = ?",
                      (DEMO_ID, rid, '{"event": "team_findings_shown", "ids": ["F-1", "F-7"]}', DEMO_ID, rid))
         conn.commit()
     finally:

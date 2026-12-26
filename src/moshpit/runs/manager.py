@@ -703,14 +703,15 @@ class RunManager:
     async def _team_notes(self, pid: str, role_id: str | None, task_id: str,
                           before_wait: Callable[[sqlite3.Connection], None] = lambda c: None) -> tuple[str, list[str]]:
         """The team findings block and its ids for one builder start. It runs git, so off the event loop. It waits
-        for nothing when the role or the task gets none, and a failure gives none: it never blocks a start. `before_wait`
+        for nothing when the role or the task gets none or no finding is merged yet, and a failure gives none: it never blocks a start. `before_wait`
         runs right before the wait, and only when there is one."""
         try:
             if not team_findings.enabled(self.data_dir, pid, role_id):
                 return "", []
             with self._db() as c:
                 row = c.execute("SELECT p.repo_path, p.main_branch, t.owns FROM task t JOIN project p ON p.id ="
-                                " t.project_id WHERE p.id = ? AND t.id = ?",
+                                " t.project_id WHERE p.id = ? AND t.id = ? AND EXISTS (SELECT 1 FROM team_finding f"
+                                " WHERE f.project_id = p.id AND f.state = 'active' AND f.base_commit IS NOT NULL)",
                                 (pid, task_id)).fetchone()
                 if not row or not (owns := json.loads(row["owns"] or "[]")):
                     return "", []

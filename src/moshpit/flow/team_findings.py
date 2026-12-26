@@ -1,7 +1,7 @@
 """Team findings: short facts a builder leaves on moshpit_done, kept in the database for later builders.
 
-The text is written by an agent: it is data, cleaned here and never an instruction. Off unless integrations.yaml
-says `team_findings: {enabled: true}` for the project. Nothing here may block the run that reports done.
+The text is written by an agent: it is data, cleaned here and never an instruction. On unless integrations.yaml
+says `team_findings: {enabled: false}` for the project. Nothing here may block the run that reports done.
 """
 
 import json
@@ -39,13 +39,13 @@ class NotActive(ValueError):
 
 
 def enabled(data_dir: Path | str, project_id: str, role_id: str | None) -> bool:
-    """True when this role builds and the project switched team findings on."""
+    """True when this role builds and the project has team findings on."""
     return role_id not in NOT_BUILDERS and switched_on(data_dir, project_id)
 
 
 def switched_on(data_dir: Path | str, project_id: str) -> bool:
     try:
-        return (config.section(data_dir, project_id, "team_findings") or {}).get("enabled") is True
+        return config.team_findings_enabled(data_dir, project_id)
     except Exception:  # a bad file can raise more than ConfigError; a start or a report must not fail on it
         return False
 

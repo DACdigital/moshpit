@@ -107,6 +107,7 @@ def test_a_refused_drop_changes_nothing(store, project, fid, reason):  # noqa: F
 
 def test_the_digest_has_a_count_and_no_text(store, tmp_path):  # noqa: F811
     add(store, "T-1", "a.py", fact="secret-word")
+    (tmp_path / "integrations.yaml").write_text("demo: {team_findings: {enabled: false}}")
     assert "Team findings" not in build_digest(store[0], "demo", data_dir=tmp_path)
     (tmp_path / "integrations.yaml").write_text("demo: {team_findings: {enabled: true}}")
     text = build_digest(store[0], "demo", data_dir=tmp_path)
