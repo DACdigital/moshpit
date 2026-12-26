@@ -12,7 +12,7 @@ from moshpit.flow import merge
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, head, restoring
 from moshpit.loader import LoadError, project_from_text
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
-from moshpit.template import PROJECT_FILE
+from moshpit.sync import PROJECT_FILE
 
 _LINE = re.compile(r"^test_command:.*$", re.MULTILINE)
 

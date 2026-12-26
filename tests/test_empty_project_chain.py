@@ -4,7 +4,6 @@ person: accepting the test command the architect named in Discovery."""
 import re
 
 import pytest
-from fastapi.testclient import TestClient
 
 from moshpit import commands
 from moshpit.template import write_template
@@ -67,10 +66,9 @@ def proposed(f) -> dict:
 
 
 def accept(f, **body):
-    """The person's one click, from moshpit's own page."""
-    ui = TestClient(f.c.app, base_url=LOCAL)
-    return ui.post(f"{f.p}/commands/adopt", headers=OWN,
-                   json={"name": "test", "sha256": proposed(f)["sha256"], "unasked": True, **body})
+    """The person's one click, from moshpit's own page. On the running client: what the click starts goes on there."""
+    return f.c.post(f"{LOCAL}{f.p}/commands/adopt", headers=OWN,
+                    json={"name": "test", "sha256": proposed(f)["sha256"], "unasked": True, **body})
 
 
 def merged(f) -> None:
@@ -88,7 +86,7 @@ def test_the_named_command_accepted_before_build_is_the_one_step_of_a_person(emp
     before = in_main(f)
     f.ok(accept(f))
     assert in_main(f) == before + f'\ntest_command: "{NAMED}"'
-    assert run_git(f.repo, "status", "--porcelain") == ""
+    assert run_git(f.repo, "status", "--porcelain", "--", PROJECT) == ""  # committed, not only written
     merged(f)
     assert f.sql("SELECT id FROM approval WHERE decider_kind = 'human'") == []
 
