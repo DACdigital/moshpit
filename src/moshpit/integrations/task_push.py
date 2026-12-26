@@ -75,11 +75,13 @@ def _autonomous(conn: sqlite3.Connection, pid: str) -> bool:
     return row is not None and row["autonomy"] == "autonomous"
 
 
-def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch: str) -> _Settings | None:
+def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch: str, *,
+              if_autonomous: bool = False) -> _Settings | None:
     """What integrations.yaml and the project's mode say about this push now; None when it is off. On by default with no
-    server set is off too: `_missing` tells the person."""
+    server set is off too: `_missing` tells the person. `if_autonomous`: what they would say in autonomous mode; only for
+    a text, no push asks that."""
     cfg = config.section(data_dir, pid, "push") or {}
-    auto = _autonomous(conn, pid)
+    auto = if_autonomous or _autonomous(conn, pid)
     flag, entries = cfg.get("task_branches"), cfg.get("branches")
     if flag is None:
         flag = bool(auto and cfg.get("remote") and cfg.get("key"))
@@ -333,10 +335,11 @@ def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     return out
 
 
-def is_on(conn: sqlite3.Connection, pid: str) -> bool:
-    """The project is in autonomous mode and its settings let task branches out."""
+def is_on(conn: sqlite3.Connection, pid: str, *, if_autonomous: bool = False) -> bool:
+    """The project is in autonomous mode and its settings let task branches out. `if_autonomous`: as in `_settings`."""
     try:
-        return _autonomous(conn, pid) and _settings(conn, config.data_dir_of(conn), pid, "task/any") is not None
+        return (if_autonomous or _autonomous(conn, pid)) and _settings(
+            conn, config.data_dir_of(conn), pid, "task/any", if_autonomous=if_autonomous) is not None
     except (_Stop, config.ConfigError):
         return False
 

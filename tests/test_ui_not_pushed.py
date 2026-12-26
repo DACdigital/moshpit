@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from moshpit import audit, db
+from tests.forge_helpers import write_token
 from tests.test_ui_next_actor import app_url, browser  # noqa: F401  (fixtures)
 from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page
@@ -70,3 +71,21 @@ def test_an_autonomous_project_shows_what_the_push_still_needs(browser, app_url,
     finally:
         close_page(page)
         conn.close()
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_a_supervised_project_says_quietly_that_it_opens_no_pull_request(browser, app_url, tmp_path, width):  # noqa: F811
+    base_url, _ = app_url
+    remote = "git@github.com:acme/repo.git"
+    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({DEMO_ID: {
+        "push": {"remote": remote, "key": "~/fake", "branches": ["task/*"], "task_branches": True},
+        "forge": {"kind": "github", "host": "github.com", "token": "acme",
+                  "approved": {"by": "Owner", "at": "2026-12-18"}}}}))
+    write_token(tmp_path)
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    try:
+        page.goto(f"{base_url}/#/p/{DEMO_ID}")
+        page.get_by_role("note").get_by_text("No pull requests in supervised mode. Switch to autonomous on the Gates page.").wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        close_page(page)
