@@ -116,9 +116,10 @@ export default function ProjectHome() {
   const target = act?.screen  // a card shown on this screen has no button to it
   // Not `nextQ.loading`: it is true again on each reload after a failure, which would take the passes away.
   const nextLate = !nextQ.data && !nextQ.error
-  // The header and the next-step block grow with these two answers, and a card's text changes height with its web fonts:
+  const inboxLate = !inbox.data && !inbox.error  // it brings the lines on whether the work waits for an answer
+  // The header and the blocks above grow with these answers, and a card's text changes height with its web fonts:
   // a button shown before them would move under a click. Only the passes wait.
-  const frameLate = anyway !== pid && (nextLate || overviewLoading || !fonts)
+  const frameLate = anyway !== pid && (nextLate || inboxLate || overviewLoading || !fonts)
 
   return (
     <>
