@@ -3076,12 +3076,12 @@ class RunManager:
         return False
 
     @staticmethod
-    def _closing(lv: _Live) -> bool:
+    def _being_ended(lv: _Live) -> bool:
         """The run is being stopped or ended: it would take a message and lose it."""
         return lv.ending or lv.exit_reason in ("stopped", "silent")
 
     def _refuse_closing(self, lv: _Live, run_id: str) -> None:
-        if self._closing(lv):
+        if self._being_ended(lv):
             raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' is ending")
 
     async def send_message(self, pid: str, run_id: str, text: str, ref: str | None = None, *,
@@ -3179,7 +3179,7 @@ class RunManager:
                 lv.outbox.remove(message)
                 self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             raise
-        if message in lv.outbox and self._closing(lv):  # it began to close during the cut
+        if message in lv.outbox and self._being_ended(lv):  # it began to close during the cut
             lv.outbox.remove(message)
             self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             self._refuse_closing(lv, run_id)
