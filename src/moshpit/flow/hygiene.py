@@ -69,7 +69,8 @@ def _project_hygiene(project: dict, key: str) -> object:
     try:
         data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
         return (data.get("hygiene") or {}).get(key)
-    except (OSError, ValueError, yaml.YAMLError, AttributeError, KeyError, TypeError):  # ValueError: not UTF-8
+    except (OSError, ValueError, yaml.YAMLError, RecursionError, AttributeError, KeyError, TypeError):
+        # ValueError: not UTF-8. RecursionError: nested too deep
         return None
 
 

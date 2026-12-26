@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from moshpit import userconfig
 from moshpit.gates.engine import STRICTNESS
@@ -110,7 +110,7 @@ class Discovery(Strict):
 
 class HygieneSettings(Strict):
     no_ai_attribution: bool | None = None  # None: follow the user config. A merge with such a line is blocked
-    ai_attribution: bool | None = None  # None or false: the workers are told to add no such line to their commits
+    ai_attribution: StrictBool | None = None  # None or false: the workers are told to add no such line to their commits
 
 
 class BranchSettings(Strict):
