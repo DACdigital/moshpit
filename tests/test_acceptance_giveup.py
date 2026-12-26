@@ -74,6 +74,7 @@ def test_a_given_up_start_is_not_tried_again_by_itself(acc, monkeypatch):
     f = acc
     queued_start_gives_up(f, monkeypatch)
     before = actions(f, "scenarios not started")
+    assert f.get("/acceptance/items/R-1").json()["status"] == "writing"
     for _ in range(3):
         pass_over(f)
     assert actions(f, "scenarios not started") == before and actions(f, "restarted po-agent") == []
@@ -115,6 +116,7 @@ def test_only_a_person_can_merge_without_the_check(acc, monkeypatch, headers):
 def test_a_person_merges_without_the_check_with_a_reason_in_the_log(acc, monkeypatch):
     f = acc
     queued_start_gives_up(f, monkeypatch)
+    merge_refused(f)
     assert waive(f, body={"note": "  "}).status_code == 422
     assert waive(f).status_code == 201
     [row] = actions(f, "waived acceptance")
@@ -135,3 +137,33 @@ def test_a_refused_start_holds_the_merge_from_the_first_try_and_exempts_nothing(
         pass_over(f)
     merge_refused(f)
     assert card(f)["waive_item"] == "R-1"
+
+
+def test_a_refused_try_again_keeps_the_card_and_the_merge_waiting(acc):
+    f = acc
+    refuse_po_starts(f)
+    f.plan_and_approve_specs()
+    for _ in range(4):
+        pass_over(f)
+    builder_in_review(f)
+    assert retry(f).status_code == 409
+    merge_refused(f)
+    assert card(f)["waive_item"] == "R-1" and "3 tries" not in card(f)["detail"]
+    before = actions(f, "scenarios not started")
+    pass_over(f)
+    merge_refused(f)
+    assert actions(f, "scenarios not started") == before
+
+
+def test_the_item_offers_the_waive_only_while_a_merge_waits(acc):
+    f = acc
+    refuse_po_starts(f)
+    f.plan_and_approve_specs()
+    for _ in range(4):
+        pass_over(f)
+    view = lambda: f.get("/acceptance/items/R-1").json()
+    assert view()["merge_waits"] is False  # nothing is built yet
+    builder_in_review(f)
+    assert view()["merge_waits"] is True
+    assert waive(f).status_code == 201
+    assert view()["merge_waits"] is False
