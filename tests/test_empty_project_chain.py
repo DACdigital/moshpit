@@ -6,6 +6,7 @@ import re
 import pytest
 
 from moshpit import commands, stops
+from moshpit.commands import ARCHITECT
 from moshpit.gates import tasks
 from moshpit.flow import retry
 from moshpit.template import write_template
@@ -65,7 +66,7 @@ def empty(tmp_path, repo, monkeypatch):
 
 def proposed(f) -> dict:
     with f.c.app.state.flow.conn() as c:
-        return next((p for p in commands.pending(c, "demo") if p["name"] == "test"), None)
+        return next((p for p in commands.pending(c, "demo") if (p["name"], p["reason"]) == ("test", ARCHITECT)), None)
 
 
 def accept(f, **body):
