@@ -473,13 +473,15 @@ pre.diff .del { color: var(--danger); }
 .outcome-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; min-height: 44px; text-decoration: none; color: inherit; }
 .outcome-row .t { margin: 0; }
 .totals { display: inline-flex; gap: 4px; }
-.totals .tick { min-width: 28px; text-align: center; border-radius: 4px; padding: 2px 6px; font-weight: 700; }
+.totals .tick { width: auto; height: auto; min-width: 28px; text-align: center; border-radius: 4px; padding: 2px 6px; font-weight: 700; }
 .warn-note { border-color: var(--amber); color: var(--amber); }
 .gwt { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 6px 0; }
 .gwt dt { font-weight: 700; color: var(--text-2); }
 .gwt dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .scenario .shot { display: block; width: 100%; max-width: 640px; height: auto; border-radius: 4px; margin: 8px 0; }
-.scenario.fail { border-left: 4px solid var(--danger); }
-.scenario.pass { border-left: 4px solid var(--acid); }
+/* the status has a prefix: a bare `pass` is the approval pass, a two-column grid */
+.scenario.s-fail { border-left: 4px solid var(--danger); }
+.scenario.s-pass { border-left: 4px solid var(--acid); }
+.scenario .t { min-width: 0; overflow-wrap: anywhere; }
 .fail-msg { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--danger); font-size: 0.85em; margin: 6px 0; }
 details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; }

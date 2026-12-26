@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from moshpit import audit, db, stops
@@ -19,9 +20,12 @@ from moshpit.privacy import scrub_paths
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
 
+log = logging.getLogger("moshpit.autopilot")
+
 AUTOPILOT = False
 log = logging.getLogger(__name__)
 TRIES = 3
+SPEC_ROUNDS = 3  # lead rejects of one spec, after which no planner starts for the rejected specs
 DISCOVERY_REJECTS = 3  # lead rejects of the Discovery gate in a row before moshpit stops the rounds
 # Somebody was faster or the step has to wait: no give-up, a later call looks again.
 WAIT_CODES = frozenset({*stops.CODES, "AGENT_BUSY", "DESIGN_STARTED", "DESIGN_SAVING", "GATE_OPEN", "WRONG_PHASE",
@@ -31,6 +35,7 @@ HELD_ROLES = {"design": ("designer",), "design_gate": ("designer",), "planning":
               "discovery_gate": ("analyst", "architect")}
 HELD_PHASE = {"design": "design", "design_gate": "design", "planning": "build", "discovery_gate": "discovery"}
 CREW = ("analyst", "architect", "fetcher")  # who writes Discovery; the lead judges it
+REMINDED = (*discovery.DOC_OF_ROLE, "lead")  # each with its own count of reminders
 REMINDER = ("Note from moshpit, not from a person: Discovery is not finished. Do what is left of your part now. If you"
             " cannot go on without an answer, ask a blocking question.")
 
@@ -49,9 +54,12 @@ async def advance(flow: "FlowService", pid: str) -> None:
         with stops.by_moshpit():  # a call made inside a person's request does not pass a stop or a pause
             with flow.conn() as c:
                 _, remind = _discovery_step(flow, c, pid)
-            await _remind(flow, pid, remind)
+            sent: set[str] = set()
+            for role in remind:
+                flow._bg(_remind(flow, pid, role, sent), "send reminder", pid)
             await _design(flow, pid)
             await _planning(flow, pid)
+            await _unchanged_specs(flow, pid)
 
 
 async def _planning(flow: "FlowService", pid: str) -> None:
@@ -74,6 +82,64 @@ async def _planning(flow: "FlowService", pid: str) -> None:
     except GateError as e:
         if e.code not in WAIT_CODES:
             give_up(flow, pid, "planning", e.message, 0)
+
+
+async def _unchanged_specs(flow: "FlowService", pid: str) -> None:
+    """The planner that got the notes is over and a rejected spec is as it was: a try, then the notes again."""
+    from moshpit.gates import approvals  # not at import time: the gates import this module
+    mgr = flow.get_mgr()
+    with flow.conn() as c:
+        p = flow.project(c, pid)
+        if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "build":
+            return
+        if held(c, pid, "planning") or specs_rejected_out(c, pid) or mgr.role_busy(pid, "planner", or_idle=True):
+            return
+        back = approvals.specs_sent_back(c, pid)
+    if not back or flow._waiting_notes(pid):  # a note on its way has its own delivery
+        return
+    with flow.conn() as c:
+        last, run_id = _notes_given(c, pid)
+        if not run_id or _given_up_since(c, pid, last):
+            return
+        run = c.execute("SELECT exit_reason FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
+        gate = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'rejected'"
+                         " ORDER BY rowid DESC LIMIT 1", (pid,)).fetchone()["id"]
+    step = f"replan:{gate}"  # the tries count anew with each reject
+    if not (run and run["exit_reason"] == "interrupted by restart"):
+        flow._count_try(pid, run_id, "the planner ended without changing the spec", step)
+    with flow.conn() as c:
+        count = tries(c, pid, step)
+    if count >= TRIES:
+        give_up(flow, pid, "spec_review", f"the planner ended {count} times without changing {', '.join(back)}", count)
+        return
+    await flow.replan_unchanged(pid, back)
+
+
+def _notes_given(c: sqlite3.Connection, pid: str) -> tuple[int, str | None]:
+    """The run that last got the planner notes, unless a person started the planner since."""
+    row = c.execute("SELECT id, action, object_id FROM audit_event WHERE project_id = ? AND action IN"
+                    " ('gave planner the notes', 'started planning') ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
+    if not row or row["action"] != "gave planner the notes":
+        return 0, None
+    return row["id"], row["object_id"]
+
+
+def _given_up_since(c: sqlite3.Connection, pid: str, event: int) -> str | None:
+    row = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'autopilot gave up' AND"
+                    " object_id = 'spec_review' AND id > ?", (pid, event)).fetchone()
+    return json.loads(row["detail"])["reason"] if row else None
+
+
+def unchanged_gave_up(c: sqlite3.Connection, pid: str) -> str | None:
+    """Why moshpit stopped asking the planner to change a rejected spec, while that still holds."""
+    last, run_id = _notes_given(c, pid)
+    return _given_up_since(c, pid, last) if run_id else None
+
+
+def specs_rejected_out(c: sqlite3.Connection, pid: str) -> bool:
+    """The lead has used up its rejects of specs: a person takes the next step."""
+    from moshpit.gates import approvals  # not at import time: the gates import this module
+    return approvals.lead_spec_rounds(c, pid)[0] >= SPEC_ROUNDS
 
 
 def planned(conn: sqlite3.Connection, pid: str) -> bool:
@@ -103,28 +169,61 @@ def _discovery_step(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tup
         if c.in_transaction:  # a refused sign leaves its write transaction open
             c.rollback()
     if stuck:
+        _mark_silent(flow, c, pid, True)
         give_up(flow, pid, "discovery_gate", stuck, 0)
     return missing, remind
 
 
-async def _remind(flow: "FlowService", pid: str, remind: dict[str, str]) -> None:
-    """Send each role its reminder: to its idle run, else to a new one. The try is stored first."""
+async def _remind(flow: "FlowService", pid: str, role: str, sent: set[str]) -> None:
+    """Send the role its reminder: to its idle run, else to a new one. A background step, because the sending can wait,
+    such as for a paused seat: the lock of the project is free meanwhile, and `step_on_way` keeps the next call from a
+    second one. So it looks again before every try to send. The try is stored before the first one. `sent`:
+    the roles that this step reminds; their work is no reason to leave out the others."""
     from moshpit.runs.manager import RunError  # not at import time: the manager imports the gates
 
-    for role, text in remind.items():
-        flow._count_try(pid, f"reminder {db.new_uid()}", f"the {role} was reminded", f"discovery_{role}")
-        flow.store_tries(pid)  # raises when it cannot: then nothing goes out
-        try:
-            await flow._deliver(pid, role, text)
-        except (RunError, GateError) as e:  # the try is used; a later call looks again
-            log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
-            with flow.conn() as c:
-                _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": _line(e.message)})
-                c.commit()
+    def due() -> str | None:
+        with flow.conn() as c:
+            text = _discovery(flow, c, pid, sending=role, sent=sent)[2].get(role)
+        (sent.add if text else sent.discard)(role)
+        return text
+
+    if not (text := due()):
+        return
+    flow._count_try(pid, f"reminder {db.new_uid()}", f"the {role} was reminded", f"discovery_{role}")
+    flow.store_tries(pid)  # raises when it cannot: then nothing goes out
+    try:
+        if role != "lead":
+            await flow._deliver(pid, role, text, due=lambda: bool(due()))
+        else:
+            with flow.conn() as c:  # first: the text names who acts next
+                _mark_silent(flow, c, pid, False)
+                text = f"{text}\n{flow.verdict_prompt(c, flow.project(c, pid))}"
+            if await flow._ask_lead(pid, text, due=lambda: bool(due())):
+                raise GateError(409, "LEAD_BUSY", "the lead did not take the message")
+    except Exception as e:  # the try is used; a later call looks again
+        log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
+        if isinstance(e, (RunError, GateError)):
+            reason = _line(e.message)
+        else:
+            reason = f"an unexpected error ({type(e).__name__})"
+            flow.step_failed(pid)
+        with flow.conn() as c:
+            _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": reason})
+            c.commit()
 
 
-def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[str | None, str | None, dict[str, str]]:
-    """(what is missing, why nobody will bring it, the reminders that are due)."""
+def _mark_silent(flow: "FlowService", c: sqlite3.Connection, pid: str, silent: bool) -> None:
+    """What the page says of the lead while its verdict is missing: "did not answer", or at work on it."""
+    p = flow.project(c, pid)
+    if discovery.state(c, p)["stage"] == "verdict":
+        discovery.set_state(c, p, flow.bus, lead_silent=silent)
+
+
+def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str, *, sending: str | None = None,
+               sent: Collection[str] = ()) -> tuple[str | None, str | None, dict[str, str]]:
+    """(what is missing, why nobody will bring it, the reminders that are due). `sending`: a look from the step that sends
+    this role its reminder. It raises no gate, and neither that step, its own try nor the work of the roles in `sent`
+    is in the way."""
     mgr = flow.get_mgr()
     p = flow.project(c, pid)
     if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "discovery":
@@ -147,23 +246,28 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tuple[st
     if st["stage"] == "not_started" or _cutting(flow, pid) or _gate_stands(c, pid, st):
         return None, None, {}
     missing = _missing(c, p, st)
-    if busy := [r for r in CREW if mgr.role_busy(pid, r, open_asks=False)]:
+    if busy := [r for r in CREW if r not in sent and mgr.role_busy(pid, r, open_asks=False)]:
         return f"{missing or 'Discovery is not settled'}; the {busy[0]} is working", None, {}
     if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate IN ('question', 'stuck')"
                  " AND json_extract(payload, '$.blocking')", (pid,)).fetchone():
         return "a blocking question is open", None, {}
     if not missing:
+        if sending:
+            return None, None, {}
         if flow.sign_discovery(c, pid)["outcome"] == "denied":
             return "a gate rule refuses the Discovery gate", "a gate rule refuses the Discovery gate", {}
         return None, None, {}
-    if st["stage"] == "verdict" and not st["lead_silent"] and mgr.role_busy(pid, "lead"):
+    if st["stage"] == "verdict" and mgr.lead_working(pid, p["lead_role"]):
         return f"{missing}; the lead is working", None, {}
-    for role in (*CREW, "lead"):  # not complete: an answer may be what it needs
+    for role in (*CREW, p["lead_role"]):  # not complete: an answer may be what it needs
         if question := open_question(c, pid, role):
             return question[1], None, {}
-    if flow.step_on_way(pid):
+    if not sending and flow.step_on_way(pid):
         return f"{missing}; a step is on its way", None, {}
-    left = {role: text for role, text in _owed(flow, c, p, st).items() if tries(c, pid, f"discovery_{role}") < TRIES}
+    owed = _owed(flow, c, p, st)
+    if "lead" in owed and (hold := _lead_held(flow, c, p)):
+        return f"{missing}; {hold}", None, {}
+    left = {role: text for role, text in owed.items() if role == sending or tries(c, pid, f"discovery_{role}") < TRIES}
     if not left:
         why = "; ".join([missing, *_not_delivered(c, pid)])
         return missing, why, {}
@@ -207,7 +311,7 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
 def _not_delivered(c: sqlite3.Connection, pid: str) -> list[str]:
     """Why a role's last reminder did not reach it, for each role where it did not."""
     out = []
-    for role in discovery.DOC_OF_ROLE:
+    for role in REMINDED:
         r = c.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_type = 'autopilot' AND"
                       " object_id = ? AND action IN ('autopilot try failed', 'autopilot reminder failed')"
                       " ORDER BY id DESC LIMIT 1", (pid, f"discovery_{role}")).fetchone()
@@ -217,7 +321,8 @@ def _not_delivered(c: sqlite3.Connection, pid: str) -> list[str]:
 
 
 def _owed(flow: "FlowService", c: sqlite3.Connection, p: dict, st: dict) -> dict[str, str]:
-    """What each of the analyst and the architect still has to bring for the gate, as the text to remind it with."""
+    """What each role still has to bring for the gate, as the text to remind it with. The lead owes the verdict once
+    the analyst and the architect owe nothing."""
     out = {}
     for role, doc in discovery.DOC_OF_ROLE.items():
         ready = st["ba_ready" if role == "analyst" else "architect_ready"]
@@ -234,7 +339,23 @@ def _owed(flow: "FlowService", c: sqlite3.Connection, p: dict, st: dict) -> dict
             todo.append(flow.challenge_prompt(c, p, role))
         if todo:
             out[role] = "\n".join([REMINDER, *todo])
+    if st["stage"] == "verdict" and not out:
+        out["lead"] = REMINDER  # the verdict ask is added when it goes out
     return out
+
+
+def _lead_held(flow: "FlowService", c: sqlite3.Connection, p: dict) -> str | None:
+    """Why the lead is not reminded of the verdict for now, else None: a stop, a pause or a cut."""
+    pid = p["id"]
+    agent = c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' ORDER BY id",
+                      (pid, p["lead_role"])).fetchone()
+    if why := stops.blocked(c, pid, task_id=None, agent_id=agent["id"] if agent else "", lead=True, person=False,
+                            handoff=False):
+        return why[1]
+    mgr = flow.get_mgr()
+    if cut(c, pid, p["lead_role"]) or any(mgr.live[k].cut_by_person for k in mgr.lead_runs(pid)):
+        return "You cut the lead's turn. Send it a message."
+    return None
 
 
 def _round_note(c: sqlite3.Connection, pid: str) -> str | None:
@@ -247,7 +368,7 @@ def _round_note(c: sqlite3.Connection, pid: str) -> str | None:
 def new_crew_round(conn: sqlite3.Connection, pid: str, who: tuple[str, str], **note: str) -> None:
     """A message came (no `note`) or a new round starts: the reminders count anew. `who` is the (actor type, id) that
     caused it. No commit."""
-    for role in discovery.DOC_OF_ROLE:
+    for role in REMINDED:
         audit.record(conn, pid, f"started discovery_{role}", "discovery", role, note, actor_type=who[0], actor_id=who[1])
 
 
@@ -282,33 +403,81 @@ async def _design(flow: "FlowService", pid: str) -> None:
         if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "design":
             return
         version = design.current_version(c, pid)
-        step = "design_gate" if version and design.finished(c, pid, version) else "design"
+        g = _gate(c, pid, version) if version else None
+        rejected = g is not None and g["status"] == "rejected" and g["decider_kind"] == "lead"  # the next version is due
+        step = "design_gate" if version and not rejected and design.finished(c, pid, version) else "design"
         if held(c, pid, step) or gave_up(c, pid, step) or mgr.role_busy(pid, "designer"):
             return
         if version and design.gated(c, pid, version):
             return  # the version is at its gate or approved
-        if step == "design_gate":
-            if _gate(c, pid, version):
-                return
-            try:
-                refused = flow.approve_design(c, pid, version)["outcome"] == "denied"
-            except GateError as e:
-                c.rollback()
-                if e.code not in WAIT_CODES:
-                    give_up(flow, pid, step, e.message, 0)
-                return
-            if refused:
-                give_up(flow, pid, step, "a gate rule refuses the design gate", 0)
-            return
-        count, reason = _failed(c, pid, step)
+        count, reason = (0, "") if rejected else _failed(c, pid, step)  # a new version counts from zero
+    if step == "design_gate" and version:  # a gate step always has one
+        await _gate_step(flow, pid, version)
+        return
     if count >= TRIES:
         give_up(flow, pid, step, reason, count)
         return
+    if rejected and (run := flow.live_run(pid, "designer")):  # left open from before the switch to autonomous
+        await flow._stop_idle_run(pid, run)
+        await flow._wait_run_end(pid, run)
     try:
+        if rejected:
+            await asyncio.to_thread(flow._next_version, pid, by_moshpit=True)
         await flow.start_design(pid)  # a run that does not start counts itself (`on_run_failed`)
     except GateError as e:
         if e.code not in WAIT_CODES:
             give_up(flow, pid, step, e.message, 0)
+
+
+async def _gate_step(flow: "FlowService", pid: str, version: int) -> None:
+    """Ask the architect about the finished version once, then raise its gate: with the note, or why there is none."""
+    wait, missing = await _architect(flow, pid, version)
+    if wait:
+        return
+    with flow.conn() as c:
+        try:
+            refused = flow.approve_design(c, pid, version, no_note=missing)["outcome"] == "denied"
+        except GateError as e:
+            c.rollback()
+            if e.code not in WAIT_CODES:
+                give_up(flow, pid, "design_gate", e.message, 0)
+            return
+    if refused:
+        give_up(flow, pid, "design_gate", "a gate rule refuses the design gate", 0)
+
+
+async def _architect(flow: "FlowService", pid: str, version: int) -> tuple[bool, str | None]:
+    """(wait, why there is no note). A note counts when it was written after the last saved screen."""
+    from moshpit.flow import design
+
+    mgr = flow.get_mgr()
+    with flow.conn() as c:
+        since = c.execute(  # the last screen; a copy nobody wrote into has none
+            "SELECT id, ts FROM audit_event WHERE project_id = ? AND (action = 'wrote mockup' AND object_id LIKE ? OR"
+            " action = ? AND object_id = ?) ORDER BY action = 'wrote mockup' DESC, id DESC LIMIT 1",
+            (pid, f"v{version}/%", design.FINISHED, f"v{version}")).fetchone()
+        note = design.get_feasibility(c, pid, version)
+        if note and note.get("ts", "") >= since["ts"]:
+            return False, None
+        if mgr.role_busy(pid, "architect"):
+            return True, None
+        if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'asked for feasibility' AND"
+                     " object_id = ? AND id > ?", (pid, f"v{version}", since["id"])).fetchone():
+            return False, "ended without a note"
+        agent = c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'architect' AND def_status ="
+                          " 'active'", (pid,)).fetchone()
+        if not agent:
+            return False, "missing"
+        if stops.blocked(c, pid, task_id=None, agent_id=agent["id"], lead=False, person=False, handoff=False):
+            return False, "stopped"
+    try:
+        run = await flow.request_feasibility(pid, version)
+    except Exception as e:  # noqa: BLE001 - the note is extra: the gate goes on without it and says so
+        if getattr(e, "code", None) in WAIT_CODES:
+            return True, None
+        log.warning("the architect was not asked about v%s of %s", version, pid, exc_info=True)
+        return False, "refused"
+    return (True, None) if run else (False, "refused")  # nothing was asked: the gate step decides
 
 
 def _gate(conn: sqlite3.Connection, pid: str, version: int | None = None) -> sqlite3.Row | None:
@@ -380,8 +549,9 @@ def _failed(conn: sqlite3.Connection, pid: str, step: str) -> tuple[int, str]:
     rows = conn.execute(
         "SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'autopilot' AND object_id = ? AND"
         " action = 'autopilot try failed' AND id > COALESCE((SELECT MAX(id) FROM audit_event WHERE project_id = ? AND"
-        " (action = ? OR action = 'autopilot give-up cleared' AND object_id = ?)), 0) ORDER BY id",
-        (pid, step, pid, f"started {step}", step)).fetchall()
+        " (action = ? OR action = 'autopilot give-up cleared' AND object_id = ? OR action = 'started design version'"
+        " AND ? = 'design')), 0) ORDER BY id",
+        (pid, step, pid, f"started {step}", step, step)).fetchall()
     return len(rows), json.loads(rows[-1]["detail"])["reason"] if rows else ""
 
 
@@ -436,3 +606,4 @@ def person_started_planning(conn: sqlite3.Connection, pid: str, actor: str) -> N
     """A person started the planner: the tries count anew and the step is moshpit's again. No commit."""
     audit.record(conn, pid, "started planning", "roadmap", "roadmap", {}, actor_id=actor)
     clear(conn, pid, "planning")
+    clear(conn, pid, "spec_review")

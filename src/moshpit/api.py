@@ -43,6 +43,7 @@ from moshpit.runs.manager import RunError, RunManager
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import ProjectExists, gates_note, sync_project
 from moshpit.integrations import config as integrations_config
+from moshpit.lead import silent_give_up_line
 from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
@@ -194,9 +195,13 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
         for a in p["agents"]:
             if a["id"] in stale and a["status"] in ("starting", "running", "waiting"):
                 a["status"] = "stale"
+        silent = dict(runs.silent_runs(pid).values())
+        for a in p["agents"]:
+            if a["id"] in silent:
+                a["silent"] = silent[a["id"]]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
-    p["stopped"] = stops.line(conn, pid)
+    p["stopped"] = stops.line(conn, pid) or silent_give_up_line(conn, pid)
     return p
 
 
@@ -284,7 +289,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     **{f"waiting_{kind}": n for kind, n in approvals.waiting_for_person(conn, p["id"]).items()},
                     **{f"agents_{kind}": n for kind, n in agents.items()},
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
-                    "stopped": mgr.stopped_line(p["id"])})
+                    "stopped": mgr.stopped_line(p["id"]) or silent_give_up_line(conn, p["id"])})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},

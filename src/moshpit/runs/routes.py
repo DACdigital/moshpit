@@ -103,6 +103,7 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
         stale = mgr.stale_runs(c, pid)
         agents = {a["id"]: a for a in c.execute(
             "SELECT id, status, step, started_at FROM agent WHERE project_id = ?", (pid,))}
+        silent = mgr.silent_runs(pid)
         items = []
         for r in rows:
             u = use.get(r["id"])
@@ -111,7 +112,7 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
                           "context_age_s": context_age_s(mgr, c, pid, r["id"]),
                           "state": agent_counts.shown_state(mgr.run_state(pid, r["id"]), agents.get(r["agent_id"]))
                           or ("stale" if r["id"] in stale else r["status"]),
-                          "calls": calls,
+                          "silent": silent.get(r["id"], ("", None))[1], "calls": calls,
                           "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
                           "avg_context": round(u["csum"] / calls) if u and calls else 0,
                           "max_context": u["cmax"] if u else 0})
@@ -295,6 +296,7 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
                                       auto_start=lead_auto)
     mgr.lead_exit_hook = lead.on_lead_exit
     mgr.lead_gone_hook = lead.escalate_run_ended
+    mgr.lead_worked_hook = lead.lead_worked
     mgr.recover()
 
     @app.exception_handler(RunError)
@@ -306,11 +308,12 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
 
     async def start_task_watch() -> None:
         app.state.task_watch = asyncio.create_task(app.state.runs.watch_tasks())
+        app.state.silent_watch = asyncio.create_task(app.state.runs.watch_silent())
 
     async def stop_task_watch() -> None:
-        task = getattr(app.state, "task_watch", None)
-        if task:
-            task.cancel()
+        for name in ("task_watch", "silent_watch"):
+            if task := getattr(app.state, name, None):
+                task.cancel()
 
     app.router.on_startup.append(start_task_watch)
     app.router.on_shutdown.append(stop_task_watch)
