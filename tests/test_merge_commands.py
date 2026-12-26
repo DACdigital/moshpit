@@ -5,7 +5,6 @@ import copy
 import json
 import re
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
@@ -473,6 +472,16 @@ def test_a_task_that_did_not_wait_for_a_command_is_not_asked_again(f, ran):
     assert flow.release_command_waiting("demo") == []
 
 
+# a program named pytest, as far as moshpit can tell: its acceptance run reports one passing test per scenario
+PYTEST_STAND_IN = """#!/usr/bin/env python3
+import sys
+for a in sys.argv[1:]:
+    if a.startswith("--junitxml="):
+        with open(a.split("=", 1)[1], "w") as f:
+            f.write('<testsuite><testcase name="test_s1"/><testcase name="test_s2"/></testsuite>')
+"""
+
+
 @pytest.mark.parametrize("offered,way_out", [(False, "accept"), (True, "accept"), (False, "switch off"), (False, "pytest")],
                          ids=["none named", "named and not accepted", "acceptance switched off", "a pytest test command"])
 def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(build_api, monkeypatch, offered, way_out):
@@ -482,9 +491,11 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
     client, f = build_api(acceptance=True, auto_merge_request=True)
     with client:
         (f.repo / "ui").mkdir()
-        (f.repo / "tests" / "unit").mkdir(parents=True)
+        (f.repo / "tools").mkdir()
         commit_in(f.repo, {"fake_accept.py": RUNNER, "add.py": GOOD_ADD, "ui/README": "the app",
-                           "tests/unit/test_ok.py": "def test_ok():\n    pass\n"}, "runner")
+                           "tools/pytest": PYTEST_STAND_IN}, "runner")
+        (f.repo / "tools" / "pytest").chmod(0o755)
+        f.git("commit", "-qam", "runnable")
         plan = copy.deepcopy(UI_PLAN)
         tasks = plan["milestones"][0]["items"][0]["tasks"]
         tasks[0]["covers"] = "1"
@@ -500,16 +511,8 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
                 commit_in(client.options.cwd, {name: GOOD_ADD})
                 await tools.done("implemented", [])
 
-        async def acceptance_tests(client, text, tools):
-            if text.startswith("Task"):  # real ones too, for the pytest runner
-                story = Path(client.options.cwd) / "tests" / "acceptance" / "R-1" / "test_story.py"
-                story.parent.mkdir(parents=True, exist_ok=True)
-                story.write_text("def test_s1_adds():\n    pass\n\n\ndef test_s2_adds():\n    pass\n")
-                commit_in(client.options.cwd, {"tests/acceptance/R-1/outcomes.json": '{"S1": "pass", "S2": "pass"}'})
-                await tools.done("wrote the tests", [])
-
         f.script.on.update({"po-agent": po, "reviewer": approve_all, "backend-dev": build,
-                            "test-agent": acceptance_tests})
+                            "test-agent": writes_tests({"S1": "pass", "S2": "pass"})})
         if offered:
             repo_says(f, {"acceptance": ACCEPTED["acceptance"]})
             f.ok(f.post("/sync"))
@@ -546,11 +549,13 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
             f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
             return
         if way_out == "pytest":
-            line = f"{sys.executable} -m pytest tests/unit -q"
+            line = "tools/pytest tests/unit"
             y = f.repo / ".moshpit" / "project.yaml"
             y.write_text(y.read_text().replace("test_command: python3 check.py", f"test_command: {line}"))
             f.git("commit", "-qam", "pytest")
             f.ok(f.post("/sync"))
+            f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'auto merge request failed'"
+                                      " AND detail LIKE '%NO_ACCEPTANCE%'")) == 4, "the sync's asking to end")
             [offer] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "test"]
             f.ok(f.post("/commands/adopt", {"name": "test", "sha256": offer["sha256"]}, headers=UI))
             f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
