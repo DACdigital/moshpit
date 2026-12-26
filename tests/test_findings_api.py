@@ -5,6 +5,8 @@ import pytest
 from tests.flow_env import run_git
 from tests.test_team_findings import GOOD, flow  # noqa: F401  (flow is a fixture)
 
+UI = {"origin": "http://127.0.0.1", "host": "127.0.0.1", "sec-fetch-site": "same-origin"}
+
 
 def seed(f, fid, *, base=None, files="add.py", fact="f", state="active"):
     with f.c.app.state.flow.conn() as c:
@@ -19,7 +21,7 @@ def listed(f):
 
 
 def drop(f, fid, reason):
-    return f.post(f"/findings/{fid}/drop", json={"reason": reason})
+    return f.c.post(f"{f.p}/findings/{fid}/drop", json={"reason": reason}, headers=UI)
 
 
 def test_the_list_says_the_state_of_each_finding(flow):  # noqa: F811
@@ -43,9 +45,10 @@ def test_a_person_drops_a_finding_with_a_reason(flow):  # noqa: F811
     seed(flow, "F-1", fact=GOOD["fact"])
     assert flow.ok(drop(flow, "F-1", "not true\nany more"))["id"] == "F-1"
     row = listed(flow)["F-1"]
-    assert (row["state"], row["reason"], row["dropped_by"]) == ("dropped", "not true any more", "operator")
+    assert (row["state"], row["reason"], row["dropped_by"]) == ("dropped", "not true any more",
+                                                                flow.c.app.state.actor)
     audit = flow.sql("SELECT * FROM audit_event WHERE action = 'dropped team finding'")
-    assert [(a["actor_type"], a["actor_id"]) for a in audit] == [("human", "operator")]
+    assert [(a["actor_type"], a["actor_id"]) for a in audit] == [("human", row["dropped_by"])]
 
 
 @pytest.mark.parametrize("fid,reason,status", [("F-1", "   ", 422), ("F-1", "x" * 151, 422), ("F-9", "why", 409)],
@@ -58,7 +61,8 @@ def test_a_refused_drop_changes_nothing(flow, fid, reason, status):  # noqa: F81
 
 def test_only_the_ui_may_drop(flow):  # noqa: F811
     seed(flow, "F-1")
-    r = flow.c.post(flow.p + "/findings/F-1/drop", json={"reason": "no"}, headers={"Origin": "http://evil.example"})
+    r = flow.c.post(flow.p + "/findings/F-1/drop", json={"reason": "no"},
+                    headers={**UI, "origin": "http://evil.example"})
     assert r.status_code == 403 and listed(flow)["F-1"]["state"] == "not merged"
 
 
