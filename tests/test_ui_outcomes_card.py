@@ -2,8 +2,6 @@
 Skipped without playwright, a browser or ui/dist."""
 
 import json
-import socket
-import threading
 
 import pytest
 
@@ -11,7 +9,7 @@ from moshpit import db
 from tests.test_ui_mobile import DIST, PHONE, browser  # noqa: F401  (browser is a fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
-from tests.waiting import until
+from tests.ui_server import serve
 
 DESKTOP = {"width": 1280, "height": 900}
 TITLE = ("The cart totals stay right when a shopper changes the quantity, removes a line and applies two discount "
@@ -54,7 +52,6 @@ MEASURE = """() => {
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
 
     from moshpit.api import create_app
 
@@ -77,17 +74,8 @@ def base_url(tmp_path_factory):
         run_dir.mkdir(parents=True)
         (run_dir / "result.json").write_text(json.dumps(
             {"outcome": outcome, "message": message, "task_id": "T-9", "ran_at": db.now(), "commit": "0" * 40}))
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "o.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "o.db", ui_dist=DIST)) as base:
+        yield base
 
 
 @pytest.mark.parametrize("path", ["/outcomes/R-1", "/outcomes"], ids=["item", "all-items"])
