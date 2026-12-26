@@ -14,7 +14,7 @@ src/moshpit/lead.py :: if self._once(project_id, f"model:{err}"): :: comparison
 src/moshpit/loader.py :: raise LoadError([f"{name}: invalid YAML: {e}"]) from e :: response
 src/moshpit/loader.py :: raise LoadError([str(e)]) from None :: response
 src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{e}"]) from None :: response
-src/moshpit/loader.py :: raise LoadError([f"{path.parent.name}/{path.name}: invalid YAML in front matter: {e}"]) from e :: response
+src/moshpit/loader.py :: raise LoadError([f"{name}: invalid YAML in front matter: {e}"]) from e :: response
 src/moshpit/loader.py :: problems.append(f"rules/{e}") :: response
 src/moshpit/flow/design.py :: raise GateError(422, "ACCEPTED_UNREADABLE", str(e)) from None :: response
 src/moshpit/flow/discovery.py :: raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None :: response
