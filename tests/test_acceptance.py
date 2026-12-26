@@ -53,6 +53,12 @@ def acc(build_api, repo):
         yield f
 
 
+def waive(f, body):
+    """As the button in moshpit's own UI: only a person may waive."""
+    return f.c.post(f"{f.p}/acceptance/items/R-1/waive", json=body,
+                    headers={"Host": "127.0.0.1", "Sec-Fetch-Site": "same-origin"})
+
+
 def scenario_gates(f, status="open"):
     return [a for a in f.approvals("spec", status) if a["payload"].get("kind") == "scenarios"]
 
@@ -424,17 +430,17 @@ def test_waive_needs_a_note_records_a_decision_and_lets_the_builder_go(acc):
     f.ok(f.post("/tasks/T-2/transition", {"to": "cancelled"}))
     r = f.post("/tasks/T-1/merge-request")
     msg = r.json()["error"]["message"]
-    assert r.json()["error"]["code"] == "ACCEPTANCE_PENDING" and "cancelled" in msg and "waive" in msg.lower()
-    assert f.post("/acceptance/items/R-1/waive", {"note": ""}).status_code == 422
+    assert r.json()["error"]["code"] == "ACCEPTANCE_PENDING" and "cancelled" in msg and "without the check" in msg
+    assert waive(f, {"note": ""}).status_code == 422
     asked.clear()
-    out = f.ok(f.post("/acceptance/items/R-1/waive", {"note": "no browser here"}), 201)
+    out = f.ok(waive(f, {"note": "no browser here"}), 201)
     assert out["status"] == "waived"
     f.until(lambda: asked == ["T-1"], "waiting builder released")
     assert f.get("/acceptance/items/R-1").json()["status"] == "waived"
     decisions = f.get("/decisions").json()
     assert any("Acceptance waived for R-1: no browser here" in d["question"] for d in decisions["items"] if "items" in decisions) \
         or "Acceptance waived for R-1: no browser here" in json.dumps(decisions)
-    assert f.post("/acceptance/items/R-1/waive", {"note": "again"}).status_code == 409
+    assert waive(f, {"note": "again"}).status_code == 409
     gate = f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]      # the wait is gone and no acceptance runs
     assert gate["gate"] == "merge"
 
@@ -607,7 +613,7 @@ def test_a_restart_after_a_reject_keeps_the_note_and_no_second_run_starts_while_
 def test_waive_closes_the_open_scenarios_gate(acc):
     f = acc
     gate = to_scenario_gate(f)
-    f.ok(f.post("/acceptance/items/R-1/waive", {"note": "a desktop tool, tests come later"}), 201)
+    f.ok(waive(f, {"note": "a desktop tool, tests come later"}), 201)
     closed = [a for a in f.get("/approvals").json()["items"] if a["id"] == gate["id"]][0]
     assert closed["status"] == "expired" and "waived" in closed["decision_note"]
     assert f.get("/acceptance/items/R-1").json()["status"] == "waived"
@@ -724,7 +730,7 @@ def test_a_scenario_start_refused_as_busy_is_queued_and_made_at_run_end_with_the
     f.until(lambda: queued(f) == [], "queue empty")
 
 
-def test_a_scenario_start_that_fails_three_times_skips_the_item_with_an_audit_row(acc, monkeypatch):
+def test_a_scenario_start_that_fails_three_times_is_given_up_with_an_audit_row(acc, monkeypatch):
     from moshpit.flow import acceptance as acc_mod, start_queue
     from moshpit.runs.manager import RunError
     f = acc
@@ -745,10 +751,9 @@ def test_a_scenario_start_that_fails_three_times_skips_the_item_with_an_audit_ro
         assert repo not in f.sql("SELECT last_error FROM start_queue")[0]["last_error"]
     f.c.portal.call(flow.drain_start_queue)
     assert queued(f) == []
-    skipped = f.sql("SELECT status, note FROM scenario_set WHERE item_id = 'R-1'")[0]
-    assert skipped["status"] == "skipped" and repo not in skipped["note"] and "<repo>/worktree" in skipped["note"]
-    rows_ = f.sql("SELECT detail FROM audit_event WHERE action = 'acceptance flow skipped' AND object_id = 'R-1'")
-    assert len(rows_) == 1 and repo not in rows_[0]["detail"]
+    assert f.sql("SELECT status FROM scenario_set WHERE item_id = 'R-1'")[0]["status"] == "writing"
+    rows_ = f.sql("SELECT detail FROM audit_event WHERE action = 'scenarios not started' AND object_id = 'R-1'")
+    assert len(rows_) == 1 and repo not in rows_[0]["detail"] and "<repo>/worktree" in rows_[0]["detail"]
     assert f.po_calls == []
 
 
@@ -872,7 +877,7 @@ def test_the_builder_is_told_to_fix_the_feature_only_when_a_test_of_it_failed(tm
 # a builder done before the scenarios are saved ----------------------------------------------------
 
 def refuse_po(f):
-    """A role config no start accepts: refused before anything is launched, and the claim is let go."""
+    """A role config no start accepts: refused before anything is launched."""
     with f.c.app.state.flow.conn() as c:
         c.execute("UPDATE role SET mcp_servers = '[\"elsewhere\"]' WHERE project_id = 'demo' AND id = 'po-agent'")
         c.commit()
@@ -892,7 +897,8 @@ def test_a_builder_done_before_the_item_is_claimed_waits_and_is_not_exempt_later
     f.plan_and_approve_specs()
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'scenarios not started'"), "refused")
     done_builder(f)
-    assert not f.sql("SELECT 1 FROM scenario_set")
+    with f.c.app.state.flow.conn() as c:  # as when the pass has not reached the item yet
+        acceptance.release(c, "demo", "R-1")
     err = f.post("/tasks/T-1/merge-request").json()["error"]
     assert err["code"] == "ACCEPTANCE_PENDING" and "not written yet" in err["message"]
     with f.c.app.state.flow.conn() as c:  # the start works now
@@ -911,6 +917,8 @@ def test_an_item_skipped_after_the_builder_waited_lets_it_go(acc):
     f.plan_and_approve_specs()
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'scenarios not started'"), "refused")
     done_builder(f)
+    with f.c.app.state.flow.conn() as c:  # as when the pass has not reached the item yet
+        acceptance.release(c, "demo", "R-1")
     asked = []
 
     async def fake(pid, tid):

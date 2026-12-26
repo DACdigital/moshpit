@@ -172,6 +172,8 @@ You review outcomes, not code. For every roadmap item, after its spec is approve
 3. A builder task of the item cannot be merged until those tests are on main, or in review with an approval. Its merge check runs them, and a failing scenario fails the check. Builders may not change scenarios or acceptance tests (a merge blocker).
 4. Traces, screenshots and videos are kept per scenario in `<data dir>/evidence/<project>/<item>/<scenario>/<run>/`: the newest run and every failing run.
 
+If the scenario writer cannot start, or saves nothing after its restarts, the merge waits and the home page says so. You can try again, or merge without the check with a reason, which is kept in the audit log. Only a person can waive the check.
+
 Read the result with `GET /v1/projects/{pid}/acceptance`, `.../acceptance/items/{item}` and `.../acceptance/tasks/{task}`.
 
 In `.moshpit/project.yaml`:

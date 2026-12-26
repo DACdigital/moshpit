@@ -451,8 +451,7 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
                            (project["id"], s["test_task_id"])).fetchone()
         if row and row["status"] == "cancelled":
             return (f"the test task {s['test_task_id']} of {item} was cancelled, so the acceptance tests will not be "
-                    f"written. Waive the acceptance of {item} (POST /v1/projects/{project['id']}/acceptance/items/"
-                    f"{item}/waive with a note) or ask for new tests")
+                    f"written. A person can merge without the check (on the home page) or ask for new tests")
         if row and row["status"] != "done" and not reviewed_commit(conn, project, s["test_task_id"]):
             return f"acceptance tests not written yet (task {s['test_task_id']} is {row['status']})"
     return None
@@ -790,6 +789,15 @@ def latest_row(conn, pid: str, item: str):
                         " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, item)).fetchone()
 
 
+def given_up(conn, pid: str, item: str) -> tuple[int, str] | None:
+    """(tries, last error) when moshpit stopped starting the po-agent on this item, else None."""
+    row = latest_row(conn, pid, item)
+    d = json.loads(row["detail"] or "{}") if row else {}
+    if row and row["action"] == PO_GAVE_UP:
+        return d["restarts"], "it saved no scenarios"
+    return (d.get("tries", 3), d.get("why") or d["code"]) if d.get("gave_up") else None
+
+
 def _not_written_why(conn, pid: str, item: str) -> str | None:
     """Why nothing restarts the po-agent of an item in writing: a person's stop, a start given up, or the restart
     limit. Each says the way back."""
@@ -803,6 +811,8 @@ def _not_written_why(conn, pid: str, item: str) -> str | None:
         why = f"The PO agent was restarted {d['restarts']} times and saved no scenarios."
     elif d.get("gave_up"):
         why = f"The PO agent could not be started ({d['code']})."
+        if d.get("why"):
+            why += f" After {d['tries']} tries, last error: {d['why'].rstrip('.')[:160]}."
     return f"{why} Press Try again." if why else None
 
 
@@ -828,27 +838,37 @@ def _last_error(conn, pid: str, item: str) -> str | None:
 
 
 def person_needed(conn, project: dict) -> dict | None:
-    """An item whose scenarios are not being written while builder tasks need them, for the home card: title, detail,
-    the item to try again and `merge_waits` (a task of it is in review). Such an item comes before the others."""
+    """An item whose builder tasks cannot merge before a person acts, for the home card: title, detail, the item to try
+    again (`retry_item`) or to waive (`waive_item`) and `merge_waits` (a task of it is in review). Such an item comes
+    before the others."""
     if not settings(project)["on"]:
         return None
     pid, found = project["id"], None
-    for s in conn.execute("SELECT item_id, exempt FROM scenario_set WHERE project_id = ? AND status = 'writing'"
-                          " ORDER BY item_id", (pid,)).fetchall():
+    for s in conn.execute("SELECT item_id, status, test_task_id, exempt FROM scenario_set WHERE project_id = ? AND"
+                          " status IN ('writing','approved') ORDER BY item_id", (pid,)).fetchall():
         item, exempt = s["item_id"], json.loads(s["exempt"] or "[]")
         open_ = [t for t in conn.execute(OPEN_BUILDER, (pid, item)).fetchall() if t["id"] not in exempt]
         waits = any(t["status"] == "review" for t in open_)
-        if not open_ or (found and not waits) or not (why := _not_written_why(conn, pid, item)):
+        if not open_ or (found and not waits):
             continue
         ids = [t["id"] for t in open_]
         tasks = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
-        row = latest_row(conn, pid, item)
-        gave_up = row["action"] != PO_WAITS
-        ran = gave_up and row["action"] == PO_GAVE_UP  # a refused start made no run: the code says why
-        last = _last_error(conn, pid, item) if ran else None
-        found = {"merge_waits": waits, "title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
-                 "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {last}. ' if last else ''}"
-                           f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
+        if s["status"] == "writing" and (why := _not_written_why(conn, pid, item)):
+            row = latest_row(conn, pid, item)
+            gave_up = row["action"] != PO_WAITS
+            ran = gave_up and row["action"] == PO_GAVE_UP  # a refused start made no run: the code says why
+            last = _last_error(conn, pid, item) if ran else None
+            found = {"title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
+                     "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {last}. ' if last else ''}"
+                               f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
+        elif s["status"] == "approved" and conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ? AND"
+                                                        " status = 'cancelled'", (pid, s["test_task_id"])).fetchone():
+            found = {"title": f"The acceptance tests of {item} were cancelled",
+                     "detail": f"{tasks} cannot merge without them. Waive the acceptance of {item} with a note, or ask "
+                               "the lead for new tests."}
+        else:
+            continue
+        found |= {"waive_item": item, "merge_waits": waits}
         if waits:
             break
     return found
@@ -857,13 +877,16 @@ def person_needed(conn, project: dict) -> dict | None:
 def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:
     s = get_set(conn, pid, item)
     if not s:
-        return {"warning": None, "item_id": item, "status": "none", "path": None, "uncovered": [], "no_criteria": False,
+        return {"merge_waits": False, "warning": None, "item_id": item, "status": "none", "path": None, "uncovered": [], "no_criteria": False,
                 "note": None, "test_task_id": None, "test_task_status": None, "scenarios": [], "totals": _totals([])}
     ts = None
     if s["test_task_id"]:
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, s["test_task_id"])).fetchone()
         ts = row["status"] if row else None
     views = [scenario_view(data_dir, pid, item, sc, task_id) for sc in s["scenarios"]]
+    built = any(t["status"] == "review" and t["id"] not in s["exempt"] for t in conn.execute(OPEN_BUILDER, (pid, item)))
+    merge_waits = built and (s["status"] in ("writing", "review")
+                             or s["status"] == "approved" and any(v["status"] != "pass" for v in views))
     warning = _not_written_why(conn, pid, item) if s["status"] == "writing" else None
     if s["status"] == "approved" and s["test_task_id"] and views and all(v["status"] == "not-run" for v in views) and \
             not conn.execute(OPEN_BUILDER, (pid, item)).fetchone() and ts == "done" and \
@@ -871,7 +894,7 @@ def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -
                          " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent','test-agent')", (pid, item)).fetchone():
         warning = (f"The acceptance tests of {item} never ran: the builder tasks ended before they could. "
                    f"Waive the acceptance of {item} or add a task for the item.")
-    return {"warning": warning, "item_id": item, "status": s["status"], "path": s["path"], "uncovered": s["uncovered"],
+    return {"merge_waits": merge_waits, "warning": warning, "item_id": item, "status": s["status"], "path": s["path"], "uncovered": s["uncovered"],
             "no_criteria": s["no_criteria"], "note": s["note"], "approval_id": s["approval_id"],
             "test_task_id": s["test_task_id"], "test_task_status": ts, "scenarios": views, "totals": _totals(views)}
 
