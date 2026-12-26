@@ -15,7 +15,7 @@ from tests.fakes import result_msg
 from tests.flow_env import PLAN
 from tests.test_autopilot_advance import advance, auto, flow, rows, told  # noqa: F401
 from tests.test_autopilot_turns import status, tries
-from tests.waiting import hold_open
+from tests.waiting import hold_open, until
 
 
 @pytest.fixture
@@ -63,9 +63,20 @@ def card(f):
     return f.get("/next").json()["action"]
 
 
+def start(f, n=1):
+    """A step that has to start the planner. It fails at once when none starts, so no later wait runs out for it."""
+    advance(f)
+    assert planners(f) == n, "moshpit started no planner"
+
+
+def started(f):
+    """The same for moshpit's own callers, which start it in the background."""
+    until(lambda: planners(f), "moshpit started no planner", wait_s=10)
+
+
 def three_then_give_up(f):
     for n in range(1, 4):
-        advance(f)
+        start(f, n)
         f.until(lambda: len(tries(f)) == n, f"try {n}")
         over(f)
     advance(f)
@@ -116,6 +127,20 @@ def test_a_planner_waiting_for_a_slot_is_not_started_again(build):
     assert len([e for e in mgr.queue if e.project_id == "demo"]) == 1
 
 
+def test_no_give_up_while_a_planner_is_still_queued(build):
+    f = build
+    mgr = f.c.app.state.runs
+    mgr.global_cap = 0
+    advance(f)
+    assert mgr.queue, "moshpit started no planner"
+    with f.c.app.state.flow.conn() as c:  # the last try is stored while a planner is still there
+        for i in range(3):
+            autopilot.try_failed(c, "demo", "planning", f"A-02.{90 + i}", "the run failed")
+        c.commit()
+    advance(f)
+    assert gave_up(f) == [] and told(f) == []
+
+
 def test_a_person_pressing_start_at_the_same_moment_gets_one_planner(build):
     f = build
     release = busy_planner(f)
@@ -132,7 +157,7 @@ def test_a_person_pressing_start_at_the_same_moment_gets_one_planner(build):
 def test_a_written_plan_ends_the_step(build):
     f = build
     writes_plan(f)
-    advance(f)
+    start(f)
     f.until(lambda: f.approvals("spec"), "spec gate")
     over(f)
     advance(f)
@@ -142,7 +167,7 @@ def test_a_written_plan_ends_the_step(build):
 def test_tasks_that_were_all_cancelled_are_not_planned_again(build):
     f = build
     writes_plan(f)
-    advance(f)
+    start(f)
     f.until(lambda: f.approvals("spec"), "spec gate")
     over(f)
     with f.c.app.state.flow.conn() as c:
@@ -186,7 +211,7 @@ def test_a_planner_that_crashes_after_it_wrote_the_plan_is_no_try(build):
         raise RuntimeError("the worker fell over")
 
     f.script.on["planner"] = writes_then_crashes
-    advance(f)
+    start(f)
     f.until(lambda: f.sql("SELECT 1 FROM run WHERE project_id = 'demo' AND status = 'failed'"), "crashed")
     f.c.portal.call(asyncio.sleep, 0.1)
     assert tries(f) == []
@@ -236,6 +261,7 @@ def test_a_start_that_fails_from_the_queue_is_tried_three_times(build):
     for n in range(1, 4):
         mgr.global_cap = 0
         advance(f)
+        assert mgr.queue, "moshpit started no planner"
         assert len(tries(f)) == n - 1
         mgr.global_cap = None
         f.c.portal.call(mgr.wake_queue)
@@ -251,7 +277,7 @@ def test_a_turn_with_an_open_question_is_no_try(build):
         await tools.ask("Which database?", ["SQLite", "Postgres"], None, "outward")
 
     f.script.on["planner"] = asks
-    advance(f)
+    start(f)
     f.until(lambda: f.approvals("stuck"), "question")
     f.c.portal.call(asyncio.sleep, 0.2)
     advance(f)
@@ -343,7 +369,7 @@ def test_outside_build_there_is_nothing_to_plan(auto):
 def test_a_planner_turn_that_ends_after_build_was_left_is_no_try(build):
     f = build
     release = busy_planner(f)
-    advance(f)
+    start(f)
     with f.c.app.state.flow.conn() as c:
         c.execute("UPDATE project SET current_phase = 'design' WHERE id = 'demo'")
         c.commit()
@@ -380,7 +406,7 @@ def no_new_plan(f):
 def test_a_replan_turn_that_writes_nothing_ends_the_run_and_is_no_try(build):
     f = build
     writes_plan(f)
-    advance(f)
+    start(f)
     f.until(lambda: f.approvals("spec"), "spec gate")
     over(f)
     assert no_new_plan(f) == []
@@ -398,7 +424,7 @@ def test_a_planner_that_is_done_after_it_wrote_the_plan_ran_with_a_plan(build):
         await tools.done("planned", [])
 
     f.script.on["planner"] = writes_and_is_done
-    advance(f)
+    start(f)
     over(f)
     assert no_new_plan(f) == [] and tries(f) == []
 
@@ -430,7 +456,7 @@ def test_a_planner_done_with_its_question_open_is_a_try_and_waits_for_the_answer
         await tools.done("asked", [])
 
     f.script.on["planner"] = asks_and_is_done
-    advance(f)
+    start(f)
     f.until(lambda: len(tries(f)) == 1, "one try")
     over(f)
     advance(f)
@@ -493,6 +519,7 @@ def test_the_planner_starts_and_is_given_up_with_no_call_from_the_test(build):
 
     f.script.on["planner"] = crashes
     f.c.portal.call(f.c.app.state.flow.go_on)
+    started(f)
     f.until(lambda: gave_up(f), "gave up")
     assert gave_up(f) == [("planning", 3)] and planners(f) == 3
 
@@ -524,6 +551,7 @@ def test_no_planner_starts_until_its_failed_try_is_stored(build, ends):
         f.script.on["planner"] = crashes
     refuse_tries(f)
     f.c.portal.call(state.go_on)
+    started(f)
     f.until(lambda: card(f)["title"] == "moshpit waits for you", "the card says that nothing starts")
     f.c.portal.call(state.go_on)
     f.c.portal.call(asyncio.sleep, 0.2)
@@ -543,7 +571,7 @@ def test_a_persons_start_forgets_a_planner_try_that_was_not_stored(build):
 
     f.script.on["planner"] = crashes
     refuse_tries(f)
-    advance(f)
+    start(f)
     f.until(lambda: f.c.app.state.flow._uncounted, "a try that waits")
     over(f)
     release = busy_planner(f)
@@ -557,7 +585,7 @@ def test_a_persons_start_forgets_a_planner_try_that_was_not_stored(build):
 def test_with_a_plan_a_second_planner_agent_may_take_a_replan(build):
     f = build
     writes_plan(f)
-    advance(f)
+    start(f)
     f.until(lambda: f.approvals("spec"), "spec gate")
     over(f)
     second_planner(f)
@@ -582,7 +610,7 @@ def test_only_a_person_frees_the_planner_turn_they_cut(build, what):
             await hold_open(release)
 
     f.script.on["planner"] = works
-    advance(f)
+    start(f)
     f.until(lambda: turns, "the turn")
     run = state.live_run("demo", "planner")
     f.ok(f.post(f"/runs/{run}/interrupt"), 202)
