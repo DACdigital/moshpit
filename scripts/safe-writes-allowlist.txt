@@ -17,7 +17,7 @@ src/moshpit/flow/deps.py:_run:write: agent-writable, already safe: mkdir of .ven
 src/moshpit/worktree.py:create_own:write: agent-writable, already safe: mkdir of the new task folder; it fails when anything, a link too, is at the name, and the folders above are made with make_dirs_under
 
 # not agent-writable
-src/moshpit/flow/checks.py:_run_cmds:write: not agent-writable: makes the operator's data folder itself; the log in it goes through write_bytes_under
+src/moshpit/flow/checks.py:store_result:write: not agent-writable: makes the operator's data folder itself; the log in it goes through write_bytes_under
 src/moshpit/runs/manager.py:_write_note:write: not agent-writable: makes the operator's data folder itself; the note in it goes through write_bytes_under
 src/moshpit/db.py:init_db:write: not agent-writable: the operator's database folder
 src/moshpit/neutral.py:folder:write: not agent-writable: a folder in the operator's data folder, which no project command may see; lstat then refuses a link, another owner or another mode
