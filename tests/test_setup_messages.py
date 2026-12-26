@@ -5,6 +5,7 @@ import pytest
 import yaml
 
 from moshpit.api import project_detail
+from moshpit.flow import forge_flow
 from moshpit.integrations import review_post
 from tests.forge_helpers import write_token
 from tests.test_forge_startup import child, output
@@ -28,38 +29,72 @@ def setup(conn, data_dir):
     return write
 
 
-def test_a_supervised_project_with_push_and_forge_says_that_it_opens_no_pull_request(setup):
-    assert setup(push=PUSH, forge=FORGE)["pr_note"] == SUPERVISED
-    assert setup("autonomous", push=PUSH, forge=FORGE)["pr_note"] is None
+@pytest.fixture
+def note(setup, conn, data_dir):
+    """The line about pull requests, for a project with these settings and a token file."""
+    write_token(data_dir, "acme", "FAKE-token-value")
+
+    def read(autonomy="supervised", **sections):
+        setup(autonomy, **sections)
+        return forge_flow.supervised_note(conn, dict(conn.execute("SELECT * FROM project").fetchone()))
+    return read
 
 
-@pytest.mark.parametrize("sections", [{}, {"push": PUSH}, {"forge": FORGE}], ids=["nothing", "push", "forge"])
-def test_a_project_not_set_up_for_pull_requests_gets_no_such_note(setup, sections):
-    assert setup(**sections)["pr_note"] is None
+@pytest.mark.parametrize("more", [{}, {"task_branches": True, "branches": ["main", "task/*"]}], ids=["plain", "named"])
+def test_a_supervised_project_that_would_open_pull_requests_says_that_it_does_not(note, more):
+    assert note(push=PUSH | more, forge=FORGE) == SUPERVISED
+    assert note("autonomous", push=PUSH | more, forge=FORGE) is None
 
 
-def test_a_config_that_cannot_be_read_gives_no_such_note(setup, conn, data_dir):
-    setup(push=PUSH, forge=FORGE)
+GITLAB = {"push": PUSH | {"remote": "git@gitlab.com:acme/repo.git"}, "forge": FORGE | {"kind": "gitlab", "host": "gitlab.com"}}
+NO_PROMISE = {
+    "nothing": {}, "no forge": {"push": PUSH}, "no push": {"forge": FORGE}, "gitlab": GITLAB,
+    "push switched off": {"push": PUSH | {"task_branches": False}, "forge": FORGE},
+    "branches without task": {"push": PUSH | {"task_branches": True, "branches": ["main"]}, "forge": FORGE},
+    "branches not a list": {"push": PUSH | {"branches": "task/*"}, "forge": FORGE},
+    "no key": {"push": {"remote": PUSH["remote"], "task_branches": True}, "forge": FORGE},
+    "not approved": {"push": PUSH, "forge": FORGE | {"approved": None}},
+    "no token file": {"push": PUSH, "forge": FORGE | {"token": "other"}},
+}
+
+
+@pytest.mark.parametrize("sections", NO_PROMISE.values(), ids=NO_PROMISE)
+def test_where_autonomous_mode_would_open_none_there_is_no_such_line(note, sections):
+    assert note(**sections) is None
+
+
+def test_a_config_that_cannot_be_read_gives_no_such_line(note, conn, data_dir):
+    note(push=PUSH, forge=FORGE)
     (data_dir / "integrations.yaml").write_text("- not\n- a mapping\n")
-    assert project_detail(conn, "p", data_dir)["pr_note"] is None
+    assert forge_flow.supervised_note(conn, dict(conn.execute("SELECT * FROM project").fetchone())) is None
 
 
 # the built web pages -----------------------------------------------------------------------------------------------
 
-# the real command line, up to the moment the server would listen
-SERVE = "import uvicorn, moshpit\nuvicorn.run = lambda app, **k: print('listening')\nmoshpit.main()\n"
+# the real command line, up to the moment the server would listen; the code repo is a temporary folder
+SERVE = """import pathlib, sys, uvicorn, moshpit, moshpit.api
+moshpit.api.__file__ = str(pathlib.Path(sys.argv.pop(), "src/moshpit/api.py"))
+uvicorn.run = lambda app, **k: print('listening')
+moshpit.main()
+"""
 
 
-def test_serve_says_that_the_web_pages_are_not_built_and_how_to_build_them(tmp_path):
-    dist = tmp_path / "dist"
-    dist.mkdir()
-    env = {"MOSHPIT_UI_DIST": str(dist), "HOME": str(tmp_path)}
-    r = child(SERVE, "serve", "--db", str(tmp_path / "data" / "x.db"), env=env)
+@pytest.mark.parametrize("named", [False, True], ids=["ui/dist", "MOSHPIT_UI_DIST"])
+def test_serve_says_that_there_are_no_web_pages_and_what_to_do(tmp_path, named):
+    dist = tmp_path / "pages" if named else tmp_path / "ui" / "dist"
+    dist.mkdir(parents=True)
+    env = {"HOME": str(tmp_path), **({"MOSHPIT_UI_DIST": str(dist)} if named else {})}
+
+    def serve():
+        return child(SERVE, "serve", "--db", str(tmp_path / "data" / "x.db"), str(tmp_path), env=env)
+    r = serve()
     assert r.returncode == 0 and "listening" in r.stdout, output(r)  # it says so and goes on
-    assert "UI not built" in r.stderr and "npm install && npm run build" in r.stderr and str(dist) in r.stderr
+    assert f"No web pages: {dist} has no index.html." in r.stderr
+    assert ("npm install && npm run build" in r.stderr) is not named  # that builds ui/dist, not a folder of your own
+    assert ("MOSHPIT_UI_DIST" in r.stderr) is named
     (dist / "index.html").write_text("<html></html>")
-    r = child(SERVE, "serve", "--db", str(tmp_path / "data" / "x.db"), env=env)
-    assert "listening" in r.stdout and "UI not built" not in output(r)
+    r = serve()
+    assert "listening" in r.stdout and "No web pages" not in output(r)
 
 
 # the keys of the forge section -------------------------------------------------------------------------------------
