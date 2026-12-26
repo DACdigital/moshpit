@@ -56,3 +56,14 @@ def test_a_person_can_merge_without_the_check_from_the_home_card(browser, base_u
         assert "the agent program is missing" not in page.locator("main.content").inner_text()
     finally:
         ctx.close()
+
+
+def test_a_person_can_merge_without_the_check_from_the_outcome_of_the_item(browser, base_url):
+    ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}/outcomes/R-1", PHONE)
+    try:
+        page.get_by_label("may merge without acceptance tests").fill("no browser on this machine")
+        button = page.get_by_role("button", name="Merge without this check")
+        button.click()
+        button.wait_for(state="detached")  # the page reloads the item: it is waived
+    finally:
+        ctx.close()
