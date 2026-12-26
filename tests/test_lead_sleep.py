@@ -7,7 +7,7 @@ from moshpit.gates import approvals
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN
 from tests.test_approvals import LEAD
-from tests.test_lead_escalation import Runs, world  # noqa: F401  (a fixture)
+from tests.test_lead_escalation import RAISED_AT, Runs, world  # noqa: F401  (a fixture)
 from tests.test_lead_reminders import step
 from tests.test_lead_reminders import world as idle_lead  # noqa: F401  (a fixture)
 from tests.waiting import until_async
@@ -88,3 +88,25 @@ def test_reminders_are_not_counted_twice_over_a_night(idle_lead):  # noqa: F811
     assert step(idle_lead, NIGHT_MIN) == ([], [])  # nothing at once after the night
     assert step(idle_lead, NIGHT_MIN + 5) == ([aid], [])  # the second
     assert step(idle_lead, NIGHT_MIN + 30) == ([], [aid])  # no third: the person decides
+
+
+def test_a_slow_round_of_the_ticker_is_not_a_gap(world):  # noqa: F811
+    class Busy(Runs):
+        def lead_runs(self):
+            if self.calls == 0:
+                world.advance(5)  # the server was awake and at work: a handoff that takes its time
+            return super().lead_runs()
+
+    a = world.ask()
+    runs = Busy([("demo", "A-01.1")])
+    lead = LeadAgent(lambda: runs, world.db_path, world.bus, clock=world.clock, sleep=world.passing)
+
+    async def go():
+        await lead.start()
+        try:
+            await until_async(lambda: world.row(a["id"])["mode"] == "human", "the person to get the question")
+            return world.clock()
+        finally:
+            await lead.stop()
+
+    assert asyncio.run(go()) - RAISED_AT < (DEFAULT_ANSWER_TIMEOUT_MIN + 5) * 60
