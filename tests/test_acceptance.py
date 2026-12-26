@@ -791,7 +791,8 @@ def run_cases(tmp_path, ids, cases, **spec):
     (["S1", "S1-2"], "test_s1_2_adds", "S1-2"),
     (["login", "login-fails"], "test_login_fails", "login-fails"),
     (["S1", "S2"], "test_s2_x[test_s1]", "S2"),
-], ids=["a longer id", "a longer word id", "an id in the parameter"])
+    (["S1", "S2"], "test_total[test_s1]", None),
+], ids=["a longer id", "a longer word id", "an id in the parameter", "an id only in the parameter"])
 def test_one_test_counts_for_one_scenario(tmp_path, ids, name, passed):
     out, outcomes = run_cases(tmp_path, ids, {name: False})
     assert not out["ok"] and outcomes == {i: "pass" if i == passed else "fail" for i in ids}
