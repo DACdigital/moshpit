@@ -1101,11 +1101,24 @@ class FlowService:
             parts += ["", extra]
         return "\n".join(parts)
 
+    def _unreadable_screens(self, c, pid: str, version: int) -> str | None:
+        """Why no designer can work on this version: it could save no screen into a list that cannot be read."""
+        try:
+            design.read_screens_strict(self.project(c, pid)["repo_path"], version)
+        except ReadError:
+            first = "reject the design approval in Approvals, then " if design.gated(c, pid, version) else ""
+            return (f"the list of screens, .moshpit/design/v{version}/screens.yaml, cannot be read: "
+                    f"{first}fix or remove that file and start again")
+        return None
+
     def design_start_refused(self, c, pid: str) -> str | None:
         """Why a start of the latest design version is refused, in words for the page. None: it is taken."""
         v = design.current_version(c, pid)
         if not v:
             return None
+        busy = self.get_mgr().role_busy(pid, "designer", or_idle=True)
+        if not busy and (why := self._unreadable_screens(c, pid, v)):
+            return why
         gated = design.gated(c, pid, v)
         if not design.read_screens(self.project(c, pid)["repo_path"], v):
             if gated:  # nothing to keep and no pin to put: the gate is the way out
@@ -1127,6 +1140,10 @@ class FlowService:
             v = design.current_version(c, pid)
             if v and self.get_mgr().role_ending(pid, "designer"):
                 raise GateError(409, "DESIGN_STARTED", "the designer's last run is just ending; try again in a moment")
+            # its own code: DESIGN_STARTED means "wait" to the autonomous flow, and this does not pass by itself
+            busy = self.get_mgr().role_busy(pid, "designer", or_idle=True)
+            if v and not busy and (why := self._unreadable_screens(c, pid, v)):
+                raise GateError(422, "UNSAFE_DESIGN_PATH", why)
             if why := self.design_start_refused(c, pid):
                 raise GateError(409, "DESIGN_STARTED", why)
             design._ensure_row(c, pid, v or 1)
@@ -1354,6 +1371,8 @@ class FlowService:
             cur = design.current_version(c, pid)
             if not cur:
                 raise GateError(409, "NO_DESIGN", "there is no design version yet")
+            if why := self._unreadable_screens(c, pid, cur):  # the new version is a copy of this one
+                raise GateError(422, "UNSAFE_DESIGN_PATH", why)
             open_c = design.list_comments(c, pid, cur, "open")
             if not open_c and not (note or "").strip():
                 raise GateError(422, "NO_FEEDBACK", "pin at least one open comment or give a note")
