@@ -228,10 +228,11 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return await guarded(tools.brief_amend, args["source_id"], args["section"], args["text"])
 
         @tool("moshpit_replan",
-              "Lead only: start the planner to change the roadmap for a proposal the PO accepted. The note says what "
-              "to change.", {"proposal_id": str, "note": str})
+              "Lead only: start the planner to change the roadmap for a proposal the PO accepted or for a person's "
+              "answer that changes the plan (once for each answer). The note says what to change and names the items.",
+              {"source_id": str, "note": str})
         async def replan(args):
-            return await guarded(tools.replan, args["proposal_id"], args["note"])
+            return await guarded(tools.replan, args["source_id"], args["note"])
 
         @tool("moshpit_proposal_applied", "Lead only: mark an accepted proposal as applied, with a short note.",
               {"proposal_id": str, "note": str})

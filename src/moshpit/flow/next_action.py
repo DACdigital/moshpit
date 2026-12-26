@@ -9,8 +9,8 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
-                          stall)
+from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, replan,
+                          retry, stall)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -310,6 +310,12 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        + (f" {len(drafts) - 1} more draft spec(s) block tasks." if len(drafts) > 1 else ""),
                        "spec-review", "Review spec", d["blocked"])
             a["item"] = d["item"]
+            return a, w
+        if not busy and planned() and (open_ := [x for x in replan.for_answers(conn, pid) if x["state"] == replan.ENDED]):
+            a, w = act("stuck", "The plan does not follow your answer", f"The planner wrote no plan after your answer to "
+                       f"{', '.join(x['approval'] for x in open_)}. The tasks of {', '.join(sorted({i for x in open_ for i in x['items']}))}"
+                       " wait. Start planning: the planner gets the answer again.", "home", "Start planning")
+            a["replan"] = True
             return a, w
         ready_rows = [dict(r) for r in conn.execute("SELECT id, item_id, worktree_path FROM task WHERE project_id = ?"
                                                     " AND status = 'ready'", (pid,))]

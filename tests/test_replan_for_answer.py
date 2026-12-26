@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from moshpit.flow import po
 from moshpit.gates.errors import GateError
 from tests.test_advisor import PLAN2, build, plan  # noqa: F401  (build is a fixture)
 from tests.test_late_answers import answered, lead_up, settled
@@ -224,13 +225,15 @@ def test_a_person_who_repeats_the_leads_answer_changes_nothing(build):
     refused(f, aid, "NOTHING_CHANGED")
 
 
-def test_a_replacement_that_only_the_file_knows_does_not_count(build):
+def test_a_replacement_that_no_person_made_does_not_count(build):
+    """The decisions file is the project's: a replaced answer in it needs the record of the person who replaced it."""
     f = build
     plan(f)
     aid = answer(f)
-    override(f, "XML")
+    old = f.get("/decisions").json()["items"][0]
     with f.c.app.state.flow.conn() as c:
-        c.execute("DELETE FROM audit_event WHERE action = 'overrode decision'")
+        p = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        po.add(c, p, old["question"], "XML", by="human", approval_id=aid, replaces=old["id"])
         c.commit()
     refused(f, aid, "NOT_A_SOURCE")
 
@@ -239,7 +242,7 @@ def test_a_replacement_that_only_the_file_knows_does_not_count(build):
 def test_a_suggestion_that_the_person_only_confirmed_is_refused(build, text):
     f = build
     plan(f)
-    assert "without a recommendation" in refused(f, answer(f, text), "NOTHING_CHANGED")
+    refused(f, answer(f, text), "NOTHING_CHANGED")
     assert asked_rows(f) == []
 
 

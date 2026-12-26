@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from moshpit import audit, commands, db, models, seat, stops
-from moshpit.flow import plan
+from moshpit.flow import plan, replan
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
 
@@ -323,6 +323,7 @@ class Dispatcher:
             started, waiting = [], [r for r in plan_ if r["reason"]]
             with self.flow.conn() as c:  # once per pass: the state covers every item
                 replanning = self.flow.replan_state(c, pid)
+                answers = {i: x for x in replan.for_answers(c, pid) for i in x["items"]}
             for row in plan_:
                 if not row["agent_id"]:
                     continue
@@ -333,6 +334,11 @@ class Dispatcher:
                     continue
                 if replanning and still["item_id"] in replanning["items"]:  # the planner is about to rewrite it
                     row["reason"] = f"its item is being replanned for {replanning['proposal']}"
+                    waiting.append(row)
+                    continue
+                if x := answers.get(still["item_id"]):
+                    row["reason"] = f"its item is being replanned for {x['approval']}" + (
+                        ": the planner ended without a plan" if x["state"] == replan.ENDED else "")
                     waiting.append(row)
                     continue
                 try:
