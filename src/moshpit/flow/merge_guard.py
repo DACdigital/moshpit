@@ -278,9 +278,10 @@ def since_review(repo: Path | str, main_sha: str, reviewed: str | None, head: st
         return {"since_review": {"unknown": True, "reviewed": reviewed}}
     if not changes and not merged.conflict:
         return {}
+    solved = display_keys(merged.files) if merged.conflict else []
     # git can leave one side of a conflict in place, without marks: whoever took that side has decided it all the same
-    return {"since_review": {"files": _names(changes) or display_keys(merged.files), "diff": diff, "cut": cut,
-                             "hidden": hidden, "reviewed": reviewed}}
+    return {"since_review": {"files": list(dict.fromkeys(_names(changes) + solved)), "diff": diff, "cut": cut,
+                             "hidden": hidden, "solved": solved, "reviewed": reviewed}}
 
 
 def same_in(repo: Path | str, commit: str, changes: list[Change]) -> list[Change]:

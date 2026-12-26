@@ -19,9 +19,11 @@ CHANGES = {"files": ["src/late.py"], "diff": "diff --git a/src/late.py b/src/lat
 @pytest.mark.parametrize("since, shown, absent", [
     (CHANGES, ["Changed since the review: src/late.py", "a line from after the review", "Not shown in full: src/long.py"],
      "could not be worked out"),
+    ({"files": ["src/a.py"], "diff": "", "cut": [], "hidden": [], "solved": ["src/a.py"], "reviewed": "a" * 40},
+     ["Changed since the review: src/a.py", "A conflict with main was solved by hand: src/a.py"], "Changes since the review"),
     ({"unknown": True, "reviewed": None}, ["What changed since the review could not be worked out"], "Changes since the review"),
     (None, [], "since the review"),
-], ids=["changes", "unknown", "nothing"])
+], ids=["changes", "solved", "unknown", "nothing"])
 def test_the_card_shows_what_changed_since_the_review(browser, app_url, tmp_path, width, since, shown, absent):  # noqa: F811
     base_url, _ = app_url
     conn = db.connect(tmp_path / "m.db")
