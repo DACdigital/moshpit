@@ -3324,6 +3324,7 @@ class FlowService:
         rows = [approvals.get(c, pid, r["id"]) for r in c.execute(
             "SELECT id FROM approval WHERE project_id = ? AND gate IN ('question','proposal')"
             " ORDER BY status != 'open', rowid DESC LIMIT 200", (pid,))]
+        approvals.mark_gone(c, pid, rows)
         return {"questions": [a for a in rows if a["gate"] == "question"],
                 "proposals": [a for a in rows if a["gate"] == "proposal"],
                 "decisions": self.decisions_view(c, pid, p["repo_path"]),

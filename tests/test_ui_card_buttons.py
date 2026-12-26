@@ -24,6 +24,7 @@ READINGS = {"normal": NORMAL, "stale": NORMAL | {"stale": True, "age_s": 4000, "
             "missing": None}
 BUTTONS = ("Approve", "Reject", "Withdraw")
 TITLE_FONT = "**/Barlow-Bold.ttf"  # the font of the card's title
+DISPLAY_FONT = "**/MetalMania-Regular.ttf"  # the font of the headings
 # The page's own limit on the wait for a font runs when the test says so, not by the clock.
 HOLD_FONT_LIMIT = """
     const later = window.setTimeout.bind(window)
@@ -129,7 +130,7 @@ def test_a_person_can_see_the_approvals_when_an_answer_never_comes(browser, serv
         close_page(page)
 
 
-def _wide_fallback(route):
+def wide_fallback(route):
     """The app's stylesheet with a much wider font than Barlow as the fallback, the same on every computer."""
     css = route.fetch().text()
     assert "system-ui" in css
@@ -140,7 +141,7 @@ def _open_with_font(browser, url, pattern, on_font):
     """The Approvals screen on a phone with every other answer in; `on_font(route)` handles the font at `pattern`."""
     page = browser.new_page(viewport=SIZES["phone"])
     page.add_init_script(HOLD_FONT_LIMIT)
-    page.route("**/assets/*.css", _wide_fallback)
+    page.route("**/assets/*.css", wide_fallback)
     page.route(pattern, on_font)
     held = _open_holding(page, url, DRAWN)
     for name in DRAWN:
@@ -191,10 +192,11 @@ def test_the_buttons_show_when_the_title_font_fails(browser, served):  # noqa: F
 
 
 @pytest.mark.parametrize("way", ["limit", "button"])
-def test_a_title_font_that_never_answers_does_not_hide_the_buttons(browser, served, way):  # noqa: F811
+@pytest.mark.parametrize("face", [TITLE_FONT, DISPLAY_FONT], ids=["title", "heading"])
+def test_a_font_that_never_answers_does_not_hide_the_buttons(browser, served, face, way):  # noqa: F811
     url, _ = served
     font = []
-    page = _open_with_font(browser, url, TITLE_FONT, font.append)
+    page = _open_with_font(browser, url, face, font.append)
     try:
         way_out = page.get_by_role("button", name="Show approvals now")
         way_out.wait_for()
