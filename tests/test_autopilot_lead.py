@@ -9,6 +9,7 @@ from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
 from tests.flow_env import _lead_script
 from tests.test_autopilot_crew import reminded, silent, step
+from tests.test_autopilot_crew import only_the_tests_steps  # noqa: F401  (autouse: no callers of moshpit's own)
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gave_up, nothing_on_its_way, switch_on,  # noqa: F401
                                             talk, turn_down, write)
 
