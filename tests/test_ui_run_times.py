@@ -360,6 +360,7 @@ def test_a_held_run_shows_its_state_instead_of_a_working_warning(run_server, bro
         assert "warn" not in (now.get_attribute("class") or ""), f"a {state} run gets no amber warning"
         assert "Stuck on something long" in (now.text_content() or ""), "the last step is still shown"
     finally:
+        close_page(page)
         ctx.close()
 
 
