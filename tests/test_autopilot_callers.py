@@ -1,6 +1,7 @@
 """Who makes the autonomous flow go on: a run end, a start that failed, the server start and the dispatcher's tick."""
 
 import asyncio
+from functools import partial
 import threading
 
 import pytest
@@ -9,7 +10,7 @@ from moshpit.gates import approvals
 from moshpit.workers.base import AuthStatus
 from tests.autopilot_world import SWITCH
 from tests.flow_env import make_api
-from tests.test_autopilot_advance import (autonomous, busy_designer, designers, draws, flow, gates,  # noqa: F401
+from tests.test_autopilot_advance import (advance, autonomous, busy_designer, designers, draws, flow, gates,  # noqa: F401
                                           goes_on, rows, stop_designer, told)
 from tests.test_autopilot_failed_runs import crashes, gave_up
 from tests.test_autopilot_no_run import sql_now
@@ -477,7 +478,7 @@ def cut_rows(f):
 
 def cuts(f, run, how):
     mgr = f.c.app.state.runs
-    f.c.portal.call(*((mgr.interrupt, "demo", run) if how == "interrupt" else (mgr.redirect, "demo", run, "stop that")))
+    f.c.portal.call(*((mgr.interrupt, "demo", run) if how == "interrupt" else (partial(mgr.redirect, person=True), "demo", run, "stop that")))
 
 
 @pytest.mark.parametrize("how", ["interrupt", "redirect"])
@@ -549,7 +550,7 @@ def test_of_two_cuts_at_once_one_that_works_is_enough(goes_on, monkeypatch, ends
             m.setattr(mgr.adapter, "interrupt", on_its_way)
             calls = []
             for one in (lambda: mgr.interrupt("demo", run),
-                        lambda: mgr.interrupt("demo", run) if how == "interrupt" else mgr.redirect("demo", run, "stop that")):
+                        lambda: mgr.interrupt("demo", run) if how == "interrupt" else mgr.redirect("demo", run, "stop that", person=True)):
                 calls.append(asyncio.create_task(one()))
                 while len(doors) < len(calls):
                     await asyncio.sleep(0)
@@ -626,6 +627,20 @@ def test_a_persons_request_for_changes_takes_back_their_cut(goes_on):
     assert gates(f) == []
     f.ok(f.post("/design/request-changes", {"note": "bigger"}), 201)
     f.until(lambda: gates(f), "the design gate of the next version")
+
+
+def test_a_list_question_holds_nothing(goes_on):
+    f = goes_on
+
+    async def goes_ahead(client, text, tools):
+        await tools.ask_batch([{"question": "Which grid?", "why": "w", "suggested_answer": "a", "kind": "how"}])
+        await draws(client, text, tools)
+        await tools.done("drawn", [])
+    f.script.on["designer"] = goes_ahead
+    go_on(f)
+    f.until(lambda: gates(f), "the design gate")
+    assert f.sql("SELECT status FROM approval WHERE gate = 'stuck'")[0]["status"] == "open"
+    assert tries(f) == [] and designers(f) == 1
 
 
 def test_a_question_that_another_role_asked_first_holds_the_designer_too(goes_on):

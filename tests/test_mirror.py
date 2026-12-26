@@ -14,6 +14,7 @@ import pytest
 
 from moshpit import gitsafe, mirror, mirror_remote, sandbox
 from moshpit.flow.gitio import REPO_LOCK
+from tests.open_files import nothing_new_left_open
 from tests.test_mirror_remote import KEY_LINE
 from tests.waiting import until
 
@@ -395,11 +396,10 @@ def test_a_lock_file_that_is_a_pipe_is_refused(made, data):
 
 
 def test_the_locks_leave_no_open_file_behind(made, data):
-    before = len(os.listdir("/proc/self/fd"))
-    for _ in range(5):
-        with mirror.opened(data, PID, MAIN):
-            pass
-    assert len(os.listdir("/proc/self/fd")) == before
+    with nothing_new_left_open():
+        for _ in range(5):
+            with mirror.opened(data, PID, MAIN):
+                pass
 
 
 def test_a_repo_beside_the_data_dir_is_fine(data, tmp_path):

@@ -118,7 +118,8 @@ def token_ok(header: str | None, token: str) -> bool:
 
 
 class _BearerGuard:
-    """ASGI wrapper: 401 unless the request has the token, then the MCP app."""
+    """ASGI wrapper: 401 unless the request has the token, then the MCP app. Everything a request does is marked as
+    the caller's (`audit.outside`): no tool can forget it."""
 
     def __init__(self, inner, token: str):
         self.inner, self.token = inner, token
@@ -130,13 +131,18 @@ class _BearerGuard:
                 res = JSONResponse({"error": {"code": "UNAUTHORIZED", "message": "a valid bearer token is required"}},
                                    status_code=401, headers={"WWW-Authenticate": "Bearer"})
                 return await res(scope, receive, send)
+            with audit.outside(caller_name(headers.get("x-moshpit-caller", ""))):
+                return await self.inner(scope, receive, send)
         await self.inner(scope, receive, send)
 
 
 # helpers ---------------------------------------------------------------------------------------
 
 def caller_of(ctx: Context) -> str:
-    raw = (ctx.headers or {}).get("x-moshpit-caller", "")
+    return caller_name((ctx.headers or {}).get("x-moshpit-caller", ""))
+
+
+def caller_name(raw: str) -> str:
     name = re.sub(r"[\x00-\x1f\x7f]", " ", raw).strip()[:MAX_CALLER]
     return name or DEFAULT_CALLER
 
@@ -224,7 +230,7 @@ def install(app: FastAPI) -> MCPServer:
     @tool
     async def discovery_post(ctx: Context, project_id: str, text: str, to: str | None = None) -> dict:
         """Post a message to the Discovery chat. `to`: analyst, architect or both (default both)."""
-        out = await flow().discovery_message(project_id, text, to)
+        out = await flow().discovery_message(project_id, text, to, by=("mcp", caller_of(ctx)))
         record(ctx, "discovery_post", project_id, text=text, to=to)
         return out
 
