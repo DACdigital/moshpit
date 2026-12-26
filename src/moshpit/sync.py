@@ -296,10 +296,8 @@ def _offer_command(conn: sqlite3.Connection, pid: str, name: str, text: str, sou
 def _commands_at(repo: str, commit: str) -> dict[str, tuple[str, str]]:
     """What the files of `commit` offer. The working tree is never read. Raises LoadError."""
     def show(path: str) -> str:
-        r = git(repo, "show", f"{commit}:{path}", check=False)
-        if r.returncode != 0:
-            raise LoadError([f"{path}: not in the commit"])
-        return r.stdout
+        # a file the commit lacks reads as empty text, which the parser refuses
+        return git(repo, "show", f"{commit}:{path}", check=False).stdout
 
     try:
         project = project_from_text(show(PROJECT_FILE))
@@ -321,7 +319,7 @@ def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after:
         try:
             new = _commands_at(repo, after)
         except LoadError as e:
-            _name_unread(conn, pid, after, "; ".join(e.problems))
+            _name_unread(conn, pid, after, e)
             return
         try:
             old = _commands_at(repo, before)
@@ -335,7 +333,7 @@ def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after:
         try:
             new = _commands_at(repo, head)
         except LoadError as e:
-            _name_unread(conn, pid, head, "; ".join(e.problems))
+            _name_unread(conn, pid, head, e)
             conn.rollback()
             return
         for name in sorted(changed):
@@ -350,12 +348,15 @@ def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after:
         log.warning("the commands of project %s were not read again", pid, exc_info=True)
 
 
-def _name_unread(conn: sqlite3.Connection, pid: str, commit: str, why: str) -> None:
+def _name_unread(conn: sqlite3.Connection, pid: str, commit: str, error: LoadError) -> None:
+    """One audit row per broken text. It names the files only: a parser's message quotes their lines."""
+    digest = hashlib.sha256("\n".join(error.problems).encode("utf-8", "surrogatepass")).hexdigest()
+    files = ", ".join(sorted({p.split(":", 1)[0] for p in error.problems}))
     last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'commands not read'"
                         " ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
-    if last and json.loads(last["detail"]).get("reason") == why:
+    if last and json.loads(last["detail"]).get("sha256") == digest:
         return
-    audit.record(conn, pid, "commands not read", "project", pid, {"commit": commit, "reason": why},
+    audit.record(conn, pid, "commands not read", "project", pid, {"commit": commit, "files": files, "sha256": digest},
                  actor_type="moshpit", actor_id="sync")
     conn.commit()
 

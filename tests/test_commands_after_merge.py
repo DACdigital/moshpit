@@ -186,6 +186,7 @@ def test_a_broken_project_file_on_main_changes_nothing_and_is_named_once(build_f
     reread(f, before, after)
     assert offered(f) == {} and in_force(f) == ["python3", "check.py"]
     assert len(refused(f)) == 1 and str(f.repo) not in refused(f)[0]["detail"]
+    assert "project.yaml" in refused(f)[0]["detail"] and "test_command" not in refused(f)[0]["detail"]  # no file text
     reread(f, *on_main(f, PROJECT, good.replace(OLD, "test_command: python3 -m unittest")))  # repaired
     assert offered(f) == {"test": "python3 -m unittest"}
 
@@ -211,10 +212,14 @@ def test_files_that_cannot_be_read_on_main_are_named_and_change_nothing(build_fl
     assert offered(f) == {} and in_force(f) == ["python3", "check.py"] and len(refused(f)) == 1
 
 
-def test_a_read_that_cannot_run_does_not_fail_the_merge(build_flow, tmp_path):
+def test_a_read_that_cannot_finish_does_not_fail_the_merge(build_flow):
     f = build_flow
-    with f.c.app.state.flow.conn() as c:
-        sync.reread_commands(c, {"id": "demo", "repo_path": str(tmp_path / "gone")}, "a", "b")
+    moved = say(f, "python3 one.py")
+    with f.c.app.state.flow.conn() as c:  # main has been renamed meanwhile: its head cannot be read
+        sync.reread_commands(c, {"id": "demo", "repo_path": str(f.repo), "main_branch": "gone"}, *moved)
+    with f.c.app.state.flow.conn() as c:  # no write lock was left behind
+        c.execute("BEGIN IMMEDIATE")
+        c.rollback()
     assert offered(f) == {}
 
 
