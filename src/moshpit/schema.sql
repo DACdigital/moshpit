@@ -158,6 +158,7 @@ CREATE TABLE IF NOT EXISTS task (
   forge_state TEXT,
   forge_error TEXT,
   forge_claimed_at TEXT,
+  place INTEGER,  -- where an open task stands in the one order, 1 at the top; NULL: last (schema 38)
   PRIMARY KEY (project_id, id)
 );
 
