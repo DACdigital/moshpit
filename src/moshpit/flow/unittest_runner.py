@@ -53,13 +53,18 @@ class Recorder(unittest.TextTestResult):
         super().__init__(*args, **kwargs)
         self.cases: dict[str, dict[str, str]] = {}
 
-    def record(self, test: Any, outcome: str, message: str = "", trace: str = "") -> None:
+    def record(self, test: Any, outcome: str, message: str = "", trace: str = "") -> dict[str, str]:
         whole = getattr(test, "test_case", test)  # a subTest counts for its test
         case = self.cases.setdefault(whole.id(), {"name": getattr(whole, "_testMethodName", whole.id()),
-                                                  "outcome": "pass", "message": "", "trace": ""})
+                                                  "outcome": "pass", "message": "", "trace": "", "label": "",
+                                                  "sizes": ""})
         if RANK[outcome] > RANK[case["outcome"]]:
-            label = test.id()[len(whole.id()):] if outcome in ("failure", "error") else ""  # which subTest
-            case.update(outcome=outcome, message=message, trace=trace, name=case["name"] + label)
+            label = ""
+            if outcome in ("failure", "error"):  # which subTest
+                size = getattr(test, "params", {}).get("viewport")
+                label = f"[{size}]" if size else test.id()[len(whole.id()):]
+            case.update(outcome=outcome, message=message, trace=trace, label=label)
+        return case
 
     def failed(self, test: Any, err: Any) -> None:
         # None for the stand-in unittest reports a class or module setup error with.
@@ -90,6 +95,10 @@ class Recorder(unittest.TextTestResult):
         super().addSubTest(test, subtest, err)
         if err:
             self.failed(subtest, err)
+            return
+        case = self.record(subtest, "pass")
+        if size := subtest.params.get("viewport"):
+            case["sizes"] += f" {size}"
 
     def addSkip(self, test: Any, reason: str) -> None:
         super().addSkip(test, reason)
@@ -107,7 +116,9 @@ class Recorder(unittest.TextTestResult):
 def write(cases: list[dict[str, str]], path: str) -> None:
     suite = ET.Element("testsuite", name="unittest", tests=str(len(cases)))
     for case in cases:
-        element = ET.SubElement(suite, "testcase", name=_clean(case["name"], MAX_NAME))
+        # moshpit reads the screen sizes from the [..] of a name: those that passed, or the one that failed.
+        sizes = f"[{case['sizes'].strip()}]" if case["outcome"] == "pass" and case["sizes"] else case["label"]
+        element = ET.SubElement(suite, "testcase", name=_clean(case["name"] + sizes, MAX_NAME))
         if case["outcome"] != "pass":
             child = ET.SubElement(element, case["outcome"], message=_clean(case["message"], MAX_MESSAGE))
             child.text = _clean(case["trace"], MAX_TRACE)
