@@ -334,8 +334,9 @@ def test_an_approval_that_is_faster_than_the_step_that_started_it_waits_for_the_
         run = await start(*args, **kw)
         if "Review task" in str(args):
             for _ in range(300):  # long enough for a gate that does not wait
-                if build_flow.approvals("merge"):
-                    break
+                with flow.conn() as c:
+                    if c.execute("SELECT 1 FROM approval WHERE gate = 'merge'").fetchone():
+                        break
                 await asyncio.sleep(0.01)
         return run
 
