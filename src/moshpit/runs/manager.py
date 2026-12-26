@@ -55,6 +55,7 @@ from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, may_commit, set
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
+RESUME_STEP_S = 60.0  # a wait for a usage reset looks at the clock this often
 HANDOFF_PROMPT = (
     "Your context is getting full. Write a handoff note for a fresh session of you and save it "
     "with moshpit_handoff. Include: goal, what is done, current state of the code and tests, "
@@ -1646,7 +1647,8 @@ class RunManager:
             return
 
         async def wake() -> None:
-            await self._sleep(max(0.0, min(resets) - self._clock()) + 1)
+            due = max(min(resets), self._clock()) + 1
+            await self._sleep_until(lambda: due)
             self._timers.pop("drain", None)
             await self._drain()
 
@@ -2445,11 +2447,24 @@ class RunManager:
         for lv in runs:
             self._event(lv, None, kind, payload)
 
+    async def _sleep_until(self, end: Callable[[], float | None]) -> None:
+        """Until the time `end` gives, or until it gives None. In short steps that read the clock again: a sleep stands
+        still while the computer sleeps. The time slept counts too, so a clock set back does not stretch the wait."""
+        start, slept = self._clock(), 0.0
+        while (at := end()) is not None:
+            left = min(at - self._clock(), at - start - slept)
+            if left <= 0:
+                return
+            step = min(left, RESUME_STEP_S)
+            await self._sleep(step)
+            slept += step
+
     async def _resume_seat(self, seat_key: str) -> None:
         seat = self.seats[seat_key]
         backoff = min(self.backoff_cap_s, self.backoff_base_s * 2 ** (seat["fails"] - 1))
-        wait = max(0.0, seat["paused_until"] - self._clock()) + backoff * self._jitter(0.5, 1.0)
-        await self._sleep(wait)
+        start, extra = self._clock(), backoff * self._jitter(0.5, 1.0)
+        await self._sleep_until(  # `paused_until` is read at every step: it may move or be cleared
+            lambda: None if seat["paused_until"] is None else max(seat["paused_until"], start) + extra)
         seat["paused_until"] = None
         seat["windows"] = {}  # the old readings are stale after the reset
         seat.pop("last_seen", None)
