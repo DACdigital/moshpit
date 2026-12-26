@@ -1,6 +1,7 @@
 """An autonomous project that starts empty, with no test command anywhere, gets to a merged task with one step of a
 person: accepting the test command the architect named in Discovery."""
 
+import asyncio
 import re
 
 import pytest
@@ -9,6 +10,7 @@ from moshpit import commands, stops
 from moshpit.commands import ARCHITECT
 from moshpit.gates import tasks
 from moshpit.flow import retry
+from moshpit.integrations import config
 from moshpit.template import write_template
 from tests.conftest import run_git
 from tests.flow_env import (ARCH, ESTIMATE, GOOD_ADD, PLAN, _analyst_script, _designer_script, builder, make_api)
@@ -151,6 +153,28 @@ def test_a_task_the_person_stopped_is_not_started_by_the_accept(empty):
     f.ok(accept(f))
     f.until(lambda: f.sql("SELECT step FROM held_step WHERE step = 'retry_after_accept'"), "the kept step")
     assert untouched(f)
+
+
+def test_the_accept_runs_nothing_while_a_push_key_cannot_be_told(empty):
+    f = empty
+    stuck(f)
+    flow = f.c.app.state.flow
+    settings = f.c.app.state.runs.data_dir / config.FILE
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        await asyncio.sleep(0.05)
+
+    flow.get_mgr()._sleep = sleep
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text("other: {push: oops}\n")
+    f.ok(accept(f))
+    f.until(lambda: actions(f, "review retried") and waits, "the retried step that waits for the key")
+    assert reviews(f) == []
+    assert f.sql("SELECT status FROM task WHERE id = 'T-1'")[0]["status"] == "review"
+    settings.write_text("other: {push: {}}\n")
+    merged(f)
 
 
 def back_in_review(c) -> None:
