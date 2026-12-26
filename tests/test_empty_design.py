@@ -28,7 +28,8 @@ def blocked_run(f):
 
 
 @pytest.mark.parametrize("autonomy", ["supervised", "autonomous"])
-def test_a_done_run_that_saved_no_screen_leaves_a_start(flow, autonomy):
+def test_a_done_run_that_saved_no_screen_leaves_a_start(flow, autonomy, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)  # with it on, moshpit starts the designer again itself
     f = flow
     if autonomy == "autonomous":
         autonomous(f)
@@ -89,9 +90,10 @@ def saves_nothing(f, how):
 
 
 @pytest.mark.parametrize("how", ["in a turn", "rate limit pause", "open ask", "idle"])
-def test_no_start_is_offered_while_a_designer_run_is_there(flow, how):
+def test_no_start_is_offered_while_a_designer_run_is_there(flow, how, monkeypatch):
     f = flow
     if how == "open ask":
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
         autonomous(f)  # the question goes to the lead; a person's own would put its card first
     run, release = saves_nothing(f, how)
     try:
@@ -104,7 +106,8 @@ def test_no_start_is_offered_while_a_designer_run_is_there(flow, how):
         if how == "idle":
             assert card["title"] == "The designer saved no screen"
         elif how != "in a turn":
-            assert (card["kind"], card["title"]) == ("wait", "The designer is waiting"), card
+            title = "The lead is deciding" if how == "open ask" else "The designer is waiting"
+            assert (card["kind"], card["title"]) == ("wait", title), card
     finally:
         release.set()
     stop(f, run)
@@ -113,7 +116,8 @@ def test_no_start_is_offered_while_a_designer_run_is_there(flow, how):
 
 
 @pytest.mark.parametrize("who", ["the person", "the lead"])
-def test_a_version_emptied_after_its_gate_was_raised_is_not_approved(flow, who):
+def test_a_version_emptied_after_its_gate_was_raised_is_not_approved(flow, who, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)  # with it on, moshpit stops the run and goes on itself
     f = flow
     autonomous(f)
     f.script.on["designer"] = draws
