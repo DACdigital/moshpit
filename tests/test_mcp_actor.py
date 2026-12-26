@@ -93,8 +93,11 @@ def test_the_caller_name_is_cleaned_in_every_row(mc):  # noqa: F811
     f = mc[0]
     before = newest(f)
     Mcp(f, caller="bot\t" + "x" * 500).ok("add_sources", project_id="demo", text_sources=["one"])
-    names = {r["actor_id"] for r in rows(f, before) if r["actor_type"] == "mcp"}
-    assert len(names) == 1 and (name := names.pop()).startswith("bot x") and len(name) == 80
+    made = rows(f, before)
+    names = {(r["actor_type"], r["actor_id"]) for r in made}
+    assert len(made) > 1 and len(names) == 1
+    kind, name = names.pop()
+    assert kind == "mcp" and name.startswith("bot x") and len(name) == 80
 
 
 def test_a_persons_own_call_stays_a_persons(mc):  # noqa: F811
