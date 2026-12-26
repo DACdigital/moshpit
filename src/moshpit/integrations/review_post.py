@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 
 NOTE_ACTION = "review posting"
-NOTE_OFF = "review posting is off: no forge token configured"
+NOTE_OFF = "review posting is off: no forge token that can be used. See forge.token in integrations.yaml and its token file"
 
 
 def _last_note(conn: sqlite3.Connection, pid: str) -> dict:

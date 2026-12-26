@@ -115,7 +115,8 @@ def test_where_no_pull_request_is_wanted_nothing_is_called_or_shown(p, change):
 
 MISSING = {
     "no forge section": (None, "a forge section in integrations.yaml"),
-    "not approved": ({**FORGE, "approved": None}, "approved: {by, at}"),
+    "not approved": ({**FORGE, "approved": None}, "Missing: approved: {by, at} in the forge section"),
+    "no token key": ({k: v for k, v in FORGE.items() if k != "token"}, "forge.token is missing"),
     "no token file": ({**FORGE, "token": "other"}, "the token file is missing"),
 }
 
