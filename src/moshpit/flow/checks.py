@@ -176,14 +176,16 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
             git("merge", "--abort", cwd=wt)
             return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
-        for extra in (acceptance_spec or {}).get("extra") or []:  # finished tasks of the same item: one whole feature
-            extra = branch_sha(repo, extra)
+        tests = (acceptance_spec or {}).get("tests")  # the reviewed, unmerged branch of the test task
+        extras = [branch_sha(repo, b) for b in (acceptance_spec or {}).get("extra") or []]  # finished tasks of the item
+        for extra in extras + ([tests["commit"]] if tests else []):
             r = git("-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "--no-edit",
                     extra, cwd=wt)
             if r.returncode != 0:
                 files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
                 git("merge", "--abort", cwd=wt)
-                return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+                return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:],
+                        **({"tests_conflict": True} if tests and extra == tests["commit"] else {})}
         merged = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # now, before any project command runs in `wt`
         text = ""
         if test:

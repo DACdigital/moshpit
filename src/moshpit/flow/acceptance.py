@@ -4,6 +4,7 @@ Flow per roadmap item, after its spec is approved: the po-agent writes Given/Whe
 (moshpit_scenarios_write) -> a `spec` gate with payload {kind: "scenarios", item_id, path, uncovered, ...}
 -> on approval a test task for the test-agent (owns tests/acceptance/<item>) -> the merge check of the item's
 builder tasks runs the acceptance tests and keeps evidence per scenario.
+While the test task is in review with an approved commit, that check takes its branch in, and the code merges first.
 
 project.yaml: `acceptance: false` switches the flow off; `acceptance_command` offers a command, which runs only after
 the operator accepted it (moshpit.commands). Without one, moshpit's own DEFAULT_COMMAND runs. Placeholders: {item},
@@ -38,6 +39,7 @@ from urllib.parse import quote
 import yaml
 
 from moshpit import audit, commands, db, gitsafe, sandbox, stops
+from moshpit.flow import hygiene
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import (
@@ -58,6 +60,8 @@ MAX_RESULTS_BYTES = 5_000_000
 MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
 DEFAULT_COMMAND = ["python3", "-m", "pytest", "tests/acceptance/{item}", "-q", "--junitxml={results}"]
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
+STEERS_RE = re.compile(r"(tests/)?(conftest\.py|\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg|pyproject\.toml)"
+                       r"|pytest\.py|pytest/__(init|main)__\.py")
 WRITERS = ("po-agent", "test-agent")
 PO_WAITS = "po-agent waits for a person"  # audit actions
 PO_GAVE_UP = "po-agent gave up"
@@ -366,9 +370,50 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
             return (f"the test task {s['test_task_id']} of {item} was cancelled, so the acceptance tests will not be "
                     f"written. Waive the acceptance of {item} (POST /v1/projects/{project['id']}/acceptance/items/"
                     f"{item}/waive with a note) or ask for new tests")
-        if row and row["status"] != "done":
+        if row and row["status"] != "done" and not reviewed_commit(conn, project, s["test_task_id"]):
             return f"acceptance tests not written yet (task {s['test_task_id']} is {row['status']})"
     return None
+
+
+def reviewed_commit(conn, project: dict, tid: str) -> str | None:
+    """The head of the branch of a task in review, when its latest review approved exactly that commit; else None."""
+    pid = project["id"]
+    t = conn.execute("SELECT status, branch FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
+    if not t or t["status"] != "review":
+        return None
+    r = conn.execute("SELECT verdict, run_id FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
+                     (pid, tid)).fetchone()
+    if not r or r["verdict"] != "approve":
+        return None
+    head = gitsafe.branch_sha(project["repo_path"], t["branch"])
+    started = conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                           " AND action = 'started review' AND json_extract(detail, '$.run') = ?"
+                           " AND json_extract(detail, '$.commit') = ?", (pid, tid, r["run_id"], head)).fetchone()
+    return head if started else None
+
+
+def tests_changed(conn, project: dict, task: dict, tests: dict | None) -> str | None:
+    """Why the tests a merge gate was checked with (`tests`: {task, commit}) are no longer the tests of the item, or
+    None. Once the test task is merged, main must hold the same tests."""
+    s = get_set(conn, project["id"], task.get("item_id")) if tests else None
+    if not tests or not s or s["status"] != "approved":
+        return None
+    repo, tid, commit = project["repo_path"], tests["task"], tests["commit"]
+    t = conn.execute("SELECT status, branch FROM task WHERE project_id = ? AND id = ?", (project["id"], tid)).fetchone()
+    if t and t["status"] == "done":
+        main = gitsafe.branch_sha(repo, project["main_branch"])
+        same = gitsafe.run(repo, "diff", "--quiet", main, commit, "--", f"tests/acceptance/{s['item_id']}").returncode == 0
+    else:
+        same = bool(t) and t["status"] == "review" and gitsafe.branch_sha(repo, t["branch"]) == commit
+    return None if same else f"the acceptance tests of task {tid} changed since this merge was checked"
+
+
+def steers_tests(repo: str, base: str, branch: str) -> list[str]:
+    """Files the branch changes outside tests/acceptance that can change how those tests run: a conftest.py or a
+    pytest settings file in the root or in tests/, and a root module that stands in for pytest."""
+    out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}", text=False,
+                      check=True).stdout.decode("utf-8", "replace").split("\0")
+    return [hygiene.shown(f) for f in out if STEERS_RE.fullmatch(f)]
 
 
 def protected_files(repo: str, base: str, branch: str) -> list[str]:
@@ -398,8 +443,10 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
         return None
     extra = [conn.execute("SELECT branch FROM task WHERE project_id = ? AND id = ?", (pid, r["id"])).fetchone()["branch"]
              for r in others]
+    commit = reviewed_commit(conn, project, s["test_task_id"])  # not merged yet: its branch is checked together
+    tests = {"task": s["test_task_id"], "commit": commit} if commit else None
     return {"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid, "extra": extra,
-            "viewports": st["viewports"]}
+            "tests": tests, "viewports": st["viewports"]}
 
 
 # running ----------------------------------------------------------------------------------------
