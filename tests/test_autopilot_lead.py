@@ -58,12 +58,11 @@ def lead_escalates(f, aid):
 
 def lead_gives_up(f):
     """The lead's run is over and moshpit gave up on the lead: it went silent too often."""
-    run_id = lead(f).run_id
-    end_lead(f)
-    with f.c.app.state.flow.conn() as c:
-        audit.record(c, "demo", "gave up restarting lead", "run", run_id, {"reason": "silent", "restarts": 3},
+    with f.c.app.state.flow.conn() as c:  # stored first: moshpit stores it as soon as the run is over
+        audit.record(c, "demo", "gave up restarting lead", "run", lead(f).run_id, {"reason": "silent", "restarts": 3},
                      actor_type="moshpit", actor_id="moshpit")
         c.commit()
+    end_lead(f)
 
 
 def card(f):
