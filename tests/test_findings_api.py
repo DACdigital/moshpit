@@ -79,3 +79,11 @@ def test_git_without_an_answer_is_not_checked_rather_than_stale(flow, branch, ba
 
 def test_an_unknown_project_is_not_found(flow):  # noqa: F811
     assert flow.c.get("/v1/projects/nope/findings").status_code == 404
+
+
+def test_findings_asked_by_id_are_given_also_past_the_newest_ones(flow):  # noqa: F811
+    for n in range(1, team_findings.MAX_ON_PAGE + 3):
+        seed(flow, f"F-{n}")
+    assert "F-1" not in listed(flow)
+    got = flow.ok(flow.get("/findings?id=F-1&id=F-2"))["findings"]
+    assert [r["id"] for r in got] == ["F-2", "F-1"]
