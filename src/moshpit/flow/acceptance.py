@@ -395,7 +395,7 @@ def reviewed_commit(conn, project: dict, tid: str) -> str | None:
 def tests_changed(conn, project: dict, task: dict, tests: dict | None) -> str | None:
     """Why the tests a merge gate was checked with (`tests`: {task, commit}) are no longer the tests of the item, or
     None. Once the test task is merged, main must hold the same tests."""
-    s = get_set(conn, project["id"], task.get("item_id")) if tests else None
+    s = get_set(conn, project["id"], task["item_id"]) if tests else None  # a gate with tests has an item
     if not tests or not s or s["status"] != "approved":
         return None
     repo, tid, commit = project["repo_path"], tests["task"], tests["commit"]
