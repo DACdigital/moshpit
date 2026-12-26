@@ -1,0 +1,192 @@
+"""Who works again after a failed joint check: the code task or the test task, how often, and what happens to the test
+task when the code is cancelled or the acceptance is waived."""
+
+import asyncio
+import json
+import shutil
+
+import pytest
+
+from moshpit.flow import next_action
+from tests.flow_env import GOOD_ADD, builder, commit_in
+from tests.test_acceptance import acc, approve_all, to_scenario_gate  # noqa: F401 - acc is a fixture
+from tests.test_judged_together import OUTCOMES, PASSING, both_in_review, folder_of, gate_of, merged, reviewed
+
+RED = {"S1": "pass", "S2": "fail"}
+UNTESTED = {"S1": "pass"}
+
+
+@pytest.fixture
+def f(acc):  # noqa: F811
+    """`f.told`: the messages to the lead. `f.sent`: (task, text) of each send-back; the task is then set aside in
+    review again, so that a test can ask once more."""
+    flow = acc.c.app.state.flow
+    acc.told, acc.sent = [], []
+    start = flow.get_mgr().start_run
+
+    async def lead(pid, text, *args, **kw):
+        acc.told.append(text)
+
+    async def start_run(pid, agent, tid=None, prompt=None, **kw):
+        if "was sent back to you" not in (prompt or ""):
+            return await start(pid, agent, tid, prompt, **kw)
+        acc.sent.append((tid, prompt))
+    flow._ask_lead, flow.get_mgr().start_run = lead, start_run
+    return acc
+
+
+def ask(f, tid="T-1"):
+    f.c.portal.call(f.c.app.state.flow._auto_merge_request, "demo", tid)
+
+
+def statuses(f):
+    return f.task("T-1")["status"], f.task("T-2")["status"]
+
+
+def change(f, sql, *args):
+    with f.c.app.state.flow.conn() as c:
+        c.execute(sql, args)
+        c.commit()
+
+
+def in_review_again(f, tid):
+    change(f, "UPDATE task SET status = 'review' WHERE id = ?", tid)
+
+
+def review_again(f):
+    f.c.portal.call(f.c.app.state.flow.start_review, "demo", "T-2")
+    f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2, "the new review of T-2")
+
+
+def spoil(f, how):
+    """Make the reviewed branch of T-2 one that cannot be checked, or that leaves a scenario out."""
+    if how == "conflict":
+        (f.repo / OUTCOMES).parent.mkdir(parents=True)
+        commit_in(f.repo, {OUTCOMES: "{}"}, "other")
+    if how == "no tests":
+        shutil.rmtree(folder_of(f, "T-2") + "/tests/acceptance")
+        f.git("-C", folder_of(f, "T-2"), "commit", "-qam", "no tests")
+        review_again(f)
+
+
+@pytest.mark.parametrize("how,said", [("conflict", "conflicts in"), ("no tests", "does not hold"),
+                                      ("no result", "no test named test_s2")])
+def test_tests_that_cannot_judge_the_code_go_back_and_the_code_waits(f, how, said):
+    both_in_review(f, UNTESTED if how == "no result" else PASSING)
+    spoil(f, how)
+    ask(f)
+    assert statuses(f) == ("review", "building")
+    [(tid, text)] = f.sent
+    assert tid == "T-2" and said in text and "approved scenarios" in text
+
+
+def test_a_failing_scenario_sends_the_code_back_and_the_third_failure_stops_it(f):
+    both_in_review(f, RED)
+    for _ in range(2):
+        ask(f)
+        assert statuses(f) == ("building", "review")
+        in_review_again(f, "T-1")
+    ask(f)
+    assert statuses(f) == ("stuck", "review") and [t for t, _ in f.sent] == ["T-1", "T-1"]
+    assert "T-1 is stuck" in f.told[-1] and "S2" in f.told[-1]
+
+
+@pytest.mark.parametrize("then", ["other tests", "a person acted"])
+def test_the_failures_of_the_code_count_only_for_the_same_tests_and_since_a_person_acted(f, then):
+    both_in_review(f, RED)
+    for _ in range(2):
+        ask(f)
+        in_review_again(f, "T-1")
+    if then == "other tests":
+        commit_in(folder_of(f, "T-2"), {OUTCOMES: json.dumps(RED | {"S3": "pass"})}, "more")
+        review_again(f)
+    else:
+        f.ok(f.post("/tasks/T-1/transition", {"to": "stuck"}))
+        f.ok(f.post("/tasks/T-1/transition", {"to": "building"}))
+        in_review_again(f, "T-1")
+    ask(f)
+    assert statuses(f) == ("building", "review")
+
+
+def test_after_three_send_backs_of_the_tests_a_person_decides(f):
+    both_in_review(f, UNTESTED)
+    for _ in range(3):
+        ask(f)
+        assert statuses(f) == ("review", "building")
+        in_review_again(f, "T-2")
+    ask(f)
+    assert statuses(f) == ("review", "stuck") and len(f.sent) == 3
+    assert "T-2 is stuck" in f.told[-1]
+    flow = f.c.app.state.flow
+    with pytest.raises(Exception, match="a person decides"):
+        f.c.portal.call(lambda: flow.retry_review("demo", "T-2", by="lead"))
+    with flow.conn() as c:
+        assert next_action.compute(c, "demo")["action"]["retry_task"] == "T-2"
+    f.ok(f.post("/tasks/T-2/retry-review"))
+    f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2, "the new review of T-2")
+    ask(f)
+    assert statuses(f) == ("review", "building")  # the person's retry started the count again
+
+
+def test_the_open_gate_of_the_code_is_withdrawn_when_the_tests_go_back(f):
+    both_in_review(f)
+    gate = gate_of(f)
+    f.c.portal.call(f.c.app.state.flow._send_back, "demo", "T-2", "changes")
+    assert not f.approvals("merge")
+    assert [a["id"] for a in f.approvals("merge", "withdrawn")] == [gate["id"]]
+
+
+@pytest.mark.parametrize("why", ["scenario", "test command"])
+def test_red_tests_on_the_merged_code_stop_the_test_task_and_never_go_to_the_test_agent(f, why):
+    both_in_review(f)
+    assert merged(f, gate_of(f))["outcome"] == "merged"
+    commit_in(f.repo, {"fake_accept.py": "raise SystemExit(1)\n"} if why == "scenario"
+              else {"add.py": "def add(a, b):\n    return a - b\n"}, "main is red")
+    ask(f, "T-2")
+    assert f.task("T-2")["status"] == "stuck" and not f.sent
+    assert "T-2 is stuck" in f.told[-1] and "merged code" in f.told[-1]
+
+
+def test_a_test_task_that_conflicts_with_main_goes_back_to_merge_it(f):
+    both_in_review(f)
+    assert merged(f, gate_of(f))["outcome"] == "merged"
+    spoil(f, "conflict")
+    ask(f, "T-2")
+    assert f.task("T-2")["status"] == "building" and "git merge main" in f.sent[0][1]
+
+
+def test_the_test_task_waits_for_new_code_when_the_code_was_cancelled(f):
+    both_in_review(f)
+    f.ok(f.post("/tasks/T-1/transition", {"to": "cancelled"}))
+    err = f.post("/tasks/T-2/merge-request").json()["error"]
+    assert err["code"] == "ACCEPTANCE_PENDING" and "new code task" in err["message"]
+    with f.c.app.state.flow.conn() as c:
+        [card] = [s for s in next_action.stalled(c, "demo", 0, {"T-2"}) if s["id"] == "T-2"]
+    assert "new code task" in card["hint"]
+
+
+@pytest.mark.parametrize("state", ["ready", "building", "review"])
+def test_a_waive_cancels_the_open_test_task_and_what_runs_for_it(f, state):
+    flow = f.c.app.state.flow
+    if state == "review":
+        both_in_review(f)
+    else:
+        async def never_done(client, text, tools):
+            await asyncio.Event().wait()
+        f.script.on["reviewer"], f.script.on["test-agent"] = approve_all, never_done
+        f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD + "# built\n"})
+        f.ok(f.decide(to_scenario_gate(f)["id"]))
+        f.ok(f.post("/tasks/T-1/assign"), 201)
+        reviewed(f, "T-1")
+        if state == "building":
+            f.ok(f.post("/tasks/T-2/assign"), 201)
+            f.until(lambda: runs_of(f, "T-2"), "the test-agent runs")
+    flow.queue_start("demo", "T-2", "builder_restart", "builder", {"prompt": "x", "agent_id": "nobody"})
+    f.ok(f.post("/acceptance/items/R-1/waive", {"note": "no browser here"}), 201)
+    assert f.task("T-2")["status"] == "cancelled" and f.task("T-1")["status"] == "review"
+    assert not f.sql("SELECT 1 FROM start_queue WHERE task_id = 'T-2'")
+    f.until(lambda: not runs_of(f, "T-2"), "its run is stopped")
+
+
+def runs_of(f, tid):
+    return [v for v in f.c.app.state.flow.get_mgr().live.values() if v.task_id == tid]
