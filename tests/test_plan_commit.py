@@ -34,7 +34,9 @@ def _changed() -> dict:
     doc = copy.deepcopy(PLAN)
     items = doc["milestones"][0]["items"]
     items[0]["spec"] += "\nAnd it says why."
-    items.append({**copy.deepcopy(items[0]), "id": "R-9", "title": "New", "tasks": []})
+    new = {**copy.deepcopy(items[0]), "id": "R-9", "title": "New"}
+    new["tasks"] = [{**new["tasks"][0], "title": "A new one"}]
+    items.append(new)
     return doc
 
 
