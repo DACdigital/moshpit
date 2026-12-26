@@ -2288,12 +2288,23 @@ class FlowService:
                 raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
             if (pid, tid) in self.checking:
                 raise GateError(409, "MERGE_CHECK_RUNNING", f"a check of {tid} is running; try again when it has ended")
-            if not acceptance.reviewed_commit(c, p, tid):
+            commit = acceptance.reviewed_commit(c, p, tid)
+            if not commit:
                 raise GateError(409, "TESTS_NOT_IN_REVIEW", f"{tid} is {t['status']}: only reviewed tests, or tests that "
                                 "fail on the merged code, are sent back")
+            stopped = self._stopped_by_tests(c, pid, t["item_id"], commit)
         done = await self._tests_back(pid, tid, f"The lead sent the tests back: {reason}", by=agent_id)
         return (f"The tests of {tid} went back too often: a person decides now." if done == "stuck" else
-                f"ok. {tid} goes back to the test-agent; its new tests are reviewed again.")
+                f"ok. {tid} goes back to the test-agent; its new tests are reviewed again."
+                + "".join(f" {code} is stuck: retry its review now with moshpit_retry_review. It waits for the new tests."
+                          for code in stopped))
+
+    @staticmethod
+    def _stopped_by_tests(c, pid: str, item: str, commit: str) -> list[str]:
+        """The code tasks of the item that are stuck because they failed too many checks with this commit of the tests."""
+        return [r["id"] for r in c.execute(acceptance.OPEN_BUILDER, (pid, item)).fetchall()
+                if r["status"] == "stuck" and retry.stuck_via(c, pid, r["id"]) == retry.VIA
+                and retry.failed_with_tests(c, pid, r["id"], commit) >= retry.CHECKS_CAP]
 
     async def _tests_back(self, pid: str, tid: str, why: str, by: str | None = None) -> str:
         """The test task goes back to the test-agent, at most retry.TESTS_CAP times: then a person decides."""
