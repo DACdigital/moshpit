@@ -850,17 +850,21 @@ class _Session:
         self.calls: dict[str, int] = {}  # model call id -> context size (input + cache read + cache write)
 
 
+def _kill_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
+    if not start.cancelled() and not start.exception():
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(start.result().pid, signal.SIGKILL)
+
+
 async def _end_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
     """Kill the process group of a process that was started, or still is starting. The start is never cancelled: cut
     off midway, asyncio kills the leader alone and can wait for ever for pipes it has not connected."""
+    start.add_done_callback(_kill_group)  # runs even if a second cancel ends the waits below
     await asyncio.wait([start])
     if start.cancelled() or start.exception():
         return
-    proc = start.result()
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(proc.pid, signal.SIGKILL)
     with contextlib.suppress(TimeoutError):  # a child that left the group may hold the pipes: no wait without a limit
-        await asyncio.wait_for(proc.wait(), STOP_GRACE_S)
+        await asyncio.wait_for(start.result().wait(), STOP_GRACE_S)
 
 
 class ClaudeAdapter:

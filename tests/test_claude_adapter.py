@@ -1083,7 +1083,8 @@ def test_a_login_check_that_is_given_up_leaves_no_process_behind(tmp_path, monke
 
 
 @pytest.mark.parametrize("last", ["wait", "exit"], ids=["claude waits", "claude ended"])
-def test_a_login_check_given_up_while_claude_is_still_starting_leaves_nothing(tmp_path, monkeypatch, last):
+@pytest.mark.parametrize("cancels", [1, 2], ids=["once", "twice"])  # a time limit, then the server stops
+def test_a_login_check_given_up_while_claude_is_still_starting_leaves_nothing(tmp_path, monkeypatch, last, cancels):
     """The cancel comes before asyncio has connected the pipes, and the child is collected late: the order in which
     asyncio's own cleanup waits for those pipes for ever."""
     pids = tmp_path / "pids"
@@ -1115,8 +1116,9 @@ def test_a_login_check_given_up_while_claude_is_still_starting_leaves_nothing(tm
         await until_async(pids.exists, what="the check is waiting")
         if last == "exit":
             await until_async(lambda: not _alive(int(pids.read_text().split()[0])), what="claude has ended")
-        check.cancel()
-        await asyncio.sleep(0.1)  # the cancel is taken
+        for _ in range(cancels):
+            check.cancel()
+            await asyncio.sleep(0.1)  # the cancel is taken
         collect.set()
         asyncio.get_running_loop().call_later(0.5, pipes.set)
         done, _ = await asyncio.wait({check}, timeout=10)
@@ -1158,7 +1160,7 @@ def test_a_login_check_given_up_does_not_wait_for_ever_for_a_child_that_left_its
                 os.kill(int(pid), signal.SIGKILL)
 
 
-def test_a_login_check_given_up_while_a_start_that_fails_is_under_way_is_still_given_up(tmp_path, monkeypatch):
+def test_a_login_check_given_up_while_a_start_that_fails_is_under_way_is_still_given_up(tmp_path, monkeypatch, caplog):
     fake = tmp_path / "bin" / "claude"
     fake.parent.mkdir()
     fake.write_text("#!/no/such/shell\n")
@@ -1173,3 +1175,4 @@ def test_a_login_check_given_up_while_a_start_that_fails_is_under_way_is_still_g
             await check
 
     asyncio.run(go())
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]  # the failed start is nobody's error to report
