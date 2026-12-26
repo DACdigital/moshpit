@@ -1090,11 +1090,11 @@ class FlowService:
     def designer_prompt(self, c, project: dict, extra: str | None = None, version: int | None = None) -> str:
         parts = [f"Design for project '{project['name']}'. You are the designer. Save every screen with "
                  "moshpit_design_write (one self-contained HTML page per screen; moshpit renders the pictures).",
-                 "If the product has no user interface (a command line tool, a library, a service), save one page per "
-                 "command or interaction instead, as a terminal transcript: the command, its output and its error "
-                 "cases, as text in a <pre> block that wraps (white-space: pre-wrap; overflow-wrap: anywhere). The "
-                 "pictures show the first screen only, so keep each page to one phone screen and split a longer one. "
-                 "Write < in the text as &lt;.",
+                 "If the product has no user interface (a command line tool, a library, a service), save ONE page in "
+                 "total instead, not one page per command: all commands or calls, their normal output and their error "
+                 "texts, as a terminal transcript (for a library or a service: the calls and the answers), as text in "
+                 "a <pre> block that wraps (white-space: pre-wrap; overflow-wrap: anywhere). The pictures show the "
+                 "first screen only, so put the main cases first. Write < in the text as &lt;.",
                  "", "The signed brief and architecture:", discovery.documents_text(c, project)]
         if version:
             screens = ", ".join(s["id"] for s in design.read_screens(project["repo_path"], version)) or "none yet"

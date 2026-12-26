@@ -92,6 +92,12 @@ def test_the_question_bank_gives_each_group_and_question_to_one_role(ptype):
     assert {"budget", "privacy"} <= groups[0]  # money and law are the analyst's
 
 
+def test_the_designer_role_text_asks_for_one_page_without_a_user_interface(definition):
+    text = definition.roles["designer"].prompt
+    assert "A product without a user interface gets one page in total" in text
+    assert "one page per command" not in text
+
+
 def test_the_footer_names_no_batch_tool():
     assert "moshpit_ask_batch" not in RULES_FOOTER
 
