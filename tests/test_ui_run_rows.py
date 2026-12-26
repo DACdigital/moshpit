@@ -78,6 +78,13 @@ def _seed_runs(conn, agent) -> None:
                {"id": "tu_9", "name": "bash", "input": {"command": "npm run deploy:prod"}}, 305)
 
 
+def _seed_unasked(conn, agent) -> None:
+    """A call that ran without a card, as the accepted test command."""
+    _add_run(conn, agent, "R-yes", 500, "running")
+    _add_event(conn, "R-yes", 1, "permission_request",
+               {"tool": "Bash", "input": {"command": "python3 -m unittest"}, "accepted_test": True}, 100)
+
+
 @pytest.fixture
 def run_server(tmp_path):
     """The app on a local port with the seeded runs. Demo data goes into tmp_path, a scratch directory."""
@@ -96,6 +103,7 @@ def run_server(tmp_path):
             agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
                                  (DEMO_ID,)).fetchone()["id"]
             _seed_runs(conn, agent)
+            _seed_unasked(conn, agent)
             conn.commit()
         finally:
             conn.close()
@@ -585,5 +593,17 @@ def test_opened_rows_do_not_carry_over_to_another_run(run_server, browser):
         row = page.locator(TOOLROW, has_text="built cleanly")
         row.wait_for()
         assert row.get_attribute("aria-expanded") == "false", "the other run's row starts collapsed"
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport, mobile", [(DESKTOP, False), (PHONE, True)])
+def test_a_command_that_ran_without_a_card_says_why(run_server, browser, viewport, mobile, tmp_path):
+    ctx, page = open_run(browser, run_server, "R-yes", viewport, mobile=mobile)
+    try:
+        row = page.locator(f"{RUNLOG} .ev.permission_request")
+        assert "python3 -m unittest: ran without a card, it is the accepted test command" in row.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.screenshot(path=str(tmp_path / "unasked.png"))
     finally:
         ctx.close()

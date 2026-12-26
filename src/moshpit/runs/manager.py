@@ -30,6 +30,8 @@ from moshpit.flow import hygiene, retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
+from moshpit.gates.engine import Decision as GateDecision
+from moshpit.gates.engine import Policy, decide_mode, load_policy, match_action
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
@@ -51,7 +53,15 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, may_commit, sets_custom_headers, without_merge_commands
+from moshpit.workers.claude import (
+    HEADERS_IGNORED,
+    edit_scopes,
+    in_root,
+    may_commit,
+    sets_custom_headers,
+    tool_allowed,
+    without_merge_commands,
+)
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -426,6 +436,17 @@ ASK_WITH_KIND = ("Not asked: this project runs in autonomous mode. Use moshpit_a
 
 def _refs(messages: list[dict]) -> list[str]:
     return [r for m in messages for r in m.get("refs", ())]
+
+
+def _rule_words(policy: Policy, role: str, action: str, gate: GateDecision) -> str:
+    """The rule that asks although the command is the accepted one, in words."""
+    if gate.level in (1, 2):
+        for r in policy.rules:
+            if (r.gate == "risky" and r.role_id in (None, role) and r.action_pattern and r.mode == gate.configured_mode
+                    and match_action(r.action_pattern, action)):
+                return f"the gate rule {r.action_pattern}: {r.mode}"
+    of = f" of the role {role}" if gate.level == 3 else ""
+    return f"the rule of the risky gate{of}: {gate.configured_mode}"
 
 
 @dataclass
@@ -2199,13 +2220,18 @@ class RunManager:
         refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
         if refusal:
             payload["handed_back"] = True
+        unasked, rule = self._accepted_test(live, ev.data) if ev.kind == "permission_request" else (False, None)
+        if unasked:
+            payload["accepted_test"] = True  # the run page says why there is no card
+        if rule:
+            payload["asked_by"] = rule
         self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
         self._event(live, None, kind, payload)
         d = ev.data
         if ev.kind == "started":
             self._set_run(live.project_id, live.run_id, worker_version=d.get("version"))
         elif ev.kind in ("permission_request", "question"):
-            t = asyncio.create_task(self._gate_request(live, ev, refusal))
+            t = asyncio.create_task(self._gate_request(live, ev, refusal, unasked, rule))
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
         elif ev.kind == "usage":
@@ -2235,8 +2261,45 @@ class RunManager:
             return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
         return Decision(False, ASK_WITH_KIND) if autonomous else None
 
-    async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None) -> None:
+    def _accepted_test(self, live: _Live, d: dict) -> tuple[bool, str | None]:
+        """(True, None) for a builder's call that is the accepted test command, in a run nothing stops or holds, when
+        no rule somebody wrote says otherwise. Such a rule gives (False, its name). All else and any doubt is asked as
+        always: (False, None)."""
+        call, spec = d.get("input") or {}, live.spec
+        command = call.get("command")
+        # any other key (run in the background, sandbox off) makes it another call
+        if d.get("tool") != "Bash" or not isinstance(command, str) or not set(call) <= {"command", "description", "timeout"}:
+            return False, None
+        if spec.mode != "build" or spec.main_checkout or spec.connectors is not None:
+            return False, None
+        if live.exit_reason or live.stopping or live.ending or live.paused or live.cut_by_person:
+            return False, None
+        if live.entry.kills != self._kills:
+            return False, None
+        try:
+            e = live.entry  # person=False: a stop or a pause holds the run whoever started it
+            if self._blocked(e.project_id, e.task_id, e.agent_id, e.lead, False):
+                return False, None
+            with self._db() as c:
+                if not commands.runs_unasked(c, live.project_id, command):
+                    return False, None
+                policy = load_policy(c, live.project_id)[0]
+            gate = decide_mode(policy, "risky", role=live.role_id, action=f"Bash({command})")
+            if gate.mode == "deny" or tool_allowed(spec.disallowed_tools, "Bash", call):
+                return False, None
+            # the accept replaces the default question only: the gate-wide default or nothing at all
+            if gate.configured_mode == "auto" or (gate.level in (0, 4) and gate.configured_mode == "human"):
+                return True, None
+            return False, _rule_words(policy, live.role_id, f"Bash({command})", gate)
+        except Exception:
+            log.warning("could not check the command of %s: it is asked", live.run_id, exc_info=True)
+            return False, None
+
+    async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None,
+                            unasked: bool = False, rule: str | None = None) -> None:
         d = ev.data
+        if unasked:  # what was compared is what runs, from the root of the run's own folder
+            refusal = Decision(True, updated_input=in_root(d["input"], live.spec.workdir))
         if refusal:
             with contextlib.suppress(UnknownRequest):
                 await self.adapter.answer(live.run_handle, d["request_id"], refusal)
@@ -2247,6 +2310,8 @@ class RunManager:
             point, action = "spec", {"tool": "ExitPlanMode", "plan": d["input"].get("plan", "")}
         else:
             point, action = "risky", {"tool": d["tool"], "input": d["input"]}
+            if rule:
+                action["asked_by"] = rule
         decision = await self._ask_gate(live, point, action, {"request_id": d["request_id"]})
         try:
             await self.adapter.answer(live.run_handle, d["request_id"], decision)
