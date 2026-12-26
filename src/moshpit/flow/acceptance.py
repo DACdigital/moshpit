@@ -153,7 +153,8 @@ def writing_guide(conn, task: dict) -> str | None:
           "the user interface or the public API only. For a UI, run every test at each viewport in the env var "
           "MOSHPIT_VIEWPORTS (for example phone,desktop; sizes in MOSHPIT_VIEWPORT_SIZES, like phone=390x844): ")
     if test and not own and _unittest_python(test):
-        return (f"This project uses unittest, not pytest: write unittest.TestCase classes in files named test_*.py. "
+        return ("This project uses unittest, not pytest, and this replaces what the task text says about pytest: write "
+                "unittest.TestCase classes in files named test_*.py. "
                 "A test method returns nothing; an async test needs IsolatedAsyncioTestCase (or the project's "
                 f"async plug-in). {ui}one `with self.subTest(viewport=...)` for each.")
     return f"{ui}parametrize with a fixture so the test id has the viewport, e.g. test_s1_adds[phone]."
@@ -440,7 +441,7 @@ def create_test_task(conn, bus, project: dict, item: str, actor_id: str = "moshp
     from moshpit.worktree import WorktreeManager
     pid = project["id"]
     s = get_set(conn, pid, item)
-    if not s or not s["scenarios"]:
+    if not s or s["test_task_id"] != task["id"] or not s["scenarios"]:
         return None
     if has_roles(conn, pid, "test-agent"):
         audit.record(conn, pid, "acceptance tests not started", "scenarios", item, {"reason": "no test-agent role"},
