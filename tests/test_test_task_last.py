@@ -1,0 +1,110 @@
+"""The test task goes last: its tests are not run on its branch alone, it waits for the code, and its merge check is
+its test result. The project's test command here also collects the acceptance tests, so it is red without the code."""
+
+from pathlib import Path
+
+import pytest
+
+from tests.flow_env import GOOD_ADD, commit_in
+from tests.test_acceptance import acc, writes_tests  # noqa: F401 - acc is a fixture
+from tests.test_judged_together import OUTCOMES, PASSING, ask, both_in_review, gate_of, merged
+
+# red while the acceptance tests are there and the code is not
+CHECK = f"""import pathlib, sys
+ok = not pathlib.Path("{OUTCOMES}").exists() or "# built" in pathlib.Path("add.py").read_text()
+sys.exit(0 if ok else 1)
+"""
+
+
+@pytest.fixture
+def both(acc):  # noqa: F811
+    commit_in(acc.repo, {"check.py": CHECK}, "the test command collects the acceptance tests")
+    return acc
+
+
+def results(f, tid="T-2"):
+    return f.sql("SELECT outcome, commit_sha FROM test_result WHERE task_id = ? AND kind = 'tests'", tid)
+
+
+def test_the_test_task_waits_for_the_code_and_its_merge_check_is_its_test_result(both):
+    f = both
+    prompts = []
+
+    async def reviewer(client, text, tools):
+        prompts.append(text)
+        await tools.review_report("approve", "ok", [])
+    both_in_review(f, reviewer=reviewer)
+    assert f.task("T-2")["status"] == "review" and results(f) == []
+    assert "not run on this branch" in prompts[1] and "not run on this branch" not in prompts[0]
+    err = ask(f, "T-2").json()["error"]
+    assert err["code"] == "ACCEPTANCE_PENDING" and "T-1" in err["message"]
+    assert merged(f, gate_of(f))["outcome"] == "merged"
+    gate = gate_of(f, "T-2")
+    assert results(f) == [{"outcome": "pass", "commit_sha": f.git("rev-parse", "task/T-2")}]
+    scenarios = f.get("/acceptance/items/R-1").json()["scenarios"]
+    assert {s["task_id"] for s in scenarios} == {"T-2"}  # the scenarios ran again, on main with the tests
+    assert merged(f, gate)["outcome"] == "merged"
+    f.git("checkout", "-q", "main")
+    assert (f.repo / OUTCOMES).exists()
+
+
+@pytest.mark.parametrize("broken", ["test command", "scenario"])
+def test_a_red_merge_check_is_stored_as_a_failed_test_result(both, broken):
+    f = both
+
+    async def stays(pid, tid, text):  # as a task that is in review after the refusal
+        pass
+    f.c.app.state.flow._send_back = stays
+    both_in_review(f)
+    assert merged(f, gate_of(f))["outcome"] == "merged"
+    if broken == "test command":
+        commit_in(f.repo, {"add.py": "def add(a, b):\n    return a + b\n"}, "the code is gone")
+    else:
+        commit_in(f.repo, {"fake_accept.py": "raise SystemExit(1)\n"}, "the acceptance run fails")
+    assert ask(f, "T-2").json()["error"]["code"] == "MERGE_CHECK"
+    assert [r["outcome"] for r in results(f)] == ["fail"]
+
+
+def test_a_test_agent_task_that_does_not_write_the_item_tests_is_run_on_its_branch(both):
+    f = both
+    original = f.post
+
+    def post(path, *args, **kw):
+        if path == "/tasks/T-1/assign":
+            with f.c.app.state.flow.conn() as c:
+                c.execute("UPDATE task SET role_id = 'test-agent' WHERE id = 'T-1'")
+                c.commit()
+        return original(path, *args, **kw)
+    f.post = post
+    write = writes_tests(PASSING)
+
+    async def tester(client, text, tools):
+        if Path(client.options.cwd).name != "T-1":
+            await write(client, text, tools)
+        elif text.startswith("Task"):
+            commit_in(client.options.cwd, {"add.py": GOOD_ADD + "# built\n"})
+            await tools.done("built", [])
+    both_in_review(f, tester=tester)
+    assert [r["outcome"] for r in results(f, "T-1")] == ["pass"]
+
+
+def test_after_a_restart_the_dispatch_pass_asks_for_the_tests_merge(both):
+    f = both
+    flow = f.c.app.state.flow
+    both_in_review(f)
+    assert merged(f, gate_of(f))["outcome"] == "merged"
+    assert not f.approvals("merge")
+    flow.auto_merge_request = True  # as after a restart: nothing else will ask
+    flow.dispatcher.tick_s = 0.05
+    f.c.portal.call(flow.dispatcher.start)
+    try:
+        gate = f.until(lambda: f.approvals("merge"), "the test task's merge gate")[0]
+        assert gate["task_id"] == "T-2"
+        with flow.conn() as c:  # closed with no decision: the pass does not raise it again
+            c.execute("UPDATE approval SET status = 'expired' WHERE id = ?", (gate["id"],))
+            c.commit()
+        f.c.portal.call(flow.dispatcher.run_pass, "demo")
+        f.c.portal.call(flow.dispatcher.run_pass, "demo")
+        assert not f.approvals("merge")
+    finally:
+        f.c.portal.call(flow.dispatcher.stop)
