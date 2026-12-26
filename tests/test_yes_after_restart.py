@@ -3,6 +3,8 @@ for something else is left alone."""
 
 import asyncio
 import concurrent.futures
+import contextlib
+import sqlite3
 import threading
 
 import pytest
@@ -99,3 +101,22 @@ def test_a_merge_that_ends_while_it_is_asked_for_again_leaves_no_second_gate(bui
         else:
             r.f.until(lambda: r.actions("auto merge request failed") or len(merge_gates(r.f)) > 1, "the second request ends")
     assert merge_gates(r.f) == [("approved", gate["payload"]["head"])]
+
+
+def test_no_merge_can_end_between_the_last_look_at_the_task_and_the_new_gate(build_flow, monkeypatch):  # noqa: F811
+    """A merge writes to the database when it ends. That waits from the look at the task on until the gate is stored."""
+    r = Round(build_flow)
+    flow, said = r.f.c.app.state.flow, []
+    close = flow._close_older_gate
+
+    def close_older_gate(*a):  # the step between the two
+        with contextlib.closing(sqlite3.connect(r.f.c.app.state.db_path, timeout=0)) as other:
+            try:
+                other.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as e:
+                said.append(str(e))
+        return close(*a)
+
+    monkeypatch.setattr(flow, "_close_older_gate", close_older_gate)
+    r.gate()
+    assert said == ["database is locked"]
