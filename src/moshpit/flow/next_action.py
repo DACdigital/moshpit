@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
+from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
                           stall)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
@@ -298,7 +298,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                            "runs", "Look")
             return act("start_design", "Start the design", "The designer's last run saved no screen." if versions
                        else "The designer makes the first mockups.", "design", "Start")
-        setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
+        setup = buildstart.setup_text(conn, pid) or (acceptance.command_wait(conn, p) if phase == "build" else None)
+        # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
             return act("setup", "Build cannot check its work yet", setup, "home", "Open")
         if phase == "build" and not busy and not planned():

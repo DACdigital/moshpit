@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from moshpit import commands, sandbox
-from moshpit.flow import acceptance, checks, mobilecheck
+from moshpit.flow import acceptance, checks, mobilecheck, next_action
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
@@ -126,7 +126,8 @@ def test_a_command_changed_in_the_repository_does_not_run_in_a_task_or_in_the_me
 @pytest.mark.parametrize("name,kind", [("acceptance", "acceptance"), ("mobile_start", "mobile")])
 def test_the_merge_waits_until_the_operator_accepts_the_command(f, ran, name, kind):
     label = name.replace("_", " ")
-    operator_accepts(f, {"test": ACCEPTED["test"]})
+    own = {"acceptance": ACCEPTED["acceptance"]} if name == "mobile_start" else {}  # else acceptance would wait first
+    operator_accepts(f, {"test": ACCEPTED["test"], **own})
     tid = ready_to_merge(f)
     repo_says(f, {name: ACCEPTED[name]})
     assert refused(f, tid) == ("COMMAND_NOT_ACCEPTED", f"moshpit has not read the {label} command from the repository "
@@ -231,7 +232,7 @@ def merge_commands(conn, repo):
     """merge_commands() for a frontend task with acceptance scenarios; `**settings` go into project.yaml."""
     write_template(repo, "Demo")
     sync_project(conn, repo)
-    set_command(conn, "test", "make test")
+    set_command(conn, "test", "python3 -m pytest")
     base = (repo / ".moshpit" / "project.yaml").read_text()
 
     def go(**settings):
@@ -243,7 +244,7 @@ def merge_commands(conn, repo):
 
 
 def test_a_project_that_offers_no_command_gets_the_runner_of_its_tests_and_a_warning(merge_commands, conn):
-    set_command(conn, "test", "python3 -m pytest -q --ignore=tests/acceptance")
+    set_command(conn, "test", "python3 -m pytest -q --ignore=tests/acceptance")  # the flags of the tests stay behind
     out = merge_commands()
     assert out["acceptance_spec"]["command"] == acceptance.default_command(["python3", "-m", "pytest"])
     assert out["mobile_spec"]["config"] is None and "not configured" in out["mobile_spec"]["warnings"][0]
@@ -417,8 +418,26 @@ def test_only_a_pytest_call_gives_the_acceptance_runner(argv, runner):
     assert acceptance.default_command(argv) == want
 
 
-def test_without_a_usable_command_acceptance_waits_and_says_what_is_missing(merge_commands):
+def test_without_a_usable_command_acceptance_waits_and_says_what_is_missing(merge_commands, conn):
+    set_command(conn, "test", "make test")
     with pytest.raises(GateError) as e:
-        merge_commands()  # the accepted test command of this project is `make test`
+        merge_commands()
     assert e.value.code == "NO_ACCEPTANCE_COMMAND"
     assert "acceptance_command" in e.value.message and WHERE in e.value.message
+
+
+def test_the_home_card_says_what_acceptance_waits_for(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    set_command(conn, "test", "make test")
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"  # no scenario waits for a run yet
+    conn.execute("INSERT INTO scenario_set (project_id, item_id, status, test_task_id, updated_at)"
+                 " VALUES ('demo', 'R-1', 'approved', 'T-1', 'now')")
+    conn.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, status, branch,"
+                 " created_by, created_at) VALUES ('demo', 'T-2', 'u2', 'R-1', 'build', 'Feature', 'backend-dev', 'ready',"
+                 " 'task/T-2', 'po', 'now')")
+    card = next_action.compute(conn, "demo")["action"]
+    assert card["kind"] == "setup" and "acceptance_command" in card["detail"]
+    set_command(conn, "test", "pytest -q")
+    assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"
