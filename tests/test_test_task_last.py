@@ -141,3 +141,35 @@ def test_a_test_task_sent_back_by_moshpit_is_reviewed_again_and_the_code_asks(ac
     f.c.portal.call(flow._send_back, "demo", "T-2", "Fix the tests.")
     f.until(lambda: len(f.get("/tasks/T-2/checks").json()["reviews"]) == 2, "the second review of T-2")
     f.until(lambda: asked.count("T-1") > before, "T-1 asks again")
+
+
+def reviews_of(f, tid):
+    return len(f.get(f"/tasks/{tid}/checks").json()["reviews"])
+
+
+def test_a_late_commit_of_the_tests_is_reviewed_by_the_pass(acc):
+    f = acc
+    both_in_review(f)
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
+    assert reviews_of(f, "T-2") == 1  # reviewed commit: nothing to do
+    folder = f.sql("SELECT worktree_path FROM task WHERE id = 'T-2'")[0]["worktree_path"]
+    commit_in(folder, {"tests/acceptance/R-1/late.txt": "more"}, "late")
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
+    f.until(lambda: reviews_of(f, "T-2") == 2, "the review of the late commit")
+
+
+def test_tests_back_in_review_with_the_reviewed_commit_ask_for_the_code_again(acc):
+    f = acc
+    flow = f.c.app.state.flow
+    both_in_review(f)
+    asked = []
+
+    async def fake(pid, tid):
+        asked.append(tid)
+    flow.auto_merge_request = True
+    flow._auto_merge_request = fake
+    f.c.portal.call(flow.review_step_failed, "demo", "T-2", "TEST_FAILURES", "three failed runs")
+    assert f.task("T-2")["status"] == "stuck"
+    f.ok(f.post("/tasks/T-2/retry-review"))
+    f.until(lambda: "T-1" in asked, "the code asks again")
+    assert reviews_of(f, "T-2") == 1
