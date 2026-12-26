@@ -174,9 +174,10 @@ def test_a_try_that_cannot_be_stored_sends_nothing(slow_analyst):
     with sqlite3.connect(db) as c:
         c.execute("CREATE TRIGGER full BEFORE INSERT ON audit_event WHEN NEW.action = 'autopilot try failed'"
                   " BEGIN SELECT RAISE(ABORT, 'full'); END")
-    for _ in range(2):
-        with pytest.raises(sqlite3.DatabaseError):
-            advance(f)
+    step(f)
+    assert reminded(f) == []
+    with pytest.raises(sqlite3.DatabaseError):  # from now on no step at all, until the try is stored
+        advance(f)
     assert reminded(f) == []
     with sqlite3.connect(db) as c:
         c.execute("DROP TRIGGER full")

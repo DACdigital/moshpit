@@ -82,7 +82,7 @@ def test_an_open_page_hears_that_the_lead_is_asked_again(quiet_lead):
     f = quiet_lead
     write(f, "UPDATE discovery SET lead_silent = 1")
     q = f.c.portal.call(f.c.app.state.bus.subscribe)
-    advance(f)
+    step(f)
     assert not silent_mark(f)
     f.until(lambda: any(q.get_nowait()["kind"] == "discovery" for _ in range(q.qsize())), "the page hears it")
 
@@ -245,7 +245,7 @@ def test_a_reminder_the_lead_did_not_get_is_named_at_the_give_up(quiet_lead, how
     f = quiet_lead
     flow = f.c.app.state.flow
 
-    async def ask(pid, text):
+    async def ask(pid, text, **kw):
         if how == "refused":
             raise autopilot.GateError(404, "NO_LEAD_AGENT", "the project has no active lead agent")
         return True
@@ -304,3 +304,81 @@ def test_a_second_tick_does_not_send_a_waiting_reminder_again(waiting_reminder):
     nothing_on_its_way(f)
     assert len(reminded(f, role)) == 1
     assert len(f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'")) == 1
+
+
+@pytest.fixture(params=["lead", "analyst"])
+def owing(request):
+    """(flow, role): the role owes something and nobody works."""
+    return request.getfixturevalue("quiet_lead" if request.param == "lead" else "slow_analyst"), request.param
+
+
+def gives_up(f):
+    autopilot.give_up(f.c.app.state.flow, "demo", "discovery_gate", "nobody brings it", 3)
+
+
+def pauses(f):
+    with f.c.app.state.flow.conn() as c:
+        c.execute("INSERT INTO dispatch_state (project_id, paused_by, paused_reason, paused_at)"
+                  " VALUES ('demo', 'local', 'a break', '2026-01-01')")
+        c.commit()
+
+
+def server_stops(f):
+    f.c.app.state.runs._closing = True
+
+
+def signs_off(f):
+    """A person ends Discovery themselves."""
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET current_phase = 'design'")
+        c.commit()
+
+
+def verdict_comes(f):
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        discovery.write_verdict(c, flow.bus, flow.project(c, "demo"), True, "Good.", ["none"], actor_id=agent(f, "lead"))
+
+
+def then(f, *steps):
+    """Take the steps on the loop in one go: no background step runs in between."""
+    async def go():
+        for s in steps:
+            out = s(f)
+            if out is not None:
+                await out
+        assert f.c.app.state.flow.step_on_way("demo")  # decided, not sent
+    f.c.portal.call(go)
+
+
+def decide(f):
+    return autopilot.advance(f.c.app.state.flow, "demo")
+
+
+def tries_stored(f):
+    return len(f.sql("SELECT id FROM audit_event WHERE action = 'autopilot try failed'"))
+
+
+@pytest.mark.parametrize("change", [gives_up, pauses, server_stops, signs_off])
+def test_what_changes_between_the_decision_and_the_send_stops_the_reminder(owing, change):
+    f, role = owing
+    then(f, decide, change)
+    nothing_on_its_way(f)
+    assert reminded(f, role) == [] and tries_stored(f) == 0
+
+
+def test_a_verdict_between_the_decision_and_the_send_stops_the_reminder(quiet_lead):
+    f = quiet_lead
+    then(f, decide, verdict_comes)
+    nothing_on_its_way(f)
+    assert reminded(f, "lead") == [] and tries_stored(f) == 0
+    assert f.approvals("phase") == []  # the look only looks: the gate is for the next step
+
+
+def test_a_give_up_while_the_reminder_waits_stops_it(waiting_reminder):
+    f, role, free = waiting_reminder
+    f.c.portal.call(gives_up, f)
+    f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "the reminder is dropped")
+    free.set()
+    nothing_on_its_way(f)
+    assert reminded(f, role) == []
