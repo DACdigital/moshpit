@@ -39,6 +39,20 @@ def test_a_unittest_project_gets_a_result_per_scenario(tmp_path, body, outcome, 
     assert got["ok"] is ok and [s["outcome"] for s in got["scenarios"]] == [outcome]
 
 
+@pytest.mark.parametrize("sizes,outcome", [('"phone", "desktop"', "pass"), ('"phone",', "fail")],
+                         ids=["every size ran", "a size never ran"])
+def test_moshpit_reads_the_screen_sizes_the_runner_writes(tmp_path, sizes, outcome):
+    folder = tmp_path / "wt" / "tests" / "acceptance" / "R-1"
+    folder.mkdir(parents=True)
+    (folder / "test_story.py").write_text(
+        "import unittest\nclass T(unittest.TestCase):\n    def test_s1(self):\n"
+        f"        for size in ({sizes}):\n            with self.subTest(viewport=size):\n                pass\n")
+    spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}], "viewports": ["phone", "desktop"],
+            "command": acceptance.default_command(["python3", "-m", "unittest"])}
+    got = acceptance.run({}, spec, tmp_path / "wt", tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    assert [s["outcome"] for s in got["scenarios"]] == [outcome]
+
+
 @pytest.mark.parametrize("test_line,own,unittest_text", [
     ("python3 -m unittest", False, True), ("python3 -m pytest", False, False), ("python3 -m unittest", True, False),
 ], ids=["unittest", "pytest", "unittest with its own acceptance command"])
