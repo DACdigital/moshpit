@@ -11,3 +11,9 @@ def second(a):
     if a > 9:
         raise ValueError("too large")
     return a
+
+
+def third(a):
+    if a == 0:
+        raise ValueError("zero")
+    return a
