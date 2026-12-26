@@ -441,7 +441,7 @@ def create_test_task(conn, bus, project: dict, item: str, actor_id: str = "moshp
     from moshpit.worktree import WorktreeManager
     pid = project["id"]
     s = get_set(conn, pid, item)
-    if not s or s["test_task_id"] != task["id"] or not s["scenarios"]:
+    if not s or not s["scenarios"]:
         return None
     if has_roles(conn, pid, "test-agent"):
         audit.record(conn, pid, "acceptance tests not started", "scenarios", item, {"reason": "no test-agent role"},
