@@ -88,6 +88,7 @@ def run_server(tmp_path):
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
+    app.state.runs.stale_runs = lambda c, pid: {}  # the seeded runs stand for runs with a process behind them
     with serve(app) as base:
         # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
         conn = db.connect(path)

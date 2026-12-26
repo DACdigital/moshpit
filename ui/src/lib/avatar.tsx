@@ -101,7 +101,7 @@ export function stateOf(status?: string, startedAt?: string | null, step?: strin
   switch (status) {
     case 'running': case 'starting': return 'working'
     case 'waiting': return 'waiting'
-    case 'stuck': case 'failed': return 'stuck'
+    case 'stuck': case 'failed': case 'stale': return 'stuck' // stale: its run has no process
     case 'paused': case 'stopped': return 'paused'
     case 'done': return 'done'
     default: return undefined

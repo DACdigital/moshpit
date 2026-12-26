@@ -204,7 +204,7 @@ def install(app: FastAPI) -> MCPServer:
     async def get_project(project_id: str) -> dict:
         """One project with its phases, roles, agents, rule sets and gate rules."""
         with conn() as c:
-            return project_detail(c, project_id, mgr().data_dir)
+            return project_detail(c, project_id, mgr().data_dir, mgr())
 
     @tool
     async def create_project(ctx: Context, name: str, repo_path: str, id: str | None = None,
