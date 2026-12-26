@@ -46,7 +46,8 @@ def test_the_task_page_shows_where_its_time_went(browser, base_url, size):  # no
     ctx = browser.new_context(viewport=SIZES[size])
     page = ctx.new_page()
     try:
-        page.goto(f"{base}#/p/{DEMO_ID}/outcomes?task={open_task}")
+        page.goto(f"{base}#/p/{DEMO_ID}/runs")
+        page.get_by_role("link", name=open_task, exact=True).click()
         page.wait_for_selector("text=Since the start, still open: 5 h")
         got = rows(page)
         assert (got["Building"], got["Waiting for review"], got["Crew paused"]) == ("1 h 30 min", "0 s", "0 s")
