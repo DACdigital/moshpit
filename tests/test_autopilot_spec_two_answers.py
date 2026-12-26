@@ -2,6 +2,7 @@
 A spec that the lead sends back in a pass is not released by its other approval, in either order."""
 
 import asyncio
+import json
 from functools import partial
 
 import pytest
@@ -85,12 +86,14 @@ def state(f):
 @pytest.mark.parametrize("number", [1, 2, 3], ids=["pass 1", "pass 2", "pass 3, the limit"])
 def test_a_spec_sent_back_is_not_released_by_its_other_approval(build, order, number):
     f = build
-    lead = planned(f, 2 if number == 1 else 1)
+    lead = planned(f, 2)  # after the first writing, two approvals of a changed spec that both hold both tasks
     for _ in range(number - 1):
         reject_all(f, lead)
     seen = []
     if number > 1:  # the next writing must be the one that is answered
         f.until(lambda: len(open_gates(f)) >= 2, "two changed gates")
+        payloads = [json.loads(f.sql("SELECT payload FROM approval WHERE id = ?", a)[0]["payload"]) for a in open_gates(f)]
+        assert {(p["changed"], len(p["held_tasks"])) for p in payloads} == {(True, 2)}
     assert rounds(f) == number - 1
     f.script.on["planner"] = partial(_no_writing, seen)  # no new writing while the lead answers
 
@@ -106,6 +109,23 @@ def test_a_spec_sent_back_is_not_released_by_its_other_approval(build, order, nu
 
 async def _no_writing(seen, client, text, tools):
     seen.append(text)
+
+
+def test_the_take_back_reaches_every_task_the_released_approval_held(build):
+    """A spec written anew lists its held tasks in another order each time, so two approvals can name the same first."""
+    f = build
+    lead = planned(f, 2)
+    reject_all(f, lead)
+    f.until(lambda: len(open_gates(f)) == 4, "four changed gates")
+    f.script.on["planner"] = partial(_no_writing, [])
+    named = [f.sql("SELECT task_id FROM approval WHERE id = ?", a)[0]["task_id"] for a in open_gates(f)]
+    first, second = [a for a, t in zip(open_gates(f), named, strict=True) if t == max(named, key=named.count)][:2]
+
+    decide(f, lead, first, "approve")
+    decide(f, lead, second, "reject")
+    settled(f)
+
+    assert state(f)[:2] == (["spec"], "draft")  # two gates of the newest writing are still open
 
 
 @pytest.mark.parametrize("started", ["building", "review", "stuck"])

@@ -598,7 +598,7 @@ def _sent_back_in_pass(conn, a: dict) -> list[str] | None:
 
 def _take_back(conn, bus, a: dict, actor_type: str, actor_id: str) -> None:
     """The lead sent a spec back after another approval of the same pass released tasks: they wait again. A task that
-    a builder has started goes on (the card tells the person)."""
+    a builder has started goes on, and an audit row says so."""
     pid, released = a["project_id"], _sent_back_in_pass(conn, a) or []
     for other in (get(conn, pid, aid) for aid in released):
         for tid in _payload(other).get("held_tasks") or [other["task_id"]]:
