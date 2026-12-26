@@ -2840,10 +2840,6 @@ class FlowService:
         """Start the po-agent on an item. None when the start is made or queued, PO_SKIPPED when the item is skipped
         instead; else the code that refused it, and the caller stops. A refusal that is not a stop counts against
         PO_RESTARTS."""
-        with self.conn() as c:
-            p = self.project(c, pid)
-            f = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
-            prev = f.is_file()
         note = self._po_notes.get((pid, item))
         text = self._po_text(pid, item, note)
         try:
@@ -2861,9 +2857,7 @@ class FlowService:
                     self._skip_acceptance(c, pid, item, e.message)
                     return PO_SKIPPED
                 n = self._po_restarts[(pid, item)] = self._po_restarts.get((pid, item), 0) + 1
-                gave_up = n >= PO_RESTARTS  # the set then stays in writing, and the item says why
-                if not gave_up and (acceptance.get_set(c, pid, item) or {}).get("status") == "writing" and not prev:
-                    acceptance.release(c, pid, item)  # never started: claim again on the next pass
+                gave_up = n >= PO_RESTARTS  # the claim stays either way: the set in writing holds the merge
                 audit.record(c, pid, "scenarios not started", "scenarios", item,
                              {"code": e.code, **({"gave_up": True, "tries": n, "why": self._queue_cause(pid, e)[:300]}
                                                  if gave_up else {})},
