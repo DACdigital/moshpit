@@ -472,8 +472,9 @@ def test_a_task_that_did_not_wait_for_a_command_is_not_asked_again(f, ran):
     assert flow.release_command_waiting("demo") == []
 
 
-@pytest.mark.parametrize("offered", [False, True], ids=["none named", "named and not accepted"])
-def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(build_api, offered):
+@pytest.mark.parametrize("offered,way_out", [(False, "accept"), (True, "accept"), (False, "switch off")],
+                         ids=["none named", "named and not accepted", "acceptance switched off"])
+def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(build_api, monkeypatch, offered, way_out):
     """The accepted test command is not pytest, and no acceptance command is named or nobody accepted it yet: nothing
     gets stuck, the home page says it once, and accepting a command lets the waiting tasks go on."""
     code = "COMMAND_NOT_ACCEPTED" if offered else "NO_ACCEPTANCE_COMMAND"
@@ -520,6 +521,19 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
         said = "Accept it under" if offered else 'your test command "python3 check.py" is not a plain pytest command'
         assert said in out["action"]["detail"]
 
+        real = next_action._now
+        monkeypatch.setattr(next_action, "_now", lambda: real() + 24 * 3600)  # the person comes back a day later
+        later = f.get("/next").json()
+        assert later["stalled"] == [] and later["action"] == out["action"]
+
+        if way_out == "switch off":
+            y = f.repo / ".moshpit" / "project.yaml"
+            y.write_text(y.read_text() + "acceptance: false\n")
+            f.git("commit", "-qam", "no acceptance")
+            assert [t["id"] for t in f.get("/next").json()["stalled"]] == ["T-1", "T-2"]  # nothing to wait for now
+            f.ok(f.post("/sync"))
+            f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
+            return
         if not offered:
             repo_says(f, {"acceptance": ACCEPTED["acceptance"]})
             f.ok(f.post("/sync"))
