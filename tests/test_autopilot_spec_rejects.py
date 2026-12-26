@@ -56,7 +56,6 @@ def gate(f, item):
 
 def lead_decides(f, aid, decision):
     engine = f.c.app.state.runs.gate
-    engine.flow = f.c.app.state.flow  # as the app wires it: a lead decision has the same effects as a person's
     lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     f.c.portal.call(partial(engine.decide, aid, decision, "Too wide", lead, project_id="demo"))
 
