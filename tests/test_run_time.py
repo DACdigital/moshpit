@@ -180,6 +180,15 @@ def test_recorded_waits_keep_their_kind_in_a_long_quiet_stretch():
     assert totals(9000, [end_turn(9000)], pauses=[(100, 4000)]) == {"crew_paused": 3900, "unknown": 5100}
 
 
+def test_a_limit_pause_a_server_stop_and_idle_time_keep_their_kind_however_long():
+    paused = [(at(10), "rate_limit", {"status": "paused"}), (at(9000), "rate_limit", {"status": "resumed"}),
+              end_turn(9010)]
+    assert totals(9010, paused) == {"thinking": 20, "wait_limit": 8990}
+    assert totals(9000, [(at(10), "assistant", {})], cut_by_restart=True) == {"thinking": 10, "server_stopped": 8990}
+    again = [end_turn(10), (at(9000), "system", {"event": "turn_started"}), end_turn(9010)]
+    assert totals(9010, again) == {"thinking": 20, "idle": 8990}
+
+
 def recorded(total, events, gaps, pauses=()):
     out: dict[str, int] = {}
     for a, b, kind in split(at(0), at(total), events, (), [(at(a), at(b)) for a, b in pauses],

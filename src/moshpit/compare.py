@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 
 from moshpit import db
 from moshpit.gates.errors import GateError
+from moshpit.run_time import seconds
 
 router = APIRouter(prefix="/v1/projects/{pid}")
 
@@ -69,11 +70,13 @@ def _agent_row(c: sqlite3.Connection, pid: str, a: sqlite3.Row) -> dict:
                 " WHERE r.project_id = ? AND r.agent_id = ?")
     cost = micro / 1_000_000
 
-    gaps = [(g["started"], g["ended"]) for g in c.execute("SELECT started, ended FROM server_gap")]
-    spans = [_minutes(r["started_at"], r["ended_at"]) - sum(
-        max(0.0, _minutes(max(r["started_at"], a), min(r["ended_at"], b))) for a, b in gaps) for r in c.execute(
-        "SELECT started_at, ended_at FROM run WHERE project_id = ? AND agent_id = ? AND ended_at IS NOT NULL",
-        (pid, aid))]
+    gaps = [(seconds(g["started"]), seconds(g["ended"])) for g in c.execute("SELECT started, ended FROM server_gap")]
+    spans = []
+    for r in c.execute("SELECT started_at, ended_at FROM run WHERE project_id = ? AND agent_id = ? AND ended_at IS NOT NULL",
+                       (pid, aid)):
+        start, end = seconds(r["started_at"]), seconds(r["ended_at"])
+        slept = sum(max(0, min(end, b) - max(start, a)) for a, b in gaps)  # the server did not run then
+        spans.append(_minutes(r["started_at"], r["ended_at"]) - slept / 60)
     return {
         "agent": {"id": aid, "stage_name": a["stage_name"], "avatar": json.loads(a["avatar"] or "{}")},
         "runs": runs, "tasks_done": done, "tasks_open": open_,

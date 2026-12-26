@@ -64,7 +64,8 @@ def store(conn: sqlite3.Connection, pid: str, run_id: str) -> None:
 
 def record_gap(conn: sqlite3.Connection, since: float, until: float) -> None:
     """Keep that the server did not run from `since` to `until`, and split again the runs that ended after it began:
-    one of them may have been stored before the gap was seen."""
+    one of them may have been stored before the gap was seen. The bounds are two checks of the watch, so up to one
+    tick of time in which the server ran goes with the gap."""
     since_at, until_at = (datetime.fromtimestamp(t, UTC).isoformat() for t in (since, until))
     conn.execute("INSERT INTO server_gap (started, ended) VALUES (?,?)", (since_at, until_at))
     conn.commit()
