@@ -78,13 +78,15 @@ const FONT_WAIT_MS = 3000
 const CARD_FONTS = ['400 16px Barlow', '700 16px Barlow', '600 14px "Barlow Condensed"', '700 14px "Barlow Condensed"',
   '400 16px "Metal Mania"']
 
+let fontsGivenUp = false // a font that never comes is waited for once, not by every page that draws with it
+
 /** True once the fonts of a pass card are loaded or have failed, or after FONT_WAIT_MS. Text in the fallback font wraps
  *  differently, so a card drawn before its fonts changes height when they land and its buttons move. */
 export function useCardFonts(): boolean {
-  const [ready, setReady] = useState(() => CARD_FONTS.every((f) => document.fonts.check(f)))
+  const [ready, setReady] = useState(() => fontsGivenUp || CARD_FONTS.every((f) => document.fonts.check(f)))
   useEffect(() => {
     if (ready) return
-    const giveUp = setTimeout(() => setReady(true), FONT_WAIT_MS)
+    const giveUp = setTimeout(() => { fontsGivenUp = true; setReady(true) }, FONT_WAIT_MS)
     // Each font is asked for by name: `document.fonts.ready` does not wait for one that no text has used yet.
     Promise.allSettled(CARD_FONTS.map((f) => document.fonts.load(f))).then(() => setReady(true))
     return () => clearTimeout(giveUp)

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
 import { api, errText, STOPPED_EVENT, type MeterSeat, type MeterWindow, type ProjectDetail, type SeatHolder, type SeatName } from './api'
-import { useAsync, useProjectEvents } from './hooks'
+import { useAsync, useCardFonts, useProjectEvents } from './hooks'
 import { Icon, Logo, Sprite } from './lib/avatar'
 import { useStore, PHASE_FUN } from './store'
 import { Confirm, Loading, Time, Toast } from './ui'
@@ -97,9 +97,13 @@ export default function Shell() {
   useEffect(() => { if (pid) try { localStorage.setItem('moshpit-last', pid) } catch { /* ignore */ } }, [pid])
 
   // The top bar's chips come with the project's detail and its sandbox warning with the overview; both can add a row
-  // to it. So the page under it is first shown when both have answered or failed, or after PAGE_WAIT_MS, and never
-  // taken away again for this project.
-  const arrived = !pid || (!overviewLoading && (detail.data?.id === pid || failedFor === pid))
+  // to it, and text in a fallback font wraps differently. So the page under it is first shown when both have answered
+  // or failed and the fonts are in, or after PAGE_WAIT_MS, and never taken away again for this project.
+  // Home and Approvals hold only their pass cards for the fonts, and offer to show them at once: the page is not held.
+  const fonts = useCardFonts()
+  const home = useMatch('/p/:pid')
+  const approvals = useMatch('/p/:pid/approvals')
+  const arrived = !pid || ((fonts || !!home || !!approvals) && !overviewLoading && (detail.data?.id === pid || failedFor === pid))
   const [shownFor, setShownFor] = useState<string>()
   const held = !arrived && shownFor !== pid
   useEffect(() => { if (arrived) setShownFor(pid) }, [arrived, pid])
