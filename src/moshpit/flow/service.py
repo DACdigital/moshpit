@@ -411,8 +411,9 @@ class FlowService:
         """First prompt of an analyst or architect run: project type, question bank, both documents, material."""
         st = discovery.state(c, project)
         other = "architect" if role == "analyst" else "analyst"
-        covers = ("goal, metric, owner, users, scope, acceptance and pre-work" if other == "analyst" else
-                  "existing systems, data, access, quality targets, cost, privacy and deployment")
+        covers = ("the goal, metric, owner, users, scope, acceptance, pre-work, business rules, law and money"
+                  if other == "analyst" else
+                  "technical limits, existing systems, data, access, quality targets, deployment and running it")
         lines = [f"Discovery for project '{project['name']}'. You are the {role}. Write your document through the moshpit "
                  f"tools (never edit files). Project type: {', '.join(st['project_type'])}. The {other} works in parallel and covers "
                  f"{covers}; do not ask the same questions.", "",

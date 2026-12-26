@@ -11,6 +11,7 @@ import pytest
 
 from moshpit.flow import discovery
 from moshpit.gates.errors import GateError
+from tests.test_short_messages_prompts import ANALYST_SUBJECTS, ARCHITECT_SUBJECTS
 from tests.flow_env import (ARCH, BRIEF, ESTIMATE, MOCKUP, _analyst_script, _architect_script, _lead_script, make_api)
 from tests.waiting import hold_open
 
@@ -721,6 +722,9 @@ def test_question_bank_prompt_follows_the_project_type(tmp_path, repo, monkeypat
         f.until(lambda: len(f.script.calls) == 2, "both prompts")
         by = dict(f.script.calls)
         assert "frozen test set" in by["analyst"] and "labelled" in by["architect"] and "project type 'ai'" in by["analyst"]
+        # the first message names the same subjects as the role text of the other one
+        assert f"covers {ARCHITECT_SUBJECTS}; do not ask" in by["analyst"]
+        assert f"covers the {ANALYST_SUBJECTS}; do not ask" in by["architect"]
     types = discovery.read_bank()
     assert [t["id"] for t in types] == ["generic", "ai", "llm", "integration", "mobile", "small"]
 

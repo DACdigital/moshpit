@@ -65,7 +65,7 @@ def test_no_discovery_role_is_told_to_ask_in_the_chat(definition, role, bad):
 
 # The questions are split by subject: a role cannot read the other role's list.
 ANALYST_SUBJECTS = "goal, metric, owner, users, scope, acceptance, pre-work, business rules, law and money"
-ARCHITECT_SUBJECTS = "technical limits, existing systems, data and running it"
+ARCHITECT_SUBJECTS = "technical limits, existing systems, data, access, quality targets, deployment and running it"
 
 
 @pytest.mark.parametrize("role, needle", [
@@ -81,6 +81,15 @@ def test_the_questions_are_split_by_subject(definition, role, needle):
 @pytest.mark.parametrize("role", DISCOVERY_ROLES)
 def test_no_discovery_role_is_told_to_read_a_list_it_cannot_read(definition, role):
     assert "in the Open questions list" not in built(definition, role)
+
+
+@pytest.mark.parametrize("ptype", discovery.read_bank(), ids=lambda t: t["id"])
+def test_the_question_bank_gives_each_group_and_question_to_one_role(ptype):
+    groups = [{g["group"] for g in ptype[role]} for role in DISCOVERY_ROLES]
+    asked = [q for role in DISCOVERY_ROLES for g in ptype[role] for q in g["questions"]]
+    assert not groups[0] & groups[1]
+    assert len(asked) == len(set(asked))
+    assert {"cost", "privacy"} <= groups[0]  # money and law are the analyst's
 
 
 def test_the_footer_names_no_batch_tool():
