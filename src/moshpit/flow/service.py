@@ -132,6 +132,16 @@ def exception_kinds(a: dict) -> list[str]:
     return [k for k in EXCEPTION_KINDS if k in found]
 
 
+def _not_all_checked(m: dict) -> bool:
+    """The acceptance run failed only because a scenario has no test that ran: nothing for a builder to fix."""
+    failed = [x for x in m.get("scenarios") or [] if x["outcome"] != "pass"]
+    return bool(failed) and all(x["outcome"] == "not-run" or x.get("untested") for x in failed)
+
+
+class _TestsJustMerged(Exception):
+    """The tests came to main while a merge request ran: its pinned main does not hold them."""
+
+
 def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     """`tests`: the unmerged test branch the check took in ({task, commit}); the builder must leave it alone."""
     if tests and m["reason"] in ("tests_fail", "acceptance_fail"):
@@ -150,7 +160,7 @@ def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     if m["reason"] == "acceptance_fail":
         failed = [x for x in m.get("scenarios") or [] if x["outcome"] != "pass"]
         bad = "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in failed)
-        if failed and all(x["outcome"] == "not-run" or x.get("untested") for x in failed):
+        if _not_all_checked(m):
             return (f"the acceptance tests of {m['item']} did not check every scenario ({bad}). The tests are in "
                     f"tests/acceptance/{m['item']}/ and you must not change them. Ask for the tests again or waive the "
                     "acceptance of the item.")
@@ -2718,6 +2728,8 @@ class FlowService:
             acc_spec = acceptance.should_run(c, p, t)  # decided once this request has the marker
             if wait := acceptance.merge_wait(c, p, t):  # asked again: the test task may have been sent back since
                 raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
+            if acc_spec and not acc_spec["tests"] and branch_sha(p["repo_path"], p["main_branch"]) != main_sha:
+                raise _TestsJustMerged
             open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
             if open_gate:
                 return {"outcome": "pending", "approval": open_gate}
@@ -2730,10 +2742,12 @@ class FlowService:
                              actor_id="moshpit")
                 c.commit()
                 tests = (acc_spec or {}).get("tests")
-                if tests and (merged.get("tests_conflict") or merged.get("reason") == "acceptance_missing"):
+                unchecked = _not_all_checked(merged)
+                if tests and (merged.get("tests_conflict") or merged.get("reason") == "acceptance_missing" or unchecked):
                     # nothing for this builder to fix: it waits for the test task
                     why = (f"conflicts in {', '.join(merged.get('files') or []) or 'some files'}"
-                           if merged.get("tests_conflict") else "does not hold the tests")
+                           if merged.get("tests_conflict") else
+                           "did not check every scenario" if unchecked else "does not hold the tests")
                     raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: the branch of test task {tests['task']} "
                                     f"{why}, so it cannot be checked with this task")
                 if merged.get("reason") == "error":  # git could not run: the builder cannot fix that
@@ -2778,9 +2792,12 @@ class FlowService:
                                     + (f" (changes {len(setup)} file(s) that steer the test run)" if setup else ""),
                                     task_id=tid,
                                     role=t["role_id"], payload=payload)
+        except _TestsJustMerged:
+            pass
         finally:
             with self._merge_lock:
                 self.checking.pop((pid, tid), None)
+        return self.request_merge(c, pid, tid)  # once: the test task stays done, and main is read again
 
     # acceptance scenarios ---------------------------------------------------------
 
