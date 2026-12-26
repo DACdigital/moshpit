@@ -8,6 +8,7 @@ import pytest
 
 from moshpit.flow.service import FlowService
 from moshpit.flow import autopilot
+from moshpit.runs.manager import RunError
 from tests.flow_env import ARCH, _analyst_script, _lead_script
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, nothing_on_its_way,  # noqa: F401
                                             question, quiet, switch_on, talk, turn_down, write)
@@ -439,3 +440,21 @@ def test_other_work_between_the_decision_and_the_send_stops_both_reminders(both_
     run.turn_active = False
     quiet(f)
     assert reminded(f) == reminded(f, "architect") == [] and tries_stored(f) == 0
+
+
+def test_other_work_while_both_reminders_wait_stops_both(both_owe):
+    f = both_owe
+    mgr, tried = f.c.app.state.runs, set()
+    run = mgr.live["demo", f.c.app.state.flow.live_run("demo", "analyst")]
+
+    async def send_message(pid, run_id, text, *args, **kw):
+        tried.add(run_id)
+        raise RunError(409, "SEAT_PAUSED", "the seat is paused by a rate limit")
+
+    mgr.send_message = send_message
+    advance(f)
+    f.until(lambda: len(tried) == 2, "both wait")
+    run.turn_active = True
+    f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "both are dropped")
+    run.turn_active = False
+    assert reminded(f) == reminded(f, "architect") == []
