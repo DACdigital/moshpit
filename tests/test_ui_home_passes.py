@@ -310,6 +310,9 @@ def _open_with_heading_font_held(browser, url, size, font):
     overview.value.finished()
     page.locator(ABOVE["next"][1]).wait_for()
     page.get_by_role("heading", name="Backstage passes waiting").wait_for()  # drawn with the passes, or with their wait
+    # The card's own faces are in: what still holds the passes back is the heading font and nothing else.
+    page.wait_for_function("""['400 16px Barlow', '700 16px Barlow', '600 14px "Barlow Condensed"',
+        '700 14px "Barlow Condensed"'].every(face => document.fonts.check(face))""")
     _drawn(page)
     assert font, "the page did not ask for the font of the headings"
     return page
