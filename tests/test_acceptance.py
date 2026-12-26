@@ -77,7 +77,8 @@ async def approve_all(client, text, tools):
 
 
 def build_and_test(f, outcomes=None):
-    """Scenarios approved, builder T-1 in review (merge refused), test task T-2 merged. Returns the builder id."""
+    """Scenarios approved, builder T-1 in review (merge refused), test task T-2 on main, as in a project where the
+    tests were merged before they went after the code. Returns the builder id."""
     f.script.on["reviewer"] = approve_all
     f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD + "# built\n"})
     f.script.on["test-agent"] = writes_tests(outcomes or {"S1": "pass", "S2": "pass"})
@@ -91,10 +92,17 @@ def build_and_test(f, outcomes=None):
     f.ok(f.post("/tasks/T-2/assign"), 201)
     f.wait_task("T-2", "review")
     f.until(lambda: f.get("/tasks/T-2/checks").json()["reviews"], "review of T-2")
-    gate = f.ok(f.post("/tasks/T-2/merge-request"), 201)["approval"]
-    assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["outcome"] == "merged"
-    assert (f.repo / "tests/acceptance/R-1/outcomes.json").exists()
+    merge_tests_by_hand(f)
     return "T-1"
+
+
+def merge_tests_by_hand(f):
+    """The reviewed branch of test task T-2 is merged by hand: the merge gate keeps it for after the code."""
+    f.git("merge", "-q", "--no-ff", "--no-edit", "task/T-2")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'done' WHERE id = 'T-2'")
+        c.commit()
+    assert (f.repo / "tests/acceptance/R-1/outcomes.json").exists()
 
 
 # scenarios ---------------------------------------------------------------------------------------
@@ -434,14 +442,25 @@ def test_waive_needs_a_note_records_a_decision_and_lets_the_builder_go(acc):
 def test_the_waiting_builders_are_released_when_the_tests_are_merged_or_not_needed(acc):
     f = acc
     flow = f.c.app.state.flow
-    flow.auto_merge_request = True
+    build_and_test(f)
+    with flow.conn() as c:  # back to before the merge of the tests, with the code on main
+        c.execute("UPDATE task SET status = 'review' WHERE id = 'T-2'")
+        c.execute("UPDATE task SET status = 'done' WHERE id = 'T-1'")
+        c.commit()
+    f.git("reset", "-q", "--hard", "HEAD~1")
+    gate = f.ok(f.post("/tasks/T-2/merge-request"), 201)["approval"]
+    with flow.conn() as c:  # a code task added while the gate of the tests is open
+        c.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, branch, created_by,"
+                  " created_at, status) VALUES ('demo','T-9','u9','R-1','build','other','backend-dev','task/T-9','x','now','review')")
+        c.commit()
     asked = []
 
     async def fake(pid, tid):
         asked.append(tid)
+    flow.auto_merge_request = True
     flow._auto_merge_request = fake
-    build_and_test(f)
-    f.until(lambda: "T-1" in asked, "released after the tests were merged")
+    assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["outcome"] == "merged"
+    f.until(lambda: "T-9" in asked, "released after the tests were merged")
 
 
 def test_done_tests_that_are_missing_from_the_merged_tree_fail_the_check(acc):
@@ -848,3 +867,59 @@ def test_the_builder_is_told_to_fix_the_feature_only_when_a_test_of_it_failed(tm
     said = service.merge_check_message({"reason": "acceptance_fail", "item": "R-1", "scenarios": out["scenarios"]}, "main")
     assert ("fix the feature" in said) == (at_fault == "the feature")
     assert ("waive the acceptance" in said) == (at_fault == "the tests")
+
+
+# a builder done before the scenarios are saved ----------------------------------------------------
+
+def refuse_po(f):
+    """A role config no start accepts: refused before anything is launched, and the claim is let go."""
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE role SET mcp_servers = '[\"elsewhere\"]' WHERE project_id = 'demo' AND id = 'po-agent'")
+        c.commit()
+
+
+def done_builder(f):
+    f.script.on["reviewer"] = approve_all
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD + "# built\n"})
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "review")
+    f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"], "review of T-1")
+
+
+def test_a_builder_done_before_the_item_is_claimed_waits_and_is_not_exempt_later(acc):
+    f = acc
+    refuse_po(f)
+    f.plan_and_approve_specs()
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'scenarios not started'"), "refused")
+    done_builder(f)
+    assert not f.sql("SELECT 1 FROM scenario_set")
+    err = f.post("/tasks/T-1/merge-request").json()["error"]
+    assert err["code"] == "ACCEPTANCE_PENDING" and "not written yet" in err["message"]
+    with f.c.app.state.flow.conn() as c:  # the start works now
+        c.execute("UPDATE role SET mcp_servers = '[]' WHERE project_id = 'demo' AND id = 'po-agent'")
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
+    f.until(lambda: scenario_gates(f), "scenarios gate")
+    assert f.sql("SELECT exempt FROM scenario_set") == [{"exempt": "[]"}]
+    assert f.post("/tasks/T-1/merge-request").json()["error"]["code"] == "ACCEPTANCE_PENDING"
+
+
+def test_an_item_skipped_after_the_builder_waited_lets_it_go(acc):
+    f = acc
+    flow = f.c.app.state.flow
+    refuse_po(f)
+    f.plan_and_approve_specs()
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'scenarios not started'"), "refused")
+    done_builder(f)
+    asked = []
+
+    async def fake(pid, tid):
+        asked.append(tid)
+    flow.auto_merge_request = True
+    flow._auto_merge_request = fake
+    with flow.conn() as c:  # no agent for the role: the item is skipped
+        c.execute("UPDATE agent SET def_status = 'retired' WHERE project_id = 'demo' AND role_id = 'po-agent'")
+        c.execute("UPDATE role SET mcp_servers = '[]' WHERE project_id = 'demo' AND id = 'po-agent'")
+        c.commit()
+    f.c.portal.call(flow.acceptance_step, "demo")
+    f.until(lambda: asked == ["T-1"], "the waiting builder asks again")

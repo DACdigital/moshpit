@@ -4,6 +4,7 @@ Flow per roadmap item, after its spec is approved: the po-agent writes Given/Whe
 (moshpit_scenarios_write) -> a `spec` gate with payload {kind: "scenarios", item_id, path, uncovered, ...}
 -> on approval a test task for the test-agent (owns tests/acceptance/<item>) -> the merge check of the item's
 builder tasks runs the acceptance tests and keeps evidence per scenario.
+While the test task is in review with an approved commit, that check takes its branch in, and the code merges first.
 
 project.yaml: `acceptance: false` switches the flow off; `acceptance_command` offers a command, which runs only after
 the operator accepted it (moshpit.commands). Without one, moshpit's own DEFAULT_COMMAND runs. Placeholders: {item},
@@ -41,6 +42,7 @@ from urllib.parse import quote
 import yaml
 
 from moshpit import audit, commands, db, gitsafe, sandbox, stops
+from moshpit.flow import hygiene
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
@@ -62,9 +64,12 @@ MAX_RESULTS_BYTES = 5_000_000
 MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
 DEFAULT_COMMAND = ["python3", "-m", "pytest", "tests/acceptance/{item}", "-q", "--junitxml={results}"]
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
+STEERS_RE = re.compile(r"(tests/)?(conftest\.py|\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg|pyproject\.toml)"
+                       r"|pytest\.py|pytest/__(init|main)__\.py")
 WRITERS = ("po-agent", "test-agent")
 PO_WAITS = "po-agent waits for a person"  # audit actions
 PO_GAVE_UP = "po-agent gave up"
+FLOW_STARTED = "acceptance flow started"
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,19}$")
 CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 KINDS = {"screenshot": (".png", ".jpg", ".jpeg"), "video": (".webm", ".mp4")}
@@ -171,13 +176,31 @@ OPEN_BUILDER = ("SELECT id, status FROM task WHERE project_id = ? AND item_id = 
 
 
 def claim(conn, pid: str, item: str, status: str = "writing", note: str | None = None) -> bool:
-    """Take the item for the po-agent. False when it is taken already (one start per item). Builder tasks already
-    in review are exempt from the merge wait: they were finished before the set existed."""
-    exempt = [r["id"] for r in conn.execute(OPEN_BUILDER, (pid, item)) if r["status"] == "review"]
+    """Take the item for the po-agent. False when it is taken already (one start per item). Builder tasks that were
+    in review before the project had the flow are exempt from the merge wait."""
+    before = had_before(conn, pid)
+    exempt = [r["id"] for r in conn.execute(OPEN_BUILDER, (pid, item)) if r["id"] in before]
     cur = conn.execute("INSERT OR IGNORE INTO scenario_set (project_id, item_id, status, note, exempt, updated_at)"
                        " VALUES (?,?,?,?,?,?)", (pid, item, status, note, json.dumps(exempt), db.now()))
     conn.commit()
     return cur.rowcount == 1
+
+
+def had_before(conn, pid: str) -> list[str]:
+    """The builder tasks that were in review when the project first had the flow (an older project). Taken down once:
+    at the first call for a project with the po-agent role, before any of its builders can start."""
+    row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY id LIMIT 1",
+                       (pid, FLOW_STARTED)).fetchone()
+    if row:
+        return json.loads(row["detail"])["exempt"]
+    if has_roles(conn, pid, "po-agent"):
+        return []
+    exempt = [] if conn.execute("SELECT 1 FROM scenario_set WHERE project_id = ?", (pid,)).fetchone() else [
+        r["id"] for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status = 'review' AND"
+                                      " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')", (pid,))]
+    audit.record(conn, pid, FLOW_STARTED, "project", pid, {"exempt": exempt}, actor_type="moshpit",
+                 actor_id="moshpit")
+    return exempt
 
 
 def release(conn, pid: str, item: str) -> None:
@@ -374,13 +397,48 @@ def is_builder(task: dict) -> bool:
     return (task.get("role_id") or "backend-dev") not in WRITERS
 
 
+def is_test_task(conn, project: dict, task: dict) -> bool:
+    """The task that writes the acceptance tests of its item. Its tests need the code: they are not run on its branch
+    alone, it merges after the code, and its merge check is its test result."""
+    s = get_set(conn, project["id"], task["item_id"]) if task.get("item_id") and settings(project)["on"] else None
+    return s is not None and s["test_task_id"] == task["id"]
+
+
+def tests_to_merge(conn, project: dict) -> list[str]:
+    """Test tasks in review whose approved commit waits for nothing and has had no merge gate yet."""
+    out = []
+    for r in conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'review' AND role_id ="
+                          " 'test-agent'", (project["id"],)).fetchall():
+        task = dict(r)
+        if not is_test_task(conn, project, task) or merge_wait(conn, project, task):
+            continue
+        head = reviewed_commit(conn, project, task["id"])
+        if head and not conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                                     " AND json_extract(payload, '$.head') = ?",
+                                     (project["id"], task["id"], head)).fetchone():
+            out.append(task["id"])
+    return out
+
+
 def merge_wait(conn, project: dict, task: dict) -> str | None:
-    """Why a builder task cannot be merged yet, or None."""
+    """Why a task cannot be merged yet, or None: a builder task waits for the tests, the test task for the code."""
     item = task.get("item_id")
+    if is_test_task(conn, project, task):
+        code = conn.execute(OPEN_BUILDER, (project["id"], item)).fetchall()
+        if not code:
+            return None
+        return ("the acceptance tests merge after the code; waiting for "
+                + ", ".join(f"{r['id']} ({r['status']})" for r in code))
     if not item or not is_builder(task) or not settings(project)["on"]:
         return None
     s = get_set(conn, project["id"], item)
-    if not s or s["status"] in ("skipped", "waived") or task["id"] in s["exempt"]:
+    if not s:  # not claimed yet: the scenarios of an approved spec are still to come
+        spec = conn.execute("SELECT 1 FROM spec WHERE project_id = ? AND item_id = ? AND status = 'approved'",
+                            (project["id"], item)).fetchone()
+        if spec and not has_roles(conn, project["id"], "po-agent") and task["id"] not in had_before(conn, project["id"]):
+            return f"the acceptance scenarios of {item} are not written yet"
+        return None
+    if s["status"] in ("skipped", "waived") or task["id"] in s["exempt"]:
         return None
     if s["status"] in ("writing", "review"):
         return f"the acceptance scenarios of {item} are not approved yet"
@@ -391,9 +449,65 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
             return (f"the test task {s['test_task_id']} of {item} was cancelled, so the acceptance tests will not be "
                     f"written. Waive the acceptance of {item} (POST /v1/projects/{project['id']}/acceptance/items/"
                     f"{item}/waive with a note) or ask for new tests")
-        if row and row["status"] != "done":
+        if row and row["status"] != "done" and not reviewed_commit(conn, project, s["test_task_id"]):
             return f"acceptance tests not written yet (task {s['test_task_id']} is {row['status']})"
     return None
+
+
+def reviewed_commit(conn, project: dict, tid: str) -> str | None:
+    """The head of the branch of a task in review, when its latest review approved exactly that commit; else None."""
+    pid = project["id"]
+    t = conn.execute("SELECT status, branch FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
+    if not t or t["status"] != "review":
+        return None
+    r = conn.execute("SELECT verdict, run_id FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
+                     (pid, tid)).fetchone()
+    if not r or r["verdict"] != "approve":
+        return None
+    head = gitsafe.branch_sha(project["repo_path"], t["branch"])
+    run = r["run_id"]
+    while run:  # a reviewer that went on in a new run (handoff, resume) started the review in an earlier one
+        started = conn.execute("SELECT json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ?"
+                               " AND object_type = 'task' AND object_id = ? AND action = 'started review'"
+                               " AND json_extract(detail, '$.run') = ?", (pid, tid, run)).fetchone()
+        if started:
+            return head if started["sha"] == head else None
+        before = conn.execute("SELECT COALESCE(handoff_from, resumed_from) AS id FROM run WHERE project_id = ?"
+                              " AND id = ?", (pid, run)).fetchone()
+        run = before["id"] if before else None
+    return None
+
+
+def tests_changed(conn, project: dict, task: dict, tests: dict | None) -> str | None:
+    """Why the tests a merge gate was checked with (`tests`: {task, commit}) are no longer the tests of the item, or
+    None. Once the test task is merged, main must hold the same tests."""
+    s = get_set(conn, project["id"], task["item_id"]) if tests else None  # a gate with tests has an item
+    if not tests or not s or s["status"] != "approved":
+        return None
+    repo, tid, commit = project["repo_path"], tests["task"], tests["commit"]
+    t = conn.execute("SELECT status, branch FROM task WHERE project_id = ? AND id = ?", (project["id"], tid)).fetchone()
+    if t and t["status"] == "done":
+        main = gitsafe.branch_sha(repo, project["main_branch"])
+        same = gitsafe.run(repo, "diff", "--quiet", main, commit, "--", f"tests/acceptance/{s['item_id']}").returncode == 0
+    else:
+        same = bool(t) and t["status"] == "review" and gitsafe.branch_sha(repo, t["branch"]) == commit
+    return None if same else f"the acceptance tests of task {tid} changed since this merge was checked"
+
+
+def steers_tests(repo: str, base: str, branch: str) -> list[str]:
+    """Files the branch changes outside tests/acceptance that can change how those tests run: a conftest.py or a
+    pytest settings file in the root or in tests/, and a root module that stands in for pytest."""
+    out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}", text=False,
+                      check=True).stdout.decode("utf-8", "replace").split("\0")
+    return [hygiene.shown(f) for f in out if STEERS_RE.fullmatch(f)]
+
+
+def outside_tests(repo: str, base: str, commit: str) -> list[str]:
+    """Files the commit of the test task changes outside tests/acceptance: the merge check of a code task has them,
+    its merge does not."""
+    out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{commit}", text=False,
+                      check=True).stdout.decode("utf-8", "replace").split("\0")
+    return [hygiene.shown(f) for f in out if f and not f.startswith("tests/acceptance/")]
 
 
 def protected_files(repo: str, base: str, branch: str) -> list[str]:
@@ -410,21 +524,28 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
     the flow's merge lock. It runs for a builder task when the item has approved scenarios and a test task, unless
     another builder task of the item is still unfinished (spec, ready, building or stuck): that one runs it later.
     Other tasks of the item that are finished (in review) are merged into the scratch tree too, so two finished
-    tasks checked together both see the whole feature. `extra` lists their branches."""
+    tasks checked together both see the whole feature. `extra` lists their branches.
+    It runs for the test task too, on main with its branch: the code is on main by then (merge_wait)."""
     item, pid = task.get("item_id"), project["id"]
     st = settings(project)
-    if not item or not st["on"] or not is_builder(task):
+    last = is_test_task(conn, project, task)
+    if not item or not st["on"] or not (last or is_builder(task)):
         return None
     s = get_set(conn, pid, item)
     if not s or s["status"] != "approved" or not s["scenarios"] or not s["test_task_id"]:
         return None
+    spec = {"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid, "extra": [],
+            "tests": None, "viewports": st["viewports"]}
+    if last:
+        return spec
     others = [r for r in conn.execute(OPEN_BUILDER + " AND id != ?", (pid, item, task["id"]))]
     if any(r["status"] != "review" for r in others):
         return None
     extra = [conn.execute("SELECT branch FROM task WHERE project_id = ? AND id = ?", (pid, r["id"])).fetchone()["branch"]
              for r in others]
-    return {"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid, "extra": extra,
-            "viewports": st["viewports"]}
+    commit = reviewed_commit(conn, project, s["test_task_id"])  # not merged yet: its branch is checked together
+    tests = {"task": s["test_task_id"], "commit": commit} if commit else None
+    return spec | {"extra": extra, "tests": tests}
 
 
 # running ----------------------------------------------------------------------------------------

@@ -52,7 +52,7 @@ REVIEW_FIXES = {"NO_WORKTREE": "Bring the worktree folder back, then retry the r
                 "COMMAND_NOT_ACCEPTED": "Then retry the review",  # the refusal itself says where to accept it
                 "COMMAND_UNUSABLE": "Then retry the review",
                 "MERGE_CHECK_ERROR": "Check that the project repository is healthy, then retry the review"}
-MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING")  # a merge request that waits, not one that failed
+MERGE_WAITS = ("NOT_IN_REVIEW", "MERGE_CHECK_RUNNING", "ACCEPTANCE_PENDING", "PUSH_KEYS_UNKNOWN")  # a merge request that waits, not one that failed
 # The codes whose fix is known: trying again cannot change them. The one list for both readers: the queue gives such a
 # start up at its first refusal (`_count_failure`), and the failed-step notice adds the fix text (`_known_fix`).
 KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMAND's text lives in `buildstart`
@@ -132,7 +132,11 @@ def exception_kinds(a: dict) -> list[str]:
     return [k for k in EXCEPTION_KINDS if k in found]
 
 
-def merge_check_message(m: dict, main: str) -> str:
+def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
+    """`tests`: the unmerged test branch the check took in ({task, commit}); the builder must leave it alone."""
+    if tests and m["reason"] in ("tests_fail", "acceptance_fail"):
+        return (merge_check_message(m, main) + f" The check took in the acceptance tests of task {tests['task']}, which "
+                f"are not on {main} yet: do not merge task/{tests['task']} into your branch.")
     if m["reason"] == "conflict":
         return (f"the branch conflicts with the current {main} in {', '.join(m.get('files') or []) or 'some files'}. "
                 f"Merge {main} into your branch, do not rebase (`git merge {main}` in your worktree; never fetch or "
@@ -872,6 +876,9 @@ class FlowService:
                 return False
             live = mgr.lead_runs(pid)
             if not live:
+                await self._wait_for_keys()  # no lead can start: the message waits, nothing is given up
+                if due and not due():
+                    return False
                 with self.conn() as c:
                     prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + unmark(text)
                 try:
@@ -1385,7 +1392,7 @@ class FlowService:
         async def later():
             await asyncio.sleep(self.feasibility_delay_s)
             self._feas.pop(key, None)
-            with contextlib.suppress(GateError):  # AGENT_BUSY: its start is still queued
+            with stops.by_moshpit(), contextlib.suppress(GateError):  # nobody waits; AGENT_BUSY: still queued
                 if await self.request_feasibility(pid, version):
                     return
             self._feas_lost.add(key)
@@ -1941,6 +1948,7 @@ class FlowService:
     async def _check_and_review(self, pid: str, tid: str) -> None:
         """The review step: run the checks, and when they pass start the reviewer (or queue it for a free one).
         A builder's done goes through it, and so does a retry."""
+        await self._wait_for_keys()  # a check that cannot start is no failed check
         if await self._run_left(pid, tid):
             await self.review_step_failed(pid, tid, "RUN_NOT_ENDED", runspace.NOT_ENDED)
             return
@@ -1958,6 +1966,11 @@ class FlowService:
                 if e.code not in start_queue.BUSY_CODES:
                     raise  # not a busy refusal: the one place a failed review step goes
                 self.park_start(pid, tid, "review", "reviewer", {}, e)
+
+    async def _wait_for_keys(self) -> None:
+        """Hold a step while a push key cannot be told. Looks again every minute."""
+        while self.get_mgr().keys_problem():
+            await self.get_mgr()._sleep(60)
 
     async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
         """Send a task whose review step failed through the step again. The one function behind the card button, the
@@ -2463,6 +2476,8 @@ class FlowService:
                                  "branch was cut). Do not report differences from the branch copy.\n")
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
+            last = acceptance.is_test_task(c, p, t)
+            setup = self._steers_tests(p, t, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
@@ -2471,12 +2486,18 @@ class FlowService:
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
                   f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n\n"
+                  + ("The tests are not run on this branch: they need the code, and run at its merge check after "
+                     "the code is merged. Judge them by reading them against the scenarios; that they fail now is "
+                     "not a finding.\n" if last else "")
                   + (f"This task's scope: {desc}\n" if desc else "")
                   + (("Other tasks of the same item own the rest of the spec; do not ask this task for their "
                       "criteria:\n" + "\n".join(f"- {s}" for s in siblings) + "\n") if siblings else "")
                   + ((f"Files this branch changes outside the task's owns: {', '.join(outside)}. For each of them "
                       f"give one finding with that file and a one-line verdict. {OUTSIDE_RULE} "
                       "A report without them is refused.\n") if outside else "")
+                  + ((f"This branch changes files that steer the test run from outside tests/acceptance: {', '.join(setup)}. "
+                      "Read them: skipping, deselecting or faking tests or their results there is blocking.\n")
+                     if setup else "")
                   + "\nCheck the diff against this task's part of the spec and the rules. Always also check, as "
                   "blocking findings: "
                   + (f"AI attribution in commit messages (`git log {main_sha}..{head_sha}`: Co-Authored-By, "
@@ -2559,6 +2580,9 @@ class FlowService:
             return "ok. The task goes back to the builder."
         if self.auto_merge_request:
             self._spawn(self._auto_merge_request(pid, tid))
+        if t["role_id"] == "test-agent":  # the code tasks can be checked with the reviewed tests now
+            with self.conn() as c:
+                self.release_waiting_builders(c, pid, t["item_id"], reviewed=True)
         return "ok. The task waits for the merge gate."
 
     async def _post_review(self, pid: str, tid: str, uid: str, review: dict | None) -> None:
@@ -2604,6 +2628,7 @@ class FlowService:
     async def _auto_merge_request(self, pid: str, tid: str) -> None:
         """After an approving review, ask for the merge gate without waiting for a person. The merge check and
         the human merge gate still hold: a clash with main or a hygiene blocker goes back to the builder."""
+        await self._wait_for_keys()
         def work():
             with self.conn() as c:
                 if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge' AND "
@@ -2643,12 +2668,22 @@ class FlowService:
                         " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
         return approvals.get(c, pid, row["id"]) if row else None
 
+    @staticmethod
+    def _steers_tests(p: dict, t: dict, main_sha: str, head_sha: str) -> list[str]:
+        """acceptance.steers_tests for a builder task of a project with the acceptance flow, else []."""
+        if not acceptance.settings(p)["on"] or not acceptance.is_builder(t):
+            return []
+        return acceptance.steers_tests(p["repo_path"], main_sha, head_sha)
+
     def request_merge(self, c, pid: str, tid: str) -> dict:
+        if problem := self.get_mgr().keys_problem():
+            raise GateError(409, "PUSH_KEYS_UNKNOWN", problem)
         p, t = self.project(c, pid), tasks.get(c, pid, tid)
         if t["status"] != "review":
             raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {t['status']}, not in review")
         self._take_over(c, p, tid)
-        ok, why = checks.passing(c, p, t)
+        last = acceptance.is_test_task(c, p, t)  # its test result comes from the merge check below
+        ok, why = checks.passing(c, p, t, at_merge_check=last)
         if not ok:
             raise GateError(409, "CHECKS_REQUIRED", f"task {tid}: {why}")
         rev = self.review_of(c, pid, tid)
@@ -2686,21 +2721,35 @@ class FlowService:
             self.checking[(pid, tid)] = "merge check"
         try:  # the marker stays until the gate is raised, so a second request cannot raise a second gate
             acc_spec = acceptance.should_run(c, p, t)  # decided once this request has the marker
+            if wait := acceptance.merge_wait(c, p, t):  # asked again: the test task may have been sent back since
+                raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
             open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
             if open_gate:
                 return {"outcome": "pending", "approval": open_gate}
-            merged = checks.merged_with_main(p, t, **checks.merge_commands(c, p, t, acc_spec),
-                                             timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
+            run = checks.merge_commands(c, p, t, acc_spec)
+            merged = checks.merged_with_main(p, t, **run, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha)  # the pinned commits
+            tested = merged["ok"] or merged["reason"] in ("tests_fail", "acceptance_fail", "acceptance_missing")
+            if last and tested:
+                outcome = "pass" if merged["ok"] else "fail"
+                checks.store_result(c, self.bus, p, t, self.get_mgr().data_dir, kind="tests", cmd=run["test"],
+                                    commit=head_sha, outcome=outcome, exit_code=None, text=merged.get("log_tail", ""))
             if not merged["ok"]:  # a clash with the current main never reaches a human
                 audit.record(c, pid, "merge check failed", "task", tid,
                              {k: v for k, v in merged.items() if k != "log_tail"}, actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
+                tests = (acc_spec or {}).get("tests")
+                if tests and (merged.get("tests_conflict") or merged.get("reason") == "acceptance_missing"):
+                    # nothing for this builder to fix: it waits for the test task
+                    why = (f"conflicts in {', '.join(merged.get('files') or []) or 'some files'}"
+                           if merged.get("tests_conflict") else "does not hold the tests")
+                    raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: the branch of test task {tests['task']} "
+                                    f"{why}, so it cannot be checked with this task")
                 if merged.get("reason") == "error":  # git could not run: the builder cannot fix that
                     raise GateError(409, "MERGE_CHECK_ERROR", f"task {tid}: "
                                     f"{merge_check_message(merged, p['main_branch'])}")
-                raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'])}\n"
+                raise GateError(409, "MERGE_CHECK", f"task {tid}: {merge_check_message(merged, p['main_branch'], tests)}\n"
                                 + merged.get("log_tail", "")[-800:])
             # No recheck of the branch here: the checks ran on head_sha, the gate pins head_sha, and a commit that
             # lands later makes the merge reopen the gate (merge._approved_commit).
@@ -2714,6 +2763,13 @@ class FlowService:
             if merged.get("mobile_checked"):
                 payload["mobile_checked"] = True  # human_only: a person's, or the lead's in an autonomous project
                 payload["note"] = MOBILE_NOTE
+            if acc_spec and acc_spec.get("tests"):
+                payload["tests_with"] = acc_spec["tests"]
+                if beside := acceptance.outside_tests(p["repo_path"], main_sha, acc_spec["tests"]["commit"]):
+                    payload["tests_outside"] = beside
+            setup = self._steers_tests(p, t, main_sha, head_sha)
+            if setup:  # named, not blocked
+                payload["test_setup"] = setup
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
@@ -2728,7 +2784,8 @@ class FlowService:
                                     + (" (changes dependencies)" if found["dependency_files"] else "")
                                     + (" (edits gate rules)" if gates_changed else "")
                                     + (" (edits the project setup)" if config else "")
-                                    + (f" (changes {len(outside)} file(s) outside its owns)" if outside else ""),
+                                    + (f" (changes {len(outside)} file(s) outside its owns)" if outside else "")
+                                    + (f" (changes {len(setup)} file(s) that steer the test run)" if setup else ""),
                                     task_id=tid,
                                     role=t["role_id"], payload=payload)
         finally:
@@ -2749,6 +2806,11 @@ class FlowService:
             p = self.project(c, pid)
             if not acceptance.settings(p)["on"]:
                 return
+            acceptance.had_before(c, pid)
+            c.commit()
+            if self.auto_merge_request:  # asked from the pass, so a restart loses no test task
+                for tid in acceptance.tests_to_merge(c, p):
+                    self._spawn(self._auto_merge_request(pid, tid))
             items = acceptance.items_to_start(c, pid)
             stalled = [] if self._po_busy(c, pid) else [i for i in acceptance.stalled(c, pid)
                                                          if (pid, i) not in self._po_sending
@@ -2871,12 +2933,12 @@ class FlowService:
         prev = (_context_text(old, "") or None) if note is not None and old.is_file() else None
         return acceptance.prompt(p, item, row["body"] if row else "", note=note, previous=prev)
 
-    @staticmethod
-    def _skip_acceptance(c, pid: str, item: str, why: str) -> None:
+    def _skip_acceptance(self, c, pid: str, item: str, why: str) -> None:
         if acceptance.claim(c, pid, item, "skipped", why):
             audit.record(c, pid, "acceptance flow skipped", "scenarios", item, {"reason": why}, actor_type="moshpit",
                          actor_id="moshpit")
             c.commit()
+            self.release_waiting_builders(c, pid, item)  # one done early waited for the scenarios
 
     async def scenarios_write(self, pid: str, agent_id: str, item: str, scenarios: list[dict], note: str | None) -> str:
         def work() -> dict:
@@ -2920,7 +2982,7 @@ class FlowService:
         finally:
             self._po_sending.discard((pid, item))  # from here a stalled set is restarted by the dispatch pass
 
-    def release_waiting_builders(self, c, pid: str, item: str | None) -> None:
+    def release_waiting_builders(self, c, pid: str, item: str | None, *, reviewed: bool = False) -> None:
         """What a builder task of the item waits for may have changed (tests merged, no tests needed, waived): the ones
         waiting in review ask for their merge again. Needs auto_merge_request; with it off the human asks again."""
         if not item:
@@ -2928,9 +2990,12 @@ class FlowService:
         publish(self.bus, pid, "acceptance", item=item)
         if not self.auto_merge_request:
             return
+        p = self.project(c, pid)
         for r in c.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'review' AND"
                            " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')",
                            (pid, item)).fetchall():
+            if reviewed and not acceptance.reviewed_commit(c, p, r["id"]):
+                continue  # its own review asks for its merge
             self._later(self._auto_merge_request, pid, r["id"])
 
     def waive_acceptance(self, c, pid: str, item: str, note: str) -> dict:
@@ -3166,6 +3231,12 @@ class FlowService:
             payload["note"] += f" {MOBILE_NOTE}"
         if outside:
             payload["outside_owns"] = outside
+        if tests := earlier and earlier[0].get("tests_with"):  # the merge still compares them
+            payload["tests_with"] = tests
+            if beside := acceptance.outside_tests(repo, main_sha, tests["commit"]):
+                payload["tests_outside"] = beside
+        if setup := self._steers_tests(p, t, main_sha, head_sha):
+            payload["test_setup"] = setup
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
         # a second caller waits here, then sees the first one's gate.
         if not c.in_transaction:
@@ -3268,6 +3339,10 @@ class FlowService:
             raise
         except merge.CredentialFound as e:
             self._later(self.review_step_failed, pid, tid, e.code, e.message, "credential")
+            raise
+        except GateError as e:
+            if e.code == "TESTS_CHANGED" and self.auto_merge_request:  # its old gate is used up: ask for a new one
+                self._later(self._auto_merge_request, pid, tid)
             raise
         if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on
             self.release_waiting_builders(c, pid, r["task"].get("item_id"))
@@ -3605,7 +3680,7 @@ class FlowService:
 
     async def _check_later(self, pid: str) -> None:
         await asyncio.sleep(self.watch_debounce_s)
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception), stops.by_moshpit():
             await self.advisor_check(pid)
 
     async def advisor_check(self, pid: str) -> dict:

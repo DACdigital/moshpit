@@ -78,6 +78,31 @@ class Unreadable(ValueError):
         self.message = message
 
 
+class Unbuilt:
+    """What `marked` puts where a value could not be built."""
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+
+
+class _Marking(yaml.SafeLoader):
+    def construct_object(self, node: yaml.Node, deep: bool = False) -> Any:
+        try:
+            return super().construct_object(node, deep)
+        except Exception as e:
+            return Unbuilt(type(e).__name__)
+
+
+def marked(text: str) -> Any:
+    """The document with an Unbuilt wherever a value could not be built, for a caller that needs only some of its
+    values. Raises what `yaml.safe_load` raises for text that is no document at all."""
+    loader = _Marking(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 class _Placed(yaml.SafeLoader):
     failed_at: Any = None  # the mark of the innermost value that could not be built
 
