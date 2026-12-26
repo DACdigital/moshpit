@@ -146,6 +146,7 @@ export interface TimeStats {
   })[]
   previous: { crew: TimeFigures } | null
 }
+export interface TaskTimes { state: 'merged' | 'open' | 'end_unknown' | 'no_data'; started: string | null; merged: string | null; parts: Record<string, number> | null }
 export interface Task { id: string; title: string; status: string; agent_id?: string | null; role_id?: string | null; phase_id: string }
 
 export interface Approval {
@@ -325,6 +326,7 @@ export const api = {
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
   time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
+  taskTime: (pid: string, tid: string) => get<TaskTimes>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/time`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
   usageRoles: (pid: string, since?: string) => get<RoleUsage>(`${P(pid)}/usage/roles${q({ since })}`),

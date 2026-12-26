@@ -4,6 +4,7 @@ import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Empty, Guard, PageHead, Time, useAction } from '../ui'
+import { TaskTime } from './TaskTime'
 
 /** Outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
  * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
@@ -57,6 +58,7 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
   return (
     <>
       <PageHead title={`Outcome of ${tid}`} sub={d?.task.title ?? ''}><Link to={`/p/${pid}/outcomes`} className="btn btn-line btn-sm"><Icon name="list" />All items</Link></PageHead>
+      <TaskTime pid={pid} tid={tid} tick={tick} />
       <Guard loading={q.loading} error={q.error} what="the task outcome">
         {d && (
           <>

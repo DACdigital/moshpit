@@ -12,12 +12,12 @@ def _commands(conn: sqlite3.Connection, pid: str) -> list[list[str]]:
             if c["argv"] and (c["name"] in ("test", "acceptance") or c["name"].startswith("eval:"))]
 
 
-def _waits(conn: sqlite3.Connection, pid: str, run_id: str) -> list[run_time.Wait]:
-    """One wait for each approval of the run that someone decided; a gate decided automatically is none. An escalated
-    one was the lead's until the escalation."""
+def waits(conn: sqlite3.Connection, pid: str, where: str, value: str) -> list[run_time.Wait]:
+    """One wait for each approval of a run or task (`where`: a fixed condition with one value) that someone has to
+    decide; a gate decided automatically is none. An escalated one was the lead's until the escalation."""
     out = []
     for a in conn.execute("SELECT id, mode, request_id, created_at, decided_at FROM approval"
-                          " WHERE project_id = ? AND run_id = ? AND mode != 'auto'", (pid, run_id)).fetchall():
+                          f" WHERE project_id = ? AND {where} AND mode != 'auto'", (pid, value)).fetchall():
         who = "wait_person" if a["mode"] == "human" else "wait_agent"
         since, blocking = a["created_at"], a["request_id"] is not None
         up = conn.execute("SELECT MIN(ts) AS ts FROM audit_event WHERE project_id = ? AND object_type = 'approval'"
@@ -29,7 +29,7 @@ def _waits(conn: sqlite3.Connection, pid: str, run_id: str) -> list[run_time.Wai
     return out
 
 
-def _pauses(conn: sqlite3.Connection, pid: str) -> list[tuple[str, str | None]]:
+def pauses(conn: sqlite3.Connection, pid: str) -> list[tuple[str, str | None]]:
     out: list[tuple[str, str | None]] = []
     since = None
     for r in conn.execute("SELECT ts, action FROM audit_event WHERE project_id = ? AND action IN"
@@ -51,7 +51,7 @@ def store(conn: sqlite3.Connection, pid: str, run_id: str) -> None:
     events = [(r["ts"], r["kind"], json.loads(r["payload"])) for r in conn.execute(
         "SELECT ts, kind, payload FROM run_event WHERE project_id = ? AND run_id = ? ORDER BY seq", (pid, run_id))]
     segments = run_time.split(
-        run["started_at"], run["ended_at"], events, _waits(conn, pid, run_id), _pauses(conn, pid),
+        run["started_at"], run["ended_at"], events, waits(conn, pid, "run_id = ?", run_id), pauses(conn, pid),
         project_commands=_commands(conn, pid),
         cut_by_restart=run["exit_reason"] == "interrupted")  # only the next start of the server writes this reason
     conn.execute("DELETE FROM run_time WHERE project_id = ? AND run_id = ?", (pid, run_id))
