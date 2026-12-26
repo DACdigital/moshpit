@@ -209,7 +209,7 @@ export default function ProjectHome() {
       <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
       {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
 
-      <FindingsList pid={pid} tick={tick} />
+      <FindingsList pid={pid} />
 
       <DispatchCard pid={pid} tick={tick} />
 

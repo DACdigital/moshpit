@@ -5,9 +5,9 @@ import { ErrorBox, Time, useAction } from '../ui'
 
 const PILL: Record<Finding['state'], string> = { active: 'ok', 'not merged': 'cyan', stale: 'warn', 'not checked': 'warn', dropped: 'bad' }
 
-/** The shared findings of a project. Their text was written by agents: it is shown as plain text, never as markup. */
-export function FindingsList({ pid, tick }: { pid: string; tick: number }) {
-  const q = useAsync(() => api.findings(pid), [pid], tick)
+/** The shared findings of a project, read when the page opens and after a drop. Their text was written by agents: it is shown as plain text, never as markup. */
+export function FindingsList({ pid }: { pid: string }) {
+  const q = useAsync(() => api.findings(pid), [pid]) // not on every project event: each read runs git
   if (q.error) return <ErrorBox error={q.error} what="Could not load the shared findings." />
   const d = q.data
   if (!d?.total) return null
