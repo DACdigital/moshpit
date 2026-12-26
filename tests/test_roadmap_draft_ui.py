@@ -3,15 +3,13 @@ planner roadmap replaces it.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
-import socket
-import threading
 
 import pytest
 
 from moshpit import db
 from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 ARCH = ("# Architecture\n\n## First roadmap\n\n### Phase 1\n\n- Login page\n- Cart <script>window.hacked = 1</script>\n\n"
         "[click](javascript:window.hacked=1) <img src=x onerror=\"window.hacked=1\">\n")
@@ -21,22 +19,11 @@ ARCH = ("# Architecture\n\n## First roadmap\n\n### Phase 1\n\n- Login page\n- Ca
 def app(tmp_path):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     seed_demo(tmp_path / "m.db", tmp_path / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "m.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}", tmp_path
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp_path / "m.db", ui_dist=DIST)) as base:
+        yield base, tmp_path
 
 
 def open_roadmap(browser, base):  # noqa: F811
