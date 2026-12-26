@@ -2198,8 +2198,8 @@ class FlowService:
         with self.conn() as c:
             n = retry.tests_sent_back(c, pid, tid)
         if n >= retry.TESTS_CAP:
-            await self.review_step_failed(pid, tid, "TESTS_SENT_BACK", f"its tests went back {n} times. A person "
-                                          f"decides: retry its review or waive the acceptance. {why}", "acceptance_tests")
+            await self.review_step_failed(pid, tid, "TESTS_SENT_BACK", f"Its tests went back {n} times. A person "
+                                          f"decides: retry the review, or merge without this check. {why}", "acceptance_tests")
             return "stuck"
         with self._working(pid, tid):
             return await self._send_back_step(
