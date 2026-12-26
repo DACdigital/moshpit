@@ -2,11 +2,14 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import re
+
 import pytest
 
 from moshpit import db
 from moshpit.events import EventBus
 from moshpit.gates import approvals
+from moshpit.lead import LeadAgent
 from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page
 from tests.test_ui_questions import BATCH, browser, serve  # noqa: F401  (fixtures)
@@ -38,9 +41,9 @@ def test_a_business_question_says_what_the_work_does(serve, browser, role, over,
     raise_po(path, role, **over)
     page = browser.new_page()
     try:
-        page.goto(f"{url}/p/{DEMO_ID}/inbox")
+        page.goto(f"{url}/#/p/{DEMO_ID}/inbox")
         page.locator("article.pass").get_by_text(line).wait_for()
-        page.goto(f"{url}/p/{DEMO_ID}")
+        page.goto(f"{url}/#/p/{DEMO_ID}")
         page.get_by_role("note").get_by_text(line).wait_for()
     finally:
         close_page(page)
@@ -54,9 +57,9 @@ def test_an_agent_question_says_what_the_work_does(serve, browser, batch, plain,
     url, _, _ = serve(batch, plain=plain)
     page = browser.new_page()
     try:
-        page.goto(f"{url}/p/{DEMO_ID}/questions")
+        page.goto(f"{url}/#/p/{DEMO_ID}/questions")
         page.locator("article.pass").get_by_text(line).wait_for()
-        page.goto(f"{url}/p/{DEMO_ID}")
+        page.goto(f"{url}/#/p/{DEMO_ID}")
         page.get_by_role("note").get_by_text(line).wait_for()
     finally:
         close_page(page)
@@ -86,7 +89,7 @@ def test_a_question_of_an_ended_run_says_so(serve, browser, role, batch, plain, 
     end_the_asking_run(path, role)
     page = browser.new_page()
     try:
-        page.goto(f"{url}/p/{DEMO_ID}/questions")
+        page.goto(f"{url}/#/p/{DEMO_ID}/questions")
         page.locator("article.pass").get_by_text(line).wait_for()
     finally:
         close_page(page)
@@ -98,13 +101,15 @@ def test_a_planners_business_question_of_an_ended_run_says_so(serve, browser):  
     end_the_asking_run(path, "planner")
     page = browser.new_page()
     try:
-        page.goto(f"{url}/p/{DEMO_ID}/inbox")
+        page.goto(f"{url}/#/p/{DEMO_ID}/inbox")
         page.locator("article.pass").get_by_text("The planner's run has ended. A different answer starts it again.").wait_for()
     finally:
         close_page(page)
 
 
-def test_a_question_the_lead_holds_says_nothing_about_a_wait(serve, browser):  # noqa: F811
+def test_a_question_the_lead_holds_says_nothing_about_a_wait(serve, browser, monkeypatch):  # noqa: F811
+    # no lead can run here: without this the server may hand the question to the person while the page opens
+    monkeypatch.setattr(LeadAgent, "escalate_run_ended", lambda *a, **k: [])
     url, path, _ = serve([])
     raise_po(path, "analyst", blocking=True)
     conn = db.connect(path)
@@ -113,8 +118,8 @@ def test_a_question_the_lead_holds_says_nothing_about_a_wait(serve, browser):  #
     conn.close()
     page = browser.new_page()
     try:
-        page.goto(f"{url}/p/{DEMO_ID}/inbox")
+        page.goto(f"{url}/#/p/{DEMO_ID}/inbox")
         page.locator("article.pass").first.wait_for()
-        assert page.get_by_text("waits for your answer").count() == 0
+        assert page.locator("article.pass").get_by_text(re.compile("(waits for|until) you")).all_inner_texts() == []
     finally:
         close_page(page)
