@@ -98,11 +98,11 @@ def record(
     actor_id: str = "local",
 ) -> None:
     held, caller = _decision.get(), _outside.get()
-    from_outside = caller and actor_type == "human"
+    as_person = actor_type == "human"  # before a decision renames the row
     if held and (actor_type != "moshpit" or held[0]["kind"] == "policy"):
         detail = {**(detail or {}), "approved_by": held[0]}
         actor_type = actor_id = "moshpit"
-    if from_outside:
+    if caller and as_person:
         actor_type, actor_id = "mcp", caller[0]
     ts = now()
     conn.execute(
