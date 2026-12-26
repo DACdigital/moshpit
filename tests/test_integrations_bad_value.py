@@ -112,3 +112,24 @@ def test_a_wrong_branch_entry_is_named_by_its_position(branch):
         push.branch_allowed(["main", f"{SECRET}[x"], branch)
 
     assert "push.branches entry 2" in str(e.value) and SECRET not in str(e.value)
+
+
+def test_a_collection_used_as_a_key_is_not_taken_for_the_bad_value(tmp_path):
+    write(tmp_path, "x: {? !unknown [k] : 1}\ny: 2026-02-30\n")
+
+    with pytest.raises(config.ConfigError, match="integrations.yaml: y is not a valid value"):
+        config.load(tmp_path)
+
+
+def test_any_other_failure_of_the_handoff_read_names_only_its_type(tmp_path, monkeypatch):
+    write(tmp_path, "demo: {}\n")
+
+    def fail(path):
+        raise MemoryError(SECRET)
+
+    monkeypatch.setattr(handoff, "read_text_safe", fail)
+
+    with pytest.raises(config.ConfigError) as e:
+        handoff.read_config(tmp_path, "demo")
+
+    assert str(e.value) == "integrations.yaml cannot be read: MemoryError"
