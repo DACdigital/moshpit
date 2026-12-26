@@ -11,6 +11,7 @@ import pytest
 
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -361,4 +362,5 @@ def test_a_table_wider_than_the_window_scrolls_inside_itself(browser, base_url, 
         assert seen["scrolled"] > 0 or width == 1440, seen  # with the name wrapped it fits a 1440 px window
         assert abs(seen["left"]) <= 1 and seen["share"] <= 0.6 and seen["past"] <= 1, seen
     finally:
+        close_page(page)  # a reload's handler can still be reading its response
         ctx.close()
