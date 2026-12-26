@@ -8,7 +8,7 @@ from pathlib import Path
 
 from moshpit import audit, commands, db
 from moshpit.db import dumps, new_uid, now
-from moshpit.flow.gitio import REPO_LOCK, git
+from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
 from moshpit.loader import (Definition, LoadError, ProjectDef, eval_command_from_text, load_definition,
                             project_from_text)
 from moshpit.project_types import dump_stored
@@ -312,8 +312,8 @@ def _commands_at(repo: str, commit: str) -> dict[str, tuple[str, str]]:
 
 
 def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after: str) -> None:
-    """After main moved from `before` to `after`: offer each command line that changed, as main holds it now. A line the
-    move did not change is left as it is, so the operator's own command stays. A removed line takes its waiting offer
+    """After main moved from `before` to `after`: offer each command line that changed, as main holds it now (a later
+    merge may have moved it on, and its read may have run first). A line the move did not change is left as it is, so the operator's own command stays. A removed line takes its waiting offer
     along; an accepted command stays in force and shows as dropped. Nothing is accepted here. Files that cannot be read
     at `after` change nothing and are named once. Call it with no transaction open; it never raises."""
     pid, repo = project["id"], project["repo_path"]
@@ -330,11 +330,18 @@ def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after:
         changed = [name for name in {*old, *new} if old.get(name) != new.get(name)]
         if not changed:
             return
-        db.begin_write(conn)
+        db.begin_write(conn)  # from here a person's accept, and another read, waits
+        head = branch_sha(repo, project["main_branch"])  # read under the lock: two reads cannot cross
+        try:
+            new = _commands_at(repo, head)
+        except LoadError as e:
+            _name_unread(conn, pid, head, "; ".join(e.problems))
+            conn.rollback()
+            return
         for name in sorted(changed):
             conn.execute("DELETE FROM repo_command WHERE project_id = ? AND name = ?", (pid, name))
             if name in new:
-                _offer_command(conn, pid, name, *new[name], after)
+                _offer_command(conn, pid, name, *new[name], head)
             else:
                 commands.withdraw(conn, pid, name)
         conn.commit()
