@@ -19,6 +19,13 @@ from tests.test_po_retry import given_up, retry
 from tests.waiting import hold_open
 
 
+def built(f):
+    """T-1 is built and waits in review: its merge is what the scenarios hold."""
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'review' WHERE id = 'T-1'")
+        c.commit()
+
+
 def move(f):
     return f.ok(f.get("/next"))["action"]
 
@@ -43,6 +50,7 @@ def give_up(f):
         po_idle(f)
         f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
     assert f.sql("SELECT 1 FROM audit_event WHERE action = 'po-agent gave up'")
+    built(f)
 
 
 def test_a_po_agent_given_up_on_is_on_the_card_until_a_person_tries_again(acc):  # noqa: F811
@@ -77,6 +85,7 @@ def test_the_card_gives_the_last_error_of_the_po_agent_without_home_paths(acc): 
 
 def test_a_po_agent_that_could_not_be_started_is_on_the_card(acc):  # noqa: F811
     given_up(acc)
+    built(acc)
     a = move(acc)
     assert (a["title"], a["retry_item"]) == ("The PO agent gave up on T-1", "R-1")
     assert "could not be started (UNKNOWN_MCP_SERVER)" in a["detail"]
@@ -96,6 +105,7 @@ def test_a_po_agent_a_person_stopped_is_waiting_not_given_up(acc):  # noqa: F811
     acc.until(ended(acc, "po-agent", 1), "stopped")
     pass_over(acc)
     release.set()
+    built(acc)
     a = move(acc)
     assert (a["title"], a["retry_item"]) == ("The PO agent waits for you on T-1", "R-1")
 
@@ -144,8 +154,10 @@ def test_an_open_task_is_never_all_quiet(conn, pid, status, verdict, lead_gate, 
         a = approvals.raise_gate(conn, EventBus(), "demo", "merge", "Merge T-9", task_id="T-9", payload={}).approval
         conn.execute("UPDATE approval SET mode = 'lead', status = 'open' WHERE project_id = 'demo' AND id = ?", (a["id"],))
         conn.commit()
-    a = next_action.compute(conn, pid)["action"]
+    out = next_action.compute(conn, pid)
+    a = out["action"]
     assert a["title"].startswith("T-9 waits") and says in a["detail"]
+    assert not lead_gate or out["waiting_on"] == "agents"
 
 
 def held(conn, item="R-1", tid="T-9"):
@@ -175,6 +187,7 @@ def test_no_card_where_no_merge_waits_for_the_scenarios(conn, repo, pid, why_not
 def test_the_last_error_is_from_a_run_of_the_same_item_and_is_short_without_addresses(conn, pid):
     held(conn)
     held(conn, "R-2", "T-10")
+    conn.execute("UPDATE scenario_set SET status = 'approved' WHERE item_id = 'R-2'")  # written since, but its run is newer
     agent = conn.execute("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'po-agent'").fetchone()["id"]
     for rid, item, said in (("run-1", "R-1", "cannot reach http://host.example/x " + "y" * 300), ("run-2", "R-2", "other")):
         conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, started_at, created_at)"
@@ -182,6 +195,24 @@ def test_the_last_error_is_from_a_run_of_the_same_item_and_is_short_without_addr
         append_run_event(conn, None, "demo", rid, "tool_call", {"input": {"item_id": item}})
         append_run_event(conn, None, "demo", rid, "error", {"message": said})
         append_run_event(conn, None, "demo", rid, "tool_result", {"ok": True, "summary": "noted"})
+        append_run_event(conn, None, "demo", rid, "tool_result", {"ok": False})  # a failure that says nothing
     conn.commit()
     error = needed(conn)["detail"].split("Last error: ")[1].split(". T-9")[0]
     assert error.startswith("cannot reach <url> yyy") and len(error) == 200
+    audit.record(conn, "demo", "scenarios not started", "scenarios", "R-1", {"code": "NO_MODEL", "gave_up": True},
+                 actor_type="moshpit", actor_id="moshpit")
+    assert "Last error" not in needed(conn)["detail"]  # no run was started: an older run's error is not the reason
+
+
+@pytest.mark.parametrize("status, other_ready, title", [
+    ("review", True, "The PO agent gave up on T-9"),
+    ("ready", False, "Send 1 ready task to the crew"),
+    ("building", False, "The PO agent gave up on T-9"),
+], ids=["a merge waits", "the task is not built", "nothing else to do"])
+def test_the_card_comes_first_only_while_a_merge_waits(conn, pid, status, other_ready, title):
+    held(conn)
+    conn.execute("UPDATE task SET status = ? WHERE id = 'T-9'", (status,))
+    if other_ready:
+        task(conn, "ready", tid="T-10")
+    conn.commit()
+    assert next_action.compute(conn, pid)["action"]["title"] == title
