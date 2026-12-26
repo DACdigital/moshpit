@@ -2,23 +2,19 @@
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
-import socket
-import threading
-
 import pytest
 
 from moshpit import db
 from moshpit.runs.manager import RunManager
 from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 
 @pytest.fixture
 def app(tmp_path):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
 
     from moshpit.api import create_app
 
@@ -29,16 +25,8 @@ def app(tmp_path):
     conn.execute("UPDATE phase SET status = 'active' WHERE project_id = ? AND id = 'design'", (DEMO_ID,))
     conn.commit()
     conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp_path / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 def test_a_version_without_screens_offers_no_approve_but_a_start(app, browser):  # noqa: F811

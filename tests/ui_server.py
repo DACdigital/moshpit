@@ -5,8 +5,10 @@ The port is bound once and the open socket goes to uvicorn, so no other process 
 
 import contextlib
 import logging
+import os
 import socket
 import threading
+import time
 from collections.abc import Iterator
 
 import uvicorn
@@ -38,7 +40,9 @@ class _Errors(logging.Handler):
 
 @contextlib.contextmanager
 def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) -> Iterator[str]:
-    """Run `app` in a thread and give its base URL; on exit stop it. `sock` is a socket from `bound_socket`."""
+    """Run `app` in a thread and give its base URL; on exit stop it. `sock` is a socket from `bound_socket`.
+
+    A server that does not stop fails whoever owns it: a test, or the fixture that keeps it for a module."""
     sock = sock or bound_socket()
     base = f"http://127.0.0.1:{sock.getsockname()[1]}"
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
@@ -66,8 +70,20 @@ def serve(app, *, join_timeout: float = 5, sock: socket.socket | None = None) ->
         yield base
     finally:
         server.should_exit = True
+        asked = time.monotonic()  # noqa: TID251  only said in the failure text, nothing is decided or asserted by it
         thread.join(join_timeout)
+        left = thread.is_alive()
+        if left:  # something keeps it serving: end it here, or a later test meets it
+            open_connections = len(server.server_state.connections)
+            server.force_exit = True
+            thread.join(join_timeout)
         if not thread.is_alive():
             sock.close()
+        if left:
+            end = "and did not stop when forced either" if thread.is_alive() else "and was then forced to"
+            raise AssertionError(
+                f"the test server did not stop within {join_timeout} s {end}: {time.monotonic() - asked:.1f} s in all, "  # noqa: TID251  as above
+                f"{open_connections} connections were open, in {os.environ.get('PYTEST_CURRENT_TEST', 'no test')}. "
+                "Close the pages and streams that use a server before it stops.")
     if raised:
         raise AssertionError(f"the test server failed: {raised[0]!r}") from raised[0]
