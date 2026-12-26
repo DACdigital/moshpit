@@ -145,3 +145,13 @@ def test_unknown_role_and_project(seeded):
     r = seeded.get("/v1/projects/demo/compare?role=nope")
     assert r.status_code == 404 and r.json()["error"]["code"] == "ROLE_NOT_FOUND"
     assert seeded.get("/v1/projects/zzz/compare").status_code == 404
+
+
+def test_median_run_time_leaves_out_time_in_which_the_server_did_not_run(seeded):
+    url = "/v1/projects/demo/compare?role=backend-dev"
+    assert by_id(seeded.get(url).json())["A-05"]["median_run_min"] > 0
+    c = db.connect(seeded.db_path)
+    c.execute("INSERT INTO server_gap (started, ended) VALUES ('2026-01-05T00:00:00+00:00', '2026-01-06T00:00:00+00:00')")
+    c.commit()
+    c.close()
+    assert by_id(seeded.get(url).json())["A-05"]["median_run_min"] == 0

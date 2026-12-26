@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from moshpit.run_time import Wait, split
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -157,3 +159,45 @@ def test_a_second_pause_for_the_limit_keeps_the_first_start():
 
 def test_a_run_that_ends_before_it_starts_has_no_time():
     assert split(at(100), at(90), []) == []  # the clock of the computer was set back during the run
+
+
+def test_a_long_quiet_turn_is_not_known_and_a_shorter_one_is_thinking():
+    assert totals(1801, [end_turn(1801)]) == {"unknown": 1801}
+    assert totals(1800, [end_turn(1800)]) == {"thinking": 1800}
+
+
+def test_an_open_command_may_be_quiet_for_longer_than_a_turn():
+    events = [call(10, "a", command="pytest"), result(5410, "a"), end_turn(5420)]
+    assert totals(5420, events) == {"thinking": 20, "tests": 5400}
+    events = [call(10, "a", command="pytest"), result(7211, "a"), end_turn(7220)]
+    assert totals(7220, events) == {"thinking": 19, "unknown": 7201}
+
+
+def test_recorded_waits_keep_their_kind_in_a_long_quiet_stretch():
+    events = [(at(10), "permission_request", {"request_id": "r"}), end_turn(9000)]
+    waits = [Wait(at(10), at(4000), "wait_person", blocking=True)]
+    assert totals(9000, events, waits) == {"wait_person": 3990, "unknown": 5010}
+    assert totals(9000, [end_turn(9000)], pauses=[(100, 4000)]) == {"crew_paused": 3900, "unknown": 5100}
+
+
+def recorded(total, events, gaps, pauses=()):
+    out: dict[str, int] = {}
+    for a, b, kind in split(at(0), at(total), events, (), [(at(a), at(b)) for a, b in pauses],
+                            gaps=[(at(a), at(b)) for a, b in gaps]):
+        out[kind] = out.get(kind, 0) + b - a
+    return out
+
+
+@pytest.mark.parametrize("gap, left", [((400, 600), 800), ((-500, 100), 900), ((900, 2000), 900)],
+                         ids=["inside", "over-the-start", "over-the-end"])
+def test_a_recorded_gap_is_cut_out_as_far_as_it_overlaps_the_run(gap, left):
+    assert recorded(1000, [end_turn(1000)], [gap]) == {"thinking": left}
+
+
+def test_a_turn_that_is_quiet_only_because_of_a_recorded_gap_stays_a_turn():
+    assert recorded(9100, [end_turn(9100)], [(50, 9050)]) == {"thinking": 100}
+
+
+def test_a_gap_inside_a_crew_pause_is_taken_off_once():
+    assert recorded(1000, [end_turn(100)], [(300, 500)], pauses=[(200, 800)]) == {
+        "thinking": 100, "idle": 300, "crew_paused": 400}

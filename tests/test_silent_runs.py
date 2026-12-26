@@ -4,6 +4,7 @@ stuck and tells the lead. A run that waits for a person or for its usage limit i
 
 import asyncio
 import contextlib
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -660,3 +661,12 @@ def test_the_server_runs_the_silent_check(env, monkeypatch):
     with TestClient(app):
         pass
     assert started_watch == [app.state.runs]
+
+
+def test_the_watch_records_the_time_in_which_the_server_did_not_run(env):
+    e = env
+    before = e.now
+    run(watched(e, [60, ASLEEP]))
+    rows = [(datetime.fromisoformat(r["started"]).timestamp(), datetime.fromisoformat(r["ended"]).timestamp())
+            for r in e.q("SELECT started, ended FROM server_gap")]
+    assert rows == [(before + 60, before + 60 + ASLEEP)]

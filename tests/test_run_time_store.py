@@ -192,3 +192,14 @@ def test_filling_leaves_the_runs_that_have_segments(env, monkeypatch):
     monkeypatch.setattr(run_time_store, "store", lambda c, pid, rid: seen.append(rid))
     run_time_store.fill_missing(env.conn, "demo")
     assert seen == ["new"]
+
+
+def test_a_recorded_gap_is_taken_out_of_the_runs_it_touches(env):
+    for rid in ("slept", "over"):
+        old_run(env, rid, 1000 if rid == "slept" else 100, [(50, "turn_end", {})])
+        run_time_store.store(env.conn, "demo", rid)
+    run_time_store.record_gap(env.conn, (T0 + timedelta(seconds=200)).timestamp(),
+                              (T0 + timedelta(seconds=900)).timestamp())
+    assert stored(env, "slept") == [(50, "thinking"), (150, "idle"), (100, "idle")]
+    assert stored(env, "over") == [(50, "thinking"), (50, "idle")]
+    assert [tuple(r) for r in env.q("SELECT started, ended FROM server_gap")] == [(at(200), at(900))]
