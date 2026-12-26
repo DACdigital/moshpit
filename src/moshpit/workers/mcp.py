@@ -55,7 +55,7 @@ class RunTools(Protocol):
                       changes: str, confidence: str,
                       cost_change: str | None = None, touches: list | None = None) -> str: ...
     async def advisor_report(self, read: dict, checklist: dict, summary: str) -> str: ...
-    async def brief_amend(self, proposal_id: str, section: str, text: str) -> str: ...
+    async def brief_amend(self, source_id: str, section: str, text: str) -> str: ...
     async def replan(self, proposal_id: str, note: str) -> str: ...
     async def proposal_applied(self, proposal_id: str, note: str) -> str: ...
     async def retry_review(self, task_id: str) -> str: ...
@@ -247,11 +247,11 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return await guarded(tools.answer, args["approval_id"], args["answer"], args["reason"])
 
         @tool("moshpit_brief_amend",
-              "Lead only: rewrite one brief or architecture section to apply a proposal the PO accepted. Give the "
-              "proposal id, the section key and the full new text.",
-              {"proposal_id": str, "section": str, "text": str})
+              "Lead only: rewrite one brief or architecture section to apply a proposal the PO accepted or a decision "
+              "of the person. Give the id of the proposal or of the approval, the section key and the full new text.",
+              {"source_id": str, "section": str, "text": str})
         async def brief_amend(args):
-            return await guarded(tools.brief_amend, args["proposal_id"], args["section"], args["text"])
+            return await guarded(tools.brief_amend, args["source_id"], args["section"], args["text"])
 
         @tool("moshpit_replan",
               "Lead only: start the planner to change the roadmap for a proposal the PO accepted. The note says what "
