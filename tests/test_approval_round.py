@@ -264,6 +264,26 @@ def test_a_commit_after_the_approval_gets_checks_and_a_gate_for_the_lead_but_no_
     assert r.on_main() == "# late" and len(r.reviews()) == 1
 
 
+def test_a_commit_that_comes_while_the_checks_run_gets_its_own_checks(build_flow, monkeypatch):  # noqa: F811
+    r = Round(build_flow)
+    flow = r.f.c.app.state.flow
+    run_checks, came = flow.run_checks, []
+
+    async def slow(*args, **kw):
+        out = await run_checks(*args, **kw)
+        if not came:
+            came.append(1)
+            r.commit("later")
+        return out
+
+    monkeypatch.setattr(flow, "run_checks", slow)
+    r.commit("late")
+    r.waive()
+    gate = r.open_gate()
+    assert "+# later" in gate["payload"]["since_review"]["diff"].split("\n") and len(r.reviews()) == 1
+    assert r.f.sql("SELECT outcome FROM test_result WHERE commit_sha = ?", r.head())[0]["outcome"] == "pass"
+
+
 def test_a_commit_with_red_checks_goes_back_and_its_fix_needs_no_review(build_flow):  # noqa: F811
     r = Round(build_flow, "auto")
     commit_in(r.folder, {"add.py": "def add(a, b):\n    return 0\n"}, "broken")
