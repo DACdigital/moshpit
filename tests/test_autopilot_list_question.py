@@ -1,0 +1,189 @@
+"""A planner that asks a list question and ends without a plan: later planners are told, the lead's question holds, and
+a person's different answer starts a given-up step again."""
+
+import functools
+import threading
+
+import pytest
+
+from moshpit.flow import autopilot
+from moshpit.gates import approvals
+from tests.flow_env import PLAN
+from tests.test_autopilot_advance import auto, flow, rows  # noqa: F401
+from tests.test_autopilot_planning import card, planners
+from tests.test_autopilot_turns import tries
+from tests.waiting import hold_open, until
+
+AGAIN = "do not ask this again"
+
+
+class Project:
+    """The flow on, with a planner that asks once, unless its prompt already has the question, and writes no plan."""
+
+    def __init__(self, f, monkeypatch, kind):
+        self.f, self.kind, self.told, self.hold, self.writes = f, kind, [], {}, set()
+        f.approve_design()
+
+        async def planner(client, text, tools):
+            n = planners(f)
+            self.told.append((n, text))
+            if "Which grid?" not in text and n == 1:
+                await tools.ask_batch([{"question": "Which grid?", "why": "w", "suggested_answer": "a", "kind": kind}])
+            if n in self.hold:
+                await hold_open(self.hold[n])
+            if n in self.writes:
+                await tools.plan_write(PLAN)
+        f.script.on["planner"] = planner
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", True)
+
+    def start(self):
+        self.f.ok(self.f.c.put(f"{self.f.p}/autonomy", json={"autonomy": "autonomous"}))
+        self.go_on()
+
+    def go_on(self):
+        self.f.c.portal.call(self.f.c.app.state.flow.go_on)
+
+    def quiet(self):
+        runs, flow = self.f.c.app.state.runs, self.f.c.app.state.flow
+        until(lambda: not flow.background and not runs.role_busy("demo", "planner", or_idle=True),
+              "no planner and nothing in the background", wait_s=60)
+
+    def given_up(self):
+        until(lambda: rows(self.f, "autopilot gave up"), "moshpit did not give up", wait_s=60)
+        self.quiet()
+
+    def prompts(self):
+        return [t for _, t in self.told if "Build planning for project" in t]
+
+    def question(self):
+        [q] = self.f.sql("SELECT id, mode, status FROM approval WHERE gate = 'stuck'")  # no copy is raised
+        return q
+
+    def answer(self, text):
+        self.f.ok(self.f.decide(self.question()["id"], "answer", answer=text))
+
+    def stands(self):
+        with self.f.c.app.state.flow.conn() as c:
+            return autopilot.gave_up(c, "demo", "planning")
+
+
+@pytest.fixture
+def person(flow, monkeypatch):
+    """The question is the person's: a kind that only the owner answers."""
+    return Project(flow, monkeypatch, "goal_change")
+
+
+@pytest.fixture
+def lead(flow, monkeypatch):
+    return Project(flow, monkeypatch, "how")
+
+
+def test_each_later_planner_is_told_the_question_and_its_suggestion(person):
+    p = person
+    p.start()
+    p.given_up()
+    assert p.question()["status"] == "open" and p.question()["mode"] == "human"
+    first, *later = p.prompts()
+    assert AGAIN not in first and len(later) == 2
+    for text in later:
+        assert "Q-1: Which grid?" in text and 'Go on with the suggestion "a", ' + AGAIN in text
+    assert len(tries(p.f)) == 3
+
+
+@pytest.mark.parametrize("during", [1, 2, 3])
+def test_a_different_answer_reaches_the_running_planner_and_every_later_one(person, during):
+    p = person
+    p.hold[during] = gate = threading.Event()
+    p.start()
+    until(lambda: any(n == during for n, _ in p.told), "the held planner", wait_s=60)
+    p.answer("b")
+    gate.set()
+    p.given_up()
+    assert any(n == during and "Answer to Q-1 (Which grid?): b" in t for n, t in p.told)
+    assert ["Answered: b" in t for t in p.prompts()] == [False] * during + [True] * (3 - during)
+    assert len(tries(p.f)) == 3
+
+
+def test_the_suggestion_as_answer_is_in_the_next_prompt(person):
+    p = person
+    p.hold[2] = gate = threading.Event()
+    p.start()
+    until(lambda: any(n == 2 for n, _ in p.told), "the held planner", wait_s=60)
+    p.answer("a")
+    gate.set()
+    p.given_up()
+    assert not any("Answer to Q-1" in t for _, t in p.told)
+    assert "Answered: a" in p.prompts()[2]
+
+
+def test_a_persons_different_answer_after_a_give_up_starts_one_planner(person):
+    p = person
+    p.writes = {4}
+    p.start()
+    p.given_up()
+    p.answer("b")
+    until(lambda: planners(p.f) == 4, "the answer started no planner", wait_s=30)
+    p.quiet()
+    assert planners(p.f) == 4 and not p.stands()
+    assert "Answered: b" in p.prompts()[3]
+    assert "replan" not in p.prompts()[3]  # there is no plan yet
+
+
+def test_the_suggestion_after_a_give_up_starts_nothing(person):
+    p = person
+    p.start()
+    p.given_up()
+    p.answer("a")
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 3 and p.stands()
+
+
+def test_the_leads_question_holds_the_step_and_is_no_try(lead):
+    p = lead
+    p.start()
+    until(lambda: p.told, "the first planner", wait_s=30)
+    p.quiet()
+    p.go_on()
+    p.quiet()
+    assert p.question()["mode"] == "lead"
+    assert planners(p.f) == 1 and tries(p.f) == []
+    assert (card(p.f)["title"], card(p.f)["detail"]) == ("The lead is deciding", "The planner's question waits for the lead.")
+
+
+def decides(p, kind, text):
+    flow = p.f.c.app.state.flow
+    [agent] = p.f.sql("SELECT a.id FROM agent a JOIN project p ON p.id = a.project_id WHERE a.role_id = p.lead_role")
+
+    async def decide():
+        with flow.conn() as c:
+            approvals.decide(c, flow.bus, "demo", p.question()["id"], "answer", decider_kind=kind, decider_id=agent["id"],
+                             answer=text, reason="r", note="r", effects=functools.partial(flow.after_decision, c))
+    p.f.c.portal.call(decide)
+
+
+@pytest.mark.parametrize("text", ["a", "b"])
+def test_the_leads_answer_lets_the_next_planner_start(lead, text):
+    p = lead
+    p.writes = {2}
+    p.start()
+    until(lambda: p.told, "the first planner", wait_s=30)
+    p.quiet()
+    decides(p, "lead", text)
+    p.go_on()
+    until(lambda: planners(p.f) == 2, "no planner after the answer", wait_s=30)
+    p.quiet()
+    assert f"Answered: {text}" in p.prompts()[1]
+
+
+@pytest.mark.parametrize("kind", ["lead", "mcp"])
+def test_an_agents_answer_does_not_lift_a_give_up(lead, kind):
+    p = lead
+    p.start()
+    until(lambda: p.told, "the first planner", wait_s=30)
+    p.quiet()
+    p.f.c.portal.call(autopilot.give_up, p.f.c.app.state.flow, "demo", "planning", "the planner failed", 3)
+    decides(p, kind, "b")
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 1 and p.stands()
