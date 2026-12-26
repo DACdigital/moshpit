@@ -1,8 +1,6 @@
 """The Outcomes screens say why the scenarios of an item are not being written. Skipped without playwright, a browser or
 ui/dist."""
 
-import socket
-import threading
 
 import pytest
 
@@ -10,15 +8,13 @@ from moshpit import audit, db
 from moshpit.flow import acceptance
 from tests.test_ui_mobile import DIST, PHONE, browser, open_page  # noqa: F401  (browser is a fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 
 @pytest.fixture(scope="module")
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("outcomes")
@@ -31,17 +27,8 @@ def base_url(tmp_path_factory):
         conn.commit()
     finally:
         conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "o.db", ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "o.db", ui_dist=DIST)) as base:
+        yield base
 
 
 @pytest.mark.parametrize("path", ["outcomes", "outcomes/R-1"])

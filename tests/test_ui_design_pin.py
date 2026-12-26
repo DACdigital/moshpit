@@ -2,8 +2,6 @@
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
-import socket
-import threading
 
 import pytest
 import yaml
@@ -11,7 +9,7 @@ import yaml
 from moshpit import db
 from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0f01f0005000201a5f645400000000049454e44ae426082")
 TITLE = "Merge gate \u2013 decide"
@@ -21,8 +19,6 @@ TITLE = "Merge gate \u2013 decide"
 def app(tmp_path):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     seed_demo(tmp_path / "m.db", tmp_path / "repo")
@@ -39,16 +35,8 @@ def app(tmp_path):
     conn.execute("INSERT INTO design_version (project_id, version, accepted, created_at) VALUES (?, 1, 0, ?)", (DEMO_ID, db.now()))
     conn.commit()
     conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp_path / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp_path / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 def test_saving_a_pin_posts_the_screen_id_and_the_pin_shows_on_that_screen(app, browser):  # noqa: F811

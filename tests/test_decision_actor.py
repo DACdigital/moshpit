@@ -213,7 +213,7 @@ def test_work_started_during_a_decision_begins_without_a_decider(manual_flow):
             while not manual_flow.sql("SELECT 1 FROM audit_event WHERE action = 'agent step'"):
                 await asyncio.sleep(0)
 
-    asyncio.run(decision())
+    manual_flow.c.portal.call(decision)
     (row,) = [r for r in rows(manual_flow) if r["action"] == "agent step"]
     assert (row["actor_type"], row["actor_id"], row["detail"]) == ("agent", "A-05", {})
 

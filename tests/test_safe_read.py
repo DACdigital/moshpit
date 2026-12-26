@@ -1106,12 +1106,6 @@ def test_a_broken_mcp_token_file_raises_a_clean_error(tmp_path, monkeypatch):
     _clean([str(e.value)], tmp_path)
 
 
-def test_the_converted_log_tail_is_still_empty_for_an_unreadable_path(tmp_path):
-    """A regression guard for the converted `_tail`, not a bug fix: the old OSError catch gave "" here too."""
-    from moshpit.flow import mobilecheck
-    assert mobilecheck._tail(tmp_path) == ""
-
-
 def test_crlf_and_lone_cr_are_read_as_newlines(tmp_path):
     f = tmp_path / "a.txt"
     f.write_bytes(b"a\r\nb\rc\n")

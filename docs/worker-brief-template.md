@@ -9,7 +9,7 @@ Leads paste sections 1 to 7 into every worker brief. Paste them unchanged.
 - Allowed shell commands:
   - `git status`, `git diff`, `git add`, `git commit`, `git log`
   - `scripts/test.sh`, with or without targeted args such as a path or `-k` (the only way to run tests; it sets the timeouts and the memory cap, so do not call `pytest` directly)
-  - `scripts/prepush.sh [BASE]` (run it before every push, not the full suite: static checks, the guard tests and the tests of the files you touched; `--full` adds the importing tests, fail-to-pass and the guard check, which CI also runs; set `PR_BODY_FILE` to your PR body file; the merge queue runs the full suite and is the final gate)
+  - `scripts/prepush.sh --ci-set [BASE]` (run it before every push, not the full suite: static checks, the guard tests and the tests of the files you touched; `--full` adds the importing tests, fail-to-pass and the guard check, which CI also runs; set `PR_BODY_FILE` to your PR body file; the merge queue runs the full suite and is the final gate)
   - `uv run ruff check .`
   - `uv run mypy src`
   - `scripts/check-tracker-ids.sh`

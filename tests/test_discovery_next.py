@@ -173,7 +173,7 @@ def svc(flow, monkeypatch):
     s = flow.c.app.state.flow
     s.sent, s.lead_texts = [], []
 
-    async def deliver(pid, role, text, *, fresh=True):
+    async def deliver(pid, role, text, *, fresh=True, person=False):
         s.sent.append((role, text))
 
     async def ask_lead(pid, text):

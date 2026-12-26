@@ -4,7 +4,7 @@ On a phone and on a desktop, on the real server with a fake agent SDK."""
 from moshpit import db
 from moshpit.gates import approvals
 from tests.conftest import run_git
-from tests.test_prompt_proposal_tool import caller
+from tests.test_prompt_proposal_tool import OnLoop, caller
 from tests.test_ui_prompt_edit import ROLE_FILE, browser, page, site  # noqa: F401
 from tests.waiting import until
 from tests.raised_gates import open_gate
@@ -29,7 +29,7 @@ def tool(site, lead=False):  # noqa: F811
         until(lambda: len(site.sdk.clients) > before, "the lead client")
     else:
         site.next_prompt(WORKER)
-    return caller(site.sdk.clients[-1], lead)
+    return caller(site.sdk.clients[-1], OnLoop(site.app.state.flow._loop), lead)
 
 
 def now(site):  # noqa: F811

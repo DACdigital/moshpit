@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
 import { api } from '../api'
-import { useAsync } from '../hooks'
+import { useAsync, useCardFonts } from '../hooks'
 import { useProject } from '../Shell'
 import { useStore } from '../store'
 import { Empty, Guard, PageHead } from '../ui'
@@ -11,11 +11,13 @@ import { isOpenQuestion } from './Questions'
 export default function Approvals() {
   const { pid, detail, detailError, tick } = useProject()
   const { overviewLoading } = useStore()
+  const fonts = useCardFonts()
   const [anyway, setAnyway] = useState<string>()  // the project whose cards the person asked for at once
   const q = useAsync(() => api.approvals(pid!, undefined, false), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
-  // The header and the card grow with these two answers: a button shown before them would move under a click.
-  const frameLate = anyway !== pid && ((!detail && !detailError) || overviewLoading)
+  // The header and the card change height with these two answers and with the card's web fonts: a button shown before them
+  // would move under a click.
+  const frameLate = anyway !== pid && (!fonts || (!detail && !detailError) || overviewLoading)
   const items = q.data?.items ?? []
   const open = items.filter((a) => a.status === 'open')
   const asks = open.filter(isOpenQuestion)  // answered in one list, on the Open questions screen

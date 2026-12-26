@@ -171,7 +171,7 @@ def test_no_sandboxed_process_outlives_moshpit(world):
 
 
 def test_a_mobile_style_run_shares_one_private_loopback(world):
-    """The app and the checker run in ONE sandbox: they reach each other on 127.0.0.1, the host does not."""
+    """Two processes of one run reach each other on 127.0.0.1, the host does not reach them."""
     from moshpit.flow import mobilecheck
     port = mobilecheck._free_port()  # a free port at run time: a moshpit on the machine may hold the default one
     server = f"import http.server,socketserver;socketserver.TCPServer(('127.0.0.1',{port}),http.server.SimpleHTTPRequestHandler).serve_forever()"
@@ -182,7 +182,7 @@ def test_a_mobile_style_run_shares_one_private_loopback(world):
         socket.create_connection(("127.0.0.1", port), timeout=1)
 
 
-def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
+def test_the_real_mobile_check_runs_app_and_browser_in_sandboxes(world):
     from moshpit.flow import mobilecheck
     from moshpit.flow.render import find_chrome
     if not find_chrome():
