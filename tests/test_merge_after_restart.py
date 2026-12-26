@@ -7,8 +7,8 @@ import sqlite3
 
 import pytest
 
-from moshpit import db, stops
-from moshpit.flow import acceptance, checks, merge, reviewed
+from moshpit import audit, db, stops
+from moshpit.flow import acceptance, checks, merge, retry, reviewed
 from moshpit.gates import approvals, tasks
 from tests.flow_env import make_api
 from tests.raised_gates import open_gate
@@ -225,6 +225,32 @@ def test_a_task_that_was_about_to_go_back_goes_back_at_the_next_start(tmp_path, 
         assert "name it better" in told[0]
         r.open_gate()
         assert len(r.reviews()) == (2 if why == "rejected" else 3) and r.on_main() is None  # round 2 has its own review
+
+
+def test_the_last_review_of_the_limit_does_not_send_the_task_back_at_the_next_start(tmp_path, repo, monkeypatch, build_api):
+    client, f = build_api()
+    with client:
+        r = Round(f)
+
+        async def changes(client, text, tools):
+            await tools.review_report("changes", "no", [{"severity": "blocking", "file": "add.py", "text": "name it better"}])
+
+        def step():
+            f.script.on["reviewer"] = changes
+            f.ok(f.post(f"/tasks/{r.tid}/review/start"), 201)
+
+        put_back = cut_off(r, tmp_path, monkeypatch, repo, step)
+        path = f.c.app.state.db_path
+    put_back()
+    with db.connect(path) as c:
+        for n in range(retry.ROUNDS_CAP - 1):  # with the one above: as many in a row as the limit
+            audit.record(c, "demo", "reported review", "task", r.tid, {"verdict": "changes", "run": f"other-{n}"}, actor_type="agent")
+        c.commit()
+    with r.next_server(make_api(tmp_path, repo, monkeypatch, existing_project=True, auto_merge_request=True)):
+        r.f.until(lambda: r.f.task(r.tid)["status"] != "review", "the start decides")
+        assert r.f.task(r.tid)["status"] == "stuck" and r.built == 1
+        failed, = r.actions("review step failed")
+        assert failed["detail"]["code"] == "REVIEW_ROUNDS"
 
 
 def test_a_failed_merge_check_that_was_about_to_send_the_task_back_is_made_again(tmp_path, repo, monkeypatch, build_api):
