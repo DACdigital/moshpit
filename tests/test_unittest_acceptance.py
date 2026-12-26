@@ -39,7 +39,7 @@ def test_a_unittest_project_gets_a_result_per_scenario(tmp_path, body, outcome, 
     assert got["ok"] is ok and [s["outcome"] for s in got["scenarios"]] == [outcome]
 
 
-@pytest.mark.parametrize("sizes,outcome", [('"phone", "desktop"', "pass"), ('"phone",', "fail")],
+@pytest.mark.parametrize("sizes,outcome", [('"phone", "desktop"', "pass"), ('"phone",', "not-run")],
                          ids=["every size ran", "a size never ran"])
 def test_moshpit_reads_the_screen_sizes_the_runner_writes(tmp_path, sizes, outcome):
     folder = tmp_path / "wt" / "tests" / "acceptance" / "R-1"
