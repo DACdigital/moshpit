@@ -103,6 +103,7 @@ function ScenarioCard({ s }: { s: ScenarioView }) {
       </dl>
       {s.covers.length > 0 && <p className="detail">Covers criteria {s.covers.join(', ')}.</p>}
       {s.message && s.status === 'fail' && <pre className="fail-msg">{s.message}</pre>}
+      {s.message && s.status === 'not-run' && <p className="detail">Not run: {s.message}.</p>}
       {Object.keys(s.by_viewport ?? {}).length > 0
         ? Object.entries(s.by_viewport ?? {}).map(([vp, ev]) => (
             <div key={vp}>
