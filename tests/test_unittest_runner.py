@@ -16,7 +16,7 @@ HEAD = "import asyncio, atexit, os, sys, unittest\n"
 def run(tmp_path, body, *, package=False):
     """(exit code, {test name: (tag or "pass", message)} or None without a results file, the printed text)."""
     folder = tmp_path / "tests" / "acceptance" / "R-1"
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     if package:
         for f in (folder, folder.parent, folder.parent.parent):
             (f / "__init__.py").write_text("")
@@ -58,6 +58,62 @@ def case(body):
 def test_only_a_test_that_ran_and_passed_is_a_pass(tmp_path, body, tag, code):
     got_code, cases, _ = run(tmp_path, case(body))
     assert (got_code, cases["test_s1"][0]) == (code, tag)
+
+
+WRAPPERS = """
+import functools
+
+def make_async(f):
+    @functools.wraps(f)
+    async def inner(self): return f(self)
+    return inner
+
+def make_generator(f):
+    @functools.wraps(f)
+    def inner(self):
+        yield f(self)
+    return inner
+
+def make_plain(f):
+    @functools.wraps(f)
+    def inner(self): return f(self)
+    return inner
+
+def bare(f):
+    def inner(self): return f(self)
+    return inner
+
+async def later(): raise AssertionError("never reached")
+"""
+
+
+@pytest.mark.parametrize("base,method", [
+    ("TestCase", "@make_async\ndef test_s1(self): self.fail()"),
+    ("TestCase", "@make_generator\ndef test_s1(self): self.fail()"),
+    ("IsolatedAsyncioTestCase", "@make_plain\nasync def test_s1(self): self.fail()"),
+    ("TestCase", "@bare\nasync def test_s1(self): self.fail()"),
+    ("TestCase", "def test_s1(self): return later()"),
+    ("IsolatedAsyncioTestCase", "async def test_s1(self): return later()"),
+], ids=["async around plain", "generator around plain", "plain around async", "bare around async",
+        "returns a coroutine", "async returns a coroutine"])
+def test_a_body_that_a_wrapper_leaves_unrun_is_not_a_pass(tmp_path, base, method):
+    code, cases, _ = run(tmp_path, WRAPPERS + f"class T(unittest.{base}):\n" + textwrap.indent(method, "    "))
+    assert (code, cases["test_s1"][0]) == (1, "failure")
+
+
+@pytest.mark.parametrize("broken", [
+    "class B(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls): raise ValueError('no server')\n"
+    "    def test_s2(self): pass\n",
+    "class B(unittest.TestCase):\n    @classmethod\n    def tearDownClass(cls): raise ValueError('no server')\n"
+    "    def test_s2(self): pass\n",
+    "def setUpModule(): raise ValueError('no server')\n",
+], ids=["class setup", "class teardown", "module setup"])
+def test_an_error_around_the_tests_is_reported_and_keeps_the_other_results(tmp_path, broken):
+    (tmp_path / "tests" / "acceptance" / "R-1").mkdir(parents=True)
+    (tmp_path / "tests" / "acceptance" / "R-1" / "test_other.py").write_text(HEAD + case("def test_s1(self): pass"))
+    code, cases, _ = run(tmp_path, broken)
+    assert code == 1 and cases["test_s1"][0] == "pass"
+    assert any(tag == "error" and "no server" in message for tag, message in cases.values())
 
 
 def test_an_async_test_case_runs_and_passes(tmp_path):
