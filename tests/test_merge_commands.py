@@ -539,6 +539,11 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
         later = f.get("/next").json()
         assert later["stalled"] == [] and later["action"] == out["action"]
 
+        flow = f.c.app.state.flow
+        flow.auto_merge_request = False  # merges are asked by hand: nothing asks by itself
+        assert flow.release_command_waiting("demo") == []
+        flow.auto_merge_request = True
+
         if way_out == "switch off":
             y = f.repo / ".moshpit" / "project.yaml"
             y.write_text(y.read_text() + "acceptance: false\n")
@@ -556,7 +561,17 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
             f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'auto merge request failed'"
                                       " AND detail LIKE '%NO_ACCEPTANCE%'")) == 4, "the sync's asking to end")
             [offer] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "test"]
+            def test_runs():
+                return len(f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-1' AND action = 'ran tests'"))
+
+            before = test_runs()
+            flow.checking[("demo", "T-1")] = "tests"  # a check of T-1 is running: it gets no second one
             f.ok(f.post("/commands/adopt", {"name": "test", "sha256": offer["sha256"]}, headers=UI))
+            f.until(lambda: "T-2" in {a["task_id"] for a in f.approvals("merge")} and not flow.background,
+                    "T-2's merge gate, and nothing more to do")
+            assert test_runs() == before and "T-1" not in {a["task_id"] for a in f.approvals("merge")}
+            del flow.checking[("demo", "T-1")]
+            assert "T-1" in flow.release_command_waiting("demo")
             f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
             assert {f.task(t)["status"] for t in ("T-1", "T-2")} == {"review"}
             return
