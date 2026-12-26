@@ -21,12 +21,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
+from moshpit import agent_counts, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
-from moshpit.flow import retry, start_queue, team_findings
+from moshpit.flow import hygiene, retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
@@ -468,6 +468,7 @@ class _Live:
     handle: RunHandle | None = None
     driver: asyncio.Task | None = None
     done: bool = False
+    said: str = ""  # the summary of its done call: a designer's is the reason of a failed try
     notes_retry: bool | None = None  # set when the team notes had a wrong form: True while one more send is open
     note_path: str | None = None
     team_notes: tuple[str, list[str]] = ("", [])  # the block for the run that takes over, and its ids
@@ -1848,7 +1849,8 @@ class RunManager:
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
             sandbox_hosts=None if hosts is None else tuple(hosts),
             main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
-            task_root=_task_root(project), main_branch=project["main_branch"])
+            task_root=_task_root(project), main_branch=project["main_branch"],
+            ai_attribution=hygiene.ai_attribution_on(project))
         with self._db() as c:
             if programs_problem:  # the built-in defaults apply; the row says why, never the file's text
                 audit.record(c, e.project_id, "refused read programs file", "run", e.run_id,
@@ -2526,6 +2528,8 @@ class RunManager:
         if live.paused:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
+        if live.role_id == "architect" and self.flow:
+            self.flow.on_architect_turn_end(live.project_id)
         if live.done:
             await self._complete(live)
             self._flow_turn_over(live, uncut, failed, asking)
@@ -2606,7 +2610,7 @@ class RunManager:
     def _flow_turn_over(self, live: _Live, settled: bool, failed: bool, asking: bool = False) -> None:
         """`asking`: the run is done with its question still open."""
         if settled and live.role_id == "designer" and self.flow:
-            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking)
+            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking, said=live.said)
         elif settled and live.role_id == "planner" and self.flow and not live.wrote_plan:
             if self.flow.on_planner_turn_end(live.project_id, live.run_id, failed=failed, asking=asking):
                 self._ended_without_plan(live)
@@ -2671,6 +2675,10 @@ class RunManager:
                     on_end()
                 except Exception:  # the run has ended; a failing hook must not undo that
                     log.exception("run end hook failed after %s", live.run_id)
+        try:  # last, so the flow's hooks do not wait for it; every recovered call is in by now
+            await asyncio.to_thread(self._store_time, live.project_id, live.run_id)
+        except Exception as ex:  # the first read fills it in
+            print(f"moshpit: time split of {live.run_id} not stored: {type(ex).__name__}: {ex}", file=sys.stderr)
 
     async def _finish_steps(self, live: _Live) -> None:
         reason = live.exit_reason or "completed"
@@ -2741,6 +2749,11 @@ class RunManager:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
         self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
         await self._drain()
+
+    def _store_time(self, pid: str, run_id: str) -> None:
+        """For a thread: a long run takes seconds to split."""
+        with self._db() as c:
+            run_time_store.store(c, pid, run_id)
 
     async def _stick_failed_start(self, live: _Live) -> None:
         """The run crashed before its first event: its task leaves building (see `_stick_task`)."""
@@ -3266,6 +3279,13 @@ class RunManager:
                    (or_idle or lv.turn_active or lv.paused or lv.po_wait or open_asks and lv.asks)
                    for lv in list(self.live.values()))
 
+    def lead_working(self, pid: str, lead_role: str | None) -> bool:
+        """The lead works or comes back without a call: `role_busy`, a handoff that is wanted or under way, a restart
+        after a crash that still waits, and a live lead whose seat is paused by a rate limit."""
+        return (self.role_busy(pid, lead_role or "") or pid in self.switching or pid in self._restarting.values()
+                or any(lv.handoff_wanted or self.seat_paused(lv.seat_key)
+                       for lv in list(self.live.values()) if lv.project_id == pid and lv.lead))
+
     async def stop_all(self) -> None:
         self._closing = True
         for lv in list(self.live.values()):
@@ -3496,7 +3516,9 @@ class RunManager:
             cost = c.execute("SELECT COALESCE(SUM(cost_estimate_usd_micro), 0) AS m FROM usage_record"
                              " WHERE project_id = ? AND run_id = ?", (pid, run_id)).fetchone()["m"]
             stale = run_id in self.stale_runs(c, pid)
-        out["state"] = self.run_state(pid, run_id) or ("stale" if stale else out["status"])
+            agent = c.execute("SELECT status, step, started_at FROM agent WHERE project_id = ? AND id = ?",
+                              (pid, out["agent_id"])).fetchone()
+        out["state"] = agent_counts.shown_state(self.run_state(pid, run_id), agent) or ("stale" if stale else out["status"])
         out["silent"] = self.silent_runs(pid).get(run_id, ("", None))[1]
         out["cost_estimate_usd_micro"] = cost
         out["events"] = [{k: v for k, v in ev.items() if k not in ("uid", "created_at")} for ev in events]
@@ -3826,7 +3848,7 @@ class _Tools:
             raise ValueError("the advisor ends with moshpit_advisor_report (what you read and the checklist)")
         if lv.notes_retry is not None:
             return await self._second_send(findings)
-        lv.done = True
+        lv.done, lv.said = True, summary
         self.m.watch_done(lv)
         self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits})
         if not lv.task_id:

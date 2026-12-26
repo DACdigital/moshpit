@@ -462,6 +462,14 @@ def passed_tests(report: Path) -> set[str]:
         return set()
 
 
+def tests_run(report: Path) -> int:
+    """How many tests a junit report shows as run; 0 when there is none to read (a run that was cut off)."""
+    try:
+        return sum(case.find("skipped") is None for case in ET.parse(report).getroot().iter("testcase"))
+    except (OSError, ET.ParseError):
+        return 0
+
+
 def module_of(path: str) -> str:
     return Path(path).relative_to("src").parts[0].removesuffix(".py")
 
@@ -517,11 +525,17 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
           part: tuple[int, int] = (1, 1)) -> int:
     deadline = now() + max_seconds
     remaining = lambda: deadline - now()  # noqa: E731
-    out: list[str] = []
+    started: float | None = None  # when the current guard was taken up; None outside the guard loop
+    ran = 0  # tests run without the current guard
+
+    def printable(line: str) -> str:
+        return line.encode("utf-8", errors="replace").decode("utf-8")  # a name that is not UTF-8 still prints
+
     def say(word: str, where: str, text: str = "", why: str = "") -> None:
         line = f"guard-mutation: {word} {where}" + (f" `{text}`" if text else "") + (f": {why}" if why else "")
-        out.append(line.encode("utf-8", errors="replace").decode("utf-8"))  # a name that is not UTF-8 still prints
-        print(out[-1])
+        print(printable(line))
+        if started is not None:  # flushed: in a run that is killed later, this is already written
+            print(printable(f"settled: {word} {where}, {now() - started:.0f} s, {ran} tests"), flush=True)
 
     print(f"guard-mutation: base {base}")
     guards, sources, incomplete = collect(repo, base, say)
@@ -560,10 +574,12 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
             """What `group` says about the guard that `mutated` lacks: None when nothing failed, else (word, why).
             "caught" only when the failed test passes in the same run, in the same order, on the unchanged copy: a test
             can fail because of what an earlier one left behind."""
+            nonlocal ran
             target = scratch.root / path
             try:
                 target.write_bytes(mutated.encode("utf-8"))
                 code, node, message = scratch.tests(group, remaining())
+                ran += tests_run(scratch.root / "result.xml")
             finally:
                 target.write_bytes(sources[path])
             if code is None:
@@ -586,6 +602,7 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
 
         for guard in guards:
             assert scratch is not None
+            started, ran = now(), 0
             where = f"{guard.path}:{guard.line}"
             module = module_of(guard.path)
             if module not in environment:

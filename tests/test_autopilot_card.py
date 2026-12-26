@@ -36,6 +36,7 @@ def test_the_card_shows_why_moshpit_gave_up_until_that_is_cleared(conn, bus, pha
     out = card(conn)
     assert out["action"]["title"] == "moshpit stopped trying" and "failed 3 times" in out["action"]["detail"]
     assert out["waiting_on"] == "you"
+    assert out["action"].get("replan", False) == (step == "planning")  # the one give-up with a button of its own
     gave_up(conn, step, "autopilot give-up cleared")
     assert card(conn)["action"]["title"] != "moshpit stopped trying"
 
