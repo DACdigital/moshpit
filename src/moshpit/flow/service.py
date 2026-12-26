@@ -2797,7 +2797,8 @@ class FlowService:
         c.commit()
 
     async def retry_scenarios(self, pid: str, item: str) -> dict:
-        """A person asks to try again: the count starts over, and their start passes their own stop."""
+        """A person asks to try again, and their start passes their own stop. A refused try gives up again at once;
+        after a start the count starts over."""
         async with self._acc_lock:
             with self.conn() as c:
                 if (acceptance.get_set(c, pid, item) or {}).get("status") != "writing":
@@ -2806,10 +2807,11 @@ class FlowService:
                     raise GateError(409, "AGENT_BUSY", "a po-agent is running; try again when it has ended")
                 audit.record(c, pid, "retried po-agent", "scenarios", item, {}, actor_type="human", actor_id=self.actor)
                 c.commit()
-            self._po_restarts.pop((pid, item), None)
+            self._po_restarts[(pid, item)] = max(self._po_restarts.get((pid, item), 0), PO_RESTARTS - 1)
             code = await self._start_po(pid, item)
             if code and code != PO_SKIPPED:
                 raise GateError(409, code, f"the po-agent could not be started ({code})")
+            self._po_restarts.pop((pid, item), None)
         publish(self.bus, pid, "acceptance", item=item)
         return {"item_id": item}
 

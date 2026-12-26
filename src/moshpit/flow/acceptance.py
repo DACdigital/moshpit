@@ -718,13 +718,16 @@ def person_needed(conn, project: dict) -> dict | None:
 def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:
     s = get_set(conn, pid, item)
     if not s:
-        return {"warning": None, "item_id": item, "status": "none", "path": None, "uncovered": [], "no_criteria": False,
+        return {"merge_waits": False, "warning": None, "item_id": item, "status": "none", "path": None, "uncovered": [], "no_criteria": False,
                 "note": None, "test_task_id": None, "test_task_status": None, "scenarios": [], "totals": _totals([])}
     ts = None
     if s["test_task_id"]:
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, s["test_task_id"])).fetchone()
         ts = row["status"] if row else None
     views = [scenario_view(data_dir, pid, item, sc, task_id) for sc in s["scenarios"]]
+    built = any(t["status"] == "review" and t["id"] not in s["exempt"] for t in conn.execute(OPEN_BUILDER, (pid, item)))
+    merge_waits = built and (s["status"] in ("writing", "review")
+                             or s["status"] == "approved" and any(v["status"] != "pass" for v in views))
     warning = _not_written_why(conn, pid, item) if s["status"] == "writing" else None
     if s["status"] == "approved" and s["test_task_id"] and views and all(v["status"] == "not-run" for v in views) and \
             not conn.execute(OPEN_BUILDER, (pid, item)).fetchone() and ts == "done" and \
@@ -732,7 +735,7 @@ def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -
                          " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent','test-agent')", (pid, item)).fetchone():
         warning = (f"The acceptance tests of {item} never ran: the builder tasks ended before they could. "
                    f"Waive the acceptance of {item} or add a task for the item.")
-    return {"warning": warning, "item_id": item, "status": s["status"], "path": s["path"], "uncovered": s["uncovered"],
+    return {"merge_waits": merge_waits, "warning": warning, "item_id": item, "status": s["status"], "path": s["path"], "uncovered": s["uncovered"],
             "no_criteria": s["no_criteria"], "note": s["note"], "approval_id": s["approval_id"],
             "test_task_id": s["test_task_id"], "test_task_status": ts, "scenarios": views, "totals": _totals(views)}
 

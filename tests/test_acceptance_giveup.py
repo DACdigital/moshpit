@@ -161,7 +161,9 @@ def test_the_item_offers_the_waive_only_while_a_merge_waits(acc):
     f.plan_and_approve_specs()
     for _ in range(4):
         pass_over(f)
-    view = lambda: f.get("/acceptance/items/R-1").json()
+    def view():
+        return f.get("/acceptance/items/R-1").json()
+
     assert view()["merge_waits"] is False  # nothing is built yet
     builder_in_review(f)
     assert view()["merge_waits"] is True
