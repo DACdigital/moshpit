@@ -122,3 +122,16 @@ def test_a_person_merges_without_the_check_with_a_reason_in_the_log(acc, monkeyp
     assert "waive_item" not in card(f)
     f.ok(f.post("/tasks/T-1/merge-request"), 201)
 
+
+
+def test_a_refused_start_holds_the_merge_from_the_first_try_and_exempts_nothing(acc):
+    f = acc
+    refuse_po_starts(f)
+    f.plan_and_approve_specs()
+    f.until(lambda: actions(f, "scenarios not started"), "refused once")
+    builder_in_review(f)  # built while the writer has not started yet
+    merge_refused(f)
+    for _ in range(4):
+        pass_over(f)
+    merge_refused(f)
+    assert card(f)["waive_item"] == "R-1"
