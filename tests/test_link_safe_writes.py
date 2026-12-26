@@ -148,7 +148,8 @@ def evidence_run(tmp_path, command):
     wt, data = tmp_path / "wt", tmp_path / "data"
     wt.mkdir()
     spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}],
-            "command": ["sh", "-c", "printf %s {evidence} > where.txt && mkdir {evidence}/test-s1 && " + command]}
+            "command": ["sh", "-c", "printf %s {evidence} > where.txt && mkdir {evidence}/test-s1 && " + command +
+                        """ && echo '<testsuite><testcase name="test_s1"/></testsuite>' > {results}"""]}
     return acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
 
 
@@ -247,8 +248,9 @@ def test_old_runs_behind_a_linked_evidence_folder_are_not_removed(tmp_path, outs
     item.mkdir(parents=True)
     (item / "S1").symlink_to(outside)
     spec = {"item": "R-1", "command": ["sh", "-c", SKIPPED], "pid": "demo", "scenarios": [{"id": "S1"}]}
-    out = acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
-    assert out["scenarios"][0]["outcome"] == "not-run"  # nothing is written for it, only the old runs are looked at
+    with pytest.raises(ReadError):  # a result is stored for every outcome, never through a link
+        acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
+    acceptance.prune(data, ("evidence", "demo", "R-1", "S1"))
     assert sorted(p.name for p in outside.iterdir()) == ["a", "b"]
 
 

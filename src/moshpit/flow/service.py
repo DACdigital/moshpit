@@ -132,6 +132,16 @@ def exception_kinds(a: dict) -> list[str]:
     return [k for k in EXCEPTION_KINDS if k in found]
 
 
+def _not_all_checked(m: dict) -> bool:
+    """The acceptance run failed only because a scenario has no test that ran: nothing for a builder to fix."""
+    failed = [x for x in m.get("scenarios") or [] if x["outcome"] != "pass"]
+    return bool(failed) and all(x["outcome"] == "not-run" or x.get("untested") for x in failed)
+
+
+class _TestsJustMerged(Exception):
+    """The tests came to main while a merge request ran: its pinned main does not hold them."""
+
+
 def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     """`tests`: the unmerged test branch the check took in ({task, commit}); the builder must leave it alone."""
     if tests and m["reason"] in ("tests_fail", "acceptance_fail"):
@@ -148,8 +158,12 @@ def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
         return (f"the acceptance tests of {m['item']} are not in the merged tree (tests/acceptance/{m['item']}/ is "
                 "missing), although their task is done. Ask for the tests again or waive the acceptance of the item.")
     if m["reason"] == "acceptance_fail":
-        bad = "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in m.get("scenarios") or []
-                        if x["outcome"] != "pass")
+        failed = [x for x in m.get("scenarios") or [] if x["outcome"] != "pass"]
+        bad = "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in failed)
+        if _not_all_checked(m):
+            return (f"the acceptance tests of {m['item']} did not check every scenario ({bad}). The tests are in "
+                    f"tests/acceptance/{m['item']}/ and you must not change them. Ask for the tests again or waive the "
+                    "acceptance of the item.")
         return (f"the acceptance scenarios fail when the branch is merged with the current {main} ({bad}). The tests "
                 "are in tests/acceptance/ and you must not change them; fix the feature. If main changed, merge "
                 f"{main} into your branch, do not rebase (`git merge {main}`; never fetch or pull).")
@@ -1722,12 +1736,9 @@ class FlowService:
 
     async def _run_left(self, pid: str, tid: str) -> bool:
         """Is a process of an earlier run of this task still alive? It could change what is read now."""
-        held = getattr(self.get_mgr().adapter, "held", None)  # only an adapter that runs processes has it
-        if not held:
-            return False
         with self.conn() as c:
             folder = tasks.get(c, pid, tid).get("worktree_path")
-        return await held(folder, review_key(folder)) if folder else False
+        return await self.get_mgr().adapter.held(folder, review_key(folder)) if folder else False
 
     async def _push_task(self, pid: str, tid: str, run_id: str, sha: str | None = None) -> None:
         def commit() -> str | None:
@@ -2320,19 +2331,19 @@ class FlowService:
 
     def _count_failure(self, c, row: dict, why: str, code: str) -> tuple[str, str, str, str, str] | None:
         """A start failed for a reason that is not busy. The third failure gives it up, and a failure that cannot
-        change (a code with a known fix, such as no test command) gives it up at once. A scenario start is skipped,
-        with an audit row. A task start returns the arguments of `review_step_failed`: the caller awaits it after
-        the commit (the helper is async and has its own connection). No commit here."""
+        change (a code with a known fix, such as no test command) gives it up at once. A scenario start is not tried
+        again: its merges wait for a person. A task start returns the arguments of `review_step_failed`: the caller awaits
+        it after the commit (the helper is async and has its own connection). No commit here."""
         n = start_queue.fail(c, row, why)
         fixed = code in KNOWN_FIX_CODES and row["kind"] != "scenarios"  # trying again cannot change it
         if n < start_queue.MAX_FAILURES and not fixed:
             return None
         start_queue.remove(c, row)
         pid, key = row["project_id"], row["task_id"]
-        if key.startswith("item:"):
-            item = key.removeprefix("item:")
-            acceptance.release(c, pid, item)  # the claim ("writing") is let go, then the item is skipped with the cause
-            self._skip_acceptance(c, pid, item, f"the scenario writer could not start: {why}")
+        if key.startswith("item:"):  # the set stays in writing, so the merges wait
+            audit.record(c, pid, "scenarios not started", "scenarios", key.removeprefix("item:"),
+                         {"code": code, "why": why[:300], "tries": n, "gave_up": True},
+                         actor_type="moshpit", actor_id="moshpit")
             return None
         audit.record(c, pid, "gave up queued start", "task", key, {"kind": row["kind"], "code": code, "why": why[:300]},
                      actor_type="moshpit", actor_id="moshpit")
@@ -2719,6 +2730,8 @@ class FlowService:
             acc_spec = acceptance.should_run(c, p, t)  # decided once this request has the marker
             if wait := acceptance.merge_wait(c, p, t):  # asked again: the test task may have been sent back since
                 raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
+            if acc_spec and not acc_spec["tests"] and branch_sha(p["repo_path"], p["main_branch"]) != main_sha:
+                raise _TestsJustMerged
             open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
             if open_gate:
                 return {"outcome": "pending", "approval": open_gate}
@@ -2736,10 +2749,12 @@ class FlowService:
                              actor_id="moshpit")
                 c.commit()
                 tests = (acc_spec or {}).get("tests")
-                if tests and (merged.get("tests_conflict") or merged.get("reason") == "acceptance_missing"):
+                unchecked = _not_all_checked(merged)
+                if tests and (merged.get("tests_conflict") or merged.get("reason") == "acceptance_missing" or unchecked):
                     # nothing for this builder to fix: it waits for the test task
                     why = (f"conflicts in {', '.join(merged.get('files') or []) or 'some files'}"
-                           if merged.get("tests_conflict") else "does not hold the tests")
+                           if merged.get("tests_conflict") else
+                           "did not check every scenario" if unchecked else "does not hold the tests")
                     raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: the branch of test task {tests['task']} "
                                     f"{why}, so it cannot be checked with this task")
                 if merged.get("reason") == "error":  # git could not run: the builder cannot fix that
@@ -2784,9 +2799,12 @@ class FlowService:
                                     + (f" (changes {len(setup)} file(s) that steer the test run)" if setup else ""),
                                     task_id=tid,
                                     role=t["role_id"], payload=payload)
+        except _TestsJustMerged:
+            pass
         finally:
             with self._merge_lock:
                 self.checking.pop((pid, tid), None)
+        return self.request_merge(c, pid, tid)  # once: the test task stays done, and main is read again
 
     # acceptance scenarios ---------------------------------------------------------
 
@@ -2809,7 +2827,7 @@ class FlowService:
                     self._spawn(self._auto_merge_request(pid, tid))
             items = acceptance.items_to_start(c, pid)
             stalled = [] if self._po_busy(c, pid) else [i for i in acceptance.stalled(c, pid)
-                                                         if (pid, i) not in self._po_sending
+                                                         if (pid, i) not in self._po_sending and not acceptance.given_up(c, pid, i)
                                                          and not start_queue.is_queued(c, pid, start_queue.item_key(i), "scenarios")]
         for item in items:
             with self.conn() as c:
@@ -2847,7 +2865,8 @@ class FlowService:
         c.commit()
 
     async def retry_scenarios(self, pid: str, item: str) -> dict:
-        """A person asks to try again: the count starts over, and their start passes their own stop."""
+        """A person asks to try again, and their start passes their own stop. A refused try gives up again at once;
+        after a start the count starts over."""
         async with self._acc_lock:
             with self.conn() as c:
                 if (acceptance.get_set(c, pid, item) or {}).get("status") != "writing":
@@ -2856,10 +2875,11 @@ class FlowService:
                     raise GateError(409, "AGENT_BUSY", "a po-agent is running; try again when it has ended")
                 audit.record(c, pid, "retried po-agent", "scenarios", item, {}, actor_type="human", actor_id=self.actor)
                 c.commit()
-            self._po_restarts.pop((pid, item), None)
+            self._po_restarts[(pid, item)] = max(self._po_restarts.get((pid, item), 0), PO_RESTARTS - 1)
             code = await self._start_po(pid, item)
             if code and code != PO_SKIPPED:
                 raise GateError(409, code, f"the po-agent could not be started ({code})")
+            self._po_restarts.pop((pid, item), None)
         publish(self.bus, pid, "acceptance", item=item)
         return {"item_id": item}
 
@@ -2890,10 +2910,6 @@ class FlowService:
         """Start the po-agent on an item. None when the start is made or queued, PO_SKIPPED when the item is skipped
         instead; else the code that refused it, and the caller stops. A refusal that is not a stop counts against
         PO_RESTARTS."""
-        with self.conn() as c:
-            p = self.project(c, pid)
-            f = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
-            prev = f.is_file()
         note = self._po_notes.get((pid, item))
         text = self._po_text(pid, item, note)
         try:
@@ -2911,11 +2927,10 @@ class FlowService:
                     self._skip_acceptance(c, pid, item, e.message)
                     return PO_SKIPPED
                 n = self._po_restarts[(pid, item)] = self._po_restarts.get((pid, item), 0) + 1
-                gave_up = n >= PO_RESTARTS  # the set then stays in writing, and the item says why
-                if not gave_up and (acceptance.get_set(c, pid, item) or {}).get("status") == "writing" and not prev:
-                    acceptance.release(c, pid, item)  # never started: claim again on the next pass
+                gave_up = n >= PO_RESTARTS  # the claim stays either way: the set in writing holds the merge
                 audit.record(c, pid, "scenarios not started", "scenarios", item,
-                             {"code": e.code, **({"gave_up": True} if gave_up else {})},
+                             {"code": e.code, **({"gave_up": True, "tries": n, "why": self._queue_cause(pid, e)[:300]}
+                                                 if gave_up else {})},
                              actor_type="moshpit", actor_id="moshpit")
                 c.commit()
             return e.code

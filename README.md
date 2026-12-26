@@ -172,6 +172,8 @@ You review outcomes, not code. For every roadmap item, after its spec is approve
 3. A builder task of the item cannot be merged until those tests are on main, or in review with an approval. Its merge check runs them, and a failing scenario fails the check. Builders may not change scenarios or acceptance tests (a merge blocker).
 4. Traces, screenshots and videos are kept per scenario in `<data dir>/evidence/<project>/<item>/<scenario>/<run>/`: the newest run and every failing run.
 
+If the scenario writer cannot start, or saves nothing after its restarts, the merge waits and the home page says so. You can try again, or merge without the check with a reason, which is kept in the audit log. Only a person can waive the check.
+
 Read the result with `GET /v1/projects/{pid}/acceptance`, `.../acceptance/items/{item}` and `.../acceptance/tasks/{task}`.
 
 In `.moshpit/project.yaml`:
@@ -183,7 +185,7 @@ acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={res
 
 moshpit runs the setup, test, acceptance, mobile start and eval commands only after you accept them under "Commands to review" on the project home page. A changed command runs only after you accept the new one. No shell runs them, unless the accepted line needs one. When you accept the `test` command, builders then run exactly that command without asking you, and files in the task folder can change what it does; a command that needs a shell, and any gate rule that names it, is still asked.
 
-Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
+Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). A scenario passes only when that file has tests named after it and all of them passed: a skipped one, or a viewport missing when the test ids name viewports, does not pass. For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
 
 ## Mobile by default
 

@@ -75,3 +75,23 @@ def test_the_item_does_not_say_each_build_runs_tests_that_never_ran(browser, bas
     finally:
         close_page(page)
         ctx.close()
+
+
+@pytest.mark.parametrize("status", ["not-run", "fail"])
+def test_a_scenario_that_did_not_pass_says_why(browser, base_url, status):
+    why = "no test result at: desktop"
+    scenario = {"id": "S1", "title": "Add", "given": "a", "when": "b", "then": "c", "covers": [], "status": status,
+                "run": "r", "ran_at": "2026-01-01T10:00:00Z", "message": why, "task_id": "T-1",
+                "evidence": {"screenshot": [], "video": [], "trace": []}, "by_viewport": {}}
+    view = {"warning": None, "item_id": "R-1", "status": "approved", "path": None, "uncovered": [], "no_criteria": False,
+            "note": None, "approval_id": None, "test_task_id": "T-1", "test_task_status": "done",
+            "scenarios": [scenario], "totals": {"pass": 0, "fail": 0, "not_run": 1}}
+    ctx = browser.new_context(viewport=PHONE, is_mobile=True, has_touch=True)
+    page = ctx.new_page()
+    try:
+        page.route("**/acceptance/items/R-1", lambda route: route.fulfill(json=view))
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/outcomes/R-1")
+        page.locator("main.content article.scenario").get_by_text(why).wait_for(timeout=10_000)
+    finally:
+        close_page(page)
+        ctx.close()

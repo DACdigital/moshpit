@@ -8,6 +8,7 @@ import pytest
 
 from moshpit.flow import merge
 from tests.flow_env import GOOD_ADD, builder, commit_in
+from tests.test_acceptance_giveup import waive
 from tests.test_acceptance import acc, approve_all, merge_tests_by_hand, to_scenario_gate, writes_tests  # noqa: F401
 
 OUTCOMES = "tests/acceptance/R-1/outcomes.json"
@@ -100,7 +101,7 @@ def test_tests_that_change_while_the_gate_is_open_stop_the_merge(acc, change):
             c.commit()
     main = f.git("rev-parse", "main")
     if change == "sent back and waived":  # the tests no longer count
-        f.ok(f.post("/acceptance/items/R-1/waive", {"note": "no tests"}))
+        f.ok(waive(f))
         assert merged(f, gate)["outcome"] == "merged"
         return
     out = merged(f, gate)
@@ -276,3 +277,29 @@ def test_the_card_names_the_files_the_test_branch_changes_outside_the_tests(acc)
     commit_in(folder_of(f, "T-1"), {"add.py": GOOD_ADD + "# more\n"}, "more")
     assert merged(f, gate)["code"] == "BRANCH_MOVED"
     assert f.approvals("merge")[0]["payload"]["tests_outside"] == ["helper.py"]
+
+
+def test_tests_merged_during_the_request_are_checked_on_the_new_main(acc, monkeypatch):
+    f = acc
+    both_in_review(f)
+    scan, done = merge.refuse_credentials, []
+
+    def merged_meanwhile(*args, **kw):
+        if not done:
+            done.append(f.git("merge", "-q", "--no-ff", "--no-edit", "task/T-2"))
+            with f.c.app.state.flow.conn() as c:
+                c.execute("UPDATE task SET status = 'done' WHERE id = 'T-2'")
+                c.commit()
+        return scan(*args, **kw)
+    monkeypatch.setattr(merge, "refuse_credentials", merged_meanwhile)  # after main was read for the check
+    gate = gate_of(f)
+    assert gate["payload"]["main_head"] == f.git("rev-parse", "main") and "tests_with" not in gate["payload"]
+    assert f.task("T-1")["status"] == "review"
+
+
+def test_a_scenario_without_a_test_waits_for_the_test_task(acc):
+    f = acc
+    both_in_review(f, {"S1": "pass"})
+    err = ask(f).json()["error"]
+    assert err["code"] == "ACCEPTANCE_PENDING" and "T-2 did not check every scenario" in err["message"]
+    assert f.task("T-1")["status"] == "review" and not f.approvals("merge")
