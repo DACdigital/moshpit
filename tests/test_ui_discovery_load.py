@@ -10,7 +10,7 @@ import pytest
 
 from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.ui_routes import close_page, pump
+from tests.ui_routes import close_page, pump, wait_for_frame
 from tests.ui_server import serve
 from tests.waiting import until
 
@@ -199,20 +199,26 @@ def test_try_again_in_the_error_loads_the_chat(browser, server, width):
     base_url, _ = server
     page = browser.new_page(viewport={"width": width, "height": 900})
     try:
-        state = {"fail": True}
+        failed = []
 
-        def answer(route):
-            if state["fail"]:
-                route.fulfill(status=500, json=FAILED)
-            else:
+        def fails_until_a_press(route):
+            # not until the button is pressed: the screen loads once more about 250 ms after mount (the live effect
+            # in useAsync), and that reload could then succeed and take the button with it, before the press lands
+            if route.request.frame.evaluate("window.pressed === true"):
                 route.fulfill(json={"items": [{"id": "m1", "from": "human", "text": "The first message."}],
                                     "pending_questions": []})
+            else:
+                failed.append(1)
+                route.fulfill(status=500, json=FAILED)
 
-        page.route(MESSAGES, answer)
+        page.add_init_script("document.addEventListener('click', () => { window.pressed = true }, true)")
+        page.route(MESSAGES, fails_until_a_press)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         alert = page.locator(CHAT).get_by_role("alert")
         alert.wait_for()
-        state["fail"] = False
+        # the screen loads once more by itself right after it opens: after that one, only the button loads again
+        until(lambda: len(failed) == 2, "the second load by itself", pump=pump(page))
+        wait_for_frame(page)
         alert.get_by_role("button", name="Try again").press("Enter")  # a key: the page above may still shift
         page.get_by_text("The first message.").wait_for()
         assert alert.count() == 0, "the error stays after a good load"
