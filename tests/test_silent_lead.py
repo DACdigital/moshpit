@@ -12,9 +12,10 @@ from moshpit.api import create_app, project_detail
 from moshpit.flow import buildstart, next_action
 from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
-from moshpit.lead import SILENT_GAVE_UP
+from moshpit.lead import CRASHED_GAVE_UP, SILENT_GAVE_UP
 from moshpit.workers import claude
 from moshpit.workers.base import WorkerEvent
+from tests.command_store import set_command
 from tests.fakes import init_msg, result_msg, text_msg
 from tests.test_lead import env  # noqa: F401  (env is a fixture)
 from tests.test_lead_run_ended import ask, state, wire
@@ -161,9 +162,9 @@ def gave_up(env, reason="silent"):
 
 
 @pytest.mark.parametrize("reason", ["crashed", "silent"])
-def test_the_person_is_told_only_about_a_silent_give_up(env, reason):  # noqa: F811
+def test_the_person_is_told_why_moshpit_gave_up_on_the_lead(env, reason):  # noqa: F811
     gave_up(env, reason)
-    assert line(env) == (SILENT_GAVE_UP if reason == "silent" else None)
+    assert line(env) == (SILENT_GAVE_UP if reason == "silent" else CRASHED_GAVE_UP)
 
 
 def test_after_the_give_up_the_home_card_says_what_is_wrong(env, monkeypatch):  # noqa: F811
@@ -177,6 +178,37 @@ def test_after_the_give_up_the_home_card_says_what_is_wrong(env, monkeypatch):  
     gave_up(env)
     action = next_action.compute(env.conn, "demo", env.mgr)["action"]
     assert (action["title"], action["detail"]) == ("The lead stopped. Start the lead.", SILENT_GAVE_UP)
+
+
+def test_after_three_restarts_of_a_crashing_lead_the_card_says_to_start_it_and_a_start_ends_that(env):  # noqa: F811
+    silent_lead(env)
+    env.conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    env.conn.commit()
+    set_command(env.conn, "test", "python3 -m pytest")  # a project whose checks can run
+    tid = env.task()
+    env.conn.execute("UPDATE task SET status = 'done' WHERE project_id = 'demo' AND id = ?", (tid,))
+    env.conn.commit()
+
+    async def go():
+        lead = started(env)
+        await lead.ensure("demo")
+        await env.settle()
+        for _ in range(4):
+            last = runs(env)[-1]
+            await env.mgr.stop("demo", last, by_moshpit=True)
+            await env.until(lambda: not env.mgr.lead_runs("demo"), what="no lead")
+            await lead.on_lead_exit("demo", last, "crashed")
+            await env.settle()
+        card = next_action.compute(env.conn, "demo", env.mgr)["action"]
+        said = len(runs(env)), line(env), card["title"], card["detail"]
+        await lead.ensure("demo", manual=True)
+        await env.settle()
+        after = line(env)
+        await env.mgr.stop_all()
+        return said, after
+
+    said, after = asyncio.run(go())
+    assert said == (4, CRASHED_GAVE_UP, "The lead stopped. Start the lead.", CRASHED_GAVE_UP) and after is None
 
 
 def test_the_app_connects_the_count_and_the_project_list(env):  # noqa: F811
