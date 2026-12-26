@@ -5,8 +5,6 @@ Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and i
 
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import httpx
@@ -17,6 +15,7 @@ from moshpit.runs.manager import RunManager
 from tests.conftest import run_git
 from tests.fakes import FakeSDK
 from tests.run_env import FakeGate, OkAdapter
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -49,8 +48,6 @@ class Site:
 def site(tmp_path, repo, monkeypatch):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     monkeypatch.setattr(manager_mod, "build_server",
@@ -59,24 +56,16 @@ def site(tmp_path, repo, monkeypatch):
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), FakeGate(), tmp_path / "data",
                                 auth_check=False, idle_nudge=False)
     app.state.runs.flow = app.state.flow
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started")
-    site = Site(f"http://127.0.0.1:{port}", repo, sdk)
-    site.app = app
-    assert site.http.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
-    # a second agent of the role: each run in a test has its own agent, and both get the role text
-    r = site.http.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Second Sue"})
-    assert r.status_code == 201, r.text
-    site.second = r.json()["id"]
-    yield site
-    site.http.close()
-    server.should_exit = True
-    t.join(timeout=10)
+    with serve(app, join_timeout=10) as base:
+        site = Site(base, repo, sdk)
+        site.app = app
+        assert site.http.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
+        # a second agent of the role: each run in a test has its own agent, and both get the role text
+        r = site.http.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Second Sue"})
+        assert r.status_code == 201, r.text
+        site.second = r.json()["id"]
+        yield site
+        site.http.close()
 
 
 @pytest.fixture(scope="module")
