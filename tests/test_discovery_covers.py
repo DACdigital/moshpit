@@ -4,6 +4,7 @@ question bank, so it never gives a subject to a role that does not have it."""
 import pytest
 import yaml
 
+from moshpit.flow import discovery
 from tests.conftest import run_git
 from tests.flow_env import make_api
 from tests.test_short_messages_prompts import ANALYST_SUBJECTS, ARCHITECT_SUBJECTS
@@ -62,3 +63,5 @@ def test_a_bank_without_groups_gives_the_fixed_split(tmp_path, repo, monkeypatch
     said = covered(tmp_path, repo, monkeypatch, bank=bank)
 
     assert said == {"analyst": ARCHITECT_SUBJECTS, "architect": f"the {ANALYST_SUBJECTS}"}
+    if not bank:  # no types: the message carries no question bank at all, not an empty one
+        assert discovery.bank_text(repo, "generic", "analyst") == ""
