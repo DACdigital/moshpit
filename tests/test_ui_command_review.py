@@ -634,3 +634,18 @@ def test_a_command_that_needs_a_shell_promises_nothing(server, open_home):
     test = card.get_by_role("group", name="Proposed command test")
     test.wait_for()
     assert SENTENCE not in test.inner_text()
+
+
+def test_keep_asking_does_not_come_back_at_the_next_visit(server, open_home):
+    synced(server[1], "python3 -m pytest")
+    conn = db.connect(server[1])
+    accept_all(conn, DEMO_ID)
+    conn.close()
+    page, _ = open_home()
+    accepted = page.get_by_role("group", name="Accepted command test")
+    accepted.get_by_role("button", name="Run it without asking").click()
+    accepted.get_by_role("button", name="Keep asking").click()
+    accepted.get_by_role("button", name="Run it without asking").wait_for(state="detached")
+    page.reload()
+    accepted.get_by_role("button", name="Remove test").wait_for()
+    assert accepted.get_by_role("button", name="Run it without asking").count() == 0

@@ -94,6 +94,15 @@ def unasked(pid: str, body: Unasked, request: Request) -> dict | JSONResponse:
     return _change(pid, "test", request, change)
 
 
+@router.post("/asking", response_model=None)
+def asking(pid: str, body: Unasked, request: Request) -> dict | JSONResponse:
+    """Go on asking before a builder runs the accepted test command: it is not offered again."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.keep_asking(conn, pid, body.line, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
+
+
 @router.post("/remove", response_model=None)
 def remove(pid: str, body: Remove, request: Request) -> dict | JSONResponse:
     """Take an accepted command back. One that the repository still has waits for the operator again."""

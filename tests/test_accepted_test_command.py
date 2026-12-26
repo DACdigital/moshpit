@@ -235,6 +235,18 @@ def test_an_accept_without_the_new_sentence_is_asked_until_a_person_allows_it(st
     assert row["unasked"] is True and row["offer"] is None
 
 
+def test_keep_asking_takes_the_offer_away_until_a_new_accept(store):
+    offered(store, "pytest -q", unasked=False)
+    with pytest.raises(commands.CommandError):
+        commands.keep_asking(store, "p", "pytest -x", by="po")
+    commands.keep_asking(store, "p", "pytest -q", by="po")
+    [row] = commands.accepted(store, "p")
+    assert row["offer"] is None and not commands.runs_unasked(store, "p", "pytest -q")
+    offered(store, "pytest -x", unasked=False)
+    [row] = commands.accepted(store, "p")
+    assert row["offer"] == "pytest -x"
+
+
 def test_allowing_counts_only_for_the_command_shown_and_only_from_a_person(store):
     offered(store, "pytest -q", unasked=False)
     with pytest.raises(commands.CommandError):
@@ -258,7 +270,9 @@ def rule(mode, pattern, role=None, level=2):
 @pytest.mark.parametrize("written_rule, said", [
     (rule("human", "Bash(python3*)"), "Bash(python3*)"), (rule("lead", "Bash(python3*)"), "Bash(python3*)"),
     (rule("human", "Bash(python3*)", "backend-dev", 1), "Bash(python3*)"),
-    (rule("human", None, "backend-dev", 3), "backend-dev")], ids=["ask a person", "ask the lead", "role", "whole role"])
+    (rule("human", None, "backend-dev", 3), "backend-dev"),
+    (written("UPDATE gate_rule SET mode = 'lead' WHERE gate = 'risky' AND action_pattern IS NULL"), "lead")],
+    ids=["ask a person", "ask the lead", "role", "whole role", "project default"])
 def test_a_rule_that_somebody_wrote_is_asked_and_named(build_flow, written_rule, said):  # noqa: F811
     _, cards = calls(build_flow, {"command": LINE}, written_rule)
     [card] = until(cards, "a card")

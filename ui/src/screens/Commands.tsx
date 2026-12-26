@@ -58,8 +58,8 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
   const act = useAction()
   const [asked, setAsked] = useState<Commands['accepted'][number] | null>(null)
   const [offered, setOffered] = useState<string | null>(null)  // the command shown beside the button that allows it
-  const allow = async (line: string) => {
-    await act.run(() => api.allowUnasked(pid, line))
+  const answer = async (call: typeof api.allowUnasked, line: string) => {
+    await act.run(() => call(pid, line))
     setOffered(null)
     reload()
   }
@@ -89,8 +89,8 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
                   <code className="cmd-line"><Exact text={c.offer} /></code>
                   <div>{UNASKED}</div>
                   <div className="row wrap cmd-act">
-                    <button className="btn btn-go" disabled={act.busy} onClick={() => allow(c.offer!)}>Yes, run it without asking</button>
-                    <button className="btn btn-line" disabled={act.busy} onClick={() => setOffered(null)}>Keep asking</button>
+                    <button className="btn btn-go" disabled={act.busy} onClick={() => answer(api.allowUnasked, c.offer!)}>Yes, run it without asking</button>
+                    <button className="btn btn-line" disabled={act.busy} onClick={() => answer(api.keepAsking, c.offer!)}>Keep asking</button>
                   </div>
                 </div>
               : <div className="cmd-meta">You are asked before a builder runs it.{' '}

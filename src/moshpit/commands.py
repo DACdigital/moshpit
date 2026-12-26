@@ -346,7 +346,7 @@ def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
                         " WHERE c.project_id = ? ORDER BY c.value IS NOT NULL, c.name", (project_id,)).fetchall()
     line = _unasked_line(conn, project_id)
     unasked = bool(line) and _allowed_unasked(conn, project_id)
-    test = {"unasked": unasked, "offer": None if unasked else line}
+    test = {"unasked": unasked, "offer": None if unasked or _declined(conn, project_id) else line}
     return [{**(test if r["name"] == "test" else {}), "name": r["name"], "argv": r["argv"] and json.loads(r["argv"]),
              "value": None if r["value"] is None else json.loads(r["value"]), "set_by": r["set_by"], "set_at": r["set_at"],
              "dropped": bool(r["gone"])} for r in rows]
@@ -386,6 +386,26 @@ def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> boo
     a shell ignores too: any other character is part of a word."""
     line = _unasked_line(conn, project_id)
     return command.strip(" \t\n") == line and _allowed_unasked(conn, project_id)
+
+
+def _declined(conn: sqlite3.Connection, project_id: str) -> bool:
+    """A person was offered to let this command run unasked and said to keep asking: it is not offered again."""
+    last = conn.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_id = 'test' AND action"
+                        " IN ('command.adopted', 'command.set', 'command.asking') ORDER BY id DESC LIMIT 1",
+                        (project_id,)).fetchone()
+    return bool(last) and last["action"] == "command.asking" \
+        and json.loads(last["detail"]).get("argv") == get(conn, project_id, "test")
+
+
+def keep_asking(conn: sqlite3.Connection, project_id: str, line: str, by: str) -> None:
+    """A person wants to go on being asked about this command: the offer goes away until the command is accepted anew."""
+    by = _actor(by)
+    _lock(conn)
+    if line != _unasked_line(conn, project_id):
+        raise CommandError("PROPOSAL_CHANGED", "the test command changed since it was shown",
+                           "reload the project commands and review it")
+    audit.record(conn, project_id, "command.asking", "command", "test",
+                 {"name": "test", "argv": get(conn, project_id, "test")}, actor_type="human", actor_id=by)
 
 
 def allow_unasked(conn: sqlite3.Connection, project_id: str, line: str, by: str) -> None:
