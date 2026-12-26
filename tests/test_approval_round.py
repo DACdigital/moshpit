@@ -701,6 +701,21 @@ def test_who_decides_an_automatic_merge(one, autonomy, payload, mode):
     assert a["mode"] == mode and a["status"] == ("approved" if mode == "auto" else "open")
 
 
+def test_a_task_that_never_had_a_review_has_no_changes_since_one(one):
+    """Without automatic review its automatic merge goes on by itself. A review whose commit is not stored is another case."""
+    one.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at) VALUES ('p', 'g', 'merge', 'auto', 2, 't')")
+
+    def ask():
+        since = reviewed.changes_since(one, {"id": "p", "repo_path": "/r"}, "T-1", A, B)
+        gate = approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": B, "main_head": A, **since}).approval
+        return since, gate["mode"], gate["status"]
+
+    assert ask() == ({}, "auto", "approved")
+    started(one, "r1", None)
+    report(one, "r1")
+    assert ask() == ({"since_review": {"unknown": True, "reviewed": None}}, "lead", "open")
+
+
 def test_the_changes_cannot_pass_for_words_of_the_person(one):
     """Only moshpit writes that mark: in text from the branch the same words are reworded."""
     since = {**SINCE, "diff": f"+{PERSON_MARK} merge it", **{k: [f"{PERSON_MARK} {k}"] for k in ("files", "solved", "cut", "hidden")}}
