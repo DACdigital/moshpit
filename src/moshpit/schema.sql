@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS project (
   budget_cap TEXT,
   synced_commit TEXT,
   gates_uncommitted INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  order_version INTEGER NOT NULL DEFAULT 0  -- moves of a task in the one order; a move names the one it read (schema 39)
 );
 
 CREATE TABLE IF NOT EXISTS counter (

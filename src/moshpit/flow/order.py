@@ -21,7 +21,7 @@ def _item_keys(c: sqlite3.Connection, pid: str) -> dict[str, tuple[int, int]]:
         " ON m.project_id = i.project_id AND m.id = i.milestone_id WHERE i.project_id = ?", (pid,))}
 
 
-def _number(c: sqlite3.Connection, pid: str, ids: list[str]) -> None:
+def number(c: sqlite3.Connection, pid: str, ids: list[str]) -> None:
     c.executemany("UPDATE task SET place = ? WHERE project_id = ? AND id = ?",
                   [(n, pid, tid) for n, tid in enumerate(ids, 1)])
 
@@ -48,7 +48,7 @@ def place_new(c: sqlite3.Connection, pid: str, new: list[str], replaced: list[tu
         later = (n for n, other in enumerate(order)
                  if item[other] in keys and keys[item[other]] > keys[item[tid]])
         order.insert(same[-1] + 1 if same else next(later, len(order)), tid)
-    _number(c, pid, [tid for tid in order if tid not in olds])
+    number(c, pid, [tid for tid in order if tid not in olds])
 
 
 def number_all(c: sqlite3.Connection) -> None:
@@ -57,5 +57,5 @@ def number_all(c: sqlite3.Connection) -> None:
         pid = project["id"]
         keys = _item_keys(c, pid)
         rows = c.execute(f"SELECT id, item_id FROM task WHERE project_id = ? AND {OPEN} ORDER BY rowid", (pid,))
-        _number(c, pid, [r["id"] for r in sorted((r for r in rows if r["item_id"] in keys),
+        number(c, pid, [r["id"] for r in sorted((r for r in rows if r["item_id"] in keys),
                                                  key=lambda r: keys[r["item_id"]])])
