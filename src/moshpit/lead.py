@@ -522,7 +522,7 @@ class LeadAgent:
                 continue
             step = min(REMIND_AFTER_S, self._answer_timeout_min(pid) * 10)
             due = [(a, at, n) for a, at in waiting
-                   if self.clock() - max(at, self._awake_since) >= step and (n := self._reminders(pid, a, at)) < REMINDERS]
+                   if self.clock() - at >= step and (n := self._reminders(pid, a, at)) < REMINDERS]
             for approval_id, at, n in due:
                 conn = db.connect(self.db_path)
                 try:

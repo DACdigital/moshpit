@@ -4,7 +4,7 @@ question is still the lead's."""
 import asyncio
 
 from moshpit.gates import approvals
-from moshpit.lead import LeadAgent
+from moshpit.lead import LONGEST_WAIT, LeadAgent
 from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN
 from tests.test_approvals import LEAD
 from tests.test_lead_escalation import RAISED_AT, Runs, world  # noqa: F401  (a fixture)
@@ -114,3 +114,14 @@ def test_a_slow_round_of_the_ticker_is_not_a_gap(world):  # noqa: F811
             await lead.stop()
 
     assert asyncio.run(go()) - RAISED_AT < (DEFAULT_ANSWER_TIMEOUT_MIN + 5) * 60
+
+
+def test_a_busy_lead_keeps_its_longest_wait_counted_from_the_wake(idle_lead):  # noqa: F811
+    aid = idle_lead.gate("spec")["id"]
+    idle_lead.runs.idle = False
+    idle_lead.lead.ticked()
+    idle_lead.minutes_after(NIGHT_MIN)
+    idle_lead.lead.ticked()
+    longest = LONGEST_WAIT * DEFAULT_ANSWER_TIMEOUT_MIN
+    assert step(idle_lead, NIGHT_MIN + DEFAULT_ANSWER_TIMEOUT_MIN + 1) == ([], [])
+    assert step(idle_lead, NIGHT_MIN + longest + 1) == ([], [aid])
