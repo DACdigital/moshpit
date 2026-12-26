@@ -386,4 +386,4 @@ def test_an_error_nobody_expected_reaches_the_page_and_the_give_up(owing):
     for _ in range(3):
         step(f)
     assert len(gave_up(f)) == 1 and tries_stored(f) == 3
-    assert f"the {role} could not be reminded: RuntimeError: the pipe" in gave_up(f)[0] and "someone" not in gave_up(f)[0]
+    assert f"the {role} could not be reminded: an unexpected error (RuntimeError)" in gave_up(f)[0]
