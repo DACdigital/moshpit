@@ -92,6 +92,15 @@ def test_a_closed_task_without_a_merge_ends_at_its_last_run(client):  # noqa: F8
     assert body["parts"]["building"] == 100 == sum(body["parts"].values())
 
 
+def test_an_unstored_run_still_shows_and_the_read_stores_nothing(client):  # noqa: F811
+    task(client, "T-1")
+    run(client, "B.1", "A-05", 0, 100, "T-1")  # ended; nobody stored its segments
+    body = get(client)
+    assert (body["state"], body["started"], body["merged"]) == ("end_unknown", at(0), None)
+    assert body["parts"]["building"] == 100 == sum(body["parts"].values())
+    assert not client.db.execute("SELECT 1 FROM run_time").fetchone()
+
+
 def test_a_task_still_in_review_waits_until_now(client, monkeypatch):  # noqa: F811
     task(client, "T-1", "review")
     run(client, "B.1", "A-05", 0, 100, "T-1")
