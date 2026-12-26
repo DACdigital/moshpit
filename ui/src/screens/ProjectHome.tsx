@@ -160,6 +160,7 @@ export default function ProjectHome() {
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.replan && <Replan pid={pid!} onDone={nextQ.reload} />}
+      {act?.retry_item && <RetryScenarios pid={pid!} item={act.retry_item} onDone={nextQ.reload} />}
       {next?.stalled && next.stalled.length > 0 && (
         <section className="card" aria-label="Stalled" style={{ marginTop: 14 }}>
           <div className="eyebrow"><Icon name="alert" />Stalled: no change for over 15 min, no agent working</div>
@@ -227,6 +228,16 @@ function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone:
     <section className="card" aria-label={`Retry the review of ${task}`} style={{ marginTop: 14 }}>
       {err && <p className="detail">{err}</p>}
       <button className="btn btn-go" disabled={busy} onClick={go}>Retry review<Icon name="refresh" /></button>
+    </section>
+  )
+}
+
+function RetryScenarios({ pid, item, onDone }: { pid: string; item: string; onDone: () => void }) {
+  const run = useAction()
+  return (
+    <section className="card" aria-label={`Write the scenarios of ${item}`} style={{ marginTop: 14 }}>
+      {run.error && <ErrorBox error={run.error} />}
+      <button className="btn btn-go" disabled={run.busy} onClick={() => run.run(async () => { await api.retryScenarios(pid, item); onDone() })}>Try again<Icon name="refresh" /></button>
     </section>
   )
 }

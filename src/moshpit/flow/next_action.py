@@ -9,8 +9,8 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
-                          stall)
+from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan,
+                          retry, stall)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
 from moshpit.integrations import review_post
@@ -67,6 +67,31 @@ def _stuck_cause(c: sqlite3.Connection, pid: str, tid: str) -> str:
     return "stuck"
 
 
+def _waits_for(c: sqlite3.Connection, pid: str, tid: str, status: str) -> str:
+    """What a task in building or review waits for while no agent works on it."""
+    if status == "building":
+        return "no builder is running"
+    rev = c.execute("SELECT verdict FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
+                    (pid, tid)).fetchone()
+    return ("approved, but no merge was requested" if rev and rev["verdict"] == "approve"
+            else "no review is running" if not rev else "review asked for changes, nobody is fixing them")
+
+
+def _open_task(c: sqlite3.Connection, project: dict) -> tuple[str, str] | None:
+    """(title, detail) for the first task in building or review, so that the card never says "All quiet" over it."""
+    pid = project["id"]
+    t = c.execute("SELECT * FROM task WHERE project_id = ? AND status IN ('building', 'review') ORDER BY rowid LIMIT 1",
+                  (pid,)).fetchone()
+    if not t:
+        return None
+    gate = c.execute("SELECT gate FROM approval WHERE project_id = ? AND task_id = ? AND status = 'open' AND mode = 'lead'",
+                     (pid, t["id"])).fetchone()
+    why = (f"the lead has not decided its {gate['gate']}" if gate
+           else t["status"] == "review" and acceptance.merge_wait(c, project, dict(t))
+           or _waits_for(c, pid, t["id"], t["status"]))
+    return f"{t['id']} waits in {t['status']}", f"{t['title']}: {why}."
+
+
 def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | None = None) -> list[dict]:
     """Tasks in building, review or stuck with no change for STALL_S while no agent works and no gate waits for
     them. Two approved tasks once waited 35 minutes for a merge request that nobody made, and nothing showed it.
@@ -86,15 +111,7 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | No
         idle_s = _now() - _ts(last)
         if t["status"] != "stuck" and t["id"] not in invariant and (busy or idle_s <= STALL_S):
             continue
-        if t["status"] == "review":
-            rev = c.execute("SELECT verdict FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
-                            (pid, t["id"])).fetchone()
-            hint = ("approved, but no merge was requested" if rev and rev["verdict"] == "approve"
-                    else "no review is running" if not rev else "review asked for changes, nobody is fixing them")
-        elif t["status"] == "building":
-            hint = "no builder is running"
-        else:
-            hint = _stuck_cause(c, pid, t["id"])
+        hint = _stuck_cause(c, pid, t["id"]) if t["status"] == "stuck" else _waits_for(c, pid, t["id"], t["status"])
         out.append({"id": t["id"], "title": t["title"], "status": t["status"], "minutes": int(idle_s // 60),
                     "hint": hint})
     out.sort(key=lambda x: x["status"] != "stuck")  # stuck first, then creation order (the sort is stable)
@@ -237,6 +254,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if proposals:
             return act("approve", f"Decide {_plural(len(proposals), 'proposal', 'proposals')}",
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
+        if held_up := acceptance.person_needed(conn, p):  # a merge waits, and nothing else on the card would say so
+            a, w = act("stuck", held_up.pop("title"), held_up.pop("detail"), "home", "Open")
+            return a | held_up, w
         if auto:
             screen = "home" if phase == "build" else phase
             out = phase == "build" and autopilot.specs_rejected_out(conn, pid)
@@ -371,6 +391,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             agent = sorted(stale)[0]
             return act("stuck", f"{agent}'s run has no process. Stop it.", "It shows as running. Stop it on its run page.",
                        "runs", "Look", len(stale))
+        if task := _open_task(conn, p):
+            return act("wait", *task, "runs", "Look")
         return act("idle", "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open.",
                    "home", "Open")
 
