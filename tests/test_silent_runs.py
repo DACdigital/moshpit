@@ -298,6 +298,30 @@ def test_a_start_that_never_returns_is_ended(env):
     assert e.q("SELECT status FROM task WHERE project_id='demo' AND id=?", tid)[0]["status"] == "stuck"
 
 
+def test_a_cancel_that_is_not_from_the_watch_stays_a_cancel(env):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+
+    async def never(spec):
+        up.set()
+        await asyncio.Event().wait()
+
+    e.mgr.adapter.start = never
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        driver = e.mgr.live[KEY].driver
+        driver.cancel()  # as a server that shuts down does
+        await asyncio.wait({driver})
+        starter.cancel()
+        await asyncio.wait({starter})
+        return driver.cancelled()
+
+    assert run(go())
+
+
 def test_the_watch_loop_checks_again_and_again(env, monkeypatch):
     e = env
     calls = []
