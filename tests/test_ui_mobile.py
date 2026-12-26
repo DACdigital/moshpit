@@ -2,6 +2,7 @@
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
+import contextlib
 import shutil
 from itertools import pairwise
 from pathlib import Path
@@ -51,11 +52,17 @@ def browser():
 
 def open_page(browser, base_url, path, viewport):
     ctx = browser.new_context(viewport=viewport, is_mobile=True, has_touch=True)
-    page = ctx.new_page()
-    page.goto(f"{base_url}/#{path}")
-    page.wait_for_selector("main.content *")
-    page.wait_for_function("!document.querySelector('main.content .spin')")
-    page.wait_for_timeout(400)
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base_url}/#{path}")
+        page.wait_for_selector("main.content *")
+        page.wait_for_function("!document.querySelector('main.content .spin')")
+        page.wait_for_timeout(400)
+    except BaseException:  # a page left open keeps its connection to the server, and a server that cannot stop
+        # fails whoever owns it: close the context, then let the original error (a slow goto, a failed wait) through
+        with contextlib.suppress(Exception):
+            ctx.close()
+        raise
     return ctx, page
 
 

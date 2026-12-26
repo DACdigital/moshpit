@@ -106,6 +106,7 @@ class AuthStatus:
     ok: bool
     method: str | None = None
     detail: str = ""
+    sign_in: str = ""  # the shell command that signs this seat in: for the server's terminal, it names paths
 
 
 @dataclass
@@ -139,6 +140,7 @@ class WorkerAdapter(Protocol):
     async def interrupt(self, handle: RunHandle) -> None: ...
     async def stop(self, handle: RunHandle, reason: str = "stopped") -> None: ...
     def events(self, handle: RunHandle) -> AsyncIterator[WorkerEvent]: ...
+    async def held(self, *folders: str) -> bool: ...
 
 
 class GateClient(Protocol):

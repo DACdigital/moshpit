@@ -119,8 +119,8 @@ def test_discovery_phase_architect_and_question_bank(repo):
     for t in bank:
         assert t["name"] and t["description"]
         assert [g["group"] for g in t["analyst"]] == ["goal and request", "metric", "owner", "users", "scope and phases",
-                                                      "acceptance", "pre-work"]
-        assert {"existing systems", "data", "access", "quality targets", "cost", "privacy", "deployment"} <= {
+                                                      "acceptance", "pre-work", "budget", "privacy"]
+        assert {"existing systems", "data", "access", "quality targets", "deployment"} <= {
             g["group"] for g in t["architect"]}
 
 

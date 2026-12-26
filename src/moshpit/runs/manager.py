@@ -627,6 +627,7 @@ class RunManager:
         self._disk_lock = threading.Lock()  # guards the state above: the overview route reconciles on a worker thread
         self._poll_locks: dict[str, asyncio.Lock] = {}
         self.known_seats: dict[str, Seat] = {"default": Seat("default", None)}
+        self._sign_in_shown: dict[str, str] = {}  # seat -> the command the terminal shows, until the seat is signed in
         self._auth_seen: dict[str, str] = {}  # project id -> its auth config problem, so a state change is audited once
         self._auth_lock = threading.Lock()  # guards _auth_seen (start paths run on worker threads too)
         self.live: dict[tuple[str, str], _Live] = {}
@@ -1843,12 +1844,18 @@ class RunManager:
                 self._refuse_stopped(e)  # a stop that came meanwhile is what ends this start
                 self._fail_start(e, "auth", f"the seat login check gave no answer in {SEAT_CHECK_S} s")
                 return
-            if not st.ok:
+            if st.ok:
+                self._sign_in_shown.pop(e.seat_key, None)
+            else:
+                if st.sign_in and self._sign_in_shown.get(e.seat_key) != st.sign_in:  # once, not at every start
+                    self._sign_in_shown[e.seat_key] = st.sign_in
+                    log.warning("A Claude seat is not signed in, so its agents do not start. To sign in, run this in a "
+                                "terminal on this machine, then try again:\n  %s", st.sign_in)
                 with self._db() as c:
                     if seat.user_id != "default":
                         c.execute("UPDATE user SET seat_status = 'auth_failed' WHERE id = ?", (seat.user_id,))
                         c.commit()
-                self._fail_start(e, "auth", f"seat login failed: {st.detail}")
+                self._fail_start(e, "auth", f"seat login failed: {st.detail.strip() or 'the check gave no reason'}")
                 return
         if task and self.flow is not None:  # first: the filter check and the run read the task branch
             await asyncio.to_thread(self._take_over, project, task)
