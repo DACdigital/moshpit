@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from moshpit import stops
+from moshpit.flow import next_action
 from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.test_acceptance import acc, approve_all, to_scenario_gate, writes_tests  # noqa: F401 - acc is a fixture
 from tests.test_judged_together import OUTCOMES, PASSING, ask, both_in_review, gate_of, merged
@@ -173,3 +175,47 @@ def test_tests_back_in_review_with_the_reviewed_commit_ask_for_the_code_again(ac
     f.ok(f.post("/tasks/T-2/retry-review"))
     f.until(lambda: "T-1" in asked, "the code asks again")
     assert reviews_of(f, "T-2") == 1
+
+
+def late_commit_of_the_tests(f):
+    folder = f.sql("SELECT worktree_path FROM task WHERE id = 'T-2'")[0]["worktree_path"]
+    commit_in(folder, {"tests/acceptance/R-1/late.txt": "more"}, "late")
+
+
+def test_a_paused_review_of_the_tests_is_queued_once_and_runs_after_resume(acc):
+    f = acc
+    flow = f.c.app.state.flow
+    both_in_review(f)
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
+    late_commit_of_the_tests(f)
+    f.c.portal.call(flow.acceptance_step, "demo")
+    f.until(lambda: not flow.background, "the step ends")
+    assert len(f.sql("SELECT 1 FROM audit_event WHERE action = 'queued start'")) == 1 and reviews_of(f, "T-2") == 1
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go"}))
+    f.until(lambda: reviews_of(f, "T-2") == 2 and not flow.background, "the queued review")
+
+
+def test_the_pass_starts_no_review_of_stopped_tests(acc):
+    f = acc
+    flow = f.c.app.state.flow
+    both_in_review(f)
+    with flow.conn() as c:  # as after a person stopped the task's worker
+        stops.stop_work(c, "demo", "T-2")
+        c.commit()
+    late_commit_of_the_tests(f)
+    f.c.portal.call(flow.acceptance_step, "demo")
+    f.until(lambda: not flow.background, "the step ends")
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'review not started'")
+    assert reviews_of(f, "T-2") == 1
+    assert len(f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-2' AND action = 'started review'")) == 1
+
+
+@pytest.mark.parametrize("code", ["open", "cancelled"])
+def test_waiting_tests_are_left_off_the_stalled_list_only_while_code_is_open(acc, code):
+    f = acc
+    both_in_review(f)
+    if code == "cancelled":
+        f.ok(f.post("/tasks/T-1/transition", {"to": "cancelled"}))
+    with f.c.app.state.flow.conn() as c:
+        listed = [s["id"] for s in next_action.stalled(c, "demo", 0, {"T-2"})]
+    assert ("T-2" in listed) == (code == "cancelled")
