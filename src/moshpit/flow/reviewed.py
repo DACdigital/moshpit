@@ -14,6 +14,11 @@ from moshpit.gates import approvals
 SAME_WORK = ("retry review", "resume", "task restart")
 
 
+def _in_detail(key: str) -> str:
+    """The SQL for a value in an audit row's detail: NULL when the detail is not JSON, so such a row is skipped."""
+    return f"CASE WHEN json_valid(detail) THEN json_extract(detail, '$.{key}') END"
+
+
 def verdict(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
     """What the task's latest review said, or None without one."""
     row = c.execute("SELECT verdict FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
@@ -25,8 +30,8 @@ def _round_began(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """The audit row that ended the round before: the last reject of a merge or send-back by somebody. 0: none."""
     return c.execute(
         "SELECT COALESCE(MAX(e.id), 0) FROM audit_event e WHERE e.project_id = ? AND ((e.object_id = ? AND e.action ="
-        " 'changed task status' AND e.actor_type != 'moshpit' AND json_extract(e.detail, '$.from') IN ('review', 'stuck')"
-        " AND json_extract(e.detail, '$.to') IN ('building', 'ready') AND json_extract(e.detail, '$.via') NOT IN (?, ?, ?))"
+        f" 'changed task status' AND e.actor_type != 'moshpit' AND {_in_detail('from')} IN ('review', 'stuck')"
+        f" AND {_in_detail('to')} IN ('building', 'ready') AND {_in_detail('via')} NOT IN (?, ?, ?))"
         " OR (e.action = 'rejected approval' AND EXISTS (SELECT 1 FROM approval a WHERE a.project_id = e.project_id AND"
         " a.id = e.object_id AND a.task_id = ? AND a.gate = 'merge')))", (pid, tid, *SAME_WORK, tid)).fetchone()[0]
 
@@ -37,8 +42,8 @@ def _started(c: sqlite3.Connection, pid: str, tid: str, run: str) -> tuple[int, 
     row = c.execute(
         "WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT COALESCE(r.resumed_from, r.handoff_from) FROM run r"
         " JOIN chain ON r.id = chain.id WHERE r.project_id = ?)"
-        " SELECT COALESCE(json_extract(detail, '$.after'), id) AS began, json_extract(detail, '$.commit') AS sha FROM audit_event WHERE project_id = ? AND object_id = ?"
-        " AND action = 'started review' AND json_extract(detail, '$.run') IN (SELECT id FROM chain)"
+        f" SELECT COALESCE({_in_detail('after')}, id) AS began, {_in_detail('commit')} AS sha FROM audit_event WHERE project_id = ? AND object_id = ?"
+        f" AND action = 'started review' AND {_in_detail('run')} IN (SELECT id FROM chain)"
         " ORDER BY id DESC LIMIT 1", (run, pid, pid, tid)).fetchone()
     return (row["began"], row["sha"]) if row else (0, None)
 
@@ -78,7 +83,7 @@ def _last_row(c: sqlite3.Connection, pid: str, obj: str, action: str) -> int:
 def into_review(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """The audit row of the task's last move into review; 0 when there is none."""
     return c.execute("SELECT COALESCE(MAX(id), 0) FROM audit_event WHERE project_id = ? AND object_id = ? AND action ="
-                     " 'changed task status' AND json_extract(detail, '$.to') = 'review'", (pid, tid)).fetchone()[0]
+                     f" 'changed task status' AND {_in_detail('to')} = 'review'", (pid, tid)).fetchone()[0]
 
 
 def send_back_left(c: sqlite3.Connection, pid: str, tid: str) -> dict | None:
@@ -116,5 +121,5 @@ def merge_left(c: sqlite3.Connection, pid: str, tid: str, commit: str) -> bool:
     if not gate or gate["status"] not in ("open", "approved"):
         return not gate
     return gate["head"] != commit or gate["status"] == "approved" and not c.execute(
-        "SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ? AND json_extract(detail, '$.step') = ?",
+        f"SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ? AND {_in_detail('step')} = ?",
         (pid, gate["id"], approvals.STEP_FAILED, approvals.MERGE_STEP)).fetchone()
