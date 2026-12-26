@@ -35,6 +35,7 @@ from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import merge_commands, scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
+from moshpit.servergap import server_gap
 from moshpit.template import give_identity
 from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager, review_key
 from moshpit.workers.base import (
@@ -2102,9 +2103,14 @@ class RunManager:
         return f"no sign of life since {since:%H:%M}" + (f" (open call: {', '.join(names)})" if names else "")
 
     async def watch_silent(self, every_s: float = 60.0) -> None:
+        last = self._clock()
         while True:
-            await asyncio.sleep(every_s)
+            await self._sleep(every_s)
+            if server_gap(last, self._clock(), every_s):  # the workers stood still too: nothing is silent for that time
+                for live in list(self.live.values()):
+                    self._restart_clock(live)
             await self.end_silent()
+            last = self._clock()
 
     async def end_silent(self) -> None:
         """Stop the live runs that had no sign of life for SILENT_STOP_S."""
