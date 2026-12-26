@@ -14,7 +14,7 @@ from moshpit.flow import replan
 TESTS_BACK = "sent the acceptance tests back"  # audit action
 VIA = "review step"  # what review_step_failed writes on the transition
 PERSON_VIA = "acceptance tests"  # the test task went back too often: only a person retries it
-RED_VIA = "tests on merged code"  # the acceptance tests fail on the merged code: the lead may send them back
+RED_VIA = "tests on merged code"  # the acceptance tests fail on the merged code: they wait for a new code task
 WAITS = "waits for the test command"  # the audit action of `stuck_for_no_command`
 NO_COMMAND = ("NO_TEST_COMMAND", "COMMAND_NOT_ACCEPTED")
 LEAD_CAP = 2  # lead retries per task since a person last acted on it
@@ -48,6 +48,12 @@ def review_step_stuck(c: sqlite3.Connection, pid: str, tid: str) -> bool:
         return False
     via = stuck_via(c, pid, tid)  # or a person's stop took it out of review
     return via in (VIA, PERSON_VIA, RED_VIA) or (via == stops.VIA and row["status_before_stuck"] == "review")
+
+
+def tests_red(c: sqlite3.Connection, pid: str, tid: str) -> bool:
+    """The test task is stuck because its tests fail on the merged code."""
+    row = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
+    return bool(row) and row["status"] == "stuck" and stuck_via(c, pid, tid) == RED_VIA
 
 
 def stuck_for_no_command(c: sqlite3.Connection, pid: str, tid: str) -> bool:
