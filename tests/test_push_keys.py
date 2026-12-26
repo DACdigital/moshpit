@@ -553,10 +553,11 @@ def test_the_scenario_writer_of_a_background_pass_waits_and_is_not_given_up(acc)
     f.script.on["po-agent"] = nothing
     f.plan_and_approve_specs()
     rid = f.until(lambda: po_run_ids(f), "po run")[0]
-    f.until(lambda: not mgr.live["demo", rid].turn_active, "idle")
+    f.until(lambda: ("demo", rid) not in mgr.live or not mgr.live["demo", rid].turn_active, "idle")
 
     async def end():
-        await mgr.adapter.stop(mgr.live["demo", rid].handle, "completed")
+        if live := mgr.live.get(("demo", rid)):  # moshpit may have stopped the idle run already
+            await mgr.adapter.stop(live.handle, "completed")
 
     f.c.portal.call(end)
     f.until(lambda: ("demo", rid) not in mgr.live and not flow.background, "quiet")
