@@ -1096,7 +1096,8 @@ class ClaudeAdapter:
         if _read_only(spec):
             pinned.update({"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
                            "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""})  # only the clean shell sets the marker
-        kw["settings"] = json.dumps({**json.loads(settings or "{}"), "env": pinned})
+        unsigned = {} if spec.ai_attribution else {"attribution": {"commit": "", "pr": "", "sessionUrl": False}}
+        kw["settings"] = json.dumps({**json.loads(settings or "{}"), **unsigned, "env": pinned})
         if resume:
             kw["resume"] = resume
         else:
