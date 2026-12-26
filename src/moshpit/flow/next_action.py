@@ -206,7 +206,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             g = gates[0]
             screen = "design" if g["payload"].get("phase_id") == "design" else "discovery"
             title = discovery.GATE_TITLE if screen == "discovery" else "Approve the design"
-            return act("sign", title, g["title"] + " is waiting for your decision.", screen, "Review", 1)
+            why = g["payload"].get("lead_rounds") and g["payload"].get("human_reason")  # the lead's rejects made it yours
+            return act("sign", title, g["title"] + " is waiting for your decision" + (f": {why}." if why else "."),
+                       screen, "Review", 1)
         qs = [a for a in open_ap if a["gate"] == "stuck" and routing.is_crew_question(a["gate"], a["payload"])]
         if qs:
             roles = {role_of.get(a["agent_id"]) for a in qs}
