@@ -10,7 +10,7 @@ from moshpit import audit, commands, stops
 from moshpit.workers.claude import PermissionResultAllow
 from tests.command_store import accept
 from tests.fakes import init_msg, rate_limit_msg, result_msg
-from tests.test_commands_store import add_project, sha
+from tests.test_commands_store import actions, add_project, sha
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
 from tests.waiting import hold_open, until
 
@@ -247,6 +247,27 @@ def test_keep_asking_takes_the_offer_away_until_a_new_accept(store):
     assert row["offer"] == "pytest -x"
 
 
+def test_the_later_answer_counts_when_two_pages_differ(store):
+    offered(store, "pytest -q", unasked=False)
+    commands.allow_unasked(store, "p", "pytest -q", by="po")
+    commands.keep_asking(store, "p", "pytest -q", by="po")  # from a page that still showed the offer
+    assert not commands.runs_unasked(store, "p", "pytest -q")
+    commands.allow_unasked(store, "p", "pytest -q", by="po")
+    assert commands.runs_unasked(store, "p", "pytest -q")
+
+
+def test_ask_each_time_takes_the_yes_back_and_offers_it_again(store):
+    offered(store, "pytest -q")
+    commands.ask_each_time(store, "p", by="po")
+    [row] = commands.accepted(store, "p")
+    assert not commands.runs_unasked(store, "p", "pytest -q")
+    assert row["argv"] == ["pytest", "-q"] and row["offer"] == "pytest -q"  # still accepted, and offered again
+    [last] = [a for a in actions(store) if a[0] == "command.ask_each_time"]
+    assert last[1:3] == ("human", "po")
+    with pytest.raises(commands.CommandError):
+        commands.ask_each_time(store, "other", by="po")
+
+
 def test_allowing_counts_only_for_the_command_shown_and_only_from_a_person(store):
     offered(store, "pytest -q", unasked=False)
     with pytest.raises(commands.CommandError):
@@ -291,3 +312,37 @@ def test_nobody_is_asked_person_or_lead(build_flow, autonomy):  # noqa: F811
     answer, cards = calls(f, {"command": LINE}, written("UPDATE project SET autonomy = ?", autonomy))
     until(lambda: answer, "answered")
     assert isinstance(answer[0], PermissionResultAllow) and not cards()
+
+
+def test_a_live_run_is_asked_at_its_next_call_after_ask_each_time(build_flow):  # noqa: F811
+    f = build_flow
+    answers, go, release = [], threading.Event(), threading.Event()
+
+    async def builder(client, text):
+        yield init_msg()
+        answers.append(await client.call_tool_gate("Bash", {"command": LINE}))
+        await hold_open(go)
+        await client.call_tool_gate("Bash", {"command": LINE})
+        await hold_open(release)
+        yield result_msg()
+
+    with f.c.app.state.flow.conn() as c:
+        accept(c)
+        commands.allow_unasked(c, "demo", LINE, by="po")
+        c.commit()
+    tid = f.plan_and_approve_specs()[0]
+    f.sdk.behavior = builder
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    until(lambda: answers, "the first call")
+    cards = lambda: f.sql("SELECT * FROM approval WHERE gate = 'risky'")  # noqa: E731
+    assert isinstance(answers[0], PermissionResultAllow) and not cards()
+    f.ok(f.post("/commands/ask-each-time", headers={"origin": "http://testserver", "host": "testserver"}))
+    go.set()
+    until(cards, "a card for the next call")
+
+
+def test_a_long_rule_is_cut_and_the_command_stays_in_the_title(build_flow):  # noqa: F811
+    _, cards = calls(build_flow, {"command": LINE}, rule("human", "Bash(python3*" + "*" * 400 + ")"))
+    [card] = until(cards, "a card")
+    assert card["title"].startswith("Allow Bash(python3 check.py) (asked by the gate rule") and len(card["title"]) <= 200

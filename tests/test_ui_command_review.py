@@ -649,3 +649,19 @@ def test_keep_asking_does_not_come_back_at_the_next_visit(server, open_home):
     page.reload()
     accepted.get_by_role("button", name="Remove test").wait_for()
     assert accepted.get_by_role("button", name="Run it without asking").count() == 0
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_one_click_takes_the_yes_back(server, open_home, width, tmp_path):
+    synced(server[1], "python3 -m unittest")
+    conn = db.connect(server[1])
+    accept_all(conn, DEMO_ID, unasked=True)
+    conn.close()
+    page, _ = open_home(width)
+    accepted = page.get_by_role("group", name="Accepted command test")
+    back = accepted.get_by_role("button", name="Ask each time")
+    back.wait_for()
+    shot(page, f"ask-each-time-{width}", tmp_path)
+    back.click()
+    accepted.get_by_role("button", name="Run it without asking").wait_for()
+    assert back.count() == 0 and stored(server[1], "test") == ["python3", "-m", "unittest"]
