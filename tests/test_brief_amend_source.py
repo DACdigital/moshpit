@@ -1,0 +1,102 @@
+"""What the lead may name as the source of a change of the brief: an accepted proposal, or a decision of the person."""
+
+import sqlite3
+
+import pytest
+
+from moshpit.flow import discovery
+from moshpit.gates.errors import GateError
+from tests.test_autopilot_advance import flow  # noqa: F401
+
+NEW = "Also print the sum as JSON."
+
+
+def amend(f, aid):
+    return f.c.portal.call(f.c.app.state.flow.brief_amend, "demo", "A-01", aid, "scope", NEW)
+
+
+def scope(f):
+    return discovery.read_sections(f.repo, "brief")["scope"]
+
+
+def the_persons_gate(f):
+    """The Discovery gate, which the person approved."""
+    return f.sql("SELECT id FROM approval WHERE project_id = 'demo' AND gate = 'phase'")[0]["id"]
+
+
+def stored_as(f, aid, status, decider):
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE approval SET status = ?, decider_kind = ? WHERE project_id = 'demo' AND id = ?",
+                  (status, decider, aid))
+        c.commit()
+
+
+@pytest.mark.parametrize("status", ["approved", "answered"])
+def test_a_decision_of_the_person_is_a_source(flow, status):
+    aid = the_persons_gate(flow)
+    stored_as(flow, aid, status, "human")
+
+    assert aid in amend(flow, aid)
+
+    assert scope(flow) == NEW
+    row = flow.sql("SELECT object_id, detail FROM audit_event WHERE action = 'amended brief'")
+    assert [(r["object_id"], '"scope"' in r["detail"]) for r in row] == [(aid, True)]
+
+
+@pytest.mark.parametrize("status, decider", [
+    ("approved", "lead"), ("approved", "auto"), ("approved", "reviewer"), ("approved", "mcp"), ("reversed", "lead"),
+    ("rejected", "human"), ("withdrawn", "human"), ("open", None)])
+def test_what_the_person_did_not_decide_is_no_source(flow, status, decider):
+    aid = the_persons_gate(flow)
+    before = scope(flow)
+    stored_as(flow, aid, status, decider)
+
+    with pytest.raises(GateError) as e:
+        amend(flow, aid)
+
+    assert e.value.code == "NOT_A_SOURCE"
+    assert scope(flow) == before
+
+
+def copy_row(c, table, where, **changed):
+    cols = [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]
+    values = ", ".join(repr(changed[n]) if n in changed else n for n in cols)
+    c.execute(f"INSERT INTO {table} ({', '.join(cols)}) SELECT {values} FROM {table} WHERE {where}")
+
+
+def test_a_decision_of_another_project_is_not_found(flow):
+    before = scope(flow)
+    with flow.c.app.state.flow.conn() as c:
+        copy_row(c, "project", "id = 'demo'", id="other", uid="other-uid")
+        copy_row(c, "approval", "project_id = 'demo' AND gate = 'phase'", project_id="other", id="AP-77",
+                 uid="other-77")
+        c.commit()
+
+    with pytest.raises(GateError) as e:
+        amend(flow, "AP-77")
+
+    assert e.value.code == "APPROVAL_NOT_FOUND"
+    assert scope(flow) == before
+
+
+def test_nothing_can_change_the_source_before_the_brief_is_written(flow, monkeypatch):
+    aid = the_persons_gate(flow)
+    seen = []
+    write = discovery.update_section
+
+    def watched(conn, *args, **kw):
+        path = conn.execute("PRAGMA database_list").fetchone()["file"]
+        other = sqlite3.connect(path, timeout=0)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            seen.append("another writer got in")
+        except sqlite3.OperationalError:
+            seen.append("locked")
+        finally:
+            other.close()
+        return write(conn, *args, **kw)
+
+    monkeypatch.setattr(discovery, "update_section", watched)
+    amend(flow, aid)
+
+    assert seen == ["locked"]

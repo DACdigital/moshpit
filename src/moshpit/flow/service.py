@@ -3537,12 +3537,23 @@ class FlowService:
             raise GateError(409, "PROPOSAL_APPLIED", f"{aid} is already applied")
         return a
 
+    def _brief_source(self, c, pid: str, aid: str) -> None:
+        """What the brief may be changed for: an accepted proposal that is not applied, or a gate of this project
+        that the person approved or answered."""
+        a = approvals.get(c, pid, aid)
+        if a["gate"] == "proposal":
+            self._approved_proposal(c, pid, aid)
+        elif a["decider_kind"] != "human" or a["status"] not in ("approved", "answered"):
+            raise GateError(409, "NOT_A_SOURCE", f"{aid} is not a decision of the person: give an accepted proposal, "
+                                                 "or a gate the person approved or answered")
+
     async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
         with self.conn() as c:
-            self._approved_proposal(c, pid, aid)
+            db.begin_write(c)  # nobody changes the source before the brief is written
+            self._brief_source(c, pid, aid)
             p = self.project(c, pid)
             discovery.update_section(c, self.bus, p, section, text, None, actor_type="agent", actor_id=agent_id)
-            audit.record(c, pid, "amended brief for proposal", "approval", aid, {"section": section}, actor_type="agent",
+            audit.record(c, pid, "amended brief", "approval", aid, {"section": section}, actor_type="agent",
                          actor_id=agent_id)
             c.commit()
         return f"ok. Section {section} rewritten for {aid}."
