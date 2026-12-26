@@ -426,7 +426,11 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
     if is_test_task(conn, project, task):
         code = conn.execute(OPEN_BUILDER, (project["id"], item)).fetchall()
         if not code:
-            return None
+            if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND item_id = ? AND status = 'done' AND"
+                            " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')",
+                            (project["id"], item)).fetchone():
+                return None
+            return f"no code task of {item} was merged, so the acceptance tests wait for a new code task"
         return ("the acceptance tests merge after the code; waiting for "
                 + ", ".join(f"{r['id']} ({r['status']})" for r in code))
     if not item or not is_builder(task) or not settings(project)["on"]:

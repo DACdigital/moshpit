@@ -6,12 +6,17 @@ That list is one allow-list here, read by the service function and by the home c
 
 import json
 import sqlite3
+from collections.abc import Iterator
 
 from moshpit import stops
 from moshpit.flow import replan
 
+TESTS_BACK = "sent the acceptance tests back"  # audit action
 VIA = "review step"  # what review_step_failed writes on the transition
+PERSON_VIA = "acceptance tests"  # the test task went back too often: only a person retries it
 LEAD_CAP = 2  # lead retries per task since a person last acted on it
+CHECKS_CAP = 3  # merge checks of a code task that fail with the same acceptance tests, at which it stops
+TESTS_CAP = 3  # times the test task goes back; the next one is a person's call
 ROUNDS_CAP = 6  # "changes" verdicts in a row at which the task stops
 
 
@@ -31,7 +36,7 @@ def review_step_stuck(c: sqlite3.Connection, pid: str, tid: str) -> bool:
     if not row or row["status"] != "stuck":
         return False
     via = stuck_via(c, pid, tid)  # or a person's stop took it out of review
-    return via == VIA or (via == stops.VIA and row["status_before_stuck"] == "review")
+    return via in (VIA, PERSON_VIA) or (via == stops.VIA and row["status_before_stuck"] == "review")
 
 
 def _by_a_person(row: sqlite3.Row) -> bool:
@@ -41,13 +46,32 @@ def _by_a_person(row: sqlite3.Row) -> bool:
 
 def lead_retries(c: sqlite3.Connection, pid: str, tid: str) -> int:
     """Retries by the lead on this task since a person last did anything to it (see `_by_a_person`)."""
-    n = 0
+    return sum(r["action"] == "review retried" for r in _since_a_person(c, pid, tid))
+
+
+def _since_a_person(c: sqlite3.Connection, pid: str, tid: str) -> Iterator[sqlite3.Row]:
+    """The audit rows of the task, newest first, back to the last thing a person did to it."""
     for r in c.execute("SELECT action, actor_type, detail FROM audit_event WHERE project_id = ? AND object_type = 'task'"
                        " AND object_id = ? ORDER BY id DESC", (pid, tid)):
         if _by_a_person(r):
+            return
+        yield r
+
+
+def failed_with_tests(c: sqlite3.Connection, pid: str, tid: str, commit: str) -> int:
+    """Merge checks of a code task that failed with this commit of the acceptance tests, since a person acted on the
+    task or its review was retried."""
+    n = 0
+    for r in _since_a_person(c, pid, tid):
+        if r["action"] == "review retried":
             break
-        n += r["action"] == "review retried"
+        n += r["action"] == "merge check failed" and json.loads(r["detail"]).get("failed_with") == commit
     return n
+
+
+def tests_sent_back(c: sqlite3.Connection, pid: str, tid: str) -> int:
+    """Times moshpit or the lead sent the test task back since a person acted on it."""
+    return sum(r["action"] == TESTS_BACK for r in _since_a_person(c, pid, tid))
 
 
 def changes_in_a_row(c: sqlite3.Connection, pid: str, tid: str) -> int:

@@ -294,6 +294,13 @@ def withdraw_merge_gates(conn, project_id: str, task_id: str, *, note: str) -> l
         " AND status IN ('open', 'approved') ORDER BY rowid", (project_id, task_id)).fetchall(), note)
 
 
+def withdraw_gates_with_tests(conn, project_id: str, test_task: str, *, note: str) -> list[dict]:
+    """Close the open merge gates that were checked with the tests of this test task, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND gate = 'merge' AND status = 'open'"
+        " AND json_extract(payload, '$.tests_with.task') = ? ORDER BY rowid", (project_id, test_task)).fetchall(), note)
+
+
 def _withdraw(conn, project_id: str, rows: list, note: str) -> list[dict]:
     for r in rows:
         _update(conn, project_id, r["id"], status="withdrawn", decided_by="moshpit", decision_note=note,

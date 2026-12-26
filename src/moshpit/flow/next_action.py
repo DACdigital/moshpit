@@ -102,7 +102,8 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | No
     gated = {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND "
                                      "task_id IS NOT NULL", (pid,))}
     out = []
-    for t in c.execute("SELECT id, title, status, created_at FROM task WHERE project_id = ? AND status IN "
+    project = dict(c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
+    for t in c.execute("SELECT id, item_id, role_id, title, status, created_at FROM task WHERE project_id = ? AND status IN "
                        "('building', 'review', 'stuck') ORDER BY rowid", (pid,)):
         if t["id"] in gated:
             continue
@@ -111,7 +112,9 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | No
         idle_s = _now() - _ts(last)
         if t["status"] != "stuck" and t["id"] not in invariant and (busy or idle_s <= STALL_S):
             continue
-        hint = _stuck_cause(c, pid, t["id"]) if t["status"] == "stuck" else _waits_for(c, pid, t["id"], t["status"])
+        hint = (_stuck_cause(c, pid, t["id"]) if t["status"] == "stuck" else
+                t["status"] == "review" and acceptance.merge_wait(c, project, dict(t))
+                or _waits_for(c, pid, t["id"], t["status"]))
         out.append({"id": t["id"], "title": t["title"], "status": t["status"], "minutes": int(idle_s // 60),
                     "hint": hint})
     out.sort(key=lambda x: x["status"] != "stuck")  # stuck first, then creation order (the sort is stable)
