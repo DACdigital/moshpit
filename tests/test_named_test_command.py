@@ -91,6 +91,20 @@ def test_the_persons_own_text_wins(app):
     assert pending(app) == {}
 
 
+def test_typing_the_command_that_is_accepted_already_writes_nothing(app):
+    name(app, "python3 one.py")
+    sha = pending(app)["test"]["sha256"]
+    c = conn(app)
+    commands.set(c, "demo", "test", ["python3", "two.py"], by="local")
+    c.commit()
+    c.close()
+    if "test" in pending(app):  # the card may still be open
+        before = state(app)
+        r = click(app, sha, line="python3 two.py")
+        assert r.status_code < 500 and not r.is_success, r.text
+        assert accepted(app) == ["python3", "two.py"] and state(app) == before
+
+
 def test_a_commit_that_fails_accepts_nothing(app):
     name(app, "python3 one.py")
     sha = pending(app)["test"]["sha256"]

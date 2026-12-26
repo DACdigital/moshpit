@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+from typing import cast
 
 from moshpit import commands, db
 from moshpit.flow import merge
@@ -53,16 +54,20 @@ def accept(conn: sqlite3.Connection, project: dict, sha256: str, line: str | Non
                                     "reload the project commands and review the new text")
     text = _one_line(line or "") or offered
     commands.offer(text)  # refuses what cannot be a command, before anything is written
+    if text != offered:  # the store first: what it refuses is refused before the file changes
+        own = commands.propose(conn, pid, "test", text, PROJECT_FILE, None, commands.ARCHITECT, actor_type="human",
+                               actor_id=by)
+        if own is None:
+            raise commands.CommandError("PROPOSAL_ADOPTED", "this command is accepted already",
+                                        "reload the project commands")
+        sha256 = own["sha256"]
     with REPO_LOCK:
         merge.require_checkout(str(repo), project["main_branch"])
         _commit_line(repo, text)
         commit = head(repo)
-    if text != offered:
-        sha256 = commands.propose(conn, pid, "test", text, PROJECT_FILE, commit, commands.ARCHITECT,
-                                  actor_type="human", actor_id=by)["sha256"]
     conn.execute("DELETE FROM repo_command WHERE project_id = ? AND name = 'test'", (pid,))
     commands.note_repo(conn, pid, "test", text, PROJECT_FILE, commit)
-    return commands.adopt(conn, pid, "test", sha256, by=by, unasked=unasked)
+    return cast(list[str], commands.adopt(conn, pid, "test", sha256, by=by, unasked=unasked))  # a command: its argv
 
 
 def _commit_line(repo: Path, text: str) -> None:
