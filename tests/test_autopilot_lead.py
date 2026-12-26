@@ -245,7 +245,7 @@ def test_the_verdict_is_not_asked_of_a_lead_moshpit_gave_up_on(quiet_lead):
 
 def test_a_proposal_the_given_up_lead_was_not_told_of_is_told_after_a_persons_start(quiet_lead):
     f = quiet_lead
-    gives_up(f, "silent")
+    lead_gives_up(f)
     flow = f.c.app.state.flow
     text = "Apply proposal P-9."
 
