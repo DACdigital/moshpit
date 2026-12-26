@@ -74,8 +74,9 @@ export function useInterval(fn: () => void, ms: number) {
 }
 
 const FONT_WAIT_MS = 3000
-// The faces a pass card draws with: its text and title, its role band, state and buttons.
-const CARD_FONTS = ['400 16px Barlow', '700 16px Barlow', '600 14px "Barlow Condensed"', '700 14px "Barlow Condensed"']
+// The faces a pass card draws with (its text and title, its role band, state and buttons) and the headings above it.
+const CARD_FONTS = ['400 16px Barlow', '700 16px Barlow', '600 14px "Barlow Condensed"', '700 14px "Barlow Condensed"',
+  '400 16px "Metal Mania"']
 
 /** True once the fonts of a pass card are loaded or have failed, or after FONT_WAIT_MS. Text in the fallback font wraps
  *  differently, so a card drawn before its fonts changes height when they land and its buttons move. */
