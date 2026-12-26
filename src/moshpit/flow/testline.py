@@ -31,6 +31,9 @@ def name_it(conn: sqlite3.Connection, pid: str, agent_id: str, text: str) -> str
     person's own text wins and nothing is offered. Returns the words for the architect."""
     if commands.get(conn, pid, "test") is not None:
         return "The project has an accepted test command already, so yours was not offered."
+    if conn.execute("SELECT 1 FROM repo_command WHERE project_id = ? AND name = 'test'", (pid,)).fetchone():
+        return ("project.yaml has a test_command line already, so yours was not offered. A change goes into that"
+                " line.")
     commands.propose(conn, pid, "test", _one_line(text), None, None, commands.ARCHITECT, actor_type="agent",
                      actor_id=agent_id)
     conn.commit()
@@ -79,6 +82,15 @@ def _commit_line(repo: Path, text: str) -> None:
         old = read_text_safe(repo / PROJECT_FILE)
     except ReadError:
         raise commands.CommandError("PROJECT_FILE_UNREADABLE", "project.yaml cannot be read") from None
+    try:
+        present = project_from_text(old).test_command
+    except LoadError:
+        raise commands.CommandError("PROJECT_FILE_UNREADABLE", "project.yaml cannot be read") from None
+    if present and present != text:  # a line a person or a merge put there is never written over
+        raise commands.CommandError("PROJECT_HAS_COMMAND", "project.yaml has a test_command line already",
+                                    "sync the project and accept that one")
+    if present == text:
+        return
     line = f"test_command: {json.dumps(text)}"  # a JSON string is a YAML string
     new = _LINE.sub(lambda _: line, old) if _LINE.search(old) else old.rstrip("\n") + f"\n{line}\n"
     try:

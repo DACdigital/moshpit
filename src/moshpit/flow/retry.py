@@ -11,6 +11,8 @@ from moshpit import stops
 from moshpit.flow import replan
 
 VIA = "review step"  # what review_step_failed writes on the transition
+WAITS = "waits for the test command"  # the audit action of `stuck_for_no_command`
+NO_COMMAND = ("NO_TEST_COMMAND", "COMMAND_NOT_ACCEPTED")
 LEAD_CAP = 2  # lead retries per task since a person last acted on it
 ROUNDS_CAP = 6  # "changes" verdicts in a row at which the task stops
 
@@ -35,12 +37,13 @@ def review_step_stuck(c: sqlite3.Connection, pid: str, tid: str) -> bool:
 
 
 def stuck_for_no_command(c: sqlite3.Connection, pid: str, tid: str) -> bool:
-    """The review step failed because no test command was accepted, and nothing has happened to it since."""
+    """The task is stuck because no test command was accepted when its review step ran. That is written down at that
+    moment (`WAITS`), and any later move of the task comes after it."""
     if not review_step_stuck(c, pid, tid):
         return False
-    row = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
-                    " AND action = 'review step failed' ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
-    return bool(row) and json.loads(row["detail"] or "{}").get("code") in ("NO_TEST_COMMAND", "COMMAND_NOT_ACCEPTED")
+    row = c.execute("SELECT action FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                    " AND action IN ('changed task status', ?) ORDER BY id DESC LIMIT 1", (pid, tid, WAITS)).fetchone()
+    return bool(row) and row["action"] == WAITS
 
 
 def _by_a_person(row: sqlite3.Row) -> bool:
@@ -55,7 +58,7 @@ def lead_retries(c: sqlite3.Connection, pid: str, tid: str) -> int:
                        " AND object_id = ? ORDER BY id DESC", (pid, tid)):
         if _by_a_person(r):
             break
-        n += r["action"] == "review retried"
+        n += r["action"] == "review retried" and r["actor_type"] == "agent"  # moshpit's own is not the lead's
     return n
 
 

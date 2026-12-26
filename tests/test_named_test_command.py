@@ -206,3 +206,22 @@ def test_the_tool_passes_the_named_command_on():
     tool = {t.name: t for t in build_tools(Tools(), role_id="architect")}["moshpit_architecture_update"]
     asyncio.run(tool.handler({"section": "decisions", "test_run_command": "python3 a.py"}))
     assert seen == [("decisions", None, None, "python3 a.py")]
+
+
+def test_the_same_line_in_the_file_is_accepted_and_left_as_it_is(app):
+    name(app, "python3 a.py")
+    (app.repo / PROJECT).write_text((app.repo / PROJECT).read_text() + "test_command: python3 a.py  # keep\n")
+    run_git(app.repo, "commit", "-q", "-am", "the same line")
+    before = state(app)
+    assert click(app, pending(app)["test"]["sha256"]).status_code == 200
+    assert accepted(app) == ["python3", "a.py"] and state(app) == before
+
+
+def test_a_broken_project_file_is_left_alone(app):
+    name(app, "python3 a.py")
+    (app.repo / PROJECT).write_text((app.repo / PROJECT).read_text() + "test_command: [\n")
+    run_git(app.repo, "commit", "-q", "-am", "broken")
+    before = state(app)
+    r = click(app, pending(app)["test"]["sha256"])
+    assert r.json()["error"]["code"] == "PROJECT_FILE_UNREADABLE", r.text
+    assert accepted(app) is None and state(app) == before
