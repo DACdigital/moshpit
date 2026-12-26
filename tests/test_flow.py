@@ -18,6 +18,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
                                    refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
+from tests.raised_gates import approve_review
 from tests.waiting import until
 
 
@@ -1453,6 +1454,7 @@ def test_merge_request_refuses_attribution(build_flow, tmp_path, monkeypatch):
     wt = f.task(tid)["worktree_path"]
     commit_in(wt, {"extra.txt": "x\n"}, "Add extra\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approve_review(f, tid)
     r = f.post(f"/tasks/{tid}/merge-request")
     assert r.status_code == 409 and r.json()["error"]["code"] == "MERGE_HYGIENE"
     assert "AI attribution" in r.json()["error"]["message"]
@@ -1475,6 +1477,7 @@ def test_attribution_is_not_checked_by_default(build_flow):
     wt = f.task(tid)["worktree_path"]
     commit_in(wt, {"extra.txt": "x\n"}, "Add extra\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approve_review(f, tid)
     assert f.post(f"/tasks/{tid}/merge-request").status_code != 409
 
 

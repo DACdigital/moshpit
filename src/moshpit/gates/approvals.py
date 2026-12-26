@@ -330,13 +330,14 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
-    # someone looks at these files, at a gate raised again or at a mobile check: no auto, no cover
-    outside = gate == "merge" and any(payload.get(k) for k in ("outside_owns", "reopened", *LEAD_WHEN_AUTONOMOUS))
+    # someone looks at these files, at a gate raised again, at a mobile check, or at changes no reviewer read: no auto, no cover
+    outside = gate == "merge" and ("human" if any(payload.get(k) for k in ("outside_owns", "reopened", *LEAD_WHEN_AUTONOMOUS))
+                                   else "lead" if payload.get("since_review") else None)
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
-                           amount=payload.get("requested") if gate == "budget" else None, no_auto=outside)
+                           amount=payload.get("requested") if gate == "budget" else None, no_auto=outside or None)
     if gate == "merge" and decision.refused:  # the lead's own task: denied, nobody at all could merge it
         decision = Decision(decision.configured_mode, "human", decision.level, reason="the lead cannot decide its own")
-        outside = True  # and no recorded decision answers it as the lead
+        outside = "human"  # and no recorded decision answers it as the lead
     phase = payload.get("phase_id") if gate == "phase" else None
     if (autopilot.AUTOPILOT and phase in ("design", "discovery")
             # an auto or deny rule stays as written, and so does a lead rule of a supervised project
