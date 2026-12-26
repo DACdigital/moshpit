@@ -19,6 +19,9 @@ def write(data_dir, text):
 
 UNKNOWN = [
     pytest.param("demo: [unclosed\n", "cannot be read", id="broken-yaml"),
+    pytest.param(f"demo: {{push: {{key: !!bool {SECRET}}}}}\n", "demo.push.key", id="tagged-bool"),
+    pytest.param(f"demo: {{push: {{key: !!timestamp {SECRET}}}}}\n", "demo.push.key", id="tagged-date"),
+    pytest.param(f"demo: {{push: {{key: *{SECRET}}}}}\n", "cannot be read", id="alias"),
     pytest.param("demo: {push: {key: /k}}\nother: {since: 2026-02-30}\n", "other.since", id="bad-value-elsewhere"),
     pytest.param(f"- {SECRET}\n", "must be a mapping of project ids", id="not-a-mapping"),
     pytest.param(f"demo: {SECRET}\n", "demo must be a mapping", id="project-not-a-mapping"),
