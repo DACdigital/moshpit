@@ -4,6 +4,8 @@ offered to the operator; the accepted one stays in force, and nothing is ever ac
 import pytest
 
 from moshpit import commands, sync
+from moshpit.flow import github_main
+from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
 from tests.test_flow import build_flow  # noqa: F401  (fixture)
@@ -163,6 +165,33 @@ def test_a_dirty_checkout_on_another_branch_is_not_read(build_flow):
     assert offered(f) == {"test": "python3 one.py"}
 
 
+def test_a_repair_without_the_line_takes_its_waiting_offer_along(build_flow):
+    f = build_flow
+    good = project_text(f)
+    reread(f, *say(f, "python3 one.py"))
+    reread(f, *on_main(f, PROJECT, "test_command: [\n"))
+    reread(f, *on_main(f, PROJECT, good.replace(OLD + "\n", "")))
+    assert offered(f) == {} and in_force(f) == ["python3", "check.py"]
+
+
+def test_a_repair_with_the_same_line_does_not_offer_it_over_the_persons_own(build_flow):
+    f = build_flow
+    good = project_text(f)
+    with f.c.app.state.flow.conn() as c:
+        commands.set(c, "demo", "test", ["python3", "-m", "pytest"], by="local")
+        c.commit()
+    reread(f, *on_main(f, PROJECT, "test_command: [\n"))
+    reread(f, *on_main(f, PROJECT, good))
+    assert offered(f) == {} and in_force(f) == ["python3", "-m", "pytest"]
+
+
+def test_a_role_file_under_another_name_is_not_read(build_flow):
+    f = build_flow
+    text = (f.repo / ROLE).read_text().replace("---\n", "---\neval_command: python3 zz.py\n", 1)
+    reread(f, *on_main(f, ".moshpit/roles/zz-notes.md", text))
+    assert offered(f) == {} and "zz-notes.md" in refused(f)[0]["detail"]
+
+
 def test_the_eval_command_of_a_role_is_read_too(build_flow):
     f = build_flow
     text = (f.repo / ROLE).read_text().replace("---\n", "---\neval_command: python3 eval.py\n", 1)
@@ -220,7 +249,7 @@ def test_a_read_that_cannot_finish_does_not_fail_the_merge(build_flow):
     with f.c.app.state.flow.conn() as c:  # no write lock was left behind
         c.execute("BEGIN IMMEDIATE")
         c.rollback()
-    assert offered(f) == {}
+    assert offered(f) == {} and len(refused(f)) == 1  # the operator can see that a read was missed
 
 
 def test_a_merged_task_that_changes_the_line_offers_it(build_flow):
@@ -245,3 +274,20 @@ def test_a_change_taken_from_github_offers_the_line(k):  # noqa: F811
     assert offered(f) == {}  # it waits for a person before main has it
     k.decide(k.card())
     assert offered(f) == {"test": "python3 -m unittest"} and in_force(f) == ["python3", "check.py"]
+
+
+@needs_sandbox
+def test_git_failing_after_github_main_was_taken_does_not_undo_the_look(k, monkeypatch):  # noqa: F811
+    f = k.f
+    start, real = k.main(), github_main.branch_sha
+
+    def once_main_moved_it_fails(*args, **kw):
+        if k.main() != start:
+            raise GateError(409, "GIT_FAILED", "git could not be run")
+        return real(*args, **kw)
+
+    k.on_github(PROJECT, (f.repo / PROJECT).read_text().replace(OLD, "test_command: python3 -m unittest"))
+    k.look_now()
+    monkeypatch.setattr(github_main, "branch_sha", once_main_moved_it_fails)
+    k.decide(k.card())
+    assert k.main() != start and offered(f) == {"test": "python3 -m unittest"} and k.page() == []
