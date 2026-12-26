@@ -29,6 +29,11 @@ def settled(f):
     f.until(lambda: not f.c.app.state.flow.background, "background done")
 
 
+def looked(f):
+    """The looks for late answers are over."""
+    f.until(lambda: not [t for t in f.c.app.state.flow.background if "late" in t.get_coro().__name__], "looked")
+
+
 def lead_up(f):
     f.ok(f.post("/lead"), 201)
 
@@ -262,7 +267,7 @@ MOOT = "no late answer left for the lead"
 
 
 def replace_answer(f, answer):
-    did = f.until(lambda: f.get("/decisions")["decisions"], "the decision")[0]["id"]
+    did = f.until(lambda: f.get("/decisions").json()["items"], "the decision")[0]["id"]
     f.ok(f.post(f"/decisions/{did}/override", {"answer": answer}), 201)
 
 
@@ -374,7 +379,7 @@ def test_an_idle_lead_on_a_paused_seat_is_told_when_the_seat_is_back(build):
         lead = mgr.lead_runs("demo")[0][1]
         f.until(lambda: not mgr.live[("demo", lead)].turn_active, "the lead is idle")
         f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
-        settled(f)
+        looked(f)  # the asker's own answer waits for the seat, so not everything is done
         assert notices(f) == [] and mgr.outbox("demo", lead) == []
         reset.set()
         told_once(f)

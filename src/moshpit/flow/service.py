@@ -41,6 +41,8 @@ log = logging.getLogger(__name__)
 ANSWER_LIMIT = 1000
 LATE_DUE, LATE_TOLD = "late answer for the lead", "told the lead of a late answer"
 LATE_REF = "late:"  # the ref of the message that carries one to the lead
+LATE_MOOT = "no late answer left for the lead"
+LATE_TRIES = 2  # to one lead run: a turn that fails gets one more
 
 # The reply when git has the new decision but the database does not (the audit row or the DB commit failed).
 KEPT = "the decision is in the decisions file but not in the database"
@@ -95,6 +97,10 @@ async def _in_daemon_thread[T](work: Callable[[], T]) -> T:
     if failed:
         raise failed[0]
     return out[0]
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split()).casefold()
 
 
 def _cut_answer(text: str, did: str, how: str = "in .moshpit/decisions.md") -> str:
@@ -183,6 +189,7 @@ class FlowService:
         self.feasibility_delay_s = feasibility_delay_s  # wait after the last saved screen before the architect checks it
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
+        self._late_sends: dict[tuple[str, str, str], int] = {}  # by project, approval and lead run
         self._telling_late: set[tuple[str, str]] = set()  # a server start and a kept step: one notice, not two
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
@@ -3150,18 +3157,14 @@ class FlowService:
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE \
                 and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]):
             return False
-
-        def plain(text: str) -> str:
-            return " ".join(text.split()).casefold()
-
-        return bool(a["decision_note"]) or plain(po.answer_text(a["answer"])) != plain(str(pl.get("suggested_answer") or ""))
+        return bool(a["decision_note"]) or _plain(po.answer_text(a["answer"])) != _plain(str(pl.get("suggested_answer") or ""))
 
     async def tell_lead_late_answers(self, pid: str | None = None) -> None:
         """The late answers no lead has taken yet: at a server start, and for a project whose lead came up."""
         with self.conn() as c:
             due = c.execute("SELECT project_id, object_id FROM audit_event d WHERE action = ? AND NOT EXISTS (SELECT 1"
                             " FROM audit_event t WHERE t.project_id = d.project_id AND t.object_id = d.object_id AND"
-                            " t.action = ?)", (LATE_DUE, LATE_TOLD)).fetchall()
+                            " t.action IN (?, ?))", (LATE_DUE, LATE_TOLD, LATE_MOOT)).fetchall()
         for row in due:
             if pid in (None, row["project_id"]):  # not awaited; a stop's refusal keeps the step
                 self._later(self._tell_lead_late, row["project_id"], row["object_id"])
@@ -3180,25 +3183,27 @@ class FlowService:
             c.commit()
 
     async def _tell_lead_late(self, pid: str, approval_id: str) -> None:
-        """Send one late answer to the live lead. It stays due until the lead has answered the message
-        (`messages_delivered`), so a lead that ends first leaves it to the next one. Only an autonomous project
-        starts a lead for it. A stop's refusal goes through, so the step is kept and run later."""
+        """Send one late answer to a lead that takes it now, never into a queue: the answer may be replaced while it
+        waits. It stays due until the lead has answered the message (`messages_delivered`), so a lead that ends first
+        leaves it to the next one. Only an autonomous project starts a lead for it. A stop's refusal goes through, so
+        the step is kept and run later."""
         key, ref, mgr = (pid, approval_id), LATE_REF + approval_id, self.get_mgr()
         if key in self._telling_late or ref in mgr.held_refs():
             return
-        with self.conn() as c:
-            if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?",
-                         (pid, approval_id, LATE_TOLD)).fetchone():
-                return
-            a = approvals.get(c, pid, approval_id)
-            did = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND"
-                                       " action = ?", (pid, approval_id, LATE_DUE)).fetchone()["detail"])["decision"]
-            autonomous = self.project(c, pid)["autonomy"] == "autonomous"
         self._telling_late.add(key)
         try:
+            text = self._late_now(pid, approval_id)
+            if text is None:
+                return
             if live := mgr.lead_runs(pid):
-                await mgr.send_message(pid, live[0][1], self._late_text(a, did), ref)
-            elif autonomous:
+                rid = next((r for _, r in live if mgr.takes_now(pid, r)), None)
+                if rid and (sent := self._late_sends.get((*key, rid), 0)) < LATE_TRIES:  # else a turn end asks again
+                    self._late_sends[(*key, rid)] = sent + 1
+                    await mgr.send_message(pid, rid, text, ref)
+                return
+            with self.conn() as c:
+                autonomous = self.project(c, pid)["autonomy"] == "autonomous"
+            if autonomous:
                 run = await mgr.start_lead(pid)  # `lead_is_up` sends it
                 if run["status"] == "failed":
                     raise GateError(409, "LEAD_FAILED", "the lead run did not start")
@@ -3215,16 +3220,36 @@ class FlowService:
         finally:
             self._telling_late.discard(key)
 
+    def _late_now(self, pid: str, approval_id: str) -> str | None:
+        """The notice as it is true now, with the newest answer. None: told already, or nothing is left to tell."""
+        with self.conn() as c:
+            if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action IN (?, ?)",
+                         (pid, approval_id, LATE_TOLD, LATE_MOOT)).fetchone():
+                return None
+            a = approvals.get(c, pid, approval_id)
+            did = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND"
+                                       " action = ?", (pid, approval_id, LATE_DUE)).fetchone()["detail"])["decision"]
+            repo = self.project(c, pid)["repo_path"]
+            answer, note, d = po.answer_text(a["answer"]), a["decision_note"], po.get(repo, did)
+            while d["replaced_by"]:
+                d = po.get(repo, d["replaced_by"])
+                answer, note, did = d["answer"], d["note"], d["id"]
+            if not note and _plain(answer) == _plain(str(a["payload"].get("suggested_answer") or "")):
+                audit.record(c, pid, LATE_MOOT, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
+                c.commit()
+                return None
+        return self._late_text(a, did, answer, note)
+
     @staticmethod
-    def _late_text(a: dict, did: str) -> str:
+    def _late_text(a: dict, did: str, answer: str, note: str) -> str:
         pl = a["payload"]
         lines = [f"A person's answer differs from the suggestion the {pl.get('asked_by') or 'agent'} went on with "
                  f"({a['id']}).",
                  f"Question: {_cut_answer(pl['question'], did)}",
                  f"Suggestion it went on with: {pl.get('suggested_answer') or '(none)'}",
-                 f"The person's answer: {_cut_answer(po.answer_text(a['answer']), did)}"]
-        if a["decision_note"]:
-            lines.append(f"Their note: {_cut_answer(a['decision_note'], did)}")
+                 f"The person's answer: {_cut_answer(answer, did)}"]
+        if note:
+            lines.append(f"Their note: {_cut_answer(note, did)}")
         lines.append("Decide what has to change: a spec, a task, or nothing. moshpit changes nothing by itself.")
         return scrub_paths("\n".join(lines))
 
