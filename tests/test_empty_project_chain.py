@@ -6,7 +6,8 @@ import re
 import pytest
 
 from moshpit import commands, stops
-from moshpit.flow import retry, tasks
+from moshpit import tasks
+from moshpit.flow import retry
 from moshpit.template import write_template
 from tests.conftest import run_git
 from tests.flow_env import (ARCH, ESTIMATE, GOOD_ADD, PLAN, _analyst_script, _designer_script, builder, make_api)
