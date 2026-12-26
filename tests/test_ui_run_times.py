@@ -410,7 +410,9 @@ def test_a_run_that_answers_slowly_still_loads_and_still_refreshes(run_server, b
     page.route(re.compile(r".*/v1/projects/[^/]+/runs/R-slow$"), slow)
     try:
         page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
-        page.locator(".spin").wait_for(timeout=2000)  # the loading state shows while the first answer is held
+        # the run page's loading state shows while the first answer is held; scoped to it because the page wait
+        # keeps its own hidden "Loading the project" spinner in the DOM meanwhile
+        page.locator(".spin", has_text="Tuning up").wait_for(timeout=2000)
         page.locator(f"{RUNLOG} .ev").first.wait_for(timeout=12000)  # then the log shows: no poll killed the request
         mode["marker"] = True
         page.locator(f"{RUNLOG} .ev", has_text="the refreshed marker").wait_for(timeout=20000)
