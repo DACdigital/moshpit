@@ -302,9 +302,11 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                          (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
                           json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
             body = scrub_paths(it["spec"].strip()) + "\n"
-            files[f".moshpit/{spec_rel}"] = body  # written below, with the roadmap and their commit
             old = conn.execute("SELECT body, status, approved_commit FROM spec WHERE project_id = ? AND item_id = ?",
                                (pid, it["id"])).fetchone()
+            # A spec the plan does not change is not written over: it may hold a person's edit, which is theirs to commit.
+            if not old or old["body"] != body or not (repo / ".moshpit" / spec_rel).is_file():
+                files[f".moshpit/{spec_rel}"] = body  # written below, with the roadmap and their commit
             if not old or old["body"] != body:
                 if old and old["status"] == "approved":  # a withdrawn changed-spec gate puts this back
                     previous[it["id"]] = {"body": old["body"], "approved_commit": old["approved_commit"]}
@@ -354,10 +356,11 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         cancelled.append(out["id"])
         cancelled_rows.append(out)
     files[".moshpit/roadmap.yaml"] = roadmap_text(doc)
-    with restoring(repo, list(files)):  # write and commit as one step; the database write lock is held (lock order)
+    with restoring(repo, list(files)) as wrote:  # write and commit as one step; the database write lock is held
         for rel, text in files.items():
             _save(repo, rel, text, "PLAN_NOT_SAVED")
-        commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
+            wrote[rel] = text.encode()
+        commit = commit_paths(repo, list(files), "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
                  {"items": sum(len(m["items"]) for m in doc["milestones"]), "new_tasks": [t[0] for t in new_tasks],
                   "cancelled_tasks": cancelled, "commit": commit}, actor_type=actor_type, actor_id=agent_id or actor_id)
@@ -569,7 +572,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
               {r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, target))})
     conn.execute(f"UPDATE {table} SET after_items = ? WHERE project_id = ? AND id = ?",
                  (json.dumps(after) if after else None, pid, target))
-    with restoring(repo, [".moshpit/roadmap.yaml"]):  # read, write, commit: one step; the database lock is held
+    with restoring(repo, [".moshpit/roadmap.yaml"]) as wrote:  # read, write, commit: one step; the database lock is held
         doc = yaml.safe_load(read_roadmap(repo) or "")  # a refusal rolls the UPDATE above back with the connection
         if doc:
             for m in doc.get("milestones") or []:
@@ -579,7 +582,9 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
                         node["after"] = after
                     else:
                         node.pop("after", None)
-            _save(repo, ".moshpit/roadmap.yaml", roadmap_text(doc), "ROADMAP_WRITE_FAILED")
+            text = roadmap_text(doc)
+            _save(repo, ".moshpit/roadmap.yaml", text, "ROADMAP_WRITE_FAILED")
+            wrote[".moshpit/roadmap.yaml"] = text.encode()
         commit = commit_paths(repo, [".moshpit/roadmap.yaml"],
                               f"Set {target} to wait for {', '.join(after) or 'nothing'}")
     audit.record(conn, pid, "set hold", kind, target, {"after": after, "commit": commit}, actor_type="human", actor_id=actor_id)

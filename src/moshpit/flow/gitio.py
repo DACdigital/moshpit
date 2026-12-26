@@ -216,21 +216,36 @@ def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
 
 
 @contextmanager
-def restoring(repo: Path | str, rels: list[str]) -> Iterator[None]:
-    """Write several repo files and commit them as one step under the repo lock. When the block fails, each file comes
-    back as it was and the first error stays the one raised; `restore_file` logs what it could not put back."""
+def restoring(repo: Path | str, rels: list[str]) -> Iterator[dict[str, bytes]]:
+    """Write several repo files and commit them as one step under the repo lock. The block notes in the yielded dict
+    what it wrote. When it fails before its commit, a file that still holds that comes back as it was; one that somebody
+    changed since, or that cannot be read or put back, is logged by name. The first error stays the one raised.
+    A caller takes the database write lock before this, never inside the block (lock order)."""
     with REPO_LOCK:
+        start = head(repo)
         old: dict[str, bytes | None] = {}
+        wrote: dict[str, bytes] = {}
         for rel in rels:
             try:
                 old[rel] = snapshot(repo, rel)
             except NotARegularFile:  # a link at the name: the write replaces it, and a link is never put back
                 old[rel] = None
-            except ReadError:  # a linked folder above it: nothing is written there, the write refuses in its own words
-                pass
+            except ReadError:  # no permission, or a linked folder above it (then the write refuses in its own words)
+                log.error("could not read %s; it cannot be put back after a failure", rel)
         try:
-            yield
+            yield wrote
         except Exception:
-            for rel, data in old.items():
-                restore_file(repo, rel, data)
+            for rel in old.keys() & wrote.keys():
+                try:
+                    now, before = snapshot(repo, rel), old[rel]
+                    if now != wrote[rel]:
+                        log.error("%s changed since it was written; it is left as it is", rel)
+                    elif head(repo) == start or head_blob(repo, rel) != now:  # else the commit worked
+                        parts, name = _split(rel)
+                        if before is None:
+                            unlink_under(repo, parts, name)
+                        else:
+                            write_bytes_under(repo, parts, name, before)
+                except Exception:
+                    log.exception("could not put %s back", rel)
             raise
