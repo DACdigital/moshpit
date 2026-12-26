@@ -726,7 +726,7 @@ def test_add_sources_whose_fetcher_cannot_start_keeps_links_and_texts(mc, tmp_pa
     out = m.ok("add_sources", project_id="demo", links_text="https://example.com/a", text_sources=["a note"])
     assert out["links"]["fetch"] is None and "no active agent with role 'fetcher'" in out["links"]["fetch_error"]
     assert len(out["texts"]) == 1
-    assert [e["action"] for e in audit_of(f, "mcp")] == ["mcp add_sources"]
+    assert [e["action"] for e in tool_rows(audit_of(f, "mcp"))] == ["mcp add_sources"]
 
 
 def test_add_sources_text_and_links_without_fetch(mc):
