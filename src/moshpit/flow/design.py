@@ -84,7 +84,7 @@ def _read_screens_raw(repo: Path | str, version: int) -> list:
         return []
     try:
         data = yaml.safe_load(read_text_safe(f))
-    except (yaml.YAMLError, RecursionError):  # agent-written: a fixed sentence, never the parser's text
+    except (yaml.YAMLError, RecursionError, ValueError):  # agent-written: a fixed sentence, never the parser's text
         raise ReadError("screens.yaml cannot be read: not valid YAML") from None
     screens = data.get("screens") if isinstance(data, dict) else None
     return screens if isinstance(screens, list) else []
@@ -470,7 +470,7 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
     return {"version": version, "rendered": len(screens) - len(errors), "errors": errors}
 
 
-def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
+def next_version(conn, bus, project: dict, *, actor_id: str, actor_type: str = "human") -> int:
     """Start version n+1 as a copy of the latest one, so the designer edits instead of starting over."""
     pid, repo = project["id"], Path(project["repo_path"])
     cur = current_version(conn, pid)
@@ -490,7 +490,7 @@ def next_version(conn, bus, project: dict, *, actor_id: str) -> int:
     _ensure_row(conn, pid, new)
     commit = commit_paths(repo, [f".moshpit/design/v{new}"], f"Design v{new}: start from v{cur}")
     audit.record(conn, pid, "started design version", "design", f"v{new}", {"from": cur, "commit": commit},
-                 actor_id=actor_id)
+                 actor_type=actor_type, actor_id=actor_id)
     conn.commit()
     publish(bus, pid, "design", event="version", version=new)
     return new
