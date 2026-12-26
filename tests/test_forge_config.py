@@ -85,7 +85,7 @@ def test_the_token_is_read_at_use_and_not_kept_in_the_config(env):
     (good(host="gitlab.com"), "host"),
     (good(token="GH_TOKEN"), "token name"),
     (good(token="nofile"), "missing"),
-    (good(token_env="MOSHPIT_FORGE_ACME", token=None), "token name"),
+    (good(token_env="MOSHPIT_FORGE_ACME", token=None), "forge.token is missing"),
     (good(approved={"by": "", "at": "2026-12-18"}), "approved.by"),
     (good(approved={"by": "Owner", "at": "yesterday"}), "approved.at"),
     (good(approved={"by": "Owner"}), "approved.at"),
