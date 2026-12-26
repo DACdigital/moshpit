@@ -341,7 +341,7 @@ def test_the_run_step_hands_the_picked_files_to_the_test_script(tmp_path, files,
                    env={"PATH": "/usr/bin:/bin", "FILES": files, "PART": "1", "PARTS": "1", "RUNNER_TEMP": str(tmp_path)})
 
     args = (tmp_path / "args").read_text().splitlines()
-    assert args[:args.index("-rs")] == expected
+    assert args[:args.index("-rfEs")] == expected
 
 
 @pytest.mark.parametrize(("picked", "said"), [("selected tests only: 3 of 10 test files",) * 2, ("", "all tests")],

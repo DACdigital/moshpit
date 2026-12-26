@@ -125,6 +125,9 @@ def test_the_sign_card_and_the_pass_cut_a_long_summary(browser, base_url, tmp_pa
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         note = page.get_by_text(re.compile(r"^The lead says not yet: y"))
+        # the page wait mounts the page hidden until the project is drawn, and inner_text of a hidden element
+        # is empty: wait for the shown note before reading its text
+        note.wait_for()
         assert note.inner_text().count("y" * 300) == 1 and "y" * 301 not in note.inner_text()
         page.get_by_role("button", name="Sign anyway").click()
         page.get_by_role("dialog").get_by_role("button", name="Raise the pass").click()
