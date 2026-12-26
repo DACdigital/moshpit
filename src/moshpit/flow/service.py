@@ -27,6 +27,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
 from moshpit.worktree import review_key
+from moshpit.marks import unmark
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
@@ -61,6 +62,7 @@ PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 # background steps that bring Discovery something: while one is there, nothing is reported missing
 ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
+MOBILE_NOTE = "The mobile check passed, but it runs the task's own code. Look at the pages yourself."
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -495,13 +497,13 @@ class FlowService:
         run = await self._start(pid, "fetcher", self.fetch_prompt(p, items))
         return {"started": True, "run_id": run["id"], "pending": [s_["id"] for s_ in items]}
 
-    async def start_discovery(self, pid: str, text: str) -> dict:
+    async def start_discovery(self, pid: str, text: str, person: bool = False) -> dict:
         """The wizard's first message: fetch the pending sources first, then start the analyst and the architect,
         so they read the sources before they ask. Without pending sources, Discovery starts at once."""
         with self.conn() as c:
             p = self.project(c, pid)
         if not sources.pending(p["repo_path"]):
-            return await self.discovery_message(pid, text)
+            return await self.discovery_message(pid, text, person=person)
         fetch = await self.fetch_sources(pid)
 
         async def later():
@@ -510,7 +512,7 @@ class FlowService:
                 end = loop.time() + self.fetch_wait_s
                 while (pid, fetch["run_id"]) in self.get_mgr().live and loop.time() < end:
                     await asyncio.sleep(self.poll_s)
-            await self.discovery_message(pid, text)
+            await self.discovery_message(pid, text, person=person)
 
         self._bg(later(), "start discovery after fetching sources", pid)
         return {"started": [], "fetching": fetch, "run_ids": {}}
@@ -594,7 +596,8 @@ class FlowService:
     async def discovery_message(self, pid: str, text: str, to: str | None = None,
                                 replaces: str | None = None, *, person: bool = False) -> dict:
         """A human chat message for the analyst, the architect or both. The first message starts their runs.
-        `replaces` is the chat item this one is sent again for: its "not delivered" marks move here."""
+        `replaces` is the chat item this one is sent again for: its "not delivered" marks move here.
+        `person`: it comes from moshpit's own pages, not from a program."""
         if to not in (None, "both", *discovery.DOC_OF_ROLE):
             raise GateError(422, "BAD_RECIPIENT", "to must be analyst, architect or both")
         roles = list(discovery.DOC_OF_ROLE) if to in (None, "both") else [to]
@@ -625,7 +628,7 @@ class FlowService:
         first = next(iter(run_ids.values()))
         with self.conn() as c:
             self._human_event(c, pid, first, id=mid, roles=roles, text=text, to=to or "both",
-                              **({"replaces": replaces} if replaces else {}))
+                              **({"replaces": replaces} if replaces else {}), **({"person": True} if person else {}))
             audit.record(c, pid, "sent discovery message", "run", first,
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
             c.commit()
@@ -835,7 +838,7 @@ class FlowService:
             live = mgr.lead_runs(pid)
             if not live:
                 with self.conn() as c:
-                    prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + text
+                    prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + unmark(text)
                 try:
                     run = await mgr.start_lead(pid, prompt)
                     if run["status"] == "failed":  # such as an expired login: written as a run, nothing is raised
@@ -1052,9 +1055,16 @@ class FlowService:
                              {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
-        who = self._who(a, "The human")
-        self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who, a.get("decider_kind") == "human")
+        if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and autopilot.rejected_out(c, p["id"]):
+            self._later(self._stop_rounds, p["id"])  # no new round: moshpit says why and waits for a person
+        else:
+            who = self._who(a, "The human")
+            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who, a.get("decider_kind") == "human")
         return {"discovery": "back to working"}
+
+    async def _stop_rounds(self, pid: str) -> None:
+        with self.conn() as c:
+            autopilot.discovery_gate(self, c, pid)
 
     # Design ----------------------------------------------------------------------------------
 
@@ -2598,7 +2608,8 @@ class FlowService:
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
             if merged.get("mobile_checked"):
-                payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
+                payload["mobile_checked"] = True  # human_only: a person's, or the lead's in an autonomous project
+                payload["note"] = MOBILE_NOTE
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
@@ -3007,7 +3018,7 @@ class FlowService:
             "ORDER BY rowid DESC LIMIT ?", (pid, tid, REOPEN_LIMIT - 1))]
         # a mobile check is not computed again here: the refused gate says whose the merge is
         lead_may = (load_policy(c, pid)[1] == "autonomous"
-                    and not approvals.human_only("merge", earlier[0]))
+                    and not approvals.human_only("merge", earlier[0], autonomous=True))
         if lead_may:
             if all(e.get("same_commit") for e in earlier):  # only gates raised again say this
                 self._later(self.review_step_failed, pid, tid, "MERGE_REOPENED", "the merge gate was raised again "
@@ -3021,6 +3032,9 @@ class FlowService:
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
             payload["dependency_files"] = deps
+        if lead_may and earlier[0].get("mobile_checked"):  # it stays the lead's only while the project is autonomous
+            payload["mobile_checked"] = True
+            payload["note"] += f" {MOBILE_NOTE}"
         if outside:
             payload["outside_owns"] = outside
         payload |= reviewed.changes_since(c, p, tid, main_sha, head_sha)
@@ -3514,8 +3528,10 @@ class FlowService:
         return run["id"]
 
     def propose(self, pid: str, agent_id: str, run_id: str, kind: str, title: str, why: str, effect_goal: str,
-                effect_cost: str, effect_risk: str, changes: str, confidence: str) -> dict:
-        payload = advisor.check_proposal(kind, title, why, (effect_goal, effect_cost, effect_risk), changes, confidence)
+                effect_cost: str, effect_risk: str, changes: str, confidence: str, cost_change: str | None = None,
+                touches: list | None = None) -> dict:
+        payload = advisor.check_proposal(kind, title, why, (effect_goal, effect_cost, effect_risk), changes, confidence,
+                                         cost_change, touches)
         with self.conn() as c:
             known = po.covering_decision(self.project(c, pid)["repo_path"], payload["title"], kind)  # read now, not at run start
             if known:
@@ -3594,12 +3610,14 @@ class FlowService:
         return rep
 
     def proposal_decided(self, c, a: dict) -> dict:
-        """The PO accepted or rejected a proposal: write it down; an accepted one goes to the lead to apply."""
+        """The PO or the lead accepted or rejected a proposal: write it down; an accepted one goes to the lead to
+        apply."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
         ok = a["status"] == "approved"
         d = self._add_decision(c, p, f"{pl.get('kind', 'change').capitalize()}: {pl.get('title') or a['title']}",
                    pl.get("changes", "") if ok else ("Rejected: " + (a["decision_note"] or "no reason given")),
-                   kind="proposal accepted" if ok else "proposal rejected", by="human", asked_by="advisor",
+                   kind="proposal accepted" if ok else "proposal rejected",
+                   by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="advisor",
                    approval_id=a["id"], context=pl.get("why", ""), note=a["decision_note"] or "")
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
@@ -3625,12 +3643,14 @@ class FlowService:
     @staticmethod
     def apply_message(a: dict) -> str:
         pl = a["payload"]
-        return (f"The PO accepted advisor proposal {a['id']} ({pl.get('kind')}): {pl.get('title')}\n"
+        who = "You" if a.get("decider_kind") == "lead" else "The PO"
+        return (f"{who} accepted advisor proposal {a['id']} ({pl.get('kind')}): {pl.get('title')}\n"
                 f"Why: {pl.get('why')}\nEffect on the goal: {pl.get('effect_goal')}\nCost: {pl.get('effect_cost')}\n"
                 f"Risk: {pl.get('effect_risk')}\nWhat changes: {pl.get('changes')}\n"
-                + (f"PO note: {a['decision_note']}\n" if a.get("decision_note") else "") +
-                f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), "
-                f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
+                + (f"Decision note: {a['decision_note']}\n" if a.get("decision_note") else "")
+                + ("Apply it: the brief stays as it is, because only you accepted this. " if who == "You" else
+                   f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), ")
+                + f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
                 f"roadmap item you change by its exact id), then call "
                 f"moshpit_proposal_applied({a['id']}, note). Do not change anything the proposal does not cover.")
 
@@ -3644,7 +3664,9 @@ class FlowService:
 
     async def brief_amend(self, pid: str, agent_id: str, aid: str, section: str, text: str) -> str:
         with self.conn() as c:
-            self._approved_proposal(c, pid, aid)
+            if self._approved_proposal(c, pid, aid)["decider_kind"] != "human":
+                raise GateError(409, "PERSON_NOT_ASKED", f"{aid} was accepted without a person, so the brief stays as "
+                                "it is. Apply it without a change of the brief, or leave the brief to the PO.")
             p = self.project(c, pid)
             discovery.update_section(c, self.bus, p, section, text, None, actor_type="agent", actor_id=agent_id)
             audit.record(c, pid, "amended brief for proposal", "approval", aid, {"section": section}, actor_type="agent",
@@ -3671,7 +3693,7 @@ class FlowService:
             items = replan.named_items(c, pid, note)
             c.commit()
         text = "\n".join([
-            f"Replan for project '{p['name']}' after the PO accepted proposal {aid}. You are the planner.",
+            f"Replan for project '{p['name']}' after proposal {aid} was accepted. You are the planner.",
             self.apply_message(a).split("Apply it:")[0].strip(), f"The lead's note: {note}", "",
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "

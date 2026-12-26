@@ -219,7 +219,7 @@ class LeadAgent:
                 return
             text = "\n\n".join(self._pending[project_id])
             try:
-                await mgr.send_message(project_id, runs[0][1], text)
+                await mgr.send_message(project_id, runs[0][1], text, person=None)  # moshpit's own text
             except RunError as e:
                 if e.code not in RETRY_CODES:
                     raise
@@ -596,7 +596,7 @@ class LeadAgent:
         try:
             rows = conn.execute(
                 "SELECT a.project_id, a.id, a.lead_at, a.created_at FROM approval a JOIN project p ON p.id ="
-                " a.project_id WHERE a.status = 'open' AND a.mode = 'lead' AND (a.gate IN ('stuck', 'question') OR"
+                " a.project_id WHERE a.status = 'open' AND a.mode = 'lead' AND (a.gate IN ('stuck', 'question', 'proposal') OR"
                 " (? AND p.autonomy = 'autonomous' AND (a.gate != 'phase' OR ?)"
                 " AND NOT (a.gate = 'risky' AND EXISTS (SELECT 1 FROM run r WHERE r.project_id = a.project_id AND"
                 " r.id = a.run_id AND r.ended_at IS NOT NULL))))",

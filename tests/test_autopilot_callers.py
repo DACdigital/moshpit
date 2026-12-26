@@ -1,6 +1,7 @@
 """Who makes the autonomous flow go on: a run end, a start that failed, the server start and the dispatcher's tick."""
 
 import asyncio
+from functools import partial
 import threading
 
 import pytest
@@ -477,7 +478,7 @@ def cut_rows(f):
 
 def cuts(f, run, how):
     mgr = f.c.app.state.runs
-    f.c.portal.call(*((mgr.interrupt, "demo", run) if how == "interrupt" else (mgr.redirect, "demo", run, "stop that")))
+    f.c.portal.call(*((mgr.interrupt, "demo", run) if how == "interrupt" else (partial(mgr.redirect, person=True), "demo", run, "stop that")))
 
 
 @pytest.mark.parametrize("how", ["interrupt", "redirect"])
@@ -549,7 +550,7 @@ def test_of_two_cuts_at_once_one_that_works_is_enough(goes_on, monkeypatch, ends
             m.setattr(mgr.adapter, "interrupt", on_its_way)
             calls = []
             for one in (lambda: mgr.interrupt("demo", run),
-                        lambda: mgr.interrupt("demo", run) if how == "interrupt" else mgr.redirect("demo", run, "stop that")):
+                        lambda: mgr.interrupt("demo", run) if how == "interrupt" else mgr.redirect("demo", run, "stop that", person=True)):
                 calls.append(asyncio.create_task(one()))
                 while len(doors) < len(calls):
                     await asyncio.sleep(0)

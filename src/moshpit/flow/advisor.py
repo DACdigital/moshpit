@@ -146,7 +146,8 @@ def check(conn, project: dict) -> list[dict]:
 
 
 def check_proposal(kind: str, title: str, why: str, effects: tuple[str, str, str], changes: str,
-                   confidence: str) -> dict:
+                   confidence: str, cost_change: object = None, touches: object = None) -> dict:
+    """`cost_change` and `touches` are kept as given: a missing or unknown value sends the proposal to a person."""
     if kind not in KINDS:
         raise ValueError(f"kind is one of {', '.join(KINDS)}")
     if confidence not in CONFIDENCE:
@@ -158,7 +159,9 @@ def check_proposal(kind: str, title: str, why: str, effects: tuple[str, str, str
     if not (why or "").strip() or not goal or not cost or not risk or not (changes or "").strip():
         raise ValueError("why, effect_goal, effect_cost, effect_risk and changes are all required")
     return {"kind": kind, "title": title, "why": why.strip()[:MAX_FIELD], "effect_goal": goal, "effect_cost": cost,
-            "effect_risk": risk, "changes": changes.strip()[:MAX_FIELD], "confidence": confidence}
+            "effect_risk": risk, "changes": changes.strip()[:MAX_FIELD], "confidence": confidence,
+            "cost_change": cost_change[:20] if isinstance(cost_change, str) else None,
+            "touches": [str(t)[:40] for t in touches[:10]] if isinstance(touches, list) else None}
 
 
 def check_report(read: dict, checklist: dict, summary: str, proposals: int) -> dict:

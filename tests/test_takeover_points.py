@@ -15,7 +15,6 @@ from moshpit.worktree import WorktreeManager
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
 from tests.test_control_mcp import Mcp
-from tests.raised_gates import approve_review
 from tests.test_flow import manual  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.skipif(not sandbox.available()[0], reason="no bubblewrap here")
@@ -176,9 +175,6 @@ def test_a_refused_take_over_stops_the_step(t, step):
 
 @pytest.mark.parametrize("who", ["review start", "the lead", "an MCP client"])
 def test_a_take_over_does_not_run_on_the_event_loop(t, monkeypatch, who):
-    if who != "review start":  # without a review only a person decides the merge
-        t.checks()
-        approve_review(t.f, t.id)
     gate = None if who == "review start" else t.gate()
     real, ran_on, later = takeover.take_over, [], []
 

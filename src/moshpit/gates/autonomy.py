@@ -140,7 +140,8 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
     if autonomy == "supervised":
         # Open decisions that only went to the lead because of autonomy go back to the human inbox.
         rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead'"
-                            " AND (configured_mode != 'lead' OR (gate = 'merge' AND json_extract(payload, '$.lead_may')))",
+                            " AND (configured_mode != 'lead' OR (gate = 'merge' AND (json_extract(payload, '$.lead_may')"
+                            " OR json_extract(payload, '$.mobile_checked'))))",
                             (project_id,)).fetchall()
         returned = [r["id"] for r in rows]
         for aid in returned:
@@ -155,9 +156,11 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
         rows = conn.execute(
             "SELECT a.id FROM approval a LEFT JOIN agent g ON g.project_id = a.project_id AND g.id = a.agent_id"
             " WHERE a.project_id = ? AND a.status = 'open' AND a.mode = 'human'"
-            " AND (g.role_id IS NULL OR g.role_id != ?)", (project_id, lead_role)).fetchall()
+            " AND (g.role_id IS NULL OR g.role_id != ?) AND NOT (a.gate = 'merge' AND EXISTS (SELECT 1 FROM task t"
+            " WHERE t.project_id = a.project_id AND t.id = a.task_id AND t.role_id = ?))",
+            (project_id, lead_role, lead_role)).fetchall()
         moved = [r["id"] for r in rows
-                 if not approvals.human_only(*_gate_payload(conn, project_id, r["id"]))]
+                 if not approvals.human_only(*_gate_payload(conn, project_id, r["id"]), autonomous=True)]
         for aid in moved:
             # The wait for the lead's answer starts now, the row is not escalated already, and the reason the human was
             # needed is dropped: a question that went to the human and comes back to the lead is the lead's again, it can
