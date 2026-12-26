@@ -185,7 +185,7 @@ moshpit runs the setup, test, acceptance, mobile start and eval commands only af
 
 Without `acceptance_command`, a pytest `test` command gives the runner. A `python -m unittest` one (also after `uv run`) makes the project's Python run moshpit's own small runner, standard library only, and the test-agent is told to write unittest tests: only a test that ran and passed counts, one `subTest` per screen size. With any other test command (another language) a card asks for one. moshpit does not install pytest.
 
-Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
+Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). A scenario passes only when that file has tests named after it and all of them passed: a skipped one, or a viewport missing when the test ids name viewports, does not pass. For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
 
 ## Mobile by default
 

@@ -215,7 +215,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                timeout=timeout)
             if not a["ok"]:
-                return {"ok": False, "reason": "acceptance_fail", "scenarios": a["scenarios"],
+                return {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"], "scenarios": a["scenarios"],
                         "log_tail": a["log_tail"][-LOG_TAIL:], **extra}
             return {"ok": True, "reason": "acceptance_pass", "scenarios": a["scenarios"], "log_tail": text[-LOG_TAIL:],
                     **extra}

@@ -145,8 +145,12 @@ def merge_check_message(m: dict, main: str) -> str:
         return (f"the acceptance tests of {m['item']} are not in the merged tree (tests/acceptance/{m['item']}/ is "
                 "missing), although their task is done. Ask for the tests again or waive the acceptance of the item.")
     if m["reason"] == "acceptance_fail":
-        bad = "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in m.get("scenarios") or []
-                        if x["outcome"] != "pass")
+        failed = [x for x in m.get("scenarios") or [] if x["outcome"] != "pass"]
+        bad = "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in failed)
+        if failed and all(x["outcome"] == "not-run" or x.get("untested") for x in failed):
+            return (f"the acceptance tests of {m['item']} did not check every scenario ({bad}). The tests are in "
+                    f"tests/acceptance/{m['item']}/ and you must not change them. Ask for the tests again or waive the "
+                    "acceptance of the item.")
         return (f"the acceptance scenarios fail when the branch is merged with the current {main} ({bad}). The tests "
                 "are in tests/acceptance/ and you must not change them; fix the feature. If main changed, merge "
                 f"{main} into your branch, do not rebase (`git merge {main}`; never fetch or pull).")

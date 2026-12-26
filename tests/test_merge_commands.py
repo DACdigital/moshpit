@@ -410,8 +410,10 @@ def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):
     (["python3", "check.py", "pytest"], None),
     (["uv", "run", "other", "pytest"], None),
     (["uv", "run", "--extra"], None),
+    (["uv", "run", "--isolated", "pytest"], None),
 ], ids=["bare", "with arguments", "in a venv", "python -m", "a versioned python", "uv", "uv with options",
-        "npm", "make", "echo", "a shell line", "a script", "uv and another program", "uv cut short"])
+        "npm", "make", "echo", "a shell line", "a script", "uv and another program", "uv cut short",
+        "uv with an unknown option"])
 def test_only_a_pytest_call_gives_the_acceptance_runner(argv, runner):
     want = None if runner is None else [*runner, "tests/acceptance/{item}", "-q", "--junitxml={results}"]
     assert acceptance.default_command(argv) == want
@@ -438,5 +440,14 @@ def test_the_home_card_says_what_acceptance_waits_for(conn, repo):
                  " 'task/T-2', 'po', 'now')")
     card = next_action.compute(conn, "demo")["action"]
     assert card["kind"] == "setup" and "acceptance_command" in card["detail"]
+    y = repo / ".moshpit" / "project.yaml"
+    before = y.read_text()
+    y.write_text(before + "acceptance: false\n")  # the flow is off: nothing to wait for
+    assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"
+    y.write_text(before)
+    conn.execute("UPDATE task SET status = 'done' WHERE id = 'T-2'")  # no builder task left to check
+    assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"
+    conn.execute("UPDATE task SET status = 'ready' WHERE id = 'T-2'")
+    assert next_action.compute(conn, "demo")["action"]["kind"] == "setup"
     set_command(conn, "test", "pytest -q")
     assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"
