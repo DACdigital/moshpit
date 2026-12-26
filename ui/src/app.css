@@ -468,7 +468,7 @@ pre.diff .del { color: var(--danger); }
   .disc > *, .grid > * { min-width: 0; }
   .move { gap: 12px; padding: 16px; }
   .move h2 { font-size: 26px; }
-  .chat { height: auto; min-height: 420px; max-height: 70vh; }
+  .chat { height: auto; min-height: 520px; max-height: 70vh; }  /* holds the empty chat, so nothing moves when it loads */
   .sticky { position: static; }
   .legs { overflow-x: auto; }
   .leg { flex: none; }
