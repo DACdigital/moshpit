@@ -3206,7 +3206,7 @@ class FlowService:
             payload["note"] += f" {MOBILE_NOTE}"
         if outside:
             payload["outside_owns"] = outside
-        if tests := earlier[0].get("tests_with"):  # the merge still compares them
+        if tests := earlier and earlier[0].get("tests_with"):  # the merge still compares them
             payload["tests_with"] = tests
         if setup := self._steers_tests(p, t, main_sha, head_sha):
             payload["test_setup"] = setup
