@@ -367,7 +367,7 @@ def test_no_runner_reads_a_command_from_the_repository_files():
     found = {(p.relative_to(src).as_posix(), name) for p in sorted(src.rglob("*.py"))
              for name in command_reads(ast.parse(p.read_text(encoding="utf-8")))}
     assert found == {
-        ("sync.py", "_as_committed"), ("sync.py", "_propose_commands"),  # the offer to the operator
+        ("sync.py", "_as_committed"), ("sync.py", "_commands_of"),  # the offer to the operator
         ("db.py", "<module>"), ("db.py", "_add_columns"), ("db.py", "_old_commands"),  # migrations
         ("flow/acceptance.py", "settings"), ("flow/mobilecheck.py", "plan"),  # only whether there is one, see below
     }
