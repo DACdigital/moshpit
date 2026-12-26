@@ -9,8 +9,10 @@ project.yaml: `acceptance: false` switches the flow off; `acceptance_command` of
 the operator accepted it (moshpit.commands). Without one, moshpit's own DEFAULT_COMMAND runs. Placeholders: {item},
 {results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
 are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test is matched to a scenario by name:
-`test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). A scenario passes only
-with a passing result in the file: the exit code alone passes nothing. Evidence files
+`test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10); one test counts for one
+scenario. A scenario passes only when its tests are in the results file and all of them passed: the exit code alone
+passes nothing, a skipped test makes it "not-run", and so does a viewport without a result when the test ids name
+viewports. Evidence files
 (png/jpg screenshots, webm/mp4 videos, *trace*.zip traces) whose path names the scenario are kept.
 
 The run sets MOSHPIT_VIEWPORTS (default "phone,desktop"; project.yaml `acceptance_viewports: [phone, tablet,
@@ -117,6 +119,20 @@ def matches(scenario_id: str, text: str) -> bool:
     """True when `text` (a test name or a path) names the scenario with the whole token test_<id>
     (test_s1, test_s1_adds, test_s1[chromium]; not test_s10)."""
     return bool(re.search(rf"(?<![a-z0-9])test_{re.escape(norm(scenario_id))}(?![a-z0-9])", norm(text)))
+
+
+def scenario_of(ids: list[str], text: str) -> str | None:
+    """The one scenario a test name or an evidence path counts for: of the ids it names, the one named first, and of
+    those the longest (test_s1_2_adds is S1-2, not S1). The [..] part of a test id is not the name."""
+    name = norm(re.sub(r"\[.*\]", "", text))
+    named = [i for i in ids if matches(i, name)]
+    return min(named, key=lambda i: (f"_{name}_".find(f"_test_{norm(i)}_"), -len(norm(i))), default=None)
+
+
+def viewports_named(name: str) -> set[str]:
+    """The viewports a test id names in its [..] part, where the parameters of a test are."""
+    m = re.search(r"\[(.*)\]", name)
+    return set(VIEWPORT_RE.findall(norm(m.group(1)).replace("_", " "))) if m else set()
 
 
 # scenario sets ----------------------------------------------------------------------------------
@@ -461,17 +477,25 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     if problem is None and out_dir.is_symlink():
         problem = "the acceptance evidence dir was replaced by a symlink: nothing is taken from it"
     found = []
+    ids = [sc["id"] for sc in spec["scenarios"]]
     for sc in spec["scenarios"]:
-        mine = [c for c in cases if matches(sc["id"], c["name"])]
+        mine = [c for c in cases if scenario_of(ids, c["name"]) == sc["id"]]
         if problem:
             outcome, msg = "fail", problem
         elif mine:
             bad = next((c for c in mine if c["outcome"] == "fail"), None)
-            skipped = all(c["outcome"] == "skip" for c in mine)
-            outcome = "fail" if bad else ("not-run" if skipped else "pass")
-            msg = bad["message"] if bad else ""
-            if bad and viewport_of(bad["name"]):
-                msg = f"[{viewport_of(bad['name'])}] {msg}"
+            skipped = sum(c["outcome"] == "skip" for c in mine)
+            named = set().union(*(viewports_named(c["name"]) for c in mine))  # none: a test with no user interface
+            missing = [v for v in vps if v not in named] if named else []
+            outcome, msg = "pass", ""
+            if bad:
+                outcome, msg = "fail", bad["message"]
+                if viewport_of(bad["name"]):
+                    msg = f"[{viewport_of(bad['name'])}] {msg}"
+            elif skipped:
+                outcome, msg = "not-run", f"{skipped} of its {len(mine)} tests were skipped"
+            elif missing:
+                outcome, msg = "not-run", f"no test result at: {', '.join(missing)}"
         elif cases:
             outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
         elif code == 0:  # no result says nothing ran: never a pass
@@ -539,13 +563,12 @@ def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name:
 def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[dict], stamp: str, task_id: str,
             commit: str | None) -> None:
     files = _evidence_files(tmp / "out")
+    ids = [f["id"] for f in found]
     for f in found:
-        if f["outcome"] == "not-run":
-            continue
         parts = ("evidence", pid, item, f["id"], stamp)  # as evidence_root
         dest = Path(data_dir).joinpath(*parts)
         for p in files:
-            if not matches(f["id"], str(p.relative_to(tmp / "out"))):
+            if scenario_of(ids, str(p.relative_to(tmp / "out"))) != f["id"]:
                 continue
             vp = viewport_of(f"{p.parent.name}/{p.name}")  # file name and its folder only
             name, n = (f"{vp}--{p.name}" if vp and not p.name.startswith(f"{vp}--") else p.name), 1
