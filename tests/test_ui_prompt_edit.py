@@ -21,8 +21,8 @@ from tests.waiting import until
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 SIZES = [{"width": 390, "height": 844}, {"width": 1280, "height": 900}]
 ROLE_FILE = ".moshpit/roles/backend-dev.md"
-# The editor's one GET of a prompt view (ui/src/api.ts promptPath). The `/preview` POST and the save PUT end in
-# another segment, so this matches the view alone; the role and the agent kind are both the editor's first answer.
+# The editor's one GET of a prompt view (ui/src/api.ts promptPath). The `/preview` POST ends in another segment.
+# The save PUT has this same path, but none is sent while the editor opens.
 PROMPT_VIEW = re.compile(r"/v1/projects/demo/prompts/(role|agent)/[^/?]+$")
 
 
