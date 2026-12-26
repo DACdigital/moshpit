@@ -336,16 +336,26 @@ def test_a_question_on_the_po_gate_goes_to_the_human_too(world):
 # gates that are not questions ------------------------------------------------------------------
 
 @pytest.mark.parametrize("gate", ["merge", "spec", "risky", "role", "budget"])
-def test_a_gate_that_is_not_a_question_stays_with_the_lead(world, gate):
-    """The timeout is for questions the lead has to answer. A merge, spec, risky or role gate the lead has not decided
-    is not a question: the scan leaves it with the lead, however long it waits, and does not tell the human the lead
-    did not answer. Dropping the gate filter from the scan hands all of these to the human."""
+def test_a_gate_that_is_not_a_question_stays_with_the_lead_of_a_supervised_project(world, gate):
+    """There the timeout is for questions only: it does not hand the other gates to the human, however long they
+    wait."""
     a = world.gate(gate)
     assert (a["mode"], a["status"]) == ("lead", "open")  # the control: the row really waits for the lead
+    world.conn.execute("UPDATE project SET autonomy = 'supervised'")
+    world.conn.commit()
     world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN * 3)
     assert world.lead.escalate_unanswered() == []
     row = world.row(a["id"])
     assert row["mode"] == "lead" and not row["escalated"] and not row["payload"].get("human_reason")
+
+
+@pytest.mark.parametrize("gate", ["merge", "spec", "risky", "role", "budget"])
+def test_every_gate_of_an_autonomous_project_has_the_timeout(world, gate):
+    a = world.gate(gate)
+    assert (a["mode"], a["status"]) == ("lead", "open")
+    world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
+    assert world.lead.escalate_unanswered() == [a["id"]]
+    assert world.row(a["id"])["status"] == "open"  # nothing is decided for anyone
 
 
 # the restart ----------------------------------------------------------------------------------
