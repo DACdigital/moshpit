@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow import acceptance
+from moshpit.flow import acceptance, service
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
 
@@ -792,7 +792,8 @@ def run_cases(tmp_path, ids, cases, **spec):
     (["login", "login-fails"], "test_login_fails", "login-fails"),
     (["S1", "S2"], "test_s2_x[test_s1]", "S2"),
     (["S1", "S2"], "test_total[test_s1]", None),
-], ids=["a longer id", "a longer word id", "an id in the parameter", "an id only in the parameter"])
+    (["S1", "S2"], "test_s2_follows_test_s1", "S2"),
+], ids=["a longer id", "a longer word id", "an id in the parameter", "an id only in the parameter", "two ids in a name"])
 def test_one_test_counts_for_one_scenario(tmp_path, ids, name, passed):
     out, outcomes = run_cases(tmp_path, ids, {name: False})
     assert not out["ok"] and outcomes == {i: "pass" if i == passed else "fail" for i in ids}
@@ -815,3 +816,33 @@ def test_a_run_that_did_not_run_a_scenario_replaces_the_old_pass_on_the_page(tmp
         run_cases(tmp_path, ["S1"], {"test_s1": skipped})
     view = acceptance.scenario_view(tmp_path / "data", "p", "R-1", {"id": "S1"})
     assert view["status"] == "not-run" and view["message"]
+
+
+def test_evidence_in_a_path_that_names_two_scenarios_goes_to_the_test_not_to_the_file(tmp_path):
+    ids, path = ["S1", "S2", "S2-1"], "tests-acceptance-r-1-test-s1-py-test-s2-adds-chromium-phone/trace.zip"
+    write = ("import os, sys; out = sys.argv[1] + '/' + " + repr(path) + "; os.makedirs(os.path.dirname(out));"
+             " open(out, 'w').write('x'); open(sys.argv[2], 'w').write('<testsuite/>')")
+    acceptance.run({}, {"item": "R-1", "pid": "p", "scenarios": [{"id": i} for i in ids],
+                        "command": ["python3", "-c", write, "{evidence}", "{results}"]},
+                   tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    held = {i: len(acceptance.scenario_view(tmp_path / "data", "p", "R-1", {"id": i})["evidence"]["trace"]) for i in ids}
+    assert held == {"S1": 0, "S2": 1, "S2-1": 0}
+
+
+@pytest.mark.parametrize("cases,at_fault", [
+    ({"test_s1": True}, "the tests"),
+    ({"test_s1[phone]": False}, "the tests"),
+    ({"test_other": False}, "the tests"),
+    ({}, "the tests"),
+    ({"test_s1[phone]": "fail", "test_s1[desktop]": False}, "the feature"),
+], ids=["skipped", "a viewport missing", "no test of the scenario", "no test case", "a test failed"])
+def test_the_builder_is_told_to_fix_the_feature_only_when_a_test_of_it_failed(tmp_path, cases, at_fault):
+    tags = {True: "<skipped/>", "fail": '<failure message="boom"/>', False: ""}
+    body = "".join(f'<testcase name="{n}">{tags[how]}</testcase>' for n, how in cases.items())
+    write = f"import sys; open(sys.argv[1], 'w').write({f'<testsuite>{body}</testsuite>'!r})"
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": "S1"}], "viewports": ["phone", "desktop"],
+            "command": ["python3", "-c", write, "{results}"]}
+    out = acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    said = service.merge_check_message({"reason": "acceptance_fail", "item": "R-1", "scenarios": out["scenarios"]}, "main")
+    assert ("fix the feature" in said) == (at_fault == "the feature")
+    assert ("waive the acceptance" in said) == (at_fault == "the tests")

@@ -176,12 +176,19 @@ def matches(scenario_id: str, text: str) -> bool:
     return bool(re.search(rf"(?<![a-z0-9])test_{re.escape(norm(scenario_id))}(?![a-z0-9])", norm(text)))
 
 
-def scenario_of(ids: list[str], text: str) -> str | None:
-    """The one scenario a test name or an evidence path counts for: of the ids it names, the one named first, and of
-    those the longest (test_s1_2_adds is S1-2, not S1). The [..] part of a test id is not the name."""
+def scenario_of(ids: list[str], text: str, path: bool = False) -> str | None:
+    """The one scenario a test name or an evidence path counts for. A name starts with its test, so the id named first
+    counts; a path may start with the test file, so there the last one does. Of ids named at one place the longest
+    (test_s1_2_adds is S1-2, not S1). The [..] part of a test id is not the name."""
     name = norm(re.sub(r"\[.*\]", "", text))
     named = [i for i in ids if matches(i, name)]
-    return min(named, key=lambda i: (f"_{name}_".find(f"_test_{norm(i)}_"), -len(norm(i))), default=None)
+
+    def rank(i: str) -> tuple[int, int]:
+        at = f"_{name}_".rfind if path else f"_{name}_".find
+        place = at(f"_test_{norm(i)}_")
+        return (place if path else -place), len(norm(i))
+
+    return max(named, key=rank, default=None)
 
 
 def viewports_named(name: str) -> set[str]:
@@ -535,6 +542,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     ids = [sc["id"] for sc in spec["scenarios"]]
     for sc in spec["scenarios"]:
         mine = [c for c in cases if scenario_of(ids, c["name"]) == sc["id"]]
+        untested = False  # it failed without a test of it having run: the builder cannot change the tests
         if problem:
             outcome, msg = "fail", problem
         elif mine:
@@ -548,16 +556,17 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
                 if viewport_of(bad["name"]):
                     msg = f"[{viewport_of(bad['name'])}] {msg}"
             elif skipped:
-                outcome, msg = "not-run", f"{skipped} of its {len(mine)} tests were skipped"
+                outcome, msg = "not-run", f"tests skipped: {skipped} of {len(mine)}"
             elif missing:
                 outcome, msg = "not-run", f"no test result at: {', '.join(missing)}"
         elif cases:
-            outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
+            outcome, msg, untested = "fail", f"no test named test_{norm(sc['id'])} found", True
         elif code == 0:  # no result says nothing ran: never a pass
-            outcome, msg = "fail", f"no test result for test_{norm(sc['id'])}: the command must write JUnit XML to {{results}}"
+            outcome, untested = "fail", True
+            msg = f"no test result for test_{norm(sc['id'])}: the command must write JUnit XML to {{results}}"
         else:
             outcome, msg = "fail", "the acceptance command failed" + ("" if code is None else f" (exit {code})")
-        found.append({"id": sc["id"], "outcome": outcome, "message": msg})
+        found.append({"id": sc["id"], "outcome": outcome, "message": msg, **({"untested": True} if untested else {})})
     ok = code == 0 and not problem and all(f["outcome"] == "pass" for f in found)
     try:
         Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the evidence writes
@@ -623,7 +632,7 @@ def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[di
         parts = ("evidence", pid, item, f["id"], stamp)  # as evidence_root
         dest = Path(data_dir).joinpath(*parts)
         for p in files:
-            if scenario_of(ids, str(p.relative_to(tmp / "out"))) != f["id"]:
+            if scenario_of(ids, str(p.relative_to(tmp / "out")), path=True) != f["id"]:
                 continue
             vp = viewport_of(f"{p.parent.name}/{p.name}")  # file name and its folder only
             name, n = (f"{vp}--{p.name}" if vp and not p.name.startswith(f"{vp}--") else p.name), 1
