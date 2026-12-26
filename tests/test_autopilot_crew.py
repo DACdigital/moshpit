@@ -6,6 +6,7 @@ import threading
 
 import pytest
 
+from moshpit.flow.service import FlowService
 from moshpit.flow import autopilot
 from tests.flow_env import ARCH, _analyst_script, _lead_script
 from tests.test_autopilot_discovery import (advance, autonomous, flow, gates, gave_up, nothing_on_its_way,  # noqa: F401
@@ -20,6 +21,16 @@ def marked_ready(f):
 
 async def silent(client, text, tools):
     pass
+
+
+async def no_step(self, pid):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def only_the_tests_steps(monkeypatch):
+    """Only the test's own advance() calls: moshpit's callers (turn end, run end, tick) are tested in the callers file."""
+    monkeypatch.setattr(FlowService, "_advance", no_step)
 
 
 @pytest.fixture
@@ -252,6 +263,7 @@ def test_without_the_flow_nobody_is_reminded(flow, monkeypatch, off):
     if off == "supervised":
         switch_on(monkeypatch)
     else:
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
         autonomous(f)
     f.ok(f.post("/discovery/messages", {"text": "A tiny add function."}), 202)
     f.until(lambda: marked_ready(f), "architect ready")
