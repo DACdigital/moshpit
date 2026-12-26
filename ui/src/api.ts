@@ -133,6 +133,19 @@ export interface CompareRow {
   stuck: number; cost_usd: number; cost_per_done_usd: number | null; median_run_min: number | null
 }
 export interface Compare { role: string; roles: string[]; agents: CompareRow[] }
+export type TimePeriod = '24h' | '7d' | '30d' | 'all'
+export interface TimeFigures {
+  kinds: Record<string, number>; by_work: Record<string, number>; run_seconds: number; agent_seconds: number
+  tasks_done: number; median_task_seconds: number | null
+}
+export interface TimeStats {
+  running: number; roles: string[]; crew: TimeFigures
+  agents: (TimeFigures & {
+    agent_id: string; name: string | null; role_id: string | null; reviewed_tasks: number
+    review_rounds: number | null; first_pass: number | null; tokens_in: number | null; tokens_out: number | null
+  })[]
+  previous: { crew: TimeFigures } | null
+}
 export interface Task { id: string; title: string; status: string; agent_id?: string | null; role_id?: string | null; phase_id: string }
 
 export interface Approval {
@@ -311,6 +324,7 @@ export const api = {
   audit: (pid: string, cursor?: number | null, limit = 100) =>
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
+  time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
   usageRoles: (pid: string, since?: string) => get<RoleUsage>(`${P(pid)}/usage/roles${q({ since })}`),

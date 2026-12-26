@@ -50,6 +50,7 @@ from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
+from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
 from moshpit.workers.claude import sandbox_status, stage_wrapper
@@ -368,6 +369,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(command_router)
     app.include_router(prompt_router)
     install_compare_routes(app)
+    install_time_routes(app)
     install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)

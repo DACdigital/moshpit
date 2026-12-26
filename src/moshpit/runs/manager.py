@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import agent_counts, audit, commands, db, gitsafe, models, sandbox, seats, stops, userconfig
+from moshpit import agent_counts, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
@@ -2668,6 +2668,10 @@ class RunManager:
                     on_end()
                 except Exception:  # the run has ended; a failing hook must not undo that
                     log.exception("run end hook failed after %s", live.run_id)
+        try:  # last, so the flow's hooks do not wait for it; every recovered call is in by now
+            await asyncio.to_thread(self._store_time, live.project_id, live.run_id)
+        except Exception as ex:  # the first read fills it in
+            print(f"moshpit: time split of {live.run_id} not stored: {type(ex).__name__}: {ex}", file=sys.stderr)
 
     async def _finish_steps(self, live: _Live) -> None:
         reason = live.exit_reason or "completed"
@@ -2738,6 +2742,11 @@ class RunManager:
             self._lead_gone(live.project_id, stopped=reason == "stopped")
         self._finishing.discard((live.project_id, live.run_id))  # before other runs start: that can take a minute
         await self._drain()
+
+    def _store_time(self, pid: str, run_id: str) -> None:
+        """For a thread: a long run takes seconds to split."""
+        with self._db() as c:
+            run_time_store.store(c, pid, run_id)
 
     async def _stick_failed_start(self, live: _Live) -> None:
         """The run crashed before its first event: its task leaves building (see `_stick_task`)."""

@@ -588,3 +588,13 @@ CREATE TABLE IF NOT EXISTS team_finding (
   merged_into TEXT,
   PRIMARY KEY (project_id, id)
 );
+
+-- Time statistics (schema 37): how each ended run split its time, as whole seconds since 1970. Only times and kinds.
+CREATE TABLE IF NOT EXISTS run_time (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  run_id TEXT NOT NULL,
+  started INTEGER NOT NULL,
+  ended INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  PRIMARY KEY (project_id, run_id, started)
+);
