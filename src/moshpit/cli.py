@@ -244,9 +244,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         import uvicorn
 
-        from moshpit.api import create_app
+        from moshpit.api import create_app, default_ui_dist
 
-        uvicorn.run(create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True), host=HOST, port=args.port)
+        app = create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True)
+        if not ((dist := default_ui_dist()) / "index.html").is_file():  # the same look as create_app's: no page is served
+            print(f"UI not built: {dist} has no index.html, so there are no web pages. In the moshpit folder run "
+                  "(cd ui && npm install && npm run build), then start moshpit again.", file=sys.stderr)
+        uvicorn.run(app, host=HOST, port=args.port)
         return 0
     repo = args.repo.expanduser().resolve()
     path = args.db or db.default_db_path()

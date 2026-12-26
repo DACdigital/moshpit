@@ -157,6 +157,19 @@ def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | No
     return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
 
 
+SUPERVISED_NOTE = "No pull requests in supervised mode. Switch to autonomous on the Gates page."
+
+
+def _pr_note(project: dict, data_dir: Path | str | None, pid: str) -> str | None:
+    """The note of a supervised project that is set up for pull requests: it opens none. An unreadable
+    integrations.yaml adds no note here, as in `_push_note`."""
+    try:
+        ready = all(integrations_config.section(data_dir, pid, name) for name in ("push", "forge"))
+    except ConfigError:
+        return None
+    return SUPERVISED_NOTE if ready and project["autonomy"] == "supervised" else None
+
+
 LFS_NOTE = "This project uses git-lfs, and moshpit does not push such a project: push it yourself."
 
 
@@ -186,6 +199,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["review_note"] = review_post.review_note(conn, pid, data_dir)  # read only: last audit row, and no note without a forge section
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
+    p["pr_note"] = _pr_note(p, data_dir, pid)
     p["lfs_note"] = _lfs_note(p)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]

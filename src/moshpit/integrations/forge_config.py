@@ -196,6 +196,8 @@ def _check(section, push, data_dir: Path | None) -> tuple[ForgeConfig | None, bo
     if not _OWNER_REPO.fullmatch(parts[1]):
         return None, False, "the repository in push.remote must be owner/repo, each part of A-Z, a-z, 0-9, _, . and -"
     name = section.get("token")
+    if name is None:
+        return None, False, f"{where}.token is missing: the name of the token file"
     if not isinstance(name, str) or not _TOKEN_NAME.fullmatch(name):
         return None, False, f"{where}.token name must be 1 to 64 characters of a-z, 0-9, _ and -"
     try:

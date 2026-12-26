@@ -205,7 +205,9 @@ def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
         return out
     if not mode.on:
         why = mode.reason
-        if mode.code in ("absent", "not_approved"):
+        if mode.code == "not_approved":
+            why = f"Missing: approved: {{by, at}} in the forge section of {config.FILE}."
+        elif mode.code == "absent":
             why = (f"Missing: a forge section in {config.FILE} with kind: github, host: github.com, the name of a token "
                    "file and approved: {by, at}.")
         return [*out, {"id": "", "title": "Pull requests are not opened yet", "text": why}]
