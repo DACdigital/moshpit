@@ -270,7 +270,7 @@ def discovery_messages(pid: str, request: Request, c: sqlite3.Connection = Conn)
 
 @router.post("/discovery/messages", status_code=202, dependencies=PERSON)
 async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
-    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces)
+    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces, person=True)
 
 
 @router.get("/discovery/checks")
