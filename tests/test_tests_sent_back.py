@@ -7,7 +7,7 @@ import shutil
 
 import pytest
 
-from moshpit.flow import next_action
+from moshpit.flow import acceptance, next_action
 from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.test_acceptance import acc, approve_all, to_scenario_gate, waive  # noqa: F401 - acc is a fixture
 from tests.test_judged_together import OUTCOMES, PASSING, both_in_review, folder_of, gate_of, merged, reviewed
@@ -130,12 +130,29 @@ def test_after_three_send_backs_of_the_tests_a_person_decides(f):
     assert statuses(f) == ("review", "building")  # the person's retry started the count again
 
 
-def test_the_open_gate_of_the_code_is_withdrawn_when_the_tests_go_back(f):
+@pytest.mark.parametrize("how", ["sent back", "stuck"])
+def test_the_open_gate_of_the_code_is_withdrawn_when_the_tests_leave_review(f, how):
     both_in_review(f)
     gate = gate_of(f)
-    f.c.portal.call(f.c.app.state.flow._send_back, "demo", "T-2", "changes")
+    flow = f.c.app.state.flow
+    if how == "stuck":
+        f.c.portal.call(flow.review_step_failed, "demo", "T-2", "REVIEW_ROUNDS", "too many rounds")
+    else:
+        f.c.portal.call(flow._send_back, "demo", "T-2", "changes")
     assert not f.approvals("merge")
     assert [a["id"] for a in f.approvals("merge", "withdrawn")] == [gate["id"]]
+
+
+def test_two_code_tasks_that_find_the_same_fault_send_the_tests_back_once(f, monkeypatch):
+    both_in_review(f, UNTESTED)
+    look = acceptance.is_test_task
+
+    def other_one_first(c, project, task):  # between the look at the task and the send-back
+        change(f, "UPDATE task SET status = 'building' WHERE id = 'T-2'")
+        return look(c, project, task)
+    monkeypatch.setattr(acceptance, "is_test_task", other_one_first)
+    assert f.c.portal.call(f.c.app.state.flow._send_back, "demo", "T-2", "x") == "unchanged"
+    assert not f.sent
 
 
 @pytest.mark.parametrize("why", ["scenario", "test command"])
@@ -153,6 +170,9 @@ def test_a_test_task_that_conflicts_with_main_goes_back_to_merge_it(f):
     both_in_review(f)
     assert merged(f, gate_of(f))["outcome"] == "merged"
     spoil(f, "conflict")
+    for n in range(3):  # its red merge checks do not use up its send-backs
+        change(f, "INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, log_ref, ran_at)"
+               " VALUES ('demo', ?, 'T-2', 'tests', '', '', 'fail', '', '')", f"red-{n}")
     ask(f, "T-2")
     assert f.task("T-2")["status"] == "building" and "git merge main" in f.sent[0][1]
 
