@@ -20,6 +20,13 @@ def test_a_file_from_before_that_is_closed_in_the_block_does_not_fail(two_files)
         os.close(old)
 
 
+def test_a_file_from_before_that_is_deleted_in_the_block_does_not_fail(two_files):
+    old = os.open(two_files[0], os.O_RDONLY)
+    with nothing_new_left_open():
+        two_files[0].unlink()
+    os.close(old)
+
+
 def test_a_file_opened_and_closed_in_the_block_does_not_fail(two_files):
     with nothing_new_left_open():
         os.close(os.open(two_files[1], os.O_RDONLY))

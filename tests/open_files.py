@@ -6,19 +6,21 @@ import os
 from collections.abc import Iterator
 
 
-def open_files() -> dict[int, str]:
-    """Every open descriptor of this process, with what it points to."""
+def open_files() -> dict[int, tuple[tuple[int, int], str]]:
+    """Every open descriptor of this process: the identity of what it holds (device, inode) and a text for a message."""
     found = {}
     for name in os.listdir("/proc/self/fd"):
-        with contextlib.suppress(FileNotFoundError):  # the descriptor of this listing
-            found[int(name)] = os.readlink(f"/proc/self/fd/{name}")
+        with contextlib.suppress(OSError):  # closed since the listing: the listing's own descriptor, for one
+            held = os.fstat(int(name))
+            found[int(name)] = ((held.st_dev, held.st_ino), os.readlink(f"/proc/self/fd/{name}"))
     return found
 
 
 @contextlib.contextmanager
 def nothing_new_left_open() -> Iterator[None]:
-    """Fail when a descriptor is open after the block that was not before it, or points somewhere else now."""
-    before = open_files()
+    """Fail when a descriptor is open after the block that was not before it, or holds something else now. The text
+    is not compared: it changes when the file is deleted."""
+    before = {fd: identity for fd, (identity, _) in open_files().items()}
     yield
-    left = [f"{fd} -> {target}" for fd, target in sorted(open_files().items()) if before.get(fd) != target]
+    left = [f"{fd} -> {text}" for fd, (identity, text) in sorted(open_files().items()) if before.get(fd) != identity]
     assert not left, f"left open: {', '.join(left)}"
