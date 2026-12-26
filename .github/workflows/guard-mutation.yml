@@ -114,10 +114,11 @@ jobs:
           PART: ${{ matrix.part }}
           PARTS: ${{ needs.pick.outputs.of }}
         run: |
+          set -o pipefail  # the tool's exit code, not tee's
           status=0
-          uv run python -m tools.guard_mutation --base "origin/$BASE_REF" --pr "$PR_NUMBER" \
-            --part "$PART/$PARTS" --max-mutants 50 --max-seconds 1500 > "$RUNNER_TEMP/guard.txt" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/guard.txt"
+          # -u and tee: each line is in the log as soon as it is written, so a cancelled or cut part shows how far it got
+          uv run python -u -m tools.guard_mutation --base "origin/$BASE_REF" --pr "$PR_NUMBER" \
+            --part "$PART/$PARTS" --max-mutants 50 --max-seconds 1500 2>&1 | tee "$RUNNER_TEMP/guard.txt" || status=$?
           {
             printf '## Guard mutation, part %s of %s\n\n```\n' "$PART" "$PARTS"
             grep '^guard-mutation' "$RUNNER_TEMP/guard.txt" || echo "no report: see the job log"
