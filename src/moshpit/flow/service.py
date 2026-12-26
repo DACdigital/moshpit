@@ -1176,6 +1176,7 @@ class FlowService:
             "design_gate": ("the design gate", "It waits for the person to approve the design or ask for changes; a"
                                                " gate rule that refuses it must change first."),
             "planning": ("the planning", "It waits for the person's start."),
+            "spec_review": ("the specs", "They wait for the person to approve them, send them back or start planning."),
         }[step]
 
         async def tell() -> None:
@@ -1551,6 +1552,9 @@ class FlowService:
                 prompt += [f"- {t['id']} item {t['item_id'] or '-'} [{t['status']}, {t['role_id']}] {t['title']}; owns "
                            f"{', '.join(json.loads(t['owns'] or '[]')) or '-'}; "
                            f"{(t['description'] or '').split(chr(10))[0][:200]}" for t in current]
+            if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and (back := approvals.sent_back_notes(c, pid)):
+                prompt += ["", "These specs were sent back. Change each only as its note asks:"]
+                prompt += [f"- {item}: {why}" for item, why in back]
             prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
                        "not. An item left out is refused unless its id is in plan.remove."]
             if not current and (asked := self._asked_and_open(c, pid)):  # answered ones are among the decisions
@@ -2917,6 +2921,13 @@ class FlowService:
             item = tasks.get(c, pid, a["task_id"])["item_id"]
         if not item:
             return {}
+        if autopilot.AUTOPILOT and self.project(c, pid)["autonomy"] == "autonomous" and autopilot.specs_rejected_out(c, pid):
+            rounds, of_newest, spec, last = approvals.lead_spec_rounds(c, pid)
+            if rounds == autopilot.SPEC_ROUNDS and of_newest == 1:  # once: with the first reject of the last round
+                back = ", ".join(approvals.specs_sent_back(c, pid))
+                self._later(self._stop_spec_rounds, pid,
+                            f"the lead sent the spec of {spec} back {rounds} times ({last}); still sent back: {back}")
+            return {}
         note = (a["decision_note"] or "").strip() or "No note given. Ask the PO with moshpit_ask what to change."
         text = (f"{self._who(a)} rejected the spec of {item} ({a['id']}). The note:\n\n{note}\n\nWrite the plan again with "
                 f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks. Send the whole "
@@ -2924,6 +2935,9 @@ class FlowService:
                 f"roadmap, and an item left out is refused.")
         self._later(self._to_planner, pid, text)
         return {"sent_to_planner": item}
+
+    async def _stop_spec_rounds(self, pid: str, reason: str) -> None:
+        autopilot.give_up(self, pid, "spec_review", reason, 0)
 
     async def _to_planner(self, pid: str, text: str) -> None:
         """Keep a note or an answer for the planner, then try to deliver it. It stays in the database until a planner
@@ -2953,6 +2967,7 @@ class FlowService:
                     return
                 self._note_starts.pop(pid, None)
                 self._move_notes(pid, waiting, None)
+                self._record_notes_given(pid, run)
                 return
             with self.conn() as c:
                 planners = {r["id"] for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'planner'",
@@ -2961,8 +2976,9 @@ class FlowService:
                 return  # one planner is on its way: it gets the notes at its turn end
             if autopilot.AUTOPILOT:
                 with self.conn() as c:
-                    if self.project(c, pid)["autonomy"] == "autonomous" and not autopilot.planned(c, pid) \
-                            and autopilot.gave_up(c, pid, "planning"):
+                    if self.project(c, pid)["autonomy"] == "autonomous" and (
+                            autopilot.specs_rejected_out(c, pid)  # the lead used up its rejects
+                            or not autopilot.planned(c, pid) and autopilot.gave_up(c, pid, "planning")):
                         return  # no planner starts until a person decides
             try:
                 started = await self.start_planning(pid, note=text)  # the full context, not only the note
@@ -2975,7 +2991,25 @@ class FlowService:
                         c.commit()
                 return
             self._move_notes(pid, waiting, started["id"])
+            self._record_notes_given(pid, started["id"])
             self._waiting_notes(pid)  # a run that started at once has them now
+
+    def _record_notes_given(self, pid: str, run_id: str) -> None:
+        with self.conn() as c:
+            audit.record(c, pid, "gave planner the notes", "run", run_id, {}, actor_type="moshpit", actor_id="moshpit")
+            c.commit()
+
+    async def replan_unchanged(self, pid: str, items: list[str]) -> None:
+        """Ask the planner again for the rejected specs it left as they were."""
+        with self.conn() as c:
+            gates = c.execute("SELECT json_extract(payload, '$.item_id') item, decision_note, decider_kind, decided_by"
+                              " FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'rejected' ORDER BY"
+                              " rowid", (pid,))
+            newest = {r["item"]: dict(r) for r in gates}
+        await self._to_planner(pid, "\n\n".join(
+            f"{self._who(newest[i])} rejected the spec of {i}, and it is still unchanged. The note:\n\n"
+            f"{newest[i]['decision_note'] or 'No note given.'}\n\nChange {i} only as the note asks and send the whole "
+            "plan with moshpit_plan_write." for i in items))
 
     def _waiting_notes(self, pid: str) -> list[list[str]]:
         """The kept notes no planner has yet, oldest first. Drops those whose run has started."""
