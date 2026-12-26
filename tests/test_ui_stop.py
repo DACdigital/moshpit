@@ -20,7 +20,7 @@ from tests.ui_routes import close_page
 from tests.ui_server import serve
 from tests.waiting import until
 
-BACKOFF_S = 3.0  # longer than it takes to press the button
+BACKOFF_S = 3.0  # the restart waits this long after the lead fails before it checks for a stop
 STOPPED = "Nothing starts until you start the lead."
 
 
@@ -75,6 +75,13 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         finally:
             conn.close()
 
+    def lead_failed() -> bool:
+        conn = db.connect(e.db_path)
+        try:
+            return bool(conn.execute("SELECT 1 FROM run WHERE project_id = 'demo' AND status = 'failed'").fetchone())
+        finally:
+            conn.close()
+
     def limit(n: int) -> None:
         e.conn.execute("UPDATE project SET max_parallel_agents = ? WHERE id = 'demo'", (n,))
         e.conn.commit()
@@ -85,11 +92,12 @@ def test_kill_the_amps_leaves_nothing_to_start(browser, server, tmp_path):  # no
         for agent, task in (("A-05", one), ("A-06", two)):
             assert page.request.post(f"{base}/v1/projects/demo/runs", data={"agent_id": agent, "task_id": task}).ok
         limit(1)  # the crashed lead frees no slot: the second run stays queued
-        crash.set()
-        until(lambda: statuses() == ["failed", "queued", "running"], "a failed lead, a live and a queued run",
+        until(lambda: statuses() == ["queued", "running", "running"], "a live lead, a live run and a queued run",
               observe=statuses)
-        page.goto(f"{base}/#/p/demo")
-        page.get_by_role("button", name="Kill the amps").click()
+        page.goto(f"{base}/#/p/demo")  # load the page and open the confirmation before the crash: the restart's
+        page.get_by_role("button", name="Kill the amps").click()  # backoff must not pay for the slow UI work
+        crash.set()  # from here the clock runs: confirm the lead failed, then press the button
+        until(lead_failed, "the lead failed and the restart waits out its backoff")
         page.get_by_role("button", name="Stop all runs").click()
         banner.wait_for()
         page.screenshot(path=str(tmp_path / "stopped.png"))
