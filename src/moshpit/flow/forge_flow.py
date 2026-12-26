@@ -94,10 +94,11 @@ def ensure_pr(conn: sqlite3.Connection, project: dict, task: dict, *, runner=for
     return out
 
 
-def _wanted(conn: sqlite3.Connection, project: dict) -> forge_config.ForgeMode | None:
-    """The forge mode of a project whose pushed tasks get a pull request: autonomous mode, the push on, GitHub. Else None."""
+def _wanted(conn: sqlite3.Connection, project: dict, *, if_autonomous: bool = False) -> forge_config.ForgeMode | None:
+    """The forge mode of a project whose pushed tasks get a pull request: autonomous mode, the push on, GitHub. Else None.
+    `if_autonomous`: what it would be in autonomous mode, only for a text."""
     pid = project["id"]
-    if not task_push.is_on(conn, pid):
+    if not task_push.is_on(conn, pid, if_autonomous=if_autonomous):
         return None
     push = config.section(config.data_dir_of(conn), pid, "push") or {}
     if (forge_config.split_remote(str(push.get("remote") or "")) or ("",))[0] != "github.com":
@@ -194,6 +195,18 @@ def _still_draft(conn: sqlite3.Connection, pid: str, task: dict, last: dict, pus
     if _gate_commit(conn, pid, task["id"]) in (None, pushed):
         return ""
     return f"The pull request is still a draft: the commit at the merge gate is not on GitHub yet. {READY_AGAIN}"
+
+
+SUPERVISED_NOTE = "No pull requests in supervised mode. Switch to autonomous on the Gates page."
+
+
+def supervised_note(conn: sqlite3.Connection, project: dict) -> str | None:
+    """For the project page: a supervised project opens no pull request, though its settings are complete and
+    autonomous mode would open them. None where the switch alone would not change that."""
+    if project["autonomy"] != "supervised":
+        return None
+    mode = _wanted(conn, project, if_autonomous=True)
+    return SUPERVISED_NOTE if mode and mode.on else None
 
 
 def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
