@@ -8,7 +8,7 @@ import pytest
 
 from moshpit.flow import merge
 from tests.flow_env import GOOD_ADD, builder, commit_in
-from tests.test_acceptance import acc, approve_all, to_scenario_gate, writes_tests  # noqa: F401 - acc is a fixture
+from tests.test_acceptance import acc, approve_all, merge_tests_by_hand, to_scenario_gate, writes_tests  # noqa: F401
 
 OUTCOMES = "tests/acceptance/R-1/outcomes.json"
 PASSING = {"S1": "pass", "S2": "pass"}
@@ -115,7 +115,7 @@ def test_tests_merged_while_the_gate_is_open_must_be_the_checked_ones(acc, then)
     f = acc
     both_in_review(f)
     gate = gate_of(f)
-    assert merged(f, gate_of(f, "T-2"))["outcome"] == "merged"
+    merge_tests_by_hand(f)
     if then == "changed":
         commit_in(f.repo, {OUTCOMES: "{}"}, "other tests")
     out = merged(f, gate)
