@@ -3,7 +3,8 @@ it is a person's. It is never denied without an approval (nobody could merge it)
 
 import pytest
 
-from moshpit import db
+from moshpit import audit, db
+from moshpit.flow import po
 from moshpit.gates import approvals, autonomy
 from moshpit.gates.errors import GateError
 from tests.test_approvals import bus, pid, set_rules  # noqa: F401  (pid and bus are fixtures)
@@ -62,3 +63,13 @@ def test_the_lead_is_refused_also_on_a_row_that_says_lead(conn, pid, bus, payloa
 def test_a_deny_rule_still_denies_it(conn, pid, bus):
     res, _ = _own_merge(conn, bus, pid, {}, "autonomous", [("merge", "deny", None, None)])
     assert res.outcome == "denied" and res.approval is None
+
+
+def test_a_recorded_decision_does_not_answer_it(conn, pid, bus):
+    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
+    d = po.add(conn, project, "Merge T-1?", "Yes", kind="gate", by="human", covers="merge T-1")
+    audit.record(conn, pid, "recorded decision", "decision", d["id"], {"covers": d["covers"]},
+                 actor_type="human", actor_id="po")  # only a cover with this row counts
+    conn.commit()
+    res, _ = _own_merge(conn, bus, pid, {}, "autonomous")
+    assert res.approval and (res.approval["mode"], res.approval["status"]) == ("human", "open")
