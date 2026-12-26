@@ -293,7 +293,7 @@ def test_the_card_says_the_lead_is_deciding_the_specs(world, monkeypatch):
 def test_the_server_tells_the_lead_at_start_and_its_ticker_reminds(world):
     aid = world.gate("spec")["id"]
     world.lead = LeadAgent(lambda: world.runs, world.db_path, world.bus, clock=world.clock, auto_start=True,
-                           tick_s=0.01)
+                           sleep=world.passing)
 
     async def go():
         world.minutes_after(5)
@@ -302,7 +302,6 @@ def test_the_server_tells_the_lead_at_start_and_its_ticker_reminds(world):
             if world.runs.sent:
                 break
             await asyncio.sleep(0.01)
-        world.minutes_after(10)
         for _ in range(500):
             if len(world.runs.sent) >= 2:
                 break
