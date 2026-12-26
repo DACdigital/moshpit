@@ -58,6 +58,8 @@ KNOWN_FIX_CODES = frozenset(REVIEW_FIXES) | {"NO_TEST_COMMAND"}  # NO_TEST_COMMA
 PUSH_STOP_S = 10  # how long a stop of the server waits for its pushes to end
 PO_RESTARTS = 3  # restarts of a po-agent that ended without writing scenarios
 PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
+# background steps that bring Discovery something: while one is there, nothing is reported missing
+ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
@@ -150,7 +152,10 @@ def merge_check_message(m: dict, main: str) -> str:
                 "in project.yaml and that the app starts in a fresh worktree (dependencies installed). A changed command "
                 f"runs only after the operator accepted it under {commands.WHERE}.")
     if m["reason"] == "mobile_fail":
-        return ("the mobile check fails: " + (mobilecheck.summary(m.get("findings") or []) or m.get("message", ""))
+        found, message = mobilecheck.summary(m.get("findings") or []), m.get("message", "")
+        if found and message.startswith("the mobile check timed out"):
+            found = f"{message}. {found}"  # or the worker does not learn that pages were never looked at
+        return ("the mobile check fails: " + (found or message)
                 + ". The app must work on a phone (390x844): no sideways scroll, nothing cut off, touch targets of "
                 "44px or more, text of 12px or more, a meta viewport. Fix the layout.")
     return f"the merge check with {main} could not run"
@@ -198,6 +203,8 @@ class FlowService:
         self._note_starts: dict[str, int] = {}
         self._build_notices: set[tuple[str, str]] = set()  # (project, words) of a Build-start notice being sent
         self.step_locks: dict[str, asyncio.Lock] = {}  # autopilot.lock, per project
+        self._uncounted: dict[str, dict[str, tuple[str, str]]] = {}  # project -> run -> (step, reason): tries not stored yet
+        self.step_error: dict[str, str] = {}  # project -> why its last step failed, for the home card
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
@@ -238,12 +245,20 @@ class FlowService:
         if project["current_phase"] != phase:
             raise GateError(409, "WRONG_PHASE", f"the project is in phase '{project['current_phase']}', not '{phase}'")
 
-    def _spawn(self, coro, step: tuple[str, list] | None = None) -> None:
+    def step_on_way(self, pid: str) -> bool:
+        names = {f"{what} {pid}" for what in ON_WAY}
+        return any(t.get_name() in names and not t.done() for t in self.background)
+
+    def _spawn(self, coro, step: tuple[str, list] | None = None, name: str | None = None) -> None:
         # Decided now: a Kill pressed before the step starts anything refuses it. No run manager: nothing to start.
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         self._loop = asyncio.get_running_loop()
         with audit.approved(None, None):  # work started while a decision is carried out begins without its decider
             t = stops.dated_task(coro, kills)
+        if step:  # a kept step names its project first, too
+            name = f"{step[0]} {step[1][0]}"
+        if name:
+            t.set_name(name)
         self.background.add(t)
         if step:  # first: once `background` is empty, what was refused is stored
             t.add_done_callback(lambda done: self._keep_refused(done, *step))
@@ -352,7 +367,7 @@ class FlowService:
                                  {"error": short_reason(f"{type(e).__name__}: {e}")},
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
-        self._spawn(run())
+        self._spawn(run(), name=f"{what} {pid}")
 
     def _later(self, coro_fn, *args) -> None:
         """Run a coroutine in the background from sync code: the event loop or any thread of the server.
@@ -543,13 +558,13 @@ class FlowService:
             p = self.project(c, pid)
             return self.discovery_prompt(c, p, role) + (f"\n\n{extra}" if extra else "")
 
-    def _chat_send(self, pid: str, role: str, text: str, ref: str) -> None:
+    def _chat_send(self, pid: str, role: str, text: str, ref: str, *, person: bool) -> None:
         """Deliver a chat message in the background. Its ref is held until the manager has it or the send gave up."""
         self._sending.add(ref)
 
         async def send():
             try:
-                await self._deliver(pid, role, text, ref=ref)
+                await self._deliver(pid, role, text, ref=ref, person=person)
             finally:
                 self._sending.discard(ref)
                 if ref not in self.get_mgr().held_refs():  # given up or gone out: the page reads the chat again
@@ -558,7 +573,7 @@ class FlowService:
         self._bg(send(), "send message", pid)
 
     async def _deliver(self, pid: str, role: str, text: str, *, fresh: bool = True,
-                       ref: str | None = None) -> str | None:
+                       ref: str | None = None, person: bool = False) -> str | None:
         """Send text to the live run of a role. The run may be mid-turn: try again shortly. With no live run,
         start one (its first prompt carries the documents) when `fresh` is set. Returns the run id."""
         for _ in range(self.max_tries):
@@ -568,7 +583,7 @@ class FlowService:
                     return None
                 return (await self._start(pid, role, self._fresh_prompt(pid, role, text), ref))["id"]
             try:
-                await self.get_mgr().send_message(pid, run, text, ref=ref)
+                await self.get_mgr().send_message(pid, run, text, ref=ref, person=person)
                 return run
             except RunError as e:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
@@ -577,7 +592,7 @@ class FlowService:
         return None
 
     async def discovery_message(self, pid: str, text: str, to: str | None = None,
-                                replaces: str | None = None) -> dict:
+                                replaces: str | None = None, *, person: bool = False) -> dict:
         """A human chat message for the analyst, the architect or both. The first message starts their runs.
         `replaces` is the chat item this one is sent again for: its "not delivered" marks move here."""
         if to not in (None, "both", *discovery.DOC_OF_ROLE):
@@ -598,7 +613,7 @@ class FlowService:
             running = live[r]
             if running:
                 run_ids[r] = running
-                self._chat_send(pid, r, text, f"{mid}/{r}")
+                self._chat_send(pid, r, text, f"{mid}/{r}", person=person)
                 continue
             try:
                 run_ids[r] = (await self._start(pid, r, prompts[r], f"{mid}/{r}"))["id"]
@@ -942,7 +957,9 @@ class FlowService:
             return f"ok. The verdict is saved. Fix round {n} is open. {line}"
         with self.conn() as c:
             st = discovery.state(c, self.project(c, pid))
-            if auto and discovery.ready_verdict(st):  # the lead decides the gate in autonomous mode: raise it now
+            if autopilot.AUTOPILOT:
+                autopilot.discovery_gate(self, c, pid)
+            elif auto and discovery.ready_verdict(st):  # the lead decides the gate in autonomous mode: raise it now
                 with contextlib.suppress(GateError):
                     self.sign_discovery(c, pid)
             line = self.next_line(c, pid, ("lead",))  # after the gate: the line names who decides it
@@ -987,10 +1004,14 @@ class FlowService:
         reason = discovery.override_reason(st)
         if reason:  # committed with the gate by raise_gate
             audit.record(c, pid, "raised override sign gate", "discovery", pid, {"reason": reason}, actor_id=self.actor)
-        return self._raise_gate(c, pid, "phase", discovery.GATE_TITLE,
-                                payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
-                                         "skipped": skipped,
-                                         **({"override": True, "override_reason": reason} if reason else {})})
+        out = self._raise_gate(c, pid, "phase", discovery.GATE_TITLE,
+                               payload={"phase_id": "discovery", "checks": chk["checks"], "verdict": st["verdict"],
+                                        "skipped": skipped,
+                                        **({"override": True, "override_reason": reason} if reason else {})})
+        if out["outcome"] != "denied":  # the gate is there: a give-up is over
+            autopilot.clear(c, pid, "discovery_gate")
+            c.commit()
+        return out
 
     def send_back_discovery(self, c, pid: str, note: str) -> dict:
         """The PO sends Discovery back to fix: ready, challenge and verdict reset, the note goes to both roles,
@@ -1003,24 +1024,25 @@ class FlowService:
         if not discovery_next.accepts("send_back", discovery.state(c, p)["stage"]):
             raise GateError(409, "NOT_STARTED", "Discovery has not started")
         audit.record(c, pid, "sent back discovery", "discovery", pid, {"note": note[:2000]}, actor_id=self.actor)
+        autopilot.clear(c, pid, "discovery_gate")
         gate = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open'"
                          " AND json_extract(payload, '$.phase_id') = 'discovery'", (pid,)).fetchone()
         if gate:  # it stays open, and there is no ready verdict behind it any more
             approvals.show_verdict(c, pid, gate["id"], None, "no verdict yet")
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)  # commits all
-        self._later(self._reject_notice, pid, note)
+        self._later(self._reject_notice, pid, note, "The human", True)
         return {"discovery": "back to working"}
 
-    async def _reject_notice(self, pid: str, note: str | None, who: str = "The human") -> None:
+    async def _reject_notice(self, pid: str, note: str | None, who: str = "The human", person: bool = False) -> None:
         text = (f"{who} sent Discovery back to fix."
                 + (f" Note: {note}" if note else "") +
                 " Update your document, then call moshpit_discovery_ready again. The challenge round runs again"
                 " when both documents are ready.")
         with self.conn() as c:
             text += " " + self.next_line(c, pid, tuple(discovery.DOC_OF_ROLE))  # both get this note now
-        for role in discovery.DOC_OF_ROLE:
-            await self._deliver(pid, role, text)
+        for role in discovery.DOC_OF_ROLE:  # a person's own goes on after a turn they cut, the lead's does not
+            await self._deliver(pid, role, text, person=person)
 
     def discovery_rejected(self, c, a: dict) -> dict:
         p = self.project(c, a["project_id"])
@@ -1031,7 +1053,7 @@ class FlowService:
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
         who = self._who(a, "The human")
-        self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who)
+        self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who, a.get("decider_kind") == "human")
         return {"discovery": "back to working"}
 
     # Design ----------------------------------------------------------------------------------
@@ -1090,6 +1112,7 @@ class FlowService:
     def _note_design_start(self, pid: str) -> None:
         if not stops.asked():
             return
+        self._uncounted.pop(pid, None)  # the tries count anew
         with self.conn() as c:
             autopilot.person_started_design(c, pid, self.actor)
             c.commit()
@@ -1097,6 +1120,7 @@ class FlowService:
     def tell_lead_gave_up(self, pid: str, step: str, reason: str) -> None:
         """The one notice to the lead that moshpit stopped trying a step of the autonomous flow."""
         what, waits = {
+            "discovery_gate": ("the Discovery gate", "It waits for the person to send Discovery back or to sign."),
             "design": ("the design", "It waits for the person's start."),
             "design_gate": ("the design gate", "It waits for the person to approve the design or ask for changes; a"
                                                " gate rule that refuses it must change first."),
@@ -1122,10 +1146,10 @@ class FlowService:
                 design.record_finished(c, pid, v, run_id)
             if not autopilot.AUTOPILOT:
                 return
-            if not design.finished(c, pid, v):
-                why = "with an error" if failed else "with its question still open" if asking else "without a screen"
-                autopilot.try_failed(c, pid, "design", run_id, f"the designer's turn ended {why}")
-                c.commit()
+            finished = design.finished(c, pid, v)
+        if not finished:
+            why = "with an error" if failed else "with its question still open" if asking else "without a screen"
+            self._count_try(pid, run_id, f"the designer's turn ended {why}")
         self._later(self._stop_designer, pid, run_id)
 
     async def _stop_designer(self, pid: str, run_id: str) -> None:
@@ -1139,12 +1163,30 @@ class FlowService:
         if not autopilot.AUTOPILOT:
             return
         with self.conn() as c:
-            if c.execute("SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ? AND"
-                         " a.id = ? AND a.role_id = 'designer' AND p.autonomy = 'autonomous'",
-                         (pid, agent_id)).fetchone():
-                autopilot.try_failed(c, pid, "design", run_id, reason)
-                c.commit()
+            counts = c.execute("SELECT 1 FROM agent a JOIN project p ON p.id = a.project_id WHERE a.project_id = ? AND"
+                               " a.id = ? AND a.role_id = 'designer' AND p.autonomy = 'autonomous'",
+                               (pid, agent_id)).fetchone()
+        if counts:
+            self._count_try(pid, run_id, reason)
         self._later(self.go_on)  # a start that failed has no run end
+
+    def _count_try(self, pid: str, run_id: str, reason: str, step: str = "design") -> None:
+        self._uncounted.setdefault(pid, {})[run_id] = (step, reason)
+        try:
+            self.store_tries(pid)
+        except Exception:  # kept: the next step stores it first, and nothing starts before that
+            log.exception("a failed try of %s could not be stored", pid)
+
+    def store_tries(self, pid: str) -> None:
+        """Store the failed tries that are only in memory. Raises when it cannot: then no step may be taken."""
+        waiting = self._uncounted.get(pid)
+        if not waiting:
+            return
+        with self.conn() as c:
+            for run_id, (step, reason) in waiting.items():
+                autopilot.try_failed(c, pid, step, run_id, reason)
+            c.commit()
+        del self._uncounted[pid]
 
     async def go_on(self) -> None:
         """Every autonomous project takes its next step, each apart. Safe to call at any time and again."""
@@ -1158,8 +1200,11 @@ class FlowService:
     async def _advance(self, pid: str) -> None:
         try:
             await autopilot.advance(self, pid)
+            self.step_error.pop(pid, None)
         except Exception:  # the next call tries again; the step is read from the database, so it is not stored
             log.exception("the next step of %s failed", pid)
+            what = "moshpit cannot store a failed try, so it starts nothing." if pid in self._uncounted else "The next step failed."
+            self.step_error[pid] = f"{what} The server log says why. It tries again every minute and then goes on by itself."
 
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""

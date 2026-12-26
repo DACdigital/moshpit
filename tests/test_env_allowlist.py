@@ -104,7 +104,7 @@ def test_the_acceptance_command_gets_the_acceptance_allow_list(tmp_path, fakes):
 
 @pytest.mark.parametrize("lang", [None, "en_US.UTF-8"], ids=["c-locale", "lang-set"])
 def test_the_mobile_start_command_gets_the_project_allow_list(tmp_path, monkeypatch, fakes, real_home, lang):
-    """The start command is started by the checker, a python inside the sandbox: its env is still the project list,
+    """The start command is started in its own sandbox: its env is still the project list,
     with or without a locale in moshpit's env."""
     if lang:
         monkeypatch.setenv("LANG", lang)
