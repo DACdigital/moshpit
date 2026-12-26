@@ -2,6 +2,8 @@
 no project command and no run starts, and the message names the file or the key, never a value."""
 
 import asyncio
+import json
+import os
 from pathlib import Path
 
 import pytest
@@ -274,3 +276,63 @@ def test_a_relative_key_that_names_a_folder_hides_no_tree(tmp_path):
     (tmp_path / "work").mkdir()
 
     assert sandbox._push_keys(tmp_path / "data", [tmp_path / "work"]) == []
+
+
+PASTED = "-----BEGIN KEY-----\nc2VjcmV0aHVudGVyMg\n-----END KEY-----\n"
+LONG = "hunter2" + "k" * 300
+
+
+def closed_folder(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root may look into every folder")
+    (tmp_path / "closed").mkdir()
+    (tmp_path / "closed" / "deploy").write_text("x")
+    (tmp_path / "closed").chmod(0)
+    return tmp_path / "closed"
+
+
+@pytest.mark.parametrize("case", ["long-relative", "long-absolute", "pasted", "closed-relative", "closed-absolute", "loop"])
+def test_a_key_path_that_cannot_be_looked_at_is_named_without_its_value(tmp_path, monkeypatch, caplog, case):
+    (tmp_path / "data").mkdir()
+    monkeypatch.chdir(tmp_path)
+    closed = closed_folder(tmp_path) if case.startswith("closed") else None
+    (tmp_path / "hunter2loop").symlink_to(tmp_path / "hunter2loop")
+    value = {"long-relative": LONG, "long-absolute": f"/{LONG}", "pasted": PASTED,
+             "closed-relative": "closed/deploy", "closed-absolute": f"{tmp_path}/closed/deploy",
+             "loop": str(tmp_path / "hunter2loop")}[case]
+    write(tmp_path / "data", json.dumps({"demo": {"push": {"key": value}}}))
+    try:
+        with pytest.raises(sandbox.SecretsUnknown) as e:
+            sandbox.secret_paths(tmp_path / "data")
+    finally:
+        if closed:
+            closed.chmod(0o700)
+
+    assert "demo.push.key" in e.value.message
+    for part in (SECRET, "c2VjcmV0", "closed/deploy"):
+        assert part not in e.value.message and part not in caplog.text
+    assert e.value.__cause__ is None and e.value.__suppress_context__
+
+
+def test_a_linked_file_in_a_closed_folder_is_said_and_the_home_page_answers(tmp_path, repo, monkeypatch):
+    client, _ = make_api(tmp_path, repo, monkeypatch)
+    with client as c:
+        closed = closed_folder(tmp_path)
+        (tmp_path / "data").mkdir(exist_ok=True)
+        (tmp_path / "data" / "integrations.yaml").symlink_to(closed / "deploy")
+        try:
+            r = c.get("/v1/overview")
+        finally:
+            closed.chmod(0o700)
+
+    assert r.status_code == 200 and "integrations.yaml cannot be read" in r.json()["settings_problem"]
+
+
+def test_a_broken_file_says_to_correct_the_file(tmp_path):
+    write(tmp_path, "demo: [unclosed\n")
+
+    with pytest.raises(sandbox.SecretsUnknown) as e:
+        sandbox.secret_paths(tmp_path)
+
+    assert "until the file is corrected" in e.value.message
+

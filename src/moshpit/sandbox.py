@@ -598,28 +598,43 @@ def _push_keys(data_dir: Path, roots: Sequence[Path | str] = ()) -> list[Path]:
     """The `push.key` files of integrations.yaml. SecretsUnknown when one cannot be told: nothing may start then."""
     try:
         keys = integrations_config.push_keys(data_dir)
+        projects = _project_repos() if any(not file.is_absolute() for _, file in keys) else []
+        return [place for pid, file in keys for place in key_places(data_dir, pid, file, projects, roots)]
     except integrations_config.ConfigError as e:
-        raise SecretsUnknown(keys_unknown(e.message)) from None
-    projects = _project_repos() if any(not file.is_absolute() for _, file in keys) else []
-    return [place for pid, file in keys for place in key_places(data_dir, pid, file, projects, roots)]
+        raise SecretsUnknown(keys_unknown(e)) from None
 
 
-def keys_unknown(problem: str) -> str:
+def keys_unknown(problem: integrations_config.ConfigError) -> str:
     """The whole message for a key that cannot be told."""
-    what = "this entry is corrected or removed" if ".push" in problem or ": " in problem else "the file is corrected"
-    return f"{problem}. No project starts runs or commands until {what}."
+    what = "this entry is corrected or removed" if problem.entry else "the file is corrected"
+    return f"{problem.message}. No project starts runs or commands until {what}."
 
 
 def key_places(data_dir: Path, pid: str, file: Path, projects: Sequence[tuple[str, str]],
                roots: Sequence[Path | str] = ()) -> list[Path]:
-    """The files `push.key` can mean. A relative path is no working setting (the push refuses it), but it is hidden at
-    every place it could be read from: moshpit's folders, the project, its mirror and the trees of this command.
-    Only files are taken, so that `.` does not hide a tree."""
-    if file.is_absolute():
-        return [file]
-    bases = [Path.cwd(), data_dir, Path.home(), data_dir / "mirrors" / f"{pid}.git",
-             *(Path(repo) for project, repo in projects if project == pid), *(Path(r) for r in roots)]
-    return [base / file for base in bases if (base / file).is_file()]
+    """The files `push.key` can mean, resolved. A relative path is no working setting (the push refuses it), but it is
+    hidden at every place it could be read from: moshpit's folders, the project, its mirror and the trees of this
+    command. Only files are taken, so that `.` does not hide a tree. ConfigError when a place cannot be looked at: no
+    text of the system's error goes on, it holds the value."""
+    try:
+        if file.is_absolute():
+            return [_looked_at(file)[0]]
+        bases = [Path.cwd(), data_dir, Path.home(), data_dir / "mirrors" / f"{pid}.git",
+                 *(Path(repo) for project, repo in projects if project == pid), *(Path(r) for r in roots)]
+        found = [_looked_at(base / file) for base in bases]
+        return [place for place, mode in found if mode is not None and stat.S_ISREG(mode)]
+    except (OSError, RuntimeError, ValueError):
+        raise integrations_config.ConfigError(
+            f"{integrations_config.FILE}: {pid}.push.key is a path that moshpit cannot look at", entry=True) from None
+
+
+def _looked_at(path: Path) -> tuple[Path, int | None]:
+    """`path` resolved, and its mode; None when nothing is there. Raises for every other reason."""
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        mode = None
+    return path.resolve(), mode
 
 
 def _project_repos() -> list[tuple[str, str]]:

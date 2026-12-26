@@ -26,11 +26,12 @@ def data_dir_of(conn: sqlite3.Connection) -> Path | None:
 
 
 class ConfigError(ValueError):
-    """`message` is the text moshpit raised it with."""
+    """`message` is the text moshpit raised it with. `entry`: one entry is wrong, not the file as a whole."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, entry: bool = False) -> None:
         super().__init__(message)
         self.message = message
+        self.entry = entry
 
 
 def _reason(e: Exception) -> str:
@@ -152,7 +153,11 @@ def push_keys(data_dir: Path | str | None) -> list[tuple[str, Path]]:
     if not data_dir:
         return []
     path = Path(data_dir) / FILE
-    if path.is_symlink() and not path.exists():
+    try:
+        gone = path.is_symlink() and not path.exists()
+    except OSError:  # exists raises for a folder it may not enter
+        raise ConfigError(f"{FILE} cannot be read") from None
+    if gone:
         raise ConfigError(f"{FILE} cannot be read: it is a link to a file that is not there")
     try:
         found, doc = _read(data_dir)
@@ -174,18 +179,18 @@ def push_keys(data_dir: Path | str | None) -> list[tuple[str, Path]]:
         if proj is None:
             continue
         if not isinstance(proj, dict):
-            raise ConfigError(f"{FILE}: {name} must be a mapping, not a {_kind(proj)}")
+            raise ConfigError(f"{FILE}: {name} must be a mapping, not a {_kind(proj)}", entry=True)
         push = proj.get("push")
         if push is None:
             continue
         if not isinstance(push, dict):
-            raise ConfigError(f"{FILE}: {name}.push must be a mapping, not a {_kind(push)}")
+            raise ConfigError(f"{FILE}: {name}.push must be a mapping, not a {_kind(push)}", entry=True)
         key = push.get("key")
         if key is None or key == "":
             continue
         file = _key_file(key)
         if file is None:
-            raise ConfigError(f"{FILE}: {name}.push.key must be the path of a file")
+            raise ConfigError(f"{FILE}: {name}.push.key must be the path of a file", entry=True)
         keys.append((name, file))
     return keys
 
@@ -196,7 +201,7 @@ def _kind(value: object) -> str:
 
 def _key_file(value: object) -> Path | None:
     """The path `value` names, None when it is no path at all (not text, a NUL byte, an unknown `~user`)."""
-    if not isinstance(value, str) or "\0" in value:
+    if not isinstance(value, str) or any(c in value for c in "\0\r\n"):  # a pasted key has lines
         return None
     try:
         file = Path(value).expanduser()

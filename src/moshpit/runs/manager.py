@@ -292,18 +292,12 @@ def _deploy_keys(c, data_dir, *, default: bool = False) -> list[Path]:
     """The `push.key` files of integrations.yaml. RunError when one cannot be told."""
     try:
         keys = config.push_keys(data_dir)
+        projects = c.execute("SELECT id, repo_path FROM project").fetchall() if c else []
+        repos = [(r[0], r[1]) for r in projects]
+        return [place for pid, file in keys for place in sandbox.key_places(Path(data_dir), pid, file, repos)]
     except config.ConfigError as e:
         where = " (the one in the default data folder)" if default else ""
-        raise RunError(409, "PUSH_KEYS_UNKNOWN", sandbox.keys_unknown(e.message) + where) from None
-    projects = c.execute("SELECT id, repo_path FROM project").fetchall() if c else []
-    out = []
-    for pid, file in keys:
-        for place in sandbox.key_places(Path(data_dir), pid, file, [(r[0], r[1]) for r in projects]):
-            try:
-                out.append(place.resolve())
-            except (OSError, RuntimeError):  # a link loop: the name stays on the list
-                out.append(place)
-    return out
+        raise RunError(409, "PUSH_KEYS_UNKNOWN", sandbox.keys_unknown(e) + where) from None
 
 
 def _task_root(project: dict) -> str:
@@ -1270,12 +1264,14 @@ class RunManager:
     def config_error(self, c, pid: str) -> str | None:
         """The standing problem with the project's auth config (a message), or None. Computed on every read, and
         read-only: it writes no audit row (only the start paths do, through auth_for)."""
+        if problem := self.keys_problem():
+            return problem
         try:
             models.auth(self.data_dir, pid)
             seats.for_project(c, self.data_dir, pid)
         except ConfigError as err:
             return f"{err}. Fix {config.FILE} and start again."
-        return self.keys_problem()
+        return None
 
     def _note_auth(self, c, pid: str, msg: str | None) -> None:
         """Audit a change of state once. The lock makes check, write and remember one step across threads; the state
