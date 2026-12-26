@@ -76,8 +76,9 @@ def test_tests_without_an_approving_review_of_their_commit_are_waited_for(acc, w
         no = why == "changes asked" and "Review task T-2" in text
         await tools.review_report("changes" if no else "approve", "x",
                                   [{"severity": "blocking", "file": OUTCOMES, "text": "weak"}] if no else [])
-    if why == "changes asked":
-        f.c.app.state.flow.max_test_failures = 0
+    async def stays(pid, tid, text):  # as a task that is in review again after the verdict
+        pass
+    f.c.app.state.flow._send_back = stays
     both_in_review(f, reviewer=reviewer)
     if why != "changes asked":
         commit_in(folder_of(f, "T-2"), {OUTCOMES: json.dumps({"S1": "pass"})}, "more")
@@ -104,14 +105,20 @@ def test_tests_that_change_while_the_gate_is_open_stop_the_merge(acc, change):
     out = merged(f, gate)
     assert out["outcome"] == "failed" and out["code"] == "TESTS_CHANGED"
     assert f.git("rev-parse", "main") == main and f.task("T-1")["status"] == "review"
+    if change == "sent back":  # its old approval does not count while it is being built
+        assert ask(f).json()["error"]["code"] == "ACCEPTANCE_PENDING"
 
 
-def test_tests_merged_while_the_gate_is_open_do_not_stop_the_merge(acc):
+@pytest.mark.parametrize("then", ["same", "changed"])
+def test_tests_merged_while_the_gate_is_open_must_be_the_checked_ones(acc, then):
     f = acc
     both_in_review(f)
     gate = gate_of(f)
     assert merged(f, gate_of(f, "T-2"))["outcome"] == "merged"
-    assert merged(f, gate)["outcome"] == "merged"
+    if then == "changed":
+        commit_in(f.repo, {OUTCOMES: "{}"}, "other tests")
+    out = merged(f, gate)
+    assert out["outcome"] == "merged" if then == "same" else out["code"] == "TESTS_CHANGED"
 
 
 def test_a_gate_raised_again_still_names_the_tests_and_the_steering_files(acc):
