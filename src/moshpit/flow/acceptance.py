@@ -534,6 +534,25 @@ def tests_to_merge(conn, project: dict) -> list[str]:
     return out
 
 
+def tests_to_retry(conn, project: dict) -> list[str]:
+    """Test tasks stuck because their tests fail on the merged code, when code of the item was merged after that."""
+    pid = project["id"]
+    moved = ("SELECT MAX(e.id) FROM audit_event e JOIN task t ON t.project_id = e.project_id AND t.id = e.object_id"
+             " WHERE e.project_id = ? AND e.object_type = 'task' AND e.action = 'changed task status'"
+             " AND json_extract(e.detail, '$.to') = ? AND ")
+    out = []
+    for r in conn.execute("SELECT id, item_id FROM task WHERE project_id = ? AND status = 'stuck' AND role_id ="
+                          " 'test-agent'", (pid,)).fetchall():
+        task = dict(r)
+        if not retry.tests_red(conn, pid, task["id"]) or not is_test_task(conn, project, task) or merge_wait(conn, project, task):
+            continue
+        stuck = conn.execute(moved + "t.id = ?", (pid, "stuck", task["id"])).fetchone()[0]
+        code = conn.execute(moved + "t.item_id = ? AND t.id != ?", (pid, "done", task["item_id"], task["id"])).fetchone()[0]
+        if code and code > stuck:
+            out.append(task["id"])
+    return out
+
+
 def merge_wait(conn, project: dict, task: dict) -> str | None:
     """Why a task cannot be merged yet, or None: a builder task waits for the tests, the test task for the code."""
     item = task.get("item_id")
@@ -572,10 +591,11 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
 
 
 def reviewed_commit(conn, project: dict, tid: str) -> str | None:
-    """The head of the branch of a task in review, when its latest review approved exactly that commit; else None."""
+    """The head of the branch of a task in review, when its latest review approved exactly that commit; else None. Tests
+    that fail on the merged code count too: the new code is checked with them."""
     pid = project["id"]
     t = conn.execute("SELECT status, branch FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
-    if not t or t["status"] != "review":
+    if not t or t["status"] != "review" and not retry.tests_red(conn, pid, tid):
         return None
     r = conn.execute("SELECT verdict, run_id FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
                      (pid, tid)).fetchone()
@@ -607,7 +627,7 @@ def tests_changed(conn, project: dict, task: dict, tests: dict | None) -> str | 
         main = gitsafe.branch_sha(repo, project["main_branch"])
         same = gitsafe.run(repo, "diff", "--quiet", main, commit, "--", f"tests/acceptance/{s['item_id']}").returncode == 0
     else:
-        same = bool(t) and t["status"] == "review" and gitsafe.branch_sha(repo, t["branch"]) == commit
+        same = bool(t) and (t["status"] == "review" or retry.tests_red(conn, project["id"], tid)) and gitsafe.branch_sha(repo, t["branch"]) == commit
     return None if same else f"the acceptance tests of task {tid} changed since this merge was checked"
 
 

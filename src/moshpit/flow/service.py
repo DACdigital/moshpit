@@ -135,9 +135,9 @@ def exception_kinds(a: dict) -> list[str]:
 
 class MergeCheckFailed(GateError):
     """A merge check that failed because of one task. `task` is that task and `why` what it is told. `stops`: the task
-    is stuck instead of sent back."""
+    is stuck with this kind of `review_step_failed` instead of sent back."""
 
-    def __init__(self, code: str, message: str, task: str, why: str, *, stops: bool = False):
+    def __init__(self, code: str, message: str, task: str, why: str, *, stops: str | None = None):
         super().__init__(409, code, message)
         self.task, self.why, self.stops = task, why, stops
 
@@ -2030,6 +2030,11 @@ class FlowService:
                     return
             await self.retry_review(pid, tid, by="moshpit")
 
+    async def _retry_tests(self, pid: str, tid: str) -> None:
+        """New code was merged after the tests failed on the merged code: they are asked for again."""
+        with stops.by_moshpit(), contextlib.suppress(GateError):  # stopped or paused, or it moved on: a later pass looks again
+            await self.retry_review(pid, tid, by="moshpit")
+
     async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
         """Send a task whose review step failed through the step again. The one function behind the card button, the
         route and the lead's tool. It takes a task id and nothing else: the command that runs is the project's
@@ -2124,10 +2129,11 @@ class FlowService:
         message is scrubbed of home paths here, whoever calls. `notice` is more text for the lead only."""
         message = _stuck_cause_text(message)  # no path, no URL: it reaches the card, the audit log and the lead
         cause = message.rstrip(".") + "."
-        # The same marking, in words that name the step that failed. `retry.VIA` and `retry.PERSON_VIA` offer another review.
+        # The same marking, in words that name the step that failed. The vias of `retry.review_step_stuck` offer another review.
         action, what, via = {
             "builder_restart": ("builder restart failed", "its builder could not be restarted", "builder restart"),
             "merge_request": ("merge request failed", "its merge request failed", retry.VIA),
+            "tests_red": ("merge request failed", "its merge request failed", retry.RED_VIA),
             "acceptance_tests": ("acceptance tests need a person", "its tests went back too often", retry.PERSON_VIA),
             "credential": ("credential in a commit", "a commit of its branch has a credential", "credential"),
         }.get(kind, ("review step failed", "its review step failed", retry.VIA))
@@ -2232,7 +2238,13 @@ class FlowService:
     async def _tests_back(self, pid: str, tid: str, why: str) -> str:
         """The test task goes back to the test-agent, at most retry.TESTS_CAP times: then a person decides."""
         with self.conn() as c:
+            db.begin_write(c)
             n = retry.tests_sent_back(c, pid, tid)
+            if retry.tests_red(c, pid, tid):  # found with new code: through review, where every send-back starts
+                for to in ("building", "review"):
+                    tasks.apply_transition(c, pid, tid, to, actor_type="moshpit", actor_id="moshpit",
+                                           note="the acceptance tests go back", via="tests send back")
+            c.commit()
         if n >= retry.TESTS_CAP:
             await self.review_step_failed(pid, tid, "TESTS_SENT_BACK", f"Its tests went back {n} times. A person "
                                           f"decides: retry the review, or merge without this check. {why}", "acceptance_tests")
@@ -2777,7 +2789,7 @@ class FlowService:
             await self.review_step_failed(pid, tid, e.code, e.message, kind="credential")
         except MergeCheckFailed as e:
             if e.stops:
-                await self.review_step_failed(pid, tid, "MERGE_CHECK", e.why, kind="merge_request")
+                await self.review_step_failed(pid, tid, "MERGE_CHECK", e.why, kind=e.stops)
             else:
                 await self._tests_back(pid, e.task, e.why)
         except GateError as e:
@@ -2909,11 +2921,12 @@ class FlowService:
                 text = f"task {tid}: {said}\n" + merged.get("log_tail", "")[-800:]
                 if failed_with and (n := retry.failed_with_tests(c, pid, tid, failed_with)) >= retry.CHECKS_CAP:
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"{n} merge checks in a row failed with the "
-                                           f"same acceptance tests. The last one: {said}", stops=True)
+                                           f"same acceptance tests. The last one: {said}", stops="merge_request")
                 if last and not fault and merged["reason"] != "conflict":  # the tests are never fitted to the code
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, "its check on the merged code failed: "
                                            f"{_failed_scenarios(merged) or merged['reason']}. If the code is wrong, add a "
-                                           "code task to the item, and retry this review when it is merged", stops=True)
+                                           "code task to the item: it is checked with these tests, and they are "
+                                           "asked for again when it is merged", stops="tests_red")
                 if last:
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"The branch {fault}." if fault else said)
                 raise GateError(409, "MERGE_CHECK", text)
@@ -2992,6 +3005,8 @@ class FlowService:
             if self.auto_merge_request:  # asked from the pass, so a restart loses no test task
                 for tid in acceptance.tests_to_merge(c, p):
                     self._spawn(self._auto_merge_request(pid, tid))
+                for tid in acceptance.tests_to_retry(c, p):
+                    self._spawn(self._retry_tests(pid, tid))
             items = acceptance.items_to_start(c, pid)
             stalled = [] if self._po_busy(c, pid) else [i for i in acceptance.stalled(c, pid)
                                                          if (pid, i) not in self._po_sending and not acceptance.given_up(c, pid, i)
