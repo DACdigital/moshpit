@@ -715,8 +715,13 @@ SINCE = {"files": ["b.py"], "diff": "+late | \"quoted\"\n+second", "cut": ["c.py
 @pytest.mark.parametrize("payload, mode", [
     ({}, "auto"), ({"since_review": SINCE}, "lead"), ({"since_review": {"unknown": True, "reviewed": None}}, "lead"),
     ({"since_review": SINCE, "config_changed": ["x"]}, "human"),
-], ids=["nothing to read", "changes", "unknown", "changes of the setup"])
+    ({"since_review": SINCE, "outside_owns": ["x.py"]}, "a person, or the lead of an autonomous project"),
+    ({"reopened": True, "lead_may": True}, "a person, or the lead of an autonomous project"),
+    ({"since_review": SINCE, "reopened": True, "lead_may": True}, "a person, or the lead of an autonomous project"),
+], ids=["nothing to read", "changes", "unknown", "changes of the setup", "files outside", "raised again", "raised again, changes"])
 def test_who_decides_an_automatic_merge(one, autonomy, payload, mode):
+    if mode.startswith("a person, or"):
+        mode = "lead" if autonomy == "autonomous" else "human"
     one.execute("UPDATE project SET autonomy = ?", (autonomy,))
     one.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at) VALUES ('p', 'g', 'merge', 'auto', 2, 't')")
     a = approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": B, "main_head": A, **payload}).approval
