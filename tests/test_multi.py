@@ -199,8 +199,8 @@ def git_out(path, *args):
 def test_create_repo_on_missing_folder(client, tmp_path):
     sent = []
 
-    async def fake_message(pid, text, to=None):
-        sent.append((pid, text))
+    async def fake_message(pid, text, to=None, person=False):
+        sent.append((pid, text, person))
         return {"started": ["analyst", "architect"], "run_ids": {}}
 
     client.app.state.flow.discovery_message = fake_message
@@ -209,7 +209,7 @@ def test_create_repo_on_missing_folder(client, tmp_path):
                                           "project_type": "llm", "share": 2.5, "first_message": "A tiny shop"})
     assert r.status_code == 201, r.text
     body = r.json()
-    assert sent == [(body["id"], "A tiny shop")] and body["share"] == 2.5
+    assert sent == [(body["id"], "A tiny shop", True)] and body["share"] == 2.5
     assert body["discovery"]["started"] == ["analyst", "architect"]
     assert (path / ".git").exists() and (path / ".moshpit" / "project.yaml").exists()
     yaml_text = (path / ".moshpit" / "project.yaml").read_text()
