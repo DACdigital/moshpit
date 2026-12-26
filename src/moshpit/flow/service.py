@@ -2626,7 +2626,7 @@ class FlowService:
             self._spawn(self._auto_merge_request(pid, tid))
         if t["role_id"] == "test-agent":  # the code tasks can be checked with the reviewed tests now
             with self.conn() as c:
-                self.release_waiting_builders(c, pid, t["item_id"], reviewed=True)
+                self.release_waiting_builders(c, pid, t["item_id"], after_review=True)
         return "ok. The task waits for the merge gate."
 
     async def _post_review(self, pid: str, tid: str, uid: str, review: dict | None) -> None:
@@ -3071,7 +3071,7 @@ class FlowService:
         finally:
             self._po_sending.discard((pid, item))  # from here a stalled set is restarted by the dispatch pass
 
-    def release_waiting_builders(self, c, pid: str, item: str | None, *, reviewed: bool = False) -> None:
+    def release_waiting_builders(self, c, pid: str, item: str | None, *, after_review: bool = False) -> None:
         """What a builder task of the item waits for may have changed (tests merged, no tests needed, waived): the ones
         waiting in review ask for their merge again. Needs auto_merge_request; with it off the human asks again."""
         if not item:
@@ -3079,11 +3079,10 @@ class FlowService:
         publish(self.bus, pid, "acceptance", item=item)
         if not self.auto_merge_request:
             return
-        p = self.project(c, pid)
         for r in c.execute("SELECT id FROM task WHERE project_id = ? AND item_id = ? AND status = 'review' AND"
                            " COALESCE(role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')",
                            (pid, item)).fetchall():
-            if reviewed and not acceptance.reviewed_commit(c, p, r["id"]):
+            if after_review and not reviewed.approved(c, pid, r["id"]):
                 continue  # its own review asks for its merge
             self._later(self._auto_merge_request, pid, r["id"])
 

@@ -152,8 +152,8 @@ def test_a_test_branch_that_cannot_be_checked_is_waited_for_not_sent_back(acc, f
     assert f.task("T-1")["status"] == "review"
 
 
-@pytest.mark.parametrize("stale", [False, True], ids=["reviewed code", "code changed since its review"])
-def test_the_approving_review_of_the_tests_asks_for_the_waiting_merge(acc, stale):
+@pytest.mark.parametrize("case", ["reviewed code", "code changed since its review", "code without an approval"])
+def test_the_approving_review_of_the_tests_asks_for_the_waiting_merge(acc, case):
     f = acc
     f.c.app.state.flow.auto_merge_request = True
     asked = []
@@ -162,13 +162,18 @@ def test_the_approving_review_of_the_tests_asks_for_the_waiting_merge(acc, stale
         asked.append(tid)
 
     async def reviewer(client, text, tools):
-        if stale and "Review task T-2" in text:
-            commit_in(folder_of(f, "T-1"), {"add.py": GOOD_ADD}, "more")
+        if "Review task T-2" in text and case == "code changed since its review":
+            commit_in(folder_of(f, "T-1"), {"add.py": GOOD_ADD}, "more")  # its approval counts for this commit too
+        if "Review task T-2" in text and case == "code without an approval":
+            with f.c.app.state.flow.conn() as c:
+                c.execute("DELETE FROM review WHERE task_id = 'T-1'")
+                c.commit()
         await tools.review_report("approve", "ok", [])
     f.c.app.state.flow._auto_merge_request = fake
     both_in_review(f, reviewer=reviewer)
-    f.until(lambda: "T-2" in asked and asked.count("T-1") >= (1 if stale else 2), "asked")
-    assert asked.count("T-1") == (1 if stale else 2)  # after its own review, and after the review of the tests
+    times = 1 if case == "code without an approval" else 2  # after its own review, and after the review of the tests
+    f.until(lambda: "T-2" in asked and asked.count("T-1") >= times, "asked")
+    assert asked.count("T-1") == times
 
 
 def test_files_that_steer_the_test_run_are_named_to_the_reviewer_and_on_the_card(acc):
