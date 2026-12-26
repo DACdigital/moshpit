@@ -632,3 +632,23 @@ def test_a_message_for_the_lead_that_is_no_longer_due_after_the_wait_is_not_sent
             return await flow._ask_lead("demo", "hello", due=lambda: wanted[0])
 
         assert client.portal.call(go) is False and not flow.get_mgr().lead_runs("demo")
+
+
+def test_a_hand_off_that_is_being_made_is_left_alone_when_the_key_breaks(env):  # noqa: F811
+    crew = Crew(env)
+
+    async def go():
+        lead = la(env, clock=lead_clock(env))
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        lv = env.mgr.live[("demo", "A-01.1")]
+        lv.handoff_wanted, lv.note_builder = True, lambda: "note"
+        env.mgr.switching["demo"] = "A-01.1"
+        write(env.mgr.data_dir, "other: {push: oops}\n")
+        await env.mgr._on_turn_end(lv, {})
+        assert lv.handoff_wanted and lv.note_builder is not None
+        env.mgr.switching.pop("demo")
+        await env.mgr.stop_all()
+
+    asyncio.run(go())

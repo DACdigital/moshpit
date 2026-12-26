@@ -2550,7 +2550,8 @@ class RunManager:
         held = live.cut_by_person and live.role_id in ("designer", "planner")
         if held:  # a fresh run would not know of the cut: no handoff before a person goes on
             live.handoff_wanted = False
-        if live.note_builder and live.handoff_wanted and self.keys_problem():
+        if (live.note_builder and live.handoff_wanted and self.switching.get(live.project_id) != live.run_id
+                and self.keys_problem()):  # a switch in flight keeps its wish: its messages go to the fresh run
             # a fresh run would only wait: the wish is dropped, so the queued messages go on; it is asked for again
             live.handoff_wanted, live.note_builder, live.on_switch, live.on_abandon = False, None, None, None
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
