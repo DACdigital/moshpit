@@ -92,17 +92,21 @@ def test_reminders_are_not_counted_twice_over_a_night(idle_lead):  # noqa: F811
 
 def test_a_slow_round_of_the_ticker_is_not_a_gap(world):  # noqa: F811
     class Busy(Runs):
-        def lead_runs(self):
-            if self.calls == 0:
+        slow = False
+
+        def lead_runs(self, pid=None):
+            if self.slow:
+                self.slow = False
                 world.advance(5)  # the server was awake and at work: a handoff that takes its time
-            return super().lead_runs()
+            return super().lead_runs(pid)
 
     a = world.ask()
-    runs = Busy([("demo", "A-01.1")])
+    runs = Busy()
     lead = LeadAgent(lambda: runs, world.db_path, world.bus, clock=world.clock, sleep=world.passing)
 
     async def go():
         await lead.start()
+        runs.slow = True  # the ticker's first round
         try:
             await until_async(lambda: world.row(a["id"])["mode"] == "human", "the person to get the question")
             return world.clock()

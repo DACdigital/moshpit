@@ -188,7 +188,6 @@ class LeadAgent:
     async def start(self) -> None:
         """Listen for approvals, give the questions the lead never answered to the human and run the daily check.
         Call from the app's event loop. The start-up scan is what a restart needs: no timer survives it."""
-        self.ticked()  # so that a night between the start and the first round counts as a gap too
         with contextlib.suppress(Exception):  # a database that cannot be read must not keep the app from starting
             self.escalate_run_ended()  # first: it names the cause better than the timeout does
         with contextlib.suppress(Exception):  # apart: a failure above must not cost the overdue questions their scan
@@ -699,6 +698,7 @@ class LeadAgent:
 
     async def _ticker(self) -> None:
         while True:
+            self._last_tick = self.clock()  # only the sleep is measured: a slow round is not a gap
             await self._sleep(self.tick_s)
             self.ticked()  # first: nothing below judges a wait by time the server did not run
             with contextlib.suppress(Exception):
