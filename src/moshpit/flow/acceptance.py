@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import secrets
 import shutil
 import tempfile
@@ -61,8 +62,8 @@ log = logging.getLogger(__name__)
 MAX_RESULTS_BYTES = 5_000_000
 MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
 PYTEST_ARGS = ["tests/acceptance/{item}", "-q", "--junitxml={results}"]
-NO_COMMAND = ("moshpit cannot tell how to run the acceptance tests: the accepted test command is not a pytest call. Add"
-              " acceptance_command to .moshpit/project.yaml, sync, and accept it under 'Commands to review' on the project"
+NO_COMMAND = ('moshpit cannot tell how to run the acceptance tests: your test command "{}" is not a plain pytest command.'
+              " Add acceptance_command to .moshpit/project.yaml, sync, and accept it under 'Commands to review' on the project"
               " home page")
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
@@ -118,6 +119,11 @@ def default_command(test: list[str]) -> list[str] | None:
     return None if runner is None else [*runner, *PYTEST_ARGS]
 
 
+def no_command(test: list[str]) -> str:
+    """NO_COMMAND naming the test command, as the person wrote it."""
+    return NO_COMMAND.format(test[2] if test[:2] == ["sh", "-c"] and len(test) > 2 else shlex.join(test))
+
+
 def command_wait(conn, project: dict) -> str | None:
     """What is missing before the acceptance tests that wait for a run can run, else None (also when the test command
     itself is missing: that has a card of its own)."""
@@ -131,7 +137,7 @@ def command_wait(conn, project: dict) -> str | None:
     test = commands.get(conn, pid, "test")
     if test is None or commands.get(conn, pid, "acceptance") is not None:
         return None
-    return commands.waiting(conn, pid, "acceptance") or (None if default_command(test) else NO_COMMAND + ".")
+    return commands.waiting(conn, pid, "acceptance") or (None if default_command(test) else no_command(test) + ".")
 
 
 # settings ---------------------------------------------------------------------------------------

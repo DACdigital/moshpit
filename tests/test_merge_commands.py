@@ -18,6 +18,7 @@ from moshpit.template import write_template
 from tests.command_store import accept, set_command
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
 from tests.test_acceptance import RUNNER, S1, S2, approve_all, scenario_gates, writes_tests
+from tests.test_policy_settings import UI
 
 WHERE = "'Commands to review' on the project home page"
 MOBILE = {"start_command": "serve-app {port}", "url": "http://127.0.0.1:{port}/"}
@@ -450,5 +451,83 @@ def test_the_home_card_says_what_acceptance_waits_for(conn, repo):
     assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"
     conn.execute("UPDATE task SET status = 'ready' WHERE id = 'T-2'")
     assert next_action.compute(conn, "demo")["action"]["kind"] == "setup"
+    y.write_text(before + "acceptance_command: make accept\n")
+    sync_project(conn, repo)  # offered and not accepted yet: the card says to accept it, not to add one
+    card = next_action.compute(conn, "demo")["action"]
+    assert card["kind"] == "setup" and "Accept it under" in card["detail"] and "Add acceptance_command" not in card["detail"]
+    set_command(conn, "acceptance", "make accept")  # accepted: nothing to wait for, whatever the test command is
+    assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"
+    conn.execute("DELETE FROM repo_command WHERE project_id = 'demo' AND name = 'acceptance'")
+    y.write_text(before)
+    sync_project(conn, repo)
     set_command(conn, "test", "pytest -q")
     assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"
+
+
+def test_a_task_that_did_not_wait_for_a_command_is_not_asked_again(f, ran):
+    operator_accepts(f, ACCEPTED)
+    ready_to_merge(f)  # T-1 waits for a person to ask: nothing refused it
+    flow = f.c.app.state.flow
+    flow.auto_merge_request = True
+    assert flow.release_command_waiting("demo") == []
+
+
+@pytest.mark.parametrize("offered", [False, True], ids=["none named", "named and not accepted"])
+def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(build_api, offered):
+    """The accepted test command is not pytest, and no acceptance command is named or nobody accepted it yet: nothing
+    gets stuck, the home page says it once, and accepting a command lets the waiting tasks go on."""
+    code = "COMMAND_NOT_ACCEPTED" if offered else "NO_ACCEPTANCE_COMMAND"
+    client, f = build_api(acceptance=True, auto_merge_request=True)
+    with client:
+        (f.repo / "ui").mkdir()
+        commit_in(f.repo, {"fake_accept.py": RUNNER, "add.py": GOOD_ADD, "ui/README": "the app"}, "runner")
+        plan = copy.deepcopy(UI_PLAN)
+        tasks = plan["milestones"][0]["items"][0]["tasks"]
+        tasks[0]["covers"] = "1"
+        tasks.append({"title": "Add the other", "owns": ["ui/other.py"], "description": "Write it.", "covers": "2",
+                      "role": "backend-dev"})
+
+        async def po(client, text, tools):
+            await tools.scenarios_write("R-1", [S1, S2], None)
+
+        async def build(client, text, tools):
+            if text.startswith("Task"):
+                name = "ui/add.py" if str(client.options.cwd).endswith("T-1") else "ui/other.py"
+                commit_in(client.options.cwd, {name: GOOD_ADD})
+                await tools.done("implemented", [])
+
+        f.script.on.update({"po-agent": po, "reviewer": approve_all, "backend-dev": build,
+                            "test-agent": writes_tests({"S1": "pass", "S2": "pass"})})
+        if offered:
+            repo_says(f, {"acceptance": ACCEPTED["acceptance"]})
+            f.ok(f.post("/sync"))
+        f.plan_and_approve_specs(plan)
+        f.ok(f.decide(f.until(lambda: scenario_gates(f), "the scenarios gate")[0]["id"]))
+        for tid in ("T-1", "T-2", "T-3"):
+            f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+        gate = f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == "T-3"], "the merge gate of the tests")[0]
+        f.ok(f.decide(gate["id"]))
+
+        def refused_both():
+            rows = f.sql("SELECT DISTINCT object_id FROM audit_event WHERE action = 'auto merge request failed'"
+                         " AND detail LIKE ?", f"%{code}%")
+            return len(rows) == 2
+
+        f.until(refused_both, "both merge requests to be refused")
+        assert [f.task(t)["status"] for t in ("T-1", "T-2")] == ["review", "review"]
+        out = f.get("/next").json()
+        assert out["stalled"] == [] and out["action"]["kind"] == "setup"
+        said = "Accept it under" if offered else 'your test command "python3 check.py" is not a plain pytest command'
+        assert said in out["action"]["detail"]
+
+        if not offered:
+            repo_says(f, {"acceptance": ACCEPTED["acceptance"]})
+            f.ok(f.post("/sync"))
+        [offered] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "acceptance"]
+        f.ok(f.post("/commands/adopt", {"name": "acceptance", "sha256": offered["sha256"]}, headers=UI))
+        f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
+
+
+def test_the_card_names_a_shell_line_as_the_person_wrote_it():
+    assert 'your test command "make lint && make test" is not' in acceptance.no_command(["sh", "-c", "make lint && make test"])
+    assert 'your test command "make test" is not' in acceptance.no_command(["make", "test"])
