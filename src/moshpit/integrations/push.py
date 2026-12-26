@@ -346,7 +346,7 @@ def push_after_merge(conn: sqlite3.Connection, bus, project: dict, merge_commit:
     pid, repo, branch = project["id"], project["repo_path"], project["main_branch"]
     try:
         cfg = config.section(config.data_dir_of(conn), pid, "push")
-        if not cfg:
+        if not cfg or not branch_allowed(cfg.get("branches") or [], branch):  # nobody asked for this push
             return {"outcome": "off"}
         if mirror_source(project) is None:  # the gate: before any git call; the merge itself is done
             return _report(conn, bus, pid, "push refused",
@@ -381,11 +381,8 @@ def _push(conn, bus, pid, repo, branch, merge_commit, cfg, actor_type, actor_id)
     def refuse(reason):
         return _report(conn, bus, pid, "push refused", {**base, "reason": reason}, actor_type, actor_id)
 
-    allowed = cfg.get("branches") or []
     if not remote or not cfg.get("key"):
         return refuse("push config needs remote and key")
-    if not branch_allowed(allowed, branch):
-        return refuse(f"branch '{branch}' is not in the allow list")
     try:
         env = _env(cfg, config.data_dir_of(conn), pid)
     except PushRefused as e:

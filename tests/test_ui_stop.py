@@ -4,7 +4,6 @@ SDK. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI 
 
 import asyncio
 import re
-import socket
 import threading
 
 import pytest
@@ -16,6 +15,7 @@ from tests.fakes import init_msg
 from tests.run_env import Env
 from tests.test_ui_resume import DIST, browser  # noqa: F401  (browser is a fixture)
 from tests.ui_routes import close_page
+from tests.ui_server import serve
 from tests.waiting import until
 
 BACKOFF_S = 3.0  # longer than it takes to press the button
@@ -26,8 +26,6 @@ STOPPED = "Nothing starts until you start the lead."
 def server(tmp_path, repo, monkeypatch):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     e = Env(tmp_path, repo, monkeypatch)
@@ -50,17 +48,9 @@ def server(tmp_path, repo, monkeypatch):
     e.mgr.adapter.check = check
     app.state.runs.adapter, app.state.runs.auth_check = e.mgr.adapter, True  # no real Claude behind the app
     app.state.lead.restart_base_s = BACKOFF_S
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=srv.run, daemon=True)
-    t.start()
-    until(lambda: srv.started, "the test server started", observe=lambda: f"started={srv.started}")
-    yield f"http://127.0.0.1:{port}", e, crash, logged_out
-    crash.set()
-    srv.should_exit = True
-    t.join(timeout=5)
+    with serve(app) as base:
+        yield base, e, crash, logged_out
+        crash.set()
     e.close()
 
 
