@@ -21,14 +21,17 @@ class Project:
     """The flow on, with a planner that asks once, unless its prompt already has the question, and writes no plan."""
 
     def __init__(self, f, monkeypatch, kind):
-        self.f, self.kind, self.told, self.hold, self.writes = f, kind, [], {}, set()
+        self.f, self.told, self.hold, self.writes, self.crashes = f, [], {}, set(), set()
+        self.asks = [("Which grid?", kind)]
         f.approve_design()
 
         async def planner(client, text, tools):
             n = planners(f)
             self.told.append((n, text))
             if "Which grid?" not in text and n == 1:
-                await tools.ask_batch([{"question": "Which grid?", "why": "w", "suggested_answer": "a", "kind": kind}])
+                await tools.ask_batch([{"question": q, "why": "w", "suggested_answer": "a", "kind": k} for q, k in self.asks])
+            if n in self.crashes:
+                raise RuntimeError("the worker is gone")
             if n in self.hold:
                 await hold_open(self.hold[n])
             if n in self.writes:
@@ -152,13 +155,18 @@ def test_the_leads_question_holds_the_step_and_is_no_try(lead):
     assert (card(p.f)["title"], card(p.f)["detail"]) == ("The lead is deciding", "The planner's question waits for the lead.")
 
 
-def decides(p, kind, text):
-    flow = p.f.c.app.state.flow
+def lead_agent(p):
     [agent] = p.f.sql("SELECT a.id FROM agent a JOIN project p ON p.id = a.project_id WHERE a.role_id = p.lead_role")
+    return agent["id"]
+
+
+def decides(p, kind, text, aid=None):
+    flow = p.f.c.app.state.flow
+    aid, agent = aid or p.question()["id"], lead_agent(p)
 
     async def decide():
         with flow.conn() as c:
-            approvals.decide(c, flow.bus, "demo", p.question()["id"], "answer", decider_kind=kind, decider_id=agent["id"],
+            approvals.decide(c, flow.bus, "demo", aid, "answer", decider_kind=kind, decider_id=agent,
                              answer=text, reason="r", note="r", effects=functools.partial(flow.after_decision, c))
     p.f.c.portal.call(decide)
 
@@ -256,3 +264,78 @@ def test_a_replan_is_not_given_the_open_questions(person):
     until(lambda: len(p.prompts()) == 2, "the replan", wait_s=30)
     p.quiet()
     assert "The PO asks for this replan" in p.prompts()[1] and AGAIN not in p.prompts()[1]
+
+
+def two_questions(p):
+    return [r["id"] for r in p.f.sql("SELECT id FROM approval WHERE gate = 'stuck' ORDER BY rowid")]
+
+
+@pytest.mark.parametrize("first, by", [("how", "lead"), ("goal_change", "human")])
+@pytest.mark.parametrize("then", ["answers with the suggestion", "hands it to the person"])
+def test_no_planner_starts_while_the_lead_has_another_question(lead, first, by, then):
+    p = lead
+    p.asks = [("Which grid?", first), ("Which font?", "how")]
+    p.writes = {2}
+    p.start()
+    until(lambda: p.told, "the first planner", wait_s=30)
+    p.quiet()
+    grid, font = two_questions(p)
+    if by == "lead":
+        decides(p, "lead", "b", grid)
+    else:
+        p.f.ok(p.f.decide(grid, "answer", answer="b"))
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 1 and tries(p.f) == []
+
+    flow = p.f.c.app.state.flow
+    if then == "answers with the suggestion":
+        decides(p, "lead", "a", font)
+    else:
+        async def escalate():
+            with flow.conn() as c:
+                approvals.escalate(c, flow.bus, "demo", font, decider_id=lead_agent(p), note="for the owner")
+        p.f.c.portal.call(escalate)
+    p.go_on()
+    until(lambda: planners(p.f) == 2, "no planner once the lead has none left", wait_s=30)
+    p.quiet()
+    assert planners(p.f) == 2
+    assert any(n == 2 and "Answer to Q-1 (Which grid?): b" in t for n, t in p.told)  # the kept note is not lost
+
+
+@pytest.mark.parametrize("first_by", ["human", "lead"])
+def test_a_person_who_changes_an_answer_after_a_give_up_starts_a_planner(lead, first_by):
+    p = lead
+    if first_by == "human":
+        p.asks = [("Which grid?", "goal_change")]
+    if first_by == "human":
+        p.start()
+        p.given_up()
+        p.answer("a")
+    else:
+        p.start()
+        until(lambda: p.told, "the first planner", wait_s=30)
+        p.quiet()
+        p.f.c.portal.call(autopilot.give_up, p.f.c.app.state.flow, "demo", "planning", "the planner failed", 3)
+        decides(p, "lead", "a")
+    p.go_on()
+    p.quiet()
+    before = planners(p.f)
+    assert p.stands()
+    p.writes = {before + 1}
+    [made] = [d for d in p.f.get("/inbox").json()["decisions"] if d["approval_id"] == p.question()["id"]]
+    p.f.ok(p.f.post(f"/decisions/{made['id']}/override", {"answer": "b"}), 201)
+    until(lambda: planners(p.f) == before + 1, "the changed answer started no planner", wait_s=30)
+    p.quiet()
+    assert not p.stands()
+
+
+def test_a_crash_while_the_lead_has_the_question_is_no_try(lead):
+    p = lead
+    p.crashes = {1}
+    p.start()
+    until(lambda: p.told, "the first planner", wait_s=30)
+    p.quiet()
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 1 and tries(p.f) == []
