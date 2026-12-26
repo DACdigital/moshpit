@@ -314,7 +314,7 @@ def test_without_the_autonomous_flow_nobody_looks_at_an_unchanged_spec(build, mo
 
 
 @pytest.mark.parametrize("wait", ["a pause", "a note on its way"])
-def test_an_unchanged_spec_waits_while_something_holds_it(build, wait):
+def test_an_unchanged_spec_waits_while_something_holds_it(build, monkeypatch, wait):
     f = build
     planned_project(f)
     says(f)
@@ -324,6 +324,10 @@ def test_an_unchanged_spec_waits_while_something_holds_it(build, wait):
             c.execute("INSERT INTO dispatch_state (project_id, paused_at) VALUES ('demo', '2026-01-01')"
                       " ON CONFLICT(project_id) DO UPDATE SET paused_at = excluded.paused_at")
         else:
+            async def not_yet():
+                pass
+            # a run end delivers kept notes in the background, maybe only after this row is here: it stays on its way
+            monkeypatch.setattr(f.c.app.state.flow, "deliver_all_planner_notes", not_yet)
             c.execute("INSERT INTO held_step (project_id, step, args, held_at) VALUES ('demo', 'planner_note',"
                       " '[\"demo\", \"An older note\"]', '2026-01-01')")
         c.commit()

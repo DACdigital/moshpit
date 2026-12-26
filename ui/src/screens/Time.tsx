@@ -75,7 +75,7 @@ export default function Time() {
         {select('Model', model, setModel, [['', 'All models'], ['claude', 'Claude'], ['local', 'Local']])}
       </PageHead>
       <Guard loading={q.loading} error={q.error} what="the time statistics">
-        {d && d.running > 0 && <div className="note" style={{ marginBottom: 14 }}>{d.running} {d.running === 1 ? 'run is' : 'runs are'} still running and not counted yet.</div>}
+        {d && d.running > 0 && <div className="note" style={{ marginBottom: 14 }}>{d.running} {d.running === 1 ? 'run has not ended yet, so it is' : 'runs have not ended yet, so they are'} not counted.</div>}
         {d && d.agents.length === 0 && <Empty icon="activity" title="No time recorded">Ended runs in this period show here.</Empty>}
         {d && d.agents.length > 0 && (
           <div className="timeview">

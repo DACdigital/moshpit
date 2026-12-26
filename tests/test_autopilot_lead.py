@@ -7,8 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from moshpit import audit
 from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
+from moshpit.lead import SILENT_GAVE_UP
 from moshpit.runs.manager import RunError
 from tests.flow_env import _lead_script
 from tests.test_autopilot_crew import decide, reminded, silent, slow_analyst, step, then, tries_stored  # noqa: F401
@@ -52,6 +54,20 @@ def lead_escalates(f, aid):
     flow = f.c.app.state.flow
     with flow.conn() as c:
         approvals.escalate(c, flow.bus, "demo", aid, decider_id=agent(f, "lead"), note="A person must say")
+
+
+def lead_gives_up(f):
+    """The lead's run is over and moshpit gave up on the lead: it went silent too often."""
+    with f.c.app.state.flow.conn() as c:  # stored first: moshpit stores it as soon as the run is over
+        audit.record(c, "demo", "gave up restarting lead", "run", lead(f).run_id, {"reason": "silent", "restarts": 3},
+                     actor_type="moshpit", actor_id="moshpit")
+        c.commit()
+    end_lead(f)
+
+
+def card(f):
+    a = f.get("/next").json()["action"]
+    return a["title"], a["detail"]
 
 
 def silent_mark(f):
@@ -192,6 +208,28 @@ def test_a_held_lead_is_not_reminded(quiet_lead, hold):
     for _ in range(4):
         step(f)
     assert reminded(f, "lead") == [] and gave_up(f) == []
+
+
+def test_a_lead_moshpit_gave_up_on_is_not_reminded_until_a_person_starts_it(quiet_lead):
+    f, shown = quiet_lead, ("The lead stopped. Start the lead.", SILENT_GAVE_UP)
+    lead_gives_up(f)
+    for _ in range(4):
+        step(f)
+    assert reminded(f, "lead") == [] and gave_up(f) == [] and f.c.app.state.runs.lead_runs("demo") == []
+    assert card(f) == shown
+    f.ok(f.post("/lead"))  # a person's start clears the give-up
+    nothing_on_its_way(f)
+    step(f)
+    assert len(reminded(f, "lead")) == 1 and card(f) != shown
+
+
+def test_the_silent_give_up_is_not_the_card_while_the_crew_owes_its_part(quiet_lead):
+    f = quiet_lead
+    lead_gives_up(f)
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        discovery.set_state(c, flow.project(c, "demo"), flow.bus, stage="working")
+    assert card(f)[1] != SILENT_GAVE_UP
 
 
 @pytest.mark.parametrize("asker", ["lead", "analyst", "analyst, escalated by the lead"])
@@ -372,6 +410,16 @@ def test_a_give_up_while_the_reminder_waits_stops_it(waiting_reminder):
     free.set()
     nothing_on_its_way(f)
     assert reminded(f, role) == []
+
+
+@pytest.mark.parametrize("waiting_reminder", ["lead"], indirect=True)
+def test_a_lead_moshpit_gives_up_on_while_its_reminder_waits_is_neither_reminded_nor_started(waiting_reminder):
+    f, role, free = waiting_reminder
+    lead_gives_up(f)
+    free.set()
+    f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "the reminder is dropped")
+    nothing_on_its_way(f)
+    assert reminded(f, role) == [] and f.c.app.state.runs.lead_runs("demo") == []
 
 
 def test_an_error_nobody_expected_reaches_the_page_and_the_give_up(owing):
