@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import db
-from moshpit import seat, stops
+from moshpit import agent_counts, seat, stops
 from moshpit.lead import LeadAgent
 from moshpit.loader import DEFAULT_MAX_AGENTS, LoadError, load_definition
 from moshpit.runs.manager import RunError, RunManager
@@ -101,14 +101,18 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
             " COALESCE(SUM(tokens_out), 0) AS tout, COALESCE(SUM(context_sum), 0) AS csum,"
             " COALESCE(MAX(context_max), 0) AS cmax FROM usage_record WHERE project_id = ? GROUP BY run_id", (pid,))}
         stale = mgr.stale_runs(c, pid)
+        agents = {a["id"]: a for a in c.execute(
+            "SELECT id, status, step, started_at FROM agent WHERE project_id = ?", (pid,))}
+        silent = mgr.silent_runs(pid)
         items = []
         for r in rows:
             u = use.get(r["id"])
             calls = u["calls"] if u else 0
             items.append({**r, "context_label": context_label(r["context_used"], r["context_tokens"], r["context_window"]),
                           "context_age_s": context_age_s(mgr, c, pid, r["id"]),
-                          "state": mgr.run_state(pid, r["id"]) or ("stale" if r["id"] in stale else r["status"]),
-                          "calls": calls,
+                          "state": agent_counts.shown_state(mgr.run_state(pid, r["id"]), agents.get(r["agent_id"]))
+                          or ("stale" if r["id"] in stale else r["status"]),
+                          "silent": silent.get(r["id"], ("", None))[1], "calls": calls,
                           "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
                           "avg_context": round(u["csum"] / calls) if u and calls else 0,
                           "max_context": u["cmax"] if u else 0})
@@ -240,7 +244,8 @@ async def start_lead(pid: str, request: Request):
     says what became of it: a start can also be queued or fail, then with the `reason`."""
     run_id, started = await request.app.state.lead.ensure(pid, manual=True)
     mgr = _mgr(request)
-    state, reason = mgr.get_run(pid, run_id)["state"], None
+    # what became of the start, not what the agent does now: a lead that waits for a message still runs
+    state, reason = mgr.run_state(pid, run_id) or mgr.get_run(pid, run_id)["state"], None
     if state == "failed":
         with closing(db.connect(request.app.state.db_path)) as c:
             row = c.execute("SELECT a.step FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
@@ -291,6 +296,7 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
                                       auto_start=lead_auto)
     mgr.lead_exit_hook = lead.on_lead_exit
     mgr.lead_gone_hook = lead.escalate_run_ended
+    mgr.lead_worked_hook = lead.lead_worked
     mgr.recover()
 
     @app.exception_handler(RunError)
@@ -302,11 +308,12 @@ def install(app: FastAPI, adapter=None, gate=None, data_dir: Path | None = None,
 
     async def start_task_watch() -> None:
         app.state.task_watch = asyncio.create_task(app.state.runs.watch_tasks())
+        app.state.silent_watch = asyncio.create_task(app.state.runs.watch_silent())
 
     async def stop_task_watch() -> None:
-        task = getattr(app.state, "task_watch", None)
-        if task:
-            task.cancel()
+        for name in ("task_watch", "silent_watch"):
+            if task := getattr(app.state, name, None):
+                task.cancel()
 
     app.router.on_startup.append(start_task_watch)
     app.router.on_shutdown.append(stop_task_watch)

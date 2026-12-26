@@ -226,6 +226,9 @@ def test_no_second_run_starts_while_the_end_of_the_first_is_not_stored(goes_on):
     assert designers(f) == len(tries(f)) == 3
 
 
+OPEN_TRY = "the designer's turn ended with its question still open. It said: I go on when you answer"
+
+
 def refuse_rows(f, action):
     """Every audit row with this action fails, as on a broken database."""
     sql_now(f, f"CREATE TRIGGER no_row BEFORE INSERT ON audit_event WHEN NEW.action = '{action}'"
@@ -337,7 +340,7 @@ def test_a_designer_done_with_its_question_open_is_a_try_and_waits_for_the_answe
         answer(f)
         go_on(f)
     f.until(lambda: gave_up(f), "gave up")
-    assert set(tries(f)) == {"the designer's turn ended with its question still open"}
+    assert set(tries(f)) == {OPEN_TRY}
     assert gave_up(f) == [("design", 3)] and designers(f) == 3 and gates(f) == []
 
 
@@ -691,7 +694,7 @@ def test_a_done_run_that_moshpit_closes_itself_counts_its_open_question(goes_on)
     f.c.portal.call(f.c.app.state.flow.go_on)
     try:
         f.until(lambda: tries(f), "a try")
-        assert tries(f) == ["the designer's turn ended with its question still open"]
+        assert tries(f) == [OPEN_TRY]
     finally:
         never.set()
 

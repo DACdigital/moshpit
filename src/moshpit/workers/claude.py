@@ -15,6 +15,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import tempfile
 import uuid
@@ -850,6 +851,23 @@ class _Session:
         self.calls: dict[str, int] = {}  # model call id -> context size (input + cache read + cache write)
 
 
+def _kill_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
+    if not start.cancelled() and not start.exception():
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(start.result().pid, signal.SIGKILL)
+
+
+async def _end_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
+    """Kill the process group of a process that was started, or still is starting. The start is never cancelled: cut
+    off midway, asyncio kills the leader alone and can wait for ever for pipes it has not connected."""
+    start.add_done_callback(_kill_group)  # runs even if a second cancel ends the waits below
+    await asyncio.wait([start])
+    if start.cancelled() or start.exception():
+        return
+    with contextlib.suppress(TimeoutError):  # a child that left the group may hold the pipes: no wait without a limit
+        await asyncio.wait_for(start.result().wait(), STOP_GRACE_S)
+
+
 class ClaudeAdapter:
     name = "claude"
     # The longest TMPDIR, in bytes, that the CLI's sandbox supports. A longer one is refused.
@@ -877,10 +895,16 @@ class ClaudeAdapter:
             here = neutral.folder()
         except neutral.Refused as e:
             return AuthStatus(False, None, e.reason)
-        proc = await asyncio.create_subprocess_exec(
-            os.path.abspath(exe), "auth", "status", env=env, cwd=here,  # abspath: a relative PATH entry too
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err = await proc.communicate()
+        # its own group, so its children can be ended with it; abspath: a relative PATH entry too
+        start = asyncio.ensure_future(asyncio.create_subprocess_exec(
+            os.path.abspath(exe), "auth", "status", env=env, cwd=here,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True))
+        try:
+            proc = await asyncio.shield(start)
+            out, err = await proc.communicate()
+        except asyncio.CancelledError:  # the caller gave up: nothing in the group may stay, also after claude ended
+            await _end_group(start)
+            raise
         try:
             data = json.loads(out)
         except json.JSONDecodeError:
@@ -1096,7 +1120,8 @@ class ClaudeAdapter:
         if _read_only(spec):
             pinned.update({"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
                            "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""})  # only the clean shell sets the marker
-        kw["settings"] = json.dumps({**json.loads(settings or "{}"), "env": pinned})
+        unsigned = {} if spec.ai_attribution else {"attribution": {"commit": "", "pr": "", "sessionUrl": False}}
+        kw["settings"] = json.dumps({**json.loads(settings or "{}"), **unsigned, "env": pinned})
         if resume:
             kw["resume"] = resume
         else:
@@ -1136,7 +1161,12 @@ class ClaudeAdapter:
         if launcher := runspace.launcher():
             options.env[runspace.ENV] = launcher
         sess.client = self._factory(options)
-        await sess.client.connect()
+        try:
+            await sess.client.connect()
+        except asyncio.CancelledError:  # a start that hung is given up: no CLI is left behind
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(sess.client.disconnect(), timeout=STOP_GRACE_S)
+            raise
         try:
             sess.space = runspace.Space.of(sess.client) if runspace.ENV in options.env else None
         except RuntimeError:
