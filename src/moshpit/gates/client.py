@@ -97,14 +97,17 @@ class EngineGate:
         return run
 
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
-                     project_id: str) -> dict:
+                     project_id: str, inside_scope: bool | None = None,
+                     to_person: bool = False) -> dict:
         """The lead agent's decision (moshpit_decide). Only the lead's own session calls this."""
         def work() -> dict:
             conn = self._connect()
             fx: dict = {}
             try:
                 a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
-                                     decider_id=decided_by, note=reason, effects=self._effects(conn, fx))
+                                     decider_id=decided_by, note=reason, effects=self._effects(conn, fx),
+                                     inside_scope=inside_scope,
+                                     to_person=to_person)
                 return {**a, "effects": fx} if fx else a
             finally:
                 conn.close()

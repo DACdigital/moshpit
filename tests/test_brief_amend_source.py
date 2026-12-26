@@ -5,8 +5,13 @@ import sqlite3
 import pytest
 
 from moshpit.flow import discovery
+from moshpit.gates import approvals
+from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
+from moshpit.workers.mcp import build_tools
+from tests.test_advisor import build  # noqa: F401
 from tests.test_autopilot_advance import flow  # noqa: F401
+from tests.test_lead_proposals import PLAIN
 
 NEW = "Also print the sum as JSON."
 
@@ -133,3 +138,27 @@ def test_nothing_can_change_the_source_before_the_brief_is_written(flow, monkeyp
     amend(flow, aid)
 
     assert seen == ["locked"]
+
+
+def test_a_proposal_the_lead_accepted_alone_is_no_source_for_the_tool(build):
+    f = build
+    flow_, gate, out = f.c.app.state.flow, f.c.app.state.gate_client, []
+    before = discovery.read_sections(f.repo, "brief").get("scope")
+
+    async def lead(client, text, tools):
+        if "You accepted advisor proposal" in text:
+            tool = next(t for t in build_tools(tools, True, "lead") if t.name == "moshpit_brief_amend")
+            aid = text.split("advisor proposal ")[1].split(" ")[0]
+            out.append(await tool.handler({"source_id": aid, "section": "scope", "text": NEW}))
+
+    f.script.on["lead"] = lead
+    with flow_.conn() as c:
+        set_autonomy(c, flow_.bus, "demo", "autonomous", actor_id="alex")
+        aid = approvals.raise_gate(c, flow_.bus, "demo", "proposal", "Change: sort", role="advisor",
+                                   payload=PLAIN).approval["id"]
+    f.c.portal.call(lambda: gate.decide(aid, "approve", "it fits", "A-01", project_id="demo", inside_scope=True))
+
+    f.until(lambda: out, "the lead's call")
+
+    assert out[0].get("is_error") and "accepted without a person" in out[0]["content"][0]["text"]
+    assert discovery.read_sections(f.repo, "brief").get("scope") == before

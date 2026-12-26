@@ -3416,8 +3416,10 @@ class FlowService:
         return run["id"]
 
     def propose(self, pid: str, agent_id: str, run_id: str, kind: str, title: str, why: str, effect_goal: str,
-                effect_cost: str, effect_risk: str, changes: str, confidence: str) -> dict:
-        payload = advisor.check_proposal(kind, title, why, (effect_goal, effect_cost, effect_risk), changes, confidence)
+                effect_cost: str, effect_risk: str, changes: str, confidence: str, cost_change: str | None = None,
+                touches: list | None = None) -> dict:
+        payload = advisor.check_proposal(kind, title, why, (effect_goal, effect_cost, effect_risk), changes, confidence,
+                                         cost_change, touches)
         with self.conn() as c:
             known = po.covering_decision(self.project(c, pid)["repo_path"], payload["title"], kind)  # read now, not at run start
             if known:
@@ -3496,12 +3498,14 @@ class FlowService:
         return rep
 
     def proposal_decided(self, c, a: dict) -> dict:
-        """The PO accepted or rejected a proposal: write it down; an accepted one goes to the lead to apply."""
+        """The PO or the lead accepted or rejected a proposal: write it down; an accepted one goes to the lead to
+        apply."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
         ok = a["status"] == "approved"
         d = self._add_decision(c, p, f"{pl.get('kind', 'change').capitalize()}: {pl.get('title') or a['title']}",
                    pl.get("changes", "") if ok else ("Rejected: " + (a["decision_note"] or "no reason given")),
-                   kind="proposal accepted" if ok else "proposal rejected", by="human", asked_by="advisor",
+                   kind="proposal accepted" if ok else "proposal rejected",
+                   by="human" if a["decider_kind"] == "human" else "lead (autonomous)", asked_by="advisor",
                    approval_id=a["id"], context=pl.get("why", ""), note=a["decision_note"] or "")
         c.commit()
         publish(self.bus, p["id"], "inbox", event="decided", approval_id=a["id"], decision=d["id"])
@@ -3527,12 +3531,14 @@ class FlowService:
     @staticmethod
     def apply_message(a: dict) -> str:
         pl = a["payload"]
-        return (f"The PO accepted advisor proposal {a['id']} ({pl.get('kind')}): {pl.get('title')}\n"
+        who = "You" if a.get("decider_kind") == "lead" else "The PO"
+        return (f"{who} accepted advisor proposal {a['id']} ({pl.get('kind')}): {pl.get('title')}\n"
                 f"Why: {pl.get('why')}\nEffect on the goal: {pl.get('effect_goal')}\nCost: {pl.get('effect_cost')}\n"
                 f"Risk: {pl.get('effect_risk')}\nWhat changes: {pl.get('changes')}\n"
-                + (f"PO note: {a['decision_note']}\n" if a.get("decision_note") else "") +
-                f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), "
-                f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
+                + (f"Decision note: {a['decision_note']}\n" if a.get("decision_note") else "")
+                + ("Apply it: the brief stays as it is, because only you accepted this. " if who == "You" else
+                   f"Apply it: change the brief sections it touches with moshpit_brief_amend({a['id']}, section, text), ")
+                + f"start the planner with moshpit_replan({a['id']}, note) if the plan changes (in the note, name every "
                 f"roadmap item you change by its exact id), then call "
                 f"moshpit_proposal_applied({a['id']}, note). Do not change anything the proposal does not cover.")
 
@@ -3545,11 +3551,13 @@ class FlowService:
         return a
 
     def _brief_source(self, c, pid: str, aid: str) -> None:
-        """What the brief may be changed for: an accepted proposal that is not applied, or a gate of this project
-        that the person approved or answered."""
+        """What the brief may be changed for: a proposal that a person accepted and that is not applied, or a gate of
+        this project that the person approved or answered."""
         a = approvals.get(c, pid, aid)
         if a["gate"] == "proposal":
-            self._approved_proposal(c, pid, aid)
+            if self._approved_proposal(c, pid, aid)["decider_kind"] != "human":
+                raise GateError(409, "PERSON_NOT_ASKED", f"{aid} was accepted without a person, so the brief stays as "
+                                "it is. Apply it without a change of the brief, or leave the brief to the PO.")
         elif c.execute("SELECT 1 FROM audit_event r JOIN audit_event o ON o.project_id = r.project_id AND o.object_id ="
                        " r.object_id AND o.action = 'overrode decision' WHERE r.project_id = ? AND r.action ="
                        " 'recorded decision' AND json_extract(r.detail, '$.approval') = ?", (pid, aid)).fetchone():
@@ -3589,7 +3597,7 @@ class FlowService:
             items = replan.named_items(c, pid, note)
             c.commit()
         text = "\n".join([
-            f"Replan for project '{p['name']}' after the PO accepted proposal {aid}. You are the planner.",
+            f"Replan for project '{p['name']}' after proposal {aid} was accepted. You are the planner.",
             self.apply_message(a).split("Apply it:")[0].strip(), f"The lead's note: {note}", "",
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "
