@@ -153,8 +153,8 @@ def test_find_lists_stalled_tasks_and_drops_review_tasks_when_the_project_review
 
 
 def test_a_review_counts_only_after_the_last_move_into_review(conn):
-    """A report that asked for changes belongs to the current round only when it is at or after the task's last move into
-    review; one from before that move is an earlier round. An approval counts for the task, also from before the move. A
+    """A report that asked for changes belongs to the current round only when it is stored after the task's last move into
+    review; one stored before that move is an earlier round. An approval counts for the task, also from before the move. A
     task whose move was never recorded has no earlier round, so any report counts. A broken audit row is skipped: an older
     valid move still sets the boundary, and another project's report for the same task id does not count."""
     task(conn, "T-1", "review", created_at=JAN)   # reported this round: not stalled
@@ -164,7 +164,7 @@ def test_a_review_counts_only_after_the_last_move_into_review(conn):
     task(conn, "T-5", "review", created_at=JAN)   # no report at all
     task(conn, "T-6", "review", created_at=JAN)   # approved before the move: not stalled
     status_row(conn, "T-1", "review", ts=FEB)     # rid 1
-    review_row(conn, "T-1", FEB)                  # at the exact time of the move: this round is reported
+    review_row(conn, "T-1", FEB)                  # approved: not stalled
     status_row(conn, "T-2", "review", ts=FEB)     # rid 2
     review_row(conn, "T-2", JAN15, verdict="changes")  # before the move: an earlier round
     review_row(conn, "T-2", FEB15, project="other")  # after the move, but of another project
