@@ -2871,6 +2871,8 @@ class RunManager:
 
     def _report_undelivered(self, live: _Live) -> None:
         """The run ended with messages still queued: say so, do not lose them silently."""
+        for m in live.outbox:
+            m["lost"] = True  # a redirect that still waits for its cut tells its sender
         if live.outbox:
             self._event(live, None, "system", {"event": "messages_undelivered",
                                                "messages": [{"id": m["id"], "text": m["text"]} for m in live.outbox]})
@@ -3044,6 +3046,8 @@ class RunManager:
             lv.outbox.remove(message)
             self._event(lv, None, "system", {"event": "message_withdrawn", "id": message["id"], "why": "redirect"})
             self._refuse_closing(lv, run_id)
+        if message.get("lost"):  # the run ended altogether during the cut
+            raise RunError(409, "RUN_NOT_ACTIVE", f"run '{run_id}' ended; the message was not sent")
         if not (lv.paused or self.seat_paused(lv.seat_key) or lv.turn_active or self.switching.get(pid) == run_id) \
                 and message in lv.outbox:
             await self._flush_outbox(lv)

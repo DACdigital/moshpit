@@ -37,7 +37,7 @@ async def refused(env, run_id):  # noqa: F811
     cuts = env.sdk.clients[-1].interrupted
     for send in (env.mgr.send_message, env.mgr.redirect):
         with pytest.raises(RunError) as e:
-            await send("demo", run_id, "one more thing")
+            await send("demo", run_id, "one more thing", person=True)
         assert (e.value.code, "is ending" in e.value.message) == ("RUN_NOT_ACTIVE", True)
     assert env.mgr.outbox("demo", run_id) == [] and env.sdk.clients[-1].interrupted == cuts
 
@@ -105,7 +105,7 @@ def test_a_stop_that_comes_during_a_redirect_leaves_the_text_with_the_sender(env
     async def go():
         run_id = await working(env)
         begun, release = held(env, "interrupt")
-        redirect = asyncio.create_task(env.mgr.redirect("demo", run_id, "one more thing"))
+        redirect = asyncio.create_task(env.mgr.redirect("demo", run_id, "one more thing", person=True))
         await asyncio.wait_for(begun.wait(), 10)
         stop = asyncio.create_task(env.mgr.stop("demo", run_id))
         await asyncio.sleep(0)
@@ -114,5 +114,30 @@ def test_a_stop_that_comes_during_a_redirect_leaves_the_text_with_the_sender(env
             await redirect
         assert e.value.code == "RUN_NOT_ACTIVE"
         await stop
+
+    run(go())
+
+
+def test_a_run_that_ends_altogether_during_a_redirect_says_the_text_was_not_sent(env):  # noqa: F811
+    crash = asyncio.Event()
+
+    async def dies(client, text):
+        yield init_msg()
+        await crash.wait()
+        raise RuntimeError("the agent process died")
+
+    env.sdk.behavior = dies
+
+    async def go():
+        run_id = await working(env)
+        begun, release = held(env, "interrupt")
+        redirect = asyncio.create_task(env.mgr.redirect("demo", run_id, "one more thing", person=True))
+        await asyncio.wait_for(begun.wait(), 10)
+        crash.set()
+        await env.until(lambda: not env.mgr.live, 15)
+        release.set()
+        with pytest.raises(RunError) as e:
+            await redirect
+        assert (e.value.code, "not sent" in e.value.message) == ("RUN_NOT_ACTIVE", True)
 
     run(go())
