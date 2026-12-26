@@ -172,6 +172,8 @@ You review outcomes, not code. For every roadmap item, after its spec is approve
 3. A builder task of the item cannot be merged until those tests exist. Its merge check then runs them, and a failing scenario fails the check. Builders may not change scenarios or acceptance tests (a merge blocker).
 4. Traces, screenshots and videos are kept per scenario in `<data dir>/evidence/<project>/<item>/<scenario>/<run>/`: the newest run and every failing run.
 
+If the scenario writer cannot start, or saves nothing after its restarts, the merge waits and the home page says so. You can try again, or merge without the check with a reason, which is kept in the audit log. Only a person can waive the check.
+
 Read the result with `GET /v1/projects/{pid}/acceptance`, `.../acceptance/items/{item}` and `.../acceptance/tasks/{task}`.
 
 In `.moshpit/project.yaml`:
@@ -183,7 +185,9 @@ acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={res
 
 moshpit runs the setup, test, acceptance, mobile start and eval commands only after you accept them under "Commands to review" on the project home page. A changed command runs only after you accept the new one. No shell runs them, unless the accepted line needs one. When you accept the `test` command, builders then run exactly that command without asking you, and files in the task folder can change what it does; a command that needs a shell, and any gate rule that names it, is still asked.
 
-Without `acceptance_command`, a pytest `test` command gives the runner; its other flags are dropped, so a project whose acceptance run needs them sets `acceptance_command`. With any other test command (another language, `unittest`) a card asks for one. moshpit does not install pytest. Release note: a project whose test command is not pytest now stops at the merge check. It stays there until a person accepts an `acceptance_command`.
+In a new project the architect names the test command during Discovery. It shows under "Commands to review" as soon as it is named, with a field for your own line instead. Adopting it adds that one `test_command` line to `.moshpit/project.yaml`, commits only that file and then accepts it; if the commit fails, nothing is accepted. Your checkout must be on the main branch with no uncommitted changes. A `test_command` line that the file already has is never written over. A task that waits only for this test command goes on by itself, unless the project is stopped or paused: then it goes on when that ends. After moshpit reads a changed line from a merge, the new one waits for you the same way.
+
+Without `acceptance_command`, a pytest `test` command gives the runner; its other flags are dropped, so a project whose acceptance run needs them sets `acceptance_command`. A `python -m unittest` one (also after `uv run`) makes the project's Python run moshpit's own small runner, standard library only, and the test-agent is told to write unittest tests: only a test that ran and passed counts, one `subTest` per screen size. With any other test command (another language) a card asks for one. moshpit does not install pytest. Release note: a project whose test command is neither pytest nor unittest now stops at the merge check. It stays there until a person accepts an `acceptance_command`.
 
 Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). A scenario passes only when that file has tests named after it and all of them passed: a skipped one, or a viewport missing when the test ids name viewports, does not pass. For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
 

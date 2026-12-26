@@ -259,9 +259,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
         held_up = acceptance.person_needed(conn, p)
 
-        def scenarios_card(held_up: dict):
-            a, w = act("stuck", held_up["title"], held_up["detail"], "home", "Open")
-            return a | {"retry_item": held_up["retry_item"]}, w
+        def scenarios_card(h: dict):
+            a, w = act("stuck", h["title"], h["detail"], "home", "Open")
+            return a | {k: h[k] for k in ("retry_item", "waive_item") if k in h}, w
 
         if held_up and held_up["merge_waits"]:  # before the other work: until a task is built it comes after it
             return scenarios_card(held_up)

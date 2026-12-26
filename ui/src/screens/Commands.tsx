@@ -38,6 +38,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
+const ARCHITECT = 'named by the architect'  // the server's reason on a test command that no file holds yet
 // Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
 // recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
 export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
@@ -126,6 +127,7 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
   useEffect(() => onListed(listed), [listed, onListed])  // until then the button to these cards has nowhere to go
   const act = useAction()
   const [saved, setSaved] = useState<Proposal | null>(null)  // what this operator last adopted
+  const [typed, setTyped] = useState<string | null>(null)  // what the person wrote in place of the architect's command
   const d = q.data
   // The proposal on screen under each name. A reload never replaces it: only the operator's click does, so Adopt
   // always sends what they read.
@@ -141,7 +143,11 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
   if (!d) return null
   const adopt = async (p: Proposal) => {
     setSaved(null)
-    if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256, !!p.may_unask)) !== undefined) setSaved(p)
+    const line = p.reason === ARCHITECT && typed !== null ? typed : undefined
+    if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256, !!p.may_unask, line)) !== undefined) {
+      setSaved(p)
+      setTyped(null)
+    }
     q.reload()
   }
   const inForce = saved && d.accepted.some((c) => c.name === saved.name)  // not once it is removed, here or elsewhere
@@ -174,13 +180,19 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
                   <div><Setting name={p.name} value={p.value} /></div>
                   <div className="cmd-meta">In force until you decide: <Setting name={p.name} value={latest.current} /></div>
                 </>}
+            {p.reason === ARCHITECT && <>
+              <label className="cmd-meta">Or type the test command yourself
+                <input type="text" value={typed ?? p.text} onChange={(e) => setTyped(e.target.value)} />
+              </label>
+              <div className="cmd-meta">Adopting adds this line to .moshpit/project.yaml, commits only that line and then accepts it.</div>
+            </>}
             <div className="cmd-meta">
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
               <Exact text={p.reason} />
             </div>
             {p.may_unask && <div className="note">{UNASKED}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
-            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem} onClick={() => adopt(p)}>
+            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed !== null && !typed.trim())} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
             </button>
           </div>

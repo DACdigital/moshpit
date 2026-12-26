@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
@@ -764,11 +764,18 @@ class FlowService:
     # tools of the Discovery agents ---
 
     async def doc_update(self, pid: str, agent_id: str, doc: str, section: str, text: str | None,
-                         complete: bool | None) -> str:
+                         complete: bool | None, test_command: str | None = None) -> str:
         with self.conn() as c:
             p = self.project(c, pid)
             out = discovery.update_section(c, self.bus, p, section, text, complete, actor_type="agent", actor_id=agent_id, doc=doc)
-        return f"ok. {out['required_complete']} of {out['required_total']} required {doc} sections complete."
+            said = ""
+            if test_command and test_command.strip():
+                try:
+                    said = " " + testline.name_it(c, pid, agent_id, test_command)
+                except commands.CommandError as e:
+                    said = f" The test command was refused: {e.message}."
+                publish(self.bus, pid, "commands", name="test")
+        return f"ok. {out['required_complete']} of {out['required_total']} required {doc} sections complete.{said}"
 
     async def estimate_write(self, pid: str, agent_id: str, raw: dict) -> str:
         with self.conn() as c:
@@ -1969,14 +1976,32 @@ class FlowService:
         while self.get_mgr().keys_problem():
             await self.get_mgr()._sleep(60)
 
+    def test_command_accepted(self, pid: str) -> None:
+        """A task that is stuck only for want of an accepted test command goes through its review step again."""
+        with self.conn() as c:
+            waiting = [r["id"] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND status = 'stuck'", (pid,))
+                       if retry.stuck_for_no_command(c, pid, r["id"])]
+        for tid in waiting:
+            self._later(self.retry_after_accept, pid, tid)
+
+    async def retry_after_accept(self, pid: str, tid: str) -> None:
+        """moshpit's own start, although a person's click led here: a stop or a pause refuses it, and the step is kept
+        until the hold lifts (`_keep_refused`, `_replay_held`)."""
+        with stops.by_moshpit():
+            with self.conn() as c:
+                if not retry.stuck_for_no_command(c, pid, tid):  # it moved on while the step waited
+                    return
+            await self.retry_review(pid, tid, by="moshpit")
+
     async def retry_review(self, pid: str, tid: str, *, by: str = "human", actor_id: str | None = None) -> dict:
         """Send a task whose review step failed through the step again. The one function behind the card button, the
         route and the lead's tool. It takes a task id and nothing else: the command that runs is the project's
         test_command, never a caller's text. It refuses any task the review step did not stick (409 NOT_STUCK_REVIEW),
         a review that is running (409 REVIEW_RUNNING), a missing test_command or a command that is not accepted yet (the task
         stays stuck) and, for the lead only, a third retry since a person last acted (409 RETRY_LIMIT)."""
-        lead = by == "lead"
+        lead, own = by == "lead", by == "moshpit"
         actor = {"actor_type": "agent", "actor_id": actor_id or "lead"} if lead else \
+                {"actor_type": "moshpit", "actor_id": "moshpit"} if own else \
                 {"actor_type": "human", "actor_id": actor_id or self.actor}
         with self.conn() as c:
             db.begin_write(c)  # the checks below and the move out of stuck are one step: two retries cannot both pass
@@ -1986,6 +2011,9 @@ class FlowService:
                 raise GateError(409, "REVIEW_RUNNING", f"the review of {tid} is already running")
             if not retry.review_step_stuck(c, pid, tid):
                 raise GateError(409, "NOT_STUCK_REVIEW", f"{tid} is not stuck on its review step: only that is retried")
+            if own and (why := stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False,
+                                             handoff=False)):
+                raise GateError(409, *why)
             if lead and (at := stops.work_stopped_at(c, pid, tid)):  # before the task moves: a clear answer
                 raise GateError(409, stops.STOPPED, f"{stops.note(at)}: only the person can start {tid} again")
             if lead and retry.lead_retries(c, pid, tid) >= retry.LEAD_CAP:
@@ -2005,7 +2033,7 @@ class FlowService:
         tasks.publish_task(self.bus, pid, out)
         for a in closed:
             approvals.publish(self.bus, "decided", a)
-        self._spawn(self._retry_step(pid, tid, person=not lead))
+        self._spawn(self._retry_step(pid, tid, person=by == "human"))
         return {"task": tid, "status": "review"}
 
     async def restart_stopped(self, pid: str, tid: str, *, actor_id: str) -> None:
@@ -2076,6 +2104,9 @@ class FlowService:
             if t["status"] in ("review", "building"):
                 out = tasks.apply_transition(c, pid, tid, "stuck", actor_type="moshpit", actor_id="moshpit",
                                              note=cause, via=via)
+                if code in retry.NO_COMMAND and commands.get(c, pid, "test") is None:
+                    audit.record(c, pid, retry.WAITS, "task", tid, {"code": code}, actor_type="moshpit",
+                                 actor_id="moshpit")
             c.commit()
         if out:
             tasks.publish_task(self.bus, pid, out)
@@ -2321,19 +2352,19 @@ class FlowService:
 
     def _count_failure(self, c, row: dict, why: str, code: str) -> tuple[str, str, str, str, str] | None:
         """A start failed for a reason that is not busy. The third failure gives it up, and a failure that cannot
-        change (a code with a known fix, such as no test command) gives it up at once. A scenario start is skipped,
-        with an audit row. A task start returns the arguments of `review_step_failed`: the caller awaits it after
-        the commit (the helper is async and has its own connection). No commit here."""
+        change (a code with a known fix, such as no test command) gives it up at once. A scenario start is not tried
+        again: its merges wait for a person. A task start returns the arguments of `review_step_failed`: the caller awaits
+        it after the commit (the helper is async and has its own connection). No commit here."""
         n = start_queue.fail(c, row, why)
         fixed = code in KNOWN_FIX_CODES and row["kind"] != "scenarios"  # trying again cannot change it
         if n < start_queue.MAX_FAILURES and not fixed:
             return None
         start_queue.remove(c, row)
         pid, key = row["project_id"], row["task_id"]
-        if key.startswith("item:"):
-            item = key.removeprefix("item:")
-            acceptance.release(c, pid, item)  # the claim ("writing") is let go, then the item is skipped with the cause
-            self._skip_acceptance(c, pid, item, f"the scenario writer could not start: {why}")
+        if key.startswith("item:"):  # the set stays in writing, so the merges wait
+            audit.record(c, pid, "scenarios not started", "scenarios", key.removeprefix("item:"),
+                         {"code": code, "why": why[:300], "tries": n, "gave_up": True},
+                         actor_type="moshpit", actor_id="moshpit")
             return None
         audit.record(c, pid, "gave up queued start", "task", key, {"kind": row["kind"], "code": code, "why": why[:300]},
                      actor_type="moshpit", actor_id="moshpit")
@@ -2822,7 +2853,7 @@ class FlowService:
                 return
             items = acceptance.items_to_start(c, pid)
             stalled = [] if self._po_busy(c, pid) else [i for i in acceptance.stalled(c, pid)
-                                                         if (pid, i) not in self._po_sending
+                                                         if (pid, i) not in self._po_sending and not acceptance.given_up(c, pid, i)
                                                          and not start_queue.is_queued(c, pid, start_queue.item_key(i), "scenarios")]
         for item in items:
             with self.conn() as c:
@@ -2860,7 +2891,8 @@ class FlowService:
         c.commit()
 
     async def retry_scenarios(self, pid: str, item: str) -> dict:
-        """A person asks to try again: the count starts over, and their start passes their own stop."""
+        """A person asks to try again, and their start passes their own stop. A refused try gives up again at once;
+        after a start the count starts over."""
         async with self._acc_lock:
             with self.conn() as c:
                 if (acceptance.get_set(c, pid, item) or {}).get("status") != "writing":
@@ -2869,10 +2901,11 @@ class FlowService:
                     raise GateError(409, "AGENT_BUSY", "a po-agent is running; try again when it has ended")
                 audit.record(c, pid, "retried po-agent", "scenarios", item, {}, actor_type="human", actor_id=self.actor)
                 c.commit()
-            self._po_restarts.pop((pid, item), None)
+            self._po_restarts[(pid, item)] = max(self._po_restarts.get((pid, item), 0), PO_RESTARTS - 1)
             code = await self._start_po(pid, item)
             if code and code != PO_SKIPPED:
                 raise GateError(409, code, f"the po-agent could not be started ({code})")
+            self._po_restarts.pop((pid, item), None)
         publish(self.bus, pid, "acceptance", item=item)
         return {"item_id": item}
 
@@ -2903,10 +2936,6 @@ class FlowService:
         """Start the po-agent on an item. None when the start is made or queued, PO_SKIPPED when the item is skipped
         instead; else the code that refused it, and the caller stops. A refusal that is not a stop counts against
         PO_RESTARTS."""
-        with self.conn() as c:
-            p = self.project(c, pid)
-            f = Path(p["repo_path"]) / ".moshpit" / "scenarios" / f"{item}.md"
-            prev = f.is_file()
         note = self._po_notes.get((pid, item))
         text = self._po_text(pid, item, note)
         try:
@@ -2924,11 +2953,10 @@ class FlowService:
                     self._skip_acceptance(c, pid, item, e.message)
                     return PO_SKIPPED
                 n = self._po_restarts[(pid, item)] = self._po_restarts.get((pid, item), 0) + 1
-                gave_up = n >= PO_RESTARTS  # the set then stays in writing, and the item says why
-                if not gave_up and (acceptance.get_set(c, pid, item) or {}).get("status") == "writing" and not prev:
-                    acceptance.release(c, pid, item)  # never started: claim again on the next pass
+                gave_up = n >= PO_RESTARTS  # the claim stays either way: the set in writing holds the merge
                 audit.record(c, pid, "scenarios not started", "scenarios", item,
-                             {"code": e.code, **({"gave_up": True} if gave_up else {})},
+                             {"code": e.code, **({"gave_up": True, "tries": n, "why": self._queue_cause(pid, e)[:300]}
+                                                 if gave_up else {})},
                              actor_type="moshpit", actor_id="moshpit")
                 c.commit()
             return e.code
