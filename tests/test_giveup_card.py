@@ -12,7 +12,7 @@ from moshpit.gates import approvals
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import set_command
-from tests.test_acceptance import acc, po_run_ids, scenario_gates, to_scenario_gate  # noqa: F401  (acc is a fixture)
+from tests.test_acceptance import acc, po_run_ids, scenario_gates, to_scenario_gate, waive  # noqa: F401  (acc is a fixture)
 from tests.test_idle_runs import ended, pass_over
 from tests.test_po_retry import given_up, retry
 from tests.waiting import hold_open
@@ -107,7 +107,7 @@ def test_cancelled_acceptance_tests_are_on_the_card_until_waived(acc):  # noqa: 
     a = move(acc)
     assert (a["kind"], a["title"], a["waive_item"]) == ("stuck", "The acceptance tests of R-1 were cancelled", "R-1")
     assert "T-1" in a["detail"]
-    acc.ok(acc.post("/acceptance/items/R-1/waive", json={"note": "checked by hand"}), 201)
+    assert waive(acc, {"note": "checked by hand"}).status_code == 201
     assert "waive_item" not in move(acc)
 
 

@@ -67,10 +67,9 @@ def test_the_card_of_cancelled_tests_waives_with_a_note(serve, browser, width): 
     try:
         card = page.get_by_role("region", name="Your move")
         card.get_by_role("heading", name="The acceptance tests of R-90 were cancelled").wait_for()
-        button = page.get_by_role("button", name="Waive the acceptance")
+        button = page.get_by_role("button", name="Merge without this check")
         assert button.is_disabled() and fits(page)
         page.get_by_label("Why R-90 may merge without acceptance tests").fill("Checked by hand.")
-        shot(page, f"waive-{width}")
         button.click()
         card.get_by_role("heading", name="The acceptance tests of R-90 were cancelled").wait_for(state="detached")
     finally:

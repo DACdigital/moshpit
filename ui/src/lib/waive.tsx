@@ -12,7 +12,7 @@ export function WaiveAcceptance({ pid, item, onDone }: { pid: string; item: stri
       <label className="plain" htmlFor="waive">Why {item} may merge without acceptance tests</label>
       <textarea id="waive" rows={2} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
       {run.error && <ErrorBox error={run.error} />}
-      <button className="btn btn-go" disabled={run.busy || !note.trim()} onClick={() => run.run(async () => { await api.waiveAcceptance(pid, item, note.trim()); onDone() })}>Waive the acceptance<Icon name="check" /></button>
+      <button className="btn btn-go" disabled={run.busy || !note.trim()} onClick={() => run.run(async () => { await api.waiveAcceptance(pid, item, note.trim()); onDone() })}>Merge without this check<Icon name="check" /></button>
     </section>
   )
 }

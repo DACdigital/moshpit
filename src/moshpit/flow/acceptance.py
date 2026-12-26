@@ -652,6 +652,8 @@ def _not_written_why(conn, pid: str, item: str) -> str | None:
         why = f"The PO agent was restarted {d['restarts']} times and saved no scenarios."
     elif d.get("gave_up"):
         why = f"The PO agent could not be started ({d['code']})."
+        if d.get("why"):
+            why += f" After {d['tries']} tries, last error: {d['why'].rstrip('.')[:160]}."
     return f"{why} Press Try again." if why else None
 
 
@@ -694,7 +696,8 @@ def person_needed(conn, project: dict) -> dict | None:
             error = _last_error(conn, pid, item) if gave_up else None
             return {"title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
                     "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {error}. ' if error else ''}"
-                              f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
+                              f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item,
+                    "waive_item": item}
         if s["status"] == "approved" and conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ? AND"
                                                       " status = 'cancelled'", (pid, s["test_task_id"])).fetchone():
             return {"title": f"The acceptance tests of {item} were cancelled", "waive_item": item,
