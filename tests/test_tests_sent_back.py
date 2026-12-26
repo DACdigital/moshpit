@@ -21,9 +21,9 @@ UNTESTED = {"S1": "pass"}
 @pytest.fixture
 def f(acc):  # noqa: F811
     """`f.told`: the messages to the lead. `f.sent`: (task, text) of each send-back; the task is then set aside in
-    review again, so that a test can ask once more."""
+    review again, so that a test can ask once more. With `f.real` set the agent really works on it again."""
     flow = acc.c.app.state.flow
-    acc.told, acc.sent = [], []
+    acc.told, acc.sent, acc.real = [], [], False
     start = flow.get_mgr().start_run
 
     async def lead(pid, text, *args, **kw):
@@ -33,6 +33,8 @@ def f(acc):  # noqa: F811
         if "was sent back to you" not in (prompt or ""):
             return await start(pid, agent, tid, prompt, **kw)
         acc.sent.append((tid, prompt))
+        if acc.real:
+            return await start(pid, agent, tid, prompt, **kw)
     flow._ask_lead, flow.get_mgr().start_run = lead, start_run
     return acc
 
@@ -127,10 +129,33 @@ def test_after_three_send_backs_of_the_tests_a_person_decides(f):
         card = next_action.compute(c, "demo")["action"]
     assert (card["kind"], card["retry_task"], card["waive_item"]) == ("stuck", "T-2", "R-1")
     assert "went back 3 times" in card["detail"]
+    flow.auto_merge_request = True
     f.ok(f.post("/tasks/T-2/retry-review"))
-    f.until(lambda: len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2, "the new review of T-2")
-    ask(f)
-    assert statuses(f) == ("review", "building")  # the person's retry started the count again
+    f.until(lambda: len(f.sent) == 4, "the code asks by itself, and the count starts again")
+    f.until(lambda: statuses(f) == ("review", "building"), "T-2 is with the test-agent")
+
+
+def test_tests_sent_back_by_moshpit_are_fixed_reviewed_again_and_the_code_gets_its_gate(f):
+    """Nobody asks by hand: the agents, the reviews and the automatic merge requests do it all."""
+    f.real = f.c.app.state.flow.auto_merge_request = True
+
+    async def tester(client, text, tools):
+        if text.startswith("Task"):
+            file = Path(client.options.cwd) / OUTCOMES
+            fixed = file.exists()
+            file.parent.mkdir(parents=True, exist_ok=True)
+            commit_in(client.options.cwd, {OUTCOMES: json.dumps(PASSING if fixed else UNTESTED)})
+            await tools.done("wrote the tests", [])
+    f.script.on.update({"reviewer": approve_all, "backend-dev": builder({"add.py": GOOD_ADD + "# built\n"}),
+                        "test-agent": tester})
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    reviewed(f, "T-1")
+    f.ok(f.post("/tasks/T-2/assign"), 201)
+    gate = gate_for(f, "T-1")
+    assert [tid for tid, _ in f.sent] == ["T-2"] and "did not check every scenario" in f.sent[0][1]
+    assert len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2
+    assert gate["payload"]["tests_with"]["commit"] == f.git("rev-parse", "task/T-2")
 
 
 @pytest.mark.parametrize("how", ["sent back", "stuck"])
