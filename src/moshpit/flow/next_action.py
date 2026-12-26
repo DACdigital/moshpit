@@ -364,6 +364,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        f"{h['title']}. Do it, then mark it done with the result or a written waiver.", "home", "Mark done")
             a["item"] = h["id"]
             return a, w
+        lacking = conn.execute("SELECT q.task_id AS task, q.role FROM start_queue q WHERE q.project_id = ? AND NOT EXISTS (SELECT 1"
+                               " FROM agent a WHERE a.project_id = q.project_id AND a.role_id = q.role AND a.def_status ="
+                               " 'active') ORDER BY q.queued_at, q.rowid", (pid,)).fetchall()
+        if lacking:  # the start waits for an agent that only a person can add
+            who = lacking[0]
+            return act("no_agent", f"{who['task'].removeprefix('item:')} waits for a {who['role']}",
+                       f"The project has no active agent with the role {who['role']}. Add one, and it starts by itself.",
+                       "crew", "Add an agent", len(lacking))
         if stuck_or_stalled:  # never "nothing for you" while the Stalled panel lists a task
             s = stuck_or_stalled[0]
             more = f" {len(stuck_or_stalled) - 1} more task(s) are stalled." if len(stuck_or_stalled) > 1 else ""

@@ -195,11 +195,11 @@ def test_the_card_of_a_missing_worktree_gives_a_command_that_brings_the_task_bac
     line = re.search(r"run: git (worktree add -f \S+ \S+?)\. ", action["detail"])
     assert line, action["detail"]
     f.git(*line[1].split())
-    f.ok(f.post(f"/tasks/{tid}/retry-review"))
-    f.until(lambda: len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 2, "the review after the retry")
     before = [kind for kind, _ in ran].count("merge_check")
-    assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["gate"] == "merge"
+    f.ok(f.post(f"/tasks/{tid}/retry-review"))
+    f.until(lambda: f.approvals("merge"), "the merge gate after the retry")
     assert [kind for kind, _ in ran].count("merge_check") == before + 1
+    assert len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 1
 
 
 def test_an_open_merge_gate_stays_the_answer_when_the_worktree_goes(f, ran):
