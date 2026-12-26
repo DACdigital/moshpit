@@ -395,11 +395,12 @@ def test_a_step_that_never_ends_does_not_hold_the_request_for_ever(build_flow): 
 def test_a_failed_merge_check_closes_the_gate_of_the_earlier_commit(build_flow, monkeypatch):  # noqa: F811
     r = Round(build_flow)
     r.gate()
+    r.auto(False)  # a person asks, so a failed request leaves the task in review
     r.commit("late")
+    r.f.ok(r.f.post(f"/tasks/{r.tid}/checks/run"))
     monkeypatch.setattr(checks, "merged_with_main", lambda *a, **kw: {"ok": False, "reason": "error"})
-    r.f.post(f"/tasks/{r.tid}/merge-request")
-    r.f.wait_task(r.tid, "stuck")
-    assert [s for s, _ in merge_gates(r.f)] == ["withdrawn"]
+    assert r.f.post(f"/tasks/{r.tid}/merge-request").json()["error"]["code"] == "MERGE_CHECK_ERROR"
+    assert r.f.task(r.tid)["status"] == "review" and [s for s, _ in merge_gates(r.f)] == ["withdrawn"]
 
 
 def test_a_gate_that_could_not_be_stored_leaves_nothing_half_done(build_flow, monkeypatch):  # noqa: F811
