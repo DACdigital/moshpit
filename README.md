@@ -178,12 +178,14 @@ In `.moshpit/project.yaml`:
 
 ```yaml
 acceptance: true            # default; false switches the flow off
-acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={results}
+acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={results}  # only if yours differs
 ```
 
 moshpit runs the setup, test, acceptance, mobile start and eval commands only after you accept them under "Commands to review" on the project home page. A changed command runs only after you accept the new one. No shell runs them, unless the accepted line needs one. When you accept the `test` command, builders then run exactly that command without asking you, and files in the task folder can change what it does; a command that needs a shell, and any gate rule that names it, is still asked.
 
-Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
+Without `acceptance_command`, a pytest `test` command gives the runner; its other flags are dropped, so a project whose acceptance run needs them sets `acceptance_command`. With any other test command (another language, `unittest`) a card asks for one. moshpit does not install pytest. Release note: a project whose test command is not pytest now stops at the merge check. It stays there until a person accepts an `acceptance_command`.
+
+Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). A scenario passes only when that file has tests named after it and all of them passed: a skipped one, or a viewport missing when the test ids name viewports, does not pass. For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
 
 ## Mobile by default
 

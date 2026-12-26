@@ -42,28 +42,40 @@ def _pauses(conn: sqlite3.Connection, pid: str) -> list[tuple[str, str | None]]:
     return out + ([(since, None)] if since else [])
 
 
-def store(conn: sqlite3.Connection, pid: str, run_id: str) -> None:
-    """(Re)write the segments of an ended run and commit. A running or unknown run is left alone."""
+def compute(conn: sqlite3.Connection, pid: str, run_id: str) -> list[tuple[int, int, str]] | None:
+    """The segments of an ended run from its records; None for a running or unknown run. Writes nothing."""
     run = conn.execute("SELECT started_at, ended_at, exit_reason FROM run WHERE project_id = ? AND id = ?"
                        " AND status != 'running' AND ended_at IS NOT NULL", (pid, run_id)).fetchone()
     if not run:
-        return
+        return None
     events = [(r["ts"], r["kind"], json.loads(r["payload"])) for r in conn.execute(
         "SELECT ts, kind, payload FROM run_event WHERE project_id = ? AND run_id = ? ORDER BY seq", (pid, run_id))]
-    segments = run_time.split(
+    return run_time.split(
         run["started_at"], run["ended_at"], events, _waits(conn, pid, run_id), _pauses(conn, pid),
         project_commands=_commands(conn, pid),
         cut_by_restart=run["exit_reason"] == "interrupted")  # only the next start of the server writes this reason
+
+
+def store(conn: sqlite3.Connection, pid: str, run_id: str) -> None:
+    """(Re)write the segments of an ended run and commit. A running or unknown run is left alone."""
+    segments = compute(conn, pid, run_id)
+    if segments is None:
+        return
     conn.execute("DELETE FROM run_time WHERE project_id = ? AND run_id = ?", (pid, run_id))
     conn.executemany("INSERT INTO run_time (project_id, run_id, started, ended, kind) VALUES (?,?,?,?,?)",
                      [(pid, run_id, *s) for s in segments])
     conn.commit()
 
 
+def unstored(conn: sqlite3.Connection, pid: str) -> list[str]:
+    """The ended runs that have no segments: runs from before this feature, and runs that ended without a driver (a
+    failed start, a restart)."""
+    return [r["id"] for r in conn.execute(
+        "SELECT id FROM run WHERE project_id = ? AND status != 'running' AND ended_at IS NOT NULL AND NOT EXISTS"
+        " (SELECT 1 FROM run_time t WHERE t.project_id = run.project_id AND t.run_id = run.id)", (pid,)).fetchall()]
+
+
 def fill_missing(conn: sqlite3.Connection, pid: str) -> None:
-    """Store the ended runs that have no segments: runs from before this feature, and runs that ended without a
-    driver (a failed start, a restart)."""
-    for r in conn.execute("SELECT id FROM run WHERE project_id = ? AND status != 'running' AND ended_at IS NOT NULL"
-                          " AND NOT EXISTS (SELECT 1 FROM run_time t WHERE t.project_id = run.project_id"
-                          " AND t.run_id = run.id)", (pid,)).fetchall():
-        store(conn, pid, r["id"])
+    """Store the segments of the runs that have none. It writes: not for a page read."""
+    for run_id in unstored(conn, pid):
+        store(conn, pid, run_id)

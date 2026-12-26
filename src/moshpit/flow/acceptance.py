@@ -6,10 +6,14 @@ Flow per roadmap item, after its spec is approved: the po-agent writes Given/Whe
 builder tasks runs the acceptance tests and keeps evidence per scenario.
 
 project.yaml: `acceptance: false` switches the flow off; `acceptance_command` offers a command, which runs only after
-the operator accepted it (moshpit.commands). Without one, moshpit's own DEFAULT_COMMAND runs. Placeholders: {item},
+the operator accepted it (moshpit.commands). Without one, the runner of the accepted test command runs the item's
+tests when that command is a pytest call; otherwise the check waits (see default_command). Placeholders: {item},
 {results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
 are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test is matched to a scenario by name:
-`test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10). Evidence files
+`test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10); one test counts for one
+scenario. A scenario passes only when its tests are in the results file and all of them passed: the exit code alone
+passes nothing, a skipped test makes it "not-run", and so does a viewport without a result when the test ids name
+viewports. Evidence files
 (png/jpg screenshots, webm/mp4 videos, *trace*.zip traces) whose path names the scenario are kept.
 
 The run sets MOSHPIT_VIEWPORTS (default "phone,desktop"; project.yaml `acceptance_viewports: [phone, tablet,
@@ -25,6 +29,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import secrets
 import shutil
 import tempfile
@@ -40,6 +45,7 @@ import yaml
 from moshpit import audit, commands, db, gitsafe, sandbox, stops
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.gates.errors import GateError
+from moshpit.privacy import scrub_paths
 from moshpit.safe_read import (
     FileMissing,
     NotARegularFile,
@@ -56,7 +62,10 @@ log = logging.getLogger(__name__)
 
 MAX_RESULTS_BYTES = 5_000_000
 MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
-DEFAULT_COMMAND = ["python3", "-m", "pytest", "tests/acceptance/{item}", "-q", "--junitxml={results}"]
+PYTEST_ARGS = ["tests/acceptance/{item}", "-q", "--junitxml={results}"]
+NO_COMMAND = ('moshpit cannot tell how to run the acceptance tests: your test command "{}" is not a plain pytest command.'
+              " Add acceptance_command to .moshpit/project.yaml, sync, and accept it under 'Commands to review' on the project"
+              " home page")
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
 PO_WAITS = "po-agent waits for a person"  # audit actions
@@ -74,6 +83,78 @@ YOUNG_S = 600            # a run folder without result.json younger than this is
 VIEWPORT_SIZES = {"phone": "390x844", "tablet": "820x1180", "desktop": "1440x900"}
 DEFAULT_VIEWPORTS = ["phone", "desktop"]
 VIEWPORT_RE = re.compile(r"(?<![a-z0-9])(phone|tablet|desktop)(?![a-z0-9])")
+
+
+# the command ------------------------------------------------------------------------------------
+
+_UV_FLAGS = ("--frozen", "--locked", "--no-sync", "--all-extras", "--all-groups")
+_UV_VALUES = ("--extra", "--group", "--with")
+
+
+def _pytest_prefix(argv: list[str]) -> list[str] | None:
+    """The leading words of `argv` that start pytest, or None when it is not plainly a pytest call."""
+    at = 0
+    if argv[:2] == ["uv", "run"]:
+        at = 2
+        while at < len(argv) and argv[at].startswith("-"):
+            if argv[at] in _UV_VALUES:
+                at += 2
+            elif argv[at] in _UV_FLAGS:
+                at += 1
+            else:
+                return None
+    if at >= len(argv):
+        return None
+    name = Path(argv[at]).name
+    if name == "pytest":
+        return argv[:at + 1]
+    if re.fullmatch(r"python(3(\.\d+)?)?", name) and argv[at + 1:at + 3] == ["-m", "pytest"]:
+        return argv[:at + 3]
+    return None
+
+
+def default_command(test: list[str]) -> list[str] | None:
+    """The acceptance command of a project that names none: the runner of its accepted test command, on the item's
+    tests. None when that command is not a pytest call: nothing is guessed."""
+    runner = _pytest_prefix(test)
+    return None if runner is None else [*runner, *PYTEST_ARGS]
+
+
+def no_command(test: list[str]) -> str:
+    """NO_COMMAND naming the test command, as the person wrote it."""
+    return NO_COMMAND.format(test[2] if test[:2] == ["sh", "-c"] and len(test) > 2 else shlex.join(test))
+
+
+# the codes of a merge request that waits for a command, as long as command_wait says something is missing
+COMMAND_WAITS = ("NO_ACCEPTANCE_COMMAND", "COMMAND_NOT_ACCEPTED")
+
+
+def waiting_tasks(conn, pid: str) -> list[str]:
+    """The tasks in review whose newest step is a merge request refused for a command."""
+    out = []
+    for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status = 'review' ORDER BY rowid", (pid,)).fetchall():
+        last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                            " AND action IN ('changed task status', 'auto merge request failed') ORDER BY id DESC LIMIT 1",
+                            (pid, r["id"])).fetchone()
+        if last and json.loads(last["detail"] or "{}").get("code") in COMMAND_WAITS:
+            out.append(r["id"])
+    return out
+
+
+def command_wait(conn, project: dict) -> str | None:
+    """What is missing before the acceptance tests that wait for a run can run, else None (also when the test command
+    itself is missing: that has a card of its own)."""
+    pid = project["id"]
+    if not settings(project)["on"]:
+        return None
+    items = conn.execute("SELECT item_id FROM scenario_set WHERE project_id = ? AND status = 'approved'"
+                         " AND test_task_id IS NOT NULL", (pid,)).fetchall()
+    if not any(conn.execute(OPEN_BUILDER, (pid, r["item_id"])).fetchone() for r in items):
+        return None
+    test = commands.get(conn, pid, "test")
+    if test is None or commands.get(conn, pid, "acceptance") is not None:
+        return None
+    return commands.waiting(conn, pid, "acceptance") or (None if default_command(test) else no_command(test) + ".")
 
 
 # settings ---------------------------------------------------------------------------------------
@@ -116,6 +197,27 @@ def matches(scenario_id: str, text: str) -> bool:
     """True when `text` (a test name or a path) names the scenario with the whole token test_<id>
     (test_s1, test_s1_adds, test_s1[chromium]; not test_s10)."""
     return bool(re.search(rf"(?<![a-z0-9])test_{re.escape(norm(scenario_id))}(?![a-z0-9])", norm(text)))
+
+
+def scenario_of(ids: list[str], text: str, path: bool = False) -> str | None:
+    """The one scenario a test name or an evidence path counts for. A name starts with its test, so the id named first
+    counts; a path may start with the test file, so there the last one does. Of ids named at one place the longest
+    (test_s1_2_adds is S1-2, not S1). The [..] part of a test id is not the name."""
+    name = norm(re.sub(r"\[.*\]", "", text))
+    named = [i for i in ids if matches(i, name)]
+
+    def rank(i: str) -> tuple[int, int]:
+        at = f"_{name}_".rfind if path else f"_{name}_".find
+        place = at(f"_test_{norm(i)}_")
+        return (place if path else -place), len(norm(i))
+
+    return max(named, key=rank, default=None)
+
+
+def viewports_named(name: str) -> set[str]:
+    """The viewports a test id names in its [..] part, where the parameters of a test are."""
+    m = re.search(r"\[(.*)\]", name)
+    return set(VIEWPORT_RE.findall(norm(m.group(1)).replace("_", " "))) if m else set()
 
 
 # scenario sets ----------------------------------------------------------------------------------
@@ -460,24 +562,35 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     if problem is None and out_dir.is_symlink():
         problem = "the acceptance evidence dir was replaced by a symlink: nothing is taken from it"
     found = []
+    ids = [sc["id"] for sc in spec["scenarios"]]
     for sc in spec["scenarios"]:
-        mine = [c for c in cases if matches(sc["id"], c["name"])]
+        mine = [c for c in cases if scenario_of(ids, c["name"]) == sc["id"]]
+        untested = False  # it failed without a test of it having run: the builder cannot change the tests
         if problem:
             outcome, msg = "fail", problem
         elif mine:
             bad = next((c for c in mine if c["outcome"] == "fail"), None)
-            skipped = all(c["outcome"] == "skip" for c in mine)
-            outcome = "fail" if bad else ("not-run" if skipped else "pass")
-            msg = bad["message"] if bad else ""
-            if bad and viewport_of(bad["name"]):
-                msg = f"[{viewport_of(bad['name'])}] {msg}"
+            skipped = sum(c["outcome"] == "skip" for c in mine)
+            named = set().union(*(viewports_named(c["name"]) for c in mine))  # none: a test with no user interface
+            missing = [v for v in vps if v not in named] if named else []
+            outcome, msg = "pass", ""
+            if bad:
+                outcome, msg = "fail", bad["message"]
+                if viewport_of(bad["name"]):
+                    msg = f"[{viewport_of(bad['name'])}] {msg}"
+            elif skipped:
+                outcome, msg = "not-run", f"tests skipped: {skipped} of {len(mine)}"
+            elif missing:
+                outcome, msg = "not-run", f"no test result at: {', '.join(missing)}"
         elif cases:
             outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
-        elif code == 0:
-            outcome, msg = "pass", ""
+            untested = not any(c["outcome"] == "fail" for c in cases)  # a test file that did not load fails too
+        elif code == 0:  # no result says nothing ran: never a pass
+            outcome, untested = "fail", True
+            msg = f"no test result for test_{norm(sc['id'])}: the command must write JUnit XML to {{results}}"
         else:
             outcome, msg = "fail", "the acceptance command failed" + ("" if code is None else f" (exit {code})")
-        found.append({"id": sc["id"], "outcome": outcome, "message": msg})
+        found.append({"id": sc["id"], "outcome": outcome, "message": msg, **({"untested": True} if untested else {})})
     ok = code == 0 and not problem and all(f["outcome"] == "pass" for f in found)
     try:
         Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the evidence writes
@@ -538,13 +651,12 @@ def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name:
 def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[dict], stamp: str, task_id: str,
             commit: str | None) -> None:
     files = _evidence_files(tmp / "out")
+    ids = [f["id"] for f in found]
     for f in found:
-        if f["outcome"] == "not-run":
-            continue
         parts = ("evidence", pid, item, f["id"], stamp)  # as evidence_root
         dest = Path(data_dir).joinpath(*parts)
         for p in files:
-            if not matches(f["id"], str(p.relative_to(tmp / "out"))):
+            if scenario_of(ids, str(p.relative_to(tmp / "out")), path=True) != f["id"]:
                 continue
             vp = viewport_of(f"{p.parent.name}/{p.name}")  # file name and its folder only
             name, n = (f"{vp}--{p.name}" if vp and not p.name.startswith(f"{vp}--") else p.name), 1
@@ -644,6 +756,54 @@ def _not_written_why(conn, pid: str, item: str) -> str | None:
     elif d.get("gave_up"):
         why = f"The PO agent could not be started ({d['code']})."
     return f"{why} Press Try again." if why else None
+
+
+def _last_error(conn, pid: str, item: str) -> str | None:
+    """What went wrong in the newest po-agent run for the item, short and without home paths. Once a second item has
+    scenarios, only a run that named this one counts."""
+    shared = conn.execute("SELECT COUNT(*) FROM scenario_set WHERE project_id = ?", (pid,)).fetchone()[0] > 1
+    for run in conn.execute("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                            " WHERE r.project_id = ? AND a.role_id = 'po-agent' ORDER BY r.rowid DESC", (pid,)).fetchall():
+        events = [(r["kind"], json.loads(r["payload"])) for r in conn.execute(
+            "SELECT kind, payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind IN"
+            " ('tool_call','tool_result','error') ORDER BY seq", (pid, run["id"]))]
+        if shared and not any(k == "tool_call" and (p.get("input") or {}).get("item_id") == item for k, p in events):
+            continue
+        said = [p.get("message") if k == "error" else p.get("summary") for k, p in events
+                if k == "error" or k == "tool_result" and p.get("ok") is False]
+        said = [x for x in said if x]
+        if not said:
+            return None
+        text = re.sub(r"\b[a-zA-Z][\w+.-]*://\S+", "<url>", scrub_paths(str(said[-1])))  # as a stuck cause is cleaned
+        return " ".join(re.sub(r"(?<![\w>.~-])/[\w.-]+(?:/[\w.-]+)+", "<path>", text).split())[:200].rstrip(".")
+    return None
+
+
+def person_needed(conn, project: dict) -> dict | None:
+    """An item whose scenarios are not being written while builder tasks need them, for the home card: title, detail,
+    the item to try again and `merge_waits` (a task of it is in review). Such an item comes before the others."""
+    if not settings(project)["on"]:
+        return None
+    pid, found = project["id"], None
+    for s in conn.execute("SELECT item_id, exempt FROM scenario_set WHERE project_id = ? AND status = 'writing'"
+                          " ORDER BY item_id", (pid,)).fetchall():
+        item, exempt = s["item_id"], json.loads(s["exempt"] or "[]")
+        open_ = [t for t in conn.execute(OPEN_BUILDER, (pid, item)).fetchall() if t["id"] not in exempt]
+        waits = any(t["status"] == "review" for t in open_)
+        if not open_ or (found and not waits) or not (why := _not_written_why(conn, pid, item)):
+            continue
+        ids = [t["id"] for t in open_]
+        tasks = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
+        row = latest_row(conn, pid, item)
+        gave_up = row["action"] != PO_WAITS
+        ran = gave_up and row["action"] == PO_GAVE_UP  # a refused start made no run: the code says why
+        last = _last_error(conn, pid, item) if ran else None
+        found = {"merge_waits": waits, "title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
+                 "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {last}. ' if last else ''}"
+                           f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
+        if waits:
+            break
+    return found
 
 
 def item_view(conn, data_dir, pid: str, item: str, task_id: str | None = None) -> dict:

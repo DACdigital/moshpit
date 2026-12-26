@@ -80,9 +80,12 @@ def _change(pid: str, name: str, request: Request,
 
 @router.post("/adopt", response_model=None)
 def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
-    return _change(pid, body.name, request, lambda conn: {
+    out = _change(pid, body.name, request, lambda conn: {
         "name": body.name, "value" if body.name in commands.SETTINGS else "argv":
         commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor, unasked=body.unasked)})
+    if not isinstance(out, JSONResponse) and body.name in ("acceptance", "test"):
+        request.app.state.flow.release_command_waiting(pid)
+    return out
 
 
 @router.post("/unasked", response_model=None)

@@ -66,6 +66,23 @@ def test_a_task_lists_both_builder_runs_and_the_review(client):
     assert body["crew"]["kinds"] == {"thinking": 210}
 
 
+def test_a_run_nobody_stored_counts_and_the_page_read_stores_nothing(client):
+    task(client, "T-1", "building")
+    run(client, "A-05.1", "A-05", 0, 100, "T-1")
+    body, agents, _ = get(client)
+    assert agents["A-05"]["run_seconds"] == body["crew"]["run_seconds"] == 100
+    assert not client.db.execute("SELECT 1 FROM run_time").fetchone()
+
+
+def test_the_server_start_stores_the_runs_from_before(client):
+    task(client, "T-1", "building")
+    run(client, "A-05.1", "A-05", 0, 100, "T-1")
+    with TestClient(create_app(client.db.execute("PRAGMA database_list").fetchone()["file"])):
+        pass  # leaving waits for the start's work
+    assert [(r["ended"] - r["started"], r["run_id"]) for r in client.db.execute("SELECT * FROM run_time")] == [
+        (100, "A-05.1")]
+
+
 def test_a_handoff_overlap_counts_once(client):
     task(client, "T-1", "building")
     run(client, "A-05.1", "A-05", 0, 300, "T-1")
