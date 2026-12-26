@@ -44,7 +44,7 @@ from urllib.parse import quote
 import yaml
 
 from moshpit import audit, commands, db, gitsafe, sandbox, stops
-from moshpit.flow import hygiene, retry, unittest_runner
+from moshpit.flow import hygiene, retry, reviewed, unittest_runner
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
@@ -604,7 +604,7 @@ def reviewed_commit(conn, project: dict, tid: str) -> str | None:
         return None
     r = conn.execute("SELECT verdict, run_id FROM review WHERE project_id = ? AND task_id = ? ORDER BY rowid DESC LIMIT 1",
                      (pid, tid)).fetchone()
-    if not r or r["verdict"] != "approve":
+    if not r or r["verdict"] != "approve" or not reviewed.approved(conn, pid, tid):  # sent back since: a new round
         return None
     head = gitsafe.branch_sha(project["repo_path"], t["branch"])
     run = r["run_id"]
