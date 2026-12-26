@@ -7,7 +7,7 @@ builder tasks runs the acceptance tests and keeps evidence per scenario.
 
 project.yaml: `acceptance: false` switches the flow off; `acceptance_command` offers a command, which runs only after
 the operator accepted it (moshpit.commands). Without one, the runner of the accepted test command runs the item's
-tests when that command is a pytest call; otherwise the check waits (see default_command). Placeholders: {item},
+tests when that command is a pytest or unittest call; otherwise the check waits (see default_command). Placeholders: {item},
 {results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
 are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test is matched to a scenario by name:
 `test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10); one test counts for one
@@ -43,6 +43,7 @@ from urllib.parse import quote
 import yaml
 
 from moshpit import audit, commands, db, gitsafe, sandbox, stops
+from moshpit.flow import unittest_runner
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
@@ -63,9 +64,10 @@ log = logging.getLogger(__name__)
 MAX_RESULTS_BYTES = 5_000_000
 MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
 PYTEST_ARGS = ["tests/acceptance/{item}", "-q", "--junitxml={results}"]
-NO_COMMAND = ('moshpit cannot tell how to run the acceptance tests: your test command "{}" is not a plain pytest command.'
+NO_COMMAND = ('moshpit cannot tell how to run the acceptance tests: your test command "{}" is not a plain pytest or unittest command.'
               " Add acceptance_command to .moshpit/project.yaml, sync, and accept it under 'Commands to review' on the project"
               " home page")
+UNITTEST_RUNNER = "<moshpit unittest runner>"  # stands for the copy of the runner a run makes; no typed line can hold `<`
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
 PO_WAITS = "po-agent waits for a person"  # audit actions
@@ -91,8 +93,8 @@ _UV_FLAGS = ("--frozen", "--locked", "--no-sync", "--all-extras", "--all-groups"
 _UV_VALUES = ("--extra", "--group", "--with")
 
 
-def _pytest_prefix(argv: list[str]) -> list[str] | None:
-    """The leading words of `argv` that start pytest, or None when it is not plainly a pytest call."""
+def _program_at(argv: list[str]) -> int | None:
+    """Where the program of `argv` is: the first word, or the one after `uv run` and its known options."""
     at = 0
     if argv[:2] == ["uv", "run"]:
         at = 2
@@ -103,21 +105,59 @@ def _pytest_prefix(argv: list[str]) -> list[str] | None:
                 at += 1
             else:
                 return None
-    if at >= len(argv):
+    return at if at < len(argv) else None
+
+
+def _runs_module(argv: list[str], at: int, module: str) -> bool:
+    """`argv[at]` is a Python that is asked for `-m <module>`."""
+    return bool(re.fullmatch(r"python(3(\.\d+)?)?", Path(argv[at]).name)) and argv[at + 1:at + 3] == ["-m", module]
+
+
+def _pytest_prefix(argv: list[str]) -> list[str] | None:
+    """The leading words of `argv` that start pytest, or None when it is not plainly a pytest call."""
+    at = _program_at(argv)
+    if at is None:
         return None
-    name = Path(argv[at]).name
-    if name == "pytest":
+    if Path(argv[at]).name == "pytest":
         return argv[:at + 1]
-    if re.fullmatch(r"python(3(\.\d+)?)?", name) and argv[at + 1:at + 3] == ["-m", "pytest"]:
-        return argv[:at + 3]
-    return None
+    return argv[:at + 3] if _runs_module(argv, at, "pytest") else None
+
+
+def _unittest_python(argv: list[str]) -> list[str] | None:
+    """The leading words of `argv` up to its Python, or None when it is not plainly a unittest call."""
+    at = _program_at(argv)
+    return None if at is None or not _runs_module(argv, at, "unittest") else argv[:at + 1]
 
 
 def default_command(test: list[str]) -> list[str] | None:
     """The acceptance command of a project that names none: the runner of its accepted test command, on the item's
-    tests. None when that command is not a pytest call: nothing is guessed."""
-    runner = _pytest_prefix(test)
-    return None if runner is None else [*runner, *PYTEST_ARGS]
+    tests. pytest runs them itself; unittest cannot write results, so its Python gets moshpit's runner. None for any
+    other command: nothing is guessed."""
+    if runner := _pytest_prefix(test):
+        return [*runner, *PYTEST_ARGS]
+    if python := _unittest_python(test):
+        return [*python, UNITTEST_RUNNER, "tests/acceptance/{item}", "{results}"]
+    return None
+
+
+def writing_guide(conn, task: dict) -> str | None:
+    """How the test-agent writes the tests of its test task, else None. It depends on what will run them, so it is read
+    at each start: the test command may be accepted after the task was made."""
+    pid, item = task["project_id"], task.get("item_id")
+    s = get_set(conn, pid, item) if task.get("role_id") == "test-agent" and item else None
+    if not s or s["test_task_id"] != task["id"] or not s["scenarios"]:
+        return None
+    test = commands.get(conn, pid, "test")
+    own = commands.get(conn, pid, "acceptance") is not None or commands.waiting(conn, pid, "acceptance") is not None
+    ui = ("Use Playwright (Python) for a user interface, or httpx/requests where the product has no UI. Test through "
+          "the user interface or the public API only. For a UI, run every test at each viewport in the env var "
+          "MOSHPIT_VIEWPORTS (for example phone,desktop; sizes in MOSHPIT_VIEWPORT_SIZES, like phone=390x844): ")
+    if test and not own and _unittest_python(test):
+        return ("This project uses unittest, not pytest, and this replaces what the task text says about pytest: write "
+                "unittest.TestCase classes in files named test_*.py. "
+                "A test method returns nothing; an async test needs IsolatedAsyncioTestCase (or the project's "
+                f"async plug-in). {ui}one `with self.subTest(viewport=...)` for each.")
+    return f"{ui}parametrize with a fixture so the test id has the viewport, e.g. test_s1_adds[phone]."
 
 
 def no_command(test: list[str]) -> str:
@@ -410,12 +450,10 @@ def create_test_task(conn, bus, project: dict, item: str, actor_id: str = "moshp
     tid = f"T-{db.next_id(conn, pid, 'task')}"
     ids = ", ".join(x["id"] for x in s["scenarios"])
     desc = (f"Write the acceptance tests of item {item}. Scenarios: {s['path']} (read it first). Spec: "
-            f".moshpit/specs/{item}.md.\n\nPut them in tests/acceptance/{item}/ and nowhere else. One test per scenario "
-            f"({ids}), named after the scenario id: test_{norm(s['scenarios'][0]['id'])}_<what it checks>. Use Playwright "
-            "(Python) for a user interface, or httpx/requests where the product has no UI. Test through the user "
-            "interface or the public API only. For a UI, run every test at each viewport in the env var MOSHPIT_VIEWPORTS "
-            "(for example phone,desktop; sizes in MOSHPIT_VIEWPORT_SIZES, like phone=390x844): parametrize with a "
-            "fixture so the test id has the viewport, e.g. test_s1_adds[phone]. The tests fail until the feature is built; that is expected.")
+            f".moshpit/specs/{item}.md.\n\nPut them in tests/acceptance/{item}/ and nowhere else. "
+            f"One test per scenario ({ids}), named after the scenario id: "
+            f"test_{norm(s['scenarios'][0]['id'])}_<what it checks>. "
+            "The tests fail until the feature is built; that is expected.")
     conn.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, description, role_id, branch,"
                  " created_by, created_at, owns) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                  (pid, tid, db.new_uid(), item, "build", f"Acceptance tests for {item}", desc, "test-agent",
@@ -541,8 +579,12 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     tmp = Path(tempfile.mkdtemp(prefix=f"moshpit-acceptance-{stamp}-"))
     out_dir, results = tmp / "out", tmp / "results.xml"
     out_dir.mkdir(parents=True, exist_ok=True)
+    command = spec["command"]
+    if UNITTEST_RUNNER in command:  # a fresh copy for each run: the tests can write in this folder
+        own = shutil.copyfile(unittest_runner.__file__, tmp / "moshpit_unittest_runner.py")
+        command = [str(own) if word == UNITTEST_RUNNER else word for word in command]
     try:
-        cmd = commands.substitute(spec["command"], {"item": item, "results": str(results), "evidence": str(out_dir)})
+        cmd = commands.substitute(command, {"item": item, "results": str(results), "evidence": str(out_dir)})
     except commands.CommandError as e:  # an odd temp folder (an item id is always a plain word): not the builder's to fix
         shutil.rmtree(tmp, ignore_errors=True)
         fix = (" Set TMPDIR to a folder with only letters, digits, _ . / and - in its path, then restart moshpit."
@@ -553,6 +595,7 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
            "MOSHPIT_VIEWPORTS": ",".join(vps),
            "MOSHPIT_VIEWPORT_SIZES": ",".join(f"{v}={VIEWPORT_SIZES[v]}" for v in vps)}
     code, text = _run_group(cmd, worktree, env, timeout, data_dir=data_dir, rw=[tmp], repo=project.get("repo_path"))
+    wrote = results.is_file()
     problem = None
     try:
         cases = _read_junit(results)
@@ -584,7 +627,11 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
                 outcome, msg = "not-run", f"no test result at: {', '.join(missing)}"
         elif cases:
             outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
-            untested = not any(c["outcome"] == "fail" for c in cases)  # a test file that did not load fails too
+            # a test file that did not load fails too; without pytest, a file written for it has no test to run
+            untested = not any(c["outcome"] == "fail" and "No module named 'pytest'" not in c["message"] for c in cases)
+        elif code == 5 and wrote:  # pytest and the unittest runner: no test was found
+            outcome, untested = "fail", True
+            msg = f"no test found in tests/acceptance/{item}/"
         elif code == 0:  # no result says nothing ran: never a pass
             outcome, untested = "fail", True
             msg = f"no test result for test_{norm(sc['id'])}: the command must write JUnit XML to {{results}}"

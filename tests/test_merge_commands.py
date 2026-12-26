@@ -405,7 +405,6 @@ def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):
     (["uv", "run", "pytest", "-q"], ["uv", "run", "pytest"]),
     (["uv", "run", "--frozen", "--extra", "test", "python", "-m", "pytest"],
      ["uv", "run", "--frozen", "--extra", "test", "python", "-m", "pytest"]),
-    (["python3", "-m", "unittest"], None),
     (["npm", "test"], None),
     (["make", "pytest"], None),
     (["echo", "pytest"], None),
@@ -415,7 +414,7 @@ def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):
     (["uv", "run", "--extra"], None),
     (["uv", "run", "--isolated", "pytest"], None),
 ], ids=["bare", "with arguments", "in a venv", "python -m", "a versioned python", "uv", "uv with options",
-        "unittest", "npm", "make", "echo", "a shell line", "a script", "uv and another program", "uv cut short",
+        "npm", "make", "echo", "a shell line", "a script", "uv and another program", "uv cut short",
         "uv with an unknown option"])
 def test_only_a_pytest_call_gives_the_acceptance_runner(argv, runner):
     want = None if runner is None else [*runner, "tests/acceptance/{item}", "-q", "--junitxml={results}"]
@@ -533,7 +532,7 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
         assert [f.task(t)["status"] for t in ("T-1", "T-2")] == ["review", "review"]
         out = f.get("/next").json()
         assert out["stalled"] == [] and out["action"]["kind"] == "setup"
-        said = "Accept it under" if offered else 'your test command "python3 check.py" is not a plain pytest command'
+        said = "Accept it under" if offered else 'your test command "python3 check.py" is not a plain pytest or unittest command'
         assert said in out["action"]["detail"]
 
         real = next_action._now
