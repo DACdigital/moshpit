@@ -236,3 +236,35 @@ def test_a_project_file_that_cannot_be_read_as_text_is_left_alone(app):
     assert r.json()["error"]["code"] == "PROJECT_FILE_UNREADABLE", r.text
     assert accepted(app) is None
     assert ((app.repo / PROJECT).read_bytes(), run_git(app.repo, "rev-parse", "HEAD")) == before
+
+
+def test_after_an_accept_the_architects_name_offers_nothing(app):
+    name(app, "python3 a.py")
+    assert click(app, pending(app)["test"]["sha256"]).status_code == 200
+    assert "accepted test command already" in name(app, "python3 b.py")
+    assert "test" not in pending(app)
+
+
+def test_the_wait_says_that_the_architect_named_the_command(app):
+    name(app, "python3 a.py")
+    c = conn(app)
+    try:
+        why = commands.waiting(c, "demo", "test")
+    finally:
+        c.close()
+    assert "the architect named is not accepted yet" in why
+
+
+def test_an_offer_replaced_while_the_click_waited_puts_no_line_on_main(app):
+    name(app, "python3 one.py")
+    old = pending(app)["test"]["sha256"]
+    name(app, "python3 two.py")
+    before = state(app)
+    c = conn(app)
+    try:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        with pytest.raises(commands.CommandError) as refused:
+            testline.commit_it(c, project, old, "python3 typed.py", "local")
+    finally:
+        c.close()
+    assert refused.value.code == "PROPOSAL_CHANGED" and state(app) == before
