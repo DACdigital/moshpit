@@ -1,6 +1,7 @@
 """A turn that did not end on its own records no finished design version."""
 
 import asyncio
+from functools import partial
 import sqlite3
 import threading
 
@@ -200,7 +201,7 @@ def test_a_cut_that_fails_changes_nothing(flow, monkeypatch, cut, earlier):
     monkeypatch.setattr(mgr.adapter, "interrupt", boom)
     with pytest.raises(RuntimeError):
         f.c.portal.call(mgr.interrupt, "demo", run) if cut == "interrupt" else \
-            f.c.portal.call(mgr.redirect, "demo", run, "stop that")
+            f.c.portal.call(partial(mgr.redirect, person=True), "demo", run, "stop that")
     monkeypatch.setattr(mgr.adapter, "interrupt", real)
     release.set()
     turn_over(f)
@@ -235,7 +236,7 @@ def test_a_cut_that_fails_after_the_next_turn_began_does_not_cut_that_turn(flow,
     monkeypatch.setattr(mgr.adapter, "interrupt", boom)
     with pytest.raises(RuntimeError):
         f.c.portal.call(mgr.interrupt, "demo", run) if cut == "interrupt" else \
-            f.c.portal.call(mgr.redirect, "demo", run, "stop that")
+            f.c.portal.call(partial(mgr.redirect, person=True), "demo", run, "stop that")
     second.set()
     f.until(lambda: markers(f), "the next turn marks it")
 
