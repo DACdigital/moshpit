@@ -761,3 +761,15 @@ def test_two_drains_at_once_start_one_scenario_writer_for_one_item_even_with_two
     f.until(lambda: f.po_calls, "a scenario writer ran")
     f.c.portal.call(flow.drain_start_queue)  # an event round trip: a second writer would have started by now
     assert len(f.po_calls) == 1 and queued(f) == []
+
+
+@pytest.mark.parametrize("written", [None, "", "not xml", "<testsuite></testsuite>",
+                                     '<testsuite><testcase name="test_s2_other"/></testsuite>'],
+                         ids=["no file", "empty file", "not xml", "no test case", "no case of the scenario"])
+def test_a_scenario_without_a_test_result_does_not_pass(tmp_path, written):
+    write = "" if written is None else f"import sys; open(sys.argv[1], 'w').write({written!r})"
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": "S1"}], "command": ["python3", "-c", write, "{results}"]}
+    out = acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    assert out["exit_code"] == 0 and not out["ok"]
+    [s1] = out["scenarios"]
+    assert s1["outcome"] == "fail" and "test_s1" in s1["message"]
