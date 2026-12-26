@@ -42,7 +42,7 @@ from urllib.parse import quote
 import yaml
 
 from moshpit import audit, commands, db, gitsafe, sandbox, stops
-from moshpit.flow import hygiene
+from moshpit.flow import hygiene, retry
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
@@ -839,8 +839,8 @@ def _last_error(conn, pid: str, item: str) -> str | None:
 
 def person_needed(conn, project: dict) -> dict | None:
     """An item whose builder tasks cannot merge before a person acts, for the home card: title, detail, the item to try
-    again (`retry_item`) or to waive (`waive_item`) and `merge_waits` (a task of it is in review). Such an item comes
-    before the others."""
+    again (`retry_item`), the test task to review again (`retry_task`), the item to waive (`waive_item`) and
+    `merge_waits` (a task of it is in review). Such an item comes before the others."""
     if not settings(project)["on"]:
         return None
     pid, found = project["id"], None
@@ -849,6 +849,11 @@ def person_needed(conn, project: dict) -> dict | None:
         item, exempt = s["item_id"], json.loads(s["exempt"] or "[]")
         open_ = [t for t in conn.execute(OPEN_BUILDER, (pid, item)).fetchall() if t["id"] not in exempt]
         waits = any(t["status"] == "review" for t in open_)
+        tid = s["test_task_id"]
+        back = s["status"] == "approved" and tid and retry.stuck_cause(conn, pid, tid, retry.PERSON_VIA)
+        if back:  # its own merge waits too, also when no code task is open
+            return {"title": f"The acceptance tests of {item} need you", "detail": back, "retry_task": tid,
+                    "waive_item": item, "merge_waits": True}
         if not open_ or (found and not waits):
             continue
         ids = [t["id"] for t in open_]

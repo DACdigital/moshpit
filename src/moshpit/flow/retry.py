@@ -20,6 +20,14 @@ TESTS_CAP = 3  # times the test task goes back; the next one is a person's call
 ROUNDS_CAP = 6  # "changes" verdicts in a row at which the task stops
 
 
+def stuck_cause(c: sqlite3.Connection, pid: str, tid: str, via: str) -> str | None:
+    """The note of the task's newest transition when that one made it stuck with this `via`, else None."""
+    r = c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                  " AND action = 'changed task status' ORDER BY id DESC LIMIT 1", (pid, tid)).fetchone()
+    d = json.loads(r["detail"] or "{}") if r else {}
+    return d.get("note") if d.get("to") == "stuck" and d.get("via") == via else None
+
+
 def stuck_via(c: sqlite3.Connection, pid: str, tid: str) -> str | None:
     """The `via` of the newest transition of the task into stuck, or None."""
     for r in c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
