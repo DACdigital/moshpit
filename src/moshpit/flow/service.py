@@ -3562,7 +3562,8 @@ class FlowService:
                        " r.object_id AND o.action = 'overrode decision' WHERE r.project_id = ? AND r.action ="
                        " 'recorded decision' AND json_extract(r.detail, '$.approval') = ?", (pid, aid)).fetchone():
             raise GateError(409, "ANSWER_REPLACED", f"the person replaced the answer of {aid} later, so it is no source:"
-                                                    " ask the person with moshpit_ask_po")
+                                                    " ask the person with moshpit_ask_po, as a new question, for example"
+                                                    " whether this section may change")
         elif a["decider_kind"] != "human" or a["status"] not in ("approved", "answered"):
             raise GateError(409, "NOT_A_SOURCE", f"{aid} is not a decision of the person: give an accepted proposal, "
                                                  "or a gate the person approved or answered")

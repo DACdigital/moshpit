@@ -83,8 +83,28 @@ def test_an_answer_that_was_replaced_later_is_no_source(flow, decider):
         amend(flow, aid)
 
     assert e.value.code == "ANSWER_REPLACED"
-    assert "moshpit_ask_po" in e.value.message
+    assert "moshpit_ask_po, as a new question, for example whether this section may change" in e.value.message
     assert scope(flow) == before
+
+
+def test_the_way_the_refusal_names_gives_the_lead_a_source(flow):
+    """The same question again is answered from the record and names no approval; a new one goes to the person."""
+    aid, did = answered_by_the_person(flow)
+    flow.ok(flow.post(f"/decisions/{did}/override", {"answer": "JSON"}), 201)
+    service = flow.c.app.state.flow
+    with service.conn() as c:
+        set_autonomy(c, service.bus, "demo", "autonomous", actor_id="alex")
+
+    def ask(question):
+        return service.ask_po("demo", "A-01", "A-01.1", None, "lead", question, "", ["yes", "no"], "yes", False, None)
+
+    assert "approval" not in ask("Which output format?")
+    new = ask("May the scope section say that the output is JSON?")["approval"]
+    assert new["mode"] == "human"
+    flow.ok(flow.post(f"/approvals/{new['id']}/decide", {"outcome": "answer", "answer": "yes"}))
+
+    assert new["id"] in amend(flow, new["id"])
+    assert scope(flow) == NEW
 
 
 def test_an_answer_of_the_person_that_stands_is_a_source_beside_a_replaced_one(flow):
