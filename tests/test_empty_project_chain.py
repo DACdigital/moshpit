@@ -6,7 +6,7 @@ import re
 import pytest
 
 from moshpit import commands, stops
-from moshpit import tasks
+from moshpit.gates import tasks
 from moshpit.flow import retry
 from moshpit.template import write_template
 from tests.conftest import run_git
