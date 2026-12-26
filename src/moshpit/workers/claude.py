@@ -547,9 +547,9 @@ REMOVED_REFUSAL = ("The Bash sandbox switch is no longer supported: unset its va
 
 
 def _nested_refusal(why: str) -> str:
-    """The action first: a run's error is cut at 200 characters."""
-    return ("Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. No run "
-            f"starts: agent commands need it and this system refuses it ({why})")
+    """The reason first: a run's error is cut at 200 characters."""
+    return (f"{why[:80] or 'no reason was given'}. Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. "
+            "No run starts: agent commands need it and this system refuses it")
 
 
 def sandbox_status() -> dict:
