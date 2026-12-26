@@ -339,6 +339,86 @@ def test_the_watch_loop_checks_again_and_again(env, monkeypatch):
     run(go())
 
 
+async def watched(e, gaps):
+    """The server's own loop: `gaps` are the seconds that pass before each of its checks."""
+    done, left = asyncio.Event(), list(gaps)
+    real = e.mgr._sleep
+
+    async def sleep(seconds):
+        if not left:
+            done.set()
+            await asyncio.Event().wait()
+        e.now += left.pop(0)
+
+    e.mgr._sleep = sleep
+    loop = asyncio.create_task(e.mgr.watch_silent())
+    await done.wait()
+    loop.cancel()
+    e.mgr._sleep = real
+    await e.settle()
+
+
+ASLEEP = 40 * 60  # the computer slept: the server did not run either
+
+
+def test_time_in_which_the_server_did_not_run_does_not_count(env):
+    e = env
+    flow = Flow()
+
+    async def go():
+        tid, live = await started(e)
+        e.mgr.flow = flow
+        await watched(e, [ASLEEP, 60])
+        after = (e.run("A-05.1")["status"], live.exit_reason, list(flow.told), shown(e)[0])
+        await watched(e, [60] * 31)  # and then it really is quiet
+        await ended(e, KEY)
+        return tid, after
+
+    tid, after = run(go())
+    assert after == ("running", None, [], ("running", None))
+    assert e.run("A-05.1")["exit_reason"] == "silent" and [t for t, _ in flow.told] == [tid]
+
+
+def test_an_open_tool_call_starts_new_after_the_server_did_not_run(env):
+    e = env
+
+    async def go():
+        _, live = await started(e)
+        await event(e, live, "tool_call", id="c1", name="Bash", input={})
+        await watched(e, [3 * 3600] + [60] * 31)  # without a new start the call would be 3 hours old
+        reason = live.exit_reason
+        await cleanup(e)
+        return reason
+
+    assert run(go()) is None
+
+
+def test_a_start_under_way_starts_new_after_the_server_did_not_run(env):
+    e = env
+    tid = e.task()
+    up = asyncio.Event()
+
+    async def never(spec):
+        up.set()
+        await asyncio.Event().wait()
+
+    e.mgr.adapter.start = never
+
+    async def go():
+        starter = asyncio.create_task(e.mgr.start_run("demo", "A-05", tid))
+        await e.until(up.is_set, what="the start is under way")
+        await watched(e, [ASLEEP, 60])
+        reason = e.mgr.live[KEY].exit_reason
+        await watched(e, [60] * 31)
+        with contextlib.suppress(Exception):
+            await starter
+        await ended(e, KEY)
+        return reason
+
+    assert run(go()) is None
+    assert e.run("A-05.1")["exit_reason"] == "silent"
+
+
 def test_a_hung_connect_leaves_no_cli_behind(env, monkeypatch):
     e = env
     tid = e.task()
