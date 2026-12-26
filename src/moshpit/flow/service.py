@@ -3230,9 +3230,8 @@ class FlowService:
             did = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND"
                                        " action = ?", (pid, approval_id, LATE_DUE)).fetchone()["detail"])["decision"]
             repo = self.project(c, pid)["repo_path"]
-            answer, note, d = po.answer_text(a["answer"]), a["decision_note"], po.get(repo, did)
-            while d["replaced_by"]:
-                d = po.get(repo, d["replaced_by"])
+            answer, note, d = po.answer_text(a["answer"]), a["decision_note"], po.newest(repo, did)
+            if d and d["id"] != did:  # replaced since: else the question's own words are exact
                 answer, note, did = d["answer"], d["note"], d["id"]
             if not note and _plain(answer) == _plain(str(a["payload"].get("suggested_answer") or "")):
                 audit.record(c, pid, LATE_MOOT, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
