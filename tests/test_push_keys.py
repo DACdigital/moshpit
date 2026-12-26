@@ -4,6 +4,7 @@ no project command and no run starts, and the message names the file or the key,
 import asyncio
 import json
 import os
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from moshpit.lead import LeadAgent
 from moshpit.runs.manager import RunError, _deploy_keys
 from tests.flow_env import make_api
 from tests.run_env import Env
+from tests.test_dispatcher import ready3  # noqa: F401 (fixture)
 from tests.test_runs import finish_behavior, run
 
 SECRET = "hunter2"
@@ -392,9 +394,8 @@ def test_a_lead_that_waits_is_started_once(tmp_path, build_api):
 
         lead = LeadAgent(flow.get_mgr, flow.db_path, flow.bus)
 
-        async def go():
-            with stops.by_moshpit():
-                return [await lead.ensure("demo") for _ in range(3)]
+        async def go():  # no mark: a start nobody pressed for is moshpit's own
+            return [await lead.ensure("demo") for _ in range(3)]
 
         got = client.portal.call(go)
 
@@ -468,3 +469,84 @@ def test_a_merge_request_waits_for_the_key(tmp_path, build_api):
         client.portal.call(flow._wait_for_keys)
 
     assert e.value.code == "PUSH_KEYS_UNKNOWN" and e.value.code in MERGE_WAITS and waited
+
+
+def test_no_hand_off_begins_while_a_key_is_unknown(tmp_path, repo, monkeypatch):
+    env = Env(tmp_path, repo, monkeypatch)
+    write(tmp_path / "data", "other: {push: oops}\n")
+    live = SimpleNamespace(project_id="demo", run_id="A-05.1", handoff_wanted=False)
+    monkeypatch.setattr(env.mgr, "_live", lambda pid, run_id: live)
+    made = []
+
+    async def switch(run):
+        made.append(run)
+
+    monkeypatch.setattr(env.mgr, "_switch_locked", switch)
+
+    async def go():
+        assert await env.mgr.handoff_now("demo", "A-05.1", lambda: "note") is False
+        await env.mgr._switch(live)
+
+    run(go())
+    assert not made and not live.handoff_wanted
+    env.close()
+
+
+def test_a_background_step_is_moshpits_own_and_a_persons_mark_wins():
+    seen = []
+
+    async def step():
+        seen.append(stops.own())
+        with stops.by_person():
+            seen.append(stops.own())
+
+    async def go():
+        await stops.dated_task(step(), 0)
+
+    run(go())
+    assert seen == [True, False] and not stops.own()
+
+
+def test_the_advisor_watch_starts_as_moshpit(build_api, monkeypatch):
+    client, _ = build_api()
+    with client:
+        flow = client.app.state.flow
+        flow.watch_debounce_s = 0
+        seen = []
+
+        async def check(pid):
+            seen.append(stops.own())
+
+        monkeypatch.setattr(flow, "advisor_check", check)
+        client.portal.call(flow._check_later, "demo")
+
+    assert seen == [True]
+
+
+def test_the_automatic_merge_request_waits_for_the_key(build_api, monkeypatch):
+    client, _ = build_api()
+    with client:
+        flow = client.app.state.flow
+        data = client.app.state.runs.data_dir
+        write(data, "other: {push: oops}\n")
+        asked = []
+
+        async def sleep(seconds):
+            assert not asked
+            write(data, "other: {push: {}}\n")
+
+        flow.get_mgr()._sleep = sleep
+        monkeypatch.setattr(flow, "request_merge", lambda c, pid, tid: asked.append(flow.get_mgr().keys_problem()))
+        client.portal.call(flow._auto_merge_request, "demo", "T-1")
+
+    assert asked == [None]
+
+
+def test_a_background_dispatch_pass_queues_what_it_cannot_start_yet(ready3):  # noqa: F811
+    f = ready3
+    mgr = f.c.app.state.runs
+    write(mgr.data_dir, "other: {push: oops}\n")
+
+    out = f.c.portal.call(f.c.app.state.flow.dispatcher.run_pass, "demo")
+
+    assert out["started"] and mgr.queued("demo") and not [w for w in out["waiting"] if "start refused" in w["reason"]]
