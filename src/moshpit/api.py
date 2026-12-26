@@ -157,6 +157,19 @@ def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | No
     return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
 
 
+def _model_note(data_dir: Path | str | None, pid: str) -> str | None:
+    """The local model endpoints with a wrong setting, for the project page. None for a broken integrations.yaml:
+    `config_error` shows that."""
+    try:
+        problems = [e.problem for e in models.endpoints(data_dir, pid).values() if e.problem]
+    except ConfigError:
+        return None
+    if not problems:
+        return None
+    text = "; ".join(problems)
+    return f"{text[0].upper()}{text[1:]}. Fix integrations.yaml; other endpoints work."
+
+
 LFS_NOTE = "This project uses git-lfs, and moshpit does not push such a project: push it yourself."
 
 
@@ -187,6 +200,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
     p["lfs_note"] = _lfs_note(p)
+    p["model_note"] = _model_note(data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     if runs is not None:

@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from moshpit import db
+from moshpit import db, safe_yaml
 from moshpit.flow.discovery import PARTS, ddir, rel
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.privacy import expand_home, scrub_paths
@@ -68,11 +68,11 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     """The source kinds of a project: .moshpit/discovery/sources.yaml (the template's for older projects),
     plus the built-in upload and text. Refused when a kind lists a write-like tool."""
     try:
-        raw = (yaml.safe_load(_kinds_file(repo)) or {}).get("kinds") or {}
+        raw = (safe_yaml.read(_kinds_file(repo)) or {}).get("kinds") or {}
     except ReadError as e:
         raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None
-    except yaml.YAMLError as e:
-        raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e}")
+    except safe_yaml.Unreadable as e:
+        raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e.message}") from None
     out: dict[str, dict] = {}
     for kid, k in raw.items():
         k = k or {}
