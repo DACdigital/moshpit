@@ -10,6 +10,7 @@ import pytest
 from moshpit import db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 NOTE = ("A task counts in the period it was marked done, with all its agent time, for every agent who worked on it, so "
@@ -102,6 +103,7 @@ def test_the_note_says_that_runs_have_not_ended(browser, base_url, running, note
         page.wait_for_selector("table[aria-label='By activity']")
         assert page.locator("main .note").all_text_contents() == [note]
     finally:
+        close_page(page)
         ctx.close()
 
 
@@ -114,7 +116,7 @@ def test_the_agent_dialog_shows_its_time(browser, base_url, size):  # noqa: F811
         page.get_by_role("button", name="Garage Gus").click()
         box = page.get_by_role("dialog").locator("section[aria-label='Time']")
         box.locator("dt:text-is('Agent hours') + dd:text-is('3 h 0 min')").wait_for()
-        assert box.get_by_text("Tasks done and median time per task count every agent who worked on a task.").is_visible()
+        assert box.get_by_text("Tasks done and median time per task count the tasks this agent worked on that were marked done in the period.").is_visible()
         assert box.locator("dt:text-is('Tokens in') + dd").text_content() == "n/a"
         assert box.locator("dt:text-is('First-review approvals') + dd").text_content() == "n/a (0 tasks)"
         box.get_by_label("Time period").select_option("24h")

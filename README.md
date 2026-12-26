@@ -1,6 +1,6 @@
 # moshpit
 
-moshpit is a local control room for a team of Claude Code agents. It takes a project from client notes to merged, tested code: Discovery, Design and Build, with a human gate wherever a decision matters. Every agent action, gate and decision is recorded.
+moshpit is a local control room for a team of Claude Code agents. It takes a project from client notes to merged, tested code: Discovery, Design and Build, with a gate wherever a decision matters, decided by a human or, where you allow it, by the lead agent. Every agent action, gate and decision is recorded.
 
 Stack: Python 3.12, FastAPI, SQLite and uv, with a React and Vite UI.
 
@@ -139,8 +139,8 @@ Main settings, all optional:
 
 **Flow.** Each project goes through three phases:
 
-1. **Discovery.** The analyst and the architect write the brief, the architecture and the estimate, and then challenge each other. A human signs the result at the Discovery gate.
-2. **Design.** The designer saves HTML screens. moshpit renders them, people pin comments, and the designer makes the next version. A human approves one version.
+1. **Discovery.** The analyst and the architect write the brief, the architecture and the estimate, and then challenge each other. A human signs the result at the Discovery gate; in an autonomous project the lead does, until it has rejected it 3 times in a row.
+2. **Design.** The designer saves HTML screens. moshpit renders them, people pin comments, and the designer makes the next version. A human approves one version; in an autonomous project the lead does, until it has rejected the design 2 times.
 3. **Build.** The planner writes the roadmap, the specs and the tasks. Each task gets its own branch and worktree. A role that may commit (its allow list covers `git commit -m x` in a form such as `git commit*` or `git commit *`; the `git commit:*` form is not read there) can also run `git merge <main>`, `git merge --continue` and `git merge --abort` there; moshpit adds these at the start of the run, unless the role or a gate rule says otherwise. When the builder is done, moshpit runs the tests, a reviewer reviews the branch, and the merge gate decides the merge.
 
 `GET /v1/projects/{id}/next` always gives the one next action for a human.
@@ -154,6 +154,8 @@ When you approve a risky call, a spec or a merge, you can tick "Remember". This 
 An approval with an exception is a decision too. A merge that touches files outside the owns of its task, or a note with `exception: scope`, `exception: spec` or `exception: hours`, writes a decision of the kind `exception`. It names the approval, the kinds, who decided and under which authority (product owner, `mcp_can_decide`, lead mode, gate policy, or the decision that covers it). Gates approved at once by gate policy get an entry too. A reject gets nothing, and deciding the same approval twice does not write a second entry.
 
 **Lead and advisor.** The lead is a long-lived agent that handles approvals sent to it and escalates the rest to a human. The advisor checks the plan against the brief and files proposals. A human accepts or rejects each proposal. In autonomous mode the lead decides first: it may reject any, and accept one only inside the agreed scope and cost; the rest goes to a human. Proposals to add, cut or pivot, with a higher cost, about roles, models, worker types or prompts, or naming the brief or an earlier decision always go to a human. The advisor states the cost (less, the same or more) and what a proposal changes in fixed fields; a missing one goes to a human too. The brief changes only for a proposal a human accepted.
+
+In an autonomous project moshpit starts the analyst, the architect, the designer and the planner itself, and the lead decides for you. A step that fails 3 times is given up (the planner after at most 6 runs when it asks the lead questions), and then a person decides.
 
 **Dispatch.** The dispatcher starts ready tasks by itself, on a free agent of the task's role. It runs a pass when a task, run, gate or seat changes, and once a minute. A task waits when dispatch is paused, the task is held, it waits for an earlier item, a human step or an open gate, its files overlap a task in build or review, the parallel limit is reached, the seat is at its pause point, the seat owner named in `.moshpit/project.yaml` is not accepted yet, or no agent of its role is free. The project home shows the next task and why each other task waits. Pause, resume and holds need a reason and are written to the audit log.
 
@@ -183,7 +185,7 @@ moshpit runs the setup, test, acceptance, mobile start and eval commands only af
 
 Without `acceptance_command`, a pytest `test` command gives the runner; with any other test command (another language, `unittest`) a card asks for one. moshpit does not install pytest.
 
-Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
+Placeholders: `{item}`, `{results}` (JUnit file to write), `{evidence}` (folder for artifacts). A scenario passes only when that file has tests named after it and all of them passed: a skipped one, or a viewport missing when the test ids name viewports, does not pass. For Playwright add `--tracing on --screenshot on --video on --output {evidence}`. Keep `tests/acceptance` out of `test_command` (for pytest: `--ignore=tests/acceptance`). Projects created before this feature need the `po-agent` and `test-agent` roles from the template; without them the flow is skipped and the audit log says so.
 
 ## Mobile by default
 

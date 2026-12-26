@@ -507,7 +507,9 @@ def test_symlinked_evidence_is_not_copied(tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("s")
     cmd = ["python3", "-c", "import sys, os; print(sys.argv[1]); d = sys.argv[2] + '/test-s1'; os.makedirs(d); "
-           "os.symlink(sys.argv[3], d + '/shot.png'); open(d + '/ok.png', 'w').write('x')", "{item}", "{evidence}", str(secret)]
+           "os.symlink(sys.argv[3], d + '/shot.png'); open(d + '/ok.png', 'w').write('x'); "
+           "open(sys.argv[4], 'w').write('<testsuite><testcase name=\"test_s1\"/></testsuite>')",
+           "{item}", "{evidence}", str(secret), "{results}"]
     spec = {"item": "R-1", "command": cmd, "pid": "demo", "scenarios": [{"id": "S1"}]}
     out = acceptance.run({}, spec, wt, data, task_id="T-1", commit=None, timeout=20)
     assert out["ok"] and "R-1" in out["log_tail"]
@@ -761,3 +763,55 @@ def test_two_drains_at_once_start_one_scenario_writer_for_one_item_even_with_two
     f.until(lambda: f.po_calls, "a scenario writer ran")
     f.c.portal.call(flow.drain_start_queue)  # an event round trip: a second writer would have started by now
     assert len(f.po_calls) == 1 and queued(f) == []
+
+
+@pytest.mark.parametrize("written", [None, "", "not xml", "<testsuite></testsuite>",
+                                     '<testsuite><testcase name="test_s2_other"/></testsuite>'],
+                         ids=["no file", "empty file", "not xml", "no test case", "no case of the scenario"])
+def test_a_scenario_without_a_test_result_does_not_pass(tmp_path, written):
+    write = "" if written is None else f"import sys; open(sys.argv[1], 'w').write({written!r})"
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": "S1"}], "command": ["python3", "-c", write, "{results}"]}
+    out = acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    assert out["exit_code"] == 0 and not out["ok"]
+    [s1] = out["scenarios"]
+    assert s1["outcome"] == "fail" and "test_s1" in s1["message"]
+
+
+def run_cases(tmp_path, ids, cases, **spec):
+    """An acceptance run whose results file has these test cases: {name: skipped}. Exit code 0."""
+    body = "".join(f'<testcase name="{n}">{"<skipped/>" if skipped else ""}</testcase>' for n, skipped in cases.items())
+    write = f"import sys; open(sys.argv[1], 'w').write({f'<testsuite>{body}</testsuite>'!r})"
+    spec = {"item": "R-1", "pid": "p", "scenarios": [{"id": i} for i in ids],
+            "command": ["python3", "-c", write, "{results}"], **spec}
+    out = acceptance.run({}, spec, tmp_path, tmp_path / "data", task_id="T-1", commit=None, timeout=30)
+    return out, {s["id"]: s["outcome"] for s in out["scenarios"]}
+
+
+@pytest.mark.parametrize("ids,name,passed", [
+    (["S1", "S1-2"], "test_s1_2_adds", "S1-2"),
+    (["login", "login-fails"], "test_login_fails", "login-fails"),
+    (["S1", "S2"], "test_s2_x[test_s1]", "S2"),
+    (["S1", "S2"], "test_total[test_s1]", None),
+], ids=["a longer id", "a longer word id", "an id in the parameter", "an id only in the parameter"])
+def test_one_test_counts_for_one_scenario(tmp_path, ids, name, passed):
+    out, outcomes = run_cases(tmp_path, ids, {name: False})
+    assert not out["ok"] and outcomes == {i: "pass" if i == passed else "fail" for i in ids}
+
+
+@pytest.mark.parametrize("cases,outcome", [
+    ({"test_s1[phone]": False, "test_s1[desktop]": True}, "not-run"),
+    ({"test_s1_a": False, "test_s1_b": True}, "not-run"),
+    ({"test_s1[phone]": False}, "not-run"),
+    ({"test_s1[chromium-phone]": False, "test_s1[chromium-desktop]": False}, "pass"),
+    ({"test_s1_saves_the_phone_number": False}, "pass"),
+], ids=["one viewport skipped", "one test skipped", "a viewport missing", "both viewports", "a word in the name"])
+def test_a_scenario_passes_only_when_all_its_tests_ran_at_every_viewport_they_name(tmp_path, cases, outcome):
+    out, outcomes = run_cases(tmp_path, ["S1"], cases, viewports=["phone", "desktop"])
+    assert outcomes == {"S1": outcome} and out["ok"] == (outcome == "pass")
+
+
+def test_a_run_that_did_not_run_a_scenario_replaces_the_old_pass_on_the_page(tmp_path):
+    for skipped in (False, True):
+        run_cases(tmp_path, ["S1"], {"test_s1": skipped})
+    view = acceptance.scenario_view(tmp_path / "data", "p", "R-1", {"id": "S1"})
+    assert view["status"] == "not-run" and view["message"]

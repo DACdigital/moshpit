@@ -72,8 +72,8 @@ REAL_NESTED = nested_available  # taken before the suite's fixture replaces it
 
 
 @pytest.mark.parametrize("refused_case", ['*"unshare --user "*', "*"])  # the nested sandbox; any sandbox
-def test_a_refused_run_says_first_what_to_do(tmp_path, monkeypatch, refused_case):
-    """A run error is cut at 200 characters, so the action comes first."""
+def test_a_refused_run_keeps_the_reason_and_what_to_do(tmp_path, monkeypatch, refused_case):
+    """A run error is cut at 200 characters: the reason comes first, and what to do still fits."""
     a_bwrap(tmp_path / "bin", f'case "$*" in {refused_case}) echo "not permitted by this system" >&2; exit 1;; esac')
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
     monkeypatch.setattr(sandbox, "nested_available", REAL_NESTED)
@@ -84,7 +84,7 @@ def test_a_refused_run_says_first_what_to_do(tmp_path, monkeypatch, refused_case
 
     shown = short_reason(f"{type(e.value).__name__}: {e.value}")
     assert not sdk.clients
-    assert "Allow bubblewrap" in shown and "README" in shown and "restart moshpit" in shown, shown
+    assert "not permitted by this system" in shown and "README" in shown and "restart moshpit" in shown, shown
     assert "MOSHPIT_BASH_SANDBOX" not in str(e.value)
 
 
