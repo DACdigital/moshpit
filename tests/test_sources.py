@@ -2,6 +2,7 @@
 and a source with an injected instruction. All names and content are invented."""
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 from moshpit import db, push_scan
 from moshpit.digest import build_digest
 from moshpit.flow import sources
+from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates.errors import GateError
 from moshpit.marks import PERSON_MARK
 from moshpit.workers import connectors
@@ -485,6 +487,23 @@ def test_a_failed_commit_keeps_the_earlier_session_note(repo):
         sources.save_session_note(p, ONE, "t", "a later note", added_by="tester")
     assert e.value.code == "GIT_FAILED"
     assert (repo / ".moshpit" / "discovery" / "sources" / "S-001.md").read_bytes() == before
+
+
+def test_a_change_of_a_session_note_waits_for_the_repo_lock(repo):
+    p = {"repo_path": str(repo)}
+    sources.save_session_note(p, ONE, "t", "earlier", added_by="tester")
+    saved = threading.Event()
+
+    def change():
+        sources.save_session_note(p, ONE, "t", "later", added_by="tester")
+        saved.set()
+
+    worker = threading.Thread(target=change)
+    with REPO_LOCK:
+        worker.start()
+        assert not saved.wait(1) and sources.read(repo, "S-001")[1] == "earlier"
+    assert saved.wait(30) and sources.read(repo, "S-001")[1] == "later"
+    worker.join()
 
 
 def test_the_push_check_reads_a_session_note(repo):
