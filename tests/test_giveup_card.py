@@ -142,9 +142,14 @@ def review(conn, verdict):
     ("review", None, False, "no review is running"),
     ("review", "approve", False, "no merge was requested"),
     ("review", "approve", True, "the lead has not decided its merge"),
-], ids=["building", "no-review", "no-merge", "merge-with-lead"])
+    ("review", None, False, "scenarios of R-1 are not approved yet"),
+], ids=["building", "no-review", "no-merge", "merge-with-lead", "scenarios-being-written"])
 def test_an_open_task_is_never_all_quiet(conn, pid, status, verdict, lead_gate, says):
-    task(conn, status)
+    written = "scenarios" in says  # the po-agent is on them: no give-up, only the merge waits
+    task(conn, status, "R-1" if written else None)
+    if written:
+        conn.execute("INSERT INTO scenario_set (project_id, item_id, status, updated_at) VALUES ('demo', 'R-1', 'writing', '')")
+        conn.commit()
     if verdict:
         review(conn, verdict)
     if lead_gate:
@@ -188,6 +193,7 @@ def test_the_last_error_is_from_a_run_of_the_same_item_and_is_short_without_addr
                      " VALUES ('demo', ?, ?, ?, 'build', '', '')", (rid, rid, agent))
         append_run_event(conn, None, "demo", rid, "tool_call", {"input": {"item_id": item}})
         append_run_event(conn, None, "demo", rid, "error", {"message": said})
+        append_run_event(conn, None, "demo", rid, "tool_result", {"ok": True, "summary": "noted"})
     conn.commit()
     error = needed(conn)["detail"].split("Last error: ")[1].split(". T-9")[0]
     assert error.startswith("cannot reach <url> yyy") and len(error) == 200
