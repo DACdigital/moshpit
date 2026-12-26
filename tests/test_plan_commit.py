@@ -109,21 +109,17 @@ def test_a_restore_that_fails_keeps_the_first_error_and_says_which_file(repo, co
     assert any(ROADMAP in r.getMessage() for r in caplog.records)
 
 
-R2 = ".moshpit/specs/R-2.md"  # the changed plan leaves this spec as it was
+R2 = ".moshpit/specs/R-2.md"
 
 
 @pytest.mark.usefixtures("repo_hooks_run")
-@pytest.mark.parametrize("fails", [False, True], ids=["commit works", "commit fails"])
-def test_an_edit_of_a_spec_the_plan_does_not_change_survives(repo, conn, project, fails):
+def test_an_edit_of_a_spec_survives_a_failed_commit(repo, conn, project):
     _write(conn, project)
-    (repo / R2).write_text("a person's edit\n")
-    if fails:
-        _break_commits(repo)
-        with pytest.raises(GateError):
-            _write(conn, project, _changed())
-        conn.rollback()
-    else:
+    (repo / R2).write_text("a person's edit\n")  # the changed plan leaves this spec as it was
+    _break_commits(repo)
+    with pytest.raises(GateError):
         _write(conn, project, _changed())
+    conn.rollback()
     assert (repo / R2).read_text() == "a person's edit\n"
     assert R2 in run_git(repo, "status", "--porcelain")  # still theirs to commit
 

@@ -302,11 +302,9 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                          (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
                           json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
             body = scrub_paths(it["spec"].strip()) + "\n"
+            files[f".moshpit/{spec_rel}"] = body  # written below, with the roadmap and their commit
             old = conn.execute("SELECT body, status, approved_commit FROM spec WHERE project_id = ? AND item_id = ?",
                                (pid, it["id"])).fetchone()
-            # A spec the plan does not change is not written over: it may hold a person's edit, which is theirs to commit.
-            if not old or old["body"] != body or not (repo / ".moshpit" / spec_rel).is_file():
-                files[f".moshpit/{spec_rel}"] = body  # written below, with the roadmap and their commit
             if not old or old["body"] != body:
                 if old and old["status"] == "approved":  # a withdrawn changed-spec gate puts this back
                     previous[it["id"]] = {"body": old["body"], "approved_commit": old["approved_commit"]}
@@ -360,7 +358,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         for rel, text in files.items():
             _save(repo, rel, text, "PLAN_NOT_SAVED")
             wrote[rel] = text.encode()
-        commit = commit_paths(repo, list(files), "Write roadmap and specs")
+        commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
                  {"items": sum(len(m["items"]) for m in doc["milestones"]), "new_tasks": [t[0] for t in new_tasks],
                   "cancelled_tasks": cancelled, "commit": commit}, actor_type=actor_type, actor_id=agent_id or actor_id)
