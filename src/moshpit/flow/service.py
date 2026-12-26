@@ -2621,6 +2621,11 @@ class FlowService:
                 payload["note"] = f"This change edits gate rules: {', '.join(shown)}"
             payload |= config  # and so is a change of what the agents are told or may run
             payload |= reviewed.changes_since(c, p, tid, main_sha, head_sha)
+            if not c.in_transaction:  # the row of a warning has opened one
+                db.begin_write(c)
+            # the merge check takes long: an approved merge can have ended meanwhile
+            if (now := tasks.get(c, pid, tid)["status"]) != "review":
+                raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {now}, not in review")
             older = self._close_older_gate(c, pid, tid)
             out = self._raise_gate(c, pid, "merge", f"Merge {t['branch']}: {t['title']}"
                                     + (" (changes dependencies)" if found["dependency_files"] else "")
