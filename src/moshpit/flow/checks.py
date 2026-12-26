@@ -55,7 +55,10 @@ def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None
             raise GateError(409, "COMMAND_NOT_ACCEPTED", commands.unread(name))
         return argv
     if acceptance_spec:
-        acceptance_spec = {**acceptance_spec, "command": accepted("acceptance", acceptance_spec) or acceptance.DEFAULT_COMMAND}
+        command = accepted("acceptance", acceptance_spec) or acceptance.default_command(test)
+        if command is None:
+            raise GateError(409, "NO_ACCEPTANCE_COMMAND", acceptance.no_command(test))
+        acceptance_spec = {**acceptance_spec, "command": command}
     mobile = mobilecheck.plan(conn, project, task)
     if mobile and mobile["config"]:
         start = accepted("mobile_start", mobile)

@@ -8,7 +8,7 @@ from typing import NoReturn
 import yaml
 
 from moshpit import audit, db, push_scan, sync
-from moshpit.flow import acceptance, checks, hygiene, merge_guard, po, team_findings
+from moshpit.flow import acceptance, checks, hygiene, merge_guard, po, reviewed, team_findings
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes, head
 from moshpit.gates import approvals, tasks
@@ -61,8 +61,10 @@ def _delete_branches(conn, bus, project, task, *, keep: bool, actor_type, actor_
     return {"local": local}
 
 
-def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
-    """`git merge --no-ff task/<id>` in the project repo, mark the task done, remove its worktree.
+def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, actor_type: str, actor_id: str,
+               auto_review: bool = True) -> dict:
+    """`git merge --no-ff task/<id>` in the project repo, mark the task done, remove its worktree. `auto_review`: moshpit
+    reviews every task, so one without a review is not merged.
 
     Lock order, as in every other path: the DB write lock first, then REPO_LOCK. Both are released by the
     commit before the push and the branch clean-up, which write audit rows and so must not run under REPO_LOCK."""
@@ -70,7 +72,7 @@ def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, acto
         db.begin_write(conn)
     try:
         with REPO_LOCK:
-            merged = _merge_task(conn, bus, project, task, actor_type=actor_type, actor_id=actor_id)
+            merged = _merge_task(conn, bus, project, task, actor_type=actor_type, actor_id=actor_id, auto_review=auto_review)
     finally:
         if conn.in_transaction:
             conn.rollback()  # an error before the commit: release the DB lock, keep nothing half written
@@ -163,16 +165,21 @@ def _approved_commit(repo: str, main: str, task: dict, approval: dict, worktree_
     return sha
 
 
-def _require_checks(conn, project: dict, task: dict, approval: dict, sha: str) -> None:
-    """The commands can change while the gate is open. A gate reopened for a new commit says that the checks did not
-    run on it, so there the person decides without results, but not without accepted commands. Once the checks ran on
-    that commit, their results count."""
+def require_review(conn, pid: str, tid: str, *, auto_review: bool) -> None:
+    """The task has an approval that counts. Read for the request and again for the merge: a gate can be open, or have its
+    yes, while the task is in a new round. Without automatic review a task that was never reviewed waits for its gate only."""
+    said = reviewed.verdict(conn, pid, tid)
+    if said == "changes":
+        raise GateError(409, "REVIEW_CHANGES", f"task {tid}: the latest review asked for changes")
+    if (said or auto_review) and not reviewed.approved(conn, pid, tid):
+        raise GateError(409, "REVIEW_REQUIRED", f"task {tid} waits for the review of this round; its approval asks for the "
+                        "merge again")
+
+
+def _require_checks(conn, project: dict, task: dict, sha: str) -> None:
+    """The commands can change while the gate is open, and only a commit whose checks are green is merged."""
     try:
-        checks.commands_for(conn, project["id"], task)
-        ran = conn.execute("SELECT 1 FROM test_result WHERE project_id = ? AND task_id = ? AND commit_sha = ? LIMIT 1",
-                           (project["id"], task["id"], sha)).fetchone()
-        unchecked = approval["payload"].get("reopened") and not ran
-        ok, why = (True, "") if unchecked else checks.passing(conn, project, task, sha)
+        ok, why = checks.passing(conn, project, task, sha)
     except GateError as e:
         ok, why = False, e.message
     if not ok:
@@ -273,7 +280,7 @@ def require_checkout(repo: str, main: str) -> None:
                             f"`git {what} --abort`")
 
 
-def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str) -> dict:
+def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str, auto_review: bool) -> dict:
     """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
     if task["status"] != "review":
@@ -290,8 +297,9 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         keep = keep_branches(conn, project, actor_type, actor_id)
     except Exception:
         keep = False
+    require_review(conn, pid, tid, auto_review=auto_review)
     sha = _approved_commit(repo, main, task, approval, project["worktree_dir"])
-    _require_checks(conn, project, task, approval, sha)
+    _require_checks(conn, project, task, sha)
     changed = acceptance.tests_changed(conn, project, task, approval["payload"].get("tests_with"))
     if changed:
         raise GateError(409, "TESTS_CHANGED", f"task {tid}: {changed}. Nothing was merged; ask for the merge again "

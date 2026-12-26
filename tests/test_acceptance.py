@@ -877,7 +877,7 @@ def test_the_builder_is_told_to_fix_the_feature_only_when_a_test_of_it_failed(tm
 # a builder done before the scenarios are saved ----------------------------------------------------
 
 def refuse_po(f):
-    """A role config no start accepts: refused before anything is launched."""
+    """A role config no start accepts: refused before anything is launched, and the claim is let go."""
     with f.c.app.state.flow.conn() as c:
         c.execute("UPDATE role SET mcp_servers = '[\"elsewhere\"]' WHERE project_id = 'demo' AND id = 'po-agent'")
         c.commit()
@@ -896,17 +896,14 @@ def test_a_builder_done_before_the_item_is_claimed_waits_and_is_not_exempt_later
     refuse_po(f)
     f.plan_and_approve_specs()
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'scenarios not started'"), "refused")
+    with f.c.app.state.flow.conn() as c:  # as an item the pass has not come to: it ends at the first refused start
+        c.execute("DELETE FROM scenario_set")
+        c.commit()
     done_builder(f)
-    with f.c.app.state.flow.conn() as c:  # as when the pass has not reached the item yet
-        acceptance.release(c, "demo", "R-1")
     err = f.post("/tasks/T-1/merge-request").json()["error"]
     assert err["code"] == "ACCEPTANCE_PENDING" and "not written yet" in err["message"]
-    with f.c.app.state.flow.conn() as c:  # the start works now
-        c.execute("UPDATE role SET mcp_servers = '[]' WHERE project_id = 'demo' AND id = 'po-agent'")
-        c.commit()
-    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")
-    f.until(lambda: scenario_gates(f), "scenarios gate")
-    assert f.sql("SELECT exempt FROM scenario_set") == [{"exempt": "[]"}]
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")  # claimed now, late
+    assert f.sql("SELECT status, exempt FROM scenario_set") == [{"status": "writing", "exempt": "[]"}]
     assert f.post("/tasks/T-1/merge-request").json()["error"]["code"] == "ACCEPTANCE_PENDING"
 
 
@@ -917,8 +914,6 @@ def test_an_item_skipped_after_the_builder_waited_lets_it_go(acc):
     f.plan_and_approve_specs()
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'scenarios not started'"), "refused")
     done_builder(f)
-    with f.c.app.state.flow.conn() as c:  # as when the pass has not reached the item yet
-        acceptance.release(c, "demo", "R-1")
     asked = []
 
     async def fake(pid, tid):
