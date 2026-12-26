@@ -134,7 +134,22 @@ def list_approvals(conn: sqlite3.Connection, project_id: str, status: str | None
     if waiting:
         retry = [aid for aid, f in failures.items() if f.merge_retry]
         sql, args = sql + f" AND (status = 'open' OR id IN ({','.join('?' * len(retry))}))", [*args, *retry]
-    return [_with_failures(_approval(r), failures) for r in conn.execute(sql + " ORDER BY rowid DESC", args)]
+    return mark_gone(conn, project_id,
+                     [_with_failures(_approval(r), failures) for r in conn.execute(sql + " ORDER BY rowid DESC", args)])
+
+
+def mark_gone(conn: sqlite3.Connection, project_id: str, items: list[dict]) -> list[dict]:
+    """Set `asker_gone` on each open question whose asking runs have all ended: nobody waits for its answer. A
+    question no run asked is left as it is."""
+    for a in items:
+        if a["status"] != "open" or a["gate"] not in ANSWERABLE:
+            continue
+        runs = [r for r in (a["run_id"], *(a["payload"] or {}).get("folded_runs", [])) if r]
+        marks = ",".join("?" * len(runs))
+        if runs and not conn.execute(f"SELECT 1 FROM run WHERE project_id = ? AND id IN ({marks}) AND ended_at IS NULL",
+                                     (project_id, *runs)).fetchone():
+            a["asker_gone"] = True
+    return items
 
 
 def crew_answered(conn: sqlite3.Connection, project_id: str) -> int:
