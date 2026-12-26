@@ -17,16 +17,16 @@ from tests.waiting import hold_open, until
 LINE = "python3 check.py"
 
 
-def offered(conn, text, outside=None, pid="p"):
+def offered(conn, text, outside=None, pid="p", unasked=True):
     """The repository offers this test command and somebody accepts it."""
     conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
     commands.propose(conn, pid, "test", text, ".moshpit/project.yaml", None, "from the repository")
     commands.note_repo(conn, pid, "test", text, ".moshpit/project.yaml", None)
     if outside:
         with audit.outside(outside):
-            commands.adopt(conn, pid, "test", sha(text), by="po")
+            commands.adopt(conn, pid, "test", sha(text), by="po", unasked=unasked)
     else:
-        commands.adopt(conn, pid, "test", sha(text), by="po")
+        commands.adopt(conn, pid, "test", sha(text), by="po", unasked=unasked)
     conn.commit()
 
 
@@ -41,7 +41,8 @@ def store(conn):
     "python3 -m unittest -v", "python3  -m unittest", "python3 -m 'unittest'", 'python3 -m "unittest"',
     "python3 -m unittest\nrm x", "python3 -m unittest; rm x", "python3 -m unittest && rm x",
     "python3 -m unittest | tee x", "python3 -m unittest $(rm x)", "python3 -m unittest # all", "X=1 python3 -m unittest",
-    "cd sub && python3 -m unittest", "python3 -m unittest &", "python3 -m unittest > x", "python -m unittest", ""])
+    *[f"python3 -m unittest{c}" for c in "\r\x0b\x0c\x1c\x85\u00a0\u2028\u3000"], "\u00a0python3 -m unittest",
+    "python3\tm unittest", "cd sub && python3 -m unittest", "python3 -m unittest &", "python3 -m unittest > x", "python -m unittest", ""])
 def test_only_the_accepted_line_runs_unasked(store, asked):
     offered(store, "python3 -m unittest")
     assert commands.runs_unasked(store, "p", "  python3 -m unittest\n")
@@ -109,7 +110,7 @@ def test_a_removed_command_is_asked(store):
 
 # ---- a run -------------------------------------------------------------------------------------
 
-def calls(f, tool_input, before=None, early=None, first=(), tool="Bash"):
+def calls(f, tool_input, before=None, early=None, first=(), tool="Bash", unasked=True):
     """A builder makes one Bash call, after `before` changed something under its live run. Returns (the box the answer
     lands in, the run's cards)."""
     answer, go, release = [], threading.Event(), threading.Event()
@@ -124,7 +125,7 @@ def calls(f, tool_input, before=None, early=None, first=(), tool="Bash"):
         yield result_msg()
 
     with f.c.app.state.flow.conn() as c:
-        accept(c)
+        accept(c, unasked=unasked)
     tid = f.plan_and_approve_specs()[0]
     f.sdk.behavior = builder
     if early:
@@ -216,3 +217,51 @@ def test_a_gate_rule_that_denies_wins(build_flow):  # noqa: F811
     answer, cards = calls(build_flow, {"command": LINE}, gate_denies)
     until(lambda: answer, "answered")
     assert not isinstance(answer[0], PermissionResultAllow) and not cards()
+
+
+# ---- an accept from before the new sentence -------------------------------------------------------
+
+def test_an_accept_without_the_new_sentence_is_asked_until_a_person_allows_it(store):
+    offered(store, "pytest -q", unasked=False)
+    assert not commands.runs_unasked(store, "p", "pytest -q")
+    [row] = commands.accepted(store, "p")
+    assert row["unasked"] is False and row["offer"] == "pytest -q"
+    commands.allow_unasked(store, "p", "pytest -q", by="po")
+    assert commands.runs_unasked(store, "p", "pytest -q")
+    [row] = commands.accepted(store, "p")
+    assert row["unasked"] is True and row["offer"] is None
+
+
+def test_allowing_counts_only_for_the_command_shown_and_only_from_a_person(store):
+    offered(store, "pytest -q", unasked=False)
+    with pytest.raises(commands.CommandError):
+        commands.allow_unasked(store, "p", "pytest -x", by="po")
+    with audit.outside("bot"):
+        commands.allow_unasked(store, "p", "pytest -q", by="po")
+    assert not commands.runs_unasked(store, "p", "pytest -q")
+
+
+def test_a_new_text_needs_a_new_accept(store):
+    offered(store, "pytest -q")
+    offered(store, "pytest -x", unasked=False)
+    assert not commands.runs_unasked(store, "p", "pytest -x")
+
+
+def rule(mode, pattern, role=None, level=2):
+    return written("INSERT INTO gate_rule (project_id, uid, gate, mode, role_id, action_pattern, level, created_at)"
+                   " VALUES ('demo', 'u-rule', 'risky', ?, ?, ?, ?, 't')", mode, role, pattern, level)
+
+
+@pytest.mark.parametrize("written_rule, said", [
+    (rule("human", "Bash(python3*)"), "Bash(python3*)"), (rule("lead", "Bash(python3*)"), "Bash(python3*)"),
+    (rule("human", "Bash(python3*)", "backend-dev", 1), "Bash(python3*)"),
+    (rule("human", None, "backend-dev", 3), "backend-dev")], ids=["ask a person", "ask the lead", "role", "whole role"])
+def test_a_rule_that_somebody_wrote_is_asked_and_named(build_flow, written_rule, said):  # noqa: F811
+    _, cards = calls(build_flow, {"command": LINE}, written_rule)
+    [card] = until(cards, "a card")
+    assert said in card["title"]
+
+
+def test_an_unmarked_accept_raises_a_card(build_flow):  # noqa: F811
+    _, cards = calls(build_flow, {"command": LINE}, unasked=False)
+    until(cards, "a card")
