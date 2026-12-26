@@ -2,6 +2,7 @@
 and a source with an injected instruction. All names and content are invented."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
@@ -440,9 +441,9 @@ TWO = "22222222-2222-4222-8222-222222222222"
 
 def test_a_session_note_is_a_fetched_source_and_the_same_session_updates_it(repo):
     p = {"repo_path": str(repo)}
-    first = sources.save_session_note(p, ONE, "Cancel button", "Open: /home/someone/app/x.py", added_by="tester")
+    first = sources.save_session_note(p, ONE, "Cancel button", f"Open: {Path.home()}/app/x.py", added_by="tester")
     assert (first["id"], first["kind"], first["ref"], first["status"]) == ("S-001", "claude-session", ONE, "fetched")
-    assert "/home/someone" not in sources.read(repo, "S-001")[1]
+    assert sources.read(repo, "S-001")[1] == "Open: ~/app/x.py"
 
     again = sources.save_session_note(p, ONE, "", "Done: the button.", added_by="other")
     meta, body = sources.read(repo, "S-001")
