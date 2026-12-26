@@ -349,6 +349,25 @@ def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
              "dropped": bool(r["gone"])} for r in rows]
 
 
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_.,:/@%+=-]+\Z")  # a shell reads such a word as it is written
+
+
+def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> bool:
+    """Whether an agent may run this shell command without a card: it is, to the letter, the accepted test command,
+    the record of that accept names a person, and the repository still says the same."""
+    argv = get(conn, project_id, "test")
+    if not argv or "=" in argv[0] or not all(_PLAIN_WORD.match(a) for a in argv) or command.strip() != " ".join(argv):
+        return False
+    repo = conn.execute("SELECT text, code FROM repo_command WHERE project_id = ? AND name = 'test'",
+                        (project_id,)).fetchone()
+    if not repo or repo["code"] or repo["text"].strip() != " ".join(argv):
+        return False
+    accept = conn.execute("SELECT actor_type, detail FROM audit_event WHERE project_id = ? AND object_id = 'test'"
+                          " AND action IN ('command.adopted', 'command.set') ORDER BY id DESC LIMIT 1",
+                          (project_id,)).fetchone()
+    return bool(accept) and accept["actor_type"] == "human" and json.loads(accept["detail"]).get("argv") == argv
+
+
 def _label(name: str) -> str:
     if name in SETTINGS:
         return {"sandbox_hosts": "list of allowed hosts", "seat_owner": "seat owner"}[name]

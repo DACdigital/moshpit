@@ -29,6 +29,7 @@ from moshpit.flow import retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
+from moshpit.gates.engine import decide_mode, load_policy
 from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.config import ConfigError
@@ -49,7 +50,15 @@ from moshpit.workers.base import (
     WorkerAdapter,
     WorkerEvent,
 )
-from moshpit.workers.claude import HEADERS_IGNORED, edit_scopes, may_commit, sets_custom_headers, without_merge_commands
+from moshpit.workers.claude import (
+    HEADERS_IGNORED,
+    edit_scopes,
+    in_root,
+    may_commit,
+    sets_custom_headers,
+    tool_allowed,
+    without_merge_commands,
+)
 from moshpit.workers.mcp import build_server
 from moshpit.workers.readonly import html_to_text, load_programs
 
@@ -2068,13 +2077,16 @@ class RunManager:
         refusal = self._question_refusal(live.project_id) if ev.kind == "question" else None
         if refusal:
             payload["handed_back"] = True
+        unasked = ev.kind == "permission_request" and self._is_accepted_test(live, ev.data)
+        if unasked:
+            payload["accepted_test"] = True  # the run page says why there is no card
         self._note_answer(live, ev)  # first: a reader woken by this event sees the new state
         self._event(live, None, kind, payload)
         d = ev.data
         if ev.kind == "started":
             self._set_run(live.project_id, live.run_id, worker_version=d.get("version"))
         elif ev.kind in ("permission_request", "question"):
-            t = asyncio.create_task(self._gate_request(live, ev, refusal))
+            t = asyncio.create_task(self._gate_request(live, ev, refusal, unasked))
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
         elif ev.kind == "usage":
@@ -2104,8 +2116,39 @@ class RunManager:
             return Decision(False, f"gate error: {type(ex).__name__}: {agent_error(ex)}")
         return Decision(False, ASK_WITH_KIND) if autonomous else None
 
-    async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None) -> None:
+    def _is_accepted_test(self, live: _Live, d: dict) -> bool:
+        """A builder's call that is the accepted test command, in a run nothing stops or holds, and that no rule denies.
+        Anything else, and any doubt, is asked as always."""
+        call, spec = d.get("input") or {}, live.spec
+        command = call.get("command")
+        # any other key (run in the background, sandbox off) makes it another call
+        if d.get("tool") != "Bash" or not isinstance(command, str) or not set(call) <= {"command", "description", "timeout"}:
+            return False
+        if spec.mode != "build" or spec.main_checkout or spec.connectors is not None:
+            return False
+        if live.exit_reason or live.stopping or live.ending or live.paused or live.cut_by_person:
+            return False
+        if live.entry.kills != self._kills or self.seat_paused(live.seat_key):
+            return False
+        try:
+            e = live.entry  # person=False: a stop or a pause holds the run whoever started it
+            if self._blocked(e.project_id, e.task_id, e.agent_id, e.lead, False):
+                return False
+            with self._db() as c:
+                if not commands.runs_unasked(c, live.project_id, command):
+                    return False
+                policy = load_policy(c, live.project_id)[0]
+            gate = decide_mode(policy, "risky", role=live.role_id, action=f"Bash({command})")
+            return gate.mode != "deny" and not tool_allowed(spec.disallowed_tools, "Bash", call)
+        except Exception:
+            log.warning("could not check the command of %s: it is asked", live.run_id, exc_info=True)
+            return False
+
+    async def _gate_request(self, live: _Live, ev: WorkerEvent, refusal: Decision | None = None,
+                            unasked: bool = False) -> None:
         d = ev.data
+        if unasked:  # what was compared is what runs, from the root of the run's own folder
+            refusal = Decision(True, updated_input=in_root(d["input"], live.spec.workdir))
         if refusal:
             with contextlib.suppress(UnknownRequest):
                 await self.adapter.answer(live.run_handle, d["request_id"], refusal)
