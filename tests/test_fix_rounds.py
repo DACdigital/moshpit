@@ -224,7 +224,6 @@ def test_a_rejection_by_the_lead_does_not_restart_the_round_count(flow):
     gate = f.until(lambda: f.approvals("phase"), "gate after the second verdict")[0]
     f.script.on.update({"analyst": _analyst_script, "architect": _architect_script})
     engine = f.c.app.state.runs.gate
-    engine.flow = f.c.app.state.flow  # as the app wires it: a lead decision has the same effects as a human one
     lead_id = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     f.c.portal.call(partial(engine.decide, gate["id"], "reject", "Too wide", lead_id, project_id="demo"))
     assert disc(f)["stage"] == "working" and disc(f)["next"]["text"].startswith("Fix round 1:")

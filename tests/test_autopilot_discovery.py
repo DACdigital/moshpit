@@ -350,7 +350,6 @@ def turn_down(f, how):
         f.ok(f.decide(aid, "reject", note="Too wide"))
     elif how == "lead":
         engine = f.c.app.state.runs.gate
-        engine.flow = f.c.app.state.flow
         lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
         f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
     else:
@@ -597,7 +596,6 @@ def test_a_person_who_goes_on_releases_the_turn_they_cut(ready, role, way, relea
         f.ok(f.decide(f.approvals("phase")[0]["id"], "reject", note="Too wide"))
     elif way == "lead reject":
         engine = f.c.app.state.runs.gate
-        engine.flow = f.c.app.state.flow
         lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
         aid = f.approvals("phase")[0]["id"]
         f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
@@ -633,7 +631,6 @@ def test_the_lead_rejects_what_the_crew_can_repair(ready):
 
     f.script.on.update({name: keep(name) for name in turns})
     engine = f.c.app.state.runs.gate
-    engine.flow = f.c.app.state.flow
     lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     reason = "task_size failed: T3 is 60 h, split it."
     f.c.portal.call(partial(engine.decide, f.approvals("phase")[0]["id"], "reject", reason, lead, project_id="demo"))
