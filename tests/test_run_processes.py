@@ -3,6 +3,7 @@ bubblewrap and socat, a fake model: these tests fail, and do not skip, on a mach
 
 import asyncio
 import contextlib
+import fcntl
 import os
 import signal
 import subprocess
@@ -22,7 +23,7 @@ from moshpit.workers.claude import ClaudeAdapter, resolve_cli, stage_wrapper
 from tests import fake_claude_api
 from tests.conftest import init_repo
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
-from tests.waiting import hold_open, until_async
+from tests.waiting import WAIT_S, hold_open, until, until_async
 
 # A command that stays: in a session of its own, so no signal to the CLI's process group reaches it.
 STAYS = {"command": "sh stays.sh", "run_in_background": True}
@@ -307,6 +308,60 @@ def test_the_end_of_a_run_says_no_while_a_process_is_left(monkeypatch):
             alive.kill()
 
 
+# Stands for the CLI. Under it a chain of detached processes: each starts the next and leaves at once, so whatever a
+# stop looks at is already gone and a newer one has started. All of them hold one file lock. The chain ends by itself
+# on `halt`, or after a bounded number of steps.
+RELAY = """
+import fcntl, os, signal, sys
+here = sys.argv[1]
+held = open(here + "/held", "w")
+fcntl.flock(held, fcntl.LOCK_EX)
+if os.fork() == 0:
+    os.setsid()
+    for step in range(100_000):
+        if os.fork():
+            os._exit(0)
+        if step == 50:
+            open(here + "/going", "w").close()
+        if os.path.exists(here + "/halt"):
+            break
+    os._exit(0)
+signal.pause()
+"""
+
+
+def _free(path: Path) -> bool:
+    """No process holds the lock on `path`."""
+    with path.open() as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+    return True
+
+
+def test_a_process_that_starts_during_the_stop_is_ended_too(tmp_path):
+    cli = tmp_path / "cli"
+    cli.write_text(f"#!{sys.executable}\n{RELAY}")
+    cli.chmod(0o700)
+    env = {"PATH": os.environ["PATH"], "MOSHPIT_CHILD_CLI": str(cli), "MOSHPIT_CHILD_KEEP": "PATH",
+           "MOSHPIT_CHILD_NS": str(runspace.launcher())}
+    with subprocess.Popen(["/bin/sh", stage_wrapper(tmp_path / "data"), str(tmp_path)], env=env, cwd=tmp_path) as proc:
+        try:
+            until(lambda: (tmp_path / "going").exists(), "the chain")
+            space = runspace.Space.of(SimpleNamespace(_transport=SimpleNamespace(_process=proc)))
+            assert not _free(tmp_path / "held")
+
+            async def stop():
+                return await space.end()
+
+            assert asyncio.run(stop()) is True
+            assert _free(tmp_path / "held")
+        finally:
+            (tmp_path / "halt").touch()
+            proc.kill()
+
+
 # A process that cannot be ended (stuck in the kernel) cannot be made here: the holder of the run stands in for one.
 
 
@@ -416,6 +471,36 @@ def test_the_cli_is_ended_when_its_processes_cannot_be_held(disk, monkeypatch):
             await run.__aexit__(None, None, None)
 
     asyncio.run(go())
+
+
+def test_a_builder_that_said_done_gets_time_to_finish_before_it_is_stopped(build_flow, monkeypatch):
+    f = build_flow
+    flow = f.c.app.state.flow
+    asked, seen = [], []
+    real_stop = ClaudeAdapter.stop
+
+    async def stop(self, handle, reason="stopped"):
+        asked.append(reason)
+        await real_stop(self, handle, reason)
+
+    async def works_on(client, text, tools):
+        if text.startswith("Task"):
+            commit_in(client.options.cwd, {"add.py": GOOD_ADD})
+            before = dict(flow.inflight)
+            asked.clear()  # the planner's run ended with a stop of its own
+            await tools.done("implemented", [])
+            # The step after done waits for this run in its first turn of the loop: a stop with no wait is asked there.
+            await until_async(lambda: flow.inflight, "the step after done has begun")
+            seen.append((before, list(asked)))
+
+    monkeypatch.setattr(ClaudeAdapter, "stop", stop)
+    flow.wait_run_s = WAIT_S
+    f.script.on["backend-dev"] = works_on
+    tid = f.plan_and_approve_specs(PLAN)[0]
+    f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "the checks")
+    assert seen == [({}, [])]  # no step of the task before done, and no stop while the builder was still in its turn
 
 
 @pytest.mark.parametrize("stop_works", [True, False], ids=["stopped", "cannot be stopped"])
