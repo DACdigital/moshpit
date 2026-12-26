@@ -314,7 +314,7 @@ def test_without_the_autonomous_flow_nobody_looks_at_an_unchanged_spec(build, mo
 
 
 @pytest.mark.parametrize("wait", ["a pause", "a note on its way"])
-def test_an_unchanged_spec_waits_while_something_holds_it(build, wait):
+def test_an_unchanged_spec_waits_while_something_holds_it(build, monkeypatch, wait):
     f = build
     planned_project(f)
     says(f)
@@ -324,6 +324,10 @@ def test_an_unchanged_spec_waits_while_something_holds_it(build, wait):
             c.execute("INSERT INTO dispatch_state (project_id, paused_at) VALUES ('demo', '2026-01-01')"
                       " ON CONFLICT(project_id) DO UPDATE SET paused_at = excluded.paused_at")
         else:
+            async def not_yet():
+                pass
+            # a run end delivers kept notes in the background, maybe only after this row is here: it stays on its way
+            monkeypatch.setattr(f.c.app.state.flow, "deliver_all_planner_notes", not_yet)
             c.execute("INSERT INTO held_step (project_id, step, args, held_at) VALUES ('demo', 'planner_note',"
                       " '[\"demo\", \"An older note\"]', '2026-01-01')")
         c.commit()
@@ -402,6 +406,7 @@ def test_at_the_limit_the_card_names_the_spec_and_the_start_carries_the_leads_no
 
 
 def test_an_approved_spec_does_not_count_as_sent_back(build, monkeypatch):
+    """A person approves one approval after the lead rejected the newer one: the spec is approved."""
     f = build
     first = FOUR["milestones"][0]["items"][0]
     task = first["tasks"][0]
@@ -413,7 +418,7 @@ def test_an_approved_spec_does_not_count_as_sent_back(build, monkeypatch):
                                           " json_extract(payload, '$.item_id') = 'R-1' ORDER BY rowid")]
     writer(f, words_only=("R-1",))
     lead_decides(f, newer, "reject")
-    lead_decides(f, older, "approve")
+    f.ok(f.decide(older, "approve"))
     f.c.portal.call(asyncio.sleep, 0.3)
     over(f)
     with f.c.app.state.flow.conn() as c:
