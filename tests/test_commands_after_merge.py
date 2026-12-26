@@ -77,11 +77,78 @@ def test_a_removed_line_keeps_the_accept_and_shows_it_as_dropped(build_flow):
     assert test["dropped"] is True and in_force(f) == ["python3", "check.py"]
 
 
+def test_a_dropped_command_stays_until_a_person_removes_it(build_flow):
+    f = build_flow
+    reread(f, *on_main(f, PROJECT, project_text(f).replace(OLD + "\n", "")))
+    reread(f, *on_main(f, PROJECT, project_text(f) + "# a later merge\n"))
+    assert in_force(f) == ["python3", "check.py"]
+    with f.c.app.state.flow.conn() as c:
+        commands.remove(c, "demo", "test", by="local")
+        c.commit()
+    assert in_force(f) is None and offered(f) == {}
+
+
 def test_a_removed_line_takes_its_waiting_offer_along(build_flow):
     f = build_flow
     reread(f, *on_main(f, PROJECT, project_text(f).replace(OLD, "test_command: python3 -m unittest")))
     reread(f, *on_main(f, PROJECT, project_text(f).replace("test_command: python3 -m unittest\n", "")))
     assert offered(f) == {}
+
+
+def say(f, command: str) -> tuple[str, str]:
+    """A commit on main that sets the test line to `command`."""
+    text = "\n".join(f"test_command: {command}" if ln.startswith("test_command:") else ln
+                     for ln in project_text(f).splitlines())
+    return on_main(f, PROJECT, text + "\n")
+
+
+def pending_sha(f) -> str:
+    with f.c.app.state.flow.conn() as c:
+        return next(p["sha256"] for p in commands.pending(c, "demo") if p["name"] == "test")
+
+
+def adopt(f, sha: str) -> None:
+    with f.c.app.state.flow.conn() as c:
+        commands.adopt(c, "demo", "test", sha, by="local")
+        c.commit()
+
+
+def test_two_merges_read_in_the_wrong_order_offer_what_main_holds(build_flow):
+    f = build_flow
+    first = say(f, "python3 one.py")
+    second = say(f, "python3 two.py")
+    reread(f, *second)
+    reread(f, *first)
+    assert offered(f) == {"test": "python3 two.py"}
+
+
+def test_a_click_on_an_offer_that_a_merge_replaced_accepts_nothing(build_flow):
+    f = build_flow
+    reread(f, *say(f, "python3 one.py"))
+    seen = pending_sha(f)
+    reread(f, *say(f, "python3 two.py"))
+    with pytest.raises(commands.CommandError):
+        adopt(f, seen)
+    assert in_force(f) == ["python3", "check.py"] and offered(f) == {"test": "python3 two.py"}
+
+
+def test_an_accept_just_before_the_read_stays_and_the_new_line_waits(build_flow):
+    f = build_flow
+    reread(f, *say(f, "python3 one.py"))
+    moved = say(f, "python3 two.py")  # merged, not read yet
+    adopt(f, pending_sha(f))
+    reread(f, *moved)
+    assert in_force(f) == ["python3", "one.py"] and offered(f) == {"test": "python3 two.py"}
+
+
+def test_a_dirty_checkout_on_another_branch_is_not_read(build_flow):
+    f = build_flow
+    moved = say(f, "python3 one.py")
+    run_git(f.repo, "checkout", "-q", "-b", "other")
+    say(f, "python3 other.py")
+    (f.repo / PROJECT).write_text(project_text(f).replace("python3 other.py", "python3 dirty.py"))
+    reread(f, *moved)
+    assert offered(f) == {"test": "python3 one.py"}
 
 
 def test_the_eval_command_of_a_role_is_read_too(build_flow):
