@@ -1,0 +1,130 @@
+"""After a merge into main moshpit reads the commands again from the committed main. A line the merge changed is
+offered to the operator; the accepted one stays in force, and nothing is ever accepted by the read."""
+
+from moshpit import commands, sync
+from tests.conftest import run_git
+from tests.flow_env import GOOD_ADD, builder
+from tests.test_flow import build_flow  # noqa: F401  (fixture)
+from tests.test_github_main import a  # noqa: F401  (fixture)
+from tests.test_gates_changed import _to_merge_request
+from tests.test_github_main_card import k  # noqa: F401  (fixture)
+from tests.test_push_caller import forge, needs_sandbox  # noqa: F401  (forge is a fixture)
+from tests.test_push_task import w  # noqa: F401  (fixture)
+
+PROJECT = ".moshpit/project.yaml"
+ROLE = ".moshpit/roles/backend-dev.md"
+OLD = "test_command: python3 check.py"
+
+
+def offered(f) -> dict:
+    return {p["name"]: p["text"] for p in f.ok(f.get("/commands"))["pending"]}
+
+
+def in_force(f, name="test"):
+    with f.c.app.state.flow.conn() as c:
+        return commands.get(c, "demo", name)
+
+
+def on_main(f, path: str, text: str | None) -> tuple[str, str]:
+    """Commit `text` as `path` on main (None: delete it), as a merge does, and return the commits before and after."""
+    before = run_git(f.repo, "rev-parse", "HEAD")
+    if text is None:
+        run_git(f.repo, "rm", "-q", path)
+    else:
+        (f.repo / path).write_text(text)
+        run_git(f.repo, "add", path)
+    run_git(f.repo, "commit", "-q", "-m", "a merge")
+    return before, run_git(f.repo, "rev-parse", "HEAD")
+
+
+def reread(f, before: str, after: str) -> None:
+    with f.c.app.state.flow.conn() as c:
+        sync.reread_commands(c, f.ok(f.c.get("/v1/projects/demo")), before, after)
+
+
+def project_text(f) -> str:
+    return (f.repo / PROJECT).read_text()
+
+
+def refused(f) -> list[dict]:
+    return f.sql("SELECT detail FROM audit_event WHERE action = 'commands not read'")
+
+
+def test_a_changed_line_is_offered_and_the_accepted_one_stays_in_force(build_flow):
+    f = build_flow
+    reread(f, *on_main(f, PROJECT, project_text(f).replace(OLD, "test_command: python3 -m unittest")))
+    assert offered(f) == {"test": "python3 -m unittest"}
+    assert in_force(f) == ["python3", "check.py"]
+
+
+def test_a_line_the_merge_did_not_change_is_not_offered_again(build_flow):
+    f = build_flow
+    with f.c.app.state.flow.conn() as c:
+        commands.set(c, "demo", "test", ["python3", "-m", "pytest"], by="local")  # the person's own command
+        c.commit()
+    reread(f, *on_main(f, PROJECT, project_text(f) + "# a comment\n"))
+    assert offered(f) == {} and in_force(f) == ["python3", "-m", "pytest"]
+
+
+def test_a_removed_line_keeps_the_accept_and_shows_it_as_dropped(build_flow):
+    f = build_flow
+    reread(f, *on_main(f, PROJECT, project_text(f).replace(OLD + "\n", "")))
+    test = next(c for c in f.ok(f.get("/commands"))["accepted"] if c["name"] == "test")
+    assert test["dropped"] is True and in_force(f) == ["python3", "check.py"]
+
+
+def test_a_removed_line_takes_its_waiting_offer_along(build_flow):
+    f = build_flow
+    reread(f, *on_main(f, PROJECT, project_text(f).replace(OLD, "test_command: python3 -m unittest")))
+    reread(f, *on_main(f, PROJECT, project_text(f).replace("test_command: python3 -m unittest\n", "")))
+    assert offered(f) == {}
+
+
+def test_the_eval_command_of_a_role_is_read_too(build_flow):
+    f = build_flow
+    text = (f.repo / ROLE).read_text().replace("---\n", "---\neval_command: python3 eval.py\n", 1)
+    reread(f, *on_main(f, ROLE, text))
+    assert offered(f) == {"eval:backend-dev": "python3 eval.py"}
+
+
+def test_only_what_main_holds_is_read(build_flow):
+    f = build_flow
+    before, after = on_main(f, "a.txt", "a\n")
+    (f.repo / PROJECT).write_text(project_text(f).replace(OLD, "test_command: rm -rf build"))  # not committed
+    reread(f, before, after)
+    assert offered(f) == {}
+
+
+def test_a_broken_project_file_on_main_changes_nothing_and_is_named_once(build_flow):
+    f = build_flow
+    good = project_text(f)
+    before, after = on_main(f, PROJECT, "test_command: [\n")
+    reread(f, before, after)
+    reread(f, before, after)
+    assert offered(f) == {} and in_force(f) == ["python3", "check.py"]
+    assert len(refused(f)) == 1 and str(f.repo) not in refused(f)[0]["detail"]
+    reread(f, *on_main(f, PROJECT, good.replace(OLD, "test_command: python3 -m unittest")))  # repaired
+    assert offered(f) == {"test": "python3 -m unittest"}
+
+
+def test_a_merged_task_that_changes_the_line_offers_it(build_flow):
+    f = build_flow
+    changed = project_text(f).replace(OLD, "test_command: python3  check.py -v")
+    _, gate = _to_merge_request(f, builder({"add.py": GOOD_ADD, PROJECT: changed}), outside=(PROJECT,))
+    assert offered(f) == {}  # in the task's worktree only: not on main yet
+    f.ok(f.decide(gate["id"]))
+    f.wait_task("T-1", "done")
+    assert offered(f) == {"test": "python3  check.py -v"} and in_force(f) == ["python3", "check.py"]
+    assert f.sql("SELECT id FROM audit_event WHERE action = 'command.adopted' AND id > (SELECT max(id) FROM"
+                 " audit_event WHERE action = 'command.proposed')") == []
+
+
+@needs_sandbox
+def test_a_change_taken_from_github_offers_the_line(k):  # noqa: F811
+    f = k.f
+    changed = (f.repo / PROJECT).read_text().replace(OLD, "test_command: python3 -m unittest")
+    k.on_github(PROJECT, changed)
+    k.look_now()
+    assert offered(f) == {}  # it waits for a person before main has it
+    k.decide(k.card())
+    assert offered(f) == {"test": "python3 -m unittest"} and in_force(f) == ["python3", "check.py"]
