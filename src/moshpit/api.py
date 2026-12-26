@@ -29,7 +29,7 @@ from moshpit.host_guard import HostOriginGuard
 from moshpit.pathguard import FsError, check_dir
 from moshpit.safe_read import ReadError, unlink_under, write_new_under
 from moshpit.flow import sources as sources_mod
-from moshpit.flow.gitio import clean_error, commit_paths
+from moshpit.flow.gitio import clean_error, commit_paths, restore_file, snapshot
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
@@ -494,7 +494,17 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         except LoadError as e:
             unlink_under(repo, (".moshpit", "agents"), f"{aid}.md")
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
-        commit = commit_paths(repo, [f".moshpit/agents/{aid}.md"], f"Add agent {aid} ({stage})")
+        rel = f".moshpit/agents/{aid}.md"
+        try:
+            commit = commit_paths(repo, [rel], f"Add agent {aid} ({stage})")
+        except Exception:  # no agent without its committed file: take the file away, then the row the sync made
+            try:
+                if snapshot(repo, rel) == text.encode():  # what somebody else put there meanwhile stays
+                    restore_file(repo, rel, None)
+                sync_project(conn, repo, actor_id=app.state.actor)
+            except Exception:  # the first error is the one to tell
+                log.exception("agent %s was not committed and could not be taken back", aid)
+            raise
         audit.record(conn, pid, "created agent", "agent", aid,
                      {"stage_name": stage, "role": body.role, "commit": commit}, actor_id=app.state.actor)
         conn.commit()
