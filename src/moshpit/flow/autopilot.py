@@ -9,12 +9,13 @@ import asyncio
 import json
 import logging
 import sqlite3
+from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from moshpit import audit, db, stops
 from moshpit.flow import discovery
 from moshpit.gates.errors import GateError
-from moshpit.privacy import scrub_paths
+from moshpit.privacy import scrub_paths, short_reason
 
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
@@ -46,8 +47,9 @@ async def advance(flow: "FlowService", pid: str) -> None:
         with stops.by_moshpit():  # a call made inside a person's request does not pass a stop or a pause
             with flow.conn() as c:
                 _, remind = _discovery_step(flow, c, pid)
+            sent: set[str] = set()
             for role in remind:
-                flow._bg(_remind(flow, pid, role), "send reminder", pid)
+                flow._bg(_remind(flow, pid, role, sent), "send reminder", pid)
             await _design(flow, pid)
 
 
@@ -78,15 +80,18 @@ def _discovery_step(flow: "FlowService", c: sqlite3.Connection, pid: str) -> tup
     return missing, remind
 
 
-async def _remind(flow: "FlowService", pid: str, role: str) -> None:
+async def _remind(flow: "FlowService", pid: str, role: str, sent: set[str]) -> None:
     """Send the role its reminder: to its idle run, else to a new one. A background step, because the sending can wait,
     such as for a paused seat: the lock of the project is free meanwhile, and `step_on_way` keeps the next call from a
-    second one. So it looks again before every try to send. The try is stored before the first one."""
+    second one. So it looks again before every try to send. The try is stored before the first one. `sent`:
+    the roles that this step reminds; their work is no reason to leave out the others."""
     from moshpit.runs.manager import RunError  # not at import time: the manager imports the gates
 
     def due() -> str | None:
         with flow.conn() as c:
-            return _discovery(flow, c, pid, sending=role)[2].get(role)
+            text = _discovery(flow, c, pid, sending=role, sent=sent)[2].get(role)
+        (sent.add if text else sent.discard)(role)
+        return text
 
     if not (text := due()):
         return
@@ -101,10 +106,15 @@ async def _remind(flow: "FlowService", pid: str, role: str) -> None:
                 text = f"{text}\n{flow.verdict_prompt(c, flow.project(c, pid))}"
             if await flow._ask_lead(pid, text, due=lambda: bool(due())):
                 raise GateError(409, "LEAD_BUSY", "the lead did not take the message")
-    except (RunError, GateError) as e:  # the try is used; a later call looks again
+    except Exception as e:  # the try is used; a later call looks again
         log.warning("the %s of %s could not be reminded", role, pid, exc_info=True)
+        if isinstance(e, (RunError, GateError)):
+            reason = _line(e.message)
+        else:
+            reason = short_reason(f"{type(e).__name__}: {e}")
+            flow.step_failed(pid)
         with flow.conn() as c:
-            _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": _line(e.message)})
+            _record(c, pid, "autopilot reminder failed", f"discovery_{role}", {"reason": reason})
             c.commit()
 
 
@@ -116,9 +126,10 @@ def _mark_silent(flow: "FlowService", c: sqlite3.Connection, pid: str, silent: b
 
 
 def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str, *, sending: str | None = None,
-               ) -> tuple[str | None, str | None, dict[str, str]]:
+               sent: Collection[str] = ()) -> tuple[str | None, str | None, dict[str, str]]:
     """(what is missing, why nobody will bring it, the reminders that are due). `sending`: a look from the step that sends
-    this role its reminder. It raises no gate, and neither that step nor its own try is in the way."""
+    this role its reminder. It raises no gate, and neither that step, its own try nor the work of the roles in `sent`
+    is in the way."""
     mgr = flow.get_mgr()
     p = flow.project(c, pid)
     if mgr.closing or p["autonomy"] != "autonomous" or p["current_phase"] != "discovery":
@@ -137,7 +148,7 @@ def _discovery(flow: "FlowService", c: sqlite3.Connection, pid: str, *, sending:
     if st["stage"] == "not_started" or _cutting(flow, pid) or _gate_stands(c, pid, st):
         return None, None, {}
     missing = _missing(c, p, st)
-    if busy := [r for r in CREW if mgr.role_busy(pid, r, open_asks=False)]:
+    if busy := [r for r in CREW if r not in sent and mgr.role_busy(pid, r, open_asks=False)]:
         return f"{missing or 'Discovery is not settled'}; the {busy[0]} is working", None, {}
     if c.execute("SELECT 1 FROM approval WHERE project_id = ? AND status = 'open' AND gate IN ('question', 'stuck')"
                  " AND json_extract(payload, '$.blocking')", (pid,)).fetchone():

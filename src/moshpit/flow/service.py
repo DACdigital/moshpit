@@ -1229,9 +1229,13 @@ class FlowService:
             await autopilot.advance(self, pid)
             self.step_error.pop(pid, None)
         except Exception:  # the next call tries again; the step is read from the database, so it is not stored
-            log.exception("the next step of %s failed", pid)
-            what = "moshpit cannot store a failed try, so it starts nothing." if pid in self._uncounted else "The next step failed."
-            self.step_error[pid] = f"{what} The server log says why. It tries again every minute and then goes on by itself."
+            self.step_failed(pid)
+
+    def step_failed(self, pid: str) -> None:
+        """Called while an error is handled: log it and tell the home card."""
+        log.exception("the next step of %s failed", pid)
+        what = "moshpit cannot store a failed try, so it starts nothing." if pid in self._uncounted else "The next step failed."
+        self.step_error[pid] = f"{what} The server log says why. It tries again every minute and then goes on by itself."
 
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""
