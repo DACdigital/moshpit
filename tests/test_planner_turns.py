@@ -1,6 +1,7 @@
 """What is sent to a planner or po-agent run around its last turn is delivered or refused, never dropped."""
 
 import asyncio
+from functools import partial
 import threading
 
 import pytest
@@ -140,7 +141,7 @@ def test_a_redirect_is_sent_when_the_interrupt_leaves_no_turn_end_behind(acc, mo
         sent.append(text)
     monkeypatch.setattr(mgr.adapter, "interrupt", silent)
     monkeypatch.setattr(mgr.adapter, "send", send)
-    f.c.portal.call(mgr.redirect, "demo", rid, "do B instead")
+    f.c.portal.call(partial(mgr.redirect, person=True), "demo", rid, "do B instead")
     assert sent == ["do B instead"] and mgr.outbox("demo", rid) == []
     go.set()
 
@@ -153,7 +154,7 @@ def test_a_redirect_whose_interrupt_fails_sends_nothing_later(acc, monkeypatch):
         raise RuntimeError("no interrupt")
     monkeypatch.setattr(mgr.adapter, "interrupt", broken)
     with pytest.raises(RuntimeError):
-        f.c.portal.call(mgr.redirect, "demo", rid, "do B instead")
+        f.c.portal.call(partial(mgr.redirect, person=True), "demo", rid, "do B instead")
     assert mgr.outbox("demo", rid) == []
     go.set()
     f.until(lambda: not mgr.turn_active("demo", rid), "the turn ended")
@@ -232,7 +233,7 @@ def test_a_redirect_whose_interrupt_fails_says_the_text_was_dropped(acc, monkeyp
         raise RuntimeError("no interrupt")
     monkeypatch.setattr(mgr.adapter, "interrupt", broken)
     with pytest.raises(RuntimeError):
-        f.c.portal.call(mgr.redirect, "demo", rid, "do B instead")
+        f.c.portal.call(partial(mgr.redirect, person=True), "demo", rid, "do B instead")
     rows = f.sql("SELECT payload FROM run_event WHERE run_id = ? AND payload LIKE '%message_withdrawn%'", rid)
     assert len(rows) == 1 and '"redirect"' in rows[0]["payload"]
     go.set()

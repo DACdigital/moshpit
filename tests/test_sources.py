@@ -6,8 +6,11 @@ import asyncio
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+from moshpit import db
+from moshpit.digest import build_digest
 from moshpit.flow import sources
 from moshpit.gates.errors import GateError
+from moshpit.marks import PERSON_MARK
 from moshpit.workers import connectors
 from moshpit.workers.claude import ClaudeAdapter
 from tests.conftest import run_git
@@ -281,6 +284,8 @@ def test_wizard_sources_are_fetched_before_discovery_and_injection_is_ignored(tm
 
         st = {s["id"]: s["status"] for s in d["sources"]}
         assert st == {"S-001": "fetched", "S-002": "failed", "S-003": "fetched"}
+        with f.c.app.state.flow.conn() as c:  # typed in the wizard, sent after the fetch: the person's
+            assert f'- {PERSON_MARK} "A booking log for a rowing club."' in build_digest(c, "demo").splitlines()
 
         # the fetcher ran first, with connectors, and stopped by itself
         roles = [r for r, _ in f.script.calls]
@@ -408,3 +413,20 @@ def test_pasted_links_are_read_by_one_fetcher_run(tmp_path, repo, monkeypatch):
         assert f.post("/discovery/sources/links", {"text": "no links"}).status_code == 422
         audit = [e["action"] for e in f.get("/audit").json()["items"]]
         assert audit.count("added discovery source") == 3
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/discovery/sources", {"kind": "estimate", "ref": "EST-0001 (invented)"}),
+    ("/discovery/sources/links", {"text": "https://example.invalid/one"}),
+], ids=["one", "links"])
+def test_an_add_whose_fetcher_cannot_start_is_saved_and_says_so(tmp_path, repo, monkeypatch, path, body):
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        conn = db.connect(tmp_path / "db" / "api.db")
+        conn.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'fetcher'")
+        conn.commit()
+        conn.close()
+        r = f.ok(f.post(path, body), 201)
+        assert r["fetch"] is None and "no active agent with role 'fetcher'" in r["fetch_error"]
+        assert [s["status"] for s in f.get("/discovery/sources").json()["items"]] == ["pending"]

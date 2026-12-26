@@ -8,6 +8,8 @@ import time
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+from moshpit.events import EventBus
+from moshpit.marks import PERSON_MARK
 from moshpit import audit, db
 from moshpit.digest import approval_message, build_digest, cut_words, lead_prompt
 from moshpit.flow import po
@@ -85,8 +87,8 @@ def test_digest_has_phase_open_lead_approvals_tasks_stuck_and_audit(env):
     env.conn.commit()
     d = build_digest(env.conn, "demo")
     assert "Phase: discovery. Autonomy: autonomous." in d and "Discovery stage: not_started. No verdict yet." in d
-    assert "## Approvals waiting for you (lead)" in d and "AP-1 [risky] Allow Bash(npm publish)" in d
-    assert "from A-05 (Garage Gus, backend-dev)" in d and f"task {t1} (Build api)" in d and "npm publish" in d
+    assert "## Approvals waiting for you (lead)" in d and 'AP-1 [risky] "Allow Bash(npm publish)"' in d
+    assert "from A-05 (Garage Gus, backend-dev)" in d and f'task {t1} ("Build api")' in d and "npm publish" in d
     assert "building 1" in d and "stuck 1" in d and f"- {t1} [building] Build api" in d
     assert f"task {t2} is stuck: Fix bug" in d and "agent A-06 (Neon Nina) is stuck: task too big" in d
     assert "## Recent audit" in d and "changed autonomy" in d
@@ -396,9 +398,32 @@ def test_autonomous_the_lead_decides_with_a_reason(env):
     # the lead got the digest first, then a short message with the approval context
     assert crew.lead_prompts[0].startswith("You are the lead agent") and "# Project digest" in crew.lead_prompts[0]
     msg = crew.lead_prompts[1]
-    assert "Approval waiting for you: AP-1 [risky] Allow Bash(npm publish)" in msg and "A-05" in msg
+    assert 'Approval waiting for you: AP-1 [risky] "Allow Bash(npm publish)"' in msg and "A-05" in msg
     assert len(msg.splitlines()) <= 3 and "moshpit_decide" in msg and "moshpit_escalate" in msg
     assert json.loads(crew.lead_out[0])["status"] == "approved"
+
+
+def test_the_message_to_a_running_lead_carries_what_the_person_decided_with_the_mark(env):
+    crew = Crew(env)
+    set_autonomy(env.conn, env.bus, "demo", "autonomous", actor_id="t")
+    tid = env.task()
+
+    async def go():
+        lead = lead_agent(env)
+        await lead.start()
+        await lead.ensure("demo")
+        await env.until(lambda: crew.lead_prompts)
+        quiet = EventBus()  # the keeper does not hear it: only the record can tell the lead
+        early = approvals.raise_gate(env.conn, quiet, "demo", "spec", "Spec R-9").approval
+        approvals.decide(env.conn, quiet, "demo", early["id"], "approve", decider_kind="human", decider_id="alex",
+                         note="and a dark mode")  # after the lead started
+        await env.mgr.start_run("demo", "A-05", tid)
+        await env.until(lambda: crew.worker_results)
+        await lead.stop()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert any(f"- {PERSON_MARK} " in m and "and a dark mode" in m for m in crew.lead_prompts[1:])
 
 
 def test_supervised_a_human_decides_and_the_lead_is_not_asked(env):

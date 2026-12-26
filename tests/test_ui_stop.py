@@ -8,11 +8,13 @@ import threading
 
 import pytest
 
-from moshpit import db
+from moshpit import audit, db
 from moshpit.gates import approvals
+from moshpit.runs import manager
 from moshpit.workers.base import AuthStatus
 from tests.fakes import init_msg
 from tests.run_env import Env
+from tests.test_stop_dead_runs import dead_run
 from tests.test_ui_resume import DIST, browser  # noqa: F401  (browser is a fixture)
 from tests.ui_routes import close_page
 from tests.ui_server import serve
@@ -23,7 +25,8 @@ STOPPED = "Nothing starts until you start the lead."
 
 
 @pytest.fixture
-def server(tmp_path, repo, monkeypatch):
+def server(tmp_path, repo, monkeypatch, short_stop_grace):  # the fake worker ignores the interrupt: with the real
+    # wait, stopping the app takes longer than serve() waits, and the server outlives the test
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     from moshpit.api import create_app
@@ -225,6 +228,74 @@ def test_the_run_page_says_a_stop_of_a_starting_run_was_taken(browser, server, t
         assert note.count() == 0  # the note belongs to the stopped run, not to the one that goes on from it
     finally:
         gate.set()
+        close_page(page)
+
+
+def test_a_run_with_no_process_shows_as_stale_and_can_be_stopped(browser, server, tmp_path):  # noqa: F811
+    base, e, _, _ = server
+    e.conn.execute("UPDATE agent SET status = 'running' WHERE project_id = 'demo' AND id = 'A-05'")
+    dead_run(e, "demo", "A-05.1", "A-05")
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        page.goto(f"{base}/#/p/demo/crew")
+        card = page.locator(".card.m", has_text="A-05")
+        card.get_by_text("No process is behind its run.").wait_for()
+        assert card.get_by_text("stale", exact=True).count() == 1
+        page.screenshot(path=str(tmp_path / "stale-crew.png"))
+        page.goto(f"{base}/#/p/demo/runs")
+        page.locator("span.pill.warn", has_text="stale").wait_for()
+        page.goto(f"{base}/#/p/demo/runs/A-05.1")
+        page.get_by_text("No process is behind this run. Stop ends it.").wait_for()
+        assert page.get_by_role("button", name="Interrupt").is_disabled()
+        page.screenshot(path=str(tmp_path / "stale-run.png"))
+        page.get_by_role("button", name="Stop", exact=True).click()
+        page.get_by_role("button", name="Stop run").click()
+        page.get_by_role("button", name="Resume run").wait_for()
+        assert e.run("A-05.1")["status"] == "interrupted"
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_a_silent_run_says_since_when_and_keeps_its_controls(browser, server, tmp_path, monkeypatch, size):  # noqa: F811
+    base, e, _, _ = server
+    tid = e.task("one")
+    page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+    try:
+        page.request.post(f"{base}/v1/projects/demo/runs", data={"agent_id": "A-05", "task_id": tid})
+        until(lambda: e.run("A-05.1")["status"] == "running", "the worker runs")
+        monkeypatch.setattr(manager, "SILENT_SHOW_S", 0)  # as if 15 minutes had passed with nothing from the run
+        page.goto(f"{base}/#/p/demo/crew")
+        card = page.locator(".card.m", has_text="A-05")
+        card.get_by_text(re.compile(r"^running, no sign of life since \d\d:\d\d$")).wait_for()
+        card.scroll_into_view_if_needed()
+        page.screenshot(path=str(tmp_path / "silent-crew.png"))
+        page.goto(f"{base}/#/p/demo/runs")
+        page.get_by_text(re.compile("^no sign of life since ")).wait_for()
+        page.goto(f"{base}/#/p/demo/runs/A-05.1")
+        page.get_by_label(re.compile("^running, no sign of life since ")).wait_for()
+        page.get_by_text("moshpit stops the run after 30 minutes without one").wait_for()
+        assert page.get_by_role("button", name="Interrupt").is_enabled()
+        page.screenshot(path=str(tmp_path / "silent-run.png"))
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_the_home_page_says_that_a_silent_lead_was_given_up(browser, server, tmp_path, size):  # noqa: F811
+    base, e, _, _ = server
+    e.conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
+                   " VALUES ('demo', 'A-01.1', 'u-lead', 'A-01', 'build', 'failed', ?, ?, ?)", (db.now(),) * 3)
+    audit.record(e.conn, "demo", "gave up restarting lead", "run", "A-01.1", {"reason": "silent", "restarts": 3},
+                 actor_type="moshpit", actor_id="moshpit")
+    e.conn.commit()
+    page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+    try:
+        page.goto(f"{base}/#/p/demo")
+        page.get_by_text("The lead stopped: it showed no sign of life").wait_for()
+        assert page.get_by_role("button", name="Start the lead").is_enabled()
+        page.screenshot(path=str(tmp_path / "lead-given-up.png"))
+    finally:
         close_page(page)
 
 

@@ -7,6 +7,8 @@ lead never answered to the human once the project's `lead.answer_timeout_min` ha
 
 import asyncio
 import contextlib
+import json
+import sqlite3
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -38,6 +40,27 @@ class _Session:
     merged: int = 0
     ctx_mark: int | None = None  # context size of a consumed context trigger: only a larger one is a new event
 STOPPING_WAIT_S = 10.0  # longer than a stop waits for the turn to end
+REMINDERS = 2  # times an idle lead is told again of an open approval before it goes to the human
+LONGEST_WAIT = 3  # times the timeout: then the person gets it, however busy the lead is
+REMIND_AFTER_S = 300  # idle time before a reminder; a sixth of the project's timeout when that is shorter
+STILL_OPEN = "Still open, you have not decided it. "
+
+
+SILENT_GAVE_UP = ("The lead stopped: it showed no sign of life again and again, so moshpit did not start it again. "
+                  "Press Start the lead on the project page.")
+
+
+def silent_give_up_line(conn: sqlite3.Connection, project_id: str) -> str | None:
+    """What to tell the person while moshpit has given up on a silent lead and no lead run came after, else None."""
+    r = conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'gave up restarting lead'"
+                     " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+    if not r or json.loads(r["detail"]).get("reason") != "silent":
+        return None
+    later = conn.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+                         " JOIN project p ON p.id = r.project_id WHERE r.project_id = ? AND a.role_id = p.lead_role"
+                         " AND r.rowid > (SELECT rowid FROM run WHERE project_id = r.project_id AND id = ?)",
+                         (project_id, r["object_id"])).fetchone()
+    return None if later else SILENT_GAVE_UP
 
 
 class LeadAgent:
@@ -59,17 +82,29 @@ class LeadAgent:
         self._backoff: dict[str, float] = {}  # no handoff before this time after a failed start
         self._handoffs: dict[str, list[float]] = defaultdict(list)
         self._timeout_audited: dict[str, set[str]] = defaultdict(set)  # answer-timeout fallbacks audited per project
+        self._told_all: dict[str, float] = {}  # per project: when the lead was last told of all that waits
+        self._quiet_since: dict[str, float] = {}  # the lead's idle time counts from here
+        self._held: set[str] = set()  # projects a stop or pause held at the last look
         self.restart_base_s, self.restart_window_s, self.max_restarts = 10.0, 1800.0, 3
+        self._silent_restarts: dict[str, list[float]] = defaultdict(list)
+        self.silent_window_s = 4 * 3600.0  # a silent lead takes 30 minutes to be stopped: a window of its own
 
     # crash restart ---------------------------------------------------------------------------
 
+    def lead_worked(self, project_id: str) -> None:
+        """A lead that did something in between is not stuck in a silent loop: the silent count starts new."""
+        self._silent_restarts.pop(project_id, None)
+
     async def on_lead_exit(self, project_id: str, run_id: str, reason: str) -> bool:
         """The lead run failed (crash, error). Start a fresh lead with a new digest, after a backoff.
-        At most `max_restarts` in `restart_window_s`; after that the human must start it."""
+        At most `max_restarts` in `restart_window_s` (`silent_window_s` for a silent lead, which is counted apart);
+        after that the human must start it."""
         if not self.auto_start:
             return False
         now = self.clock()
-        recent = [t for t in self._restarts[project_id] if now - t < self.restart_window_s]
+        restarts, window = (self._silent_restarts, self.silent_window_s) if reason == "silent" \
+            else (self._restarts, self.restart_window_s)
+        recent = [t for t in restarts[project_id] if now - t < window]
         conn = db.connect(self.db_path)
         try:
             if len(recent) >= self.max_restarts:
@@ -79,7 +114,7 @@ class LeadAgent:
                 return False
         finally:
             conn.close()
-        self._restarts[project_id] = [*recent, now]
+        restarts[project_id] = [*recent, now]
         await asyncio.sleep(self.restart_base_s * 2 ** len(recent))
         ensured = await self._ensure_unasked(project_id)
         if ensured is None:  # stopped during the backoff, or before it
@@ -119,6 +154,7 @@ class LeadAgent:
         person asked, which also lifts a stop."""
         mgr = self.get_mgr()
         if manual:  # a lead a stop is ending is not a lead: wait for its end, then start a fresh one
+            self.lead_worked(project_id)  # a person's start gets the full count again
             loop = asyncio.get_running_loop()
             end = loop.time() + STOPPING_WAIT_S
             while mgr.lead_stopping(project_id):
@@ -151,10 +187,12 @@ class LeadAgent:
         with contextlib.suppress(Exception):  # a database that cannot be read must not keep the app from starting
             self.escalate_run_ended()  # first: it names the cause better than the timeout does
         with contextlib.suppress(Exception):  # apart: a failure above must not cost the overdue questions their scan
-            self.escalate_unanswered()
+            self.escalate_unanswered(gates=not self.auto_start)  # a lead that can start is told of its gates first
         q = self.bus.subscribe()
         self._tasks = [asyncio.create_task(self._listen(q)), asyncio.create_task(self._ticker())]
         self._queue = q
+        if self.auto_start:  # a restart: no lead knows what waits
+            self._tasks.append(asyncio.create_task(self.wake()))
 
     async def stop(self) -> None:
         for t in [*self._tasks, *self._senders.values()]:
@@ -178,7 +216,7 @@ class LeadAgent:
                 with contextlib.suppress(Exception):  # one bad event must not stop the listener
                     await self.on_lead_approval(ev["project_id"], ev["approval_id"])
 
-    async def on_lead_approval(self, project_id: str, approval_id: str) -> None:
+    async def on_lead_approval(self, project_id: str, approval_id: str, again: bool = False) -> None:
         """An approval now waits for the lead. Message the running lead, or start one (its digest lists it)."""
         mgr = self.get_mgr()
         if not mgr.lead_runs(project_id):
@@ -191,7 +229,7 @@ class LeadAgent:
             text = approval_message(conn, project_id, approval_id)
         finally:
             conn.close()
-        self._pending[project_id].append(text)
+        self._pending[project_id].append(STILL_OPEN + text if again else text)
         t = self._senders.get(project_id)
         if not t or t.done():
             self._senders[project_id] = asyncio.create_task(self._deliver(project_id))
@@ -210,7 +248,7 @@ class LeadAgent:
                 return
             text = "\n\n".join(self._pending[project_id])
             try:
-                await mgr.send_message(project_id, runs[0][1], text)
+                await mgr.send_message(project_id, runs[0][1], text, person=None)  # moshpit's own text
             except RunError as e:
                 if e.code not in RETRY_CODES:
                     raise
@@ -413,21 +451,130 @@ class LeadAgent:
 
     # questions the lead never answered ----------------------------------------------------------
 
-    def escalate_unanswered(self) -> list[str]:
-        """Give every question the lead has not answered within its project's timeout to the human. Returns the ids.
-        With the autonomous flow on, its design and Discovery gates wait no longer than a question.
+    async def wake(self, project_id: str | None = None) -> None:
+        """Tell the lead of everything that waits for it: the running one in one message, else a new one by its
+        digest. Nothing while a stop or pause holds the project. Autonomous projects only."""
+        for pid, waiting in self._unanswered(flow_gates=True).items():
+            if project_id in (None, pid) and self._autonomous(pid) and not self._holds(pid):
+                self._quiet_since[pid] = self._told_all[pid] = self.clock()
+                if not self.get_mgr().lead_runs(pid):
+                    waiting = waiting[:1]  # one start: the new lead's digest lists the rest
+                for approval_id, _ in waiting:
+                    with contextlib.suppress(Exception):  # one bad row must not cost the others their message
+                        await self.on_lead_approval(pid, approval_id)
+
+    def _row(self, sql: str, *args):
+        conn = db.connect(self.db_path)
+        try:
+            return conn.execute(sql, args).fetchone()
+        finally:
+            conn.close()
+
+    def _autonomous(self, project_id: str) -> bool:
+        return self._row("SELECT autonomy FROM project WHERE id = ?", project_id)[0] == "autonomous"
+
+    def _holds(self, project_id: str) -> bool:
+        """A stop or a dispatch pause holds the project."""
+        return bool(self._row("SELECT 1 FROM start_stop WHERE project_id = ? UNION ALL SELECT 1 FROM dispatch_state"
+                              " WHERE project_id = ? AND paused_at IS NOT NULL", project_id, project_id))
+
+    def _idle(self, project_id: str) -> bool:
+        runs = self.get_mgr().lead_runs(project_id)
+        return bool(runs) and self.get_mgr().lead_idle(project_id, runs[0][1])
+
+    @staticmethod
+    def _step(approval_id: str, raised_at: float) -> str:
+        """The autopilot step the reminders of one wait are counted under, in the audit log: a restart keeps them."""
+        return f"lead:{approval_id}:{int(raised_at)}"
+
+    def _reminders(self, project_id: str, approval_id: str, raised_at: float) -> int:
+        conn = db.connect(self.db_path)
+        try:
+            return autopilot.tries(conn, project_id, self._step(approval_id, raised_at))
+        finally:
+            conn.close()
+
+    def _quiet_long_enough(self, project_id: str) -> bool:
+        step = min(REMIND_AFTER_S, self._answer_timeout_min(project_id) * 10)
+        return self.clock() - self._quiet_since.get(project_id, 0) >= step
+
+    async def remind(self) -> list[str]:
+        """Tell an idle lead again, in one message, of what it has not decided: at most REMINDERS times each. A project
+        that a stop or pause no longer holds is told of all of it at once. Returns the ids reminded of."""
+        done: list[str] = []
+        for pid, waiting in self._unanswered(flow_gates=True).items():
+            if not self._autonomous(pid):
+                continue
+            if self._holds(pid):
+                self._held.add(pid)
+                continue
+            if pid in self._held or not self._idle(pid):
+                self._quiet_since[pid] = self.clock()
+                if pid in self._held:
+                    self._held.discard(pid)
+                    await self.wake(pid)
+                continue
+            if not self._quiet_long_enough(pid):
+                continue
+            step = min(REMIND_AFTER_S, self._answer_timeout_min(pid) * 10)
+            due = [(a, at, n) for a, at in waiting
+                   if self.clock() - at >= step and (n := self._reminders(pid, a, at)) < REMINDERS]
+            for approval_id, at, n in due:
+                conn = db.connect(self.db_path)
+                try:
+                    autopilot.try_failed(conn, pid, self._step(approval_id, at), f"{self._step(approval_id, at)}:{n}",
+                                         "the lead did not decide it")
+                    conn.commit()
+                finally:
+                    conn.close()
+                with contextlib.suppress(Exception):  # one bad row must not cost the others their reminder
+                    await self.on_lead_approval(pid, approval_id, again=True)
+                done.append(approval_id)
+            if due:
+                self._quiet_since[pid] = self.clock()
+        return done
+
+    def _may_give_up(self, project_id: str, approval_id: str, raised_at: float) -> bool:
+        """In an autonomous project an approval goes to the human only after the lead was reminded of it and stayed
+        idle again. With no live lead (it may still wait for a place) it gets one timeout. Never while a stop or pause holds. A lead that is never idle
+        keeps it LONGEST_WAIT times the timeout, counted from the last time it was told of all that waits."""
+        if not self._autonomous(project_id) or not self.get_mgr():
+            return True
+        if self._holds(project_id):
+            return False
+        since = max(raised_at, self._told_all.get(project_id, 0))
+        waited = (self.clock() - since) / 60 / self._answer_timeout_min(project_id)
+        if waited >= (LONGEST_WAIT if self.get_mgr().lead_runs(project_id) else 1):
+            return True  # with no lead: one timeout from the last time a start was asked for
+        return (self._reminders(project_id, approval_id, raised_at) >= REMINDERS
+                and self._idle(project_id) and self._quiet_long_enough(project_id))
+
+    def _tell_lead_gone(self, project_id: str, approval_id: str) -> None:
+        """Once, at the limit: the running lead learns that the approval is the person's now."""
+        if self.get_mgr() and self.get_mgr().lead_runs(project_id) and self._autonomous(project_id):
+            self._pending[project_id].append(f"{approval_id} waits for the person now: you did not decide it in time. "
+                                             "Go on with the rest.")
+            t = self._senders.get(project_id)
+            if not t or t.done():
+                self._senders[project_id] = asyncio.create_task(self._deliver(project_id))
+
+    def escalate_unanswered(self, gates: bool = True) -> list[str]:
+        """Give every approval the lead has not decided within its project's timeout to the human, once it was
+        reminded. Returns the ids. `gates=False`: questions only.
 
         The question keeps its number and its text and stays `open`: only the mode changes, so the crew is not asked
         twice and a late lead answer is refused with the reason. Called at start-up and once per tick."""
         done: list[str] = []
-        for project_id, waiting in self._unanswered(flow_gates=autopilot.AUTOPILOT).items():
+        for project_id, waiting in self._unanswered(flow_gates=gates).items():
             minutes = self._answer_timeout_min(project_id)
             reason = f"the lead did not answer in {minutes} min"
             for approval_id, raised_at in waiting:
-                if self.clock() - raised_at < minutes * 60:
+                if self.clock() - raised_at < minutes * 60 or not self._may_give_up(project_id, approval_id, raised_at):
                     continue  # the lead may still answer
                 if self._escalate_one(project_id, approval_id, reason):
                     done.append(approval_id)
+                    with contextlib.suppress(RuntimeError):  # no event loop: called outside the server
+                        self._tell_lead_gone(project_id, approval_id)
         return done
 
     def escalate_run_ended(self, project_id: str | None = None, *, stopped: bool = False,
@@ -471,15 +618,18 @@ class LeadAgent:
         every scan, never cached: an answer or an autonomy flip changes them between two scans. The wait starts when the
         question became the lead's, not when it was asked: a question that waited in the human inbox gets the project's
         whole timeout from the flip. A row whose time cannot be read is left alone: moshpit does not guess how long a
-        question has waited. `flow_gates` adds the design and Discovery phase gates of autonomous projects: only the
-        timeout takes those from the lead, so a restart wakes it instead."""
+        question has waited. `flow_gates` adds every other approval the lead of an autonomous project holds: only the
+        timeout takes those from it, so a restart wakes it instead. Phase gates are among them only with the autonomous
+        flow switched on."""
         conn = db.connect(self.db_path)
         try:
             rows = conn.execute(
                 "SELECT a.project_id, a.id, a.lead_at, a.created_at FROM approval a JOIN project p ON p.id ="
-                " a.project_id WHERE a.status = 'open' AND a.mode = 'lead' AND (a.gate IN ('stuck', 'question') OR"
-                " (? AND a.gate = 'phase' AND p.autonomy = 'autonomous' AND"
-                " json_extract(a.payload, '$.phase_id') IN ('design', 'discovery')))", (flow_gates,)).fetchall()
+                " a.project_id WHERE a.status = 'open' AND a.mode = 'lead' AND (a.gate IN ('stuck', 'question', 'proposal') OR"
+                " (? AND p.autonomy = 'autonomous' AND (a.gate != 'phase' OR ?)"
+                " AND NOT (a.gate = 'risky' AND EXISTS (SELECT 1 FROM run r WHERE r.project_id = a.project_id AND"
+                " r.id = a.run_id AND r.ended_at IS NOT NULL))))",
+                (flow_gates, autopilot.AUTOPILOT)).fetchall()
         finally:
             conn.close()
         waiting: dict[str, list[tuple[str, float]]] = {}
@@ -537,6 +687,8 @@ class LeadAgent:
     async def _ticker(self) -> None:
         while True:
             await asyncio.sleep(self.tick_s)
+            with contextlib.suppress(Exception):
+                await self.remind()
             with contextlib.suppress(Exception):
                 self.escalate_unanswered()
             with contextlib.suppress(Exception):

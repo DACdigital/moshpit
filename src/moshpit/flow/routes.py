@@ -180,7 +180,7 @@ async def add_source(pid: str, body: NewSource, request: Request):
     info = flow.add_source(pid, body.kind, body.ref, body.note, body.text if body.kind == "text" else None)
     out = {"source": info, "fetch": None}
     if info["status"] == "pending" and body.fetch:
-        out["fetch"] = await flow.fetch_sources(pid)
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -191,7 +191,9 @@ async def add_links(pid: str, body: PastedLinks, request: Request):
     in the project are skipped. One fetcher run reads them all."""
     flow = _flow(request)
     out = flow.add_links(pid, body.text, body.note)
-    out["fetch"] = await flow.fetch_sources(pid) if out["added"] and body.fetch else None
+    out["fetch"] = None
+    if out["added"] and body.fetch:
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -517,14 +519,16 @@ def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn
 
 @router.get("/acceptance")
 def acceptance_list(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals, warning}]}.
+    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals, warning,
+    test_task_id, test_task_status}]}.
     status: writing | review | approved | skipped. totals: {pass, fail, not_run}, counted over the scenarios."""
     p = _proj(request, c, pid)
     data_dir = request.app.state.runs.data_dir
     items = [acceptance.item_view(c, data_dir, pid, r["item_id"]) for r in
              c.execute("SELECT item_id FROM scenario_set WHERE project_id = ? ORDER BY item_id", (pid,))]
     return {"enabled": acceptance.settings(p)["on"],
-            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals", "warning")} for i in items]}
+            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals", "warning",
+                                        "test_task_id", "test_task_status")} for i in items]}
 
 
 @router.get("/acceptance/items/{item}")

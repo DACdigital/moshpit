@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import control_mcp
+from moshpit import control_mcp, db, digest
+from moshpit.marks import PERSON_MARK
 from moshpit.safe_read import ReadError
 from tests.flow_env import MOCKUP, make_api
 from tests.raised_gates import open_gate
@@ -678,6 +679,19 @@ def test_status_shows_phase_and_next_step(mc):
 
 # writes ------------------------------------------------------------------------------------------
 
+def test_what_a_program_posts_to_discovery_gets_no_persons_mark(mc, tmp_path):
+    f, m = mc
+    m.ok("create_project", name="Second", repo_path=str(tmp_path / "other"), create_repo=True,
+         first_message="The PO wants a web page.")
+    m.ok("discovery_post", project_id="demo", text="The PO wants a web page.")
+
+    for pid in ("demo", "second"):
+        with f.c.app.state.flow.conn() as c:
+            lines = digest.build_digest(c, pid).splitlines()
+        assert '- (sender not confirmed) "The PO wants a web page."' in lines
+        assert not any(PERSON_MARK in line for line in lines)
+
+
 def test_create_project_through_mcp(mc, tmp_path):
     f, m = mc
     repo = tmp_path / "newrepo"
@@ -701,6 +715,18 @@ def test_discovery_post_starts_the_analyst_and_is_audited(mc):
     e = tool_rows(audit_of(f, "mcp"))
     assert [x["action"] for x in e] == ["mcp discovery_post"]
     assert e[0]["actor_id"] == "orchestrator" and e[0]["detail"]["args"] == {"text": "A tiny add function.", "to": "analyst"}
+
+
+def test_add_sources_whose_fetcher_cannot_start_keeps_links_and_texts(mc, tmp_path):
+    f, m = mc
+    conn = db.connect(tmp_path / "db" / "api.db")
+    conn.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'fetcher'")
+    conn.commit()
+    conn.close()
+    out = m.ok("add_sources", project_id="demo", links_text="https://example.com/a", text_sources=["a note"])
+    assert out["links"]["fetch"] is None and "no active agent with role 'fetcher'" in out["links"]["fetch_error"]
+    assert len(out["texts"]) == 1
+    assert [e["action"] for e in tool_rows(audit_of(f, "mcp"))] == ["mcp add_sources"]
 
 
 def test_add_sources_text_and_links_without_fetch(mc):
