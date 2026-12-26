@@ -3,6 +3,7 @@ lead's tools."""
 
 import contextlib
 import sqlite3
+from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
@@ -28,7 +29,7 @@ def _project(conn: sqlite3.Connection, pid: str) -> sqlite3.Row | None:
 
 
 @router.get("", response_model=None)
-def list_findings(pid: str, request: Request, ids: list[str] = Query([], alias="id")) -> dict | JSONResponse:
+def list_findings(pid: str, request: Request, ids: Annotated[list[str] | None, Query(alias="id")] = None) -> dict | JSONResponse:
     """`on`: builders of this project get and leave findings. `total` also counts the older ones not listed.
     With `id`, only those findings, however old."""
     with contextlib.closing(db.connect(request.app.state.db_path)) as conn:
