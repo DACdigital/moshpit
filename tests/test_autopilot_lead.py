@@ -366,6 +366,7 @@ def test_a_verdict_between_the_decision_and_the_send_stops_the_reminder(quiet_le
 
 def test_a_give_up_while_the_reminder_waits_stops_it(waiting_reminder):
     f, role, free = waiting_reminder
+    assert f.c.app.state.flow.step_on_way("demo")
     f.c.portal.call(gives_up, f)
     f.until(lambda: not f.c.app.state.flow.step_on_way("demo"), "the reminder is dropped")
     free.set()
