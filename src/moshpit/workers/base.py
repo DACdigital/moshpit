@@ -106,6 +106,7 @@ class AuthStatus:
     ok: bool
     method: str | None = None
     detail: str = ""
+    sign_in: str = ""  # the shell command that signs this seat in: for the server's terminal, it names paths
 
 
 @dataclass

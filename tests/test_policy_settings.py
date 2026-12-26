@@ -635,7 +635,7 @@ def test_no_runner_and_no_policy_reader_takes_them_from_the_repository():
     found = {(p.relative_to(src).as_posix(), name) for p in src.rglob("*.py")
              for name in field_uses(p.read_text(encoding="utf-8"))}
     assert found == {
-        ("sync.py", "_propose_commands"),  # the offer to the operator
+        ("sync.py", "_commands_of"),  # the offer to the operator
         ("db.py", "_add_columns"), ("db.py", "_old_seat_owner"), ("db.py", "migrate_settings"),  # the upgrade
         # the store, and the readers of the accepted value
         ("commands.py", "check_setting"), ("commands.py", "keep_hosts"), ("commands.py", "_label"),

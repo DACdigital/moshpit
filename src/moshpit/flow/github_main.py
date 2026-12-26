@@ -8,7 +8,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 
-from moshpit import audit, db, gitsafe, mirror, mirror_remote, push_scan, sandbox, stops
+from moshpit import audit, db, gitsafe, mirror, mirror_remote, push_scan, sandbox, stops, sync
 from moshpit.events import EventBus
 from moshpit.flow import forge_flow, merge, merge_guard
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
@@ -163,7 +163,10 @@ def take(conn: sqlite3.Connection, project: dict, *, bus: EventBus | None = None
         with sandbox.stoppable(stopping or threading.Event()):
             sha = _fetched(conn, project)
             _look_for_credentials(conn, project, sha, stopped)
+        before = branch_sha(project["repo_path"], project["main_branch"])
         out = _join(conn, project, sha, ask)
+        if out["outcome"] == "taken":
+            sync.reread_commands(conn, project, before)  # reads where main is now itself, and never raises
     except _Held:
         return dict(_HELD)
     except _Off:
