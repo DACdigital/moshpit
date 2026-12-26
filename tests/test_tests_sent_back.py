@@ -383,6 +383,39 @@ def test_tests_the_lead_sent_back_need_a_new_review_even_without_a_new_commit(f,
         assert "acceptance tests not written yet" in waits[1]  # the code waits for the new review
 
 
+def test_code_that_wrong_tests_stopped_gets_its_gate_when_the_lead_does_what_the_answer_says(f):
+    async def dev(client, text, tools):
+        if text.startswith("Task"):
+            file = Path(client.options.cwd) / "add.py"
+            commit_in(client.options.cwd, {"add.py": (file.read_text() if f.sent else GOOD_ADD) + "# built\n"})
+            await tools.done("built", [])
+
+    async def tester(client, text, tools):
+        if text.startswith("Task"):
+            file = Path(client.options.cwd) / OUTCOMES
+            fixed = file.exists()
+            file.parent.mkdir(parents=True, exist_ok=True)
+            commit_in(client.options.cwd, {OUTCOMES: json.dumps(PASSING if fixed else RED)})
+            await tools.done("wrote the tests", [])
+    f.real = f.c.app.state.flow.auto_merge_request = True
+    both_in_review(f, dev=dev, tester=tester)
+    f.wait_task("T-1", "stuck")
+    assert [tid for tid, _ in f.sent] == ["T-1", "T-1"]
+    f.until(lambda: "moshpit_tests_send_back" in (f.told or [""])[-1], "the lead is told")
+    answer = lead_sends(f)
+    assert "T-1 is stuck" in answer and "moshpit_retry_review" in answer
+    f.c.portal.call(lambda: f.c.app.state.flow.retry_review("demo", "T-1", by="lead"))
+    gate = gate_for(f, "T-1")
+    assert gate["payload"]["tests_with"] == {"task": "T-2", "commit": f.git("rev-parse", "task/T-2")}
+    assert len(f.sql("SELECT 1 FROM review WHERE task_id = 'T-2'")) == 2
+
+
+def test_the_answer_does_not_name_code_that_is_stuck_for_another_reason(f):
+    both_in_review(f)
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "REVIEW_ROUNDS", "too many rounds")
+    assert "T-1" not in lead_sends(f)
+
+
 def test_the_fourth_send_back_by_the_lead_goes_to_a_person(f):
     both_in_review(f, tester=writes_once)
     f.real = True
