@@ -147,3 +147,13 @@ def test_a_tool_with_ask_inside_its_name_is_not_a_question():
     events = [call(10, "r", "mcp__moshpit__moshpit_task_restart"), result(20, "r"), end_turn(30)]
     waits = [Wait(at(0), None, "wait_person", blocking=False)]
     assert totals(30, events, waits) == {"thinking": 30}
+
+
+def test_a_second_pause_for_the_limit_keeps_the_first_start():
+    events = [(at(10), "rate_limit", {"status": "paused"}), (at(40), "rate_limit", {"status": "paused"}),
+              (at(60), "rate_limit", {"status": "resumed"}), end_turn(70)]
+    assert totals(100, events) == {"thinking": 20, "wait_limit": 50, "idle": 30}
+
+
+def test_a_run_that_ends_before_it_starts_has_no_time():
+    assert split(at(100), at(90), []) == []  # the clock of the computer was set back during the run

@@ -139,7 +139,7 @@ def split(started_at: str, ended_at: str, events: Iterable[tuple[str, str, dict]
     for w in waits:
         a, b = seconds(w.start), seconds(w.end) if w.end else end
         held = [(a, b)] if w.blocking else [(max(a, x), min(b, y)) for x, y in closed + asking]
-        intervals += [(x, y, WAIT, w.kind) for x, y in held if x < y]
+        intervals += [(x, y, WAIT, w.kind) for x, y in held]
     if cut_by_restart:
         intervals.append((rows[-1][0] if rows else start, end, SERVER, "server_stopped"))
     return _flatten(start, end, intervals) if end > start else []

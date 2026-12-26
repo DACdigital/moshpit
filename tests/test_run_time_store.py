@@ -151,3 +151,44 @@ def test_an_accepted_setup_command_is_not_counted_as_tests(env):
                            (30, "tool_result", {"id": "a", "summary": ""})])
     run_time_store.fill_missing(env.conn, "demo")
     assert stored(env, "r") == [(10, "thinking"), (20, "commands")]
+
+
+def set_pauses(env, *changes):
+    env.conn.execute("DROP TRIGGER IF EXISTS audit_event_no_update")
+    for action, s in changes:
+        audit.record(env.conn, "demo", action, "project", "demo")
+        env.conn.execute("UPDATE audit_event SET ts = ? WHERE id = (SELECT MAX(id) FROM audit_event)", (at(s),))
+        env.conn.execute("DROP TRIGGER IF EXISTS audit_event_no_update")
+    env.conn.commit()
+
+
+def test_a_wait_for_the_lead_is_not_a_wait_for_a_person(env):
+    old_run(env, "lead", 100, [(10, "permission_request", {"request_id": "r"}), (90, "turn_end", {})])
+    approval(env, "AP-3", "lead", 10, 50, "lead")
+    run_time_store.fill_missing(env.conn, "demo")
+    assert stored(env, "lead") == [(10, "thinking"), (40, "wait_agent"), (40, "thinking"), (10, "idle")]
+
+
+def test_repeated_pauses_and_resumes_and_a_pause_still_open(env):
+    old_run(env, "p", 100, [(5, "turn_end", {})])
+    set_pauses(env, ("paused dispatch", 10), ("paused dispatch", 20), ("resumed dispatch", 40),
+               ("resumed dispatch", 60), ("paused dispatch", 80))
+    run_time_store.fill_missing(env.conn, "demo")
+    assert stored(env, "p") == [(5, "thinking"), (5, "idle"), (30, "crew_paused"), (40, "idle"), (20, "crew_paused")]
+
+
+def test_storing_a_run_again_replaces_its_segments(env):
+    old_run(env, "twice", 30, [(20, "turn_end", {})])
+    run_time_store.store(env.conn, "demo", "twice")
+    run_time_store.store(env.conn, "demo", "twice")
+    assert stored(env, "twice") == [(20, "thinking"), (10, "idle")]
+
+
+def test_filling_leaves_the_runs_that_have_segments(env, monkeypatch):
+    old_run(env, "had", 30, [(20, "turn_end", {})])
+    run_time_store.store(env.conn, "demo", "had")
+    old_run(env, "new", 30, [(20, "turn_end", {})])
+    seen: list[str] = []
+    monkeypatch.setattr(run_time_store, "store", lambda c, pid, rid: seen.append(rid))
+    run_time_store.fill_missing(env.conn, "demo")
+    assert seen == ["new"]

@@ -102,7 +102,8 @@ def test_a_running_run_is_counted_apart(client):
 
 
 def test_an_unknown_project_is_refused(client):
-    assert client.get("/v1/projects/nope/time").status_code == 404
+    r = client.get("/v1/projects/nope/time")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "PROJECT_NOT_FOUND"  # our refusal, not a missing route
 
 
 def recent(c, rid, agent, hours_ago, seconds, model=None, task_id=None):
