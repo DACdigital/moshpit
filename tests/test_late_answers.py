@@ -10,12 +10,18 @@ from moshpit import stops
 from tests.fakes import init_msg, rate_limit_msg, result_msg
 from tests.flow_env import GOOD_ADD, commit_in, tools_of
 from tests.test_discovery_next import flow  # noqa: F401  (a project in Discovery)
+from tests.test_runs import env, hang_behavior, run  # noqa: F401  (env is a fixture)
 from tests.test_ask_batch import PLAN1, asker, build, item, start  # noqa: F401  (build is a fixture)
 from tests.waiting import hold_open
 
 TOLD = "told the lead of a late answer"
 DUE = "late answer for the lead"
 ASKED = [item(question="Which port?", suggested_answer="80", kind="how")]
+
+
+async def done_behavior(client, text):
+    yield init_msg()
+    yield result_msg()
 
 
 def notices(f):
@@ -425,3 +431,21 @@ def test_a_decision_that_cannot_be_found_is_told_with_the_answer_of_the_question
     release.set()
     told_once(f)
     assert "Port 8080" in notices(f)[0] and rows(f, "could not tell the lead") == []
+
+
+@pytest.mark.parametrize("in_the_way", ["nothing", "a turn", "a paused seat", "a message still queued"])
+def test_a_run_takes_a_message_now_only_with_nothing_in_the_way(env, in_the_way):  # noqa: F811
+    env.sdk.behavior = hang_behavior() if in_the_way == "a turn" else done_behavior
+
+    async def go():
+        run_id = (await env.mgr.start_run("demo", "A-05", env.task("work", "ready")))["id"]
+        await env.settle()
+        if in_the_way in ("a paused seat", "a message still queued"):
+            env.mgr.seats["default"] = {"windows": {}, "paused_until": env.now + 100}
+        if in_the_way == "a message still queued":
+            await env.mgr.send_message("demo", run_id, "x", "chat-1")
+            env.mgr.seats["default"]["paused_until"] = None
+        assert env.mgr.takes_now("demo", run_id) is (in_the_way == "nothing")
+        await env.mgr.stop_all()
+
+    run(go())
