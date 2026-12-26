@@ -18,6 +18,32 @@ KIND_HELP = f"Always set kind: {KINDS_TEXT}. A call without a kind is refused."
 KIND = {"description": "One of the kinds in the tool text."}
 
 
+def _said(description: str) -> dict:
+    return {"description": description}
+
+
+# The shape of an estimate, in words only below the top: a `type` or `required` there would have the server refuse a
+# call before `discovery.normalize_estimate`, whose answer says what is missing.
+ESTIMATE_TASK = {"properties": {
+    "id": _said("Required. Unique in the estimate, for example T1."),
+    "title": _said("Required."),
+    "role": _said("The crew role that does the task."),
+    "hours": _said("A number."),
+    "priority": _said("must, should or could."),
+    "input": _said("What the task starts from."),
+    "output": _said("What it delivers."),
+    "refs": _said("A list of references, such as requirement ids."),
+    "blocker": _said("What holds it, naming task ids."),
+    "assumption": _said("What the hours assume.")}}
+ESTIMATE_EPIC = {"properties": {
+    "id": _said("Required, for example E1."),
+    "title": _said("Required."),
+    "conditional": _said("true or false."),
+    "tasks": {"description": "A list of tasks.", "items": ESTIMATE_TASK}}}
+ESTIMATE = {"type": "object", "properties": {"epics": {"description": "A list of epics, at least one.",
+                                                      "items": ESTIMATE_EPIC}}}
+
+
 class RunTools(Protocol):
     async def status(self, text: str) -> str: ...
     async def ask(self, question: str, options: list[str], recommendation: str | None,
@@ -312,7 +338,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
               "Write the estimate: {epics: [{id, title, conditional, tasks: [{id, title, role, hours, priority "
               "(must, should or could), input, output, refs, blocker, assumption}]}]}. It replaces the earlier "
               "estimate. Returns the totals per role and priority, the overhead, and the problems to fix.",
-              {"type": "object", "properties": {"estimate": {"type": "object"}}, "required": ["estimate"]})
+              {"type": "object", "properties": {"estimate": ESTIMATE}, "required": ["estimate"]})
         async def estimate_write(args):
             return await guarded(tools.estimate_write, args["estimate"])
 

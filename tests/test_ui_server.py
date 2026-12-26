@@ -66,7 +66,7 @@ def test_a_server_that_fails_after_the_start_fails_the_test():
         until(failed.is_set, "the server failed")
 
 
-def test_a_server_kept_busy_by_a_connection_is_stopped_and_named():
+def test_a_server_kept_busy_by_a_connection_fails_its_owner_and_is_stopped():
     async def forever():
         while True:
             yield "x\n"
@@ -79,7 +79,7 @@ def test_a_server_kept_busy_by_a_connection_is_stopped_and_named():
     app = FastAPI()
     app.get("/stream")(lambda: StreamingResponse(forever()))
     with socket.socket() as reader:  # stays open to the end: the server has to end without its help
-        with pytest.warns(UserWarning, match=said), serve(app, join_timeout=1) as base:
+        with pytest.raises(AssertionError, match=said), serve(app, join_timeout=1) as base:
             reader.settimeout(10)
             reader.connect(("127.0.0.1", int(base.rsplit(":", 1)[1])))
             reader.sendall(b"GET /stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
