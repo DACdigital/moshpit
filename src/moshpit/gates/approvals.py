@@ -684,8 +684,9 @@ def _check_design_screens(conn, pid: str, version: int | None) -> None:
 
 # ---- reverse, take over, escalate, expire ----
 
-def _lead_passes(conn, pid: str):
-    """What the lead decided about each spec since a person decided a spec or started the planner: (passes with a
+def _lead_passes(conn, pid: str, *, hold: bool = False):
+    """What the lead decided about each spec since a person decided a spec or started the planner; with `hold`, only a
+    person's decision on that same spec ends it. Builder plans have no item and are left out. Returns (passes with a
     reject before the latest one, note of the latest pass if it has a reject, spec of the newest reject when that is
     the first of its pass, approvals of the latest pass)."""
     rows = conn.execute(
@@ -694,14 +695,19 @@ def _lead_passes(conn, pid: str):
         " r.object_id = a.id AND r.action = 'raised approval') AS raised"
         " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
         " AND a.id = e.object_id WHERE e.project_id = ? AND (e.action = 'started planning'"
-        " OR (a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
-        " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
+        " OR (a.gate = 'spec' AND json_extract(a.payload, '$.item_id') IS NOT NULL AND"
+        " json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
         " ORDER BY e.id DESC", (pid,))
     since = []  # what the lead decided, newest first
+    decided = set()  # specs that a person decided, going back
     for r in rows:
-        if r["actor_type"] == "human":
+        if r["actor_type"] != "human":
+            if r["item"] not in decided:
+                since.append(r)
+        elif hold:
+            decided.add(r["item"])
+        else:
             break
-        since.append(r)
     before: dict[str, int] = {}  # passes with a reject before the spec's latest pass
     began: dict[str, int] = {}  # the first decision of the spec's latest pass
     notes: dict[str, str | None] = {}  # of the latest pass, if it has a reject; the spec rejected last at the end
@@ -726,10 +732,9 @@ def _lead_passes(conn, pid: str):
 
 
 def _sent_back_in_pass(conn, a: dict) -> list[str] | None:
-    """The approvals of the lead's latest pass over this spec, if it has a reject, else None. A person's decision
-    ends the pass."""
+    """The approvals of the lead's latest pass over this spec, if it has a reject, else None."""
     item = _payload(a).get("item_id")
-    _, notes, _, made = _lead_passes(conn, a["project_id"])
+    _, notes, _, made = _lead_passes(conn, a["project_id"], hold=True)
     return made[item] if item in notes else None
 
 
@@ -778,7 +783,7 @@ def specs_sent_back(conn, pid: str) -> list[str]:
 
 def sent_back_notes(conn, pid: str) -> list[tuple[str, str]]:
     """Each spec that is sent back, with the note of the reject."""
-    _, held, _, _ = _lead_passes(conn, pid)  # sent back in the latest pass, and no newer writing waits
+    _, held, _, _ = _lead_passes(conn, pid, hold=True)  # sent back in the latest pass, and no newer writing waits
     newest = {r["item"]: r for r in conn.execute(
         "SELECT json_extract(payload, '$.item_id') AS item, status, decision_note FROM approval WHERE project_id = ?"
         " AND gate = 'spec' AND json_extract(payload, '$.kind') IS NOT 'scenarios' ORDER BY rowid", (pid,))}
