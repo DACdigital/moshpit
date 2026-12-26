@@ -18,6 +18,7 @@ def a_link(path: Path) -> None:
 
 SPOILED = {
     "not yaml": lambda path: path.write_text("screens: [\n"),
+    "an impossible date": lambda path: path.write_text("screens: 2026-13-45\n"),
     "nested too deep": lambda path: path.write_text("[" * 100_000),
     "not text": lambda path: path.write_bytes(b"\xff\xfe\x00"),
     "a link": a_link,
