@@ -98,6 +98,10 @@ def test_after_a_new_commit_the_lead_gets_the_gate_with_the_changes(build_flow):
     f.decide(a["id"])
     new = _reopened(f, a)
     assert new["mode"] == "lead" and new["payload"]["since_review"]["files"] == ["late.py"]
+    _owns(f, tid, "other.py")
+    _lead_approves(f, new)
+    again = _reopened(f, a, new)  # raised again for the same commit: it shows them too
+    assert again["payload"]["same_commit"] is True and again["payload"]["since_review"]["files"] == ["late.py"]
 
 
 def test_after_a_mobile_check_a_gate_raised_again_stays_with_a_person(build_flow, fake):  # noqa: F811

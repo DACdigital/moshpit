@@ -10,7 +10,7 @@ import subprocess
 import pytest
 
 from moshpit import audit, db, digest
-from moshpit.flow import checks, merge_guard, reviewed
+from moshpit.flow import checks, merge_guard, reviewed, stall
 from moshpit.gates import approvals
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
@@ -322,6 +322,42 @@ def test_a_review_step_that_goes_on_after_an_approval_asks_for_the_merge(build_f
         flow.queue_start("demo", r.tid, "review", "reviewer")
     r.open_gate()
     assert len(r.reviews()) == 1 and len(r.prompts) == 1
+
+
+def test_an_approval_that_is_faster_than_the_step_that_started_it_waits_for_the_stored_commit(build_flow):  # noqa: F811
+    """Else nobody could say what changed since the review, and an automatic merge would wait for the lead."""
+    flow = build_flow.c.app.state.flow
+    mgr = flow.get_mgr()
+    start, flow.auto_merge_request = mgr.start_run, True
+
+    async def slow(*args, **kw):
+        run = await start(*args, **kw)
+        if "Review task" in str(args):
+            for _ in range(300):  # long enough for a gate that does not wait
+                if build_flow.approvals("merge"):
+                    break
+                await asyncio.sleep(0.01)
+        return run
+
+    async def at_once():
+        return None
+
+    mgr.start_run = slow
+    r = Round(build_flow, "auto", on_review=at_once)
+    r.f.wait_task(r.tid, "done")
+    assert "since_review" not in [a for a in r.f.get("/approvals").json()["items"] if a["gate"] == "merge"][0]["payload"]
+
+
+def test_a_task_with_an_approval_that_counts_is_not_stalled(one):
+    started(one, "r1", A)
+    report(one, "r1")
+    one.execute("UPDATE review SET created_at = '2000-01-01'")
+    moved(one, "review", "building", "moshpit", "checks")
+    moved(one, "building", "review", "agent")
+    assert stall.find(one, "p", set()) == []
+    moved(one, "review", "building", "human")
+    moved(one, "building", "review", "agent")
+    assert [s["kind"] for s in stall.find(one, "p", set())] == ["review"]
 
 
 def test_a_step_that_never_ends_does_not_hold_the_request_for_ever(build_flow):  # noqa: F811
