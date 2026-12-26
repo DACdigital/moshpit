@@ -570,10 +570,13 @@ class FlowService:
         self._bg(send(), "send message", pid)
 
     async def _deliver(self, pid: str, role: str, text: str, *, fresh: bool = True,
-                       ref: str | None = None, person: bool = False) -> str | None:
+                       ref: str | None = None, person: bool = False, due: Callable[[], bool] | None = None) -> str | None:
         """Send text to the live run of a role. The run may be mid-turn: try again shortly. With no live run,
-        start one (its first prompt carries the documents) when `fresh` is set. Returns the run id."""
+        start one (its first prompt carries the documents) when `fresh` is set. Returns the run id. `due` is asked
+        before every try: once it says no, nothing is sent."""
         for _ in range(self.max_tries):
+            if due and not due():
+                return None
             run = self.live_run(pid, role)
             if not run:
                 if not fresh:
@@ -838,12 +841,14 @@ class FlowService:
                                      for x in chk["checks"] if x["id"] != "verdict"]
         return "\n".join([*lines, "", self.next_line(c, project["id"], ("lead",))])
 
-    async def _ask_lead(self, pid: str, text: str) -> bool:
+    async def _ask_lead(self, pid: str, text: str, *, due: Callable[[], bool] | None = None) -> bool:
         """Message the live lead, or start one whose first prompt is the digest plus `text`.
         Returns True when it gave up because the lead never took the message. It writes nothing then: only a caller
-        that waits for an answer (the verdict ask) says so on the Discovery stage."""
+        that waits for an answer (the verdict ask) says so on the Discovery stage. `due`: as in `_deliver`."""
         mgr = self.get_mgr()
         for _ in range(self.max_tries):
+            if due and not due():
+                return False
             live = mgr.lead_runs(pid)
             if not live:
                 with self.conn() as c:
