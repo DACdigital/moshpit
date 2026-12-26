@@ -73,6 +73,7 @@ export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
+  pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {
@@ -305,8 +306,11 @@ export const api = {
       }),
   commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
   /** `sha256` is of the proposal text shown to the operator: any other is refused. */
-  adoptCommand: (pid: string, name: string, sha256: string) =>
-    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256 }),
+  adoptCommand: (pid: string, name: string, sha256: string, unasked = false) =>
+    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked }),
+  keepAsking: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/asking`, { line }),
+  askEachTime: (pid: string) => post<{ name: string }>(`${P(pid)}/commands/ask-each-time`),
+  allowUnasked: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/unasked`, { line }),
   removeCommand: (pid: string, name: string) => post<{ name: string }>(`${P(pid)}/commands/remove`, { name }),
   startLead: (pid: string) => post<{ run_id: string; started: boolean; state: string; reason: string | null }>(`${P(pid)}/lead`),
   /** Kill the amps: stop every run and drop every queued start, in every project. */
@@ -378,8 +382,8 @@ export const api = {
 /** A policy setting of project.yaml: the hosts agent Bash may reach, or a user id. A command has an argv instead. */
 export type SettingValue = string[] | string
 export type Commands = {
-  proposals: { name: string; text: string; sha256: string; argv: string[] | null; shell: boolean; value: SettingValue | null; current: SettingValue | null; problem: string | null; source_file: string | null; source_commit: string | null; reason: string }[]
-  accepted: { name: string; argv: string[] | null; value: SettingValue | null; set_by: string; set_at: string; dropped: boolean }[]
+  proposals: { name: string; text: string; sha256: string; argv: string[] | null; shell: boolean; value: SettingValue | null; current: SettingValue | null; problem: string | null; source_file: string | null; source_commit: string | null; reason: string; may_unask?: boolean }[]
+  accepted: { name: string; argv: string[] | null; value: SettingValue | null; set_by: string; set_at: string; dropped: boolean; unasked?: boolean; offer?: string | null }[]
   skipped: { name: string; text: string; code: string; reason: string }[]
 }
 

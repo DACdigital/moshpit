@@ -134,6 +134,7 @@ export default function ProjectHome() {
       <div style={{ height: 14 }} />
 
       {detail.lfs_note && <div className="note" role="note" style={{ marginBottom: 14 }}>{detail.lfs_note}</div>}
+      {next?.pr_note && !detail.lfs_note && <div className="note" role="note" style={{ marginBottom: 14 }}>{next.pr_note}</div>}
       {detail.remote_token && (
         <section className="card" aria-label="Token in a remote address" style={{ marginBottom: 14 }}>
           <div className="eyebrow"><Icon name="alert" />A git remote address seems to hold a token or password</div>
