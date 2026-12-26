@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from moshpit import db
+from moshpit import db, run_time_store
 from moshpit.api import create_app
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -81,6 +81,32 @@ def test_the_server_start_stores_the_runs_from_before(client):
         pass  # leaving waits for the start's work
     assert [(r["ended"] - r["started"], r["run_id"]) for r in client.db.execute("SELECT * FROM run_time")] == [
         (100, "A-05.1")]
+
+
+def test_an_error_while_storing_old_runs_is_logged_and_the_server_still_stops(tmp_path, caplog):
+    path, stopped = tmp_path / "db" / "broken.db", []
+    app = create_app(path)
+
+    async def later():
+        stopped.append(True)
+
+    app.router.on_shutdown.append(later)
+    for f in path.parent.glob("broken.db*"):
+        f.unlink()
+    path.mkdir()  # the start's work cannot open it
+    with TestClient(app):
+        pass
+    assert stopped == [True]
+    assert "the run times were not stored" in caplog.text
+
+
+def test_stopping_the_server_leaves_the_runs_not_yet_stored_for_the_next_start(client):
+    conn = client.db
+    for n in range(1, 4):
+        run(client, f"A-0{n}.1", f"A-0{n}", 0, 100)
+    asked = []
+    run_time_store.fill_missing(conn, "demo", stop=lambda: asked.append(True) or len(asked) > 1)
+    assert [r["run_id"] for r in conn.execute("SELECT run_id FROM run_time")] == ["A-01.1"]
 
 
 def test_a_handoff_overlap_counts_once(client):
