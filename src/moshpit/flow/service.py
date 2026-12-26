@@ -62,6 +62,7 @@ PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 # background steps that bring Discovery something: while one is there, nothing is reported missing
 ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
+MOBILE_NOTE = "The mobile check passed, but it runs the task's own code. Look at the pages yourself."
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -2654,7 +2655,8 @@ class FlowService:
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
             if merged.get("mobile_checked"):
-                payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
+                payload["mobile_checked"] = True  # human_only: a person's, or the lead's in an autonomous project
+                payload["note"] = MOBILE_NOTE
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
@@ -3082,7 +3084,7 @@ class FlowService:
             "ORDER BY rowid DESC LIMIT ?", (pid, tid, REOPEN_LIMIT - 1))]
         # a mobile check or an unchecked commit is not computed again here: the refused gate says whose the merge is
         lead_may = (same and load_policy(c, pid)[1] == "autonomous"
-                    and not approvals.human_only("merge", earlier[0]))
+                    and not approvals.human_only("merge", earlier[0], autonomous=True))
         if lead_may:
             if all(e.get("same_commit") for e in earlier):  # only gates raised again say this
                 self._later(self.review_step_failed, pid, tid, "MERGE_REOPENED", "the merge gate was raised again "
@@ -3098,6 +3100,9 @@ class FlowService:
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
             payload["dependency_files"] = deps
+        if lead_may and earlier[0].get("mobile_checked"):  # it stays the lead's only while the project is autonomous
+            payload["mobile_checked"] = True
+            payload["note"] += f" {MOBILE_NOTE}"
         if outside:
             payload["outside_owns"] = outside
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
