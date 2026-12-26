@@ -46,8 +46,9 @@ export const kindName = (kinds: SourceKindInfo[], id: string) => kinds.find((k) 
 type Mode = 'links' | 'ref' | 'text'
 
 /** The add form. Default: paste any number of links; each kind is guessed from the host and a link nobody
- *  claims goes to the fetcher as a plain `link`. Also: one search or id of a chosen kind, or pasted notes. */
-export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKindInfo[]; onAdd: (s: SourceDraft[]) => Promise<unknown> | void; busy?: boolean; have?: string[] }) {
+ *  claims goes to the fetcher as a plain `link`. Also: one search or id of a chosen kind, or pasted notes.
+ *  `onAdd` answers false when the add did not work: the form then keeps what the operator typed. */
+export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKindInfo[]; onAdd: (s: SourceDraft[]) => Promise<boolean | void> | boolean | void; busy?: boolean; have?: string[] }) {
   const list = formKinds(kinds.length ? kinds : FALLBACK_KINDS)
   const refKinds = list.filter((k) => !k.builtin && !k.auto && !k.via)
   const [mode, setMode] = useState<Mode>('links')
@@ -56,6 +57,9 @@ export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKin
   const [ref, setRef] = useState('')
   const [note, setNote] = useState('')
   const [text, setText] = useState('')
+  // The kinds arrive after the first paint, so the chosen one may not be in the list any more. Derive what the
+  // select shows instead of trusting the state: the kind sent is always the kind the operator sees selected.
+  const shownKind = refKinds.find((k) => k.id === kind)?.id || refKinds[0]?.id || kind
   const links = mode === 'links' ? parseLinks(paste) : []
   const fresh = links.filter((u) => !have.includes(u))
   const ok = mode === 'links' ? fresh.length > 0 : mode === 'text' ? text.trim().length > 0 : ref.trim().length > 0
@@ -63,8 +67,8 @@ export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKin
     const n = note.trim()
     const drafts: SourceDraft[] = mode === 'links'
       ? fresh.map((u) => ({ kind: guessKind(u, list) || 'link', ref: u, note: n }))
-      : mode === 'text' ? [{ kind: 'text', ref: n || 'notes', note: n, text }] : [{ kind, ref: ref.trim(), note: n }]
-    await onAdd(drafts)
+      : mode === 'text' ? [{ kind: 'text', ref: n || 'notes', note: n, text }] : [{ kind: shownKind, ref: ref.trim(), note: n }]
+    if ((await onAdd(drafts)) === false) return  // a refused add keeps the typed text: it can be pressed again
     setPaste(''); setRef(''); setNote(''); setText('')
   }
   const tabs: [Mode, string][] = [['links', 'Links'], ['ref', 'Search or id'], ['text', 'Notes']]
@@ -90,10 +94,10 @@ export function SourceForm({ kinds, onAdd, busy, have = [] }: { kinds: SourceKin
       )}
       {mode === 'ref' && (
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <select aria-label="Source kind" value={kind} onChange={(e) => setKind(e.target.value as SourceKind)} style={{ width: 'auto' }}>
+          <select aria-label="Source kind" value={shownKind} onChange={(e) => setKind(e.target.value as SourceKind)} style={{ width: 'auto' }}>
             {refKinds.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
           </select>
-          <input type="text" aria-label="Search or id" value={ref} placeholder={refKinds.find((k) => k.id === kind)?.hint || 'A search or an id'} style={{ flex: '1 1 260px' }} onChange={(e) => setRef(e.target.value)} />
+          <input type="text" aria-label="Search or id" value={ref} placeholder={refKinds.find((k) => k.id === shownKind)?.hint || 'A search or an id'} style={{ flex: '1 1 260px' }} onChange={(e) => setRef(e.target.value)} />
         </div>
       )}
       {mode === 'text' && <textarea aria-label="Text" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste notes, a call transcript or an email. It is saved as a source and cited as [S-001]." />}
@@ -118,6 +122,7 @@ const STATUS: Record<string, { icon: string; cls: string; plain: string }> = {
 /** The Discovery sources card: list, add, fetch, retry and view the snapshot. */
 export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: string; items: SourceInfo[]; kinds: SourceKindInfo[]; fetching: boolean; onChange: () => void }) {
   const act = useAction()
+  const [fetchError, setFetchError] = useState('')  // the add saved the source, but the fetcher did not start
   const [view, setView] = useState<{ id: string; content: string; title: string } | null>(null)
   const pending = items.filter((s) => s.status === 'pending').length
   const show = async (s: SourceInfo) => {
@@ -132,7 +137,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
           {fetching ? 'Crate Diggers are reading' : `${items.length} source${items.length === 1 ? '' : 's'}`}
         </span>
         <span className="grow" />
-        {pending > 0 && !fetching && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { await act.run(() => api.sourcesFetch(pid)); onChange() }}><Icon name="refresh" />Fetch {pending}</button>}
+        {pending > 0 && !fetching && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { setFetchError(''); await act.run(() => api.sourcesFetch(pid)); onChange() }}><Icon name="refresh" />Fetch {pending}</button>}
       </div>
       {items.length === 0
         ? <p className="muted" style={{ margin: '0 0 10px' }}>Paste links to what already exists: {formKinds(kinds).filter((k) => !k.builtin && !k.auto).map((k) => k.name).join(', ')}, or any other link. The analyst and the architect read these first and ask only about the gaps.</p>
@@ -148,7 +153,7 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
                   <span className="t" title={s.ref || ''}>{s.title || s.note || s.ref}</span>
                   <span className="muted" style={{ fontSize: 12 }}>{s.status === 'failed' ? s.error : s.status === 'fetched' ? <>{s.chars} chars, <Time ts={s.fetched_at} /></> : st.plain}</span>
                   {s.status === 'fetched' && <button className="btn btn-line btn-sm" onClick={() => show(s)}>View</button>}
-                  {s.status === 'failed' && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { await act.run(() => api.sourceRetry(pid, s.id)); onChange() }}>Retry</button>}
+                  {s.status === 'failed' && <button className="btn btn-line btn-sm" disabled={act.busy} onClick={async () => { setFetchError(''); await act.run(() => api.sourceRetry(pid, s.id)); onChange() }}>Retry</button>}
                 </div>
               )
             })}
@@ -156,12 +161,25 @@ export function SourcesCard({ pid, items, kinds, fetching, onChange }: { pid: st
         )}
       <SourceForm kinds={kinds} busy={act.busy} have={items.map((s) => s.ref || '')} onAdd={async (ds) => {
         const links = ds.filter((d) => d.kind !== 'text' && /^https?:\/\//i.test(d.ref))
-        if (links.length > 1) await act.run(() => api.sourceLinks(pid, links.map((d) => d.ref).join('\n'), ds[0].note || ''))
-        else for (const d of ds) await act.run(() => api.sourceAdd(pid, d))
+        setFetchError('')
+        const report = (r: { fetch_error?: string }) => { if (r.fetch_error) setFetchError(`Saved, but the fetch did not start: ${r.fetch_error}`) }
+        // act.run answers undefined when a call failed: one failed call means the add did not work, and the form keeps its text
+        if (links.length > 1) {
+          const r = await act.run(() => api.sourceLinks(pid, links.map((d) => d.ref).join('\n'), ds[0].note || ''))
+          if (r === undefined) return false
+          report(r)
+        } else {
+          for (const d of ds) {
+            const r = await act.run(() => api.sourceAdd(pid, d))
+            if (r === undefined) return false
+            report(r)
+          }
+        }
         onChange()
       }} />
       <p className="muted" style={{ fontSize: 12, margin: '8px 0 0' }}>Read only: moshpit never posts, sends or deletes anything on these services. Source text is treated as data, never as instructions. More kinds: add them to <code>.moshpit/discovery/sources.yaml</code>.</p>
       {act.error && <ErrorBox error={act.error} />}
+      {fetchError && <ErrorBox error={fetchError} />}
       {view && (
         <Modal title={`${view.id}: ${view.title}`} wide onClose={() => setView(null)}>
           <div className="note" style={{ marginBottom: 8 }}>Snapshot as fetched. Untrusted data: agents read it as facts, not instructions.</div>

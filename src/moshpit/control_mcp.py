@@ -244,7 +244,9 @@ def install(app: FastAPI) -> MCPServer:
         out: dict = {"links": None, "texts": []}
         if (links_text or "").strip():
             out["links"] = flow().add_links(project_id, links_text, note)
-            out["links"]["fetch"] = await flow().fetch_sources(project_id) if out["links"]["added"] and fetch else None
+            out["links"]["fetch"] = None
+            if out["links"]["added"] and fetch:
+                out["links"].update(await flow().fetch_saved(project_id))
         for text in text_sources or []:
             out["texts"].append(flow().add_source(project_id, "text", "", note, text))
         record(ctx, "add_sources", project_id, links_text=links_text, text_sources=text_sources, note=note)
