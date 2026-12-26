@@ -77,8 +77,8 @@ def _waits_for(c: sqlite3.Connection, pid: str, tid: str, status: str) -> str:
             else "no review is running" if not rev else "review asked for changes, nobody is fixing them")
 
 
-def _open_task(c: sqlite3.Connection, project: dict) -> tuple[str, str] | None:
-    """(title, detail) for the first task in building or review, so that the card never says "All quiet" over it."""
+def _open_task(c: sqlite3.Connection, project: dict) -> tuple[str, str, str] | None:
+    """(title, detail, whom it waits on) for the first task in building or review, so that the card never says "All quiet" over it."""
     pid = project["id"]
     t = c.execute("SELECT * FROM task WHERE project_id = ? AND status IN ('building', 'review') ORDER BY rowid LIMIT 1",
                   (pid,)).fetchone()
@@ -89,7 +89,7 @@ def _open_task(c: sqlite3.Connection, project: dict) -> tuple[str, str] | None:
     why = (f"the lead has not decided its {gate['gate']}" if gate
            else t["status"] == "review" and acceptance.merge_wait(c, project, dict(t))
            or _waits_for(c, pid, t["id"], t["status"]))
-    return f"{t['id']} waits in {t['status']}", f"{t['title']}: {why}."
+    return f"{t['id']} waits in {t['status']}", f"{t['title']}: {why}.", "agents" if gate else "you"
 
 
 def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | None = None) -> list[dict]:
@@ -254,9 +254,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if proposals:
             return act("approve", f"Decide {_plural(len(proposals), 'proposal', 'proposals')}",
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
-        if held_up := acceptance.person_needed(conn, p):  # a merge waits, and nothing else on the card would say so
-            a, w = act("stuck", held_up.pop("title"), held_up.pop("detail"), "home", "Open")
-            return a | held_up, w
+        held_up = acceptance.person_needed(conn, p)
+
+        def scenarios_card():
+            a, w = act("stuck", held_up["title"], held_up["detail"], "home", "Open")
+            return a | {"retry_item": held_up["retry_item"]}, w
+
+        if held_up and held_up["merge_waits"]:  # before the other work: until a task is built it comes after it
+            return scenarios_card()
         if auto:
             screen = "home" if phase == "build" else phase
             out = phase == "build" and autopilot.specs_rejected_out(conn, pid)
@@ -363,6 +368,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
                 a["retry_task"] = s["id"]
             return a, w
+        if held_up:
+            return scenarios_card()
         if p["autonomy"] == "autonomous" and (n := conn.execute(
                 "SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'spec' AND"
                 " mode = 'lead'", (pid,)).fetchone()[0]):
@@ -392,7 +399,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("stuck", f"{agent}'s run has no process. Stop it.", "It shows as running. Stop it on its run page.",
                        "runs", "Look", len(stale))
         if task := _open_task(conn, p):
-            return act("wait", *task, "runs", "Look")
+            title, detail, who = task
+            return act("wait", title, detail, "runs", "Look", waiting_on=who)
         return act("idle", "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open.",
                    "home", "Open")
 

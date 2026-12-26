@@ -648,9 +648,9 @@ def _not_written_why(conn, pid: str, item: str) -> str | None:
 
 
 def _last_error(conn, pid: str, item: str) -> str | None:
-    """What went wrong in the newest po-agent run for the item, short and without home paths. With more than one item
-    in writing, only a run that named this one counts."""
-    shared = len(stalled(conn, pid)) > 1
+    """What went wrong in the newest po-agent run for the item, short and without home paths. Once a second item has
+    scenarios, only a run that named this one counts."""
+    shared = conn.execute("SELECT COUNT(*) FROM scenario_set WHERE project_id = ?", (pid,)).fetchone()[0] > 1
     for run in conn.execute("SELECT r.id FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                             " WHERE r.project_id = ? AND a.role_id = 'po-agent' ORDER BY r.rowid DESC", (pid,)).fetchall():
         events = [(r["kind"], json.loads(r["payload"])) for r in conn.execute(
@@ -660,6 +660,7 @@ def _last_error(conn, pid: str, item: str) -> str | None:
             continue
         said = [p.get("message") if k == "error" else p.get("summary") for k, p in events
                 if k == "error" or k == "tool_result" and p.get("ok") is False]
+        said = [x for x in said if x]
         if not said:
             return None
         text = re.sub(r"\b[a-zA-Z][\w+.-]*://\S+", "<url>", scrub_paths(str(said[-1])))  # as a stuck cause is cleaned
@@ -669,7 +670,7 @@ def _last_error(conn, pid: str, item: str) -> str | None:
 
 def person_needed(conn, project: dict) -> dict | None:
     """The first item whose scenarios are not being written while builder tasks need them, for the home card: title,
-    detail and the item to try again."""
+    detail, the item to try again and `merge_waits` (a task of it is in review)."""
     if not settings(project)["on"]:
         return None
     pid = project["id"]
@@ -683,8 +684,10 @@ def person_needed(conn, project: dict) -> dict | None:
         if why := _not_written_why(conn, pid, item):
             row = latest_row(conn, pid, item)
             gave_up = row["action"] != PO_WAITS
-            last = _last_error(conn, pid, item) if gave_up else None
-            return {"title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
+            ran = gave_up and row["action"] == PO_GAVE_UP  # a refused start made no run: the code says why
+            last = _last_error(conn, pid, item) if ran else None
+            return {"merge_waits": any(t["status"] == "review" for t in conn.execute(OPEN_BUILDER, (pid, item))
+                                        if t["id"] not in exempt), "title": f"The PO agent {'gave up on' if gave_up else 'waits for you on'} {tasks}",
                     "detail": f"{why.removesuffix(' Press Try again.')} {f'Last error: {last}. ' if last else ''}"
                               f"{tasks} cannot merge before the scenarios of {item} are written.", "retry_item": item}
     return None
