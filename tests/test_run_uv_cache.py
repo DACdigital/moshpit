@@ -4,6 +4,7 @@ is merged or cancelled, and only a cache that no live run holds, of this server 
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -393,3 +394,38 @@ def test_a_run_that_starts_during_a_prune_waits_for_it(env, monkeypatch):
     finally:
         go_on.set()
     assert env.sdk.clients and env.run(rid)["status"] != "failed", env.events(rid, "error")
+
+
+DEFAULT_NAME, TAGGED, OTHER_TAGGED = "task-" + "a" * 16, "task-abc123-" + "b" * 16, "task-def456-" + "c" * 16
+
+
+def planted(data: Path, *names: str) -> Path:
+    root = data.parent / f"{data.name}-uv-cache"
+    root.mkdir(mode=0o700)
+    for n in names:
+        (root / n).mkdir(mode=0o700)
+    return root
+
+
+def test_the_default_server_never_removes_the_cache_of_a_server_with_its_own_database(tmp_path):
+    root = planted(tmp_path / "data", DEFAULT_NAME, TAGGED)
+    uvcache.prune(tmp_path / "data", keep=set(), task_cap=0, total_cap=0)
+    assert sorted(p.name for p in root.iterdir()) == [TAGGED]
+
+
+def test_a_server_with_its_own_database_removes_its_own_caches_only(tmp_path):
+    root = planted(tmp_path / "data", DEFAULT_NAME, TAGGED, OTHER_TAGGED)
+    uvcache.prune(tmp_path / "data", keep=set(), task_cap=0, total_cap=0, tag="abc123")
+    assert sorted(p.name for p in root.iterdir()) == sorted([DEFAULT_NAME, OTHER_TAGGED])
+
+
+def test_the_tag_names_the_data_folder_and_a_link_to_it_is_the_same_server(tmp_path):
+    home, own, other = tmp_path / ".moshpit", tmp_path / "own", tmp_path / "other"
+    own.mkdir()
+    (tmp_path / "link").symlink_to(own)
+    (tmp_path / "home-link").symlink_to(home)
+    tag = uvcache.server_tag(own, home)
+    assert re.fullmatch("[0-9a-f]{6}", tag) and uvcache.server_tag(tmp_path / "link", home) == tag
+    assert uvcache.server_tag(other, home) not in (tag, "")
+    assert uvcache.server_tag(home, home) == "" == uvcache.server_tag(tmp_path / "home-link", home)
+    assert uvcache.name("demo", "T-1", tag) == f"task-{tag}-{uvcache.name('demo', 'T-1')[5:]}"

@@ -113,11 +113,13 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
           ))}
         </div>
         <Changes v={p.changes} />
+        {open && p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}{a.decision_note ? `. ${a.decision_note}` : ''}</p>}
+        {open && a.mode === 'lead' && <p className="detail">The lead agent is deciding. You can still decide it yourself.</p>}
         {!open && (
           <div className="row wrap">
             <span className={`verdict ${a.status}`}><Icon name={a.status === 'rejected' || a.status === 'expired' ? 'x' : a.status === 'withdrawn' ? 'undo' : 'check'} />{a.status}</span>
             {a.status === 'approved' && applied !== undefined && <span className="rl" style={{ ['--c' as string]: applied ? 'var(--acid)' : 'var(--amber)' }}>{applied ? 'Applied' : 'Not applied yet'}</span>}
-            <span className="detail" style={{ margin: 0 }}>by {a.decider_kind === 'human' ? 'you' : a.decider_kind || 'moshpit'}{a.decision_note ? `. Why: ${a.decision_note}` : ''}</span>
+            <span className="detail" style={{ margin: 0 }}>decided by {a.decider_kind === 'human' ? 'you' : a.decider_kind === 'lead' ? 'the lead agent' : a.decider_kind || 'moshpit'}{a.decision_note ? `. Why: ${a.decision_note}` : ''}</span>
           </div>
         )}
         {open && (
