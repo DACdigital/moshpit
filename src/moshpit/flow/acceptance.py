@@ -505,7 +505,8 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
             elif missing:
                 outcome, msg = "not-run", f"no test result at: {', '.join(missing)}"
         elif cases:
-            outcome, msg, untested = "fail", f"no test named test_{norm(sc['id'])} found", True
+            outcome, msg = "fail", f"no test named test_{norm(sc['id'])} found"
+            untested = not any(c["outcome"] == "fail" for c in cases)  # a test file that did not load fails too
         elif code == 0:  # no result says nothing ran: never a pass
             outcome, untested = "fail", True
             msg = f"no test result for test_{norm(sc['id'])}: the command must write JUnit XML to {{results}}"
