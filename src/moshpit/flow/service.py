@@ -2712,6 +2712,8 @@ class FlowService:
             self.checking[(pid, tid)] = "merge check"
         try:  # the marker stays until the gate is raised, so a second request cannot raise a second gate
             acc_spec = acceptance.should_run(c, p, t)  # decided once this request has the marker
+            if wait := acceptance.merge_wait(c, p, t):  # asked again: the test task may have been sent back since
+                raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
             open_gate = self._open_merge_gate(c, pid, tid)  # the other request may have just raised it
             if open_gate:
                 return {"outcome": "pending", "approval": open_gate}
@@ -2749,6 +2751,8 @@ class FlowService:
                 payload["note"] = MOBILE_NOTE
             if acc_spec and acc_spec.get("tests"):
                 payload["tests_with"] = acc_spec["tests"]
+                if beside := acceptance.outside_tests(p["repo_path"], main_sha, acc_spec["tests"]["commit"]):
+                    payload["tests_outside"] = beside
             setup = self._steers_tests(p, t, main_sha, head_sha)
             if setup:  # named, not blocked
                 payload["test_setup"] = setup
@@ -3210,6 +3214,8 @@ class FlowService:
             payload["outside_owns"] = outside
         if tests := earlier and earlier[0].get("tests_with"):  # the merge still compares them
             payload["tests_with"] = tests
+            if beside := acceptance.outside_tests(repo, main_sha, tests["commit"]):
+                payload["tests_outside"] = beside
         if setup := self._steers_tests(p, t, main_sha, head_sha):
             payload["test_setup"] = setup
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
@@ -3314,6 +3320,10 @@ class FlowService:
             raise
         except merge.CredentialFound as e:
             self._later(self.review_step_failed, pid, tid, e.code, e.message, "credential")
+            raise
+        except GateError as e:
+            if e.code == "TESTS_CHANGED" and self.auto_merge_request:  # its old gate is used up: ask for a new one
+                self._later(self._auto_merge_request, pid, tid)
             raise
         if r["task"].get("role_id") == "test-agent":  # the tests are in main: builders waiting for them go on
             self.release_waiting_builders(c, pid, r["task"].get("item_id"))
