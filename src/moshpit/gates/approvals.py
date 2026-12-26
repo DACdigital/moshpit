@@ -703,6 +703,69 @@ def _check_design_screens(conn, pid: str, version: int | None) -> None:
 
 # ---- reverse, take over, escalate, expire ----
 
+def lead_spec_rounds(conn, pid: str) -> tuple[int, int, str | None, str | None]:
+    """In how many passes the lead sent the same spec back since a person decided a spec or started the planner: the
+    most passes of one spec. A spec has an approval for each task, so a new pass
+    begins only with an approval that was raised after the first decision of the pass before, and it counts once if
+    anything in it was rejected. A pass without a reject sets the spec to zero. Also how many specs have that many when
+    the newest reject made it so, else 0, and the spec and note of the newest reject of such a spec. A set of
+    acceptance scenarios is not a spec."""
+    rows = conn.execute(
+        "SELECT e.id, e.action, e.actor_type, e.detail, json_extract(a.payload, '$.item_id') AS item,"
+        " (SELECT MIN(r.id) FROM audit_event r WHERE r.project_id = e.project_id AND r.object_type = 'approval' AND"
+        " r.object_id = a.id AND r.action = 'raised approval') AS raised"
+        " FROM audit_event e LEFT JOIN approval a ON e.object_type = 'approval' AND a.project_id = e.project_id"
+        " AND a.id = e.object_id WHERE e.project_id = ? AND (e.action = 'started planning'"
+        " OR (a.gate = 'spec' AND json_extract(a.payload, '$.kind') IS NOT 'scenarios' AND e.action IN"
+        " ('approved approval', 'rejected approval', 'withdrawn approval', 'reversed approval')))"
+        " ORDER BY e.id DESC", (pid,))
+    since = []  # what the lead decided, newest first
+    for r in rows:
+        if r["actor_type"] == "human":
+            break
+        since.append(r)
+    before: dict[str, int] = {}  # passes with a reject before the spec's latest pass
+    began: dict[str, int] = {}  # the first decision of the spec's latest pass
+    notes: dict[str, str | None] = {}  # of the latest pass, if it has a reject; the spec rejected last at the end
+    new = None  # the spec of the newest reject, when that reject is the first one of its pass
+    for r in reversed(since):
+        item, detail = r["item"], json.loads(r["detail"] or "{}")
+        rejected = r["action"] == "rejected approval" and detail.get("decider_kind") == "lead"
+        if not rejected and r["action"] != "approved approval":
+            continue
+        if (r["raised"] or 0) > began.get(item, -1):
+            before[item] = before[item] + 1 if item in notes else 0
+            began[item] = r["id"]
+            notes.pop(item, None)
+        if rejected:
+            new = None if item in notes else item
+            notes.pop(item, None)
+            notes[item] = detail.get("note")
+    if not notes:
+        return 0, 0, None, None
+    passes = {item: before[item] + 1 for item in notes}
+    most = max(passes.values())
+    at_most = list(passes.values()).count(most) if new and passes.get(new) == most else 0
+    spec = next(i for i in reversed(notes) if passes[i] == most)
+    return most, at_most, spec, notes[spec]
+
+
+def specs_sent_back(conn, pid: str) -> list[str]:
+    """The roadmap items with a spec that is not approved and whose newest spec gate was rejected."""
+    return [item for item, _ in sent_back_notes(conn, pid)]
+
+
+def sent_back_notes(conn, pid: str) -> list[tuple[str, str]]:
+    """Each spec that is sent back, with the note of the reject."""
+    newest = {r["item"]: r for r in conn.execute(
+        "SELECT json_extract(payload, '$.item_id') AS item, status, decision_note FROM approval WHERE project_id = ?"
+        " AND gate = 'spec' AND json_extract(payload, '$.kind') IS NOT 'scenarios' ORDER BY rowid", (pid,))}
+    return [(r[0], newest[r[0]]["decision_note"] or "No note given.") for r in conn.execute(
+        "SELECT i.id FROM roadmap_item i LEFT JOIN spec s ON s.project_id = i.project_id AND s.item_id = i.id"
+        " WHERE i.project_id = ? AND s.status IS NOT 'approved' ORDER BY i.rowid", (pid,))
+        if r[0] in newest and newest[r[0]]["status"] == "rejected"]
+
+
 def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, note: str | None = None) -> dict:
     """A human overturns a lead, reviewer or auto decision. The original decider stays on the record."""
     a = get(conn, project_id, approval_id)
