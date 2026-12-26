@@ -176,7 +176,7 @@ def test_an_open_command_may_be_quiet_for_longer_than_a_turn():
 def test_recorded_waits_keep_their_kind_in_a_long_quiet_stretch():
     events = [(at(10), "permission_request", {"request_id": "r"}), end_turn(9000)]
     waits = [Wait(at(10), at(4000), "wait_person", blocking=True)]
-    assert totals(9000, events, waits) == {"wait_person": 3990, "unknown": 5010}
+    assert totals(9000, events, waits) == {"thinking": 10, "wait_person": 3990, "unknown": 5000}
     assert totals(9000, [end_turn(9000)], pauses=[(100, 4000)]) == {"crew_paused": 3900, "unknown": 5100}
 
 

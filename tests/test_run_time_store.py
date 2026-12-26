@@ -202,4 +202,4 @@ def test_a_recorded_gap_is_taken_out_of_the_runs_it_touches(env):
                               (T0 + timedelta(seconds=900)).timestamp())
     assert stored(env, "slept") == [(50, "thinking"), (150, "idle"), (100, "idle")]
     assert stored(env, "over") == [(50, "thinking"), (50, "idle")]
-    assert [tuple(r) for r in env.q("SELECT started, ended FROM server_gap")] == [(at(200), at(900))]
+    assert [(r["started"], r["ended"]) for r in env.q("SELECT started, ended FROM server_gap")] == [(at(200), at(900))]
