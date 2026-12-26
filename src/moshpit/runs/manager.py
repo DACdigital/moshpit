@@ -585,6 +585,7 @@ class RunManager:
         self.db_path, self.bus, self.adapter, self.gate = Path(db_path), bus, adapter, gate
         self.data_dir = Path(data_dir)
         self.run_dir = Path(run_dir or data_dir)  # the run scratch folders and uv caches are made beside it
+        self.cache_tag = uvcache.server_tag(self.data_dir, self.run_dir)  # its uv caches, among other servers'
         self._sleep, self._clock, self._jitter = sleep, clock, jitter
         self.ask_wait_s, self.auth_check = ask_wait_s, auth_check
         self.jitter_max_s, self.backoff_base_s, self.backoff_cap_s = jitter_max_s, backoff_base_s, backoff_cap_s
@@ -1992,7 +1993,8 @@ class RunManager:
             closed = scratch.private_root(self.run_dir, "uv-cache")
             if live.task_id:
                 async with self._cache_lock:
-                    cache, held = uvcache.open_task(self.run_dir, live.project_id, live.task_id)
+                    cache, held = uvcache.open_task(self.run_dir, live.project_id, live.task_id,
+                                                     self.cache_tag)
             live.spec = dataclasses.replace(live.spec, scratch=str(tmp), uv_cache=str(cache or tmp / "uv-cache"),
                                             closed_roots=(str(closed), str(Path(self.data_dir).resolve())))
             if e.resume_session_id:
@@ -2044,14 +2046,14 @@ class RunManager:
     def _kept_caches(self) -> set[str]:
         """The cache names of the tasks that are not over: merged (done) and cancelled tasks lose theirs."""
         with self._db() as c:
-            return {uvcache.name(r["project_id"], r["id"]) for r in
+            return {uvcache.name(r["project_id"], r["id"], self.cache_tag) for r in
                     c.execute("SELECT project_id, id FROM task WHERE status NOT IN ('done', 'cancelled')")}
 
     async def prune_caches(self) -> None:
         """Remove finished tasks' uv caches and hold the rest to the size caps. Never raises."""
         async with self._cache_lock:
             try:
-                await asyncio.to_thread(uvcache.prune, self.run_dir, keep=self._kept_caches())
+                await asyncio.to_thread(uvcache.prune, self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
             except (OSError, sqlite3.Error) as ex:
                 log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
 
@@ -3382,7 +3384,7 @@ class RunManager:
         """After a restart no process is alive: mark leftover running runs interrupted."""
         scratch.sweep(self.run_dir)
         try:
-            uvcache.prune(self.run_dir, keep=self._kept_caches())
+            uvcache.prune(self.run_dir, keep=self._kept_caches(), tag=self.cache_tag)
         except (OSError, sqlite3.Error) as ex:
             log.warning("the uv caches could not be pruned: %s", type(ex).__name__)
         with self._db() as c:
