@@ -454,6 +454,9 @@ class FakeMgr:
     def lead_runs(self, pid=None):
         return [k for k, v in self.live.items() if v.lead]
 
+    def lead_coming(self, pid):
+        return False  # no lead start waits
+
     def active_task_ids(self, pid):
         return set()  # Discovery runs belong to no task
 
