@@ -28,7 +28,7 @@ from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_f
 from moshpit.workers import runspace
 from moshpit.worktree import review_key
 from moshpit.marks import unmark
-from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
+from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
 from moshpit.gates.engine import load_policy
@@ -175,6 +175,7 @@ class FlowService:
         self.feasibility_delay_s = feasibility_delay_s  # wait after the last saved screen before the architect checks it
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
+        self._feas_lost: set[tuple[str, int]] = set()  # asks the architect was too busy for
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
@@ -1131,10 +1132,33 @@ class FlowService:
                 raise GateError(409, "DESIGN_STARTED", why)
             design._ensure_row(c, pid, v or 1)
             c.commit()
-            prompt = self.designer_prompt(c, p, version=v or 1)
+            prompt = self.designer_prompt(c, p, self._asked_changes(c, pid, v or 1), version=v or 1)
         run = await self._start(pid, "designer", prompt)
         self._note_design_start(pid)
         return run
+
+    def _asked_changes(self, c, pid: str, version: int) -> str | None:
+        """What was asked of this version, from the database, so a start after a restart says it again: the lead's
+        reject note or the person's change note, and the open comments of the version before."""
+        prev = version - 1
+        lead = c.execute("SELECT decision_note FROM approval WHERE project_id = ? AND gate = 'phase' AND status ="
+                         " 'rejected' AND decider_kind = 'lead' AND json_extract(payload, '$.phase_id') = 'design' AND"
+                         " json_extract(payload, '$.version') = ? ORDER BY rowid DESC LIMIT 1", (pid, prev)).fetchone()
+        person = c.execute("SELECT json_extract(detail, '$.note') AS note FROM audit_event WHERE project_id = ? AND"
+                           " action = 'requested design changes' AND object_id = ? ORDER BY id DESC LIMIT 1",
+                           (pid, f"v{version}")).fetchone()
+        lines = []
+        if lead and lead["decision_note"]:
+            lines.append("The lead rejected the version before: " + scrub_paths(lead["decision_note"])[:4000])
+        if person and person["note"]:
+            lines.append("The human asked: " + person["note"])
+        comments = design.list_comments(c, pid, prev, "open")
+        if comments:
+            lines.append("Open comments:\n" + design.feedback_text(comments, None))
+        if not lines:
+            return None
+        return (f"Version v{version} is a copy of v{prev}; change the screens with moshpit_design_write.\n\n"
+                + "\n\n".join(lines))
 
     def _note_design_start(self, pid: str) -> None:
         if not stops.asked():
@@ -1160,7 +1184,8 @@ class FlowService:
 
         self._bg(tell(), "autopilot notice", pid)
 
-    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False) -> None:
+    def on_design_turn_end(self, pid: str, run_id: str, *, failed: bool = False, asking: bool = False,
+                           said: str = "") -> None:
         """A designer turn ended on its own. In an autonomous project the latest version, if screens were written
         into it and the turn had no error, is finished; not when the run is done with its question open (`asking`).
         With the autonomous flow on, moshpit then stops the run; a version that is not finished is a failed try."""
@@ -1177,6 +1202,8 @@ class FlowService:
             finished = design.finished(c, pid, v)
         if not finished:
             why = "with an error" if failed else "with its question still open" if asking else "without a screen"
+            if said:  # its own words, such as "Blocked: ...": cleaned like other agent text
+                why += f". It said: {agent_text(said)}"
             self._count_try(pid, run_id, f"the designer's turn ended {why}")
         self._later(self._stop_idle_run, pid, run_id)
 
@@ -1255,6 +1282,18 @@ class FlowService:
             what = "moshpit cannot store a failed try, so it starts nothing." if pid in self._uncounted else "The next step failed."
             self.step_error[pid] = f"{what} The server log says why. It tries again every minute and then goes on by itself."
 
+    def on_architect_turn_end(self, pid: str) -> None:
+        """The architect is free: a request it was too busy for is made again, and the flow goes on."""
+        lost = [k for k in self._feas_lost if k[0] == pid]
+        if lost:
+            with self.conn() as c:
+                latest = design.current_version(c, pid)
+            for key in lost:
+                self._feas_lost.remove(key)
+                if key[1] == latest:  # an older version is not the architect's any more
+                    self._schedule_feasibility(*key)
+        self._later(self._advance, pid)
+
     def autonomy_switched(self, pid: str) -> None:
         """A person made the project autonomous: screens nobody is working on count as finished."""
         with self.conn() as c:
@@ -1291,7 +1330,12 @@ class FlowService:
     # architect: feasibility of the mockups ---
 
     def _schedule_feasibility(self, pid: str, version: int) -> None:
-        """A design version was saved. Wait for the designer to stop saving screens, then ask the architect once."""
+        """A design version was saved. Wait for the designer to stop saving screens, then ask the architect once.
+        In the autonomous flow it is asked before the gate instead (`autopilot`)."""
+        if autopilot.AUTOPILOT:
+            with self.conn() as c:
+                if self.project(c, pid)["autonomy"] == "autonomous":
+                    return
         key = (pid, version)
         old = self._feas.pop(key, None)
         if old:
@@ -1300,7 +1344,10 @@ class FlowService:
         async def later():
             await asyncio.sleep(self.feasibility_delay_s)
             self._feas.pop(key, None)
-            await self.request_feasibility(pid, version)
+            with contextlib.suppress(GateError):  # AGENT_BUSY: its start is still queued
+                if await self.request_feasibility(pid, version):
+                    return
+            self._feas_lost.add(key)
 
         t = asyncio.create_task(later())
         self._feas[key] = t
@@ -1328,20 +1375,27 @@ class FlowService:
                              (pid,)).fetchone():
                 return None
             text = self.feasibility_prompt(c, p, version)
-            audit.record(c, pid, "asked for feasibility", "design", f"v{version}", {}, actor_type="moshpit", actor_id="moshpit")
-            c.commit()
         for _ in range(self.max_tries):
             run = self.live_run(pid, "architect")
             if not run:
-                return (await self._start(pid, "architect", text))["id"]
+                run = (await self._start(pid, "architect", text))["id"]
+                self._note_asked(pid, version)
+                return run
             try:
                 await self.get_mgr().send_message(pid, run, text)
+                self._note_asked(pid, version)
                 return run
             except RunError as e:
                 if e.code not in ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE"):
                     raise
                 await asyncio.sleep(self.poll_s)
         return None
+
+    def _note_asked(self, pid: str, version: int) -> None:
+        with self.conn() as c:
+            audit.record(c, pid, "asked for feasibility", "design", f"v{version}", {}, actor_type="moshpit",
+                         actor_id="moshpit")
+            c.commit()
 
     async def feasibility_write(self, pid: str, agent_id: str, version: int, verdict: str, notes: str) -> str:
         with self.conn() as c:
@@ -1363,7 +1417,7 @@ class FlowService:
             text = (f"The human asks for changes to v{cur}. Version v{new} is a copy of it; change the screens with "
                     f"moshpit_design_write.\n\nOpen comments:\n{feedback}")
             audit.record(c, pid, "requested design changes", "design", f"v{new}",
-                         {"from": cur, "comments": len(open_c)}, actor_id=self.actor)
+                         {"from": cur, "comments": len(open_c), "note": (note or "").strip()}, actor_id=self.actor)
             c.commit()
             prompt = self.designer_prompt(c, p, text, new)
         run_id = None
@@ -1386,11 +1440,12 @@ class FlowService:
         self._note_design_start(pid)
         return {"version": new, "run_id": run_id, "comments_sent": len(open_c)}
 
-    def _next_version(self, pid: str) -> int:
+    def _next_version(self, pid: str, *, by_moshpit: bool = False) -> int:
         with self.conn() as c:
-            return design.next_version(c, self.bus, self.project(c, pid), actor_id=self.actor)
+            who = ("moshpit", "moshpit") if by_moshpit else ("human", self.actor)
+            return design.next_version(c, self.bus, self.project(c, pid), actor_type=who[0], actor_id=who[1])
 
-    def approve_design(self, c, pid: str, version: int | None) -> dict:
+    def approve_design(self, c, pid: str, version: int | None, *, no_note: str | None = None) -> dict:
         db.begin_write(c)  # two callers cannot raise two gates, and a screen write sees this one or is seen here
         p = self.project(c, pid)
         self.require_phase(p, "design")
@@ -1402,7 +1457,8 @@ class FlowService:
         n_open = len(design.list_comments(c, pid, version, "open"))
         return self._raise_gate(c, pid, "phase", f"Approve design v{version}",
                                 payload={"phase_id": "design", "version": version, "open_comments": n_open,
-                                         "feasibility": design.get_feasibility(c, pid, version)})
+                                         "feasibility": None if no_note else design.get_feasibility(c, pid, version),
+                                         **({"feasibility_missing": no_note} if no_note else {})})
 
     def design_reversed(self, pid: str) -> None:
         """A person reversed the design approval: a planner at work plans a design they refused."""
