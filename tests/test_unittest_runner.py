@@ -50,8 +50,11 @@ def case(body):
     ("@unittest.expectedFailure\ndef test_s1(self): pass", "failure", 1),
     ("async def test_s1(self): self.fail('never reached')", "failure", 1),
     ("def test_s1(self):\n    self.fail('never reached')\n    yield", "failure", 1),
+    ("async def test_s1(self):\n    self.fail('never reached')\n    yield", "failure", 1),
+    ("def wrap(f):\n    def g(self): f(self).close()\n    g.__wrapped__ = f\n    return g\n"
+     "@wrap\nasync def test_s1(self): pass", "failure", 1),
 ], ids=["passes", "assertion", "exception", "sys exit", "setup", "skipped", "expected failure",
-        "unexpected success", "coroutine never awaited", "generator never run"])
+        "unexpected success", "coroutine never awaited", "generator never run", "async generator", "wrapped coroutine"])
 def test_only_a_test_that_ran_and_passed_is_a_pass(tmp_path, body, tag, code):
     got_code, cases, _ = run(tmp_path, case(body))
     assert (got_code, cases["test_s1"][0]) == (code, tag)

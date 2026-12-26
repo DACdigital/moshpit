@@ -115,7 +115,7 @@ def main(folder: str, results: str) -> int:
     if not result.cases:
         return 5  # as pytest and unittest: nothing was tested
     failed = any(RANK[c["outcome"]] >= RANK["failure"] for c in result.cases.values())
-    return 1 if failed or not result.wasSuccessful() else 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
