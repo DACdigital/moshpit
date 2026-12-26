@@ -22,6 +22,7 @@ class Project:
 
     def __init__(self, f, monkeypatch, kind):
         self.f, self.told, self.hold, self.writes, self.crashes = f, [], {}, set(), set()
+        self.holding = set()
         self.asks = [("Which grid?", kind)]
         f.approve_design()
 
@@ -33,6 +34,7 @@ class Project:
             if n in self.crashes:
                 raise RuntimeError("the worker is gone")
             if n in self.hold:
+                self.holding.add(n)
                 await hold_open(self.hold[n])
             if n in self.writes:
                 await tools.plan_write(PLAN)
@@ -98,7 +100,7 @@ def test_a_different_answer_reaches_the_running_planner_and_every_later_one(pers
     p = person
     p.hold[during] = gate = threading.Event()
     p.start()
-    until(lambda: any(n == during for n, _ in p.told), "the held planner", wait_s=60)
+    until(lambda: during in p.holding, "the held planner", wait_s=60)
     p.answer("b")
     gate.set()
     p.given_up()
@@ -112,7 +114,7 @@ def test_the_suggestion_as_answer_is_in_the_next_prompt(person):
     p = person
     p.hold[2] = gate = threading.Event()
     p.start()
-    until(lambda: any(n == 2 for n, _ in p.told), "the held planner", wait_s=60)
+    until(lambda: 2 in p.holding, "the held planner", wait_s=60)
     p.answer("a")
     gate.set()
     p.given_up()

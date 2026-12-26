@@ -71,6 +71,10 @@ async def _planning(flow: "FlowService", pid: str) -> None:
     if count >= TRIES:
         give_up(flow, pid, "planning", reason, count)
         return
+    if flow._waiting_notes(pid):  # an answer that was kept while the lead had a question goes with the start
+        await flow.deliver_planner_notes(pid)
+        if mgr.role_busy(pid, "planner", or_idle=True):
+            return
     try:
         await flow.start_planning(pid)  # a run that does not start counts itself (`on_run_failed`)
     except GateError as e:
@@ -463,6 +467,12 @@ def cut(conn: sqlite3.Connection, pid: str, role: str) -> bool:
         " a.project_id = r.project_id AND a.id = r.agent_id WHERE r.project_id = ? AND a.role_id = ?"
         " ORDER BY r.rowid DESC LIMIT 1) ORDER BY e.id DESC LIMIT 1", (pid, pid, role)).fetchone()
     return bool(row) and row["action"] == "cut a turn"
+
+
+def lead_has_question(conn: sqlite3.Connection, pid: str) -> bool:
+    """The lead has a question of the planner that the plan waits for."""
+    question = open_question(conn, pid, "planner")
+    return question is not None and question[0] == "lead"
 
 
 def open_question(conn: sqlite3.Connection, pid: str, role: str) -> tuple[str, str] | None:
