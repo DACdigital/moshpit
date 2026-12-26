@@ -1585,7 +1585,9 @@ class FlowService:
         if autopilot.AUTOPILOT and changes and person \
                 and approvals._agent_role(c, p["id"], agent_id) == "planner" \
                 and p["autonomy"] == "autonomous" and p["current_phase"] == "build" \
-                and not autopilot.planned(c, p["id"]) and autopilot.gave_up(c, p["id"], "planning"):
+                and not autopilot.planned(c, p["id"]) \
+                and (autopilot.gave_up(c, p["id"], "planning")
+                     or autopilot.tries(c, p["id"], "planning") >= autopilot.TRIES):  # a give-up that is not recorded yet
             self._uncounted.pop(p["id"], None)
             autopilot.person_started_planning(c, p["id"], person)
 
@@ -3336,7 +3338,8 @@ class FlowService:
         audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note}, actor_id=self.actor)
         if asked := c.execute("SELECT agent_id FROM approval WHERE project_id = ? AND id = ?",
                               (pid, old["approval_id"] or "")).fetchone():  # only a person comes here
-            self._person_answer_lifts(c, p, asked["agent_id"], self.actor, answer.strip() != old["answer"])
+            self._person_answer_lifts(c, p, asked["agent_id"], self.actor,
+                                      answer.strip() != old["answer"] or bool(note.strip()))
         c.commit()
         publish(self.bus, pid, "inbox", event="override", decision=d["id"])
         row = c.execute("SELECT run_id, payload FROM approval WHERE project_id = ? AND id = ?", (pid, old["approval_id"] or "")).fetchone()
@@ -3344,7 +3347,8 @@ class FlowService:
             for rid in dict.fromkeys([row["run_id"], *json.loads(row["payload"] or "{}").get("folded_runs", [])]):
                 if rid:
                     self._later(self._tell_asker, pid, rid, old["approval_id"],
-                                f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}")
+                                f"The PO changed the answer to {old['question']}\nNew answer ({d['id']}, replaces {did}): {d['answer']}"
+                                + (f"\nNote: {note.strip()}" if note.strip() else ""))
         return d
 
     @contextlib.contextmanager

@@ -399,3 +399,82 @@ def test_a_cleared_give_up_frees_three_runs_again(lead):
     p.start()
     run_asked_and_over(p, 1)
     assert len(rows(p.f, "autopilot waited for the lead")) == 1 and len(tries(p.f)) == 3
+
+
+@pytest.mark.parametrize("text, runs", [("b", 4), ("a", 3)])
+def test_a_persons_different_answer_after_the_last_try_lifts_it_before_moshpit_gave_up(person, text, runs):
+    """The third planner asks a blocking question: the step is held, so no give-up is recorded yet."""
+    p = person
+
+    async def planner(client, sent, tools):
+        p.told.append((planners(p.f), sent))
+        if "Build planning for project" not in sent:
+            return
+        if planners(p.f) == 3:
+            await tools.ask_po("Which colour?", "c", ["a", "b"], "a", True, "legal")
+            await tools.done("I go on when you answer", [])
+        elif planners(p.f) == 4:
+            await tools.plan_write(PLAN)
+    p.f.script.on["planner"] = planner
+
+    def open_question():
+        return p.f.sql("SELECT id FROM approval WHERE gate = 'question' AND status = 'open'")
+    p.start()
+    until(lambda: open_question() and len(tries(p.f)) == 3, "the third try and its question", wait_s=60)
+    p.quiet()
+    assert planners(p.f) == 3 and not p.stands()
+    p.f.ok(p.f.decide(open_question()[0]["id"], "answer", answer=text))
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == runs and p.stands() is (runs == 3)
+    if runs == 3:
+        assert card(p.f)["title"] == "moshpit stopped trying" and "with its question still open" in card(p.f)["detail"]
+
+
+@pytest.mark.parametrize("note, starts", [("Two columns.", 1), ("", 0)])
+def test_the_same_answer_with_a_new_note_counts_as_a_change(person, note, starts):
+    p = person
+    p.writes = {4}
+    p.start()
+    p.given_up()
+    p.answer("a")
+    p.go_on()
+    p.quiet()
+    [made] = [d for d in p.f.get("/inbox").json()["decisions"] if d["approval_id"] == p.question()["id"]]
+    p.f.ok(p.f.post(f"/decisions/{made['id']}/override", {"answer": "a", "note": note}), 201)
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 3 + starts
+    assert any(n == 4 and note in t for n, t in p.told) is bool(starts)
+
+
+def test_at_the_sixth_run_a_persons_answer_counts_although_the_lead_still_has_one(lead):
+    p = lead
+
+    async def planner(client, text, tools):
+        p.told.append((planners(p.f), text))
+        n = planners(p.f)
+        if "Build planning for project" not in text:
+            return
+        if n == 7:
+            await tools.plan_write(PLAN)
+            return
+        asks = [(f"Question {n}?", "how")] + [("Which colour?", "goal_change")] * (n == 6)
+        await tools.ask_batch([{"question": q, "why": "w", "suggested_answer": "a", "kind": k} for q, k in asks])
+    p.f.script.on["planner"] = planner
+    p.start()
+    for n in range(1, 6):
+        decides(p, "lead", "b", run_asked_and_over(p, n))
+        p.go_on()
+    until(lambda: len(two_questions(p)) == 7, "the sixth run's two questions", wait_s=60)
+    p.quiet()
+    led, mine = two_questions(p)[-2:]
+    p.f.ok(p.f.decide(mine, "answer", answer="b"))
+    p.go_on()
+    p.quiet()
+    assert planners(p.f) == 6 and not p.stands()  # the lead still has one
+    decides(p, "lead", "b", led)
+    p.go_on()
+    until(lambda: planners(p.f) == 7, "no planner after both answers", wait_s=30)
+    p.quiet()
+    assert not p.stands()
