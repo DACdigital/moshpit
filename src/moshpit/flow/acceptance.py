@@ -6,7 +6,8 @@ Flow per roadmap item, after its spec is approved: the po-agent writes Given/Whe
 builder tasks runs the acceptance tests and keeps evidence per scenario.
 
 project.yaml: `acceptance: false` switches the flow off; `acceptance_command` offers a command, which runs only after
-the operator accepted it (moshpit.commands). Without one, moshpit's own DEFAULT_COMMAND runs. Placeholders: {item},
+the operator accepted it (moshpit.commands). Without one, the runner of the accepted test command runs the item's
+tests when that command is a pytest call; otherwise the check waits (see default_command). Placeholders: {item},
 {results} (JUnit XML file to write), {evidence} (folder for traces, screenshots, videos). The same values
 are in the env as MOSHPIT_ITEM, MOSHPIT_RESULTS and MOSHPIT_EVIDENCE_DIR. A test is matched to a scenario by name:
 `test_<scenario id>` (a scenario id like S1 matches test_s1, test_s1_adds_item, not test_s10); one test counts for one
@@ -28,6 +29,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import secrets
 import shutil
 import tempfile
@@ -60,7 +62,10 @@ log = logging.getLogger(__name__)
 
 MAX_RESULTS_BYTES = 5_000_000
 MAX_EVIDENCE_BYTES = 512 * 1024 * 1024  # one file of evidence (a video is the biggest)
-DEFAULT_COMMAND = ["python3", "-m", "pytest", "tests/acceptance/{item}", "-q", "--junitxml={results}"]
+PYTEST_ARGS = ["tests/acceptance/{item}", "-q", "--junitxml={results}"]
+NO_COMMAND = ('moshpit cannot tell how to run the acceptance tests: your test command "{}" is not a plain pytest command.'
+              " Add acceptance_command to .moshpit/project.yaml, sync, and accept it under 'Commands to review' on the project"
+              " home page")
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 WRITERS = ("po-agent", "test-agent")
 PO_WAITS = "po-agent waits for a person"  # audit actions
@@ -78,6 +83,78 @@ YOUNG_S = 600            # a run folder without result.json younger than this is
 VIEWPORT_SIZES = {"phone": "390x844", "tablet": "820x1180", "desktop": "1440x900"}
 DEFAULT_VIEWPORTS = ["phone", "desktop"]
 VIEWPORT_RE = re.compile(r"(?<![a-z0-9])(phone|tablet|desktop)(?![a-z0-9])")
+
+
+# the command ------------------------------------------------------------------------------------
+
+_UV_FLAGS = ("--frozen", "--locked", "--no-sync", "--all-extras", "--all-groups")
+_UV_VALUES = ("--extra", "--group", "--with")
+
+
+def _pytest_prefix(argv: list[str]) -> list[str] | None:
+    """The leading words of `argv` that start pytest, or None when it is not plainly a pytest call."""
+    at = 0
+    if argv[:2] == ["uv", "run"]:
+        at = 2
+        while at < len(argv) and argv[at].startswith("-"):
+            if argv[at] in _UV_VALUES:
+                at += 2
+            elif argv[at] in _UV_FLAGS:
+                at += 1
+            else:
+                return None
+    if at >= len(argv):
+        return None
+    name = Path(argv[at]).name
+    if name == "pytest":
+        return argv[:at + 1]
+    if re.fullmatch(r"python(3(\.\d+)?)?", name) and argv[at + 1:at + 3] == ["-m", "pytest"]:
+        return argv[:at + 3]
+    return None
+
+
+def default_command(test: list[str]) -> list[str] | None:
+    """The acceptance command of a project that names none: the runner of its accepted test command, on the item's
+    tests. None when that command is not a pytest call: nothing is guessed."""
+    runner = _pytest_prefix(test)
+    return None if runner is None else [*runner, *PYTEST_ARGS]
+
+
+def no_command(test: list[str]) -> str:
+    """NO_COMMAND naming the test command, as the person wrote it."""
+    return NO_COMMAND.format(test[2] if test[:2] == ["sh", "-c"] and len(test) > 2 else shlex.join(test))
+
+
+# the codes of a merge request that waits for a command, as long as command_wait says something is missing
+COMMAND_WAITS = ("NO_ACCEPTANCE_COMMAND", "COMMAND_NOT_ACCEPTED")
+
+
+def waiting_tasks(conn, pid: str) -> list[str]:
+    """The tasks in review whose newest step is a merge request refused for a command."""
+    out = []
+    for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status = 'review' ORDER BY rowid", (pid,)).fetchall():
+        last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
+                            " AND action IN ('changed task status', 'auto merge request failed') ORDER BY id DESC LIMIT 1",
+                            (pid, r["id"])).fetchone()
+        if last and json.loads(last["detail"] or "{}").get("code") in COMMAND_WAITS:
+            out.append(r["id"])
+    return out
+
+
+def command_wait(conn, project: dict) -> str | None:
+    """What is missing before the acceptance tests that wait for a run can run, else None (also when the test command
+    itself is missing: that has a card of its own)."""
+    pid = project["id"]
+    if not settings(project)["on"]:
+        return None
+    items = conn.execute("SELECT item_id FROM scenario_set WHERE project_id = ? AND status = 'approved'"
+                         " AND test_task_id IS NOT NULL", (pid,)).fetchall()
+    if not any(conn.execute(OPEN_BUILDER, (pid, r["item_id"])).fetchone() for r in items):
+        return None
+    test = commands.get(conn, pid, "test")
+    if test is None or commands.get(conn, pid, "acceptance") is not None:
+        return None
+    return commands.waiting(conn, pid, "acceptance") or (None if default_command(test) else no_command(test) + ".")
 
 
 # settings ---------------------------------------------------------------------------------------

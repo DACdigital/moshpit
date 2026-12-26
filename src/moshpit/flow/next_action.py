@@ -99,12 +99,15 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | No
     The Your move card reads this list too, so the card and the panel cannot disagree.
     `invariant`: ids of tasks that break the stalled invariant (see stall.find): listed at once, whatever the idle time."""
     invariant = invariant or set()
+    project = dict(c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
+    # these wait for a command the card names: the card says it, so they are not stalled
+    waiting = set(acceptance.waiting_tasks(c, pid)) if acceptance.command_wait(c, project) else set()
     gated = {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND "
                                      "task_id IS NOT NULL", (pid,))}
     out = []
     for t in c.execute("SELECT id, title, status, created_at FROM task WHERE project_id = ? AND status IN "
                        "('building', 'review', 'stuck') ORDER BY rowid", (pid,)):
-        if t["id"] in gated:
+        if t["id"] in gated or t["id"] in waiting:
             continue
         last = c.execute("SELECT MAX(created_at) FROM audit_event WHERE project_id = ? AND object_type = 'task' AND "
                          "object_id = ?", (pid, t["id"])).fetchone()[0] or t["created_at"]
@@ -323,7 +326,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                            "runs", "Look")
             return act("start_design", "Start the design", "The designer's last run saved no screen." if versions
                        else "The designer makes the first mockups.", "design", "Start")
-        setup = buildstart.setup_text(conn, pid)  # a stuck task already carries the same words
+        setup = buildstart.setup_text(conn, pid) or (acceptance.command_wait(conn, p) if phase == "build" else None)
+        # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
             return act("setup", "Build cannot check its work yet", setup, "home", "Open")
         if phase == "build" and not busy and not planned():

@@ -94,8 +94,10 @@ def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
         return {"name": body.name, "value" if body.name in commands.SETTINGS else "argv": value}
 
     out = _change(pid, body.name, request, change)
-    if body.name == "test" and isinstance(out, dict):
-        flow.test_command_accepted(pid)
+    if not isinstance(out, JSONResponse) and body.name in ("acceptance", "test"):
+        if body.name == "test":
+            flow.test_command_accepted(pid)
+        flow.release_command_waiting(pid)
     return out
 
 
