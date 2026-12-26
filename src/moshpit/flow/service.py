@@ -2288,8 +2288,10 @@ class FlowService:
                 pid, tid = t["project_id"], t["id"]
                 try:
                     p = self.project(c, pid)
+                    commit = branch_sha(p["repo_path"], t["branch"])
                     if (not stops.killed(c, pid) and not stops.work_stopped_at(c, pid, tid)
-                            and reviewed.merge_left(c, pid, tid, branch_sha(p["repo_path"], t["branch"]))
+                            and not self._gate_of_commit(c, pid, tid, commit)  # also one from before another review
+                            and reviewed.merge_left(c, pid, tid, commit)
                             and not acceptance.merge_wait(c, p, dict(t))):  # that one is asked for when the wait is over
                         self._spawn(self._auto_merge_request(pid, tid))
                 except Exception:  # noqa: BLE001 - one task must not stop the others
