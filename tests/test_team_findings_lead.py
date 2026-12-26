@@ -198,6 +198,9 @@ def lead_texts(flow, then=None):
 
 
 def test_a_real_lead_has_no_tools_with_the_setting_off(flow):
+    path = flow.c.app.state.runs.data_dir / "integrations.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("demo: {team_findings: {enabled: false}}")
     got = lead_texts(flow)
     flow.ok(flow.post("/lead"), 201)
     flow.until(lambda: got, "the lead started")

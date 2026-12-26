@@ -1,4 +1,4 @@
-"""Team findings: short facts a builder leaves on moshpit_done for later builders. Off unless switched on."""
+"""Team findings: short facts a builder leaves on moshpit_done for later builders. On unless switched off."""
 
 import json
 
@@ -82,16 +82,32 @@ def test_a_wrong_shape_never_refuses_the_done_call(flow, findings):
     assert rows(flow) == []
 
 
-def test_off_by_default_keeps_nothing_and_offers_no_field(flow):
+def test_on_without_any_setting(flow):
+    _, _, offered = build(flow, [[GOOD]])
+    assert [r["fact"] for r in rows(flow)] == [GOOD["fact"]] and offered == [True]
+
+
+def test_switched_off_keeps_nothing_and_offers_no_field(flow):
+    switch_on(flow, "false")
     _, replies, offered = build(flow, [[GOOD]])
     assert rows(flow) == [] and offered == [False]
     assert "finding" not in replies[0].lower()
 
 
-@pytest.mark.parametrize("text", ["other: 2020-13-45", "[unclosed", "demo: {team_findings: yes}", "demo: {team_findings: {enabled: 'true'}}"])
-def test_only_a_true_setting_in_a_readable_file_is_on(tmp_path, text):
+OFF = {"date": "demo: {team_findings: {enabled: 2020-13-45}}", "unclosed": "[unclosed", "list": "- demo",
+       "project-not-a-mapping": "demo: off", "word": "demo: {team_findings: yes}", "bare-false": "demo: {team_findings: false}",
+       "text": "demo: {team_findings: {enabled: 'true'}}", "false": "demo: {team_findings: {enabled: false}}",
+       "misspelt": "demo: {team_findings: {enable: false}}"}
+ON = {"empty-file": "", "other-project": "other: {team_findings: {enabled: false}}", "other-key": "demo: {plane: {}}",
+      "no-value": "demo: {team_findings: }", "empty": "demo: {team_findings: {}}", "no-project-value": "demo: ",
+      "bad-value-elsewhere": "other: {x: 2020-13-45}\ndemo: {}"}
+
+
+@pytest.mark.parametrize("text,on", [(t, False) for t in OFF.values()] + [(t, True) for t in ON.values()],
+                         ids=[*OFF, *ON])
+def test_on_unless_switched_off_or_not_understood(tmp_path, text, on):
     (tmp_path / "integrations.yaml").write_text(text)
-    assert not team_findings.enabled(tmp_path, "demo", "backend-dev")
+    assert team_findings.enabled(tmp_path, "demo", "backend-dev") is on
 
 
 def test_a_role_that_does_not_build_has_no_findings(tmp_path):

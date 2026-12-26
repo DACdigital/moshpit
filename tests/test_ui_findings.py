@@ -31,6 +31,28 @@ def project(tmp_path):
         yield f"{base}/p/{DEMO_ID}"
 
 
+def test_the_run_page_says_which_findings_the_builder_was_shown(browser, project, tmp_path):  # noqa: F811
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        rid = conn.execute("SELECT id FROM run WHERE project_id = ? ORDER BY id LIMIT 1", (DEMO_ID,)).fetchone()[0]
+        conn.execute("INSERT INTO run_event (project_id, run_id, seq, ts, kind, payload) SELECT ?, ?,"
+                     " COALESCE(MAX(seq), 0) + 1, '2026-01-01T00:00:00+00:00', 'system', ? FROM run_event"
+                     " WHERE project_id = ? AND run_id = ?",
+                     (DEMO_ID, rid, '{"event": "team_findings_shown", "ids": ["F-1", "F-7"]}', DEMO_ID, rid))
+        conn.commit()
+    finally:
+        conn.close()
+    page = browser.new_page()
+    try:
+        page.goto(f"{project}/runs/{rid}")
+        card = page.get_by_role("region", name="Findings shown to this builder")
+        card.get_by_text("the parser wants <b>UTF-8</b>", exact=False).wait_for()
+        assert "F-7" in card.inner_text()
+        page.get_by_text("shared findings shown to the builder: F-1, F-7").wait_for()
+    finally:
+        page.close()
+
+
 def test_a_person_reads_a_finding_and_drops_it(browser, project):  # noqa: F811
     page = browser.new_page()
     try:
