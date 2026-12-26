@@ -122,6 +122,11 @@ class World:
         found = self.conn.execute("SELECT action, detail FROM audit_event ORDER BY id")
         return [(r["action"], r["detail"]) for r in found]
 
+    async def passing(self, seconds: float) -> None:
+        """The ticker's sleep, with the server awake: the clock moves by what was slept, without the wait."""
+        self.at += seconds
+        await asyncio.sleep(0.001)
+
     def close(self) -> None:
         self.conn.close()
 
@@ -452,14 +457,14 @@ def test_a_setting_that_is_fixed_and_goes_bad_again_is_audited_again(world):
 def test_the_ticker_gives_an_overdue_question_to_the_human(world):
     """The scan is not only at start-up: the ticker runs it, so a question that goes overdue while moshpit runs
     reaches the human without a restart."""
-    lead = LeadAgent(lambda: None, world.db_path, world.bus, clock=world.clock, tick_s=0.01)
+    lead = LeadAgent(lambda: None, world.db_path, world.bus, clock=world.clock, sleep=world.passing)
     a = world.ask()
 
     async def go():
         await lead.start()  # the start-up scan sees a fresh question and leaves it with the lead
         try:
-            world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN)
             await until_async(lambda: world.row(a["id"])["escalated"], "the ticker to give it to the human")
+            assert world.clock() - RAISED_AT >= DEFAULT_ANSWER_TIMEOUT_MIN * 60  # after the timeout, not before
             return world.row(a["id"])["mode"]
         finally:
             await lead.stop()
@@ -472,16 +477,16 @@ def test_a_lead_run_that_ends_without_answering_still_gives_the_question_to_the_
     is live while the lead holds the question, then it ends without answering, and the human still gets the question
     after the timeout with its text intact."""
     runs = Runs([("demo", "A-01.1")])
-    lead = LeadAgent(lambda: runs, world.db_path, world.bus, clock=world.clock, tick_s=0.01)
+    lead = LeadAgent(lambda: runs, world.db_path, world.bus, clock=world.clock, sleep=world.passing)
     a = world.ask()
 
     async def go():
         await lead.start()  # the start-up scan sees a fresh question and leaves it with the lead
         try:
             runs.live.clear()  # the lead's run ends without answering it
-            world.minutes_after(DEFAULT_ANSWER_TIMEOUT_MIN + 1)
             await until_async(lambda: world.row(a["id"])["mode"] == "human",
                               "the human to get the question its lead run never answered")
+            assert world.clock() - RAISED_AT >= DEFAULT_ANSWER_TIMEOUT_MIN * 60  # after the timeout, not before
             return world.row(a["id"])["mode"]
         finally:
             await lead.stop()
