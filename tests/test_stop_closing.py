@@ -1,12 +1,15 @@
-"""While moshpit ends a run, the run takes no more messages: a send is refused with a reason, not accepted and lost."""
+"""Once a run begins to close, it takes no more messages: a send or a redirect is refused with a reason, so the text
+stays with its sender. It is never accepted and then lost."""
 
 import asyncio
 
 import pytest
 
 from moshpit.runs.manager import RunError
+from moshpit.workers.base import Decision
 from tests.fakes import init_msg, result_msg
-from tests.test_runs import env, run  # noqa: F401  (env is a fixture)
+from tests.test_runs import env, hang_behavior, run  # noqa: F401  (env is a fixture)
+from tests.test_stop_all_starts import flow_of
 
 
 async def idle(client, text):
@@ -14,29 +17,102 @@ async def idle(client, text):
     yield result_msg()
 
 
-@pytest.mark.parametrize("how", ["send", "redirect"])
-def test_a_message_while_moshpit_ends_the_run_is_refused(env, how):  # noqa: F811
-    env.sdk.behavior = idle
-    tid = env.task("work", "ready")
+def held(env, call):  # noqa: F811
+    """Make the client's `call` wait: the run is then closing for as long as the test needs."""
+    begun, release = asyncio.Event(), asyncio.Event()
+    client = env.sdk.clients[-1]
+    real = getattr(client, call)
+
+    async def slow():
+        begun.set()
+        await release.wait()
+        await real()
+
+    setattr(client, call, slow)
+    return begun, release
+
+
+async def refused(env, run_id):  # noqa: F811
+    """Both ways of sending say no, and nothing was queued or cut."""
+    cuts = env.sdk.clients[-1].interrupted
+    for send in (env.mgr.send_message, env.mgr.redirect):
+        with pytest.raises(RunError) as e:
+            await send("demo", run_id, "one more thing")
+        assert (e.value.code, "is ending" in e.value.message) == ("RUN_NOT_ACTIVE", True)
+    assert env.mgr.outbox("demo", run_id) == [] and env.sdk.clients[-1].interrupted == cuts
+
+
+async def working(env):  # noqa: F811
+    first = await env.mgr.start_run("demo", "A-05", env.task("work", "ready"))
+    await env.settle()
+    return first["id"]
+
+
+@pytest.mark.parametrize("how", ["moshpit", "a person", "the role"])
+@pytest.mark.parametrize("turn", ["idle", "mid-turn"])
+def test_a_run_that_is_being_stopped_takes_no_message(env, how, turn):  # noqa: F811
+    env.sdk.behavior = idle if turn == "idle" else hang_behavior()
 
     async def go():
-        first = await env.mgr.start_run("demo", "A-05", tid)
-        await env.settle()
-        closing, release = asyncio.Event(), asyncio.Event()
-
-        async def slow_close():
-            closing.set()
-            await release.wait()
-
-        env.sdk.clients[-1].disconnect = slow_close
-        stop = asyncio.create_task(env.mgr.stop("demo", first["id"], by_moshpit=True))
-        await asyncio.wait_for(closing.wait(), 10)
-        with pytest.raises(RunError) as refused:
-            send = env.mgr.send_message if how == "send" else env.mgr.redirect
-            await send("demo", first["id"], "one more thing")
-        assert (refused.value.code, "is ending" in refused.value.message) == ("RUN_NOT_ACTIVE", True)
+        run_id = await working(env)
+        begun, release = held(env, "disconnect" if turn == "idle" else "interrupt")
+        stop = asyncio.create_task(env.mgr.stop_role("demo", "backend-dev") if how == "the role" else
+                                   env.mgr.stop("demo", run_id, by_moshpit=how == "moshpit"))
+        await asyncio.wait_for(begun.wait(), 10)
+        await refused(env, run_id)
         release.set()
         await stop
-        assert await env.mgr.deliver("demo", first["id"], "one more thing") is False  # the run is gone: the sender hears it
+        assert await env.mgr.deliver("demo", run_id, "one more thing") is False  # the run is gone: the sender hears it
+
+    run(go())
+
+
+def test_a_run_that_is_stopped_for_taking_too_long_takes_no_message(env):  # noqa: F811
+    env.sdk.behavior = hang_behavior()
+
+    async def go():
+        run_id = await working(env)
+        begun, release = held(env, "interrupt")
+        flow = flow_of(env)
+        flow.wait_run_s = 0.05
+        ending = asyncio.create_task(flow._wait_run_end("demo", run_id))  # the step after a builder that said done
+        await asyncio.wait_for(begun.wait(), 10)
+        await refused(env, run_id)
+        release.set()
+        await ending
+
+    run(go())
+
+
+def test_a_run_denied_at_the_stuck_gate_takes_no_message(env):  # noqa: F811
+    env.sdk.behavior = idle
+    env.mgr.idle_nudge = True
+    env.gate.decisions = {"stuck": Decision(False, "stop it")}
+
+    async def go():
+        first = await env.mgr.start_run("demo", "A-05", env.task())
+        begun, release = held(env, "disconnect")
+        await asyncio.wait_for(begun.wait(), 10)
+        await refused(env, first["id"])
+        release.set()
+
+    run(go())
+
+
+def test_a_stop_that_comes_during_a_redirect_leaves_the_text_with_the_sender(env):  # noqa: F811
+    env.sdk.behavior = hang_behavior()
+
+    async def go():
+        run_id = await working(env)
+        begun, release = held(env, "interrupt")
+        redirect = asyncio.create_task(env.mgr.redirect("demo", run_id, "one more thing"))
+        await asyncio.wait_for(begun.wait(), 10)
+        stop = asyncio.create_task(env.mgr.stop("demo", run_id))
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(RunError) as e:
+            await redirect
+        assert e.value.code == "RUN_NOT_ACTIVE"
+        await stop
 
     run(go())
