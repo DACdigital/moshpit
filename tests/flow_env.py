@@ -21,7 +21,6 @@ from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
 from moshpit.flow import render
-from moshpit.gates.client import EngineGate
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
 from moshpit.template import write_template
@@ -280,7 +279,8 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
         make_project(repo, eval_command, acceptance=acceptance, acceptance_command=acceptance_command)
     app = create_app(tmp_path / "db" / "api.db")
     sdk = FakeSDK()
-    app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), EngineGate(app.state.db_path, app.state.bus),
+    # the app's own gate, as the server gives it to its runs: a lead's decision has the same effects as a person's
+    app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), app.state.gate_client,
                                 tmp_path / "data", auth_check=False, idle_nudge=False)
     app.state.flow.auto_review = auto_review
     app.state.flow.auto_merge_request = auto_merge_request  # tests ask for the merge themselves

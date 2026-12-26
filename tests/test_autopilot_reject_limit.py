@@ -42,7 +42,6 @@ def gate_of_round(f):
 def lead_rejects(f, aid=None, note="Too wide"):
     aid = aid or gate_of_round(f)
     engine = f.c.app.state.runs.gate
-    engine.flow = f.c.app.state.flow  # as the app wires it: a lead decision has the same effects as a person's
     lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     f.c.portal.call(partial(engine.decide, aid, "reject", note, lead, project_id="demo"))
 
