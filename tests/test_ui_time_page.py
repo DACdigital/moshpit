@@ -10,6 +10,7 @@ import pytest
 from moshpit import db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 NOTE = ("A task counts in the period it was marked done, with all its agent time, for every agent who worked on it, so "
@@ -102,6 +103,7 @@ def test_the_note_says_that_runs_have_not_ended(browser, base_url, running, note
         page.wait_for_selector("table[aria-label='By activity']")
         assert page.locator("main .note").all_text_contents() == [note]
     finally:
+        close_page(page)
         ctx.close()
 
 
