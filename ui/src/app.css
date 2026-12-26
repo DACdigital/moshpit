@@ -41,10 +41,6 @@
 .chip.warn { color: var(--amber); }
 .sandbox-warn { flex: 1 0 100%; display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-radius: 4px; color: var(--danger); border: 1.5px solid var(--danger); }
 .top.warn { flex-wrap: wrap; }
-@media (min-width: 901px) {  /* the meter has its own row, after the buttons: a late reading rewraps nothing */
-  .top.warn > .meter { order: 1; flex: 1 0 100%; justify-content: flex-end; }
-  .top.warn > .sandbox-warn { order: 2; }
-}
 .chip .hc { top: 36px; left: 0; width: 240px; }
 .chip:hover .hc, .chip:focus .hc { opacity: 1; transform: none; }
 .chip .hc.seats { width: 280px; text-transform: none; letter-spacing: 0; white-space: normal; }
@@ -349,10 +345,24 @@ code, .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; 
 
 a.btn { text-decoration: none; }
 a.chip { text-decoration: none; }
+.page { display: contents; }
+.page-held { visibility: hidden; height: 0; overflow: hidden; }
 .top { gap: 10px; flex-wrap: nowrap; }
 .top > .chip { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
-.top > .meter, .top > .btn, .top > .seg2 { flex-shrink: 0; }
+.top .meter, .top .btn, .top .seg2 { flex-shrink: 0; }
+/* the meter, the emergency stop and the theme stay together at the right edge, whatever wraps before them */
+.top > .tools { display: flex; align-items: center; justify-content: flex-end; gap: inherit; margin-left: auto; }
 .top .ttl { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+/* beside the sidebar every chip does not always fit in one row: wrap rather than cut */
+@media (min-width: 901px) {
+  .top { flex-wrap: wrap; }
+  .top > .chip { flex-shrink: 0; overflow: visible; }
+  .top > .ttl { flex-shrink: 0; }
+  /* the meter keeps the room of its widest reading, so a late one rewraps nothing */
+  .top .meter { width: 360px; justify-content: flex-end; }
+  /* the bar is as high as its rows, 60px is one: the chat takes what is left, so its box for writing stays on screen */
+  .chat { height: calc(100vh - 130px - var(--top-h, 60px)); }
+}
 
 /* sources */
 .srcs { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
@@ -378,6 +388,7 @@ a.chip { text-decoration: none; }
 .cmd-argv code { background: var(--well); border-radius: 3px; padding: 0 4px; }
 .cmd-act { margin-top: 8px; }
 .cmds { scroll-margin-top: 72px; }  /* the jump to it keeps its heading in view */
+@media (min-width: 901px) { .cmds { scroll-margin-top: calc(var(--top-h, 60px) + 12px); } }  /* under a bar of rows */
 
 /* remember a decision, batch spec review */
 .remember { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 0.9em; }
@@ -406,11 +417,13 @@ pre.diff .del { color: var(--danger); }
   .top > .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
   .top .ttl { order: 1; flex: 1 1 calc(100% - 60px); min-width: 0; font-size: 22px; max-width: none; }
   .top .menu-btn { order: 0; }
-  .top > .btn-kill { order: 2; }
-  .top > .seg2 { order: 3; }
+  .top > .tools { display: contents; }
+  .top .btn-kill { order: 2; }
+  .top .seg2 { order: 3; }
   .top > .grow { display: none; }
-  .top > .chip, .top > .meter { order: 4; }
-  .top > .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
+  .top > .chip, .top .meter { order: 4; }
+  .top > .sandbox-warn { order: 5; }  /* after the bar's rows: it arrives late and must not move the stop button */
+  .top .meter { flex: 1 0 100%; }  /* its own row: a reading that arrives late moves nothing */
   .menu-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px; border: 2px solid var(--ink-hard); background: var(--panel); color: var(--text); padding: 0; }
   [data-theme="neon"] .menu-btn { border-color: #332C3F; }
   .hc { display: none; }
