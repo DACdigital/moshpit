@@ -3719,9 +3719,9 @@ class _Tools:
         self.m.watch_done(self.lv)
         return "Report saved for the PO. Stop now."
 
-    async def brief_amend(self, proposal_id: str, section: str, text: str) -> str:
+    async def brief_amend(self, source_id: str, section: str, text: str) -> str:
         self._lead_only()
-        return await self._flow().brief_amend(self.lv.project_id, self.lv.agent_id, proposal_id, section, text)
+        return await self._flow().brief_amend(self.lv.project_id, self.lv.agent_id, source_id, section, text)
 
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()

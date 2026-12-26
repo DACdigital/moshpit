@@ -8,11 +8,9 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
-
 from moshpit import audit, db, models
 from moshpit.gates import routing
-from moshpit.integrations.config import FILE, ConfigError
+from moshpit.integrations.config import FILE, ConfigError, parse
 from moshpit.privacy import scrub_paths
 from moshpit.safe_read import ReadError, read_text_safe
 
@@ -49,11 +47,12 @@ def read_config(data_dir: Path | str | None, project_id: str) -> HandoffConfig:
     if not data_dir or not (path := Path(data_dir) / FILE).exists():
         return HandoffConfig()
     try:
-        doc = yaml.safe_load(read_text_safe(path))
+        text = read_text_safe(path)
     except ReadError as e:
         raise ConfigError(str(e)) from None
     except Exception as e:
-        raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}: {e}") from e
+        raise ConfigError(f"{FILE} cannot be read: {type(e).__name__}") from e
+    doc = parse(text)
     proj = doc.get(project_id) if isinstance(doc, dict) else None
     val = proj.get(KEY) if isinstance(proj, dict) else None
     if val is None:
@@ -66,14 +65,14 @@ def read_config(data_dir: Path | str | None, project_id: str) -> HandoffConfig:
     d = HandoffConfig()
     enabled, model = val.get("enabled", d.enabled), val.get("model", d.model)
     if not isinstance(enabled, bool):
-        raise ConfigError(f"{where}.enabled must be true or false, not {enabled!r}")
+        raise ConfigError(f"{where}.enabled must be true or false")
     if not isinstance(model, str) or not model.strip():
         raise ConfigError(f"{where}.model must be a model name such as sonnet")
     nums = {}
     for k, low in (("merged_tasks", 1), ("context_tokens", 1), ("min_age_s", 0)):
         n = val.get(k, getattr(d, k))
         if isinstance(n, bool) or not isinstance(n, int) or n < low:
-            raise ConfigError(f"{where}.{k} must be a whole number of at least {low}, not {n!r}")
+            raise ConfigError(f"{where}.{k} must be a whole number of at least {low}")
         nums[k] = n
     set_age = nums["min_age_s"]
     nums["min_age_s"] = max(set_age, MIN_AGE_FLOOR_S)
