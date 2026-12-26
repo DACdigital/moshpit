@@ -345,8 +345,13 @@ def _owed(flow: "FlowService", c: sqlite3.Connection, p: dict, st: dict) -> dict
 
 
 def _lead_held(flow: "FlowService", c: sqlite3.Connection, p: dict) -> str | None:
-    """Why the lead is not reminded of the verdict for now, else None: a stop, a pause or a cut."""
+    """Why the lead is not reminded of the verdict for now, else None: a stop, a pause, a cut, or moshpit gave up on the
+    lead and no person has started it since."""
+    from moshpit.lead import silent_give_up_line  # not at import time: it imports this module
+
     pid = p["id"]
+    if gone := silent_give_up_line(c, pid):
+        return gone
     agent = c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' ORDER BY id",
                       (pid, p["lead_role"])).fetchone()
     if why := stops.blocked(c, pid, task_id=None, agent_id=agent["id"] if agent else "", lead=True, person=False,
