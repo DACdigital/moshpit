@@ -8,6 +8,8 @@ import re
 import pytest
 
 from moshpit import db
+from moshpit.events import EventBus
+from moshpit.gates import approvals
 from tests.test_ui_card_buttons import HOLD_FONT_LIMIT, SIZES, TITLE_FONT, wide_fallback
 from tests.test_ui_merge_result import served  # noqa: F401  (fixture)
 from tests.test_ui_sign_checks import browser  # noqa: F401  (fixture)
@@ -17,7 +19,8 @@ from tests.ui_routes import close_page
 PROJECT = rf"/v1/projects/{DEMO_ID}"
 # name: (the request, what the page draws from its answer)
 ABOVE = {"next": (rf"{PROJECT}/next$", 'section[aria-label="Your move"]'),
-         "overview": (r"/v1/overview$", ".sandbox-warn")}
+         "overview": (r"/v1/overview$", ".sandbox-warn"),
+         "inbox": (rf"{PROJECT}/inbox$", 'p.note[role="note"]')}
 ELSEWHERE = {"meter": r"/v1/usage/meter$", "commands": rf"{PROJECT}/commands$",
              "dispatcher": rf"{PROJECT}/build/dispatcher$", "advisor": rf"{PROJECT}/advisor$"}
 LATE = {name: re.compile(found[0]) for name, found in ABOVE.items()} | {n: re.compile(p) for n, p in ELSEWHERE.items()}
@@ -36,6 +39,16 @@ def _answer(name, route):
         route.fulfill(json={"seats": [{"seat": "default", "stale": True, "age_s": 4000}]})
     else:
         route.continue_()
+
+
+def _ask(tmp_path):
+    """An open business question: the page says above the passes whether the work waits for it."""
+    conn = db.connect(tmp_path / "db" / "m.db")
+    try:
+        approvals.raise_gate(conn, EventBus(), DEMO_ID, "question", "PO: colour?",
+                             payload={"question": "Which colour?", "blocking": False, "recommendation": "Blue"})
+    finally:
+        conn.close()
 
 
 def _drawn(page):
@@ -85,6 +98,7 @@ def _place(page):
 @pytest.mark.parametrize("last", ABOVE)
 def test_a_button_of_a_pass_does_not_move_when_late_data_arrives(browser, served, tmp_path, last, size):  # noqa: F811
     url, _ = served
+    _ask(tmp_path)
     page = browser.new_page(viewport=SIZES[size])
     try:
         held, released = _open_holding(page, url, LATE)

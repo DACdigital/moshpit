@@ -10,9 +10,16 @@ MAX_CHARS = 6000
 SKIP_PREFIXES = (".moshpit/", ".worktrees/", "docs/", ".github/")
 
 
-def _git(repo: str, *args: str) -> str:
-    r = subprocess.run(["git", "-C", repo, *no_programs(repo), *args], capture_output=True, text=True, env=host_env(repo))
-    return r.stdout if r.returncode == 0 else ""
+def _git(repo: str, *args: str) -> bytes:
+    """Git's output as bytes: text mode would turn a `\\r` in a file name into a newline."""
+    r = subprocess.run(["git", "-C", repo, *no_programs(repo), *args], capture_output=True, env=host_env(repo))
+    return r.stdout if r.returncode == 0 else b""
+
+
+def _shown(name: str) -> str:
+    """A file name as one line of the prompt: control, separator and direction characters are escaped, and so is
+    the backslash, so two different names never look the same."""
+    return "".join(c if c.isprintable() and c != "\\" else c.encode("unicode_escape").decode() for c in name)
 
 
 def _names(source: str) -> list[str]:
@@ -33,15 +40,18 @@ def _names(source: str) -> list[str]:
 
 def code_map(repo: str, ref: str, max_chars: int = MAX_CHARS) -> str:
     """One line per file; Python files list their public names. Cut at max_chars."""
-    files = [f for f in _git(repo, "ls-tree", "-r", "--name-only", ref).splitlines()
+    # -z: names come as they are, NUL-separated, so an accented name is not quoted and the skip prefixes match
+    names_out = _git(repo, "ls-tree", "-r", "-z", "--name-only", ref).decode("utf-8", "surrogateescape")
+    files = [f for f in names_out.split("\0")
              if f and not f.startswith(SKIP_PREFIXES)]
     lines = []
     for f in files:
+        shown = _shown(f)
         if f.endswith(".py") and not f.startswith("tests/") and "/tests/" not in f:
-            names = _names(_git(repo, "show", f"{ref}:{f}"))
-            lines.append(f"{f}: {'; '.join(names)}" if names else f)
+            names = _names(_git(repo, "show", f"{ref}:{f}").decode("utf-8", "replace"))
+            lines.append(f"{shown}: {'; '.join(names)}" if names else shown)
         else:
-            lines.append(f)
+            lines.append(shown)
     text: list[str] = []
     used = 0
     for line in lines:

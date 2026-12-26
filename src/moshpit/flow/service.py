@@ -62,6 +62,7 @@ PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 # background steps that bring Discovery something: while one is there, nothing is reported missing
 ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
+MOBILE_NOTE = "The mobile check passed, but it runs the task's own code. Look at the pages yourself."
 PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
@@ -1115,11 +1116,24 @@ class FlowService:
             parts += ["", extra]
         return "\n".join(parts)
 
+    def _unreadable_screens(self, c, pid: str, version: int) -> str | None:
+        """Why no designer can work on this version: it could save no screen into a list that cannot be read."""
+        try:
+            design.read_screens_strict(self.project(c, pid)["repo_path"], version)
+        except ReadError:
+            first = "reject the design approval in Approvals, then " if design.gated(c, pid, version) else ""
+            return (f"the list of screens, .moshpit/design/v{version}/screens.yaml, cannot be read: "
+                    f"{first}fix or remove that file and start again")
+        return None
+
     def design_start_refused(self, c, pid: str) -> str | None:
         """Why a start of the latest design version is refused, in words for the page. None: it is taken."""
         v = design.current_version(c, pid)
         if not v:
             return None
+        busy = self.get_mgr().role_busy(pid, "designer", or_idle=True)
+        if not busy and (why := self._unreadable_screens(c, pid, v)):
+            return why
         gated = design.gated(c, pid, v)
         if not design.read_screens(self.project(c, pid)["repo_path"], v):
             if gated:  # nothing to keep and no pin to put: the gate is the way out
@@ -1141,6 +1155,10 @@ class FlowService:
             v = design.current_version(c, pid)
             if v and self.get_mgr().role_ending(pid, "designer"):
                 raise GateError(409, "DESIGN_STARTED", "the designer's last run is just ending; try again in a moment")
+            # its own code: DESIGN_STARTED means "wait" to the autonomous flow, and this does not pass by itself
+            busy = self.get_mgr().role_busy(pid, "designer", or_idle=True)
+            if v and not busy and (why := self._unreadable_screens(c, pid, v)):
+                raise GateError(422, "UNSAFE_DESIGN_PATH", why)
             if why := self.design_start_refused(c, pid):
                 raise GateError(409, "DESIGN_STARTED", why)
             design._ensure_row(c, pid, v or 1)
@@ -1426,6 +1444,8 @@ class FlowService:
             cur = design.current_version(c, pid)
             if not cur:
                 raise GateError(409, "NO_DESIGN", "there is no design version yet")
+            if why := self._unreadable_screens(c, pid, cur):  # the new version is a copy of this one
+                raise GateError(422, "UNSAFE_DESIGN_PATH", why)
             open_c = design.list_comments(c, pid, cur, "open")
             if not open_c and not (note or "").strip():
                 raise GateError(422, "NO_FEEDBACK", "pin at least one open comment or give a note")
@@ -2662,7 +2682,8 @@ class FlowService:
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
             if merged.get("mobile_checked"):
-                payload["mobile_checked"] = True  # human_only: a mobile check pass is never the final approval
+                payload["mobile_checked"] = True  # human_only: a person's, or the lead's in an autonomous project
+                payload["note"] = MOBILE_NOTE
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
             if outside:  # the reviewer can miss these; the gate shows them
                 payload["outside_owns"] = outside
@@ -3090,7 +3111,7 @@ class FlowService:
             "ORDER BY rowid DESC LIMIT ?", (pid, tid, REOPEN_LIMIT - 1))]
         # a mobile check or an unchecked commit is not computed again here: the refused gate says whose the merge is
         lead_may = (same and load_policy(c, pid)[1] == "autonomous"
-                    and not approvals.human_only("merge", earlier[0]))
+                    and not approvals.human_only("merge", earlier[0], autonomous=True))
         if lead_may:
             if all(e.get("same_commit") for e in earlier):  # only gates raised again say this
                 self._later(self.review_step_failed, pid, tid, "MERGE_REOPENED", "the merge gate was raised again "
@@ -3106,6 +3127,9 @@ class FlowService:
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
         if deps:
             payload["dependency_files"] = deps
+        if lead_may and earlier[0].get("mobile_checked"):  # it stays the lead's only while the project is autonomous
+            payload["mobile_checked"] = True
+            payload["note"] += f" {MOBILE_NOTE}"
         if outside:
             payload["outside_owns"] = outside
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
@@ -3491,6 +3515,7 @@ class FlowService:
         rows = [approvals.get(c, pid, r["id"]) for r in c.execute(
             "SELECT id FROM approval WHERE project_id = ? AND gate IN ('question','proposal')"
             " ORDER BY status != 'open', rowid DESC LIMIT 200", (pid,))]
+        approvals.mark_gone(c, pid, rows)
         return {"questions": [a for a in rows if a["gate"] == "question"],
                 "proposals": [a for a in rows if a["gate"] == "proposal"],
                 "decisions": self.decisions_view(c, pid, p["repo_path"]),
