@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 
 from moshpit import commands, seat
-from moshpit.flow import (autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
+from moshpit.flow import (acceptance, autopilot, buildstart, design, discovery, discovery_next, forge_flow, github_main, plan, retry,
                           stall)
 from moshpit.gates import approvals, routing
 from moshpit.gates.errors import GateError
@@ -237,6 +237,14 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         if proposals:
             return act("approve", f"Decide {_plural(len(proposals), 'proposal', 'proposals')}",
                        proposals[0]["title"], "inbox", "Decide", len(proposals))
+        if held := acceptance.held_merge(conn, pid):
+            item = held["item"]
+            a, w = act("stuck", f"Merge waits: the PO agent failed on {item}",
+                       f"The PO agent did not write the acceptance scenarios of {item} after {held['tries']} tries. "
+                       f"Last error: {held['error']}. {', '.join(held['tasks'])} cannot merge without them.",
+                       "home", "Open")
+            a["acceptance_item"] = item
+            return a, w
         if auto:
             screen = "home" if phase == "build" else phase
             out = phase == "build" and autopilot.specs_rejected_out(conn, pid)

@@ -364,8 +364,7 @@ def merge_wait(conn, project: dict, task: dict) -> str | None:
                            (project["id"], s["test_task_id"])).fetchone()
         if row and row["status"] == "cancelled":
             return (f"the test task {s['test_task_id']} of {item} was cancelled, so the acceptance tests will not be "
-                    f"written. Waive the acceptance of {item} (POST /v1/projects/{project['id']}/acceptance/items/"
-                    f"{item}/waive with a note) or ask for new tests")
+                    f"written. A person can merge without the check (on the home page) or ask for new tests")
         if row and row["status"] != "done":
             return f"acceptance tests not written yet (task {s['test_task_id']} is {row['status']})"
     return None
@@ -628,6 +627,27 @@ def latest_row(conn, pid: str, item: str):
     """The newest audit row of the scenarios of an item."""
     return conn.execute("SELECT action, detail FROM audit_event WHERE project_id = ? AND object_type = 'scenarios'"
                         " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, item)).fetchone()
+
+
+def given_up(conn, pid: str, item: str) -> tuple[int, str] | None:
+    """(tries, last error) when moshpit stopped starting the po-agent on this item, else None."""
+    row = latest_row(conn, pid, item)
+    d = json.loads(row["detail"] or "{}") if row else {}
+    if row and row["action"] == PO_GAVE_UP:
+        return d["restarts"], "it saved no scenarios"
+    return (d.get("tries", 3), d.get("why") or d["code"]) if d.get("gave_up") else None
+
+
+def held_merge(conn, pid: str) -> dict | None:
+    """The first item whose builders wait in review for scenarios that nothing is writing: the home card."""
+    for item in stalled(conn, pid):
+        why = given_up(conn, pid, item)
+        exempt = get_set(conn, pid, item)["exempt"]
+        tasks = [r["id"] for r in conn.execute(OPEN_BUILDER + " AND status = 'review' ORDER BY id", (pid, item))
+                 if r["id"] not in exempt]
+        if why and tasks:
+            return {"item": item, "tasks": tasks, "tries": why[0], "error": why[1][:160]}
+    return None
 
 
 def _not_written_why(conn, pid: str, item: str) -> str | None:
