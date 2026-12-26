@@ -24,7 +24,8 @@ STOPPED = "Nothing starts until you start the lead."
 
 
 @pytest.fixture
-def server(tmp_path, repo, monkeypatch):
+def server(tmp_path, repo, monkeypatch, short_stop_grace):  # the fake worker ignores the interrupt: with the real
+    # wait, stopping the app takes longer than serve() waits, and the server outlives the test
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
     from moshpit.api import create_app

@@ -27,6 +27,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
 from moshpit.worktree import review_key
+from moshpit.marks import unmark
 from moshpit.privacy import error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
@@ -254,7 +255,7 @@ class FlowService:
         kills = stops.decided(getattr(self.get_mgr(), "kills", 0))
         self._loop = asyncio.get_running_loop()
         with audit.approved(None, None):  # work started while a decision is carried out begins without its decider
-            t = stops.dated_task(coro, kills)
+            t = audit.lasting_task(lambda: stops.dated_task(coro, kills))
         if step:  # a kept step names its project first, too
             name = f"{step[0]} {step[1][0]}"
         if name:
@@ -503,13 +504,13 @@ class FlowService:
         run = await self._start(pid, "fetcher", self.fetch_prompt(p, items))
         return {"started": True, "run_id": run["id"], "pending": [s_["id"] for s_ in items]}
 
-    async def start_discovery(self, pid: str, text: str) -> dict:
+    async def start_discovery(self, pid: str, text: str, person: bool = False) -> dict:
         """The wizard's first message: fetch the pending sources first, then start the analyst and the architect,
         so they read the sources before they ask. Without pending sources, Discovery starts at once."""
         with self.conn() as c:
             p = self.project(c, pid)
         if not sources.pending(p["repo_path"]):
-            return await self.discovery_message(pid, text)
+            return await self.discovery_message(pid, text, person=person)
         fetch = await self.fetch_sources(pid)
 
         async def later():
@@ -518,7 +519,7 @@ class FlowService:
                 end = loop.time() + self.fetch_wait_s
                 while (pid, fetch["run_id"]) in self.get_mgr().live and loop.time() < end:
                     await asyncio.sleep(self.poll_s)
-            await self.discovery_message(pid, text)
+            await self.discovery_message(pid, text, person=person)
 
         self._bg(later(), "start discovery after fetching sources", pid)
         return {"started": [], "fetching": fetch, "run_ids": {}}
@@ -602,7 +603,8 @@ class FlowService:
     async def discovery_message(self, pid: str, text: str, to: str | None = None,
                                 replaces: str | None = None, *, person: bool = False) -> dict:
         """A human chat message for the analyst, the architect or both. The first message starts their runs.
-        `replaces` is the chat item this one is sent again for: its "not delivered" marks move here."""
+        `replaces` is the chat item this one is sent again for: its "not delivered" marks move here.
+        `person`: it comes from moshpit's own pages, not from a program."""
         if to not in (None, "both", *discovery.DOC_OF_ROLE):
             raise GateError(422, "BAD_RECIPIENT", "to must be analyst, architect or both")
         roles = list(discovery.DOC_OF_ROLE) if to in (None, "both") else [to]
@@ -633,7 +635,7 @@ class FlowService:
         first = next(iter(run_ids.values()))
         with self.conn() as c:
             self._human_event(c, pid, first, id=mid, roles=roles, text=text, to=to or "both",
-                              **({"replaces": replaces} if replaces else {}))
+                              **({"replaces": replaces} if replaces else {}), **({"person": True} if person else {}))
             audit.record(c, pid, "sent discovery message", "run", first,
                          {"chars": len(text), "to": to or "both"}, actor_id=self.actor)
             c.commit()
@@ -843,7 +845,7 @@ class FlowService:
             live = mgr.lead_runs(pid)
             if not live:
                 with self.conn() as c:
-                    prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + text
+                    prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + unmark(text)
                 try:
                     run = await mgr.start_lead(pid, prompt)
                     if run["status"] == "failed":  # such as an expired login: written as a run, nothing is raised
@@ -1060,9 +1062,16 @@ class FlowService:
                              {"note": (a.get("decision_note") or "")[:2000], "approval": a["id"]}, actor_id=self.actor)
         discovery.set_state(c, p, self.bus, stage="working", ba_ready=False, architect_ready=False,
                             ba_challenged=False, architect_challenged=False, verdict=None)
-        who = self._who(a, "The human")
-        self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who, a.get("decider_kind") == "human")
+        if autopilot.AUTOPILOT and p["autonomy"] == "autonomous" and autopilot.rejected_out(c, p["id"]):
+            self._later(self._stop_rounds, p["id"])  # no new round: moshpit says why and waits for a person
+        else:
+            who = self._who(a, "The human")
+            self._later(self._reject_notice, a["project_id"], a.get("decision_note"), who, a.get("decider_kind") == "human")
         return {"discovery": "back to working"}
+
+    async def _stop_rounds(self, pid: str) -> None:
+        with self.conn() as c:
+            autopilot.discovery_gate(self, c, pid)
 
     # Design ----------------------------------------------------------------------------------
 

@@ -201,10 +201,26 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
             return act("answer", f"Answer {_plural(len(qs), f'{who} question', f'{who} questions')}",
                        "The crew is waiting for your answer.", "questions", "Answer", len(qs))
-        rest = [a for a in open_ap if a not in qs]
+        # business questions and proposals are answered in the inbox; the Approvals screen lists neither
+        asked = sorted((a for a in open_ap if a["gate"] == "question"), key=lambda a: not a["payload"].get("blocking"))
+        rest = [a for a in open_ap if a not in qs and a["gate"] not in ("question", "proposal")]
+
+        def answer_in_inbox():
+            roles = {role_of.get(a["agent_id"]) for a in asked}
+            who = roles.pop() if len(roles) == 1 and None not in roles else "agent"
+            text = asked[0]["payload"].get("question") or asked[0]["title"]
+            return act("answer", f"Answer {_plural(len(asked), f'{who} question', f'{who} questions')}",
+                       str(text)[:300], "inbox", "Answer", len(asked))
+
+        if asked and (asked[0]["payload"].get("blocking") or not rest):
+            return answer_in_inbox()
         if rest:
             return act("approve", f"Check {_plural(len(rest), 'backstage pass', 'backstage passes')}",
                        "Approvals are waiting for your decision.", "approvals", "Check", len(rest))
+        proposals = [a for a in open_ap if a["gate"] == "proposal"]
+        if proposals:
+            return act("approve", f"Decide {_plural(len(proposals), 'proposal', 'proposals')}",
+                       proposals[0]["title"], "inbox", "Decide", len(proposals))
         if auto:
             screen = "home" if phase == "build" else phase
             # Build stays after its planning step: once there is work, the card is about the work again
@@ -300,6 +316,11 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             if retry.review_step_stuck(conn, pid, s["id"]):  # only the review step's cause has a retry
                 a["retry_task"] = s["id"]
             return a, w
+        if p["autonomy"] == "autonomous" and (n := conn.execute(
+                "SELECT COUNT(*) FROM approval WHERE project_id = ? AND status = 'open' AND gate = 'spec' AND"
+                " mode = 'lead'", (pid,)).fetchone()[0]):
+            return act("wait", f"The lead is deciding {_plural(n, 'spec', 'specs')}",
+                       "You will see a card here if it needs you.", "home", "Open", n, "agents")
         if busy and not running + queued:
             return act("wait", "Nothing for you. moshpit is running " + ", ".join(f"the {k} for {t}" for t, k in checking)
                        + ".", "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
@@ -307,6 +328,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
+            # supervised now, after the lead's last reject: the crew got no note
+            if autopilot.rejected_out(conn, pid) and (why := _gave_up(conn, pid, phase)):
+                return act("stuck", "moshpit stopped trying", why, "discovery", "Open")
             n = discovery_next.for_project(conn, p, mgr)
             if n["actor"] == "human":
                 return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")

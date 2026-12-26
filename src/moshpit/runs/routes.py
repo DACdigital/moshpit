@@ -216,7 +216,7 @@ async def queued_messages(pid: str, rid: str, request: Request):
 @router.post("/projects/{pid}/runs/{rid}/redirect", status_code=202)
 async def redirect(pid: str, rid: str, body: Message, request: Request):
     """Interrupt the current turn, keep the run, and send the message as the next turn."""
-    res = await _mgr(request).redirect(pid, rid, body.text)
+    res = await _mgr(request).redirect(pid, rid, body.text, person=True)
     return {"run_id": rid, "accepted": True, **res}
 
 
