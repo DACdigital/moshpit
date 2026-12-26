@@ -34,8 +34,9 @@ def test_there_is_no_mirror_yet(env):
     assert push.mirror_source(env.project) is None
 
 
-def test_the_main_push_refuses_with_a_valid_config_and_reaches_no_remote(env):
-    env.configure()
+@pytest.mark.parametrize("branches", [["main"], ["main", "task/*"]], ids=str)
+def test_the_main_push_refuses_with_a_valid_config_and_reaches_no_remote(env, branches):
+    env.configure(branches=branches)
     before = run_git(env.bare, "rev-parse", "main")
     sha = env.commit()
     out = env.run(sha)
@@ -54,6 +55,13 @@ def test_the_main_push_checks_the_gate_before_any_git_call(env, no_git):
 def test_without_a_push_config_the_main_push_stays_off(env):
     assert env.run(env.commit())["outcome"] == "off"
     assert env.actions() == []
+
+
+@pytest.mark.parametrize("branches", [["task/*"], ["release"], [], None], ids=str)
+def test_a_main_push_nobody_asked_for_is_not_tried(env, no_git, branches):
+    env.configure(branches=branches)  # a push section for the task branches alone, for example
+    assert env.run("0" * 40) == {"outcome": "off"}
+    assert env.actions() == [] and env.bus.events == []
 
 
 def test_the_merge_completes_locally_with_a_push_config(build_flow, tmp_path, data_dir):
