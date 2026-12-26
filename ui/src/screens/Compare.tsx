@@ -121,7 +121,7 @@ export default function Compare() {
               </tbody>
             </table>
             </div>
-            <p className="sub">Median task time counts every agent who worked on a task; Done counts the assigned agent.</p>
+            <p className="sub">Done counts the tasks assigned to each agent; Median task time counts the done tasks each agent worked on.</p>
           </>
         )}
       </Guard>

@@ -164,7 +164,18 @@ def test_the_message_box_stays_in_place_when_an_empty_chat_loads_on_a_phone(brow
     page = browser.new_page(viewport={"width": width, "height": 900})
     try:
         held = []
-        page.route(MESSAGES, held.append)
+        state = {"answering": False}
+
+        def answer(route):
+            # the screen loads once more about 250 ms after mount (the live effect in useAsync), so a chat request
+            # can arrive after the drain below; one held forever leaves the chat loading. Once the empty chat should
+            # load, every request is answered, the held ones and the later ones alike.
+            if state["answering"]:
+                route.fulfill(json={"items": [], "pending_questions": []})
+            else:
+                held.append(route)
+
+        page.route(MESSAGES, answer)
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         page.locator(CHAT).get_by_role("status").wait_for()
         box = page.get_by_label("Message")
@@ -174,6 +185,7 @@ def test_the_message_box_stays_in_place_when_an_empty_chat_loads_on_a_phone(brow
 
         before = place()
         until(lambda: held, "the chat request is held", pump=pump(page))
+        state["answering"] = True
         while held:
             held.pop(0).fulfill(json={"items": [], "pending_questions": []})
         page.get_by_text(EMPTY_CHAT).wait_for()
