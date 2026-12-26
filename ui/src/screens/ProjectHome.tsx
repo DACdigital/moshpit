@@ -10,6 +10,7 @@ import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
 import { CommandsCard, ToCommands } from './Commands'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
+import { FindingsList } from './Findings'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
 
@@ -207,6 +208,8 @@ export default function ProjectHome() {
       <h2 className="sec">The crew <small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
       <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
       {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
+
+      <FindingsList pid={pid} tick={tick} />
 
       <DispatchCard pid={pid} tick={tick} />
 

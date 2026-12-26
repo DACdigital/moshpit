@@ -262,7 +262,14 @@ export type RoleUsage = {
   roles: { role: string; models: string[]; runs: number; calls: number; input: number; output: number; cache_read: number; cache_write: number; avg_context: number; max_context: number; share: number }[]
 }
 
+export type Finding = {
+  id: string; task_id: string; fact: string; checked: string; files: string[]; created_at: string
+  state: 'active' | 'not merged' | 'stale' | 'not checked' | 'dropped'; reason: string | null; dropped_by: string | null
+}
+
 export const api = {
+  findings: (pid: string) => get<{ on: boolean; findings: Finding[]; total: number }>(`${P(pid)}/findings`),
+  dropFinding: (pid: string, id: string, reason: string) => post<{ id: string }>(`${P(pid)}/findings/${id}/drop`, { reason }),
   health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
   overview: () => get<Overview>('/v1/overview'),
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
