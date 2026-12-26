@@ -135,7 +135,7 @@ def test_discovery_chat_runs_both_agents_and_keeps_history(flow):
     firsts = {role: t for role, t in flow.script.calls}
     assert "Build a doc search." in firsts["analyst"] and "Build a doc search." in firsts["architect"]
     assert "Question bank for project type 'generic'" in firsts["analyst"] and "goal and request" in firsts["analyst"]
-    assert "existing systems" in firsts["architect"] and "goal and request" not in firsts["architect"]
+    assert "existing systems" in firsts["architect"] and "What exactly was asked for" not in firsts["architect"]  # the analyst's question
     # a message to one agent only goes to that agent's live run
     r2 = flow.ok(flow.post("/discovery/messages", {"text": "Developers.", "to": "analyst"}), 202)
     assert r2["started"] == [] and r2["run_ids"] == {"analyst": r["run_ids"]["analyst"]}
@@ -505,9 +505,11 @@ def test_the_designer_is_told_what_to_save_for_a_product_without_screens(design_
     f.ok(f.post("/design/start"), 201)
     f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     prompt = next(t for role, t in f.script.calls if role == "designer")
-    for part in ("no user interface", "terminal transcript", "the command, its output and its error cases", "<pre>",
-                 "pre-wrap", "overflow-wrap: anywhere", "&lt;", "one phone screen"):
+    for part in ("no user interface", "save ONE page in total", "not one page per command", "terminal transcript",
+                 "all commands or calls, their normal output and their error texts", "the calls and the answers", "<pre>",
+                 "pre-wrap", "overflow-wrap: anywhere", "&lt;", "main cases first"):
         assert part in prompt, part
+    assert "one page per command or interaction" not in prompt
     res = f.ok(f.post("/design/approve"), 201)  # a transcript page goes through the gate like a screen
     f.ok(f.decide(res["approval"]["id"]))
     assert f.phase()["build"] == "active"
