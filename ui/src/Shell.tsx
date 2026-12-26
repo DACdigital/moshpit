@@ -187,6 +187,7 @@ export default function Shell() {
     ['design', 'image', 'Design', 'Album art'],
     ['crew', 'users', 'Crew', 'The band'],
     ['compare', 'compare', 'Compare', 'Side by side'],
+    ['time', 'activity', 'Time', 'Stage time'],
     ['roadmap', 'list', 'Roadmap', 'The setlist order'],
     ['outcomes', 'play', 'Outcomes', 'The live show'],
     ['runs', 'activity', 'Runs', 'Sets'],
@@ -273,6 +274,7 @@ export default function Shell() {
           {d?.config_error && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.config_error}</div></div>}
           {d?.gates_uncommitted && <div className="errbox" role="alert" style={{ margin: '12px 16px 0' }}><Icon name="alert" /><div>{d.gates_uncommitted}</div></div>}
           {d?.push_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.push_note}</div>}
+          {d?.model_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.model_note}</div>}
           {d?.review_note && <div className="note" role="note" style={{ margin: '12px 16px 0' }}>{d.review_note}</div>}
           <main className="content">
             {held && <Loading text="Loading the project" />}

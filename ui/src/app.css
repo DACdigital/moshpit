@@ -209,6 +209,12 @@ table.t td.num, table.t th.num { text-align: right; font-variant-numeric: tabula
 table.t tr.epic td { background: var(--panel-hi); font-weight: 700; }
 table.t tfoot td { font-weight: 700; border-top: 2px solid var(--seam-soft); }
 table.cmp td .rl { white-space: nowrap; }
+/* a wide table scrolls in its own box, and the name stays beside the figures */
+.cmp-box { overflow-x: auto; }
+table.cmp th:first-child, table.cmp td:first-child { position: sticky; left: 0; z-index: 1; background: var(--page); }
+table.cmp .who { width: min(220px, 40vw); }
+table.cmp .whom { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+table.cmp .whom b { min-width: 0; overflow-wrap: anywhere; }
 table.cmp td.best { color: var(--acid); font-weight: 700; }
 table.cmp td.best .i { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 .prio { display: inline-block; padding: 2px 6px; border-radius: 3px; font: 700 11px/1 var(--cond); letter-spacing: .1em; text-transform: uppercase; border: 1.5px solid currentColor; }
@@ -486,13 +492,20 @@ pre.diff .del { color: var(--danger); }
 .outcome-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; min-height: 44px; text-decoration: none; color: inherit; }
 .outcome-row .t { margin: 0; }
 .totals { display: inline-flex; gap: 4px; }
-.totals .tick { min-width: 28px; text-align: center; border-radius: 4px; padding: 2px 6px; font-weight: 700; }
+.totals .tick { width: auto; height: auto; min-width: 28px; text-align: center; border-radius: 4px; padding: 2px 6px; font-weight: 700; }
 .warn-note { border-color: var(--amber); color: var(--amber); }
 .gwt { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 6px 0; }
 .gwt dt { font-weight: 700; color: var(--text-2); }
 .gwt dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .scenario .shot { display: block; width: 100%; max-width: 640px; height: auto; border-radius: 4px; margin: 8px 0; }
-.scenario.fail { border-left: 4px solid var(--danger); }
-.scenario.pass { border-left: 4px solid var(--acid); }
+/* the status has a prefix: a bare `pass` is the approval pass, a two-column grid */
+.scenario.s-fail { border-left: 4px solid var(--danger); }
+.scenario.s-pass { border-left: 4px solid var(--acid); }
+.scenario .t { min-width: 0; overflow-wrap: anywhere; }
 .fail-msg { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--danger); font-size: 0.85em; margin: 6px 0; }
 details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; }
+
+/* time statistics: three tables, one under the other */
+.timeview { display: grid; gap: 18px; }
+.timeview td.num { white-space: nowrap; }
+.timeview table.t td.inner { padding-left: 24px; }

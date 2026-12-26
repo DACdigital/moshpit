@@ -6,6 +6,7 @@ through scripts/test.sh. What a user sees is the report lines and the exit code.
 
 import dataclasses
 import os
+import re
 import shutil
 import signal
 import stat
@@ -180,6 +181,165 @@ def test_over_the_mutant_cap_the_rest_is_named_and_the_run_is_not_a_pass(repo, c
     assert len(lines_of(out, "not checked (cap of 2 mutants)")) == 1
     assert "INCOMPLETE" in out and "PASS" not in out
     assert "need a look by hand" in out and "CI does not" not in out  # CI runs this check itself
+
+
+def test_the_parts_take_each_guard_once_and_one_survivor_makes_its_part_red(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+
+    first, second = check(repo, capsys, "--part", "1/2"), check(repo, capsys, "--part", "2/2")
+
+    assert first[0] == 0 and [ln.split()[2] for ln in lines_of(first[1], "caught")] == ["src/calc.py:2"], first[1]
+    assert not lines_of(first[1], "SURVIVED"), first[1]
+    assert second[0] == 1 and [ln.split()[2] for ln in lines_of(second[1], "SURVIVED")] == ["src/calc.py:8"], second[1]
+    assert not lines_of(second[1], "caught"), second[1]
+
+
+SKIPPED = '\n\n@pytest.mark.skip(reason="not here")\ndef test_later():\n    pass\n'
+
+
+def settled(out):
+    """The progress lines as (what was settled, tests run), their form checked."""
+    found = [ln for ln in out.splitlines() if ln.startswith("settled: ")]
+    rows = [re.fullmatch(r"settled: (.+), \d+ s, (\d+) tests", ln) for ln in found]
+    assert all(rows), found
+    return [(m[1], int(m[2])) for m in rows]
+
+
+def test_each_guard_gets_one_line_with_its_tests_as_soon_as_it_is_settled(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV + SKIPPED})
+
+    code, out = check(repo, capsys)
+
+    # caught: the first test fails. survived: the changed tests, then the file; a skipped test did not run
+    assert code == 1 and settled(out) == [("caught src/calc.py:2", 1), ("SURVIVED src/calc.py:8", 4)], out
+    lines = out.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith("settled: "):  # right after the report line of the same guard
+            word, where = ln.split(",")[0].removeprefix("settled: ").rsplit(" ", 1)
+            assert lines[i - 1].startswith(f"guard-mutation: {word} {where} "), out
+    assert lines[-1].startswith("guard-mutation: FAIL ")
+
+
+@pytest.mark.parametrize("extra, word", [(("--max-mutants", "1"), "not checked (cap of 1 mutants)"),
+                                         (("--max-seconds", "0"), "not checked (time cap)")], ids=["cap", "time"])
+def test_a_guard_that_was_not_run_gets_a_line_with_no_tests(repo, capsys, extra, word):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+
+    _, out = check(repo, capsys, *extra)
+
+    assert settled(out)[-1] == (f"{word} src/calc.py:8", 0), out
+
+
+# hangs, after saying so, only while the guard is gone: the unchanged copy runs this test too, earlier
+HANGS_WITHOUT_THE_GUARD = (
+    "import os\nimport threading\nfrom pathlib import Path\n\nimport loop\n\n\n"
+    "def test_negative():\n    if 'raise' not in Path(loop.__file__).read_text():\n"
+    "        Path({pid!r}).write_text(str(os.getpid()))\n        threading.Event().wait()\n"
+)
+
+
+def test_a_killed_run_has_already_written_the_guards_it_settled(repo, tmp_path):
+    pid = tmp_path / "pid"
+    test_calc = "import pytest\nfrom calc import div\n\n\ndef test_zero():\n    with pytest.raises(ValueError):\n        div(1, 0)\n"
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_calc.py": test_calc,
+                  "src/loop.py": COUNT_DOWN, "tests/test_loop.py": HANGS_WITHOUT_THE_GUARD.format(pid=str(pid))})
+    log = tmp_path / "log"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    with log.open("wb") as out:  # a file, as in CI: not flushed means not written
+        tool = subprocess.Popen(
+            [sys.executable, "-m", "tools.guard_mutation", "--repo", str(repo), "--base", "main"], env=env,
+            cwd=REAL_TEST_SH.parent.parent, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        until(lambda: pid.exists() and pid.read_text(), "the run without the second guard has started")
+
+        tool.kill()
+        tool.wait(timeout=30)
+
+        assert [what for what, _ in settled(log.read_text())] == ["caught src/calc.py:2"], log.read_text()
+    finally:
+        if tool.poll() is None:
+            tool.kill()
+        if pid.exists() and pid.read_text() and alive(int(pid.read_text())):
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("value", ["0/2", "3/2", "1", "a/b", "1/0"])
+def test_a_part_that_does_not_exist_is_an_error_and_not_a_pass(repo, capsys, value):
+    commit(repo, {"src/calc.py": ONE_GUARD})
+
+    code, out = check(repo, capsys, "--part", value)
+
+    assert code == 2 and "PASS" not in out, out
+
+
+NESTED = (
+    "class Ledger:\n"                                   # 1
+    "    def _check(self, n):\n"                        # 2
+    "        if n < 0:\n"                               # 3
+    "            raise ValueError\n"                    # 4
+    "\n"
+    "    def _add(self, n):\n"
+    "        self._check(n)\n"
+    "\n"
+    "    def post(self, n):\n"
+    "        self._add(n)\n"
+    "\n"
+    "    def other(self):\n"
+    "        pass\n"
+)
+
+
+def test_a_private_function_is_named_with_those_that_lead_to_it():
+    assert guard_mutation.names_near(NESTED, 3) == {"Ledger", "_check", "_add", "post"}
+
+
+def test_a_dunder_method_is_named_by_its_class_alone():
+    source = "class Ledger:\n    def __init__(self, n):\n        assert n\n"
+
+    assert guard_mutation.names_near(source, 3) == {"Ledger"}
+
+
+FILES = {"both": "Ledger().post(1)", "none": "reposted()", "often": "post(); post()", "once": "post()", "spare": "x",
+         "zlate": "post()"}
+
+
+@pytest.mark.parametrize(("cap", "names", "expected"), [
+    (3, {"post", "Ledger"}, ["both", "often", "once"]),
+    (3, {"Ledger"}, ["both", "none", "often"]),
+    (6, {"reposted"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (7, {"reposted"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (3, {"nowhere"}, ["both", "none", "often", "once", "spare", "zlate"]),
+    (3, set(), ["both", "none", "often", "once", "spare", "zlate"]),
+], ids=["ranked and cut", "few name it: filled up to the cap", "as many as the cap", "fewer than the cap",
+        "no file mentions any", "no name"])
+def test_only_a_wide_list_is_cut_and_those_that_mention_the_guard_come_first(monkeypatch, cap, names, expected):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
+
+    assert guard_mutation.narrow(sorted(FILES), names, FILES.__getitem__) == expected
+
+
+@pytest.mark.parametrize(("cap", "exempt", "word", "code"), [
+    (1, False, "not checked (files left out)", 3),
+    (1, True, "exempt", 0),
+    (2, False, "SURVIVED", 1),
+], ids=["cut", "cut and exempt", "every file ran"])
+def test_a_guard_is_not_called_survived_while_files_were_left_out(repo, capsys, monkeypatch, cap, exempt, word, code):
+    monkeypatch.setattr(guard_mutation, "FAR_CAP", cap)
+    idle = "from calc import div\n\n\ndef test_{0}():\n    assert div(4, 2) == 2\n"
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_one.py": idle.format("one"),
+                  "tests/test_two.py": idle.format("two")})
+    run_git(repo, "branch", "-f", "main", "HEAD")  # the tests are not the branch's own
+    run_git(repo, "rm", "-q", "tests/test_calc.py")
+    commit(repo, {"src/calc.py": ONE_GUARD.replace('"b is zero"', '"zero"')})
+    body = 'guard-mutation exempt: src/calc.py: if b == 0: raise ValueError("zero"): reason' if exempt else None
+
+    got, out = check(repo, capsys, body=body)
+
+    line, = lines_of(out, word)
+    assert got == code and ("1 of the 2 further test files" in line) is (word.startswith("not")), out
+    if word.startswith("not"):
+        assert "name that test in the exemption line" in line
+        assert "guard-mutation exempt: <file>: <guard text>: <reason>" in lines_of(out, "INCOMPLETE")[0]
 
 
 def test_without_time_left_nothing_runs_and_every_guard_is_named(repo, capsys):
@@ -374,7 +534,7 @@ def test_a_guard_added_to_a_moved_file_is_the_only_one_reported(tmp_path, capsys
     code, out = check(r, capsys)
 
     assert code == 1, out
-    (named,) = [ln for ln in out.splitlines() if " src/sums.py:" in ln]
+    (named,) = [ln for ln in out.splitlines() if ln.startswith("guard-mutation: ") and " src/sums.py:" in ln]
     assert " src/sums.py:8 " in named, out
 
 

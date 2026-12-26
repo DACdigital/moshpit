@@ -56,6 +56,7 @@ export function CrewCard({ a, d, onOpen }: { a: Agent; d: ProjectDetail; onOpen?
           <span>{a.runs_on?.startsWith('local:') ? `local: ${a.runs_on.slice(6)}/${localModel(a.model ?? role?.model)}` : 'Claude seat'}</span>
         </div>
         {stale && <div className="ln">No process is behind its run. Stop the run to clear this.</div>}
+        {a.silent && <div className="ln">running, {a.silent}</div>}
         {!stale && a.step && a.step !== 'idle' && st && <div className="ln">{a.step}</div>}
         {a.status === 'paused' && (a.step ?? '').startsWith(RESTART_STEP) && <ResumeButton a={a} pid={d.id} />}
       </div>

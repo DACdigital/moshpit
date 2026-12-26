@@ -1,7 +1,7 @@
 name: guard-mutation
 
 # Review input, not a required check: each guard a PR adds under src/ is removed, and a test must fail without it.
-# The report is in the job summary. See tools/guard_mutation.py.
+# The report is in the job summaries. See tools/guard_mutation.py.
 
 on:
   pull_request:
@@ -15,9 +15,15 @@ permissions:
   pull-requests: read
 
 jobs:
-  guard-mutation:
+  pick:
+    # Counts the guards, so that nothing is installed without one, and says into how many parts they are split.
+    name: guard-mutation pick
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 5
+    outputs:
+      count: ${{ steps.guards.outputs.count }}
+      of: ${{ steps.guards.outputs.of }}
+      parts: ${{ steps.guards.outputs.parts }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -28,23 +34,37 @@ jobs:
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          count="$(python3 -m tools.guard_mutation --base "origin/$BASE_REF" --count | tail -n 1)"
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-          if [ "$count" = 0 ]; then
+          python3 -m tools.guard_mutation --base "origin/$BASE_REF" --pick > "$RUNNER_TEMP/pick.txt"
+          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/pick.txt"
+          if grep -qx 'count=0' "$RUNNER_TEMP/pick.txt"; then
             printf '## Guard mutation\n\nNo guard added under `src/`.\n' | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+
+  part:
+    # Every Nth guard. The result of the workflow is the `guard-mutation` job below.
+    name: guard-mutation part ${{ matrix.part }}
+    needs: pick
+    if: needs.pick.outputs.count != '0'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 3  # the required jobs share the runners
+      matrix:
+        part: ${{ fromJSON(needs.pick.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-        if: steps.guards.outputs.count != '0'
         with:
           version: "0.11.17"
       - name: Install Python from pyproject
-        if: steps.guards.outputs.count != '0'
         run: uv python install
       - name: Install dependencies
-        if: steps.guards.outputs.count != '0'
         run: uv sync --locked
       - name: Sandbox tools for the project-command tests (bubblewrap, and passt for pasta)
-        if: steps.guards.outputs.count != '0'
         # The tests run with CI=true: a missing tool fails them. Same step as in tests.yml.
         run: |
           sudo apt-get update
@@ -58,47 +78,97 @@ jobs:
           bwrap --version
           bwrap --new-session --die-with-parent --unshare-user --unshare-net --unshare-pid --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- unshare --user --map-root-user --mount --pid --fork true
       - name: Git identity for tests that commit
-        if: steps.guards.outputs.count != '0'
         run: |
           git config --global user.name "moshpit ci"
           git config --global user.email "ci@example.invalid"
           git config --global init.defaultBranch main
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: steps.guards.outputs.count != '0'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
       - name: Build the UI (typecheck and bundle, used by the layout tests)
-        if: steps.guards.outputs.count != '0'
         working-directory: ui
         run: |
           npm ci
           npm run build
       - name: Cache the Playwright browser (keyed on the locked dependencies, which pin the Playwright version)
-        if: steps.guards.outputs.count != '0'
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
       - name: Install Chromium for Playwright tests
-        if: steps.guards.outputs.count != '0'
-        run: uv run playwright install --with-deps chromium
+        run: |
+          uv run playwright install chromium
+          # The test session moves HOME (tests/git_isolation.py), so the tests are told where Playwright's browser is.
+          # Without one the browser tests skip and catch nothing: start it once here.
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+          uv run python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); print(b.version); b.close(); p.stop()"
       - name: Guard mutation
-        if: steps.guards.outputs.count != '0'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ needs.pick.outputs.of }}
         run: |
+          set -o pipefail  # the tool's exit code, not tee's
           status=0
-          uv run python -m tools.guard_mutation --base "origin/$BASE_REF" --pr "$PR_NUMBER" \
-            --max-mutants 50 --max-seconds 1500 > "$RUNNER_TEMP/guard.txt" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/guard.txt"
+          # -u and tee: each line is in the log as soon as it is written, so a cancelled or cut part shows how far it got
+          uv run python -u -m tools.guard_mutation --base "origin/$BASE_REF" --pr "$PR_NUMBER" \
+            --part "$PART/$PARTS" --max-mutants 50 --max-seconds 1500 2>&1 | tee "$RUNNER_TEMP/guard.txt" || status=$?
           {
-            printf '## Guard mutation\n\n```\n'
+            printf '## Guard mutation, part %s of %s\n\n```\n' "$PART" "$PARTS"
             grep '^guard-mutation' "$RUNNER_TEMP/guard.txt" || echo "no report: see the job log"
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" = 0 ] && ! grep -q '^guard-mutation: PASS' "$RUNNER_TEMP/guard.txt"; then status=1; fi
           exit "$status"
+      - name: Keep this part's report for the result job
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: guard-mutation-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/guard.txt
+          retention-days: 7  # a re-run of one red part, days later, still needs the others' reports
+          overwrite: true  # a re-run of this part replaces it
+
+  guard-mutation:
+    # Red for a survived or not-checked guard in any part, and for a part or a pick that did not run to its end.
+    needs: [pick, part]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.pick.outputs.of != '' && needs.pick.outputs.of != '0'
+        with:
+          pattern: guard-mutation-part-*
+          path: reports
+      - name: Every part passed
+        if: always()
+        env:
+          PICK: ${{ needs.pick.result }}
+          COUNT: ${{ needs.pick.outputs.count }}
+          OF: ${{ needs.pick.outputs.of }}
+          PARTS: ${{ needs.part.result }}
+        run: |
+          echo "pick: $PICK, guards: $COUNT, parts: $PARTS" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$PICK" = success
+          bad=0
+          for k in $(seq "$OF"); do
+            report="reports/guard-mutation-part-$k/guard.txt"
+            if [ ! -f "$report" ]; then
+              echo "part $k: no report (cancelled, timed out or stopped before it ran the check)" | tee -a "$GITHUB_STEP_SUMMARY"
+            elif ! grep -q '^guard-mutation: PASS' "$report"; then
+              last="$(grep '^guard-mutation' "$report" | tail -n 1 || true)"
+              echo "part $k: ${last:-no PASS line}" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              continue
+            fi
+            bad=1
+          done
+          test "$bad" = 0
+          test "$COUNT" = 0 || test "$PARTS" = success

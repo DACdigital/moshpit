@@ -66,7 +66,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -96,7 +96,7 @@ export interface Role {
 }
 export interface Agent {
   id: string; role_id: string; stage_name: string; def_status: string; avatar: { seed?: number } & AvatarParts
-  status: string; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
+  status: string; silent?: string | null; step?: string | null; task_id?: string | null; started_at?: string | null; ended_at?: string | null; model?: string | null; runs_on?: string; worker?: string | null
 }
 export interface AgentDetail {
   id: string; stage_name: string; status: string; role: { id: string; name: string; purpose: string }
@@ -122,7 +122,7 @@ export interface ProjectDetail {
   stopped?: string | null
   id: string; name: string; repo_path: string; current_phase: string; autonomy: Autonomy; share?: number
   max_parallel_agents: number; phases: { id: string; name: string; position: number; roles: string[]; outputs: string[]; exit_gate?: string }[]
-  seat_owner?: { id: string; name: string }; seat_waiting?: string | null; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; remote_token?: boolean; gates_uncommitted?: string | null; push_note?: string | null; lfs_note?: string | null; review_note?: string | null
+  seat_owner?: { id: string; name: string }; seat_waiting?: string | null; seats?: Record<SeatName, SeatHolder>; config_error?: string | null; remote_token?: boolean; gates_uncommitted?: string | null; push_note?: string | null; model_note?: string | null; lfs_note?: string | null; review_note?: string | null
   roles: Role[]; agents: Agent[]; gate_rules: GateRule[]; rule_sets: { id: string }[]; lead_role?: string; default_gate_mode?: string
 }
 export interface CompareRow {
@@ -131,6 +131,19 @@ export interface CompareRow {
   stuck: number; cost_usd: number; cost_per_done_usd: number | null; median_run_min: number | null
 }
 export interface Compare { role: string; roles: string[]; agents: CompareRow[] }
+export type TimePeriod = '24h' | '7d' | '30d' | 'all'
+export interface TimeFigures {
+  kinds: Record<string, number>; by_work: Record<string, number>; run_seconds: number; agent_seconds: number
+  tasks_done: number; median_task_seconds: number | null
+}
+export interface TimeStats {
+  running: number; roles: string[]; crew: TimeFigures
+  agents: (TimeFigures & {
+    agent_id: string; name: string | null; role_id: string | null; reviewed_tasks: number
+    review_rounds: number | null; first_pass: number | null; tokens_in: number | null; tokens_out: number | null
+  })[]
+  previous: { crew: TimeFigures } | null
+}
 export interface Task { id: string; title: string; status: string; agent_id?: string | null; role_id?: string | null; phase_id: string }
 
 export interface Approval {
@@ -196,7 +209,7 @@ export interface AdvisorState {
 export interface AdvisorReport { read: Record<string, string>; checklist: Record<string, string>; summary: string; proposals: number; at: string; agent_id: string }
 export interface AuditEvent { id: number; ts: string; actor_type: string; actor_id: string; action: string; object_type: string; object_id: string; detail: Record<string, any> }
 
-export interface RunSummary { id: string; agent_id: string; status: string; state?: string; mode?: string; context_used?: number | null; context_tokens?: number | null; context_window?: number | null; context_label?: string | null; context_age_s?: number | null; started_at?: string; ended_at?: string | null; position?: number; exit_reason?: string | null; calls?: number; tokens_in?: number; tokens_out?: number; avg_context?: number; max_context?: number; tokens_per_s?: number | null }
+export interface RunSummary { id: string; agent_id: string; status: string; state?: string; silent?: string | null; mode?: string; context_used?: number | null; context_tokens?: number | null; context_window?: number | null; context_label?: string | null; context_age_s?: number | null; started_at?: string; ended_at?: string | null; position?: number; exit_reason?: string | null; calls?: number; tokens_in?: number; tokens_out?: number; avg_context?: number; max_context?: number; tokens_per_s?: number | null }
 export interface RunEvent { seq: number; ts: string; kind: string; payload: Record<string, any>; run_id?: string; project_id?: string }
 export interface RunDetail extends RunSummary { events: RunEvent[]; cost_estimate_usd_micro?: number; context_peak?: number | null; context_peak_tokens?: number | null; context_peak_label?: string | null }
 
@@ -309,6 +322,7 @@ export const api = {
   audit: (pid: string, cursor?: number | null, limit = 100) =>
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
+  time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
   usageRoles: (pid: string, since?: string) => get<RoleUsage>(`${P(pid)}/usage/roles${q({ since })}`),

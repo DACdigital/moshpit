@@ -43,12 +43,14 @@ from moshpit.runs.manager import RunError, RunManager
 from moshpit.runs.routes import install as install_run_routes
 from moshpit.sync import ProjectExists, gates_note, sync_project
 from moshpit.integrations import config as integrations_config
+from moshpit.lead import silent_give_up_line
 from moshpit.integrations import push as push_mod
 from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
 from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
+from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
 from moshpit.workers.claude import sandbox_status, stage_wrapper
@@ -157,6 +159,19 @@ def _push_note(project: dict, data_dir: Path | str | None, pid: str) -> str | No
     return push_mod.PUSH_NOTE if has_push and push_mod.mirror_source(project) is None else None
 
 
+def _model_note(data_dir: Path | str | None, pid: str) -> str | None:
+    """The local model endpoints with a wrong setting, for the project page. None for a broken integrations.yaml:
+    `config_error` shows that."""
+    try:
+        problems = [e.problem for e in models.endpoints(data_dir, pid).values() if e.problem]
+    except ConfigError:
+        return None
+    if not problems:
+        return None
+    text = "; ".join(problems)
+    return f"{text[0].upper()}{text[1:]}. Fix integrations.yaml; other endpoints work."
+
+
 LFS_NOTE = "This project uses git-lfs, and moshpit does not push such a project: push it yourself."
 
 
@@ -187,6 +202,7 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
     p["gates_uncommitted"] = gates_note(conn, pid, p.pop("gates_uncommitted", 0) or 0)
     p["push_note"] = _push_note(p, data_dir, pid)
     p["lfs_note"] = _lfs_note(p)
+    p["model_note"] = _model_note(data_dir, pid)
     p["seats"] = seats.view(conn, data_dir, pid)  # the four project seats, always present
     p["agents"] = [_with_model(_row(r, ("setup", "avatar")), p["roles"]) for r in q("agent", "id")]
     if runs is not None:
@@ -194,9 +210,13 @@ def project_detail(conn: sqlite3.Connection, pid: str, data_dir: Path | str | No
         for a in p["agents"]:
             if a["id"] in stale and a["status"] in ("starting", "running", "waiting"):
                 a["status"] = "stale"
+        silent = dict(runs.silent_runs(pid).values())
+        for a in p["agents"]:
+            if a["id"] in silent:
+                a["silent"] = silent[a["id"]]
     p["rule_sets"] = [{k: r[k] for k in r.keys() if k != "body"} for r in q("rule_set", "id")]  # prompt text
     p["gate_rules"] = [dict(r) for r in q("gate_rule", "level, gate")]
-    p["stopped"] = stops.line(conn, pid)
+    p["stopped"] = stops.line(conn, pid) or silent_give_up_line(conn, pid)
     return p
 
 
@@ -282,7 +302,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     "phases": nxt["phases"], "progress": nxt["progress"], "pending_approvals": pending,
                     "agents_running": sum(1 for (pid, _) in mgr.live if pid == p["id"]),
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
-                    "stopped": mgr.stopped_line(p["id"])})
+                    "stopped": mgr.stopped_line(p["id"]) or silent_give_up_line(conn, p["id"])})
     q = mgr.overview_queue()
     return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
@@ -347,6 +367,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(command_router)
     app.include_router(prompt_router)
     install_compare_routes(app)
+    install_time_routes(app)
     install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)
