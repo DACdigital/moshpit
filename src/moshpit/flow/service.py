@@ -2340,7 +2340,8 @@ class FlowService:
             db.begin_write(c)  # two code tasks may find the same fault at once: one send-back
             if tasks.get(c, pid, tid)["status"] != "review":
                 return "unchanged"
-            out = tasks.apply_transition(c, pid, tid, "building", actor_type="moshpit", actor_id="moshpit",
+            out = tasks.apply_transition(c, pid, tid, "building", actor_type="agent" if by else "moshpit",
+                                         actor_id=by or "moshpit",  # the lead begins a new round: see `reviewed`
                                          note="sent back to the builder", via="checks")
             if tests_back:
                 audit.record(c, pid, retry.TESTS_BACK, "task", tid, {"reason": tests_back},
