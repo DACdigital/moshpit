@@ -233,11 +233,18 @@ def test_only_the_local_ui_may_call(api, path, proposed, method, url, headers, c
 def test_only_the_operator_routes_adopt_set_or_remove_a_command():
     """Neither the control MCP nor the worker MCP has a way in: no other module calls the store writers."""
     src = Path(commands.__file__).parent
-    uses = re.compile(r"\bcommands\.(adopt|set|remove)\b|from moshpit\.commands import[^\n]*\b(adopt|set|remove)\b"
+    writers = "adopt|set|remove|allow_unasked|keep_asking|ask_each_time"
+    uses = re.compile(rf"\bcommands\.({writers})\b|from moshpit\.commands import[^\n]*\b({writers})\b"
                       r"|(INTO|UPDATE|FROM)\s+project_command\b")
     found = {str(f.relative_to(src)) for f in src.rglob("*.py")
              if f.name != "commands.py" and uses.search(f.read_text())}
     assert found == {"command_routes.py"}
+
+
+@pytest.mark.parametrize("path, body", [("unasked", {"line": "x"}), ("asking", {"line": "x"}), ("ask-each-time", None)])
+def test_only_the_operator_page_changes_who_is_asked(api, proposed, path, body):
+    r = api.post(f"/v1/projects/p/commands/{path}", json=body)  # no browser headers, as from a program
+    assert r.status_code == 403
 
 
 # Run with python3 inside the sandbox: the request the UI would send, headers forged.
