@@ -4,9 +4,12 @@ Real pytest runs in a throwaway folder; what counts is the lines of their output
 
 import shlex
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
+
+from tests.failure_annotations import Annotations, escape, escape_property
 
 pytest_plugins = ["pytester"]
 
@@ -163,6 +166,21 @@ def test_under_xdist_each_failure_is_written_once_on_its_own_line(pytester, on_a
 
     assert len(commands(result)) == 1
     assert commands(result)[0].startswith("::error file=test_it.py,line=1,")
+
+
+@pytest.mark.parametrize(("write", "written"), [(escape, "a%25 %0D%0A :,"), (escape_property, "a%25 %0D%0A %3A%2C")],
+                         ids=["message", "property"])
+def test_line_ends_and_separators_are_written_as_codes(write, written):
+    assert write("a% \r\n :,") == written
+
+
+def test_a_failure_with_an_empty_message_is_still_named():
+    annotations = Annotations()
+
+    annotations.pytest_runtest_logreport(SimpleNamespace(failed=True, nodeid="t.py::t", location=("t.py", 0, "t"),
+                                                         longrepr=""))
+
+    assert list(annotations.failed.values()) == ["::error file=t.py,line=1,title=t.py%3A%3At::"]
 
 
 @pytest.mark.parametrize("job", ["pytest-part", "git-matrix-part"])

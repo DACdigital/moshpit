@@ -2,7 +2,7 @@
 
 Load it with `-p tests.failure_annotations`. A failed setup, call, teardown or collection counts; a test is named
 once, and one run (one CI job) names LIMIT tests at most. The lines are written at the end of the run, each at the
-start of a line; under xdist only the controller writes. A run that is killed writes none."""
+start of a line; under xdist the controller's lines are the ones in the log. A run that is killed writes none."""
 
 import os
 
@@ -10,7 +10,7 @@ LIMIT = 10
 
 
 def pytest_configure(config):
-    if os.environ.get("GITHUB_ACTIONS") == "true" and not hasattr(config, "workerinput"):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
         config.pluginmanager.register(Annotations(), "failure-annotation-writer")
 
 
