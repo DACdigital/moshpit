@@ -169,7 +169,19 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     def goes_on(screen):
         return act("wait", "moshpit goes on", "It takes the next step by itself.", screen, "Open", waiting_on="agents")
 
+    def moshpits(step, role, screen):
+        """The step is moshpit's: it goes on, or says why it does not."""
+        why = autopilot.held(conn, pid, step) or (mgr and mgr.flow and mgr.flow.step_error.get(pid))
+        if not why and mgr and mgr.role_busy(pid, role, or_idle=True) and not mgr.role_busy(pid, role):
+            why = f"The {role} waits for a message."
+        question = autopilot.open_question(conn, pid, role)
+        if question and question[0] == "lead" and why == question[1]:
+            return act("wait", "The lead is deciding", why, screen, "Open", waiting_on="agents")
+        return act("stuck", "moshpit waits for you", why, screen, "Open") if why else goes_on(screen)
+
     def planned():
+        if auto:  # as the autonomous flow counts it: a roadmap without a task is no plan
+            return autopilot.planned(conn, pid)
         return conn.execute("SELECT 1 FROM roadmap_item WHERE project_id = ? UNION ALL"
                             " SELECT 1 FROM task WHERE project_id = ? LIMIT 1", (pid, pid)).fetchone() is not None
 
@@ -193,7 +205,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             g = gates[0]
             screen = "design" if g["payload"].get("phase_id") == "design" else "discovery"
             title = discovery.GATE_TITLE if screen == "discovery" else "Approve the design"
-            return act("sign", title, g["title"] + " is waiting for your decision.", screen, "Review", 1)
+            why = g["payload"].get("lead_rounds") and g["payload"].get("human_reason")  # the lead's rejects made it yours
+            return act("sign", title, g["title"] + " is waiting for your decision" + (f": {why}." if why else "."),
+                       screen, "Review", 1)
         qs = [a for a in open_ap if a["gate"] == "stuck" and routing.is_crew_question(a["gate"], a["payload"])]
         if qs:
             roles = {role_of.get(a["agent_id"]) for a in qs}
@@ -236,13 +250,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        "The analyst and the architect start when you send the first message.", "discovery", "Start")
         if phase == "design" and not busy:
             if auto and _design_is_moshpits(conn, pid, versions):
-                why = autopilot.held(conn, pid, "design") or (mgr and mgr.flow and mgr.flow.step_error.get(pid))
-                if not why and mgr and mgr.role_busy(pid, "designer", or_idle=True) and not mgr.role_busy(pid, "designer"):
-                    why = "The designer waits for a message."
-                question = autopilot.open_question(conn, pid, "designer")
-                if question and question[0] == "lead" and why == question[1]:
-                    return act("wait", "The lead is deciding", why, "design", "Open", waiting_on="agents")
-                return act("stuck", "moshpit waits for you", why, "design", "Open") if why else goes_on("design")
+                return moshpits("design", "designer", "design")
             if versions and design.read_screens(p["repo_path"], versions):
                 return act("review_design", f"Review design v{versions}", "Pin comments, ask for changes or approve.",
                            "design", "Review")
@@ -259,7 +267,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("setup", "Build cannot check its work yet", setup, "home", "Open")
         if phase == "build" and not busy and not planned():
             if auto:
-                return goes_on("home")
+                return moshpits("planning", "planner", "home")
             return act("plan", "Start planning", "The planner turns the brief and the design into a roadmap.", "home", "Plan")
         if drafts:  # a draft spec holds tasks back and nothing asks a person to approve it
             d = max(drafts, key=lambda x: x["blocked"])
@@ -311,6 +319,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", f"Nothing for you. {_plural(busy, 'agent is', 'agents are')} on it.",
                        "You will see a card here when the crew needs you.", "home", "Open", busy, "agents")
         if phase == "discovery" and st["stage"] in ("working", "challenge", "verdict"):
+            # supervised now, after the lead's last reject: the crew got no note
+            if autopilot.rejected_out(conn, pid) and (why := _gave_up(conn, pid, phase)):
+                return act("stuck", "moshpit stopped trying", why, "discovery", "Open")
             n = discovery_next.for_project(conn, p, mgr)
             if n["actor"] == "human":
                 return act("idle", n["text"], "Open the Discovery screen to send it back or sign.", "discovery", "Open")

@@ -462,6 +462,7 @@ class _Live:
     handle: RunHandle | None = None
     driver: asyncio.Task | None = None
     done: bool = False
+    said: str = ""  # the summary of its done call: a designer's is the reason of a failed try
     notes_retry: bool | None = None  # set when the team notes had a wrong form: True while one more send is open
     note_path: str | None = None
     team_notes: tuple[str, list[str]] = ("", [])  # the block for the run that takes over, and its ids
@@ -2395,11 +2396,13 @@ class RunManager:
         if live.paused:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
+        if live.role_id == "architect" and self.flow:
+            self.flow.on_architect_turn_end(live.project_id)
         if live.done:
             await self.close(live)
-            self._design_turn_over(live, uncut, failed, asking)
+            self._flow_turn_over(live, uncut, failed, asking)
             return
-        held = live.cut_by_person and live.role_id == "designer"
+        held = live.cut_by_person and live.role_id in ("designer", "planner")
         if held:  # a fresh run would not know of the cut: no handoff before a person goes on
             live.handoff_wanted = False
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
@@ -2418,7 +2421,7 @@ class RunManager:
             else:
                 live.handoff_wanted = False
                 self._event(live, None, "error", {"kind": "handoff", "message": "no handoff note written"})
-                self._design_turn_over(live, settled, failed)  # no fresh run will come: the turn is judged
+                self._flow_turn_over(live, settled, failed)  # no fresh run will come: the turn is judged
             return
         if live.role_id == "planner" and self.flow is not None and not live.lead:
             try:  # what was kept for the planner reaches this run before it may end
@@ -2456,7 +2459,7 @@ class RunManager:
             live.gate_tasks.add(t)
             t.add_done_callback(live.gate_tasks.discard)
             return
-        self._design_turn_over(live, settled, failed)
+        self._flow_turn_over(live, settled, failed)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
             self._set_agent(live.project_id, live.agent_id, status="waiting", step="idle")
 
@@ -2472,10 +2475,13 @@ class RunManager:
                          actor_type="moshpit", actor_id="moshpit")
             c.commit()
 
-    def _design_turn_over(self, live: _Live, settled: bool, failed: bool, asking: bool = False) -> None:
+    def _flow_turn_over(self, live: _Live, settled: bool, failed: bool, asking: bool = False) -> None:
         """`asking`: the run is done with its question still open."""
         if settled and live.role_id == "designer" and self.flow:
-            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking)
+            self.flow.on_design_turn_end(live.project_id, live.run_id, failed=failed, asking=asking, said=live.said)
+        elif settled and live.role_id == "planner" and self.flow and not live.wrote_plan:
+            if self.flow.on_planner_turn_end(live.project_id, live.run_id, failed=failed, asking=asking):
+                self._ended_without_plan(live)
 
     def _count_failed_run(self, pid: str, agent_id: str, run_id: str, reason: str) -> None:
         """Tell the flow about a run that crashed or did not start. Never raises: ending the run matters more."""
@@ -2494,7 +2500,7 @@ class RunManager:
                 self._event(live, None, "system", {"event": "done_no_turn_end", "after_s": self.done_grace})
                 uncut, asking = live.uncut, live.asking
                 await self.close(live)
-                self._design_turn_over(live, uncut, False, asking)  # not even the interrupt may bring a turn end
+                self._flow_turn_over(live, uncut, False, asking)  # not even the interrupt may bring a turn end
         t = asyncio.create_task(watch())
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)
@@ -3505,11 +3511,12 @@ class _Tools:
         return " ".join(out)
 
     async def propose(self, kind: str, title: str, why: str, effect_goal: str, effect_cost: str, effect_risk: str,
-                      changes: str, confidence: str) -> str:
+                      changes: str, confidence: str, cost_change: str | None = None,
+                      touches: list | None = None) -> str:
         if self.lv.role_id != "advisor":
             raise PermissionError("only the advisor proposes")
         a = self._flow().propose(self.lv.project_id, self.lv.agent_id, self.lv.run_id, kind, title, why, effect_goal,
-                                 effect_cost, effect_risk, changes, confidence)
+                                 effect_cost, effect_risk, changes, confidence, cost_change, touches)
         if "known" in a:
             d = a["known"]
             return (f"Not recorded: already decided in {d['id']} ({d['kind']}): {d['answer']}. "
@@ -3679,7 +3686,7 @@ class _Tools:
             raise ValueError("the advisor ends with moshpit_advisor_report (what you read and the checklist)")
         if lv.notes_retry is not None:
             return await self._second_send(findings)
-        lv.done = True
+        lv.done, lv.said = True, summary
         self.m.watch_done(lv)
         self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits})
         if not lv.task_id:
@@ -3791,12 +3798,14 @@ class _Tools:
         self.m.watch_done(self.lv)
         return out
 
-    async def decide(self, approval_id: str, decision: str, reason: str) -> str:
+    async def decide(self, approval_id: str, decision: str, reason: str, inside_scope: bool | None = None,
+                     to_person: bool = False) -> str:
         if decision not in ("approve", "reject"):
             raise ValueError("decision must be approve or reject")
         self._lead_only()
         out = await self.m.gate.decide(approval_id, decision, reason, self.lv.agent_id,
-                                       project_id=self.lv.project_id)
+                                       project_id=self.lv.project_id, inside_scope=inside_scope,
+                                       to_person=to_person)
         return json.dumps(out)
 
     async def escalate(self, approval_id: str, recommendation: str) -> str:
