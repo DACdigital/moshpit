@@ -45,8 +45,9 @@ def stress() -> list:
     return [ten, hub, *waiting, *others]
 
 
-def seed(db_path: Path, data_dir: Path, phases: list[tuple[str, list]] | None = None) -> None:
-    """Replace the demo roadmap with `phases` (name, rows)."""
+def seed(db_path: Path, data_dir: Path, phases: list[tuple[str, list]] | None = None,
+         repo: Path | None = None) -> None:
+    """Replace the demo roadmap with `phases` (name, rows), in `repo`'s roadmap.yaml too: a move rewrites that file."""
     phases = phases or [("Take a ticket by e-mail", DONE), ("Answer from one page", OPEN)]
     conn = db.connect(db_path)
     for table in ("milestone", "roadmap_item", "task", "spec", "approval", "scenario_set"):
@@ -92,5 +93,12 @@ def seed(db_path: Path, data_dir: Path, phases: list[tuple[str, list]] | None = 
                     run.mkdir(parents=True, exist_ok=True)
                     (run / "result.json").write_text(json.dumps(
                         {"outcome": "pass", "ran_at": "t", "message": "", "task_id": "x"}))
+    if repo:
+        doc = {"milestones": [{"id": m["id"], "name": m["name"], "items": [
+            {"id": i["id"], "title": i["title"]} for i in conn.execute(
+                "SELECT id, title FROM roadmap_item WHERE project_id = ? AND milestone_id = ? ORDER BY position", (DEMO_ID, m["id"]))]}
+            for m in conn.execute("SELECT id, name FROM milestone WHERE project_id = ? ORDER BY position", (DEMO_ID,)).fetchall()]}
+        (repo / ".moshpit").mkdir(exist_ok=True)
+        (repo / ".moshpit/roadmap.yaml").write_text(json.dumps(doc))
     conn.commit()
     conn.close()

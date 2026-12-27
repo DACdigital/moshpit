@@ -27,7 +27,7 @@ def site(tmp_path, phases=None):
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
     with serve(app) as base:
-        seed(path, Path(app.state.runs.data_dir), phases)
+        seed(path, Path(app.state.runs.data_dir), phases, tmp_path / "repo")
         yield f"{base}/#/p/{DEMO_ID}/roadmap"
 
 
@@ -73,3 +73,31 @@ def test_a_done_milestone_keeps_its_functionalities_closed_until_asked(open_at, 
     page.get_by_text("Spam filter", exact=True).wait_for()
     page.get_by_role("button", name="Hide 4 functionalities").click()
     page.get_by_text("Spam filter", exact=True).wait_for(state="detached")
+
+
+def test_the_page_says_where_the_order_of_the_tasks_is_changed(open_at):
+    page = open_at(390)
+    link = page.get_by_role("link", name="Change what comes next in Order")
+    assert link.get_attribute("href").endswith("/roadmap/order")
+
+
+def test_a_functionality_with_tasks_has_no_move_buttons(open_at):
+    page = open_at(1280)
+    assert page.get_by_role("button", name="Move ").count() == 0
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_functionality_without_tasks_is_moved_with_an_optional_reason(browser, tmp_path, open_at, width):  # noqa: F811
+    rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], []), ("Export", ["Do it"], [], []), ("Import", ["Do it"], [], [])]
+    with site(tmp_path, [("Later work", rows)]) as address:
+        page = open_at(width, address)
+        assert page.get_by_role("button", name="Move Has a task up").count() == 0
+        assert page.get_by_role("button", name="Move Import down").is_disabled()
+        for name, reason in (("Import", ""), ("Export", "Users ask for it")):
+            page.get_by_role("button", name=f"Move {name} up").click()
+            page.get_by_label(f"Why move {name}? (optional)").fill(reason)
+            page.get_by_role("button", name="Record and move").click()
+            page.get_by_role("status").filter(has_text="Recorded as").wait_for()
+            page.wait_for_function("(n) => [...document.querySelectorAll('.tl-card h3')].map((h) => h.textContent)[1] === n", arg=name)
+        assert not page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+        page.close()
