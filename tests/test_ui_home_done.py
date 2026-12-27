@@ -161,6 +161,18 @@ def test_a_command_to_review_stays_outside_the_closed_line(browser, served):  # 
     close_page(page)
 
 
+def test_a_finding_stays_outside_the_closed_line(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    e.conn.execute("INSERT INTO team_finding (project_id, id, task_id, run_id, agent_id, fact, checked, files, created_at)"
+                   " VALUES ('demo', 'F-1', 'T-1', 'r', 'a', 'a fact', 'ran it', '[]', '2026-01-01T00:00:00+00:00')")
+    e.conn.commit()
+    page = open_home(browser, base)
+    page.locator("summary", has_text="Crew and settings").wait_for()
+    page.get_by_role("region", name="Finding F-1").wait_for()
+    close_page(page)
+
+
 def test_while_work_is_open_the_crew_is_on_the_page_as_before(browser, served):  # noqa: F811
     base, e, _app = served  # noqa: F811
     finish(e)
