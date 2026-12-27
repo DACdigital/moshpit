@@ -195,13 +195,21 @@ def items_to_check(conn, pid: str) -> list[str]:
                   key=lambda i: all(t["status"] != "review" for t in open_by_item[i]))
 
 
+# approved items with merged code: theirs are the tests that every later merge check runs
+_MERGED_ITEMS = ("SELECT s.item_id FROM scenario_set s WHERE s.project_id = ? AND s.status = 'approved' AND EXISTS"
+                 " (SELECT 1 FROM task t WHERE t.project_id = s.project_id AND t.item_id = s.item_id AND t.status = 'done'"
+                 " AND COALESCE(t.role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')) ORDER BY s.item_id")
+
+
 def command_wait(conn, project: dict) -> str | None:
     """What is missing before the acceptance tests that wait for a run can run, else None (also when the test command
     itself is missing: that has a card of its own)."""
     pid = project["id"]
     if not settings(project)["on"]:
         return None
-    if not items_to_check(conn, pid):
+    earlier_due = (conn.execute("SELECT 1 FROM task WHERE project_id = ? AND status = 'review'", (pid,)).fetchone()
+                   and conn.execute(_MERGED_ITEMS, (pid,)).fetchone())
+    if not items_to_check(conn, pid) and not earlier_due:
         return None
     test = commands.get(conn, pid, "test")
     if test is None or commands.get(conn, pid, "acceptance") is not None:
@@ -774,22 +782,29 @@ def earlier_items(conn, project: dict, task: dict, main_sha: str, own: dict | No
     """The specs (as `should_run` gives them) of the items whose acceptance tests are on main: the merge check of every
     code and test task runs them too, so later work cannot break them unseen. An item counts when its scenarios are
     approved, code of it was merged and `main_sha` holds its tests. `own`: what `should_run` gave for the task; its
-    item is not run a second time."""
+    item is not run a second time.
+    Refused when the tests of such an item are gone from main after its test task put them there: nothing would check
+    it."""
     st = settings(project)
     if not st["on"] or not (is_builder(task) or is_test_task(conn, project, task)):
         return []
     pid = project["id"]
     out = []
-    for r in conn.execute("SELECT s.item_id FROM scenario_set s WHERE s.project_id = ? AND s.status = 'approved' AND"
-                          " EXISTS (SELECT 1 FROM task t WHERE t.project_id = s.project_id AND t.item_id = s.item_id AND"
-                          " t.status = 'done' AND COALESCE(t.role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent'))"
-                          " ORDER BY s.item_id", (pid,)).fetchall():
+    for r in conn.execute(_MERGED_ITEMS, (pid,)).fetchall():
         item = r["item_id"]
         if own and item == own["item"]:
             continue
         s = get_set(conn, pid, item)
         held = gitsafe.run(project["repo_path"], "ls-tree", main_sha, "--", f"tests/acceptance/{item}", check=True)
-        if s and s["scenarios"] and held.stdout:  # a git that fails raises: it never reads as "no tests"
+        if not s or not s["scenarios"]:
+            continue
+        if not held.stdout:  # a git that fails raises above: it never reads as "no tests"
+            if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ? AND status = 'done'",
+                            (pid, s["test_task_id"])).fetchone():
+                raise GateError(409, "ACCEPTANCE_MISSING", f"the acceptance tests of {item} are not on "
+                                f"{project['main_branch']} any more (tests/acceptance/{item}/), so it cannot be "
+                                f"checked. Bring them back, or waive the acceptance of {item}.")
+        else:
             out.append({"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid,
                         "viewports": st["viewports"], "earlier": True})
     return out

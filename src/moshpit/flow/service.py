@@ -182,7 +182,7 @@ class _TestsJustMerged(Exception):
 
 def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     """`tests`: the unmerged test branch the check took in ({task, commit}); the builder must leave it alone."""
-    if tests and m["reason"] in ("tests_fail", "acceptance_fail", "earlier_fail"):
+    if tests and m["reason"] in ("tests_fail", "acceptance_fail"):  # the earlier items ran without them
         return (merge_check_message(m, main) + f" The check took in the acceptance tests of task {tests['task']}, which "
                 f"are not on {main} yet: do not merge task/{tests['task']} into your branch.")
     if m["reason"] == "conflict":

@@ -9,7 +9,7 @@ from moshpit.flow import acceptance, hygiene, service
 from tests.command_store import set_command
 from tests.conftest import run_git
 from tests.flow_env import builder, commit_in
-from tests.test_acceptance import S1, S2, to_scenario_gate
+from tests.test_acceptance import S1, S2, to_scenario_gate, waive
 from tests.test_policy_settings import UI
 
 # R-0 S1 holds for a real sum only; R-1's scenarios (1+2 and 0+0) also hold for a sum of absolute values
@@ -193,10 +193,12 @@ def test_a_file_the_project_tests_leave_is_gone_before_an_earlier_item_runs(two_
     assert (Path(f.c.app.state.runs.data_dir) / "earlier" / "demo" / "R-0" / "S1").is_dir()
 
 
-def test_a_folder_with_its_own_git_dir_left_in_the_tree_is_gone_too(two_items):
+@pytest.mark.parametrize("left", ["left", "tests/left"], ids=["in the tree", "ignored, in tests"])
+def test_a_folder_with_its_own_git_dir_left_in_the_tree_is_gone_too(two_items, left):
     f = two_items
-    body = 'os.system("git init -q left"); pathlib.Path("left/x").write_text("")'
-    commit_in(f.repo, {"test_ok.py": project_test(body), "tests/acceptance/R-0/test_add.py": R0_WANTS_NO.format("left")},
+    body = f'os.system("git init -q {left}"); pathlib.Path("{left}/x").write_text("")'
+    commit_in(f.repo, {".gitignore": ".worktrees/\n__pycache__/\ntests/left/\n", "test_ok.py": project_test(body),
+                       "tests/acceptance/R-0/test_add.py": R0_WANTS_NO.format(left)},
               "a test that leaves a repository")
     f.ok(merge_r1(f, KEEPS), 201)
 
@@ -267,7 +269,8 @@ def test_the_note_about_unmerged_tests_is_not_put_on_an_earlier_items_failure():
 @pytest.mark.parametrize("two_items", [{"auto_merge_request": True}], indirect=True)
 def test_a_task_of_no_item_waits_for_a_command_the_earlier_items_need(two_items):
     f = two_items
-    to_scenario_gate(f)  # plans T-1; its item's scenarios stay open
+    to_scenario_gate(f)  # plans T-1
+    f.ok(waive(f, {"note": "not needed here"}), 201)  # no card of its own for R-1
     with f.c.app.state.flow.conn() as c:
         set_command(c, "test", "python3 check.py")  # neither pytest nor unittest: nothing can run R-0's tests
         c.execute("UPDATE task SET item_id = NULL WHERE id = 'T-1'")
@@ -284,6 +287,8 @@ def test_a_task_of_no_item_waits_for_a_command_the_earlier_items_need(two_items)
     y.write_text(y.read_text().replace("test_command: python3 check.py", "test_command: python3 -m unittest"))
     f.git("commit", "-qam", "unittest")
     f.ok(f.post("/sync"))
+    f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'auto merge request waits'")) == 2
+            and not f.c.app.state.flow.background, "the sync's asking to end")
     [offer] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "test"]
     f.ok(f.post("/commands/adopt", {"name": "test", "sha256": offer["sha256"]}, headers=UI))
     f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == "T-1"], "the merge gate of T-1")

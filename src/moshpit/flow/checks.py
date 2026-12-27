@@ -245,7 +245,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                           "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
         broken, broken_log = [], ""
         for spec in (earlier or []) if data_dir else []:
-            for args in (("reset", "-q", "--hard", alone), ("clean", "-qfd"), ("clean", "-qfdx", "--", "tests")):
+            for args in (("reset", "-q", "--hard", alone), ("clean", "-qffd"), ("clean", "-qffdx", "--", "tests")):
                 r = git(*args, cwd=wt)
                 if r.returncode != 0:
                     return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
