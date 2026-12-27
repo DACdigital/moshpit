@@ -3,6 +3,7 @@ and a reopened one is used again. `gh`, the agents and the ssh in front of the s
 
 import pytest
 
+from moshpit import stops
 from moshpit.flow import forge_flow
 from tests.flow_env import noop
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
@@ -82,3 +83,17 @@ def test_a_builder_that_starts_again_takes_it_back_to_draft(app, on):  # noqa: F
         app.f.until(lambda: app.gh.prs[0]["draft"] is True, "GitHub has it")
     app.idle()
     assert undone(app.gh) == on and app.gh.prs[0]["draft"] is on
+
+
+@needs_sandbox
+def test_a_stop_during_the_way_back_to_draft_is_quiet(app, caplog):  # noqa: F811
+    app.flow.merge_on_github = True
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.idle()
+    with app.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'building'")
+        stops.stop_work(c, "demo", tid)
+        c.commit()
+    app.f.c.portal.call(app.flow.draft_again, "demo", tid)
+    assert undone(app.gh) == 0 and app.state(tid) == "pr_open"
