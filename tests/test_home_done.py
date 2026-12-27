@@ -121,6 +121,17 @@ def test_try_it_gives_the_accepted_command_with_a_port_its_address_and_the_folde
         "command": "npm run dev -- --port 8000", "address": "http://127.0.0.1:8000/app", "folder": str(repo)}
 
 
+def test_the_accepted_setup_command_is_the_first_line(conn, pid):
+    set_command(conn, "setup", "npm ci")
+    assert try_it(conn, pid, "npm run dev -- --port {port}")["command"] == "npm ci\nnpm run dev -- --port 8000"
+
+
+def test_a_setup_command_with_something_to_fill_in_leaves_try_it_out(conn, pid):
+    set_command(conn, "setup", "true")
+    conn.execute("UPDATE project_command SET argv = ? WHERE name = 'setup'", ('["install", "{item}"]',))
+    assert try_it(conn, pid, "serve {port}") is None
+
+
 def test_a_command_without_a_port_has_no_address(conn, pid, repo):
     mobile_url(repo, "http://127.0.0.1:{port}/")
     assert try_it(conn, pid, "python3 expenses.py 'my data.csv'") == {

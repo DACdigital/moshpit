@@ -220,17 +220,18 @@ export default function ProjectHome() {
         </Guard>
       </>}
 
-      <CommandsCard pid={pid} tick={tick} onListed={setListed} />
+      <CommandsCard pid={pid} tick={tick} onListed={setListed} fold={!!next?.done}>
+        <h2 className="sec">The crew <small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
+        <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
+        {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
 
-      <h2 className="sec">The crew <small>{detail.agents.length} agents</small><span className="grow" style={{ flex: 1 }} /><CrewLink pid={pid} /></h2>
-      <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
-      {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
+        {!next?.done && <FindingsList pid={pid} />}
 
-      <FindingsList pid={pid} />
+        <DispatchCard pid={pid} tick={tick} />
 
-      <DispatchCard pid={pid} tick={tick} />
-
-      <AdvisorCard pid={pid} tick={tick} />
+        <AdvisorCard pid={pid} tick={tick} />
+      </CommandsCard>
+      {next?.done && <FindingsList pid={pid} />}
     </>
   )
 }

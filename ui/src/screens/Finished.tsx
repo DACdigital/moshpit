@@ -32,12 +32,12 @@ function Try({ command, address, folder }: TryIt) {
   return (
     <section aria-label="Try it">
       <h2>Try it</h2>
+      <p className="how">Run it in <span className="mono">{folder}</span></p>
       <div className="try">
         <code>{command}</code>
         <button className="btn btn-line btn-sm" onClick={() => run.run(async () => { await copy(command); setCopied(true) })}>{copied ? 'Copied' : 'Copy'}</button>
       </div>
       {address && <p className="how">Then open <a href={address} target="_blank" rel="noreferrer">{address}</a></p>}
-      <p className="how">Run it in <span className="mono">{folder}</span></p>
       {run.error && <ErrorBox error={run.error} />}
     </section>
   )

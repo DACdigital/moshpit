@@ -38,14 +38,16 @@ def _signed(conn: sqlite3.Connection, pid: str) -> list[str]:
 
 
 def _try_it(conn: sqlite3.Connection, project: dict) -> dict | None:
-    """The start command a person accepted, to copy: moshpit starts nothing here. {port} gets PORT; a command with
-    anything else to fill in is not shown."""
+    """The setup command (when there is one) and the start command a person accepted, to copy: moshpit starts nothing
+    here. {port} of the start command gets PORT; with anything else to fill in nothing is shown."""
     argv = commands.get(conn, project["id"], "mobile_start")
     if not argv:
         return None
+    setup = commands.get(conn, project["id"], "setup")
     try:
         filled = commands.substitute(argv, {"port": str(PORT)})
+        first = [commands.substitute(setup, {})] if setup else []
     except commands.CommandError:
         return None
-    return {"command": shlex.join(filled), "address": mobilecheck.address(project, PORT) if filled != argv else None,
-            "folder": project["repo_path"]}
+    return {"command": "\n".join(shlex.join(line) for line in [*first, filled]),
+            "address": mobilecheck.address(project, PORT) if filled != argv else None, "folder": project["repo_path"]}

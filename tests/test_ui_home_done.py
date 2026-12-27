@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from moshpit import commands
 from moshpit.flow import po
 from tests.command_store import set_command
 from tests.test_stuck_review import _task
@@ -123,6 +124,54 @@ def test_typed_text_is_not_folded_away_on_coming_back(browser, served):  # noqa:
     close_page(page)
 
 
+def parts(page):
+    """What the closed line holds on a finished project. By label, not by role: a role does not find what is closed."""
+    return [page.locator(f'[aria-label="{name}"]') for name in ("Accepted commands", "Dispatcher", "Advisor")] + [
+        page.locator(".crewgrid")]
+
+
+@VIEWS
+def test_crew_and_settings_are_one_closed_line_when_all_is_built(browser, served, viewport):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    page = open_home(browser, base, viewport)
+    line = page.locator("summary", has_text="Crew and settings")
+    line.wait_for()
+    assert line.bounding_box()["height"] >= 44
+    for part in parts(page):
+        part.wait_for(state="attached")
+        assert not part.is_visible()
+    line.click()
+    for part in parts(page):
+        part.wait_for()
+    assert fits(page)
+    close_page(page)
+
+
+def test_a_command_to_review_stays_outside_the_closed_line(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    commands.propose(e.conn, "demo", "setup", "npm ci", ".moshpit/project.yaml", None, "from the repository")
+    e.conn.commit()
+    page = open_home(browser, base)
+    page.get_by_role("region", name="Commands to review").wait_for()
+    accepted = page.locator('[aria-label="Accepted commands"]')
+    accepted.wait_for(state="attached")
+    assert not accepted.is_visible()
+    close_page(page)
+
+
+def test_while_work_is_open_the_crew_is_on_the_page_as_before(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    _task(e.conn, "stuck")
+    page = open_home(browser, base)
+    for part in parts(page):
+        part.wait_for()
+    assert not page.locator("summary", has_text="Crew and settings").is_visible()
+    close_page(page)
+
+
 @VIEWS
 def test_try_it_copies_the_accepted_start_command(browser, served, viewport):  # noqa: F811
     base, e, _app = served  # noqa: F811
@@ -131,16 +180,19 @@ def test_try_it_copies_the_accepted_start_command(browser, served, viewport):  #
     with open(f"{repo}/.moshpit/project.yaml", "a") as f:
         f.write('\nmobile_check:\n  url: "http://127.0.0.1:{port}/"\n')
     set_command(e.conn, "mobile_start", "python3 serve.py " + "a-long-folder-name/" * 6 + "site --port {port}")
+    set_command(e.conn, "setup", "npm ci")
     page = open_home(browser, base, viewport)
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     box = page.get_by_role("region", name="Try it")
     box.get_by_role("button", name="Copy").click()
     box.get_by_role("button", name="Copied").wait_for()
     assert page.evaluate("navigator.clipboard.readText()") == box.locator("code").inner_text()
-    assert box.locator("code").inner_text().startswith("python3 serve.py a-long-folder-name/")
-    assert box.locator("code").inner_text().endswith("--port 8000")
+    setup, start = box.locator("code").inner_text().split("\n")  # one block, both lines copied
+    assert setup == "npm ci"
+    assert start.startswith("python3 serve.py a-long-folder-name/") and start.endswith("--port 8000")
     assert box.get_by_role("link", name="http://127.0.0.1:8000/").get_attribute("href") == "http://127.0.0.1:8000/"
-    box.get_by_text(f"Run it in {repo}").wait_for()
+    top = [box.get_by_text(text).bounding_box()["y"] for text in (f"Run it in {repo}", "npm ci", "Then open")]
+    assert top == sorted(top)  # the folder above the block, the address below it
     assert box.get_by_role("textbox").count() == 0
     assert fits(page)
     close_page(page)
