@@ -1824,7 +1824,8 @@ class FlowService:
             assert sha
             with self.conn() as c:
                 out = forge_flow.open_after_push(c, self.project(c, pid), tid, run_id=run_id, sha=sha,
-                                                 runner=self.pr_runner, stopping=self._stopping)
+                                                 runner=self.pr_runner, stopping=self._stopping,
+                                                 merges_on_github=self.merge_on_github)
                 return tasks.get(c, pid, tid) if out else None
         try:
             left = not sha and await self._run_left(pid, tid)  # a held push has its commit: no folder is read
