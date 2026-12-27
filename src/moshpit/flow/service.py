@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -148,10 +148,10 @@ def _failed_scenarios(m: dict) -> str:
     return "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in m.get("scenarios") or [] if x["outcome"] != "pass")
 
 
-def _failed_earlier(m: dict) -> str:
-    """The scenarios of earlier items that did not pass, by item, id and title."""
+def _failed_earlier(m: dict, which: str = "broke") -> str:
+    """The scenarios of earlier items that did not pass, by item, id and title: `which` list of earlier.run."""
     out = []
-    for e in m["earlier"]:
+    for e in m.get(which) or []:
         out += [f'{e["item"]} {s["id"]} "{s["title"]}" ({"not run: " if s["outcome"] == "not-run" else ""}'
                 f'{s["message"] or s["outcome"]})' for s in e["scenarios"]]
         if not e["scenarios"]:
@@ -195,14 +195,22 @@ def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     if m["reason"] == "acceptance_missing":
         return (f"the acceptance tests of {m['item']} are not in the merged tree (tests/acceptance/{m['item']}/ is "
                 "missing), although their task is done. Ask for the tests again or waive the acceptance of the item.")
+    if m["reason"] == "main_red":
+        return (f"acceptance scenarios of earlier items do not pass on {main} itself, so this branch cannot be checked "
+                f"against them: {_failed_earlier(m, 'red')}. They are not the fault of this branch.")
+    if m["reason"] == "earlier_not_run":
+        return ("acceptance scenarios of earlier items could not run, and what did not run has not passed: "
+                f"{_failed_earlier(m, 'not_run')}. They are not the fault of this branch. Ask for the merge again.")
     if m["reason"] == "earlier_fail":
-        folders = ", ".join(f"tests/acceptance/{e['item']}/" for e in m["earlier"])
+        folders = ", ".join(f"tests/acceptance/{e['item']}/" for e in m["broke"])
+        rest = "".join(f" {said}: {_failed_earlier(m, k)}." for k, said in (
+            ("red", f"Already red on {main}, not yours to fix"), ("not_run", "Could not run")) if m.get(k))
         return (f"acceptance scenarios of items that are already on {main} do not pass when the branch is merged with "
                 f"the current {main}: {_failed_earlier(m)}. Their tests are in {folders} and you must not change them; "
                 "change your work so that they pass again. If the behaviour is meant to change, ask the lead. If main "
-                f"changed, merge it into your branch first (`git merge {main}`; never fetch or pull, do not rebase).")
-    if m["reason"] == "acceptance_fail" and m.get("earlier"):  # the builder gets the whole list at once
-        return (merge_check_message({k: v for k, v in m.items() if k != "earlier"}, main) + " Also: "
+                f"changed, merge it into your branch first (`git merge {main}`; never fetch or pull, do not rebase)." + rest)
+    if m["reason"] == "acceptance_fail" and m.get("broke"):  # the builder gets the whole list at once
+        return (merge_check_message({k: v for k, v in m.items() if k != "broke"}, main) + " Also: "
                 + merge_check_message(m | {"reason": "earlier_fail"}, main))
     if m["reason"] == "acceptance_fail":
         bad = _failed_scenarios(m)
@@ -236,6 +244,7 @@ class FlowService:
         self.db_path, self.bus, self.get_mgr, self.actor = Path(db_path), bus, get_mgr, neutral_actor(actor)
         self.dispatcher = Dispatcher(self)
         self.auto_review, self.max_test_failures, self.check_timeout = auto_review, max_test_failures, check_timeout
+        self.earlier_limit_s: float = earlier.LIMIT_S  # for the earlier items of one merge check together
         self.wait_run_s, self.poll_s, self.max_tries = wait_run_s, poll_s, max_tries
         self.feasibility_delay_s = feasibility_delay_s  # wait after the last saved screen before the architect checks it
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
@@ -2995,7 +3004,7 @@ class FlowService:
             if e.stops:
                 await self.review_step_failed(
                     pid, tid, "MERGE_CHECK", e.why, kind=e.stops, notice=" If a test does not say what its scenario "
-                    f"says, send the tests of {e.tests} back with moshpit_tests_send_back.")
+                    f"says, send the tests of {e.tests} back with moshpit_tests_send_back." if e.tests else "")
             else:
                 await self._tests_back(pid, e.task, e.why)
         except GateError as e:
@@ -3106,10 +3115,15 @@ class FlowService:
             open_gate = self._gate_of_commit(c, pid, tid, head_sha)  # the other request may have just raised it
             if open_gate:
                 return {"outcome": "pending", "approval": open_gate}
-            earlier = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
-            run = checks.merge_commands(c, p, t, acc_spec, earlier)
+            others = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
+            run = checks.merge_commands(c, p, t, acc_spec, others)
             merged = checks.merged_with_main(p, t, **run, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
-                                             main_sha=main_sha, head_sha=head_sha)  # the pinned commits
+                                             main_sha=main_sha, head_sha=head_sha,  # the pinned commits
+                                             earlier_limit=self.earlier_limit_s)
+            if ran := merged.pop("earlier_runs", None):  # what the earlier items add to a merge
+                audit.record(c, pid, "ran earlier acceptance", "task", tid, ran, actor_type="moshpit",
+                             actor_id="moshpit")
+                c.commit()
             tested = merged["ok"] or merged["reason"] in ("tests_fail", "acceptance_fail", "acceptance_missing",
                                                           "earlier_fail")
             if last and tested:
@@ -3133,7 +3147,17 @@ class FlowService:
                     raise GateError(409, "MERGE_CHECK_ERROR", f"task {tid}: "
                                     f"{merge_check_message(merged, p['main_branch'])}")
                 said = merge_check_message(merged, p["main_branch"], tests)
+                if code := {"main_red": "ACCEPTANCE_RED_ON_MAIN", "earlier_not_run": "ACCEPTANCE_NOT_RUN"}.get(merged["reason"]):
+                    who = ("Retry the review once it can pass, or order a fix of the code or of the tests; a red "
+                           "scenario is not merged around." if p["autonomy"] == "autonomous" else "A person decides.")
+                    raise GateError(409, code, f"task {tid}: {said} {who}")  # no send-back, no tests asked for again
                 text = f"task {tid}: {said}\n" + merged.get("log_tail", "")[-800:]
+                if merged["reason"] == "earlier_fail" and (again := retry.broke_earlier(c, pid, tid)):
+                    raise MergeCheckFailed("MERGE_CHECK", text, tid, f"{retry.CHECKS_CAP} merge checks broke {again} "
+                                           f"of an earlier item. Do not try again: ask a person. The last one: {said}",
+                                           stops="merge_request")
+                if last and merged["reason"] == "earlier_fail":  # its own branch did that: it gets it back
+                    raise MergeCheckFailed("MERGE_CHECK", text, tid, said)
                 if tests and failed_with and (n := retry.failed_with_tests(c, pid, tid, failed_with)) >= retry.CHECKS_CAP:
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"{n} merge checks in a row failed with the "
                                            f"same acceptance tests. The last one: {said}", stops="merge_request",

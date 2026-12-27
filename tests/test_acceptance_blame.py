@@ -122,4 +122,4 @@ def test_a_pytest_project_runs_the_earlier_items_too(tmp_path, line, broke):
     spec = {"item": "R-0", "pid": "demo", "scenarios": [{"id": "S1"}], "earlier": True,
             "command": acceptance.default_command([sys.executable, "-m", "pytest"])}
     got = acceptance.run({}, spec, tmp_path / "wt", tmp_path / "data", task_id="T-1", commit=None, timeout=60)
-    assert [s["id"] for s in got["scenarios"] if s["outcome"] != "pass"] == broke
+    assert [s["id"] for s in got["scenarios"] if s["outcome"] != "pass"] == broke, got

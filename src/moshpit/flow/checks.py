@@ -10,6 +10,7 @@ from pathlib import Path
 
 from moshpit import audit, commands, db, gitsafe, sandbox
 from moshpit.flow import acceptance, mobilecheck
+from moshpit.flow import earlier as earlier_runs
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, rmtree_under, write_bytes_under
@@ -164,7 +165,7 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
 
 def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
                      data_dir: Path | None = None, mobile_spec: dict | None = None,
-                     main_sha: str | None = None, head_sha: str | None = None, earlier: list[dict] | None = None) -> dict:
+                     main_sha: str | None = None, head_sha: str | None = None, earlier: list[dict] | None = None, earlier_limit: float = earlier_runs.LIMIT_S) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     `test` is the accepted test command; None checks only the merge.
@@ -172,11 +173,11 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     `merge_commands` gives the three arguments that name a command.
     with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
-    `earlier` (see acceptance.earlier_items) then runs the tests of the items already on main: a scenario that does not
-    pass gives reason "earlier_fail" and `earlier`, [{item, scenarios}] with those scenarios and their titles (with
-    reason "acceptance_fail" when the task's own item fails too). They run on main plus this branch only, since that is
-    what the merge makes: not with the item's other tasks or the unmerged tests, which could hide a break or bring
-    other tests. Each runs in a tree without anything an earlier command changed or left.
+    `earlier` (see acceptance.earlier_items) then runs the tests of the items already on main, on main plus this branch
+    only, since that is what the merge makes: not with the item's other tasks or the unmerged tests, which could hide a
+    break or bring other tests. A scenario that does not pass gives reason "earlier_fail" (`broke`: main passes it),
+    "earlier_not_run" (`not_run`) or "main_red" (`red`: main does not pass it either), see earlier.run; with reason
+    "acceptance_fail" when the task's own item fails too.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
     repo = project["repo_path"]
@@ -190,7 +191,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         return gitsafe.run(repo, *args, cwd=cwd)  # pinned git dirs, fsmonitor and hooks off
 
     with _repo_lock(repo):  # add, remove and prune of one repo take turns: they all write its .git/worktrees
-        _remove_stale(repo, base, task["id"], timeout + 300, git)  # margin for a slow merge
+        _remove_stale(repo, base, task["id"], timeout + earlier_limit + 300, git)  # margin for a slow merge
         r = git("worktree", "add", "--detach", str(wt), main)
     if r.returncode != 0:
         return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
@@ -243,23 +244,20 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             if not own["ok"]:  # the earlier items run too: the builder gets one full list
                 failed = {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"],
                           "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
-        broken, broken_log = [], ""
-        for spec in (earlier or []) if data_dir else []:
-            for args in (("reset", "-q", "--hard", alone), ("clean", "-qffd"), ("clean", "-qffdx", "--", "tests")):
-                r = git(*args, cwd=wt)
-                if r.returncode != 0:
-                    return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
-            a = acceptance.run(project, spec, wt, data_dir, task_id=task["id"], commit=alone, timeout=timeout)
-            if not a["ok"]:
-                titles = {s["id"]: s.get("title", "") for s in spec["scenarios"]}
-                bad = [s | {"title": titles[s["id"]]} for s in a["scenarios"] if s["outcome"] != "pass"]
-                # every scenario passed and the command failed all the same: no scenario to name, and no pass either
-                broken.append({"item": spec["item"], "scenarios": bad})
-                broken_log += a["log_tail"]
+        if earlier and data_dir:
+            e = earlier_runs.run(project, earlier, wt, data_dir, git, alone=alone, main=main, task_id=task["id"],
+                                 timeout=timeout, limit=earlier_limit)
+            if "error" in e:
+                return {"ok": False, "reason": "error", "log_tail": e["error"][-LOG_TAIL:]}
+            extra["earlier_runs"] = {"seconds": e["seconds"], "on_main": e["on_main"]}
+            lists = {k: e[k] for k in ("broke", "red", "not_run") if e[k]}
+            reason = "earlier_fail" if e["broke"] else "earlier_not_run" if e["not_run"] else "main_red" if lists else None
+            if reason and not failed:
+                return {"ok": False, "reason": reason, **lists, "log_tail": e["log_tail"][-LOG_TAIL:], **extra}
+            if failed:
+                return failed | lists | extra
         if failed:
-            return failed | ({"earlier": broken} if broken else {})
-        if broken:
-            return {"ok": False, "reason": "earlier_fail", "earlier": broken, "log_tail": broken_log[-LOG_TAIL:], **extra}
+            return failed | extra
         if own:
             return {"ok": True, "reason": "acceptance_pass", "scenarios": own["scenarios"], "log_tail": text[-LOG_TAIL:],
                     **extra}

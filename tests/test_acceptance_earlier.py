@@ -262,7 +262,7 @@ def test_tests_that_are_gone_from_main_refuse_the_merge_and_say_so(two_items):
 
 
 def test_the_note_about_unmerged_tests_is_not_put_on_an_earlier_items_failure():
-    m = {"reason": "earlier_fail", "earlier": [{"item": "R-0", "scenarios": []}]}
+    m = {"reason": "earlier_fail", "broke": [{"item": "R-0", "scenarios": []}]}
     assert "task T-2" not in service.merge_check_message(m, "main", {"task": "T-2"})
 
 
