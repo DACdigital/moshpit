@@ -74,3 +74,8 @@ def test_a_box_names_its_step_and_a_task_without_one_takes_the_one_before(browse
     assert {i: b["step"] for i, b in boxes(out).items()} == {
         "first": "step 2", "two": "step 2", "after": "step 2", "both": "steps 1, 2"}
     assert [[t["id"] for t in s["tasks"]] for s in out["rows"][0]["steps"]] == [["both"], ["first", "two", "after"]]
+
+
+def test_tasks_that_cover_no_criterion_of_the_spec_stand_apart(browser):  # noqa: F811
+    out = run(browser, "layout", view([item("A", task("a", covers=[]), task("b", covers=[9]))]))
+    assert [(s["n"], [t["id"] for t in s["tasks"]]) for s in out["rows"][0]["steps"]] == [(None, ["a", "b"])]
