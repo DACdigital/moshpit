@@ -29,11 +29,15 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
 FIXED_PROGRAMS = {"git"}
 # The runner's own low-level starters: only the mobile check and render drivers may use one (the render driver runs
 # inside the sandbox, the mobile check driver starts two).
-RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
+RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group",
+                    # git with the caller's own options and env, and no allow list: as free as the starters above
+                    "moshpit.gitsafe.run_as_person"}
 RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "run_project", "moshpit.sandbox.run_beside"),
                            ("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("flow/mobilecheck.py", "drive", "moshpit.sandbox.run_host_group"),
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
+                           # the fetch of an existing project, with the person's own access
+                           ("flow/attach_fetch.py", "_run", "moshpit.gitsafe.run_as_person"),
                            ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
                            # the agent CLI's own `--version` and `auth status`, on the host as the run itself starts it
                            ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group"),
@@ -244,6 +248,8 @@ PATTERNS = {
     "run_host_group": "from moshpit import sandbox\nsandbox.run_host_group(c, cwd='.', env={}, timeout=1, max_output=1)\n",
     "run_host_group from": "from moshpit.sandbox import run_host_group\nrun_host_group(c, cwd='.', env={}, timeout=1, max_output=1)\n",
     "run_host_group alias": "from moshpit import sandbox as s\ns.run_host_group(['sh'], cwd='.', env={}, timeout=1, max_output=1)\n",
+    "run_as_person": "from moshpit import gitsafe\ngitsafe.run_as_person(['x'], {}, cwd, timeout=1, max_output=1)\n",
+    "run_as_person from": "from moshpit.gitsafe import run_as_person\nrun_as_person(['x'], {}, cwd, timeout=1, max_output=1)\n",
     "_run_group relative": "from . import sandbox\nsandbox._run_group(['sh'], cwd='.', env=None, timeout=1, max_output=1)\n",
     "import_module": "import importlib\nimportlib.import_module('subprocess')\n",
     "__import__": "__import__('os').system(c)\n",
