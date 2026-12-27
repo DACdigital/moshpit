@@ -57,6 +57,7 @@ def open_page(browser, base_url, path, viewport):
         page.goto(f"{base_url}/#{path}")
         page.wait_for_selector("main.content *")
         page.wait_for_function("!document.querySelector('main.content .spin')")
+        page.locator(".side .ver").wait_for(state="attached")  # the sidebar's data too: it can come after the page's
         page.wait_for_function("document.fonts.status === 'loaded'")  # the fonts are in, so the measured layout is final
     except BaseException:  # a page left open keeps its connection to the server, and a server that cannot stop
         # fails whoever owns it: close the context, then let the original error (a slow goto, a failed wait) through

@@ -515,7 +515,7 @@ What prepush does not cover, and how it tells you:
 - CI runs more: `audit.yml` (`uv audit`, `npm audit`, gitleaks, zizmor), the UI build and the Playwright tests. Prepush runs none of them.
 - Related tests are picked from the diff, uncommitted and untracked files included (the run says so). By default a test is picked when it is a touched test file, is named after a changed module, or names a changed file; `--full` also picks every test that imports a changed module. A test that reaches a changed module only through other modules is not picked; CI finds it. With `--full`, a change to a hub module (the db or api layer) picks most of the suite, so the run is slow.
 - A changed file no test is found for is printed as `prepush: unmapped: PATH` (ui/, `conftest.py`, `pyproject.toml`, a module no test names).
-- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`, and without `--full` it starts with `short:`, or `CI set:` with `--ci-set`. Push on a line with brackets only when you know CI covers what is listed.
+- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`, and without `--full` it starts with `short:`, or with `CI set:` when `--ci-set` runs the CI set. Push on a line with brackets only when you know CI covers what is listed.
 
 ```
 scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; --full for the long version)
