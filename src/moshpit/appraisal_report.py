@@ -28,7 +28,8 @@ FORM = ('{"summary": "...", "problems": [{"agent": "A-01", "title": "...", "text
         '"why": "...", "evidence": ["id", "id"], "proposal": optional, with "agent": "whom it changes"}], '
         '"mvp": {"agent": "A-01", "reasons": [{"text": "...", "evidence": ["id"]}]} or {"none": "why nobody"}}. '
         'At most 3 problems and 3 great; 2 or 3 reasons. Problems cite mistakes, great and mvp cite good work, each '
-        'of the named agent; a role_text problem may also cite mistakes of others of its role. For role_text and '
+        'of the named agent. A role_text is only for a problem that two agents of the role show: cite mistakes of both, '
+        'the named one among them; otherwise propose agent_text. For role_text and '
         'agent_text give only the lines to add: you cannot replace a line. The proposal of a great thing is for '
         'another agent than the one praised. A proposal of kind none has only kind and reason. A review of one agent '
         'has no mvp.')
@@ -147,6 +148,8 @@ class _Check:
                               + ", ".join(bad[:5]))
         if of_role and not own:
             self.wrong.append(f"{where}: needs at least one of that agent's {what}")
+        if of_role and len({e["agent_id"] for e in found if e is not None and e["role_id"] in roles}) < 2:
+            self.wrong.append(f"{where}: a role text needs {what} of two agents of the role")
         if len(ids) < low:
             self.wrong.append(f"{where}: needs at least {low} different pieces of evidence")
         return ids
@@ -170,6 +173,8 @@ class _Check:
             out["agent"] = p.get("agent")
             if not isinstance(out["agent"], str) or out["agent"] not in self.handed.agents - {praised}:
                 self.wrong.append(f"{where}: agent must be another agent of the review than the one praised")
+        if praised is not None and kind == "role_text":
+            self.wrong.append(f"{where}: a role text comes only from a problem of two agents of the role")
         if "line" in p:
             self.wrong.append(f"{where}: a line cannot be replaced, give only the lines to add")
         out["text"] = self.text(p, "text", where, KINDS[kind], lines=kind not in ONE_LINE)
