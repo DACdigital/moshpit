@@ -1337,7 +1337,8 @@ class Pair:
         for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
             with contextlib.suppress(OSError):
                 pipe.close()  # type: ignore[union-attr]
-        shutil.rmtree(self._folder, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            os.rmdir(self._folder)  # empty: the box had it read-only
         self.ended = True
         return True
 
@@ -1376,7 +1377,8 @@ def start_beside(app: Sequence[str], browser: Sequence[str], *, cwd: Path | str,
         for fd in (*app_fds, *browser_fds):
             os.close(fd)
         if pair is None:
-            shutil.rmtree(folder, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                os.rmdir(folder)
 
 
 def spawn_group(cmd: Sequence[str], *, cwd, stdout, env: Mapping[str, str] | None = None,
