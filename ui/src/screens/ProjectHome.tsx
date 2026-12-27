@@ -170,7 +170,7 @@ export default function ProjectHome() {
       ))}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
-      {act?.kind === 'stuck' && act.replan && <Replan pid={pid!} onDone={nextQ.reload} />}
+      {act?.kind === 'stuck' && act.replan && <Replan key={pid} pid={pid!} act={act} onDone={nextQ.reload} />}
       {act?.retry_item && <RetryScenarios pid={pid!} item={act.retry_item} onDone={nextQ.reload} />}
       {act?.waive_item && <WaiveAcceptance key={act.waive_item} pid={pid!} item={act.waive_item} onDone={nextQ.reload} />}
       {next?.stalled && next.stalled.length > 0 && (
@@ -287,18 +287,10 @@ function RetryScenarios({ pid, item, onDone }: { pid: string; item: string; onDo
   )
 }
 
-function Replan({ pid, onDone }: { pid: string; onDone: () => void }) {
-  const [err, setErr] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const go = async () => {
-    setBusy(true); setErr(null)
-    try { await api.planningStart(pid); onDone() } catch (e) { setErr(String((e as Error).message || e)) }
-    setBusy(false)
-  }
+function Replan({ pid, act, onDone }: { pid: string; act: NextAction; onDone: () => void }) {
   return (
     <section className="card" aria-label="Start planning again" style={{ marginTop: 14 }}>
-      {err && <p className="detail">{err}</p>}
-      <button className="btn btn-go" disabled={busy} onClick={go}>Start planning<Icon name="map" /></button>
+      <MoveButton pid={pid} act={{ ...act, do: 'plan', primary: 'Start planning' }} onDone={onDone} onSaid={() => {}} />
     </section>
   )
 }

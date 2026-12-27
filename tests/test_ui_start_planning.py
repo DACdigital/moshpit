@@ -93,6 +93,25 @@ def test_a_refused_start_is_shown_on_the_card(browser, base):  # noqa: F811
     close_page(page)
 
 
+def test_the_give_up_card_links_to_what_the_planner_asks(browser, base):  # noqa: F811
+    page = open_home(browser, base)
+    page.route("**/planning/start", lambda r: r.fulfill(
+        status=409, content_type="application/json",
+        body=json.dumps({"error": {"code": "PLANNER_ASKS_PO", "message": "the planner waits for an answer"}})))
+
+    def stuck(route):
+        body = route.fetch().json()
+        body["action"] = {"kind": "stuck", "title": "moshpit stopped trying", "screen": None, "replan": True}
+        route.fulfill(json=body)
+    page.route("**/next", stuck)
+    page.reload()
+    page.get_by_role("region", name="Start planning again").get_by_role("button", name="Start planning").click()
+    page.get_by_text("the planner waits for an answer").wait_for()
+    page.get_by_role("link", name="See what it asks").click()
+    page.wait_for_url("**/#/p/demo/inbox")
+    close_page(page)
+
+
 def next_with(page, do, until_=lambda: False, **action):
     """The home card as `do` would draw it, until `until_` is true: from then on the server's own."""
     def answer(route):

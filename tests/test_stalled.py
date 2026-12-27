@@ -594,6 +594,20 @@ def test_an_open_planner_run_that_can_take_no_message_is_said(flow, state, code)
     assert len(planner_turns(f)) == turns
 
 
+def test_a_persons_start_takes_back_the_cut_of_an_open_planner(flow):
+    f = flow
+    draft_with_no_gate(f)
+    planner_answers_in_words(f)
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: planner_turns(f) and draft_card(f), "the planner's turn is over")
+    run = next(lv for lv in f.c.app.state.runs.live.values() if lv.role_id == "planner")
+    run.cut_by_person = True  # as a person's interrupt leaves it
+    turns = len(planner_turns(f))
+    f.ok(f.post("/planning/start"), 201)
+    f.until(lambda: len(planner_turns(f)) > turns, "the planner got the plan")
+    assert not run.cut_by_person
+
+
 def test_asking_tells_the_open_pages(flow):
     draft_with_no_gate(flow)
     told = []

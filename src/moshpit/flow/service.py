@@ -1660,7 +1660,7 @@ class FlowService:
                            "owns list and spec as it is. Name every roadmap item you change by its exact id."
                            if current else "Also for this plan:", note.strip()]
         if handed:  # a person's start: its run is still open
-            await mgr.send_message(pid, handed, "\n".join(prompt))  # a refusal reaches the person as it is
+            await mgr.send_message(pid, handed, "\n".join(prompt), person=stops.asked())  # a refusal reaches them as it is
             run = {"id": handed}
         else:
             run = await self._start(pid, "planner", "\n".join(prompt))
