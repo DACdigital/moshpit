@@ -163,12 +163,20 @@ def test_a_finished_run_adds_up_its_turns_and_shows_no_number_it_was_not_told(se
 
 
 @WIDTHS
-def test_the_run_list_says_that_a_working_run_shows_figures_so_far(server, browser, viewport):  # noqa: F811
-    base, _ = server
+def test_the_run_list_says_that_a_working_run_shows_figures_so_far(server, browser, viewport, tmp_path):  # noqa: F811
+    base, add = server
     page = browser.new_page(viewport=viewport)
     try:
         page.goto(f"{base}/#/p/{DEMO_ID}/runs")
         page.get_by_text("A working run shows its figures so far", exact=False).wait_for()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        conn = db.connect(tmp_path / "m.db")
+        try:
+            conn.execute("UPDATE run SET status = 'finished' WHERE project_id = ?", (DEMO_ID,))
+            conn.commit()
+        finally:
+            conn.close()
+        add("R-live", "system", {"event": "note"})  # any event makes the page read the list again
+        page.get_by_text("A working run shows its figures so far").wait_for(state="detached")
     finally:
         close_page(page)

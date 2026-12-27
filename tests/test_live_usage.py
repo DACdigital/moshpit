@@ -6,6 +6,8 @@ import asyncio
 import pytest
 from claude_agent_sdk import AssistantMessage, TextBlock
 
+from moshpit import db
+from moshpit.events import append_run_event
 from moshpit.gates.client import EngineGate
 from moshpit.runs.routes import list_runs_data
 from tests.fakes import init_msg, result_msg
@@ -133,5 +135,28 @@ def test_the_run_list_counts_the_running_turn_once_and_the_stored_turns_as_befor
         await env.until(lambda: env.run(rid)["status"] != "running")
         # a turn that ended without a total leaves its calls uncounted
         assert figures(env, rid)[:3] == ((2, 200, 9) if fails else (3, 300, 13))
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("kind", ["usage", "turn_end"])
+def test_a_turn_total_or_end_takes_the_place_of_its_calls_in_the_list(env, kind):
+    async def behavior(client, text):
+        yield init_msg()
+        yield call_msg("m1", 1)
+        await asyncio.Event().wait()
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        rid = (await env.mgr.start_run("demo", "A-05", env.task()))["id"]
+        await env.until(lambda: figures(env, rid)[0] == 1)
+        conn = db.connect(env.db_path)
+        try:
+            append_run_event(conn, env.bus, "demo", rid, kind, {})
+        finally:
+            conn.close()
+        assert figures(env, rid) == (0, 0, 0, 0, 0)
+        await env.mgr.stop("demo", rid)
 
     asyncio.run(go())
