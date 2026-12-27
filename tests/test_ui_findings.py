@@ -28,7 +28,7 @@ def project(tmp_path):
     finally:
         conn.close()
     with serve(create_app(path, ui_dist=DIST), join_timeout=10) as base:
-        yield f"{base}/p/{DEMO_ID}"
+        yield f"{base}/#/p/{DEMO_ID}"
 
 
 def test_the_run_page_says_which_findings_the_builder_was_shown(browser, project, tmp_path):  # noqa: F811
