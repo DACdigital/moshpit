@@ -173,28 +173,39 @@ def test_a_plain_node_folder_with_a_linked_library_lists_nothing(home, monkeypat
     assert not [p for p in sandbox.toolchain_ro() if p.is_relative_to(prefix)]
 
 
-@pytest.mark.parametrize("planted", [None, "a link", "a file", "an earlier start", "no modules open"])
-def test_the_npm_links_of_a_run_are_made_only_in_its_own_folder(home, tmp_path, planted):
+@pytest.mark.parametrize("there", [None, "an earlier start", "an old link", "a link for the folder",
+                                   "a file for the folder", "a folder others can open", "no modules open",
+                                   "a place the run cannot read"])
+def test_the_npm_links_of_a_run_are_made_in_a_folder_of_moshpit(home, tmp_path, there):
     node = str(tool(home / "node" / "bin" / "node", "x"))
-    modules, own, elsewhere = str(home / "node" / "lib" / "node_modules"), tmp_path / "own", tmp_path / "elsewhere"
-    own.mkdir()
+    modules, root, elsewhere = str(home / "node" / "lib" / "node_modules"), tmp_path / "links", tmp_path / "elsewhere"
     elsewhere.mkdir()
 
-    def path():
-        listed = [node] if planted == "no modules open" else [node, modules]
-        return sandbox.run_path(str(home / "node" / "bin"), listed, [], own=str(own))[0].split(":")
-    if planted == "a link":
-        (own / "node-bin").symlink_to(elsewhere)
-    elif planted == "a file":
-        (own / "node-bin").write_text("x")
-    elif planted == "an earlier start":
-        path()
-    got = path()
-    made = str(own / "node-bin") in got
-    assert made == (planted in (None, "an earlier start")) and not list(elsewhere.iterdir()), got
-    assert str(home / "node" / "bin") in got
-    if made:
-        assert os.readlink(own / "node-bin" / "npx") == f"{modules}/npm/bin/npx-cli.js"
+    def start():
+        listed = [node] if there == "no modules open" else [node, modules]
+        deny = [str(tmp_path)] if there == "a place the run cannot read" else []
+        path, opened = sandbox.run_path(str(home / "node" / "bin"), listed, deny, links=str(root))
+        return path.split(":"), opened
+    if there == "a link for the folder":
+        root.symlink_to(elsewhere)
+    elif there == "a file for the folder":
+        root.write_text("x")
+    elif there == "a folder others can open":
+        root.mkdir()
+        root.chmod(0o755)
+    elif there in ("an earlier start", "an old link"):
+        made = Path(start()[1][0])
+        if there == "an old link":
+            (made / "npx").unlink()
+            (made / "npx").symlink_to(elsewhere)
+    path, opened = start()
+    assert str(home / "node" / "bin") in path and not list(elsewhere.iterdir())
+    if there not in (None, "an earlier start", "an old link"):
+        assert not opened and len(path) == 2, path
+        return
+    made, = opened
+    assert made in path and Path(made).parent == root and os.readlink(f"{made}/npx") == f"{modules}/npm/bin/npx-cli.js"
+    assert sorted(os.listdir(made)) == ["npm", "npx"]
 
 
 def test_a_node_in_a_plain_folder_without_npm_lists_nothing(home, monkeypatch):
