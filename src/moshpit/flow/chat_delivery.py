@@ -63,7 +63,8 @@ def _lock(flow: "FlowService", pid: str) -> asyncio.Lock:
 
 def lead_coming(flow: "FlowService", pid: str) -> bool:
     """A lead runs, waits or is starting: a saved message reaches it without the person doing anything."""
-    return pid in flow.chat_starting or flow.get_mgr().lead_coming(pid)
+    mgr = flow.get_mgr()
+    return pid in flow.chat_starting or bool(mgr.lead_runs(pid)) or mgr.lead_coming(pid)
 
 
 async def deliver(flow: "FlowService", pid: str) -> None:
