@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import control_mcp, db, digest
+from moshpit.events import append_run_event
 from moshpit.marks import PERSON_MARK
 from moshpit.safe_read import ReadError
 from tests.flow_env import MOCKUP, make_api
@@ -881,6 +882,22 @@ def test_runs_log_stop_and_kill(mc):
     assert {r["project_id"] for r in rows} >= {None} and {r["actor_id"] for r in rows} == {"orchestrator"}
     err, text = m.call("stop_run", project_id="demo", run_id="R-999")
     assert err and "RUN_NOT_ACTIVE" in text
+
+
+def test_run_log_leaves_out_the_call_records_before_it_cuts_to_the_limit(mc):
+    f, m = mc
+    m.ok("discovery_post", project_id="demo", text="go", to="analyst")
+    f.until(lambda: f.get("/runs").json()["items"], "a run")
+    rid = f.get("/runs").json()["items"][0]["id"]
+    m.ok("kill_the_amps")
+    f.until(lambda: f.get(f"/runs/{rid}").json()["status"] != "running", "the run ended")
+    seen = m.ok("run_log", project_id="demo", run_id=rid, limit=1000)["next_after_seq"]
+    with f.c.app.state.flow.conn() as c:
+        for event in ("call_usage", "call_usage", "status"):
+            append_run_event(c, None, "demo", rid, "system", {"event": event})
+    log = m.ok("run_log", project_id="demo", run_id=rid, after_seq=seen, limit=1)
+    assert [e["payload"]["event"] for e in log["events"]] == ["status"]
+    assert log["next_after_seq"] == log["events"][0]["seq"]
 
 
 def test_audit_tool_reads_the_log(mc):

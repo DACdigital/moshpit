@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing
+import json
 import logging
 import time
 from datetime import datetime, UTC
@@ -84,6 +85,20 @@ def context_age_s(mgr: RunManager, c, pid: str, run_id: str) -> float | None:
         return None
 
 
+def _running_turn(c, pid: str, run_id: str) -> list[dict]:
+    """The call records of the turn a working run is in, the latest one of each model call: no usage row has them yet.
+    A turn's total (`usage`) or its end takes their place."""
+    calls = {}
+    for r in c.execute(
+            "SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'system'"
+            " AND json_extract(payload, '$.event') = 'call_usage' AND seq > (SELECT COALESCE(MAX(seq), 0)"
+            " FROM run_event WHERE project_id = ? AND run_id = ? AND kind IN ('usage', 'turn_end')) ORDER BY seq",
+            (pid, run_id, pid, run_id)):
+        p = json.loads(r["payload"])
+        calls[p["call"]] = p
+    return list(calls.values())
+
+
 def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: int = 100) -> dict:
     """Newest first: run id, agent, status and live state. Queued runs come first with status `queued`."""
     queued = [{"id": q["run_id"], "agent_id": q["agent_id"], "status": "queued", "state": "queued",
@@ -106,16 +121,20 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
         silent = mgr.silent_runs(pid)
         items = []
         for r in rows:
-            u = use.get(r["id"])
-            calls = u["calls"] if u else 0
+            u = use.get(r["id"])  # read before the call records: a turn that ends in between is not counted twice
+            now = _running_turn(c, pid, r["id"]) if (pid, r["id"]) in mgr.live else []
+            contexts = [x["tokens_in"] + x["cache_read"] + x["cache_write"] for x in now]
+            calls = (u["calls"] if u else 0) + len(now)
+            csum = (u["csum"] if u else 0) + sum(contexts)
             items.append({**r, "context_label": context_label(r["context_used"], r["context_tokens"], r["context_window"]),
                           "context_age_s": context_age_s(mgr, c, pid, r["id"]),
                           "state": agent_counts.shown_state(mgr.run_state(pid, r["id"]), agents.get(r["agent_id"]))
                           or ("stale" if r["id"] in stale else r["status"]),
                           "silent": silent.get(r["id"], ("", None))[1], "calls": calls,
-                          "tokens_in": u["tin"] if u else 0, "tokens_out": u["tout"] if u else 0,
-                          "avg_context": round(u["csum"] / calls) if u and calls else 0,
-                          "max_context": u["cmax"] if u else 0})
+                          "tokens_in": (u["tin"] if u else 0) + sum(x["tokens_in"] for x in now),
+                          "tokens_out": (u["tout"] if u else 0) + sum(x["tokens_out"] for x in now),
+                          "avg_context": round(csum / calls) if calls else 0,
+                          "max_context": max([u["cmax"] if u else 0, *contexts])})
     return {"items": ([] if status and status != "queued" else queued) + items}
 
 
