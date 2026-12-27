@@ -54,10 +54,18 @@ def _loaded(tmp_path, change=None):
         p.write_text(text(marks[name]))
     (work / "sub" / "plain.txt").write_text("plain")
 
+    def start(options):
+        """The run has no Bash tool, so its CLI sandbox goes off: the test then needs no bubblewrap and no socat on the
+        machine (conftest `_sandbox_tools`: tests do not depend on them) and the CLI starts on every machine. moshpit
+        starts its real runs with the sandbox on and fails closed without the tools; `sandbox_settings` has tests of its
+        own. Which files the CLI loads does not depend on the sandbox."""
+        options = dataclasses.replace(options, sandbox={**options.sandbox, "enabled": False})
+        return ClaudeSDKClient(change(options) if change else options)
+
     async def go(url, short):
         env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "fake-key", "TMPDIR": short,
                "CLAUDE_CODE_TMPDIR": short, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
-        adapter = ClaudeAdapter(lambda options: ClaudeSDKClient(change(options) if change else options))
+        adapter = ClaudeAdapter(start)
         handle = await adapter.start(RunSpec(
             run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode="build", prompt="go",
             allowed_tools=["Read", "Skill", "Task"], seat=Seat("test", str(config)), env=env))
