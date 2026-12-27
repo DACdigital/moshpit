@@ -103,7 +103,7 @@ def test_a_repo_with_no_commit_on_a_task_branch_is_refused(client, tmp_path):
 NOT_COMMITTED = ".moshpit/ was written but not committed; commit it yourself, or remove .moshpit/ and run init again"
 
 
-def test_a_commit_that_fails_is_said_and_a_retry_registers_nothing(client, old, tmp_path):
+def test_a_commit_that_fails_is_said_and_a_retry_registers_nothing(client, old, tmp_path, capsys):
     (old / ".gitignore").write_text(".*\n")  # git refuses to add an ignored path
     run_git(old, "add", "-f", ".gitignore")
     run_git(old, "commit", "-q", "-m", "ignore dot files")
@@ -111,7 +111,9 @@ def test_a_commit_that_fails_is_said_and_a_retry_registers_nothing(client, old, 
     for attempt in ("first", "retry"):
         r = register(client, old)
         assert r.status_code == 409 and r.json()["error"]["message"] == NOT_COMMITTED, (attempt, r.text)
+    capsys.readouterr()
     assert main(["init", str(old), "--db", str(tmp_path / "cli.db")]) == 1
+    assert capsys.readouterr().err == f"error: {NOT_COMMITTED}\n"
     assert client.get("/v1/projects").json()["items"] == [] and run_git(old, "rev-parse", "HEAD") == head
     run_git(old, "add", "-f", ".moshpit")
     run_git(old, "commit", "-q", "-m", "definition")
