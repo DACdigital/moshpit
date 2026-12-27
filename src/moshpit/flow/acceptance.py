@@ -788,8 +788,8 @@ def earlier_items(conn, project: dict, task: dict, main_sha: str, own: dict | No
         if own and item == own["item"]:
             continue
         s = get_set(conn, pid, item)
-        folder = f"{main_sha}:tests/acceptance/{item}"
-        if s and s["scenarios"] and gitsafe.run(project["repo_path"], "cat-file", "-e", folder).returncode == 0:
+        held = gitsafe.run(project["repo_path"], "ls-tree", main_sha, "--", f"tests/acceptance/{item}", check=True)
+        if s and s["scenarios"] and held.stdout:  # a git that fails raises: it never reads as "no tests"
             out.append({"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid,
                         "viewports": st["viewports"], "earlier": True})
     return out

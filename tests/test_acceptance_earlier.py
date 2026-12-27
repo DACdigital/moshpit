@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow import acceptance
+from moshpit.flow import acceptance, hygiene
 from tests.command_store import set_command
+from tests.conftest import run_git
 from tests.flow_env import builder, commit_in
 from tests.test_acceptance import S1, S2, to_scenario_gate
 
@@ -43,18 +44,16 @@ async def writes_r1_tests_and_repairs_add(client, text, tools):
         await tools.done("wrote the tests", [])
 
 
-# a project test that leaves a file in the root that would turn every later run green
-PLANTS = """import pathlib, unittest
+# what the project tests (the builder's code) can do to the scratch tree before the earlier items run
+def project_test(body):
+    return f"""import os, pathlib, unittest
 class T(unittest.TestCase):
     def test_ok(self):
-        pathlib.Path("conftest.py").write_text("")
+        {body}
 """
-# a project test that rewrites R-0's test in the scratch tree before the acceptance runs
-REWRITES = f"""import pathlib, unittest
-class T(unittest.TestCase):
-    def test_ok(self):
-        pathlib.Path("tests/acceptance/R-0/test_add.py").write_text({LOOSENED!r})
-"""
+
+
+R0_WANTS_NO = R0_TESTS.replace("import add\n", "import add, pathlib\nassert not pathlib.Path({!r}).exists()\n")
 
 
 async def approves_all_files(client, text, tools):
@@ -155,9 +154,13 @@ def test_a_test_task_cannot_merge_a_change_to_another_items_tests(two_items):
     assert "tests/acceptance/R-0/test_add.py" in err["message"] and "tests/acceptance/R-1/" not in err["message"]
 
 
-def test_project_tests_that_rewrite_an_earlier_test_change_nothing(two_items):
+@pytest.mark.parametrize("body", [
+    f'pathlib.Path("tests/acceptance/R-0/test_add.py").write_text({LOOSENED!r})',
+    f'pathlib.Path("add.py").write_text({KEEPS!r})',
+], ids=["rewrite the earlier test", "rewrite the code"])
+def test_project_tests_cannot_make_an_earlier_item_pass(two_items, body):
     f = two_items
-    commit_in(f.repo, {"test_ok.py": REWRITES}, "a test that writes")
+    commit_in(f.repo, {"test_ok.py": project_test(body)}, "a test that writes")
     r = merge_r1(f, BREAKS)
     assert r.status_code == 409 and "R-0 S1" in r.json()["error"]["message"], r.text
 
@@ -179,10 +182,49 @@ def test_code_that_only_the_test_branch_repairs_does_not_pass_for_the_earlier_it
     assert r.status_code == 409 and "R-0 S1" in r.json()["error"]["message"], r.text
 
 
-def test_a_new_file_the_project_tests_leave_is_gone_before_an_earlier_item_runs(two_items):
+@pytest.mark.parametrize("left", ["conftest.py", "tests/left.log"], ids=["a new file", "an ignored file in tests"])
+def test_a_file_the_project_tests_leave_is_gone_before_an_earlier_item_runs(two_items, left):
     f = two_items
-    commit_in(f.repo, {"test_ok.py": PLANTS,
-                       "tests/acceptance/R-0/test_add.py": R0_TESTS.replace(
-                           "import add\n", "import add, pathlib\nassert not pathlib.Path('conftest.py').exists()\n")},
-              "a test that leaves a file")
+    commit_in(f.repo, {".gitignore": ".worktrees/\n__pycache__/\n*.log\n",
+                       "test_ok.py": project_test(f'pathlib.Path({left!r}).write_text("")'),
+                       "tests/acceptance/R-0/test_add.py": R0_WANTS_NO.format(left)}, "a test that leaves a file")
     f.ok(merge_r1(f, KEEPS), 201)
+
+
+def test_a_scratch_tree_that_cannot_be_cleaned_is_a_failed_check_not_a_pass(two_items):
+    f = two_items
+    body = ('os.makedirs("tests/stuck/in", exist_ok=True); pathlib.Path("tests/stuck/in/x").write_text(""); '
+            'os.chmod("tests/stuck/in", 0o500)')
+    commit_in(f.repo, {"test_ok.py": project_test(body)}, "a test that locks a folder")
+    r = merge_r1(f, KEEPS)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "MERGE_CHECK_ERROR", r.text
+    assert not f.approvals("merge")
+
+
+@pytest.mark.parametrize("change,listed", [
+    ("", ["R-0"]),
+    ("UPDATE scenario_set SET status = 'waived'", []),
+    ("UPDATE task SET status = 'ready' WHERE id = 'T-90'", []),
+    ("UPDATE scenario_set SET item_id = 'R-7'", []),
+    ("UPDATE scenario_set SET scenarios = '[]'", []),
+], ids=["on main", "waived", "no merged code", "no tests on main", "no scenarios"])
+def test_which_items_the_check_of_another_task_runs(two_items, change, listed):
+    f = two_items
+    with f.c.app.state.flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        if change:
+            c.execute(change)
+        got = acceptance.earlier_items(c, project, {"id": "T-92", "role_id": "backend-dev"}, f.git("rev-parse", "HEAD"))
+        other = acceptance.earlier_items(c, project, {"id": "T-93", "role_id": "po-agent"}, "HEAD")
+        c.rollback()
+    assert [s["item"] for s in got] == listed and other == []
+
+
+@pytest.mark.parametrize("own,blocked", [("", True), ("tests/acceptance/R-1/", False)], ids=["no item", "its item"])
+def test_a_test_agent_changes_only_the_tests_of_its_item(repo, own, blocked):
+    base = run_git(repo, "rev-parse", "HEAD")
+    run_git(repo, "checkout", "-qb", "task/T-2")
+    (repo / "tests" / "acceptance" / "R-1").mkdir(parents=True)
+    commit_in(repo, {"tests/acceptance/R-1/test_add.py": R1_TESTS})
+    found = hygiene.scan(str(repo), base, "task/T-2", own_tests=own)["blockers"]
+    assert any("tests/acceptance/R-1/test_add.py" in b for b in found) is blocked

@@ -175,8 +175,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     `earlier` (see acceptance.earlier_items) then runs the tests of the items already on main: a scenario that does not
     pass gives reason "earlier_fail" and `earlier`, [{item, scenarios}] with those scenarios and their titles (with
     reason "acceptance_fail" when the task's own item fails too). They run on main plus this branch only, since that is
-    what the merge makes: not with the item's other tasks or the unmerged tests, which could hide a break. Each runs
-    main's copy of its tests in a tree without anything an earlier command left.
+    what the merge makes: not with the item's other tasks or the unmerged tests, which could hide a break or bring
+    other tests. Each runs in a tree without anything an earlier command changed or left.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
     repo = project["repo_path"]
@@ -245,9 +245,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                           "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
         broken, broken_log = [], ""
         for spec in (earlier or []) if data_dir else []:
-            folder = f"tests/acceptance/{spec['item']}"
-            for args in (("reset", "-q", "--hard", alone), ("clean", "-qfd"), ("clean", "-qfdx", "--", "tests"),
-                         ("rm", "-rqf", "--ignore-unmatch", "--", folder), ("checkout", main, "--", folder)):
+            for args in (("reset", "-q", "--hard", alone), ("clean", "-qfd"), ("clean", "-qfdx", "--", "tests")):
                 r = git(*args, cwd=wt)
                 if r.returncode != 0:
                     return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
