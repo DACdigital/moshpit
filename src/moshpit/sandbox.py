@@ -1233,7 +1233,7 @@ class Pair:
                     [argv[0], "--info-fd", str(info_w), *argv[1:]], cwd=cwd, start_new_session=True,
                     env={"PATH": os.environ.get("PATH", DEFAULT_PATH)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE, pass_fds=(*pass_fds, info_w))
-            except BaseException as e:
+            except OSError as e:
                 failed.append(e)
                 return
             finally:
@@ -1247,7 +1247,7 @@ class Pair:
             finally:
                 os.close(info_w)
             if failed:
-                raise failed[0]
+                raise BesideError("the sandboxes did not start") from failed[0]
             # The first process of its process space: once that one has ended, the kernel has ended all of them.
             self._first = _first_process(info)
         finally:

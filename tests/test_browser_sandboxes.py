@@ -8,12 +8,13 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
 import pytest
 
-from moshpit import sandbox
+from moshpit import neutral, sandbox
 from tests.open_files import nothing_new_left_open
 from tests.waiting import until
 
@@ -91,6 +92,7 @@ def test_the_browser_box_reaches_the_app_and_cannot_read_the_project(start, wt):
     until(lambda: ask(pair, fetch) == "project", "the app to serve")
     assert ask_box(pair, f"os.path.exists({str(wt / 'source.txt')!r})") is False
     assert ask_box(pair, "os.listdir('.')") == []  # its working folder is an empty one of moshpit's own
+    assert ask(pair, "open('new', 'w').name") == "error OSError"  # and read-only
 
 
 @pytest.mark.parametrize("project", ["repo", "wt"])
@@ -221,6 +223,32 @@ def test_without_a_sandbox_nothing_starts(wt, monkeypatch):
     assert e.value.reason == "no sandbox here"
 
 
+@pytest.mark.parametrize("script", ["#!/bin/sh\nexit 1\n", "#!/nonexistent\n"], ids=["says nothing", "cannot start"])
+def test_a_launcher_that_does_not_start_leaves_nothing(wt, tmp_path, monkeypatch, script):
+    assert sandbox.available() == (True, "")  # probed with the real one
+    fake = tmp_path / "fake" / "bwrap"
+    fake.parent.mkdir()
+    fake.write_text(script)
+    fake.chmod(0o755)
+    monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    with nothing_new_left_open(), pytest.raises(sandbox.BesideError, match="did not start"):
+        sandbox.start_beside(SLEEPS, ANSWERS, cwd=wt, kind="mobile")
+    assert not list(temp.glob("moshpit-browser-*"))
+
+
+def test_a_neutral_folder_that_cannot_be_had_starts_nothing(wt, tmp_path, monkeypatch):
+    assert sandbox.available() == (True, "")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "neutral").write_text("")  # a file where the folder should be
+    monkeypatch.setattr(neutral, "_data_dir", tmp_path / "data")
+    with nothing_new_left_open(), pytest.raises(sandbox.BesideError):
+        sandbox.start_beside(SLEEPS, ANSWERS, cwd=wt, kind="mobile")
+
+
 def test_an_unknown_kind_starts_nothing(wt):
     with pytest.raises(ValueError, match="unknown project command kind"):
         sandbox.start_beside(SLEEPS, ANSWERS, cwd=wt, kind="nothing")
@@ -245,6 +273,25 @@ def test_when_close_says_it_ended_nothing_of_the_pair_is_left(start, wt, tmp_pat
     for use in (lambda: pair.send(b"1\n", timeout=1), lambda: pair.read_line(10, timeout=1)):
         with pytest.raises(sandbox.BesideError, match="have ended"):
             use()
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in ("Z", "X")
+    except OSError:
+        return False
+
+
+def test_close_returns_only_after_the_last_of_many_processes(start, wt):
+    """Enough processes that the kernel needs a while to end them all. The app gives up its output first, so no pipe
+    of the pair shows when they are gone."""
+    pair = start(["sh", "-c", "exec >/dev/null 2>&1; i=0; while [ $i -lt 400 ]; do sleep 600 & i=$((i+1)); done; "
+                              "touch ready; exec sleep 600"])
+    until((wt / "ready").exists, "the processes to start")
+    pids = _working_in(wt.resolve())
+    assert len(pids) > 400
+    assert pair.close() is True
+    assert [pid for pid in reversed(pids) if _alive(pid)] == []
 
 
 def test_close_does_not_say_ended_before_it_has_seen_the_end(start):
@@ -288,6 +335,7 @@ def test_a_pair_outlives_the_thread_that_started_it(start):
     (["sh", "-c", "exec yes | tr -d '\\n'"], 100_000, "too long"),
     (SLEEPS, 100, "no reply"),
     (["true"], 100, "ended"),
+    (["sh", "-c", "echo aaaaaaaaaa; exec sleep 600"], 3, "too long"),
 ])
 def test_a_bad_reply_closes_the_pair(start, wt, browser, limit, why):
     pair = start(["sh", "-c", STUBBORN], browser)
@@ -306,6 +354,14 @@ def test_a_box_that_does_not_read_closes_the_pair(start):
     pair = start(browser=SLEEPS)
     with pytest.raises(sandbox.BesideError):
         pair.send(b"x" * 4_000_000, timeout=2)
+    assert pair.ended
+
+
+def test_a_write_to_a_box_that_has_ended_says_so(start):
+    pair = start(browser=["true"])
+    with pytest.raises(sandbox.BesideError, match="have ended"):
+        for _ in range(1000):
+            pair.send(b"x" * 65536, timeout=20)
     assert pair.ended
 
 
