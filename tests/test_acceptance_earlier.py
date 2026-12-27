@@ -202,18 +202,18 @@ def test_a_scratch_tree_that_cannot_be_cleaned_is_a_failed_check_not_a_pass(two_
 
 
 @pytest.mark.parametrize("change,listed", [
-    ("", ["R-0"]),
-    ("UPDATE scenario_set SET status = 'waived'", []),
-    ("UPDATE task SET status = 'ready' WHERE id = 'T-90'", []),
-    ("UPDATE scenario_set SET item_id = 'R-7'", []),
-    ("UPDATE scenario_set SET scenarios = '[]'", []),
+    ([], ["R-0"]),
+    (["UPDATE scenario_set SET status = 'waived'"], []),
+    (["UPDATE task SET status = 'ready' WHERE id = 'T-90'"], []),
+    (["UPDATE scenario_set SET item_id = 'R-7'", "UPDATE task SET item_id = 'R-7'"], []),
+    (["UPDATE scenario_set SET scenarios = '[]'"], []),
 ], ids=["on main", "waived", "no merged code", "no tests on main", "no scenarios"])
 def test_which_items_the_check_of_another_task_runs(two_items, change, listed):
     f = two_items
     with f.c.app.state.flow.conn() as c:
         project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
-        if change:
-            c.execute(change)
+        for statement in change:
+            c.execute(statement)
         got = acceptance.earlier_items(c, project, {"id": "T-92", "role_id": "backend-dev"}, f.git("rev-parse", "HEAD"))
         other = acceptance.earlier_items(c, project, {"id": "T-93", "role_id": "po-agent"}, "HEAD")
         c.rollback()
@@ -228,3 +228,12 @@ def test_a_test_agent_changes_only_the_tests_of_its_item(repo, own, blocked):
     commit_in(repo, {"tests/acceptance/R-1/test_add.py": R1_TESTS})
     found = hygiene.scan(str(repo), base, "task/T-2", own_tests=own)["blockers"]
     assert any("tests/acceptance/R-1/test_add.py" in b for b in found) is blocked
+
+
+@pytest.mark.parametrize("role,off,folder", [("test-agent", "", "tests/acceptance/R-1/"), ("backend-dev", "", None),
+                                             ("test-agent", "acceptance: false\n", None)],
+                         ids=["test-agent", "a builder", "acceptance off"])
+def test_the_folder_a_task_is_held_to(tmp_path, role, off, folder):
+    (tmp_path / ".moshpit").mkdir()
+    (tmp_path / ".moshpit" / "project.yaml").write_text("name: Demo\n" + off)
+    assert acceptance.own_tests({"repo_path": str(tmp_path)}, {"role_id": role, "item_id": "R-1"}) == folder
