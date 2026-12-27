@@ -323,6 +323,15 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         merge_commit = merge_checked(repo, main, sha, seen, "--no-ff", "-m", msg)
     except MergeStopped as e:
         _stuck(conn, bus, pid, tid, e.files, e.cause)
+    return finish_merged(conn, project, task, merge_commit, keep=keep, actor_type=actor_type, actor_id=actor_id)
+
+
+def finish_merged(conn, project: dict, task: dict, merge_commit: str, *, keep: bool, actor_type: str,
+                  actor_id: str) -> dict:
+    """The task whose commit the project's main has now, in `merge_commit`, is done, and its worktree goes. `keep`: the
+    project keeps merged branches, read before the merge. Call it in a DB write transaction and under REPO_LOCK; it
+    commits. `clean_up_merged` follows."""
+    pid, repo, tid = project["id"], project["repo_path"], task["id"]
     out = tasks.apply_transition(conn, pid, tid, "done", actor_type=actor_type, actor_id=actor_id,
                                  note=f"merged as {merge_commit[:8]}", via="gate")
     audit.record(conn, pid, "merged task", "task", tid, {"commit": merge_commit, "branch": task["branch"]},
@@ -330,7 +339,7 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     team_findings.merged(conn, pid, tid, merge_commit)
     removed = True
     try:
-        folders = WorktreeManager(repo, project["worktree_dir"], main)
+        folders = WorktreeManager(repo, project["worktree_dir"], project["main_branch"])
         if folders.is_own(tid):  # git lists no worktree there; the approved commit is in the project
             folders.remove_own(tid)
         else:
@@ -342,9 +351,9 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     return {"out": out, "merge_commit": merge_commit, "removed": removed, "keep": keep}
 
 
-def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_type: str, actor_id: str) -> dict:
-    """Publish, delete the branches, push. No REPO_LOCK. No DB write lock is held across a push: the branch-delete audit
-    row is committed before `git push`, and the push and remote delete write their audit row only after the network call."""
+def clean_up_merged(conn, bus, project: dict, task: dict, merged: dict, *, actor_type: str, actor_id: str) -> dict:
+    """Publish a finished merge and delete the task branch in the project. No REPO_LOCK: the branch-delete audit row is
+    written, and committed before this returns. `merged` is from `finish_merged`. Returns what happened to the branches."""
     pid, tid = project["id"], task["id"]
     out, merge_commit, removed, keep = merged["out"], merged["merge_commit"], merged["removed"], merged["keep"]
     tasks.publish_task(bus, pid, out)
@@ -356,16 +365,28 @@ def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_ty
                                     actor_id=actor_id) if removed else {"local": "skipped"}
     except Exception as e:
         branches = {"local": "failed", "error": short_reason(f"{type(e).__name__}: {e}")}
-    conn.commit()  # the audit row above opened a write transaction; end it before the slow push
-    pushed = push.push_after_merge(conn, bus, project, merge_commit, actor_type=actor_type, actor_id=actor_id)
+    conn.commit()  # the audit row above opened a write transaction; end it before a slow push
+    return branches
+
+
+def delete_remote(conn, project: dict, task: dict, branches: dict, *, actor_type: str, actor_id: str) -> None:
+    """Delete the task branch on the server too, once the server's main has the merge. Adds the outcome to `branches`."""
+    try:
+        branches["remote"] = push.delete_remote_branch(conn, project, task["branch"], actor_type=actor_type,
+                                                       actor_id=actor_id)["outcome"]
+    except Exception as e:
+        branches["remote"] = "failed"
+        branches["error"] = short_reason(f"{type(e).__name__}: {e}")
+
+
+def _after_merge(conn, bus, project: dict, task: dict, merged: dict, *, actor_type: str, actor_id: str) -> dict:
+    """What follows a merge made here: clean up, then push main. No DB write lock is held across a push: the push and
+    the remote delete write their audit row only after the network call."""
+    pid, tid = project["id"], task["id"]
+    branches = clean_up_merged(conn, bus, project, task, merged, actor_type=actor_type, actor_id=actor_id)
+    pushed = push.push_after_merge(conn, bus, project, merged["merge_commit"], actor_type=actor_type, actor_id=actor_id)
     if branches["local"] == "deleted" and pushed.get("outcome") == "pushed":
-        try:
-            branches["remote"] = push.delete_remote_branch(conn, project, task["branch"], actor_type=actor_type,
-                                                           actor_id=actor_id)["outcome"]
-        except Exception as e:
-            branches["remote"] = "failed"
-            branches["error"] = short_reason(f"{type(e).__name__}: {e}")
+        delete_remote(conn, project, task, branches, actor_type=actor_type, actor_id=actor_id)
     conn.commit()
-    # when merges go through a forge pull request, pass delete-branch there.
-    return {"task": tasks.get(conn, pid, tid), "merge_commit": merge_commit, "worktree_removed": removed, "push": pushed,
-            "branches": branches}
+    return {"task": tasks.get(conn, pid, tid), "merge_commit": merged["merge_commit"],
+            "worktree_removed": merged["removed"], "push": pushed, "branches": branches}
