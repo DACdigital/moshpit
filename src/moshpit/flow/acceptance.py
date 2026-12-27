@@ -774,15 +774,18 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
     return spec | {"extra": extra, "tests": tests}
 
 
-def not_run_line(conn, project: dict, item: str | None, ran: list[dict]) -> dict | None:
-    """The line of the merge card for the task's own item when it has approved tests and none ran (another code task of
-    it is unfinished, say): not run, which is not passed."""
+def not_due_line(conn, project: dict, task: dict, ran: list[dict]) -> dict | None:
+    """The line of the merge card for the task's own item when it has approved tests and none ran: they are not due
+    while another code task of the item is unfinished. `waiting`: those tasks."""
+    item = task.get("item_id")
     if not item or not settings(project)["on"] or any(r["item"] == item for r in ran):
         return None
     s = get_set(conn, project["id"], item)
     if not s or s["status"] != "approved" or not s["scenarios"] or not s["test_task_id"]:
         return None
-    return {"item": item, "passed": 0, "total": len(s["scenarios"]), "not_run": True}
+    waiting = [r["id"] for r in conn.execute(OPEN_BUILDER + " AND id != ?", (project["id"], item, task["id"]))
+               if r["status"] != "review"]
+    return {"item": item, "passed": 0, "total": len(s["scenarios"]), "waiting": waiting}
 
 
 def own_tests(project: dict, task: dict) -> str | None:

@@ -4086,7 +4086,7 @@ class FlowService:
                        "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
             ran = merged.get("acceptance", [])
-            if line := acceptance.not_run_line(c, p, t["item_id"], ran):
+            if line := acceptance.not_due_line(c, p, t, ran):
                 ran = ran + [line]
             if ran:
                 payload["acceptance"] = ran
