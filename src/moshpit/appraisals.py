@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from moshpit import appraisal_crew, appraisal_numbers, appraisal_report, appraisal_store, appraisal_writer, audit, db
 from moshpit import run_time, time_api
 from moshpit.gates.errors import GateError
-from moshpit.runs.manager import RunError
+from moshpit.runs.manager import RunError, RunManager
 
 MIN_TASKS = 5  # done tasks in the period, of the agent or of the crew
 
@@ -36,7 +36,7 @@ class Start(BaseModel):
     period: Literal["7d", "30d", "since", "all"]
 
 
-def _settle(c: sqlite3.Connection, mgr, pid: str) -> None:
+def _settle(c: sqlite3.Connection, mgr: RunManager, pid: str) -> None:
     """A review whose run has ended without a report has failed. A queued run is still to come."""
     for row in appraisal_store.running(c, pid):
         if not row["run_id"]:  # it is being started
