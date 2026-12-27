@@ -857,9 +857,5 @@ def test_a_decision_that_nothing_was_due_for_has_no_line_of_the_one_before(build
     lead_up(f)
     answered(f, answer="Port 8080")
     told_once(f)
-    with f.c.app.state.flow.conn() as c:  # replaced without a new notice
-        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
-        old = po.get(project["repo_path"], f.get("/decisions").json()["items"][0]["id"])
-        po.add(c, project, old["question"], "Port 9090", by="human", approval_id=old["approval_id"], replaces=old["id"])
-        c.commit()
+    replace_as_an_older_moshpit_did(f, "Port 9090")  # replaced with no new notice
     assert line(f) is None
