@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -818,6 +818,10 @@ class FlowService:
     async def doc_update(self, pid: str, agent_id: str, doc: str, section: str, text: str | None,
                          complete: bool | None, test_command: str | None = None) -> str:
         with self.conn() as c:
+            db.begin_write(c)  # no signature lands between this check and the write
+            if self.discovery_signed(c, pid):
+                raise GateError(409, "BRIEF_SIGNED", "the brief and architecture are signed: only the lead "
+                                "(moshpit_brief_amend) or a person changes them")
             p = self.project(c, pid)
             out = discovery.update_section(c, self.bus, p, section, text, complete, actor_type="agent", actor_id=agent_id, doc=doc)
             said = ""
@@ -831,6 +835,10 @@ class FlowService:
 
     async def estimate_write(self, pid: str, agent_id: str, raw: dict) -> str:
         with self.conn() as c:
+            db.begin_write(c)  # as in doc_update
+            if self.discovery_signed(c, pid):
+                raise GateError(409, "BRIEF_SIGNED", "the estimate is signed with the brief and architecture: "
+                                "an agent cannot change it")
             view = discovery.write_estimate(c, self.bus, self.project(c, pid), raw, actor_type="agent", actor_id=agent_id)
         return json.dumps({"saved": True, "totals": view["totals"], "problems": view["problems"]})
 
@@ -1427,7 +1435,8 @@ class FlowService:
             finally:
                 saved()  # a save that failed before the list was written
         res = await asyncio.to_thread(work)
-        note = f" Warning: {res['warning']}" if res["warning"] else " Rendered desktop and phone pictures."
+        note = " Rendered desktop and phone pictures." if res["rendered"] else ""
+        note += f" Warning: {res['warning']}" if res["warning"] else ""
         self._schedule_feasibility(pid, res["version"])
         return f"saved v{res['version']}/{screen}.{note}"
 
@@ -1519,6 +1528,8 @@ class FlowService:
             if not open_c and not (note or "").strip():
                 raise GateError(422, "NO_FEEDBACK", "pin at least one open comment or give a note")
             new = await asyncio.to_thread(self._next_version, pid)
+            self.require_phase(self.project(c, pid), "design")  # a card approved during the copy stands: start nothing
+            self._withdraw_design_cards(c, pid, new)  # only now: a copy that fails leaves the person their card
             feedback = design.feedback_text(open_c, note)
             text = (f"The human asks for changes to v{cur}. Version v{new} is a copy of it; change the screens with "
                     f"moshpit_design_write.\n\nOpen comments:\n{feedback}")
@@ -1545,6 +1556,13 @@ class FlowService:
             raise GateError(409, "TURN_RUNNING", "the designer is still working; try again in a moment")
         self._note_design_start(pid)
         return {"version": new, "run_id": run_id, "comments_sent": len(open_c)}
+
+    def _withdraw_design_cards(self, c, pid: str, new: int) -> None:
+        """A person asked for changes: an open Design card shows screens that are about to be replaced."""
+        for a in c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open' AND"
+                           " json_extract(payload, '$.phase_id') = 'design'", (pid,)).fetchall():
+            approvals.decide(c, self.bus, pid, a["id"], "withdraw", decider_kind="human", decider_id=self.actor,
+                             note=f"changes were asked for: v{new} replaces this version")
 
     def _next_version(self, pid: str, *, by_moshpit: bool = False) -> int:
         with self.conn() as c:
@@ -1667,7 +1685,8 @@ class FlowService:
                 prompt += ["", "These specs were sent back. Change each only as its note asks:"]
                 prompt += [f"- {item}: {why}" for item, why in back]
             prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
-                       "not. An item left out is refused unless its id is in plan.remove."]
+                       "not. An item left out is refused unless its id is in plan.remove. A finished milestone is closed: "
+                       f"leave it out, it is kept as it is. {plan_scope.RESEND}"]
             if not current and (asked := self._asked_and_open(c, pid)):  # answered ones are among the decisions
                 prompt += ["", "Questions a planner asked before that have no answer yet:"] + asked
             if note and note.strip():
@@ -1714,6 +1733,17 @@ class FlowService:
         except AttributeError:  # no run manager (a bare service)
             queued = set()
         return replan.running(c, pid, queued)
+
+    def plan_writer(self, c, pid: str) -> dict | None:
+        """Who writes the plan now: {"agent_id", "proposal"} of the planner that is replanning for a proposal, or of
+        a planner run that is queued, starting or live (proposal None). One plan write is started at a time."""
+        if st := self.replan_state(c, pid):
+            return {"agent_id": st["agent_id"], "proposal": st["proposal"]}
+        busy = self.get_mgr().busy_agents(pid)
+        for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'planner' ORDER BY id", (pid,)):
+            if r["id"] in busy:
+                return {"agent_id": r["id"], "proposal": replan.starting(c, pid, r["id"])}
+        return None
 
     def refuse_during_replan(self, c, pid: str, what: str, items: set[str] | None = None) -> None:
         """A hand edit of the items a replan changes waits while it runs: the planner rewrites them.
@@ -4418,7 +4448,8 @@ class FlowService:
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "
             "no task is made twice), add new ones, and list the ids of cut items in plan.remove. Cancel the open tasks of cut items with "
-            "moshpit_task_cancel(task_id, reason). Name every roadmap item you change by its exact id. "
+            "moshpit_task_cancel(task_id, reason). Name every roadmap item you change by its exact id. A finished "
+            f"milestone is closed: leave it out, it is kept as it is. {plan_scope.RESEND} "
             "Then call moshpit_done."])
         try:
             run = await self._start(pid, "planner", text)
