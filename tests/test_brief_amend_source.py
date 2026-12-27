@@ -137,10 +137,10 @@ def test_a_decision_of_another_project_is_not_found(flow):
     assert scope(flow) == before
 
 
-def test_nothing_can_change_the_source_before_the_brief_is_written(flow, monkeypatch):
-    aid = the_persons_gate(flow)
+def watch_the_lock(monkeypatch, name):
+    """Wrap a writer of `discovery`: while it runs, see whether another connection could start a write."""
     seen = []
-    write = discovery.update_section
+    write = getattr(discovery, name)
 
     def watched(conn, *args, **kw):
         path = conn.execute("PRAGMA database_list").fetchone()["file"]
@@ -154,7 +154,13 @@ def test_nothing_can_change_the_source_before_the_brief_is_written(flow, monkeyp
             other.close()
         return write(conn, *args, **kw)
 
-    monkeypatch.setattr(discovery, "update_section", watched)
+    monkeypatch.setattr(discovery, name, watched)
+    return seen
+
+
+def test_nothing_can_change_the_source_before_the_brief_is_written(flow, monkeypatch):
+    aid = the_persons_gate(flow)
+    seen = watch_the_lock(monkeypatch, "update_section")
     amend(flow, aid)
 
     assert seen == ["locked"]
