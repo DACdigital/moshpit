@@ -265,3 +265,16 @@ def test_the_list_says_why_a_functionality_cannot_move(browser, tmp_path, open_a
             "Asks": ["A blocking question is open"], "Marked by you": ["Waits for you to mark it done"],
             "Loop a": ["Waits in a loop: nothing here can start"], "Loop b": ["Waits in a loop: nothing here can start"]}
         page.close()
+
+
+def test_the_done_heading_goes_when_there_is_no_room_for_it(open_at):
+    page = open_at(390)
+    page.get_by_role("button", name="Rows", exact=True).click()
+    box(page, "Save a draft").wait_for()
+    scroller = page.locator(".tl-box")
+    head = page.locator(".tl-head.past")
+    scroller.evaluate("(e) => { e.scrollLeft = 0 }")
+    head.wait_for(state="visible")
+    scroller.evaluate("(e) => { e.scrollLeft = document.querySelector('.tl-now').offsetLeft - 60 }")
+    head.wait_for(state="hidden")
+    page.close()

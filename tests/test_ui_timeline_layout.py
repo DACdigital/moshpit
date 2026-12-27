@@ -138,3 +138,8 @@ def test_arrows_run_only_in_the_gaps(browser):  # noqa: F811
 def test_tasks_that_cover_no_criterion_of_the_spec_stand_apart(browser):  # noqa: F811
     out = run(browser, "layout", view([item("A", task("a", covers=[]), task("b", covers=[9]))]))
     assert [(s["n"], [t["id"] for t in s["tasks"]]) for s in out["rows"][0]["steps"]] == [(None, ["a", "b"])]
+
+
+def test_a_milestone_without_tasks_has_no_bar(browser):  # noqa: F811
+    out = run(browser, "layout", view([item("A", task("a"))], []))
+    assert [m["id"] for m in out["milestones"]] == ["M0"]
