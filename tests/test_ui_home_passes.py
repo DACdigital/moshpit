@@ -207,9 +207,9 @@ def _next_fails_then_hangs(page):
     return seen
 
 
-def _wait_until(page, ready, observe=None):
+def _wait_until(page, ready, observe=None, what="the page asked again"):
     # the page asks again from inside the browser: one pump per poll keeps the route handlers running (tests/waiting.py)
-    until(ready, "the page asked again", pump=pump(page), observe=observe)
+    until(ready, what, pump=pump(page), observe=observe)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -273,7 +273,7 @@ def test_nothing_about_passes_shows_before_the_list_is_in(browser, served, size)
         page.route("**/approvals?waiting*", lambda r: r.continue_() if released else held.append(r))
         page.goto(f"{url}/#/p/{DEMO_ID}")
         page.locator('section[aria-label="Your move"]').wait_for()
-        _wait_until(page, lambda: held, observe=lambda: len(held))
+        _wait_until(page, lambda: held, observe=lambda: len(held), what="the first request was held")
         _drawn(page)
         assert page.get_by_role("heading", name=re.compile("Backstage passes")).count() == 0
         released.append(True)
