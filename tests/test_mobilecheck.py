@@ -7,6 +7,7 @@ import http.server
 import json
 import sys
 import threading
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import pytest
@@ -524,6 +525,60 @@ def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
         return False
 
     until(group_gone, "the process group is gone")
+
+
+class SleepyClock:
+    """The clock boundary of a computer that sleeps: wall time jumps over a night, the monotonic clock counts only
+    the awake time. The night is spent inside the first retry sleep of the start wait: wall moves by the night, the
+    monotonic clock by the retry only."""
+
+    def __init__(self):
+        self.wall = self.mono = 0.0
+        self.night_s = 8 * 3600
+
+    def time(self) -> float:  # what an older version of the wait read: it jumped over every sleep
+        return self.wall
+
+    def monotonic(self) -> float:  # what the wait reads now: no sleep is in it
+        return self.mono
+
+    def sleep(self, seconds: float) -> None:  # one retry sleep of the wait, with a night inside the first one
+        night, self.night_s = self.night_s, 0.0
+        self.mono += seconds
+        self.wall += seconds + night
+
+
+def test_the_start_wait_still_has_its_seconds_after_the_computer_slept(monkeypatch):
+    """The computer slept in the middle of the wait for the app to come up: after the wake the seconds are still
+    there, and an app that answers late is not called dead."""
+    clock = SleepyClock()
+    monkeypatch.setattr(mobilecheck, "time", clock)
+    asked = []
+
+    def urlopen(url, timeout=None):
+        asked.append(url)
+        if len(asked) < 5:
+            raise ConnectionRefusedError("the app is not up yet")
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(mobilecheck.urllib.request, "urlopen", urlopen)
+    proc = SimpleNamespace(poll=lambda: None)
+    assert mobilecheck._wait_for("http://127.0.0.1:9/", proc, mobilecheck.START_WAIT_S) is True
+
+
+def test_the_start_wait_gives_up_only_after_its_seconds_of_awake_time(monkeypatch):
+    """A night inside the wait does not make it wait for ever either: with no answer the wait ends after the whole
+    budget of awake time, not after one retry."""
+    clock = SleepyClock()
+    monkeypatch.setattr(mobilecheck, "time", clock)
+
+    def refused(url, timeout=None):
+        raise ConnectionRefusedError("the app never comes up")
+
+    monkeypatch.setattr(mobilecheck.urllib.request, "urlopen", refused)
+    proc = SimpleNamespace(poll=lambda: None)
+    assert mobilecheck._wait_for("http://127.0.0.1:9/", proc, mobilecheck.START_WAIT_S) is False
+    assert clock.mono >= mobilecheck.START_WAIT_S  # the budget was spent in full: one retry after a night is not it
 
 
 def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatch, real_home):
