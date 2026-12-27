@@ -529,11 +529,12 @@ def test_stop_kills_a_server_that_ignores_sigterm(monkeypatch, tmp_path):
 
 class SleepyClock:
     """The clock boundary of a computer that sleeps: wall time jumps over a night, the monotonic clock counts only
-    the awake time. The night is spent inside the first retry sleep of the start wait: wall moves by the night, the
-    monotonic clock by the retry only."""
+    the awake time. The night is spent inside the first sleep of a wait (the start wait or the stop grace): wall moves
+    by the night, the monotonic clock by that sleep only. Wall time starts far from the monotonic one, so a wait that
+    mixes the two clocks fails."""
 
     def __init__(self):
-        self.wall = self.mono = 0.0
+        self.wall, self.mono = 1.7e9, 0.0
         self.night_s = 8 * 3600
 
     def time(self) -> float:  # what an older version of the wait read: it jumped over every sleep
@@ -592,7 +593,8 @@ def test_the_stop_grace_still_has_its_seconds_after_the_computer_slept(monkeypat
     proc = subprocess.Popen(f"python3 -c \"{code}\"", shell=True, start_new_session=True)
     until(ready.exists, "the server ignores SIGTERM")
     mobilecheck._stop(proc)
-    assert clock.mono >= mobilecheck.STOP_GRACE_S  # the grace was spent in full: a night inside it is not awake time
+    # the grace was spent in full (a night inside it is not awake time), and it ended
+    assert mobilecheck.STOP_GRACE_S <= clock.mono < mobilecheck.STOP_GRACE_S + 1
 
 
 def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatch, real_home):
