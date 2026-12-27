@@ -105,6 +105,7 @@ def test_a_commit_made_after_the_approval_needs_a_new_gate(t):
 
     assert done["effects"]["merge"]["code"] == "BRANCH_MOVED"
     assert t.in_project() == head and run_git(t.f.repo, "rev-parse", "main") == main
+    t.f.until(lambda: t.f.approvals("merge"), "the gate of the new commit, after its checks")
     assert [a["payload"]["head"] for a in t.f.approvals("merge")] == [head]
 
 

@@ -576,7 +576,9 @@ class Waive(BaseModel):
 def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqlite3.Connection = Conn):
     """The PO waives the acceptance check of an item, with a note (required). Sets the set to `waived`, records a PO
     decision "Acceptance waived for <item>: <note>" and lets the builder tasks waiting for the tests go on.
-    Returns {item_id, status: "waived", decision}."""
+    Returns {item_id, status: "waived", decision}. Only from moshpit's own UI: a person."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
     _proj(request, c, pid)
     return _flow(request).waive_acceptance(c, pid, item, body.note)
 
