@@ -175,6 +175,17 @@ def test_a_writer_that_is_in_the_files_is_loaded_not_added_again(build, role_row
     assert live(f, "SELECT value FROM counter WHERE name = 'agent'") >= int(aid[2:])  # its id is not given out again
 
 
+def test_a_writer_in_the_files_whose_stage_name_is_taken_asks_for_a_sync(build):  # noqa: F811
+    f = build
+    ensure(f)
+    sql(f, "DELETE FROM agent WHERE role_id = 'appraiser'")
+    sql(f, "UPDATE agent SET stage_name = 'Liner Notes' WHERE id = 'A-06'")
+    with pytest.raises(GateError) as e:
+        ensure(f)
+    assert e.value.code == "DEFINITION_NOT_SYNCED" and "Sync the project" in e.value.message
+    assert live(f, "SELECT id FROM agent WHERE role_id = 'appraiser'") is None
+
+
 def test_a_writer_retired_in_the_files_only_is_not_replaced(build):  # noqa: F811
     f = build
     aid = ensure(f)
