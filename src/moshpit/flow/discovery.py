@@ -5,6 +5,7 @@ challenge.md, verdict.md, material/. Flags and the stage live in the tables brie
 This module has no agent logic; flow/service.py drives the stages and talks to the agents.
 """
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -257,6 +258,23 @@ def get_doc(conn: sqlite3.Connection, project: dict, doc: str) -> dict:
     req = [i for i in items if i["required"]]
     return {"doc": doc, "sections": items, "required_total": len(req),
             "required_complete": sum(1 for i in req if i["complete"] and i["text"])}
+
+
+def print_of(texts: dict[str, str]) -> dict[str, str]:
+    """The fingerprint of what a reader of the documents saw: one hash for each section that has text."""
+    return {k: hashlib.sha256(v.encode()).hexdigest()[:16] for k, v in texts.items() if v}
+
+
+def fingerprint(repo: Path | str) -> dict[str, str]:
+    """The fingerprint of the brief and the architecture as they are now."""
+    return print_of({k: v for doc in DOCS for k, v in read_sections(repo, doc).items()})
+
+
+def changed_since(repo: Path | str, seen: dict[str, str], keys: list[str] | None = None) -> list[str]:
+    """The titles of the sections whose text is another one than the reader of `seen` saw; `keys` limits the look."""
+    now = fingerprint(repo)
+    return [title for doc in DOCS.values() for key, (title, _) in doc.items()
+            if (keys is None or key in keys) and now.get(key) != seen.get(key)]
 
 
 def missing_required(conn: sqlite3.Connection, project: dict, doc: str) -> list[str]:
