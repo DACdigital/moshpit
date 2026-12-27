@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -65,6 +65,9 @@ PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 # background steps that bring Discovery something: while one is there, nothing is reported missing
 ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
+LEAD_SILENT = "LEAD_SILENT"  # GateError code: moshpit no longer starts the silent lead by itself
+LEAD_WAITS = "LEAD_WAITS"  # GateError code: the lead's start still waits, so what is for it waits too
+FOR_A_LATER_LEAD = (LEAD_SILENT, LEAD_WAITS)  # a step refused with one is kept, and made when a lead is up
 MOBILE_NOTE = "The mobile check passed, but it runs the task's own code. Look at the pages yourself."
 PLANNER_NOTE = stall.PLANNER_NOTE
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
@@ -318,7 +321,7 @@ class FlowService:
         e = None if t.cancelled() else t.exception()
         if e is None:
             return
-        if getattr(e, "code", None) not in stops.CODES:
+        if getattr(e, "code", None) not in (*stops.CODES, *FOR_A_LATER_LEAD):
             log.error("background step %s failed", name, exc_info=e)
             return
         with self.conn() as c:
@@ -352,7 +355,7 @@ class FlowService:
                 if asyncio.iscoroutine(out):
                     await out
         except Exception as e:  # noqa: BLE001 - one step must not stop the others
-            if getattr(e, "code", None) in stops.CODES:
+            if getattr(e, "code", None) in (*stops.CODES, *FOR_A_LATER_LEAD):
                 return
             log.exception("held step %s failed", row["step"])
         finally:
@@ -943,7 +946,10 @@ class FlowService:
                 await self._wait_for_keys()  # no lead can start: the message waits, nothing is given up
                 if due and not due():
                     return False
+                from moshpit.lead import silent_give_up_line  # lead imports the flow
                 with self.conn() as c:
+                    if not stops.asked() and (why := silent_give_up_line(c, pid, mgr)):
+                        raise GateError(409, LEAD_SILENT, why)  # nobody was asked: only a person starts it now
                     prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + unmark(text)
                 try:
                     run = await mgr.start_lead(pid, prompt)
@@ -1004,21 +1010,27 @@ class FlowService:
         fix_round = self._verdict_round(pid)
         if fix_round is None:
             return  # sent back or signed while the challenges went out
-        asks, refused = 0, None
+        asks, refused, unasked = 0, None, None
         while asks < VERDICT_ASKS:
             asks += 1
             try:
                 if not await self._ask_lead(pid, lead_text):
                     return
             except GateError as e:
-                refused = None if e.code in stops.CODES else e
+                if e.code == LEAD_SILENT:
+                    unasked = e.message
+                else:
+                    refused = None if e.code in stops.CODES else e
                 break  # the lead may not or cannot start: the person decides, as when it does not answer
             if self._verdict_round(pid, fix_round) is None:
                 return  # the person or a verdict moved Discovery on: nobody waits for this ask
         with self.conn() as c:  # gave up: the stage line says so and the human decides
             discovery.set_state(c, self.project(c, pid), self.bus, lead_silent=True)
-            audit.record(c, pid, "lead did not answer", "discovery", pid, {"tries": self.max_tries, "asks": asks},
-                         actor_type="moshpit", actor_id="moshpit")
+            said = "lead did not answer"
+            detail: dict[str, object] = {"tries": self.max_tries, "asks": asks}
+            if unasked:
+                said, detail = "verdict not asked", {"reason": unasked}
+            audit.record(c, pid, said, "discovery", pid, detail, actor_type="moshpit", actor_id="moshpit")
             c.commit()
         if refused:  # no stop: the failure also goes to the log
             raise refused
@@ -1685,7 +1697,8 @@ class FlowService:
                 prompt += ["", "These specs were sent back. Change each only as its note asks:"]
                 prompt += [f"- {item}: {why}" for item, why in back]
             prompt += ["", "moshpit_plan_write replaces the whole roadmap: send every milestone and item, changed or "
-                       "not. An item left out is refused unless its id is in plan.remove."]
+                       "not. An item left out is refused unless its id is in plan.remove. A finished milestone is closed: "
+                       f"leave it out, it is kept as it is. {plan_scope.RESEND}"]
             if not current and (asked := self._asked_and_open(c, pid)):  # answered ones are among the decisions
                 prompt += ["", "Questions a planner asked before that have no answer yet:"] + asked
             if note and note.strip():
@@ -1732,6 +1745,17 @@ class FlowService:
         except AttributeError:  # no run manager (a bare service)
             queued = set()
         return replan.running(c, pid, queued)
+
+    def plan_writer(self, c, pid: str) -> dict | None:
+        """Who writes the plan now: {"agent_id", "proposal"} of the planner that is replanning for a proposal, or of
+        a planner run that is queued, starting or live (proposal None). One plan write is started at a time."""
+        if st := self.replan_state(c, pid):
+            return {"agent_id": st["agent_id"], "proposal": st["proposal"]}
+        busy = self.get_mgr().busy_agents(pid)
+        for r in c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'planner' ORDER BY id", (pid,)):
+            if r["id"] in busy:
+                return {"agent_id": r["id"], "proposal": replan.starting(c, pid, r["id"])}
+        return None
 
     def refuse_during_replan(self, c, pid: str, what: str, items: set[str] | None = None) -> None:
         """A hand edit of the items a replan changes waits while it runs: the planner rewrites them.
@@ -1842,7 +1866,8 @@ class FlowService:
             assert sha
             with self.conn() as c:
                 out = forge_flow.open_after_push(c, self.project(c, pid), tid, run_id=run_id, sha=sha,
-                                                 runner=self.pr_runner, stopping=self._stopping)
+                                                 runner=self.pr_runner, stopping=self._stopping,
+                                                 merges_on_github=self.merge_on_github)
                 return tasks.get(c, pid, tid) if out else None
         try:
             left = not sha and await self._run_left(pid, tid)  # a held push has its commit: no folder is read
@@ -4348,10 +4373,13 @@ class FlowService:
 
     async def _tell_lead_proposal(self, pid: str, approval_id: str, text: str) -> None:
         """Give the lead an accepted proposal. A stop's refusal goes through, so the step is kept and run later."""
+        mgr = self.get_mgr()
+        if mgr.lead_coming(pid) and not mgr.lead_runs(pid):  # waiting for it here would end in "could not tell"
+            raise GateError(409, LEAD_WAITS, "the lead's start still waits")
         try:
             gave_up = await self._ask_lead(pid, text)
         except Exception as e:  # noqa: BLE001 - whatever else refuses, the proposal did not arrive
-            if getattr(e, "code", None) in stops.CODES:
+            if getattr(e, "code", None) in (*stops.CODES, *FOR_A_LATER_LEAD):
                 raise
             log.warning("the lead was not told of an accepted proposal", exc_info=True)
             gave_up = True
@@ -4436,7 +4464,8 @@ class FlowService:
             "The current roadmap (.moshpit/roadmap.yaml):", current, "", "Open tasks:", *(open_tasks or ["- none"]), "",
             "Write the whole new roadmap with moshpit_plan_write: keep the items that stay (same ids and task titles, so "
             "no task is made twice), add new ones, and list the ids of cut items in plan.remove. Cancel the open tasks of cut items with "
-            "moshpit_task_cancel(task_id, reason). Name every roadmap item you change by its exact id. "
+            "moshpit_task_cancel(task_id, reason). Name every roadmap item you change by its exact id. A finished "
+            f"milestone is closed: leave it out, it is kept as it is. {plan_scope.RESEND} "
             "Then call moshpit_done."])
         try:
             run = await self._start(pid, "planner", text)

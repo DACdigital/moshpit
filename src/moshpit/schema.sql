@@ -642,3 +642,22 @@ CREATE TABLE IF NOT EXISTS appraisal_proposal (
   applied_at TEXT,
   PRIMARY KEY (project_id, appraisal_id, section, item)
 );
+
+-- The chat between the person and the lead (schema 42, flow/lead_chat.py). Not tied to a run. Only a message of
+-- the person has a delivery state; reply_to is the message an answer belongs to.
+CREATE TABLE IF NOT EXISTS chat_message (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES project(id),
+  who TEXT NOT NULL CHECK (who IN ('person','lead')),
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  reply_to TEXT REFERENCES chat_message(id),
+  state TEXT CHECK (state IN ('saved','with_lead','answered'))
+);
+CREATE INDEX IF NOT EXISTS chat_message_project ON chat_message (project_id);
+
+-- Time statistics (schema 43): when the server did not run although it was started (the computer slept).
+CREATE TABLE IF NOT EXISTS server_gap (
+  started TEXT NOT NULL,
+  ended TEXT NOT NULL
+);
