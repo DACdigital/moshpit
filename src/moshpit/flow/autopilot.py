@@ -309,9 +309,19 @@ def _missing(c: sqlite3.Connection, p: dict, st: dict) -> str | None:
         out.append({
             "working": "not marked ready: " + ", ".join(f"the {r}'s document" for r in unmarked),
             "challenge": "a challenge is missing",
-            "verdict": "the lead did not answer the verdict ask" if st["lead_silent"] else "the lead's verdict is missing",
+            "verdict": _no_verdict(c, p["id"], st),
         }.get(st["stage"]) or "the lead's last verdict is not yet" + (f": {said}" if said else ""))
     return "; ".join(out) or None
+
+
+def _no_verdict(c: sqlite3.Connection, pid: str, st: dict) -> str:
+    from moshpit.lead import silent_give_up_line  # not at import time: lead imports this module
+
+    if not st["lead_silent"]:
+        return "the lead's verdict is missing"
+    if silent_give_up_line(c, pid):  # nobody was asked
+        return "the lead stopped and was not started again"
+    return "the lead did not answer the verdict ask"
 
 
 def _not_delivered(c: sqlite3.Connection, pid: str) -> list[str]:
@@ -356,7 +366,7 @@ def _lead_held(flow: "FlowService", c: sqlite3.Connection, p: dict) -> str | Non
     from moshpit.lead import silent_give_up_line  # not at import time: it imports this module
 
     pid = p["id"]
-    if gone := silent_give_up_line(c, pid):
+    if gone := silent_give_up_line(c, pid, flow.get_mgr()):
         return gone
     agent = c.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' ORDER BY id",
                       (pid, p["lead_role"])).fetchone()
