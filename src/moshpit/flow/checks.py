@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from moshpit import audit, commands, db, gitsafe, sandbox
-from moshpit.flow import acceptance, mobilecheck
+from moshpit.flow import acceptance, mobilecheck, waiver
 from moshpit.flow import earlier as earlier_runs
 from moshpit.flow.discovery import publish
 from moshpit.gates.errors import GateError
@@ -163,9 +163,10 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
     return out
 
 
-def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S, acceptance_spec: dict | None = None,
-                     data_dir: Path | None = None, mobile_spec: dict | None = None,
-                     main_sha: str | None = None, head_sha: str | None = None, earlier: list[dict] | None = None, earlier_limit: float = earlier_runs.LIMIT_S) -> dict:
+def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeout: int = TIMEOUT_S,
+                     acceptance_spec: dict | None = None, data_dir: Path | None = None, mobile_spec: dict | None = None,
+                     main_sha: str | None = None, head_sha: str | None = None, earlier: list[dict] | None = None,
+                     earlier_limit: float = earlier_runs.LIMIT_S, waived: dict | None = None) -> dict:
     """Merge the task branch into the current main in a scratch worktree and run the tests there.
     Each branch can pass alone and still clash with what main got since it started. Blocking: call it from a thread.
     `test` is the accepted test command; None checks only the merge.
@@ -177,7 +178,8 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     only, since that is what the merge makes: not with the item's other tasks or the unmerged tests, which could hide a
     break or bring other tests. A scenario that does not pass gives reason "earlier_fail" (`broke`: main passes it),
     "earlier_not_run" (`not_run`) or "main_red" (`red`: main does not pass it either), see earlier.run; with reason
-    "acceptance_fail" when the task's own item fails too.
+    "acceptance_fail" when the task's own item fails too. `waived` (see waiver.waived): scenarios of earlier items a
+    person let go for this commit; they refuse nothing and come back in `waived`.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
     repo = project["repo_path"]
@@ -249,6 +251,10 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                                  timeout=timeout, limit=earlier_limit)
             if "error" in e:
                 return {"ok": False, "reason": "error", "log_tail": e["error"][-LOG_TAIL:]}
+            found = {k: e[k] for k in waiver.NAMED}
+            if taken := waiver.apply(found, waived or {}):
+                extra["waived"] = taken
+            e |= found
             extra["earlier_runs"] = {"seconds": e["seconds"], "on_main": e["on_main"]}
             lists = {k: e[k] for k in ("broke", "red", "not_run") if e[k]}
             reason = "earlier_fail" if e["broke"] else "earlier_not_run" if e["not_run"] else "main_red" if lists else None

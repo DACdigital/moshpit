@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -3154,7 +3154,8 @@ class FlowService:
             run = checks.merge_commands(c, p, t, acc_spec, others)
             merged = checks.merged_with_main(p, t, **run, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha,  # the pinned commits
-                                             earlier_limit=self.earlier_limit_s)
+                                             earlier_limit=self.earlier_limit_s,
+                                             waived=waiver.waived(c, pid, tid, head_sha))
             if ran := merged.pop("earlier_runs", None):  # what the earlier items add to a merge
                 audit.record(c, pid, "ran earlier acceptance", "task", tid, ran, actor_type="moshpit",
                              actor_id="moshpit")
@@ -3171,7 +3172,7 @@ class FlowService:
                 failed_with = tests["commit"] if tests and not fault and merged["reason"] in (
                     "tests_fail", "acceptance_fail") else None  # these count (retry.failed_with_tests)
                 audit.record(c, pid, "merge check failed", "task", tid,
-                             {k: v for k, v in merged.items() if k != "log_tail"} | (
+                             {k: v for k, v in merged.items() if k != "log_tail"} | {"head": head_sha} | (
                                  {"failed_with": failed_with} if failed_with else {}), actor_type="moshpit",
                              actor_id="moshpit")
                 c.commit()
@@ -3214,6 +3215,8 @@ class FlowService:
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},
                              actor_type="moshpit", actor_id="moshpit")
+            if merged.get("waived"):  # never merged without saying so
+                payload["waived"] = merged["waived"]
             if merged.get("mobile_checked"):
                 payload["mobile_checked"] = True  # human_only: a person's, or the lead's in an autonomous project
                 payload["note"] = MOBILE_NOTE
@@ -3513,6 +3516,13 @@ class FlowService:
         if why := stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=False):
             raise GateError(409, *why)
 
+    def waive_scenarios(self, c, pid: str, tid: str, item: str, scenarios: list[str], note: str) -> dict:
+        """A person's waiver for one merge of the task, see waiver.grant."""
+        db.begin_write(c)
+        out = waiver.grant(c, self.project(c, pid), tid, item, scenarios, note, self.actor)
+        c.commit()
+        return out
+
     def waive_acceptance(self, c, pid: str, item: str, note: str) -> dict:
         """The PO gives up the acceptance check of an item (the tests will not come, or cannot run). Records the
         decision, closes the set as `waived` and releases the builders waiting for it."""
@@ -3777,6 +3787,8 @@ class FlowService:
                 payload["tests_outside"] = beside
         if setup := self._steers_tests(p, t, main_sha, head_sha):
             payload["test_setup"] = setup
+        if earlier and earlier[0].get("waived") and earlier[0].get("head") == head_sha:
+            payload["waived"] = earlier[0]["waived"]
         payload |= task_evidence.card(c, p, t)
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
         # a second caller waits here, then sees the first one's gate.

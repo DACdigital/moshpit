@@ -596,6 +596,23 @@ def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqli
     return _flow(request).waive_acceptance(c, pid, item, body.note)
 
 
+class ScenarioWaiver(BaseModel):
+    item: str = Field(min_length=1, max_length=20)
+    scenarios: list[str] = Field(max_length=acceptance.MAX_SCENARIOS)
+    note: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/tasks/{tid}/acceptance-waiver", status_code=201)
+def acceptance_merge_waiver(pid: str, tid: str, body: ScenarioWaiver, request: Request, c: sqlite3.Connection = Conn):
+    """A person lets the named scenarios of an earlier item go for this merge of the task, with a note (required). Only
+    what the last refused merge check named, for the commit it ran on; a new commit voids it.
+    Returns {item, scenarios, note, head}. Only from moshpit's own UI: a person."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    _proj(request, c, pid)
+    return _flow(request).waive_scenarios(c, pid, tid, body.item, body.scenarios, body.note)
+
+
 @router.post("/acceptance/items/{item}/retry", status_code=202, dependencies=PERSON)
 async def acceptance_retry(pid: str, item: str, request: Request, c: sqlite3.Connection = Conn):
     """A person starts the po-agent again on an item whose scenarios are not being written. Only from moshpit's own

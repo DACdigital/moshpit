@@ -340,9 +340,9 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
-    # someone looks at these files, at a gate raised again, at a mobile check, at files that steer the test run, or at
-    # changes no reviewer read: no auto, no cover
-    outside = gate == "merge" and ("human" if any(payload.get(k) for k in ("outside_owns", "reopened", *LEAD_WHEN_AUTONOMOUS))
+    # someone looks at these files, at a gate raised again, at a mobile check, at files that steer the test run, at
+    # waived scenarios, or at changes no reviewer read: no auto, no cover
+    outside = gate == "merge" and ("human" if any(payload.get(k) for k in ("outside_owns", "reopened", "waived", *LEAD_WHEN_AUTONOMOUS))
                                    else "lead" if payload.get("since_review") else None)
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
                            amount=payload.get("requested") if gate == "budget" else None, no_auto=outside or None)

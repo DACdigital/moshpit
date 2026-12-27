@@ -1,16 +1,19 @@
 """A person lets one merge go on although scenarios of earlier items do not pass: for the commit that was checked, for
 the scenarios that check named, and never silently."""
 
-from tests.conftest import run_git
+from moshpit.flow import waiver
 from tests.flow_env import commit_in
 from tests.test_acceptance_blame import RED_MAIN, error_of, red_on_main
-from tests.test_acceptance_earlier import BREAKS, merge_r1, two_items  # noqa: F401 - the fixture
+from tests.test_acceptance_earlier import BREAKS, KEEPS, merge_r1, two_items  # noqa: F401 - the fixture
+from tests.test_approvals import set_rules
 
 WHY = "the scenario is out of date, a new one is planned"
+UI = {"Host": "127.0.0.1", "Sec-Fetch-Site": "same-origin"}  # as moshpit's own page sends it
 
 
 def waive(f, scenarios=("S1",), item="R-0", note=WHY, tid="T-1"):
-    return f.post(f"/tasks/{tid}/acceptance-waiver", json={"item": item, "scenarios": list(scenarios), "note": note})
+    return f.c.post(f"{f.p}/tasks/{tid}/acceptance-waiver", headers=UI,
+                    json={"item": item, "scenarios": list(scenarios), "note": note})
 
 
 def refused(f, code=422):
@@ -38,20 +41,20 @@ def test_a_broken_scenario_can_be_waived_too(two_items):  # noqa: F811
     assert f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]["payload"]["waived"][0]["item"] == "R-0"
 
 
-def test_a_new_commit_voids_the_waiver(two_items):  # noqa: F811
+def test_a_waiver_holds_for_the_commit_that_was_checked_only(two_items):  # noqa: F811
     f = two_items
-    red_on_main(f)
-    merge_r1(f, RED_MAIN + "# R-1\n")
+    merge_r1(f, BREAKS)
     f.ok(waive(f), 201)
+    checked = f.git("rev-parse", "task/T-1")
     commit_in(f.task("T-1")["worktree_path"], {"more.py": "X = 1\n"})
-    run_git(f.task("T-1")["worktree_path"], "status")
-    r = f.post("/tasks/T-1/merge-request")
-    assert r.status_code == 409 and not f.approvals("merge")
+    with f.c.app.state.flow.conn() as c:
+        assert waiver.waived(c, "demo", "T-1", checked) == {("R-0", "S1"): WHY}
+        assert waiver.waived(c, "demo", "T-1", f.git("rev-parse", "task/T-1")) == {}
+    assert refused(f)(waive(f)) == "NOTHING_TO_WAIVE"  # the check ran on the commit before
 
 
 def test_only_what_the_last_refused_check_named_can_be_waived(two_items):  # noqa: F811
     f = two_items
-    assert refused(f)(waive(f)) == "NOTHING_TO_WAIVE"  # no check has refused this task yet
     red_on_main(f)
     merge_r1(f, RED_MAIN + "# R-1\n")
     assert refused(f)(waive(f, ["S1", "S9"])) == "NOTHING_TO_WAIVE"
@@ -62,11 +65,52 @@ def test_only_what_the_last_refused_check_named_can_be_waived(two_items):  # noq
     assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'waived scenarios for merge'")
 
 
+def test_a_task_no_check_has_refused_has_nothing_to_waive(two_items):  # noqa: F811
+    f = two_items
+    f.ok(merge_r1(f, KEEPS), 201)
+    assert refused(f)(waive(f)) == "NOTHING_TO_WAIVE"
+
+
 def test_a_program_cannot_waive(two_items):  # noqa: F811
     f = two_items
     red_on_main(f)
     merge_r1(f, RED_MAIN + "# R-1\n")
-    r = f.c.post("/v1/projects/demo/tasks/T-1/acceptance-waiver",
-                 json={"item": "R-0", "scenarios": ["S1"], "note": WHY}, headers={"origin": "https://example.invalid"})
-    assert r.status_code == 403, r.text
+    body = {"item": "R-0", "scenarios": ["S1"], "note": WHY}
+    for headers in ({"Host": "127.0.0.1"}, UI | {"Sec-Fetch-Site": "cross-site"}):  # a script, another web page
+        r = f.c.post(f"{f.p}/tasks/T-1/acceptance-waiver", json=body, headers=headers)
+        assert r.status_code == 403, r.text
     assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'waived scenarios for merge'")
+
+
+def test_no_gate_rule_approves_a_merge_with_a_waiver(two_items):  # noqa: F811
+    f = two_items
+    with f.c.app.state.flow.conn() as c:
+        set_rules(c, "demo", ("merge", "auto", None, None), autonomy="supervised")
+        c.commit()
+    merge_r1(f, BREAKS)
+    f.ok(waive(f), 201)
+    gate = f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]
+    assert (gate["status"], gate["mode"]) == ("open", "human")
+
+
+def test_a_gate_raised_again_for_the_same_commit_still_names_the_waiver(two_items):  # noqa: F811
+    f = two_items
+    merge_r1(f, BREAKS)
+    f.ok(waive(f), 201)
+    gate = f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]
+    with f.c.app.state.flow.conn() as c:  # what the gate says it changes is wrong now: the yes raises it again
+        c.execute("UPDATE task SET owns = ? WHERE id = 'T-1'", ('["other.py"]',))
+        c.commit()
+    f.ok(f.decide(gate["id"]))
+    again, = f.until(lambda: [g for g in f.approvals("merge") if g["id"] != gate["id"] and g["status"] == "open"],
+                     "the gate raised again")
+    assert again["payload"]["waived"] == gate["payload"]["waived"]
+
+
+def test_a_failure_that_names_no_scenario_cannot_be_waived_away():
+    lists = {"broke": [{"item": "R-0", "scenarios": []}],
+             "red": [{"item": "R-2", "scenarios": [{"id": "S1"}, {"id": "S2"}]}], "not_run": []}
+    taken = waiver.apply(lists, {("R-0", "S1"): "why", ("R-2", "S2"): "why"})
+    assert taken == [{"item": "R-2", "scenarios": ["S2"], "note": "why"}]
+    assert lists == {"broke": [{"item": "R-0", "scenarios": []}],
+                     "red": [{"item": "R-2", "scenarios": [{"id": "S1"}]}], "not_run": []}
