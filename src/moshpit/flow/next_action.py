@@ -195,7 +195,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
         lead_on = len(busy_leads & stall.working(mgr, pid)) if busy_leads else 0
 
     def act(kind, title, detail, screen, primary, count=None, waiting_on="you", do=None):
-        """`do`: what the card's button does itself (the page knows: plan, dispatch, sync, spec_gate)."""
+        """`do`: what the card's button does itself (the page knows: plan, plan_more, dispatch, sync, spec_gate)."""
         if screen == "home":  # the card is shown on home: a button to it goes nowhere, so it has one only to `do`
             screen, primary = None, primary if do else None
         a = {"kind": kind, "title": title, "detail": detail, "screen": screen, "primary": primary}
@@ -459,7 +459,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             return act("wait", title, detail, "runs", "Look", waiting_on=who)
         title, detail = "All quiet. Add work or start the next milestone.", "Nothing is running and nothing is open."
         if phase == "build":  # the planner is how work is added
-            return act("idle", title, detail, "home", "Plan more work", do="plan")
+            return act("idle", title, detail, "home", "Plan more work", do="plan_more")
         return act("idle", title, detail, phase if phase in ("discovery", "design") else "roadmap", "Open")
 
     action, waiting_on = pick()

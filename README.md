@@ -18,7 +18,7 @@ You need:
 - git 2.43 or newer (the range CI tests).
 - Node.js 22 (the version CI builds the UI with) and npm, to build the UI.
 - [Claude Code](https://code.claude.com/docs/en/overview), signed in (see "Sign-in" below). Runs use the CLI that `uv sync` installs, or the `claude` on your `PATH` if there is none. It must be 2.1.299 or newer: no run starts on an older one.
-- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. moshpit checks the sandbox tools at start: while one is missing, no run starts, and the log and a banner on every page say so. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
+- On Linux, `bubblewrap` (`bwrap`) and `socat`. They run the sandbox that isolates agent Bash commands and project commands such as tests. Agent runs need both; project commands need only `bwrap`. A project's setup command also needs an x86_64 processor and Linux kernel 6.12 or newer with Landlock (Ubuntu 24.04: `linux-generic-hwe-24.04`). moshpit checks the sandbox tools at start: while one is missing, no run starts, and the log and a banner on every page say so. On Debian or Ubuntu: `sudo apt install bubblewrap socat`. Some systems also need a permission for `bwrap`: see [Linux sandbox](#linux-sandbox).
 
 macOS: the server, the UI and `moshpit init` work, but runs do not. moshpit needs `bwrap` to start an agent run or a project command (tests, merge check), and `bwrap` exists only on Linux. Use Linux for real work.
 
@@ -76,7 +76,7 @@ if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/appar
 
 The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`. Its folder is the data dir: `integrations.yaml`, `read-programs.json`, handoff notes, test logs and evidence are there too. Agents and project commands cannot read it, or `~/.moshpit`.
 
-Each agent run gets its own temporary folder (`TMPDIR`) under `~/.moshpit-scratch`, wherever the database is. moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep your home folder's path short. The shell of a read-only role is kept in `~/.moshpit-shell`, which stays.
+Each agent run gets its own temporary folder (`TMPDIR`) under `~/.moshpit-scratch`, wherever the database is. moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep your home folder's path short. The shell of a read-only role is kept in `~/.moshpit-shell`, which stays; so does `~/.moshpit-node`.
 
 The runs of one task share one uv cache under `~/.moshpit-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first. A server whose database is not in `~/.moshpit` marks its caches with a tag of its data folder; each server removes and counts only its own, so the two limits hold per server. A server that is never started again leaves its caches behind, up to 10 GB. `ls ~/.moshpit-uv-cache` lists them: `task-<tag>-...` belongs to the server whose data folder gives that tag (`printf %s /full/path/of/the/folder | sha256sum | cut -c1-6`), a name without a tag to the server in `~/.moshpit`. Once that server is gone for good, delete its folders by hand.
 
@@ -85,7 +85,7 @@ Agent Bash reads only:
 - the system folders: `/usr`, `/opt`, `/etc`, `/bin`, `/sbin` and `/lib*`
 - the run's worktree and the repo's `.git`, or the main checkout for a run without a task
 - the run's temporary folder and uv cache
-- `uv` and `uvx`, uv's Python builds, the Playwright browsers and the active Node.js (`bin` and `lib` of a folder named after its version, as nvm makes them)
+- `uv` and `uvx`, uv's Python builds, the Playwright browsers and the active Node.js (`bin` and `lib` of a folder named after its version, as nvm makes them; of a Node.js in another folder only the program `node` and `lib/node_modules`, never the home folder itself, and `npm` and `npx` start through links in `~/.moshpit-node`, which a run can only read)
 - the folders and files you add in the user config (`MOSHPIT_CONFIG`), for tools moshpit does not know:
 
   ```yaml
@@ -131,6 +131,94 @@ Main settings, all optional:
 | `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
 | `MOSHPIT_EXTRA_PATH` | Extra folders to search for tools the Bash sandbox needs (bwrap, socat), split by `:` |
 
+## First project on GitHub
+
+moshpit opens no pull requests in supervised mode, the default. There, `push.task_branches: true` pushes task branches (and `push.branches` must allow `task/*`), but no pull request ever comes. The switch to autonomous is on the Gates page ("Let it rip"), and the list below ends at it.
+
+Before you start you need a GitHub repository with a `main` branch that has at least one commit, and a clone of it on this machine. moshpit works in that clone. Neither `moshpit init` nor "New project" connects a folder to GitHub, and a repo made with `git init` shares no history with GitHub's, so do not start from one.
+
+1. **Get moshpit.** Clone the repo and install what [Install and run](#install-and-run) lists:
+
+    ```sh
+    git clone https://github.com/DACdigital/moshpit.git
+    cd moshpit
+    curl -LsSf https://astral.sh/uv/install.sh | sh    # uv
+    source $HOME/.local/bin/env                        # puts uv on PATH in this shell
+    sudo apt install git                               # 2.43 on Ubuntu 24.04, inside the tested range
+    curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+    sudo apt install -y nodejs                         # Node 22: the Node.js of Ubuntu 24.04 is older
+    uv sync                                           # installs the Claude CLI the runs use
+    (cd ui && npm install && npm run build)          # the server serves no page without the built UI
+    ```
+
+2. **Sandbox.** Run `sudo apt install bubblewrap socat`, then, on Ubuntu 24.04 and later, the three commands in [Linux sandbox](#linux-sandbox) once from the moshpit folder (nothing to restart yet, the server starts in step 4). While a sandbox tool is missing, no run starts; the log and a banner on every page say so.
+
+3. **Sign in.** Sign in to your Claude account with the CLI moshpit runs: the one `uv sync` installed, or `claude` on your `PATH` if there is none. When a seat is not signed in, the server's terminal shows the sign-in command (`auth login`, with the CLI's own config dir); run it in a terminal on that machine, then try again.
+
+4. **Serve.** `uv run moshpit serve` serves http://127.0.0.1:8765, local only: open it in a browser. It runs in the foreground; keep that terminal open, it shows the sign-in command and the sandbox warnings.
+
+5. **Add the project.** `uv run moshpit init /path/to/clone`, or "New project" in the UI with the clone's path (do not let it create a new folder). The clone must be under your home folder (or a folder listed in `fs.roots`). Both write `.moshpit/`, commit it on the repo's current branch, and register the project in the same database, `~/.moshpit/moshpit.db`.
+
+6. **Test command.** The architect names one during Discovery. Adopt it under "Commands to review" on the project home page: that commits the one `test_command` line to `.moshpit/project.yaml` and accepts it. To use your own line, type it under "Or type the test command yourself" there, then adopt. If the architect named none, add the line to `.moshpit/project.yaml`, commit it, press "Sync the project" on the card on the project home page (it shows in Build), then accept it under "Commands to review". Build waits without an accepted command: a card says "Set test_command in project.yaml".
+
+7. **Deploy key.** Make a key without a passphrase and add it to the GitHub repo with write access (the repo's Settings, Deploy keys):
+
+    ```sh
+    ssh-keygen -t ed25519 -f ~/.ssh/moshpit_deploy -N ""
+    chmod 600 ~/.ssh/moshpit_deploy
+    ```
+
+    Add `~/.ssh/moshpit_deploy.pub` there. moshpit passes the private key to ssh with no prompt, so a passphrase stops the push, and it refuses a key file open to group or others. Name the path of the private key in `push.key` below.
+
+8. **integrations.yaml.** Create `~/.moshpit/integrations.yaml` (the data dir). Its top key is the project id: the slug of the project name, the repo folder name by default, so a folder `my-project` gives the key `my-project`:
+
+    ```yaml
+    my-project:
+      push:
+        remote: git@github.com:example-org/my-project.git  # the real host: a Host alias from ~/.ssh/config does not work
+        key: ~/.ssh/moshpit_deploy
+        branches: [task/*]       # not main: the push of main is refused until merges run in the mirror
+      forge:
+        kind: github             # only github.com for now
+        host: github.com         # must equal the host in push.remote
+        token: my-project        # the name of the token file: a-z, 0-9, _ and -
+        approved: {by: your name, at: 2026-12-27}   # a person signs: who approved and when
+    ```
+
+    GitHub is reached through `gh`: install 2.48 or newer from [GitHub's own package source](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) (the package of Ubuntu 24.04 is older). moshpit passes the token to each call, so no `gh auth login` is needed. If any project has a forge section, `GH_TOKEN` and `GITHUB_TOKEN` must be unset in the environment moshpit starts in: it refuses to start and says what to do.
+
+9. **Token file.** The token lives in a file, never in the environment. The folder must be 0700 and the file 0600, with one line. `read -s` keeps the token out of your shell history:
+
+    ```sh
+    mkdir -m 700 ~/.moshpit/forge
+    read -rs TOKEN    # paste the token, then press Enter
+    (umask 077 && printf '%s\n' "$TOKEN" > ~/.moshpit/forge/my-project.token)
+    unset TOKEN
+    ```
+
+    moshpit refuses a folder or file that group or others can access, a link and a second line. A fine-grained token works: moshpit makes only pull request calls with it (open, update, mark ready, review), so Pull requests: Read and write is what it needs.
+
+10. **Pin the host key.** From a terminal:
+
+    ```
+    uv run moshpit mirror trust-host my-project
+    ```
+
+    It shows the fingerprint of GitHub's host key. Compare it with the fingerprints GitHub publishes (https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) and paste it back.
+
+11. **Make the mirror.** `uv run moshpit mirror setup my-project` lists the commits GitHub's main lacks. It waits for you unless GitHub already has the `init` commit ("Add moshpit project definition"): if you pushed it yourself, the output says `main is set to <sha>, the forge's main`, and you skip step 12. Otherwise the output names the next command:
+
+    ```
+    not set yet. The commit that waits is 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b; 1 commit the forge's main lacks:
+      1a2b3c4d5e6f  Add moshpit project definition
+    Confirm only if you know these commits. Then run:
+      moshpit mirror confirm-main my-project 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b
+    ```
+
+12. **Confirm main.** Only if you know those commits, run the `confirm-main` line the setup showed. The mirror is now the source of the pushes.
+
+13. **Switch to autonomous.** On the project's Gates page press "Let it rip". This also lets the lead agent decide most gates for you. moshpit pushes task branches and opens one draft pull request per task, from `task/<id>` to main; it marks the pull request ready when the task's merge gate opens. After the task is merged in moshpit the pull request is still open on GitHub: merge it there, then press "Look at GitHub now" on the project home page to bring GitHub's main back into the project. A task branch also carries moshpit's plan files and earlier approved work that GitHub's main does not have yet; the pull request shows them, and that is normal.
+
 ## Main concepts
 
 **Project.** A git repo with a `.moshpit/` folder: `project.yaml`, `roles/`, `agents/`, `rules/` and `gates.yaml`. `moshpit init` writes the default template. moshpit loads the folder into its database and reloads it on `POST /v1/projects/{id}/sync`.
@@ -140,7 +228,7 @@ Main settings, all optional:
 **Flow.** Each project goes through three phases:
 
 1. **Discovery.** The analyst and the architect write the brief, the architecture and the estimate, and then challenge each other. A human signs the result at the Discovery gate; in an autonomous project the lead does, until it has rejected it 3 times in a row.
-2. **Design.** The designer saves HTML screens. moshpit renders them, people pin comments, and the designer makes the next version. A human approves one version; in an autonomous project the lead does, until it has rejected the design 2 times.
+2. **Design.** The designer saves HTML screens. moshpit renders them, people pin comments, and the designer makes the next version. **Make it clickable** asks for a version whose screens link to each other, so you can click through it. A human approves one version; in an autonomous project the lead does, until it has rejected the design 2 times.
 3. **Build.** The planner writes the roadmap, the specs and the tasks. Each task gets its own branch and worktree. A role that may commit (its allow list covers `git commit -m x` in a form such as `git commit*` or `git commit *`; the `git commit:*` form is not read there) can also run `git merge <main>`, `git merge --continue` and `git merge --abort` there; moshpit adds these at the start of the run, unless the role or a gate rule says otherwise. When the builder is done, moshpit runs the tests, a reviewer reviews the branch, and the merge gate decides the merge. An approval is the last review round and counts for the task: a later commit gets the checks but no new review, and the merge gate shows what changed since the review (a clean merge of main is no change). An `auto` merge with such changes goes to the lead. A rejected merge, a review that asks for changes, or a person or the lead who sends the task back starts a new round, and the merge waits for its review.
 
 `GET /v1/projects/{id}/next` always gives the one next action for a human.
@@ -183,6 +271,8 @@ acceptance: true            # default; false switches the flow off
 acceptance_command: python3 -m pytest tests/acceptance/{item} -q --junitxml={results}  # only if yours differs
 ```
 
+The setup command gets this computer's network, on ports 53, 80 and 443 only, so that it can install packages; it cannot listen on a port. A program of yours that answers on port 80 or 443 and passes requests on to moshpit would let setup reach moshpit: do not run one. Setup can also reach other devices on your network on these ports. The other commands have no network.
+
 moshpit runs the setup, test, acceptance, mobile start and eval commands only after you accept them under "Commands to review" on the project home page. A changed command runs only after you accept the new one. No shell runs them, unless the accepted line needs one. When you accept the `test` command, builders then run exactly that command without asking you, and files in the task folder can change what it does; a command that needs a shell, and any gate rule that names it, is still asked.
 
 In a new project the architect names the test command during Discovery. It shows under "Commands to review" as soon as it is named, with a field for your own line instead. Adopting it adds that one `test_command` line to `.moshpit/project.yaml`, commits only that file and then accepts it; if the commit fails, nothing is accepted. Your checkout must be on the main branch with no uncommitted changes. A `test_command` line that the file already has is never written over. A task that waits only for this test command goes on by itself, unless the project is stopped or paused: then it goes on when that ends. After moshpit reads a changed line from a merge, the new one waits for you the same way.
@@ -222,7 +312,7 @@ my-project:
   push:
     remote: git@github.com:example-org/my-project.git
     key: ~/.ssh/my_project_deploy       # moshpit passes this path to ssh and never reads the key
-    branches: [main, task/*]
+    branches: [task/*]                  # not main: the push of main is refused until merges run in the mirror
     task_branches: true                 # push the branch of a task from the moshpit mirror. Default: on in autonomous mode, else off
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined

@@ -122,7 +122,7 @@ class Decision:
 @dataclass
 class WorkerEvent:
     """kind: started, assistant_text, tool_call, tool_result, permission_request, question,
-    usage, rate_limit, turn_end, finished, error. `data` holds the kind-specific fields."""
+    usage, call_usage, rate_limit, turn_end, finished, error. `data` holds the kind-specific fields."""
     run_id: str
     seq: int
     ts: str
