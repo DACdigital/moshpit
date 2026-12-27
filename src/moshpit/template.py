@@ -109,15 +109,23 @@ def _has_main(repo: Path) -> bool:
     return git(repo, "show-ref", "--verify", "--quiet", "refs/heads/main", check=False).returncode == 0
 
 
-def check_committed(repo: Path) -> None:
-    """Raise CommitFailed for a `.moshpit/` of which the last commit holds no project.yaml: a commit that failed leaves
-    it so, and it is not registered."""
+def check_committed(repo: Path, main_branch: str) -> None:
+    """Raise unless the main branch holds .moshpit/project.yaml. CommitFailed when the checked out commit lacks it too:
+    a commit that failed leaves it so."""
+    if _holds(repo, f"refs/heads/{main_branch}", ".moshpit/project.yaml"):
+        return
     if not _in_head(repo, ".moshpit/project.yaml"):
         raise CommitFailed(_waiting_gitignore(repo))
+    raise TemplateError(f".moshpit/project.yaml is not committed on {main_branch}, the main branch; commit it there, "
+                        f"for example by merging this branch into {main_branch}, then try again")
 
 
 def _in_head(repo: Path, path: str) -> bool:
-    return bool(git(repo, "ls-tree", "--name-only", "HEAD", "--", path, check=False).stdout.strip())
+    return _holds(repo, "HEAD", path)
+
+
+def _holds(repo: Path, commit: str, path: str) -> bool:
+    return bool(git(repo, "ls-tree", "--name-only", commit, "--", path, check=False).stdout.strip())
 
 
 def check_not_removed(repo: Path) -> None:

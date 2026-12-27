@@ -279,15 +279,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {e}", file=sys.stderr)
                 return 1
             wrote = True
-        else:
-            try:
-                check_committed(repo)
-            except CommitFailed as e:
-                print(f"error: {e}", file=sys.stderr)
-                return 1
         db.init_db(path)
         conn = db.connect(path)
-        pid = sync_project(conn, repo)
+        # a definition written just now is on the main branch; one that was there has to be
+        pid = sync_project(conn, repo, **({} if wrote else {"check": check_committed}))
         if wrote:  # said only once the files are written, committed and registered
             print(f"wrote {repo / '.moshpit'}")
         print(f"project '{pid}' registered in {path}")
@@ -301,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     except NoBranch as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    except (TemplateError, ProjectExists, GateError) as e:
+    except (CommitFailed, TemplateError, ProjectExists, GateError) as e:
         _left(wrote)
         print(f"error: {e}", file=sys.stderr)
         return 1

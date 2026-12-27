@@ -274,8 +274,7 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
                            max_agents=body.max_parallel_agents, main_branch=branch)
             sync_project(conn, repo, actor_id=app.state.actor)
         else:
-            check_committed(repo)
-            sync_project(conn, repo, actor_id=app.state.actor)
+            sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)
             give_identity(repo, pid)  # the project is saved: a locked config is logged, each run start sets it again
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
