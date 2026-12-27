@@ -10,6 +10,7 @@ from moshpit.gates import approvals, phases, tasks
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
+from tests.waiting import until_async
 
 LEAD = "A-01"  # template: the lead agent
 DEV = "A-05"
@@ -240,7 +241,7 @@ def test_events_published(conn, bus, pid):
         q = bus.subscribe()
         a = raise_(conn, bus, pid).approval["id"]
         approvals.decide(conn, bus, pid, a, "approve", decider_kind="human", decider_id="m")
-        await asyncio.sleep(0.01)
+        await until_async(lambda: q.qsize() >= 2, what="the created and decided events")
         return [q.get_nowait() for _ in range(q.qsize())]
 
     evs = asyncio.run(run())

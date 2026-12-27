@@ -14,6 +14,7 @@ from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, resolve_cli, stage_wrapper
 from tests import fake_model
+from tests.sandbox_seam import without_bash_sandbox
 
 
 def _hook(mark):
@@ -81,6 +82,9 @@ def _loaded(tmp_path, change=None):
 @pytest.fixture(autouse=True)
 def _real_cli(monkeypatch):
     monkeypatch.setattr(claude, "resolve_cli", resolve_cli)  # the suite points it at a fake path
+    # The fake model calls no Bash tool, so the CLI sandbox goes off: the test then needs no bubblewrap and no socat
+    # on the machine, and which files the CLI loads does not depend on it.
+    without_bash_sandbox(monkeypatch)
 
 
 def test_an_agent_start_loads_no_project_file_by_itself(tmp_path):
