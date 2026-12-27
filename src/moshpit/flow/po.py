@@ -15,12 +15,13 @@ A replaced decision gets `- Replaced by: D-5`.
 
 import logging
 import re
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
 from moshpit import db
 from moshpit.audit import decider_of, words
-from moshpit.flow.gitio import commit_paths
+from moshpit.flow.gitio import commit_paths, restoring
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
@@ -141,12 +142,17 @@ def _render(d: dict) -> str:
 def _write(repo: Path | str, items: list[dict], message: str | None) -> None:
     text = HEAD + "".join("\n" + _render(d) for d in items)
     folder, name = FILE.split("/")
-    try:
-        write_bytes_under(repo, (folder,), name, text.encode())
-    except ReadError:  # a link or a file in place of the folder
-        raise GateError(422, "DECISIONS_NOT_SAVED", f"{folder} is a link or cannot be written") from None
-    if message is not None:
-        commit_paths(repo, [FILE], message)
+    data = text.encode()
+    # With a commit, write and commit are one step: a failed commit puts the earlier file back.
+    step: AbstractContextManager[dict] = restoring(repo, [FILE]) if message is not None else nullcontext({})
+    with step as wrote:
+        try:
+            write_bytes_under(repo, (folder,), name, data)
+        except ReadError:  # a link or a file in place of the folder
+            raise GateError(422, "DECISIONS_NOT_SAVED", f"{folder} is a link or cannot be written") from None
+        wrote[FILE] = data
+        if message is not None:
+            commit_paths(repo, [FILE], message)
 
 
 def add(conn, project: dict, question: str, answer: str, *, kind: str = "question", by: str,

@@ -67,7 +67,7 @@ export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'd
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
   kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
-  do?: 'plan' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
+  do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
   also?: { do: 'plan'; primary: string }  // a second button
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
@@ -271,6 +271,7 @@ export interface Check { id: string; ok: boolean; detail?: string; warning?: boo
 export interface DesignScreen { id: string; title: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
 export interface DesignVersion {
   version: number; accepted: boolean; created_at: string; screens: DesignScreen[]; comments_open: number; comments_total: number
+  dead_links?: { from: string; to: string }[]  // the current version only
   feasibility?: { verdict: string; notes: string } | null
 }
 export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null }
@@ -408,7 +409,7 @@ export const api = {
   designRequestChanges: (pid: string, note?: string) => post<unknown>(`${P(pid)}/design/request-changes`, { note }),
   designApprove: (pid: string, version?: number) => post<unknown>(`${P(pid)}/design/approve`, { version }),
 
-  planningStart: (pid: string) => post<unknown>(`${P(pid)}/planning/start`),
+  planningStart: (pid: string, note?: string) => post<unknown>(`${P(pid)}/planning/start`, note ? { note } : undefined),
   dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string; reason: string }[] }>(`${P(pid)}/build/dispatch`),
   syncProject: (pid: string) => post<unknown>(`${P(pid)}/sync`),
   askForSpec: (pid: string, item: string) => post<{ outcome: 'pending' | 'approved' | 'denied' }>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),
