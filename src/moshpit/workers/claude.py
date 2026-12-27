@@ -861,7 +861,7 @@ class _Session:
         self.started = False
         self.closed = False
         self.last_result: Any = None
-        self.calls: dict[str, int] = {}  # model call id -> context size (input + cache read + cache write)
+        self.calls: dict[str, tuple[int, int, int, int]] = {}  # model call id -> input, output, cache read, write
 
 
 def _kill_group(start: "asyncio.Future[asyncio.subprocess.Process]") -> None:
@@ -1392,12 +1392,18 @@ class ClaudeAdapter:
         u = getattr(msg, "usage", None)
         if not u or getattr(msg, "parent_tool_use_id", None):
             return
-        ctx = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        sess.calls[msg.message_id or msg.uuid or f"n{len(sess.calls)}"] = ctx
+        cid = msg.message_id or msg.uuid or f"n{len(sess.calls)}"
+        n = (int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+             int(u.get("cache_read_input_tokens") or 0), int(u.get("cache_creation_input_tokens") or 0))
+        if sess.calls.get(cid) == n:
+            return
+        sess.calls[cid] = n
+        # progress of the running turn, for the run page only: usage is recorded when the turn ends
+        self._emit(sess, "call_usage", call=cid, tokens_in=n[0], tokens_out=n[1], cache_read=n[2], cache_write=n[3])
 
     def _on_result(self, sess: _Session, msg: ResultMessage) -> None:
         u = msg.usage or {}
-        ctxs, sess.calls = list(sess.calls.values()), {}
+        ctxs, sess.calls = [i + r + w for i, _, r, w in sess.calls.values()], {}
         delta = 0.0
         if msg.total_cost_usd is not None:
             delta = max(0.0, msg.total_cost_usd - sess.cost_total)  # the CLI total is per session
