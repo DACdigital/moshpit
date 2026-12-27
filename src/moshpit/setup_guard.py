@@ -1,6 +1,5 @@
 """The kernel rule for a setup command, which shares this computer's network: TCP only to the listed ports, on any
-address, listening only on a port the kernel picks, and no abstract unix socket from outside. It is what keeps setup
-away from moshpit's own server.
+address, no TCP bind, and no abstract unix socket from outside. It is what keeps setup away from moshpit's own server.
 
 Run as `python -I -c <this file> <port,port> command...` inside the sandbox: the rule is set on this process, then the
 command takes its place. Standard library only, so that nothing of moshpit is bound into the sandbox."""
@@ -12,7 +11,7 @@ import struct
 import sys
 
 # x86_64 system call numbers: no other processor is supported
-SOCKET, SENDTO, SENDMSG, SENDMMSG, IO_URING_SETUP = 41, 44, 46, 307, 425
+SOCKET, SENDTO, SENDMSG, SOCKETPAIR, SETSOCKOPT, SENDMMSG, IO_URING_SETUP = 41, 44, 46, 53, 54, 307, 425
 CREATE_RULESET, ADD_RULE, RESTRICT_SELF = 444, 445, 446
 _libc = ctypes.CDLL(None, use_errno=True)
 _libc.syscall.restype = ctypes.c_long
@@ -61,6 +60,8 @@ def _filter() -> bytes:
                (equal, 0, 1, IO_URING_SETUP), deny]
     for number, flags in ((SENDTO, 3), (SENDMSG, 2), (SENDMMSG, 3)):
         program += when(number, [arg(flags), (has_bit, 0, 1, 0x20000000), deny, allow])  # MSG_FASTOPEN
+    program += when(SOCKETPAIR, [arg(0), *only(1), allow])  # pairs: unix only
+    program += when(SETSOCKOPT, [arg(1), (equal, 0, 3, 6), arg(2), (equal, 0, 1, 31), deny, allow])  # no TCP_ULP
     program += [*when(SOCKET, sockets), allow]
     return b"".join(struct.pack("HBBI", *line) for line in program)
 
@@ -71,11 +72,10 @@ def restrict(ports: list[int]) -> None:
         raise OSError(why)
     if _libc.prctl(38, 1, 0, 0, 0):  # no new privileges: the kernel asks for it first
         raise OSError(ctypes.get_errno(), "no_new_privs")
-    attr = struct.pack("QQQ", 0, 3, 1)  # no file rules; TCP bind and connect; abstract unix sockets
+    attr = struct.pack("QQQ", 0, 3, 1)  # no file rules; TCP bind (no port allowed) and connect; abstract sockets
     ruleset = _call(CREATE_RULESET, attr, len(attr), 0)
     for port in ports:
         _call(ADD_RULE, ruleset, 2, struct.pack("QQ", 2, port), 0)
-    _call(ADD_RULE, ruleset, 2, struct.pack("QQ", 1, 0), 0)  # listen only on a port the kernel picks
     _call(RESTRICT_SELF, ruleset, 0)
     os.close(ruleset)
     code = _filter()
