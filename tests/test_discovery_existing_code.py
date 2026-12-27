@@ -46,7 +46,7 @@ def test_a_repository_with_code_is_named_and_listed_to_both_roles(tmp_path, repo
     assert "current_state" in said["architect"] and "test_run_command" in said["architect"]
 
 
-@pytest.mark.parametrize("files", [{}, {"LICENSE": "x\n", ".gitattributes": "* text\n"}], ids=["new", "papers only"])
+@pytest.mark.parametrize("files", [{}, {"LICENSE": "x\n", "COPYING": "x\n", ".gitattributes": "* text\n"}], ids=["new", "papers only"])
 def test_a_repository_without_code_gets_nothing_of_it(tmp_path, repo, monkeypatch, files):
     if files:
         commit(repo, files)
