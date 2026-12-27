@@ -107,6 +107,7 @@ def test_a_refused_drop_changes_nothing(store, project, fid, reason):  # noqa: F
 
 def test_the_digest_has_a_count_and_no_text(store, tmp_path):  # noqa: F811
     add(store, "T-1", "a.py", fact="secret-word")
+    (tmp_path / "integrations.yaml").write_text("demo: {team_findings: {enabled: false}}")
     assert "Team findings" not in build_digest(store[0], "demo", data_dir=tmp_path)
     (tmp_path / "integrations.yaml").write_text("demo: {team_findings: {enabled: true}}")
     text = build_digest(store[0], "demo", data_dir=tmp_path)
@@ -198,6 +199,9 @@ def lead_texts(flow, then=None):
 
 
 def test_a_real_lead_has_no_tools_with_the_setting_off(flow):
+    path = flow.c.app.state.runs.data_dir / "integrations.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("demo: {team_findings: {enabled: false}}")
     got = lead_texts(flow)
     flow.ok(flow.post("/lead"), 201)
     flow.until(lambda: got, "the lead started")
