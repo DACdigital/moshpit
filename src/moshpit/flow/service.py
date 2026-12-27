@@ -2989,7 +2989,7 @@ class FlowService:
                 for_command = e.code in acceptance.COMMAND_WAITS and acceptance.command_wait(c, self.project(c, pid)) is not None
             if e.code in MERGE_WAITS or for_command:  # nothing failed: someone is on it, or something is still to come
                 with self.conn() as c:
-                    audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
+                    audit.record(c, pid, acceptance.WAITS_ACTION, "task", tid, {"code": e.code, "error": e.message},
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
                 if e.code == "REVIEW_REQUIRED":  # its approval asks for the merge again

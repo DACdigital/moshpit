@@ -171,6 +171,7 @@ def no_command(test: list[str]) -> str:
 
 # the codes of a merge request that waits for a command, as long as command_wait says something is missing
 COMMAND_WAITS = ("NO_ACCEPTANCE_COMMAND", "COMMAND_NOT_ACCEPTED")
+WAITS_ACTION = "auto merge request waits"  # the audit row of a merge request that waits; nothing failed
 
 
 def waiting_tasks(conn, pid: str) -> list[str]:
@@ -178,8 +179,8 @@ def waiting_tasks(conn, pid: str) -> list[str]:
     out = []
     for r in conn.execute("SELECT id FROM task WHERE project_id = ? AND status = 'review' ORDER BY rowid", (pid,)).fetchall():
         last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_type = 'task' AND object_id = ?"
-                            " AND action IN ('changed task status', 'auto merge request failed') ORDER BY id DESC LIMIT 1",
-                            (pid, r["id"])).fetchone()
+                            " AND action IN ('changed task status', ?, 'auto merge request failed')"  # the last: old rows
+                            " ORDER BY id DESC LIMIT 1", (pid, r["id"], WAITS_ACTION)).fetchone()
         if last and json.loads(last["detail"] or "{}").get("code") in COMMAND_WAITS:
             out.append(r["id"])
     return out
