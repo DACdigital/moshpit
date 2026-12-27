@@ -218,6 +218,7 @@ def test_the_reviewer_gets_the_summary(planned):
     f, tid = planned
     report_entry(f, tid, {"no_runtime_change": "words"}, summary="I rewrote\nthe readme " + "s" * 5000)
     seen, _ = read(f, tid)
+    assert seen["no_runtime_change"] == "words" and "scenarios" not in seen
     text = evidence.for_reviewer(seen)
     assert "I rewrote\\nthe readme" in text and len(text) < 3000
     assert len(seen["summary"]) == 4000
