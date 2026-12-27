@@ -273,3 +273,15 @@ def test_a_reader_who_scrolled_up_on_a_phone_is_not_moved(open_page, server):
     page.wait_for_timeout(500)
 
     assert page.evaluate("window.scrollY") == 0
+
+
+@pytest.mark.parametrize("theme", ["jacket", "neon"])
+def test_the_leads_band_name_is_as_readable_as_the_name_beside_it(open_page, server, theme):
+    put(server[1], "a", "lead", "Here.", numbers=NUMBERS)
+    page, _ = open_page(ready="Here.")
+    page.evaluate("t => document.documentElement.setAttribute('data-theme', t)", theme)
+
+    colour = "e => getComputedStyle(e).color"
+    who = message(page, "Here.").locator(".who")
+
+    assert who.locator(".band").evaluate(colour) == who.evaluate(colour)
