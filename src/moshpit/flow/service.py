@@ -835,6 +835,10 @@ class FlowService:
 
     async def estimate_write(self, pid: str, agent_id: str, raw: dict) -> str:
         with self.conn() as c:
+            db.begin_write(c)  # as in doc_update
+            if self.discovery_signed(c, pid):
+                raise GateError(409, "BRIEF_SIGNED", "the estimate is signed with the brief and architecture: "
+                                "an agent cannot change it")
             view = discovery.write_estimate(c, self.bus, self.project(c, pid), raw, actor_type="agent", actor_id=agent_id)
         return json.dumps({"saved": True, "totals": view["totals"], "problems": view["problems"]})
 
