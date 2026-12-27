@@ -105,17 +105,17 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_38():
-    assert db.SCHEMA_VERSION == 38
+def test_schema_version_is_40():
+    assert db.SCHEMA_VERSION == 40
 
 
-def test_v37_database_gets_the_merge_way_and_its_tasks_merge_here(tmp_path):
-    path = tmp_path / "db" / "v37.db"
+def test_v39_database_gets_the_merge_way_and_its_tasks_merge_here(tmp_path):
+    path = tmp_path / "db" / "v39.db"
     db.init_db(path)
     c = db.connect(path)
     c.execute("ALTER TABLE task DROP COLUMN merges_on_github")
     c.execute("DELETE FROM schema_version")
-    c.execute("INSERT INTO schema_version (version) VALUES (37)")
+    c.execute("INSERT INTO schema_version (version) VALUES (39)")
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
     c.execute("INSERT INTO task (project_id, id, uid, phase_id, title, branch, created_by, created_at)"
               " VALUES ('p', 'T-1', 'u1', 'build', 'x', 'task/T-1', 'h', 't')")
