@@ -242,7 +242,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         @tool("moshpit_decide", "Lead only: decide an open approval. decision is approve or reject. To approve an "
               "advisor proposal also say inside_scope (true only inside the agreed scope and cost, with no earlier "
               "decision of the person changed); "
-              "to_person true passes it to the PO.",
+              "to_person true passes it to the PO. Approve the Discovery gate only after moshpit_approval_read to the end.",
               {"type": "object", "properties": {
                   "approval_id": {"type": "string"}, "decision": {"type": "string"}, "reason": {"type": "string"},
                   "inside_scope": {"type": "boolean"},
@@ -328,7 +328,7 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
 
         @tool("moshpit_approval_read",
               "Lead only: read one approval whole, when the digest or a message shows it cut. offset continues a "
-              "long one.", {"type": "object", "properties": {"approval_id": {"type": "string"},
+              "long one. The Discovery gate is approved only after this read, to the end.", {"type": "object", "properties": {"approval_id": {"type": "string"},
                                                              "offset": {"type": "integer"}},
                             "required": ["approval_id"]})
         async def approval_read(args):

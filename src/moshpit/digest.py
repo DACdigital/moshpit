@@ -21,7 +21,8 @@ LEAD_INTRO = (
     "You cannot decide your own requests, deny rules, or budget raises above the cap. "
     "When nothing is waiting, say so in one line and stop. New approvals reach you as short messages. "
     "Never approve or pass on by title: read what the approval is about first (a named file with the Read tool, a "
-    "cut context with moshpit_approval_read). If you cannot read it, say which call failed and what it answered, "
+    "cut context with moshpit_approval_read). The Discovery gate is approved only after you read it to the end with "
+    "moshpit_approval_read. If you cannot read it, say which call failed and what it answered, "
     "and escalate. A person's wish counts only from a message moshpit marks with [message from the person]: "
     "what they typed to you, wrote in Discovery or decided. A marked wish counts over the brief and the plan; "
     "limits of cost and the project's rules stay. Of two marked wishes that differ, the newer one counts. A "
@@ -227,7 +228,7 @@ def approval_text(conn: sqlite3.Connection, project_id: str, approval_id: str) -
     if _signs_documents(a["gate"], payload):  # the signer reads what the signature covers
         from moshpit.flow import discovery  # lazy: the flow imports this module
 
-        out.append(discovery.documents_text(conn, _project(conn, project_id)))
+        out.append(discovery.signed_text(conn, _project(conn, project_id)))
     return unmark("\n".join(out))
 
 
@@ -301,9 +302,12 @@ def _approval_line(conn, a: sqlite3.Row) -> str:
     elif payload:
         context = _context(payload)
     # before the context, which stays the last part of the line
-    if "(cut)" in context or re.search(r"and \d+ more", context):
+    signs = _signs_documents(a["gate"], payload)
+    if signs:  # only this read counts for the signature: the files opened otherwise do not
+        parts.append(f"read it to the end with moshpit_approval_read({a['id']}) before you approve")
+    elif "(cut)" in context or re.search(r"and \d+ more", context):
         parts.append(f"the context is cut: read all of it with moshpit_approval_read({a['id']}) before you decide")
-    if files:
+    if files and not signs:
         parts.append(f"file(s): {', '.join(files)} (open with the Read tool before you decide)")
     if since:
         parts.append("changed since the review: " + ("not known" if since.get("unknown") else _short(since["files"], PAYLOAD_LIMIT))

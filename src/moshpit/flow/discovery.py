@@ -47,7 +47,7 @@ CHALLENGES = {"ba_on_architecture": ("analyst", "BA on architecture"),
 CHALLENGE_VERDICTS = ("ok", "concerns")
 MAX_ATTACHMENT = 10 * 1024 * 1024
 MAX_SECTION_CHARS = 20_000
-GATE_TITLE = "Sign the brief and architecture"
+GATE_TITLE = "Sign the brief, architecture and estimate"
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 # An @owner is a handle: at the start of the line, after a space, "(" or "[" — dots may sit inside the
 # name ("@jan.nowak"); not an email (the @ sits inside a word) and not a package name ("@types/node").
@@ -265,15 +265,21 @@ def print_of(texts: dict[str, str]) -> dict[str, str]:
     return {k: hashlib.sha256(v.encode()).hexdigest() for k, v in texts.items() if v}
 
 
+def estimate_print(repo: Path | str) -> dict[str, str]:
+    """The estimate's part of the fingerprint; empty while there is none, so one that appears is a change."""
+    return print_of({"estimate": read_text_safe(estimate_path(repo))}) if read_estimate(repo) else {}
+
+
 def fingerprint(repo: Path | str) -> dict[str, str]:
-    """The fingerprint of the brief and the architecture as they are now."""
-    return print_of({k: v for doc in DOCS for k, v in read_sections(repo, doc).items()})
+    """The fingerprint of the brief, the architecture and the estimate as they are now."""
+    return print_of({k: v for doc in DOCS for k, v in read_sections(repo, doc).items()}) | estimate_print(repo)
 
 
 def changed_since(repo: Path | str, seen: dict[str, str], keys: list[str] | None = None) -> list[str]:
     """The titles of the sections whose text is another one than the reader of `seen` saw; `keys` limits the look."""
     now = fingerprint(repo)
-    return [title for doc in DOCS.values() for key, (title, _) in doc.items()
+    titles = {key: title for doc in DOCS.values() for key, (title, _) in doc.items()} | {"estimate": "Estimate"}
+    return [title for key, title in titles.items()
             if (keys is None or key in keys) and now.get(key) != seen.get(key)]
 
 
@@ -292,6 +298,13 @@ def documents_text(conn: sqlite3.Connection, project: dict, docs: tuple[str, ...
                   f"{s['text'] if limit is None or len(s['text']) <= limit else s['text'][:limit] + ' ...'}"
                   for s in get_doc(conn, project, doc)["sections"] if s["text"]] or ["(empty)"]
     return "\n\n".join(parts)
+
+
+def signed_text(conn: sqlite3.Connection, project: dict) -> str:
+    """All that a signature of the Discovery gate covers, for a signer who does not have the page."""
+    repo = project["repo_path"]
+    estimate = read_text_safe(estimate_path(repo)) if read_estimate(repo) else "No estimate yet."
+    return f"{documents_text(conn, project)}\n\n# Estimate\n\n{estimate}"
 
 
 # estimate -------------------------------------------------------------------------------------------

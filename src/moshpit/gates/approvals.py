@@ -244,7 +244,7 @@ def show_verdict(conn, project_id: str, approval_id: str, verdict: dict | None, 
 
 
 # how each kind of signer reads the documents and gets their fingerprint
-HOW_TO_READ = {"human": "read the brief and the architecture on the Discovery page, and approve there",
+HOW_TO_READ = {"human": "read the brief, the architecture and the estimate on the Discovery page, and approve there",
                "lead": "call moshpit_approval_read({aid}), read it to the end, then decide again",
                "mcp": "call get_approval, read its documents, and pass its `seen` to decide"}
 
@@ -260,8 +260,8 @@ def _check_read_text(conn, project_id: str, approval_id: str, decider_kind: str,
     repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (project_id,)).fetchone()[0]
     try:
         changed = discovery.changed_since(repo, seen)
-    except (OSError, ReadError):
-        raise GateError(422, "DOCS_UNREADABLE", "the brief or the architecture cannot be read") from None
+    except (OSError, ReadError, GateError):
+        raise GateError(422, "DOCS_UNREADABLE", "the brief, the architecture or the estimate cannot be read") from None
     if changed:
         again = "" if decider_kind == "human" else f" To sign: {how}."  # a person sees the page it came from
         raise GateError(409, "TEXT_CHANGED", "The text changed since you opened it. Read it again. "
@@ -699,8 +699,10 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
            decider_kind: str, decider_id: str, note: str | None = None, answer=None,
            reason: str | None = None, effects: Callable[[dict], None] | None = None,
            inside_scope: bool | None = None, to_person: bool = False, seen: dict[str, str] | None = None) -> dict:
-    """`seen` is the fingerprint of the brief and the architecture the signer read (discovery.fingerprint); an approval
-    of the Discovery gate needs it. `effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
+    """`seen` is the fingerprint of the brief, the architecture and the estimate the signer read
+    (discovery.fingerprint); an approval of the Discovery gate needs it.
+
+    `effects(approval)` is what the caller does with the decision. It runs before "decided" is published, so who
     reloads on that event reads the result, for example the recorded decisions. outcome: approve, reject, answer or withdraw (a gate raised by mistake; no flow effects). decider_kind: human, lead (a reviewer counts as human in v0) or mcp
     (an outside agent through the control MCP; the caller checks `mcp_can_decide`; `reason` is required)."""
     if outcome not in OUTCOMES:
@@ -752,8 +754,7 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
             return escalate(conn, bus, project_id, approval_id, decider_id=decider_id, for_person=why,
                             note=f"The lead would accept it (inside_scope {str(inside_scope).lower()}): {note}")
     if outcome == "approve" and a["gate"] == "phase" and a["payload"].get("phase_id") == "discovery":
-        if not conn.in_transaction:
-            db.begin_write(conn)  # no write of a document lands between the check and the signature
+        db.begin_write(conn)  # no write of a document lands between the check and the signature
         stage, gap = _verdict_gap(conn, project_id)
         # before Discovery starts there is no verdict to wait for: an agent's decision is not refused there
         if gap and decider_kind != "human" and stage != "not_started":

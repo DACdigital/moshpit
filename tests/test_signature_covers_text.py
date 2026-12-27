@@ -47,6 +47,16 @@ def approve(f, aid, **body):
     return f.post(f"/approvals/{aid}/decide", {"outcome": "approve", **body})
 
 
+def estimate(f, title="Search", hours=8):
+    service = f.c.app.state.flow
+    task = {"id": "E1-T1", "title": title, "role": "backend-dev", "hours": hours, "priority": "must",
+            "input": "brief", "output": "code"}
+    with service.conn() as c:
+        discovery.write_estimate(c, service.bus, service.project(c, "demo"),
+                                 {"epics": [{"id": "E1", "title": "MVP", "tasks": [task]}]},
+                                 actor_type="human", actor_id="alex")
+
+
 def refusal(response):
     assert response.status_code == 409, response.text
     return response.json()["error"]
@@ -225,3 +235,103 @@ def test_only_the_discovery_gate_comes_with_the_documents(flow):
     got = Mcp(flow).ok("get_approval", project_id="demo", approval_id=other)
 
     assert "seen" not in got and "documents" not in got
+
+
+def test_an_estimate_that_appears_or_changes_after_the_read_is_not_signed(flow):
+    aid = open_gate(flow)
+    seen = shown(flow)  # no estimate yet is a state too
+    estimate(flow)
+
+    assert "Changed: Estimate." in refusal(approve(flow, aid, seen=seen))["message"]
+    seen = shown(flow)
+    estimate(flow, hours=40)
+    assert "Changed: Estimate." in refusal(approve(flow, aid, seen=seen))["message"]
+    flow.ok(approve(flow, aid, seen=shown(flow)))
+
+
+def test_an_estimate_that_cannot_be_read_is_not_signed(flow):
+    aid = open_gate(flow)
+    estimate(flow)
+    seen = shown(flow)
+    (flow.repo / ".moshpit/discovery/estimate.yaml").write_text("epics: [")
+
+    r = approve(flow, aid, seen=seen)
+
+    assert r.status_code == 422 and r.json()["error"]["code"] == "DOCS_UNREADABLE"
+    assert status(flow, aid) == "open"
+
+
+def test_the_lead_and_the_control_api_read_the_estimate_they_sign(flow):
+    from tests.test_control_mcp import Mcp
+
+    aid = open_gate(flow, ready=True, autonomy="autonomous")
+    m = Mcp(flow)
+    assert "No estimate yet" in m.ok("get_approval", project_id="demo", approval_id=aid)["documents"]
+    estimate(flow, title="Search the mail")
+    said = {}
+
+    async def lead(client, text, tools):
+        if "Sign?" not in text:
+            return
+        said["read"] = await tools.approval_read(aid)
+        await asyncio.to_thread(estimate, flow, "Search the mail", 40)
+        try:
+            await tools.decide(aid, "approve", "all checks pass")
+        except GateError as e:
+            said["stale"] = e.message
+
+    flow.script.on["lead"] = lead
+    flow.c.portal.call(flow.c.app.state.runs.start_lead, "demo", "Sign?")
+    until(lambda: "stale" in said, "the lead's calls", observe=lambda: said)
+
+    assert "Search the mail" in said["read"] and "Changed: Estimate." in said["stale"]
+    got = m.ok("get_approval", project_id="demo", approval_id=aid)
+    assert "Search the mail" in got["documents"] and "estimate" in got["seen"]
+
+
+def test_parts_of_two_texts_do_not_add_up_to_a_read(flow):
+    said = {}
+    aid = open_gate(flow, ready=True, autonomy="autonomous")
+    for key in ("goal", "scope", "requirements"):
+        edit(flow, key, f"{key} " + "long " * 3000)
+
+    async def lead(client, text, tools):
+        if "Sign?" not in text:
+            return
+        first = await tools.approval_read(aid)
+        whole = READ_LIMIT + int(re.search(r"\((\d+) more characters", first)[1])
+        await asyncio.to_thread(edit, flow, "goal", "goal " + "news " * 3000)  # the same length
+        for offset in range(READ_LIMIT, whole, READ_LIMIT):
+            await tools.approval_read(aid, offset=offset)
+        try:
+            await tools.decide(aid, "approve", "all checks pass")
+            said["decided"] = "signed"
+        except GateError as e:
+            said["decided"] = e.code
+
+    flow.script.on["lead"] = lead
+    flow.c.portal.call(flow.c.app.state.runs.start_lead, "demo", "Sign?")
+    until(lambda: "decided" in said, "the lead's calls", observe=lambda: said)
+
+    assert said["decided"] == "NOT_READ" and status(flow, aid) == "open"
+
+
+def test_the_digest_sends_the_signer_to_the_read_that_counts(flow):
+    from moshpit.digest import lead_prompt
+
+    aid = open_gate(flow, ready=True, autonomy="autonomous")
+    with flow.c.app.state.flow.conn() as c:
+        text = lead_prompt(c, "demo")
+    line = next(line for line in text.splitlines() if line.startswith(f"- {aid} ") or f"{aid} [phase]" in line)
+
+    assert f"read it to the end with moshpit_approval_read({aid}) before you approve" in line
+    assert "brief.md" not in line and "Read tool" not in line
+    assert flow.get(f"/approvals/{aid}").json()["title"] == "Sign the brief, architecture and estimate"
+
+
+def test_a_person_gets_the_print_of_the_section_they_saved(flow):
+    open_gate(flow)
+
+    saved = flow.ok(flow.c.put(flow.p + "/discovery/sections/scope", json={"text": NEW}))
+
+    assert saved["fingerprint"] == {"scope": shown(flow)["scope"]}

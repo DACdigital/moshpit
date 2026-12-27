@@ -14,48 +14,99 @@ from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page
 
 
-def test_read_and_sign_on_a_phone(browser, base_url, tmp_path):  # noqa: F811
+def change(tmp_path, section, text):
+    """Another writer changes a section, as an agent does while the gate is open."""
+    conn = db.connect(tmp_path / "m.db")
+    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+    discovery.update_section(conn, None, project, section, text, None, actor_type="human", actor_id="t")
+    conn.close()
+
+
+def add_estimate(tmp_path):
+    conn = db.connect(tmp_path / "m.db")
+    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
+    task = {"id": "E1-T1", "title": "Search", "role": "backend-dev", "hours": 8, "priority": "must",
+            "input": "brief", "output": "code"}
+    discovery.write_estimate(conn, None, project, {"epics": [{"id": "E1", "title": "MVP", "tasks": [task]}]},
+                             actor_type="human", actor_id="t")
+    conn.close()
+
+
+def open_and_raise(browser, base_url):  # noqa: F811
     page = browser.new_page(viewport=SIZES["phone"])
+    page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+    page.get_by_role("button", name="Sign it").click()
+    page.get_by_role("dialog").get_by_role("button", name="Raise the pass").click()
+    page.get_by_role("button", name="Open Architecture first").wait_for()
+    return page
+
+
+def show(page, *tabs):
+    for name in tabs:
+        page.get_by_role("tab", name=name).click()
+
+
+def test_read_and_sign_on_a_phone(browser, base_url, tmp_path):  # noqa: F811
+    add_estimate(tmp_path)
+    page = open_and_raise(browser, base_url)
     try:
-        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
-        page.get_by_role("button", name="Sign it").click()
-        page.get_by_role("dialog").get_by_role("button", name="Raise the pass").click()
-        page.get_by_role("button", name="Approve").wait_for()
         page.goto(f"{base_url}/#/p/{DEMO_ID}/approvals")
-        card = page.locator("article.pass", has_text="Sign the brief and architecture")
+        card = page.locator("article.pass", has_text="Sign the brief, architecture and estimate")
         card.get_by_role("button", name="Reject").wait_for()
         assert card.get_by_role("button", name="Approve").count() == 0
         card.get_by_role("link", name="Read and sign").click()
         page.locator("article.pass").first.wait_for(state="detached")  # the Approvals page is gone
-        approve = page.get_by_role("button", name="Approve")
-        approve.wait_for()
+        # both documents and the estimate were on the screen before the pass can be approved
+        assert page.get_by_role("button", name="Open Architecture first").is_disabled()
+        if shots := os.environ.get("SIGN_SHOTS"):
+            page.screenshot(path=Path(shots) / "discovery-sign-390-unread.png", full_page=True)
         brief = page.get_by_role("tab", name="Brief")
         chat = page.get_by_role("region", name="Discovery chat")
         assert brief.bounding_box()["y"] < chat.bounding_box()["y"]  # on a phone the text to sign comes first
+        show(page, "Architecture")
+        assert page.get_by_role("button", name="Open Estimate first").is_disabled()
+        show(page, "Estimate", "Brief")
+        approve = page.get_by_role("button", name="Approve")
+        approve.wait_for()
 
-        # another writer changes the text while this page shows the old one: until the person approves, every load of
-        # the page gives the old text, so that no load on the way shows the new one first
-        api = f"**/v1/projects/{DEMO_ID}/discovery"
-        old = page.request.get(f"{base_url}/v1/projects/{DEMO_ID}/discovery").json()
-
-        def approving(route):
-            page.unroute(api)
-            route.continue_()
-
-        page.route(api, lambda route: route.fulfill(json=old))
-        page.route("**/decide", approving)
-        conn = db.connect(tmp_path / "m.db")
-        project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
-        discovery.update_section(conn, None, project, "scope", "Card payments too.", None,
-                                 actor_type="human", actor_id="t")
-        conn.close()
+        change(tmp_path, "scope", "Card payments too.")
+        page.get_by_text("Card payments too.").wait_for()  # the page loads the new text by itself
         approve.click()
         page.get_by_text("The text changed since you opened it. Read it again.").wait_for()
-        page.get_by_text("Card payments too.").wait_for()  # the page now shows what is there
         assert page.evaluate("document.documentElement.scrollWidth") <= SIZES["phone"]["width"]
         if shots := os.environ.get("SIGN_SHOTS"):
             page.screenshot(path=Path(shots) / "discovery-sign-390.png", full_page=True)
-        approve.click()
+        approve.click()  # read again: the brief is on the screen
+        page.get_by_role("region", name="Signed").wait_for()
+    finally:
+        close_page(page)
+
+
+def test_a_changed_tab_is_opened_again_before_the_next_try(browser, base_url, tmp_path):  # noqa: F811
+    page = open_and_raise(browser, base_url)
+    try:
+        show(page, "Architecture", "Brief")
+        change(tmp_path, "risks", "A new risk.")
+        page.get_by_role("button", name="Approve").click()
+        page.get_by_text("The text changed since you opened it. Read it again.").wait_for()
+        assert page.get_by_role("button", name="Open Architecture first").is_disabled()
+        show(page, "Architecture")
+        page.get_by_text("A new risk.").wait_for()
+        page.get_by_role("button", name="Approve").click()
+        page.get_by_role("region", name="Signed").wait_for()
+    finally:
+        close_page(page)
+
+
+def test_a_persons_own_save_does_not_refuse_their_signature(browser, base_url):  # noqa: F811
+    page = open_and_raise(browser, base_url)
+    try:
+        show(page, "Architecture", "Brief")
+        page.locator(".sec", has_text="Scope").first.get_by_role("button", name="Edit").click()
+        page.get_by_role("textbox", name="Edit Scope").fill("My own scope.")
+        page.get_by_role("button", name="Save", exact=True).click()
+        page.get_by_role("textbox", name="Edit Scope").wait_for(state="detached")  # saved
+        page.get_by_role("button", name="Approve").click()
         page.get_by_role("region", name="Signed").wait_for()
     finally:
         close_page(page)

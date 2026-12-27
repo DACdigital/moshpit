@@ -302,14 +302,14 @@ def install(app: FastAPI) -> MCPServer:
 
     @tool
     async def get_approval(project_id: str, approval_id: str) -> dict:
-        """One approval with its payload, answer and draft answer. The Discovery gate also gives the brief and the
-        architecture (`documents`) and their fingerprint (`seen`), which decide needs to approve it."""
+        """One approval with its payload, answer and draft answer. The Discovery gate also gives the brief, the
+        architecture and the estimate (`documents`) and their fingerprint (`seen`), which decide needs to approve it."""
         with conn() as c:
             a = approvals.get(c, project_id, approval_id)
             seen = signing_print(c, project_id, approval_id)  # first: a write after it refuses the signature
             if seen is not None:
                 p = dict(c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
-                a = {**a, "seen": seen, "documents": discovery.documents_text(c, p)}
+                a = {**a, "seen": seen, "documents": discovery.signed_text(c, p)}
             return a
 
     @tool

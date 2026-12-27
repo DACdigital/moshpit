@@ -789,10 +789,12 @@ class FlowService:
         mgr = self.get_mgr()
         lead = mgr.lead_runs(pid)
         docs = {d: discovery.get_doc(c, p, d) for d in discovery.DOCS}
+        # of the text of this answer: the page sends it back when the person signs. The estimate's part is taken before
+        # the estimate is read below, so that a write between the two refuses the signature
+        seen = discovery.print_of({s["section"]: s["text"] for d in docs.values() for s in d["sections"]})
+        seen |= discovery.estimate_print(p["repo_path"])
         return {
-            "stage": st["stage"], "project_type": st["project_type"], **docs,
-            # of exactly the text above: the page sends it back when the person signs
-            "fingerprint": discovery.print_of({s["section"]: s["text"] for d in docs.values() for s in d["sections"]}),
+            "stage": st["stage"], "project_type": st["project_type"], **docs, "fingerprint": seen,
             "estimate": discovery.estimate_view(c, p), "challenge": discovery.read_challenge(p["repo_path"]),
             "verdict": st["verdict"], "next": self.discovery_next(c, pid), "signed": self.discovery_signed(c, pid),
             "material": discovery.list_material(p["repo_path"]),

@@ -3,7 +3,7 @@ import { Link, Navigate } from 'react-router-dom'
 import { Md } from '../lib/md'
 import { useStickToBottom } from '../useStickToBottom'
 import { isOpenQuestion } from './Questions'
-import { api, type Challenge, type Discovery as Disc, type DiscoveryMessage, type DocBlock, type Estimate, type Section } from '../api'
+import { api, ApiError, type Challenge, type Discovery as Disc, type DiscoveryMessage, type DocBlock, type Estimate, type Section } from '../api'
 import { useAsync } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { SourcesCard } from './Sources'
@@ -60,12 +60,14 @@ function Delivery({ msg, pid, closed, onSent }: { msg: DiscoveryMessage; pid: st
 
 function Tick({ ok }: { ok: boolean }) { return <span className={`tick ${ok ? 'ok' : 'no'}`} title={ok ? 'complete' : 'open'}><Icon name={ok ? 'check' : 'clock'} /></span> }
 
-function SectionView({ s, pid, onSaved }: { s: Section; pid: string; onSaved: () => void }) {
+type Saved = (print?: Record<string, string>) => void
+
+function SectionView({ s, pid, onSaved }: { s: Section; pid: string; onSaved: Saved }) {
   const [edit, setEdit] = useState(false)
   const [text, setText] = useState(s.text)
   const act = useAction()
   useEffect(() => { if (!edit) setText(s.text) }, [s.text, edit])
-  const save = async (complete?: boolean) => { const r = await act.run(() => api.discoverySection(pid, s.section, { text, ...(complete === undefined ? {} : { complete }) })); if (r !== undefined) { setEdit(false); onSaved() } }
+  const save = async (complete?: boolean) => { const r = await act.run(() => api.discoverySection(pid, s.section, { text, ...(complete === undefined ? {} : { complete }) })); if (r !== undefined) { setEdit(false); onSaved(r.fingerprint) } }
   return (
     <div className="sec">
       <h4><Tick ok={s.complete} />{s.title}{s.required && <span className="plain" title="Required before signing">required</span>}<span className="grow" style={{ flex: 1 }} />
@@ -83,7 +85,7 @@ function SectionView({ s, pid, onSaved }: { s: Section; pid: string; onSaved: ()
   )
 }
 
-function DocView({ doc, pid, onSaved, who }: { doc: DocBlock; pid: string; onSaved: () => void; who: string }) {
+function DocView({ doc, pid, onSaved, who }: { doc: DocBlock; pid: string; onSaved: Saved; who: string }) {
   return (
     <div className="doc">
       <div className="row" style={{ marginBottom: 6 }}><span className="plain">{doc.required_complete} of {doc.required_total} required sections complete</span><span className="grow" /><span className="plain">written by the {who}</span></div>
@@ -167,6 +169,12 @@ export default function Discovery() {
   const [signAsk, setSignAsk] = useState(false)
   const [backAsk, setBackAsk] = useState(false)
   const send = useAction(), sign = useAction(), attach = useAction(), back = useAction(), approve = useAction()
+  // The signature covers the text of when the page was opened, not of the latest load: the page loads new text by
+  // itself. Only after a refusal the next load is taken. `shown`: the tabs of that text that were on the screen.
+  const [signs, setSigns] = useState<Record<string, string> | null>(null)
+  const [shown, setShown] = useState<Tab[]>([])
+  const passed = useRef<Disc | null>(null)  // a load that must not be signed
+  const refused = useRef<Record<string, string> | null>(null)
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const sending = useRef(false)
@@ -179,6 +187,19 @@ export default function Discovery() {
   const grows = JSON.stringify([items[items.length - 1]?.id, openAsks, items.map((i) => i.delivery),
     detail?.roles, detail?.agents.map((a) => [a.id, a.role_id, a.stage_name])])
   const stick = useStickToBottom(log, [grows, own], own)
+  useEffect(() => { passed.current = d.data; refused.current = null; setSigns(null); setShown([]) }, [pid]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const now = d.data?.fingerprint
+    if (signs || !now || d.data === passed.current) return
+    const was = refused.current
+    if (was) {  // a tab with another text now has to be opened again
+      const keys: Partial<Record<Tab, string[]>> = { brief: d.data!.brief.sections.map((s) => s.section), architecture: d.data!.architecture.sections.map((s) => s.section), estimate: ['estimate'] }
+      setShown((tabs) => tabs.filter((t) => keys[t]?.every((k) => was[k] === now[k])))
+      refused.current = null
+    }
+    setSigns(now)
+  }, [d.data, signs])
+  useEffect(() => { if (signs && !shown.includes(tab)) setShown([...shown, tab]) }, [signs, shown, tab])
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
@@ -209,8 +230,20 @@ export default function Discovery() {
   const doBack = async (note: string) => { setBackAsk(false); if (await back.run(() => api.discoverySendBack(pid, note)) !== undefined) reload() }
   const doSign = async () => { setSignAsk(false); if (await sign.run(() => api.discoverySign(pid)) !== undefined) reload() }
   const gate = waiting.data?.items.find((a) => a.gate === 'phase' && a.payload?.phase_id === 'discovery')  // raised, not yet signed
-  // With the fingerprint of the text on this page. After a refusal the page loads the text that is there now.
-  const doApprove = async () => { await approve.run(() => api.decide(pid, gate!.id, 'approve', undefined, undefined, undefined, disc!.fingerprint)); reload() }
+  const unread = TABS.find(([k]) => (k === 'brief' || k === 'architecture' || (k === 'estimate' && !!disc?.estimate?.epics.length)) && !shown.includes(k))
+  const doApprove = async () => {
+    await approve.run(async () => {
+      try {
+        await api.decide(pid, gate!.id, 'approve', undefined, undefined, undefined, signs!)
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'TEXT_CHANGED') { refused.current = signs; passed.current = disc; setSigns(null) }
+        throw e
+      }
+    })
+    reload()
+  }
+  // the person's own save changes only the section they saved, in what they sign
+  const saved: Saved = (print) => { setSigns((s) => s && { ...s, ...print }); reload() }
 
   const who = (msg: DiscoveryMessage) => {
     const ag = detail?.agents.find((a) => a.id === msg.agent_id) ?? detail?.agents.find((a) => a.role_id === msg.role)
@@ -274,8 +307,8 @@ export default function Discovery() {
               <div className="tabs" role="tablist">
                 {TABS.map(([k, label]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{label}</button>)}
               </div>
-              {disc && tab === 'brief' && <DocView doc={disc.brief} pid={pid} onSaved={reload} who="analyst" />}
-              {disc && tab === 'architecture' && <DocView doc={disc.architecture} pid={pid} onSaved={reload} who="architect" />}
+              {disc && tab === 'brief' && <DocView doc={disc.brief} pid={pid} onSaved={saved} who="analyst" />}
+              {disc && tab === 'architecture' && <DocView doc={disc.architecture} pid={pid} onSaved={saved} who="architect" />}
               {disc && tab === 'estimate' && <EstimateView est={disc.estimate} />}
               {disc && tab === 'challenge' && (
                 disc.challenge && (disc.challenge.ba_on_architecture || disc.challenge.architect_on_brief) ? (
@@ -313,7 +346,7 @@ export default function Discovery() {
             ) : <section className="card hi">
               <div className="row wrap">
                 <div style={{ flex: 1, minWidth: 220 }}>
-                  <b>Sign the brief and architecture</b>
+                  <b>Sign the brief, architecture and estimate</b>
                   <div className="muted" style={{ fontSize: 13 }}>{bothReady ? 'Both documents have their required sections.' : 'Some required sections are still open. Signing then is possible once both documents are complete.'}{warnings.length > 0 && ` ${warnings.length} warning${warnings.length > 1 ? 's' : ''}.`}{stage !== 'ready' && stage !== 'not_started' && bothReady ? ' The challenge or verdict step is not finished and will be skipped.' : ''}</div>
                   {failing.length > 0 && <>
                     <div className="muted" style={{ marginTop: 6, fontSize: 13 }}>{failing.length} check{failing.length > 1 ? 's' : ''} failing before you sign:</div>
@@ -324,21 +357,21 @@ export default function Discovery() {
                 </div>
                 {stage !== 'not_started' && <button className={`btn ${notBest ? 'btn-go btn-big' : 'btn-line'}`} disabled={back.busy} onClick={() => setBackAsk(true)}><Icon name="undo" />Send back to fix</button>}
                 {!gate ? <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{disc?.verdict?.best === false ? 'Sign anyway' : 'Sign it'}</button>
-                  : gate.mode === 'human' && <button className="btn btn-go btn-big" disabled={!disc?.fingerprint || approve.busy} onClick={doApprove}><Icon name="check" />Approve</button>}
+                  : gate.mode === 'human' && <button className="btn btn-go btn-big" disabled={!signs || !!unread || approve.busy} onClick={doApprove}><Icon name="check" />{unread ? `Open ${unread[1]} first` : 'Approve'}</button>}
               </div>
               {notBest && <div className="note" style={{ marginTop: 8 }}>The lead says not yet: {disc!.verdict!.summary?.slice(0, 300)} Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}
               {approve.error && <div style={{ marginTop: 8 }}><ErrorBox error={approve.error} /></div>}
               {back.error && <div style={{ marginTop: 8 }}><ErrorBox error={back.error} /></div>}
-              <div className="plain" style={{ marginTop: 6 }}>{!gate ? <>Signing raises a backstage pass. You approve it here, after you read the brief and the architecture. Approving it moves the project to {afterDiscovery}.</>
-                : gate.mode === 'human' ? <>Read the brief and the architecture, then approve. Approving it moves the project to {afterDiscovery}. To reject the pass, open <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>
+              <div className="plain" style={{ marginTop: 6 }}>{!gate ? <>Signing raises a backstage pass. You approve it here, after you read the brief, the architecture and the estimate. Approving it moves the project to {afterDiscovery}.</>
+                : gate.mode === 'human' ? <>Read the brief, the architecture and the estimate, then approve. Approving it moves the project to {afterDiscovery}. To reject the pass, open <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>
                 : <>The lead agent is deciding on the pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>}</div>
             </section>}
           </div>
         </div>
       </Guard>
       {backAsk && <NoteDialog title="Send Discovery back to fix" ok="Send back" required text="Both roles get your note, update their documents and run the challenge again. Nothing is signed." onCancel={() => setBackAsk(false)} onOk={doBack} />}
-      {signAsk && <Confirm title="Sign the brief and architecture?" ok="Raise the pass" text={`This raises the phase approval. ${override ? `It is an override: ${override}. ` : ''}${failing.length ? `${failing.length} check${failing.length > 1 ? 's are' : ' is'} failing — ${failing.map((f) => `${f.id.replace(/_/g, ' ')}${f.detail ? `: ${f.detail}` : ''}`).join('; ')}. ` : ''}You approve it on this page.`} onCancel={() => setSignAsk(false)} onOk={doSign} />}
+      {signAsk && <Confirm title="Sign the brief, architecture and estimate?" ok="Raise the pass" text={`This raises the phase approval. ${override ? `It is an override: ${override}. ` : ''}${failing.length ? `${failing.length} check${failing.length > 1 ? 's are' : ' is'} failing — ${failing.map((f) => `${f.id.replace(/_/g, ' ')}${f.detail ? `: ${f.detail}` : ''}`).join('; ')}. ` : ''}You approve it on this page.`} onCancel={() => setSignAsk(false)} onOk={doSign} />}
     </>
   )
 }

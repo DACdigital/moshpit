@@ -327,7 +327,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        f"{also}Send it back with a note, or sign anyway.",
                        "discovery", "Review", 0)
         if phase == "discovery" and st["stage"] == "ready":
-            return act("sign", discovery.GATE_TITLE, "Discovery is ready. Read both documents, then sign.", "discovery", "Sign", 0)
+            return act("sign", discovery.GATE_TITLE, "Discovery is ready. Read the documents and the estimate, then sign.", "discovery", "Sign", 0)
         if phase == "discovery" and st["stage"] == "not_started":
             return act("start", "Tell the analyst what you want to build",
                        "The analyst and the architect start when you send the first message.", "discovery", "Start")
