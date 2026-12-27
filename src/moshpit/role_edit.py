@@ -26,7 +26,7 @@ from moshpit.safe_read import ReadError, read_bytes_under, write_bytes_under
 from moshpit.sync import add_role_row
 
 FOLDER = (".moshpit", "roles")
-KEPT = dict(eval_command=None, gates={})  # a person writes these in the file: a command to run, gate rules (unset value)
+KEPT: dict[str, object] = dict(eval_command=None, gates={})  # a person writes these in the file: a command to run, gate rules (unset value)
 
 
 def _rel(oid: str) -> str:
