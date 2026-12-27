@@ -1,6 +1,8 @@
 """The change list of a chat card: every id is checked against the roadmap, and the card's lines come from moshpit's
 own data, never from the lead's."""
 
+import json
+
 import pytest
 
 from moshpit.flow import chat_change, discovery, plan
@@ -201,6 +203,83 @@ def test_an_item_others_wait_for_is_cut_only_with_them(card):
     assert "M3" in refused(card, cut("R-7"), cut("R-9")).message
     assert card(cut("R-8"), cut("R-9"))["changes"]
     assert card(cut("R-8"), changed("R-9"))["changes"]
+
+
+def test_the_refusal_says_that_a_milestone_cannot_be_changed(conn, card, pid):
+    conn.execute("UPDATE milestone SET after_items = '[\"R-7\"]' WHERE id = 'M3'")
+    conn.commit()
+    assert "keep R-7" in refused(card, cut("R-7")).message
+
+
+def _after(conn, table, iid, *ids):
+    conn.execute(f"UPDATE {table} SET after_items = ? WHERE id = ?", (json.dumps(ids), iid))
+    conn.commit()
+
+
+def test_an_item_does_not_move_into_a_milestone_that_waits_for_it(conn, card):
+    _after(conn, "milestone", "M3", "R-7")
+    e = refused(card, moved("R-7", 1, milestone="M3"))
+    assert e.code == "BAD_CHANGE" and "R-7" in e.message
+    assert card(moved("R-6", 1, milestone="M3"))["changes"]
+
+
+def test_a_move_that_makes_items_wait_for_each_other_is_refused(conn, card):
+    _after(conn, "milestone", "M3", "R-6")
+    _after(conn, "roadmap_item", "R-6", "R-7")
+    e = refused(card, moved("R-7", 1, milestone="M3"))
+    assert e.code == "BAD_CHANGE" and "wait" in e.message
+
+
+def test_a_move_that_leaves_shared_files_without_an_order_is_refused(conn, card):
+    """R-9 shares a file with R-6 and is ordered only by the `after` of its milestone."""
+    _after(conn, "milestone", "M3", "R-6")
+    conn.execute("UPDATE task SET owns = '[\"R-6-0.py\"]' WHERE item_id = 'R-9'")
+    conn.commit()
+    e = refused(card, moved("R-9", 1, milestone="M2"))
+    assert e.code == "BAD_CHANGE" and "R-6-0.py" in e.message
+    assert card(moved("R-9", 1, milestone="M2"), changed("R-9"))["changes"]  # the planner writes R-9 anew
+
+
+def test_files_that_were_shared_without_an_order_before_do_not_block_a_move(conn, card):
+    conn.execute("UPDATE task SET owns = '[\"R-6-0.py\"]' WHERE item_id = 'R-9'")
+    conn.commit()
+    assert card(moved())["changes"]
+
+
+def test_two_moves_are_shown_as_the_places_they_end_at(card):
+    out = card(moved("R-8", 1), moved("R-6", 1))  # R-6, R-7, R-8 become R-6, R-8, R-7
+    assert [(ln["item"], ln["note"]) for ln in out["milestones"][0]["lines"]] == [
+        ("R-8", "from place 3 to place 2"), ("R-6", "place 1")]
+
+
+def test_moves_that_end_where_they_began_are_refused(card):
+    assert refused(card, moved("R-8", 1), moved("R-6", 1), moved("R-7", 2)).code == "BAD_CHANGE"
+
+
+@pytest.mark.parametrize("text", ["A list can be shared.\n## Out of scope\nPrinting is out.",
+                                  "New.\n## Scope   \nx"])
+def test_a_brief_text_with_the_heading_of_a_section_is_refused(card, text):
+    e = refused(card, brief={"scope": text})
+    assert e.code == "BAD_CHANGE" and "heading" in e.message
+
+
+def test_another_heading_in_a_brief_text_is_fine(card):
+    assert card(brief={"scope": "## Printing\nOut."})["brief"]
+
+
+def test_a_large_rewrite_of_near_equal_lines_is_compared_by_line(conn, project, card):
+    was, new = ("\n".join(f"- item {n:04} {word}" for n in range(1000)) for word in ("ok", "no"))
+    discovery.update_section(conn, None, {**project, "name": "Demo"}, "scope", was, None,
+                             actor_type="human", actor_id="t")
+    lines = card(brief={"scope": new})["brief"][0]["lines"]
+    assert [ln["kind"] for ln in lines].count("out") == 1000 and len(lines) == 2000
+
+
+def test_a_change_of_indentation_is_a_change(conn, project, card):
+    discovery.update_section(conn, None, {**project, "name": "Demo"}, "scope", "- a\n- b", None,
+                             actor_type="human", actor_id="t")
+    assert card(brief={"scope": "- a\n  - b"})["brief"][0]["lines"] == [
+        {"kind": "out", "text": "- b"}, {"kind": "new", "text": "  - b"}]
 
 
 def test_a_new_item_cannot_wait_for_a_cut_one(card):
