@@ -285,3 +285,23 @@ def test_the_leads_band_name_is_as_readable_as_the_name_beside_it(open_page, ser
     who = message(page, "Here.").locator(".who")
 
     assert who.locator(".band").evaluate(colour) == who.evaluate(colour)
+
+
+@pytest.mark.parametrize("viewport", [PHONE, WIDE], ids=["phone", "wide"])
+def test_a_sent_message_is_shown_in_a_chat_that_is_full(open_page, server, viewport):
+    for n in range(200):  # as many as the page gets: the next one pushes the oldest out
+        put(server[1], f"m{n}", "person" if n % 2 == 0 else "lead", f"Line number {n}.", "answered" if n % 2 == 0 else None)
+    page, _ = open_page(viewport, ready="Line number 199.")
+    page.wait_for_timeout(500)
+    page.evaluate("() => { window.scrollTo(0, 0); document.querySelector('.chat .log').scrollTop = 0 }")
+    box(page).fill("The newest words.")
+
+    box(page).press("Control+Enter")
+    sent = page.locator(".msg .bub", has_text="The newest words.")
+    sent.wait_for()
+
+    def shown() -> bool:
+        r = sent.bounding_box()
+        return r["y"] >= 0 and r["y"] + r["height"] <= viewport["height"]
+
+    until(shown, "the sent message on screen", pump=pump(page))

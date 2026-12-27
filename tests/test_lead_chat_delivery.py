@@ -350,11 +350,8 @@ class Refusing:
     def lead_runs(self, pid):
         return [(pid, "A-01.7")] if self.live else []
 
-    def lead_agents(self, pid):
-        return {"A-01"}
-
-    def queued(self, pid):
-        return [] if self.live else [{"agent_id": "A-01", "run_id": "A-01.7"}]
+    def lead_coming(self, pid):
+        return True  # one runs, or waits for a place
 
     async def start_lead(self, *a, **kw):
         self.started += 1
@@ -373,7 +370,7 @@ class Refusing:
 def delivery_with(api, tmp_path, mgr):
     """What chat_delivery needs of the flow, with `mgr` as the run manager."""
     flow = api.c.app.state.flow
-    return SimpleNamespace(get_mgr=lambda: mgr, conn=flow.conn, bus=flow.bus, chat_locks={}, max_tries=5, poll_s=0.0)
+    return SimpleNamespace(get_mgr=lambda: mgr, conn=flow.conn, bus=flow.bus, chat_locks={}, chat_starting=set(), max_tries=5, poll_s=0.0)
 
 
 def test_a_send_the_lead_refuses_as_it_ends_is_tried_again(api, database, tmp_path):
@@ -529,3 +526,68 @@ def test_the_page_is_told_of_a_lead_that_runs(api):
     settled(api)
 
     assert lead_coming(api) is True
+
+
+def hold_the_launch(f, monkeypatch) -> tuple[threading.Event, threading.Event]:
+    """Every start from here on stays inside its launch, neither queued nor live, until the second event is set."""
+    mgr = f.c.app.state.runs
+    started, release = threading.Event(), threading.Event()
+
+    async def slow(seat):
+        started.set()
+        await hold_open(release)
+        return AuthStatus(True)
+
+    monkeypatch.setattr(mgr.adapter, "check", slow)
+    monkeypatch.setattr(mgr, "auth_check", True)
+    return started, release
+
+
+def test_a_lead_that_is_starting_counts_as_one(api, monkeypatch):
+    lead = Lead(api)
+    started, release = hold_the_launch(api, monkeypatch)
+    api.c.portal.start_task_soon(api.c.app.state.runs.start_lead, "demo")  # not the chat's start
+    assert started.wait(30)
+
+    assert lead_coming(api) is True
+    mid = say(api, "How far are we?")
+    settled(api)
+    assert mine(api, mid)["state"] == "saved"
+    release.set()
+
+    api.until(lambda: mine(api, mid)["state"] == "answered")
+    assert len(lead.chat_texts()) == 1
+
+
+def test_the_lead_the_chat_is_starting_counts_before_its_launch(api, monkeypatch):
+    flow = api.c.app.state.flow
+    started, release = threading.Event(), threading.Event()
+
+    async def held() -> None:  # as while a push key cannot be told
+        started.set()
+        await hold_open(release)
+
+    monkeypatch.setattr(flow, "_wait_for_keys", held)
+    say(api, "How far are we?")
+    assert started.wait(30)
+
+    assert lead_coming(api) is True
+    release.set()
+
+
+def test_a_start_that_is_refused_tells_the_page_there_is_no_lead(api, monkeypatch):
+    flow = api.c.app.state.flow
+    told: list[bool] = []
+    publish = flow.bus.publish
+
+    def record(event: dict) -> None:
+        if event["kind"] == "chat":
+            told.append(chat_delivery.lead_coming(flow, "demo"))
+        publish(event)
+
+    api.ok(api.post("/build/dispatcher/pause", {"reason": "a break"}), 200)
+    monkeypatch.setattr(flow.bus, "publish", record)
+    say(api, "How far are we?")
+    settled(api)
+
+    assert told and told[-1] is False
