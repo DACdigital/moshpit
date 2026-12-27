@@ -28,9 +28,13 @@ class Running:
     def __init__(self, f):
         self.f, self.prompts, self.errors, release = f, [], [], threading.Event()
         self.release = release
+        self.hold, self.go = False, threading.Event()  # with hold, a planner given the note keeps its turn open
 
         async def planner(client, text, tools):
             self.prompts.append(text)
+            if self.hold and "NOTE-BLUE" in text:
+                await hold_open(self.go)
+                return
             try:
                 await tools.plan_write(doc(NEW_SPEC if "NOTE-BLUE" in text else ITEM["spec"]))
             except Exception as e:  # the agent sees the refusal as text
@@ -71,6 +75,7 @@ class Running:
 def running(build_flow):  # noqa: F811
     r = Running(build_flow)
     yield r
+    r.go.set()
     r.release.set()
 
 
@@ -147,3 +152,60 @@ def test_a_replan_note_about_a_running_item_reaches_the_planner_again_after_the_
     assert "R-1 is being built" in said[0]
     running.end_build()
     f.until(running.applied, "the note is applied")
+
+
+def refused(running):
+    f = running.f
+    f.ok(f.post("/build/dispatch"))
+    f.ok(f.post("/build/dispatcher/pass"))
+    assert f.task(running.ids["C"])["status"] == "ready"
+
+
+def starts_after_the_planner(running):
+    f = running.f
+    running.go.set()
+    f.until(lambda: not f.sql("SELECT 1 FROM held_step"), "nothing waits")
+    f.ok(f.post("/build/dispatch"))
+    f.until(lambda: f.task(running.ids["C"])["status"] == "building", "C builds")
+
+
+def test_the_item_stays_held_while_the_planner_has_the_note_after_the_build(running):
+    running.hold = True
+    running.reject_b()
+    running.end_build()
+    running.f.until(running.told, "the planner has the note")
+    refused(running)
+    starts_after_the_planner(running)
+
+
+@pytest.mark.parametrize("given", ["rejected spec", "plan more work"])
+def test_a_note_holds_an_item_with_nothing_being_built_until_the_planner_is_done(running, given):
+    running.hold = True
+    running.end_build()  # nothing of the item is being built when the note is given
+    if given == "rejected spec":
+        running.reject_b()
+    else:
+        running.f.ok(running.f.post("/planning/start", {"note": "NOTE-BLUE: R-1 says blue."}), 201)
+    running.f.until(running.told, "the planner has the note")
+    refused(running)
+    starts_after_the_planner(running)
+
+
+def test_a_plan_more_work_note_that_is_refused_holds_nothing(running):
+    running.hold = True
+    running.end_build()
+    running.f.ok(running.f.post("/planning/start", {"note": "NOTE-BLUE: R-1 says blue."}), 201)
+    running.f.until(running.told, "the planner has the note")
+    before = running.f.sql("SELECT args FROM held_step")
+    assert running.f.post("/planning/start", {"note": "NOTE-RED: R-1 says red."}).status_code == 409
+    assert running.f.sql("SELECT args FROM held_step") == before
+
+
+def test_a_run_started_directly_does_not_start_a_held_task(running):
+    running.reject_b()
+    f, c = running.f, running.ids["C"]
+    agent = f.sql("SELECT id FROM agent WHERE role_id = 'backend-dev' AND id NOT IN"
+                  " (SELECT agent_id FROM task WHERE agent_id IS NOT NULL)")[0]["id"]
+    r = f.post("/runs", {"agent_id": agent, "task_id": c})
+    assert r.status_code == 409 and "a note for its item waits" in r.json()["error"]["message"]
+    assert f.task(c)["status"] == "ready"
