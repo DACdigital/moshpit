@@ -134,6 +134,19 @@ def test_an_address_that_is_not_this_computer_on_that_port_is_left_out(conn, pid
     assert try_it(conn, pid, "serve {port}")["address"] is None
 
 
+@pytest.mark.parametrize("text", [b"mobile_check: [1]\n", b"\xff\xfe", b"a: [\n"],
+                         ids=["mobile_check a list", "not utf-8", "not yaml"])
+def test_a_project_file_that_cannot_say_the_address_leaves_it_out(conn, pid, repo, text):
+    (repo / ".moshpit" / "project.yaml").write_bytes(text)
+    assert try_it(conn, pid, "serve {port}") == {"command": "serve 8000", "address": None, "folder": str(repo)}
+
+
+def test_a_decisions_file_that_cannot_be_read_lists_no_decision(conn, pid, repo):
+    task(conn, "A task")
+    (repo / po.FILE).write_bytes(b"\xff\xfe")
+    assert next_action.compute(conn, pid)["done"]["decisions"] == []
+
+
 def test_a_command_with_something_else_to_fill_in_is_not_shown(conn, pid):
     task(conn, "A task")
     set_command(conn, "mobile_start", "serve {port}")

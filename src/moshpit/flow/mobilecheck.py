@@ -334,8 +334,7 @@ def _config(project: dict) -> dict:
 def address(project: dict, port: int) -> str | None:
     """The `url` of the project file with this port, for a person to open: only an http address of this computer that
     takes the port."""
-    data = _config(project)
-    cfg = data.get("mobile_check") if isinstance(data, dict) else None
+    cfg = _config(project).get("mobile_check")
     url = str(cfg.get("url") or "") if isinstance(cfg, dict) else ""
     if "{port}" not in url:
         return None

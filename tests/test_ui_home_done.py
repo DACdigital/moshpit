@@ -98,6 +98,31 @@ def test_without_decisions_there_is_no_decisions_section(browser, served):  # no
     close_page(page)
 
 
+def test_a_link_that_is_not_https_is_not_linked(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    e.conn.execute("UPDATE task SET pr_number = 3, pr_url = 'javascript:alert(1)'")
+    e.conn.commit()
+    page = open_home(browser, base)
+    built = page.get_by_role("region", name="What was built")
+    built.get_by_text("merged into main").wait_for()
+    assert built.get_by_role("link").count() == 0
+    close_page(page)
+
+
+def test_typed_text_is_not_folded_away_on_coming_back(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    page = open_home(browser, base)
+    move(page).get_by_role("button", name="Plan more work").click()
+    move(page).get_by_role("textbox").fill("Add CSV export")
+    page.get_by_role("link", name="Runs", exact=True).first.click()
+    page.get_by_role("region", name="Your move").wait_for(state="detached")
+    page.go_back()
+    assert move(page).get_by_role("textbox").input_value() == "Add CSV export"
+    close_page(page)
+
+
 @VIEWS
 def test_try_it_copies_the_accepted_start_command(browser, served, viewport):  # noqa: F811
     base, e, _app = served  # noqa: F811
