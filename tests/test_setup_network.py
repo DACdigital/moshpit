@@ -16,7 +16,9 @@ from moshpit.workers import claude
 from moshpit.worktree import WorktreeError, WorktreeManager
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "moshpit"
-needs_kernel = pytest.mark.skipif(sandbox.setup_refusal() is not None, reason=str(sandbox.setup_refusal()))
+# asked of parts that are there without this change too, so the file loads and its tests fail on the base
+REFUSED = setup_guard.refusal() if sandbox.available()[0] else sandbox.available()[1]
+needs_kernel = pytest.mark.skipif(REFUSED is not None, reason=str(REFUSED))
 NO_KERNEL = "setup with internet needs a test kernel"
 
 # Run inside the sandbox: what it can see and reach.
