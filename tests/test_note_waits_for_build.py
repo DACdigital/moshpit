@@ -192,13 +192,14 @@ def test_a_note_holds_an_item_with_nothing_being_built_until_the_planner_is_done
     starts_after_the_planner(running)
 
 
-def test_a_plan_more_work_note_that_is_refused_holds_nothing(running):
+@pytest.mark.parametrize("again", ["NOTE-BLUE: R-1 says blue.", "NOTE-RED: R-1 says red."], ids=["same note", "other note"])
+def test_a_plan_more_work_note_that_is_refused_takes_no_hold_away_or_adds_one(running, again):
     running.hold = True
     running.end_build()
     running.f.ok(running.f.post("/planning/start", {"note": "NOTE-BLUE: R-1 says blue."}), 201)
     running.f.until(running.told, "the planner has the note")
     before = running.f.sql("SELECT args FROM held_step")
-    assert running.f.post("/planning/start", {"note": "NOTE-RED: R-1 says red."}).status_code == 409
+    assert running.f.post("/planning/start", {"note": again}).status_code == 409  # a second click, the planner busy
     assert running.f.sql("SELECT args FROM held_step") == before
 
 
@@ -210,3 +211,19 @@ def test_a_run_started_directly_does_not_start_a_held_task(running):
     r = f.post("/runs", {"agent_id": agent, "task_id": c})
     assert r.status_code == 409 and "a note for its item waits" in r.json()["error"]["message"]
     assert f.task(c)["status"] == "ready"
+
+
+def test_a_delivery_while_the_planner_is_starting_does_not_drop_the_hold(running):
+    running.end_build()
+    f, flow = running.f, running.f.c.app.state.flow
+
+    async def start_is_under_way():
+        async with flow.noted("demo", "NOTE-BLUE: R-1 says blue."):  # the planner is not at work yet
+            other = asyncio.create_task(flow.deliver_planner_notes("demo"))  # as after any run ends
+            for _ in range(5):
+                await asyncio.sleep(0)
+            out = await flow.dispatch("demo")
+        await other
+        return out
+    out = f.c.portal.call(start_is_under_way)
+    assert running.ids["C"] not in [s["task_id"] for s in out["started"]]
