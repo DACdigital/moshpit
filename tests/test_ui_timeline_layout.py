@@ -1,4 +1,4 @@
-"""What each task of the roadmap timeline says, and the step it stands under.
+"""Where the Tasks level of the roadmap timeline puts each task, and what each box says.
 
 The helper (ui/src/lib/tasksLayout.js) is run in a real browser page. Skipped when playwright or a browser is missing."""
 
@@ -13,7 +13,7 @@ def run(browser, call, *args):  # noqa: F811
     page = browser.new_page()
     try:
         page.goto("about:blank")
-        page.add_script_tag(type="module", content=SRC.read_text() + "\nwindow.fns = { layout }")
+        page.add_script_tag(type="module", content=SRC.read_text() + "\nwindow.fns = { layout, arrows }")
         page.wait_for_function("typeof window.fns === 'object'")
         return page.evaluate(f"(args) => window.fns.{call}(...args)", list(args))
     finally:
@@ -43,9 +43,44 @@ def boxes(out):
     return {b["id"]: b for r in out["rows"] for b in r["boxes"]}
 
 
-def test_items_that_wait_for_each_other_say_blocked(browser):  # noqa: F811
+def cols(out):
+    return {i: b["col"] for i, b in boxes(out).items()}
+
+
+def test_done_work_stands_in_the_order_it_was_built_and_overlaps_stand_together(browser):  # noqa: F811
+    out = run(browser, "layout", view([
+        item("A", task("a", "done", start="1", end="3"), task("b", "done", start="4", end="6")),
+        item("B", task("c", "done", start="2", end="5")),
+        item("C", task("d", "done", start="7", end="8"))]))
+    assert cols(out) == {"a": 0, "c": 0, "b": 1, "d": 2}
+
+
+def test_running_work_is_at_now_and_coming_work_after_it_and_after_what_it_waits_for(browser):  # noqa: F811
+    out = run(browser, "layout", view([
+        item("A", task("a", "done", start="1", end="2"), task("b", "building", waits=["a"], start="3")),
+        item("B", task("c", "review", start="3")),
+        item("C", task("d"), task("e", waits=["d"])),
+        item("D", task("f"), after=["C"])]))
+    assert out["now"] == 1
+    assert cols(out) == {"a": 0, "b": 1, "c": 1, "d": 2, "e": 3, "f": 4}
+    assert [b["lane"] for b in out["rows"][0]["boxes"]] == [0, 0]
+
+
+def test_pieces_of_one_row_in_one_column_lie_above_each_other(browser):  # noqa: F811
+    out = run(browser, "layout", view([item("A", task("a", "building"), task("b", "building"))]))
+    assert [(b["col"], b["lane"]) for b in out["rows"][0]["boxes"]] == [(0, 0), (0, 1)]
+    assert out["rows"][0]["lanes"] == 2
+
+
+def test_a_done_task_without_times_is_placed_by_its_waits(browser):  # noqa: F811
+    out = run(browser, "layout", view([item("A", task("a", "done"), task("b", "done", waits=["a"]))]))
+    assert cols(out) == {"a": 0, "b": 1}
+
+
+def test_items_that_wait_for_each_other_are_still_placed_and_say_blocked(browser):  # noqa: F811
     out = run(browser, "layout", view([item("A", task("a"), after=["B"], in_loop=True),
                                        item("B", task("b"), after=["A"], in_loop=True)]))
+    assert cols(out) == {"a": 0, "b": 0}
     assert [b["state"] for b in boxes(out).values()] == ["blocked", "blocked"]
 
 
@@ -74,3 +109,27 @@ def test_a_box_names_its_step_and_a_task_without_one_takes_the_one_before(browse
     assert {i: b["step"] for i, b in boxes(out).items()} == {
         "first": "step 2", "two": "step 2", "after": "step 2", "both": "steps 1, 2"}
     assert [[t["id"] for t in s["tasks"]] for s in out["rows"][0]["steps"]] == [["both"], ["first", "two", "after"]]
+
+
+def test_an_item_that_waits_for_another_points_from_its_last_tasks_to_the_first(browser):  # noqa: F811
+    out = run(browser, "layout", view([
+        item("A", task("a1"), task("a2", waits=["a1"])),
+        item("B", task("b1"), task("b2", waits=["b1"]), after=["A"])]))
+    assert boxes(out)["b1"]["waits"] == ["a2"]
+    assert boxes(out)["b2"]["waits"] == ["b1"]
+
+
+def test_milestone_bars_span_their_tasks_and_a_later_phase_comes_later(browser):  # noqa: F811
+    out = run(browser, "layout", view([item("A", task("a", "done", start="1", end="2"), task("b"))],
+                                      [item("B", task("c"))]))
+    assert [(m["from"], m["to"], m["done"]) for m in out["milestones"]] == [(0, 1, False), (2, 2, False)]
+
+
+def test_arrows_run_only_in_the_gaps(browser):  # noqa: F811
+    pos = {"a": {"col": 0, "row": 0, "x": 8, "y": 40, "h": 54}, "b": {"col": 2, "row": 1, "x": 288, "y": 120, "h": 54}}
+    rows = [{"top": 30, "bottom": 100}, {"top": 100, "bottom": 180}]
+    out = run(browser, "arrows", [{"from": "a", "to": "b"}], pos, rows, {"w": 124, "g": 16, "nameH": 0})
+    assert [a["from"] for a in out] == ["a"]
+    d = out[0]["d"]
+    assert d.startswith("M132 67H") and d.endswith("H286")  # leaves the right edge, enters left of b
+    assert "V101H" in d or "V103H" in d or "V105H" in d  # runs across in the gap above row 1

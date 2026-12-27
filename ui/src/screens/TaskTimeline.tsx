@@ -1,37 +1,97 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, type RoadmapPhase, type RoadmapView } from '../api'
+import { api, type OrderList, type RoadmapPhase, type RoadmapView } from '../api'
 import { layout, type TaskRow, type TaskState } from '../lib/tasksLayout.js'
 import { Icon } from '../lib/avatar'
 import '../roadmap.css'
 import '../timeline.css'
 import { ErrorBox } from '../ui'
+import { Rows, Selected } from './TaskRows'
+import { cls, taskPath } from './taskTimelineShared'
 
 const LANE: Record<RoadmapPhase['lane'], string> = { now: 'Now', next: 'Next', later: 'Later', done: 'Done' }
-const cls = (state: TaskState) => `s-${state.replace(/[^a-z]+/g, '-')}`
+const STATES: TaskState[] = ['works now', 'built, not checked', 'being built', 'waiting', 'blocked']
+const PHONE = '(max-width: 700px)'
+
+function usePhone() {
+  const [phone, setPhone] = useState(() => window.matchMedia(PHONE).matches)
+  useEffect(() => {
+    const m = window.matchMedia(PHONE)
+    const change = () => setPhone(m.matches)
+    m.addEventListener('change', change)
+    return () => m.removeEventListener('change', change)
+  }, [])
+  return phone
+}
 
 type Shared = {
   pid: string; view: RoadmapView; rows: TaskRow[]; shown: Set<string>; toggle: (phase: string) => void; moved: Moved
 }
 type Moved = (message: string) => void
 
-/** The Tasks level of the roadmap: each functionality with its tasks under the steps they build. */
-export default function TaskTimeline({ pid, view, moved }: { pid: string; view: RoadmapView; moved: Moved }) {
+/** The Tasks level of the roadmap: one row per functionality, one box per task, left to right in one shared sequence.
+ * A phone starts with the list, a wider screen with the rows. */
+export default function TaskTimeline({ pid, view, order, moved }: { pid: string; view: RoadmapView; order: OrderList | null; moved: Moved }) {
+  const phone = usePhone()
+  const [chosen, setChosen] = useState<'list' | 'rows' | null>(null)
   const [shown, setShown] = useState<Set<string>>(new Set()) // done milestones whose functionalities are open
+  const [selected, setSelected] = useState<string | null>(null)
   const laid = useMemo(() => layout(view), [view])
+  const mode = chosen ?? (phone ? 'list' : 'rows')
   const toggle = (id: string) => setShown((s) => { const next = new Set(s); if (!next.delete(id)) next.add(id); return next })
+  useEffect(() => {
+    if (!selected) return
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') setSelected(null) }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [selected])
+  const closed = view.phases.filter((p) => p.lane === 'done' && p.items.length > 0)
+
   return (
     <div className="tasks-level">
       <p className="tl-order"><Link to={`/p/${pid}/roadmap/order`}>Change what comes next in Order</Link></p>
-      <TaskList pid={pid} view={view} rows={laid.rows} shown={shown} toggle={toggle} moved={moved} />
+      <div className="seg" role="group" aria-label="Layout">
+        {(['list', 'rows'] as const).map((m) => (
+          <button key={m} type="button" aria-pressed={mode === m} onClick={() => setChosen(m)}>{m === 'list' ? 'List' : 'Rows'}</button>
+        ))}
+      </div>
+      {mode === 'list'
+        ? <TaskList pid={pid} view={view} rows={laid.rows} shown={shown} toggle={toggle} moved={moved} />
+        : <>
+          {closed.map((p) => (
+            <Collapse key={p.id} p={p} open={shown.has(p.id)} toggle={toggle} named={closed.length > 1} />
+          ))}
+          {view.phases.filter((p) => !laid.milestones.some((m) => m.id === p.id)).map((p) => (
+            <p key={p.id} className="tl-empty"><span className="pill">{LANE[p.lane]}</span> {p.id} {p.name}: no tasks yet</p>
+          ))}
+          <Rows view={view} rows={laid.rows} shown={shown} phone={phone} milestones={laid.milestones} now={laid.now} selected={selected} select={setSelected} />
+          {selected && <Selected pid={pid} rows={laid.rows} id={selected} order={order} />}
+          <div className="tl-key" aria-label="Task states">{STATES.map((s) => <span key={s} className={cls(s)}>{s}</span>)}</div>
+          <Untasked pid={pid} view={view} rows={laid.rows} shown={shown} moved={moved} />
+        </>}
     </div>
   )
 }
 
-function Collapse({ p, open, toggle }: { p: RoadmapPhase; open: boolean; toggle: (id: string) => void }) {
+/** The rows view has no room for buttons, so the functionalities without tasks are listed under it. */
+function Untasked({ pid, view, rows, shown, moved }: Pick<Shared, 'pid' | 'view' | 'rows' | 'shown' | 'moved'>) {
+  const open = view.phases.filter((p) => p.lane !== 'done' || shown.has(p.id))
+  const list = open.flatMap((p) => rows.filter((r) => r.phase === p.id && r.steps.length === 0).map((r) => ({ p, r })))
+  if (!list.length) return null
+  return (
+    <section className="tl-untasked" aria-label="Without tasks yet">
+      <h2 className="tl-mh">Without tasks yet</h2>
+      {list.map(({ p, r }) => (
+        <article key={r.id} className="tl-card"><h3>{r.title}</h3><Mover pid={pid} p={p} id={r.id} title={r.title} moved={moved} /></article>
+      ))}
+    </section>
+  )
+}
+
+function Collapse({ p, open, toggle, named }: { p: RoadmapPhase; open: boolean; toggle: (id: string) => void; named?: boolean }) {
   return (
     <button type="button" className="btn btn-line tl-collapse" aria-expanded={open} onClick={() => toggle(p.id)}>
-      {open ? 'Hide' : 'Show'} {p.items.length} {p.items.length === 1 ? 'functionality' : 'functionalities'}
+      {named ? `${p.id}: ` : ''}{open ? 'Hide' : 'Show'} {p.items.length} {p.items.length === 1 ? 'functionality' : 'functionalities'}
     </button>
   )
 }
@@ -89,8 +149,6 @@ function reasons(view: RoadmapView, id: string): string[] {
   if (item.blocked_by.some((b) => b.kind === 'human')) out.push('Waits for you to mark it done')
   return out
 }
-
-const taskPath = (pid: string, id: string) => `/p/${pid}/outcomes?task=${encodeURIComponent(id)}`
 
 function TaskList({ pid, view, rows, shown, toggle, moved }: Shared) {
   return (
