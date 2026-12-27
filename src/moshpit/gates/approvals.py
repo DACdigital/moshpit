@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, UTC
 from typing import Any, Callable
 
-from moshpit import audit, db, gitsafe, prompt_edit
+from moshpit import audit, db, gitsafe, prompt_edit, role_edit
 from moshpit.flow import autopilot
 from moshpit.digest import cut_words
 from moshpit.gates import phases, tasks
@@ -294,6 +294,13 @@ def withdraw_merge_gates(conn, project_id: str, task_id: str, *, note: str) -> l
         " AND status IN ('open', 'approved') ORDER BY rowid", (project_id, task_id)).fetchall(), note)
 
 
+def withdraw_gates_with_tests(conn, project_id: str, test_task: str, *, note: str) -> list[dict]:
+    """Close the open merge gates that were checked with the tests of this test task, as `withdraw_merge_gates` does."""
+    return _withdraw(conn, project_id, conn.execute(
+        "SELECT id FROM approval WHERE project_id = ? AND gate = 'merge' AND status = 'open'"
+        " AND json_extract(payload, '$.tests_with.task') = ? ORDER BY rowid", (project_id, test_task)).fetchall(), note)
+
+
 def _withdraw(conn, project_id: str, rows: list, note: str) -> list[dict]:
     for r in rows:
         _update(conn, project_id, r["id"], status="withdrawn", decided_by="moshpit", decision_note=note,
@@ -309,18 +316,21 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
                role: str | None = None, action: str | None = None, task_id: str | None = None,
                agent_id: str | None = None, run_id: str | None = None, request_id: str | None = None,
                payload: dict | None = None, expires_at: str | None = None, prompt: dict | None = None,
-               defer: list | None = None, effects: Callable[[dict], None] | None = None) -> GateResult:
+               new_role: dict | None = None, defer: list | None = None,
+               effects: Callable[[dict], None] | None = None) -> GateResult:
     """A gate fires. The engine picks who decides; deny creates no approval, auto approves at once.
 
     `defer` is a list: the caller owns the transaction. Nothing is committed or published here; the events
     are appended to the list as (event, approval) for the caller to publish after its own commit.
     `effects(approval)` runs for a gate approved at once, before "decided", as in `decide`; not with `defer`.
-    `prompt` is a checked prompt change (prompt_edit.proposal); a payload cannot carry one of its own."""
+    `prompt` is a checked prompt change (prompt_edit.proposal) and `new_role` a checked role (role_edit.proposal); a
+    payload cannot carry either of its own."""
     if gate not in GATES:
         raise GateError(422, "UNKNOWN_GATE", f"unknown gate '{gate}'")
     payload = dict(payload or {})
     payload.pop("human_reason", None)  # only moshpit says why the human is needed: never a caller
     payload.pop("prompt", None)
+    payload.pop("new_role", None)
     payload.pop("lead_rounds", None)  # moshpit's count, see lead_rejects
     payload.pop("lead_note", None)
     payload.pop("round", None)
@@ -349,6 +359,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
             payload["round"] = count + 1
         if count >= limit:
             payload.update(lead_rounds=count, lead_note=note, human_reason=f"the lead rejected {what} {count} times")
+    if new_role is not None:  # before human_only: more rights than the proposer has need a person
+        payload["new_role"] = new_role
     autonomous = autonomy == "autonomous"
     if human_only(gate, payload, autonomous):
         decision = Decision(decision.configured_mode, "human", decision.level, reason="always the PO")
@@ -461,6 +473,8 @@ def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -
         phases.on_approved(conn, a, actor_type, actor_id)
     elif is_prompt_change(a):  # a failure refuses the decision: the caller rolls back and the gate stays open
         prompt_edit.apply_proposal(conn, a, actor_type=actor_type, actor_id=actor_id)
+    elif is_role_change(a):
+        role_edit.apply(conn, {**a, "payload": _payload(a)}, actor_type=actor_type, actor_id=actor_id)
     elif a["gate"] == "spec" and _sent_back_in_pass(conn, a) is not None:
         pass  # the lead sent this spec back in this pass: its other approvals release nothing
     elif a["gate"] == "spec" and _payload(a).get("changed"):  # a replan changed the spec
@@ -483,6 +497,15 @@ def _side_effects_approved(conn, bus, a: dict, actor_type: str, actor_id: str) -
 
 def is_prompt_change(a: dict) -> bool:
     return a["gate"] == "role" and "prompt" in _payload(a)
+
+
+def is_role_change(a: dict) -> bool:
+    return a["gate"] == "role" and "new_role" in _payload(a)
+
+
+def saves_a_file(a: dict) -> bool:
+    """An approval of this writes to the project repo, so only the moshpit UI, the lead or the gate rules give one."""
+    return is_prompt_change(a) or is_role_change(a)
 
 
 def _payload(a: dict) -> dict:
@@ -603,8 +626,8 @@ def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
     no `kind` key keeps the old rule."""
     if gate in ANSWERABLE and "kind" in payload:
         return classify(payload["kind"]).to_human
-    if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt)
-        return bool((payload.get("prompt") or {}).get("human"))
+    if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt), or a role that needs a person
+        return bool((payload.get("prompt") or {}).get("human") or (payload.get("new_role") or {}).get("why_person"))
     return (gate == "dependency" or (gate == "proposal" and bool(payload.get("for_person"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
             or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS
@@ -676,8 +699,8 @@ def decide(conn: sqlite3.Connection, bus, project_id: str, approval_id: str, out
                         "only a human can decide it")
     if decider_kind == "mcp" and outcome != "withdraw" and a["gate"] == "proposal":
         raise GateError(403, "HUMAN_ONLY", "a proposal is decided in the moshpit UI or by the lead agent")
-    if decider_kind == "mcp" and outcome != "withdraw" and is_prompt_change(a):
-        raise GateError(403, "HUMAN_ONLY", "a prompt change is decided in the moshpit UI or by the lead agent")
+    if decider_kind == "mcp" and outcome != "withdraw" and saves_a_file(a):
+        raise GateError(403, "HUMAN_ONLY", "a prompt or role change is decided in the moshpit UI or by the lead agent")
     if decider_kind == "lead":
         _check_lead(conn, a, decider_id)
         if not (note or "").strip():
@@ -864,6 +887,8 @@ def reverse(conn, bus, project_id: str, approval_id: str, *, decider_id: str, no
     if a["status"] not in ("approved", "rejected") or a["decider_kind"] not in ("lead", "reviewer", "auto", "mcp"):
         raise GateError(409, "NOT_REVERSIBLE",
                         "only approved or rejected lead, reviewer, auto or mcp decisions can be reversed")
+    if a["status"] == "approved" and is_role_change(a):
+        raise GateError(409, "NOT_REVERSIBLE", "the role file is saved: change it in the project repo")
     if not _update_if(conn, project_id, approval_id, {"status": a["status"]}, status="reversed"):
         raise GateError(409, "NOT_REVERSIBLE", f"approval {approval_id} was reversed meanwhile")
     audit.record(conn, project_id, "reversed approval", "approval", approval_id,

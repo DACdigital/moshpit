@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from moshpit import audit, db
+from moshpit.flow import order
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import clean_error, commit_paths, restoring, snapshot
 from moshpit.privacy import scrub_data, scrub_paths
@@ -21,7 +22,7 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
 CRITERIA_RE = re.compile(r"^\s*1[.)]\s+\S", re.M)
 CRITERION_RE = re.compile(r"^\s*(\d+)[.)]\s+\S", re.M)
 DEFAULT_ROLE = "backend-dev"
-NOT_BUILDERS = ("lead", "planner", "analyst", "designer", "reviewer", "po-agent", "test-agent")
+NOT_BUILDERS = ("lead", "planner", "analyst", "designer", "reviewer", "po-agent", "test-agent", "appraiser")
 MAX_ITEMS = 100
 ROADMAP_HEADER = "# Generated file: every write replaces roadmap.yaml in full; comments and hand edits are lost.\n"
 
@@ -353,6 +354,8 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                                      note=f"replaced by {by}"[:200], via="plan")
         cancelled.append(out["id"])
         cancelled_rows.append(out)
+    made = {f"{item}: {title}": tid for tid, item, title, _ in new_tasks}
+    order.place_new(conn, pid, list(made.values()), [(old, made[by]) for old, by in replaced if by in made])
     files[".moshpit/roadmap.yaml"] = roadmap_text(doc)
     with restoring(repo, list(files)) as wrote:  # write and commit as one step; the database write lock is held
         for rel, text in files.items():
@@ -383,6 +386,35 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
             "spec_gates": gates, "specs_changed": specs_changed, "cancelled": cancelled, "commit": commit}
 
 
+def ask_for_draft(conn, bus, pid: str, item: str, actor_id: str, mgr=None) -> dict:
+    """A person asks for the approval of a draft spec that no open gate asks about. The gate is the one a changed spec
+    goes to, so its tasks wait for it and approving releases them. One write transaction from the checks to the gate:
+    a spec has one open approval, and a second request gets that one."""
+    from moshpit.flow import stall  # lazy: stall imports this module
+    events: list = []
+    db.begin_write(conn)
+    try:
+        if not conn.execute("SELECT 1 FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone():
+            raise GateError(404, "SPEC_NOT_FOUND", f"no spec for item '{item}'")
+        have = conn.execute("SELECT id, task_id FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open'"
+                            " AND json_extract(payload, '$.item_id') = ? ORDER BY rowid DESC LIMIT 1",
+                            (pid, item)).fetchone()
+        if have:
+            return {"task_id": have["task_id"], "item_id": item, "approval_id": have["id"], "outcome": "pending"}
+        if stall.planner_has_specs(conn, pid, mgr):
+            raise GateError(409, "SPEC_WITH_PLANNER", f"the planner has the spec of '{item}'; wait for what it writes")
+        if item not in {d["item"] for d in stall.draft_specs(conn, pid)}:  # drafts only
+            raise GateError(409, "SPEC_NOT_WAITING", f"the spec of '{item}' does not wait to be asked for")
+        out = _changed_spec_gate(conn, bus, pid, item, None, "human", actor_id, defer=events)
+        conn.commit()
+    finally:
+        if conn.in_transaction:
+            conn.rollback()
+    for event, approval in events:
+        approvals.publish(bus, event, approval)
+    return out
+
+
 def _open_changed_gate(conn, pid: str, item: str) -> dict | None:
     """The payload of the newest open changed-spec gate of this item, if any."""
     for r in conn.execute("SELECT payload FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open'"
@@ -394,7 +426,7 @@ def _open_changed_gate(conn, pid: str, item: str) -> dict | None:
 
 
 def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str, actor_id,
-                       previous: dict | None = None) -> dict:
+                       previous: dict | None = None, defer: list | None = None) -> dict:
     """A replan changed the spec of an item with tasks already planned: its ready tasks wait again, and the
     changed spec goes to a gate like a new one."""
     title = conn.execute("SELECT title FROM roadmap_item WHERE project_id = ? AND id = ?", (pid, item)).fetchone()[0]
@@ -418,13 +450,14 @@ def _changed_spec_gate(conn, bus, pid: str, item: str, agent_id, actor_type: str
         row = conn.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
         if row and row["status"] == "spec" and tid not in held:
             held.append(tid)
-    conn.commit()
+    if defer is None:  # else the caller owns the transaction
+        conn.commit()
     now = conn.execute("SELECT body FROM spec WHERE project_id = ? AND item_id = ?", (pid, item)).fetchone()
     payload = {"item_id": item, "spec_path": f".moshpit/specs/{item}.md", "changed": True, "held_tasks": held,
                "changed_body": now["body"] if now else None, **({"previous": previous} if previous else {})}
     res = approvals.raise_gate(conn, bus, pid, "spec", f"Approve changed spec {item}: {title}",
                                task_id=held[0] if held else None, agent_id=agent_id,
-                               role=None if agent_id else "planner", payload=payload)
+                               role=None if agent_id else "planner", payload=payload, defer=defer)
     return {"task_id": held[0] if held else None, "item_id": item,
             "approval_id": res.approval["id"] if res.approval else None, "outcome": res.outcome}
 

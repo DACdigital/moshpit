@@ -55,3 +55,38 @@
 .dg-detail p { margin: 2px 0; overflow-wrap: anywhere; }
 .dg-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; overflow-wrap: anywhere; }
 .dg-list ul { margin: 4px 0 0; padding-left: 20px; }
+
+/* The two views, and the order of the open tasks. */
+.views { display: flex; gap: 6px; margin-bottom: 14px; }
+.views .btn { min-height: 44px; text-decoration: none; }
+.views .on { background: var(--gold); color: var(--ink); }
+.order { list-style: none; margin: 0; padding: 0; }
+.o-head, .o-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) 90px 100px; gap: 10px; align-items: center; }
+.o-head { font: 700 11px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); padding: 0 0 6px; }
+.o-row { border-top: 1.5px solid var(--seam-soft); padding: 9px 0; }
+.o-row.asked { background: var(--panel-hi); }
+.order .prio { width: 34px; height: 44px; padding: 0; border: 0; background: none; color: var(--text); display: grid; place-items: center; cursor: pointer; }
+.order .prio > span { width: 32px; height: 32px; border-radius: 50%; border: 1.5px solid var(--seam); display: grid; place-items: center; font: 700 13px/1 var(--cond); }
+.o-issue { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.o-sub { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--text-2); font-size: 13px; }
+.o-sub .chip { height: 22px; font-size: 11px; }
+.o-sub .why { color: var(--text); }
+.m-in { display: none; }
+.order .mover { display: inline-flex; gap: 6px; }
+.order .mv { width: 44px; height: 44px; padding: 0; display: inline-grid; place-items: center; font-size: 18px; line-height: 1; }
+.o-ask { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 8px; border: 2px solid var(--gold); border-radius: 10px; padding: 10px 12px; }
+.o-ask p { margin: 0; }
+.o-ask label { display: flex; flex-direction: column; gap: 4px; }
+.o-ask input[type=number] { width: 90px; font-size: 16px; min-height: 44px; }
+.o-ask textarea { width: 100%; font-size: 16px; }
+.o-ask .row { display: flex; gap: 8px; }
+.o-ask .btn { min-height: 44px; }
+.note.reload { border: 2px solid var(--amber); border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; }
+@media (max-width: 600px) {
+  .o-head { display: none; }
+  .o-row { grid-template-columns: 34px minmax(0, 1fr) auto; }
+  .o-mile { display: none; }
+  .m-in { display: inline; }
+  .order .mover { flex-direction: column; }
+  .o-ask { grid-column: 1 / -1; }
+}

@@ -22,6 +22,7 @@ import contextlib
 import json
 import logging
 import sqlite3
+import threading
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
@@ -31,6 +32,7 @@ from fastapi import APIRouter, FastAPI
 
 from moshpit import db, models, run_time, run_time_store
 from moshpit.compare import Conn
+from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
 
 log = logging.getLogger(__name__)
@@ -73,16 +75,21 @@ def _per_task(done: list[int]) -> dict:
     return {"tasks_done": len(done), "median_task_seconds": median(done) if done else None}
 
 
+def _segments(c: sqlite3.Connection, pid: str, rid: str, unstored: set[str]) -> list[tuple[int, int, str]]:
+    """A run's segments. One that nobody stored is computed here: a page read stores nothing."""
+    if rid in unstored:
+        return run_time_store.compute(c, pid, rid) or []
+    return [tuple(s) for s in c.execute("SELECT started, ended, kind FROM run_time WHERE project_id = ? AND run_id = ?"
+                                        " ORDER BY started", (pid, rid)).fetchall()]
+
+
 def _pieces(c: sqlite3.Connection, pid: str, runs: list[sqlite3.Row]) -> list[Piece]:
     out: list[Piece] = []
     counted: dict[str, int] = {}  # agent -> end of its time counted so far
-    unstored = set(run_time_store.unstored(c, pid))  # computed here: a page read stores nothing
+    unstored = set(run_time_store.unstored(c, pid))
     for r in runs:
         work = _work_of(c, pid, r)
-        segments = (run_time_store.compute(c, pid, r["id"]) or []) if r["id"] in unstored else [
-            tuple(s) for s in c.execute("SELECT started, ended, kind FROM run_time WHERE project_id = ? AND run_id = ?"
-                                        " ORDER BY started", (pid, r["id"])).fetchall()]
-        for started, ended, kind in sorted(segments):
+        for started, ended, kind in sorted(_segments(c, pid, r["id"], unstored)):
             seen = counted.get(r["agent_id"], 0)
             counted[r["agent_id"]] = max(seen, ended)
             if ended > max(started, seen):
@@ -90,15 +97,19 @@ def _pieces(c: sqlite3.Connection, pid: str, runs: list[sqlite3.Row]) -> list[Pi
     return out
 
 
-def _store_old_runs(path: Path | str) -> None:
-    """Once per server start, in a thread: a long run takes seconds to split."""
-    with contextlib.closing(db.connect(path)) as c:
-        for project in c.execute("SELECT id FROM project").fetchall():
-            try:
-                run_time_store.fill_missing(c, project["id"])
-            except Exception:  # the statistics page still computes these runs
-                c.rollback()
-                log.warning("the run times of a project were not stored", exc_info=True)
+def _store_old_runs(path: Path | str, stopping: threading.Event) -> None:
+    """Once per server start, in a thread: a long run takes seconds to split. No error leaves it: at the server stop
+    it would skip the steps after this one. The statistics page still computes what is not stored."""
+    try:
+        with contextlib.closing(db.connect(path)) as c:
+            for project in c.execute("SELECT id FROM project").fetchall():
+                try:
+                    run_time_store.fill_missing(c, project["id"], stop=stopping.is_set)
+                except Exception:  # the other projects are still stored
+                    c.rollback()
+                    log.warning("the run times of a project were not stored", exc_info=True)
+    except Exception:
+        log.warning("the run times were not stored", exc_info=True)
 
 
 def _done_tasks(c: sqlite3.Connection, pid: str) -> dict[str, int]:
@@ -204,14 +215,80 @@ def time_statistics(pid: str, period: Literal["24h", "7d", "30d", "all"] = "all"
     }
 
 
+_TASK_PARTS = ("building", "review_wait", "review", "fixes", "limit", "person", "crew_paused", "server_stopped", "unknown")
+_APART = {"wait_limit": "limit", "wait_person": "person", "crew_paused": "crew_paused", "server_stopped": "server_stopped"}
+_PHASE = {"first_build": "building", "fixes": "fixes", "review": "review"}
+
+
+def _review_waits(c: sqlite3.Connection, pid: str, tid: str) -> list[tuple[str, str | None]]:
+    """When the task was in review and had no verdict yet."""
+    verdicts = [r["created_at"] for r in c.execute(
+        "SELECT created_at FROM review WHERE project_id = ? AND task_id = ? ORDER BY created_at", (pid, tid))]
+    out, since = [], None
+    for r in c.execute("SELECT ts, json_extract(detail, '$.to') AS status FROM audit_event WHERE project_id = ?"
+                       " AND object_id = ? AND action = 'changed task status' ORDER BY id", (pid, tid)):
+        if since:
+            out.append((since, min([v for v in verdicts if v >= since] + [r["ts"]])))
+        since = r["ts"] if r["status"] == "review" else None
+    if since:
+        out.append((since, next((v for v in verdicts if v >= since), None)))
+    return out
+
+
+@router.get("/tasks/{tid}/time")
+def task_time(pid: str, tid: str, c: sqlite3.Connection = Conn) -> dict:
+    """One task from the start of its first builder run to its merge, each second in one part. A time the stored rows
+    do not explain is `unknown`; a task that is not merged and not open ends at its last run."""
+    t = tasks.get(c, pid, tid)
+    unstored = set(run_time_store.unstored(c, pid))
+    runs = [(r, _PHASE[work]) for r in c.execute(
+        "SELECT r.id, r.task_id, r.mode, r.started_at, r.ended_at, r.status, a.role_id FROM run r LEFT JOIN agent a"
+        " ON a.project_id = r.project_id AND a.id = r.agent_id WHERE r.project_id = ? AND r.task_id = ?"
+        " ORDER BY r.started_at", (pid, tid)).fetchall() if (work := _work_of(c, pid, r)) in _PHASE]
+    started = next((r["started_at"] for r, phase in runs if phase != "review"), None)
+    if not started:
+        return {"state": "no_data", "started": None, "merged": None, "parts": None}
+    merged = c.execute("SELECT MIN(ts) AS ts FROM audit_event WHERE project_id = ? AND object_id = ? AND"
+                       " action = 'merged task'", (pid, tid)).fetchone()["ts"]
+    state = "merged" if merged else "end_unknown" if t["status"] in ("done", "cancelled") else "open"
+    now = db.now()
+    end = merged or (now if state == "open" else max(r["ended_at"] or r["started_at"] for r, _ in runs))
+    a, b = run_time.seconds(started), run_time.seconds(end)
+
+    def span(since: str, until: str | None, rank: int, part: str) -> tuple[int, int, int, str]:
+        return run_time.seconds(since), run_time.seconds(until or now), rank, part
+
+    # The lowest rank wins: agent work, then what is shown apart, then the rest of a run, then the gaps between runs.
+    intervals = [(a, b, 9, "unknown")]
+    for r, phase in runs:
+        if r["status"] == "running":
+            intervals.append(span(r["started_at"], None, 4, "unknown"))
+        for since, until, kind in _segments(c, pid, r["id"], unstored):
+            part = _APART.get(kind) or ("unknown" if kind == "unknown" else phase)
+            rank = 0 if kind in WORK_KINDS else 1 if kind in _APART else 3
+            intervals.append((since, until, rank, part))
+    intervals += [span(w.start, w.end, 5, "person") for w in run_time_store.waits(
+        c, pid, "(decided_at IS NOT NULL OR status = 'open') AND task_id = ?", tid) if w.kind == "wait_person"]
+    intervals += [span(x, y, 6, "crew_paused") for x, y in run_time_store.pauses(c, pid)]
+    intervals += [span(x, y, 7, "review_wait") for x, y in _review_waits(c, pid, tid)]
+    parts = dict.fromkeys(_TASK_PARTS, 0)
+    for x, y, part in run_time.flatten(a, b, intervals) if b > a else []:
+        parts[part] += y - x
+    return {"state": state, "started": started, "merged": merged, "parts": parts}
+
+
 def install(app: FastAPI) -> None:
     app.include_router(router)
     started: list[asyncio.Task] = []
 
+    stopping = threading.Event()
+
     async def start() -> None:
-        started.append(asyncio.create_task(asyncio.to_thread(_store_old_runs, app.state.db_path)))
+        stopping.clear()
+        started.append(asyncio.create_task(asyncio.to_thread(_store_old_runs, app.state.db_path, stopping)))
 
     async def stop() -> None:
+        stopping.set()
         await asyncio.gather(*started)
 
     app.router.on_startup.append(start)

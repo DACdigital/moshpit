@@ -1,9 +1,11 @@
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, type AcceptanceItem, type ScenarioView } from '../api'
+import { api, type AcceptanceItem, type ScenarioView, type TaskEvidence } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Empty, Guard, PageHead, Time, useAction } from '../ui'
+import { TaskTime } from './TaskTime'
+import { WaiveAcceptance } from '../lib/waive'
 
 /** Outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
  * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
@@ -57,15 +59,39 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
   return (
     <>
       <PageHead title={`Outcome of ${tid}`} sub={d?.task.title ?? ''}><Link to={`/p/${pid}/outcomes`} className="btn btn-line btn-sm"><Icon name="list" />All items</Link></PageHead>
+      <TaskTime pid={pid} tid={tid} tick={tick} />
       <Guard loading={q.loading} error={q.error} what="the task outcome">
         {d && (
           <>
             {d.done_summary && <div className="card"><div className="t">What changed</div><p className="detail">{d.done_summary}</p></div>}
+            {d.evidence && <EvidenceCard e={d.evidence} />}
             <ItemBody pid={pid} it={d} />
           </>
         )}
       </Guard>
     </>
+  )
+}
+
+function EvidenceCard({ e }: { e: TaskEvidence }) {
+  return (
+    <section className="card" aria-label="What the builder ran">
+      <div className="t">What the builder ran</div>
+      <p className="detail">The builder's own report, compared with the run log. moshpit does not check that a scenario tests the goal.</p>
+      {e.error && <p className="note warn-note">{e.error}</p>}
+      {e.summary && <p className="detail ran-summary">{e.summary}</p>}
+      {e.no_runtime_change !== undefined && <p className="detail">No runtime change: {e.no_runtime_change}</p>}
+      {(e.scenarios ?? []).map((s, i) => (
+        <article key={i} className="ran">
+          <p><b>{s.title || s.command}</b> <span className="detail">says: {s.result || 'no result'}</span></p>
+          {s.marks.map((m) => <span key={m} className="verdict open">{m}</span>)}
+          {s.note && !s.marks.some((m) => m.includes(s.note)) && <p className="detail">Note: {s.note}</p>}
+          {s.command && <pre>{s.command}</pre>}
+          {s.output && <pre>{s.output}</pre>}
+        </article>
+      ))}
+      {e.no_pictures && <p className="detail">No pictures yet.</p>}
+    </section>
   )
 }
 
@@ -81,6 +107,7 @@ function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
       {it.uncovered.length > 0 && <div className="note warn-note">No scenario covers criteria {it.uncovered.join(', ')} of the spec.</div>}
       {it.no_criteria && <div className="note warn-note">The spec has no acceptance criteria, so there are no scenarios. {it.note}</div>}
       {it.approval_id && it.status === 'review' && <Link className="btn btn-go" to={`/p/${pid}/approvals`}><Icon name="ticket" />Review the scenarios ({it.approval_id})</Link>}
+      {it.merge_waits && <WaiveAcceptance key={it.item_id} pid={pid} item={it.item_id} onDone={() => {}} />}
       {sc.map((s) => <ScenarioCard key={s.id} s={s} />)}
     </div>
   )

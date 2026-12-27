@@ -3,6 +3,7 @@ A spec that the lead sends back in a pass is not released by its other approval,
 
 import asyncio
 import json
+import threading
 from functools import partial
 
 import pytest
@@ -13,6 +14,7 @@ from tests.test_autopilot_advance import advance, auto, flow  # noqa: F401
 from tests.test_autopilot_planning import build, card, over  # noqa: F401
 from tests.test_autopilot_spec_rejects import gave_up, rounds, spec_of
 from tests.test_approvals import set_rules
+from tests.waiting import hold_open
 
 ORDERS = pytest.mark.parametrize("order", [("reject", "approve"), ("approve", "reject")], ids=" then ".join)
 
@@ -68,9 +70,26 @@ def lead_answers(f, lead, order):
 
 
 def reject_all(f, lead):
+    """Reject every open spec gate. A reject starts the rewrite at once, and a changed gate raised while another
+    gate of the same spec is still open holds only the tasks without an open gate of their own. So the planner is
+    held until every gate is rejected: then each changed gate of the rewrite holds both tasks, as the test means to
+    check. The hold is the planner turn itself, so no writing lands between the two rejects."""
     f.until(lambda: open_gates(f), "a spec gate")
-    for aid in open_gates(f):
-        decide(f, lead, aid, "reject")
+    gates = open_gates(f)
+    release = threading.Event()
+    write = f.script.on["planner"]
+
+    async def held(client, text, tools):
+        await hold_open(release)
+        return await write(client, text, tools)
+
+    f.script.on["planner"] = held
+    try:
+        for aid in gates:
+            decide(f, lead, aid, "reject")
+    finally:
+        f.script.on["planner"] = write
+        release.set()
     settled(f)
 
 

@@ -219,7 +219,7 @@ import asyncio
 from unittest.mock import MagicMock
 from moshpit.flow import service
 
-for name in ("tasks", "takeover", "checks", "branch_sha", "git", "codemap", "hygiene"):
+for name in ("tasks", "takeover", "checks", "branch_sha", "git", "codemap", "hygiene", "task_evidence"):
     setattr(service, name, MagicMock())
 service.tasks.get.return_value = {"status": "review", "item_id": None, "title": "t", "owns": [], "description": "", "branch": "task/T-1"}
 service.checks.latest.return_value = {}
