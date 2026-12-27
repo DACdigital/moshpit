@@ -5,7 +5,9 @@ the plan."""
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any, NoReturn
 
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
@@ -22,7 +24,7 @@ class Scope:
     new_in: frozenset[str] = frozenset()  # milestones that may get new items (one that does not exist yet too)
 
 
-def _current(conn: sqlite3.Connection, pid: str, item_done) -> list[dict]:
+def _current(conn: sqlite3.Connection, pid: str, item_done: Callable[[sqlite3.Connection, str, str], bool]) -> list[dict]:
     """The roadmap in the shape of a plan. `open_tasks` are the ones still to build."""
     specs = {r["item_id"]: r["body"] for r in conn.execute("SELECT item_id, body FROM spec WHERE project_id = ?", (pid,))}
     out = []
@@ -41,11 +43,11 @@ def _current(conn: sqlite3.Connection, pid: str, item_done) -> list[dict]:
     return out
 
 
-def _ids(value) -> set | None:
+def _ids(value: Any) -> set | None:
     return set(value or []) if isinstance(value or [], list) and all(isinstance(x, str) for x in value or []) else None
 
 
-def _differs(old: dict, sent: dict, norm, *, partial: bool) -> bool:
+def _differs(old: dict, sent: dict, norm: Callable[[str], str], *, partial: bool) -> bool:
     """Would writing `sent` change the item? With `partial` a field that was not sent is left as it is."""
     if "title" in sent or not partial:
         if str(sent.get("title", "")).strip() != old["title"]:
@@ -94,7 +96,8 @@ def _idle(iid: str, running: list[str]) -> None:
                         f".moshpit/specs/{iid}.md, and do not leave it out; or ask the lead to stop the task first")
 
 
-def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *, item_done, norm
+def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *,
+          item_done: Callable[[sqlite3.Connection, str, str], bool], norm: Callable[[str], str]
           ) -> tuple[dict, set[str], set[str]]:
     """Check the plan against what it may change and fill in the rest. Returns (the whole plan, the ids of the items
     kept as they are, the ids of the closed milestones). The caller holds the write lock."""
@@ -106,7 +109,7 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
     by_m = {m["id"]: m for m in old}
     by_item = {i["id"]: (m["id"], i) for m in old for i in m["items"]}
 
-    def refuse(mid: str, what: str):
+    def refuse(mid: str, what: str) -> NoReturn:
         if mid in closed:
             raise GateError(409, "MILESTONE_CLOSED", f"{what}: milestone {mid} is finished, no plan changes it. Leave it "
                             "out of the plan and it is kept as it is")

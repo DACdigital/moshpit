@@ -201,7 +201,7 @@ def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
     return out
 
 
-def _check_owners(ms: list[dict], kept: set[str] = frozenset()) -> None:
+def _check_owners(ms: list[dict], kept: set[str] | frozenset[str] = frozenset()) -> None:
     """Tasks of different items that own the same files must be ordered with after. Tasks of one item that
     share files run in plan order (moshpit holds the later ones). Of a kept item only the open tasks count, and two
     kept items are not compared: the plan changes neither."""
