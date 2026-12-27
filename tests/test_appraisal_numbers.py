@@ -135,6 +135,13 @@ def test_the_evidence_lists_mistakes_and_good_work_with_ids_and_links(client):  
     assert found[0]["text"] == "a.py:3: no check" and found[1]["text"] == "still no check"
 
 
+def test_the_writer_of_reviews_is_not_among_the_reviewed_agents(client):  # noqa: F811
+    client.db.execute("UPDATE agent SET role_id = 'appraiser' WHERE id = 'A-07'")
+    for rid, agent in (("A-05.1", "A-05"), ("A-07.1", "A-07")):
+        run(client, rid, agent, DAY, DAY + 60)
+    assert set(numbers(client)["now"]["agents"]) == {"A-05"}
+
+
 @pytest.mark.parametrize("stored", ["not json", "{\"text\": \"x\"}", "[1, \"x\"]", "7"],
                          ids=["no-json", "object", "not-objects", "number"])
 def test_a_stored_findings_list_in_a_wrong_form_gives_the_summary(client, stored):  # noqa: F811
