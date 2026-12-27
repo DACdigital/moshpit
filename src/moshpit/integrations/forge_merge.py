@@ -46,17 +46,17 @@ def _need(ok: bool, what: str) -> None:
         raise forge.ForgeError(f"GitHub's answer about {what} is not complete")
 
 
-def _sha(value) -> bool:
+def _sha(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) is not None
 
 
-def _number(n) -> int:
+def _number(n: int) -> int:
     if type(n) is not int or n <= 0:
         raise forge.ForgeError("no pull request number")
     return n
 
 
-def _commit(sha) -> str:
+def _commit(sha: str) -> str:
     if not _sha(sha):
         raise forge.ForgeError("no full commit id")
     return sha
