@@ -1996,6 +1996,8 @@ def test_the_reviewer_judges_against_the_spec_on_main(build_flow):
     f.ok(f.post("/build/dispatch"))
     f.until(lambda: prompts, "review")
     assert "now 592.5 h" in prompts[0] and "older copy of this spec" in prompts[0]
+    assert "a person's newer decision goes before the spec's text" in prompts[0]
+    assert "name the place where the two differ and do not fail the task for it" in prompts[0]
 
 
 def test_a_plan_that_leaves_out_existing_items_is_refused(build_flow):

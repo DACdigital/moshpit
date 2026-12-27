@@ -2824,6 +2824,9 @@ class FlowService:
                     if on_branch.returncode == 0 and on_branch.stdout.strip() != on_main.stdout.strip():
                         spec += ("Note: the branch has an older copy of this spec (a change was approved after the "
                                  "branch was cut). Do not report differences from the branch copy.\n")
+            if t["item_id"]:  # a late answer can change what the spec says before anyone changes the spec
+                spec += ("Where a decision differs from this spec, a person's newer decision goes before the spec's "
+                         "text: name the place where the two differ and do not fail the task for it.\n")
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             last = acceptance.is_test_task(c, p, t)
