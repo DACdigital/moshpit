@@ -166,3 +166,17 @@ def test_nothing_runs_when_the_rule_cannot_be_set(tmp_path):
                                                  (-1, "x86_64", True)])
 def test_an_old_kernel_or_another_processor_is_refused(abi, machine, refused):
     assert (setup_guard.refusal(abi, machine) is not None) is refused
+
+
+@pytest.mark.parametrize("host,family", [("127.0.0.1", "AF_INET"), ("0.0.0.0", "AF_INET"), ("::1", "AF_INET6")])
+def test_no_chosen_port_of_this_computer_can_be_taken_to_listen_on(host, family):
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]  # free once closed
+    act = f"socket.socket(socket.{family}).bind(({host!r}, {port}))"
+    assert guarded(act, guard=False) == "ok"
+    assert guarded(act) == "EACCES"
+    assert guarded(act, f"443,{port}") == "EACCES"  # a port setup may connect to is not one it may take
+
+
+def test_a_port_the_kernel_picks_can_be_listened_on():
+    assert guarded("socket.create_server(('127.0.0.1', 0))") == "ok"
