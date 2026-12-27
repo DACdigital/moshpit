@@ -120,6 +120,21 @@ def test_a_change_request_withdraws_the_card_of_the_old_version(flow):
     assert f.get("/design").json()["accepted"] == 2
 
 
+def test_a_change_request_whose_new_version_is_not_committed_keeps_the_card(flow):
+    """The current version is still the old one, so the person must still be able to decide on it."""
+    f = flow
+    old = raise_design_gate(f)
+    lock = f.repo / ".git" / "index.lock"  # as a git that was killed leaves it: no commit succeeds
+    lock.write_text("")
+    r = f.post("/design/request-changes", {"note": "bigger"})
+    lock.unlink()
+    assert r.status_code >= 400, r.text
+    assert [a["id"] for a in f.approvals("phase")] == [old]
+    assert f.get("/design").json()["current"] == 1 and f.phase()["design"] == "at_gate"
+    f.ok(f.decide(old))
+    assert f.get("/design").json()["accepted"] == 1
+
+
 def test_a_gate_raised_while_a_screen_is_written_first_closes_the_version(flow):
     """Somebody else holds the write lock and raises the gate: the writer waits, then sees it."""
     f = flow

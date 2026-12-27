@@ -6,6 +6,7 @@ Skipped when playwright, a browser or ui/dist is missing."""
 import httpx
 import pytest
 
+from moshpit.flow import design
 from tests import command_store
 from tests.flow_env import make_api
 from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
@@ -75,6 +76,20 @@ def test_clickable_and_request_changes_withdraw_the_open_card(app, browser):  # 
     page.get_by_role("button", name="v3", exact=True).wait_for()
     assert sorted(a["id"] for a in f.approvals("phase", status="withdrawn")) == sorted([old, second])
     assert f.get("/design").json()["accepted"] is None
+    page.close()
+
+
+def test_a_cut_list_of_dead_links_does_not_claim_to_be_the_whole_count(app, browser):  # noqa: F811
+    f, base, _ = app
+    service = f.c.app.state.flow
+    many = "".join(f"<a href='s{n:02}.html'>go</a>" for n in range(30))
+    with service.conn() as c:
+        design.write_mockup(c, service.bus, service.project(c, PID), "list", f"<html><body>{many}</body></html>",
+                            actor_type="agent", actor_id="designer-1")
+    page = browser.new_page()
+    page.goto(f"{base}/#/p/{PID}/design")
+    page.get_by_text("20 or more links lead nowhere").wait_for()
+    assert "(a link needs <screen-id>.html)" in page.inner_text("main.content")
     page.close()
 
 

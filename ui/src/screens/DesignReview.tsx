@@ -20,6 +20,8 @@ const CLICKABLE = [
   'No scripts, and no forms that submit.',
 ].join('\n')
 
+const MAX_DEAD = 20  // GET /design sends no more than this many dead links
+
 export default function DesignReview() {
   const { pid, detail, tick } = useProject()
   const nav = useNavigate()
@@ -90,7 +92,7 @@ export default function DesignReview() {
               Nothing to approve yet: screenshots appear when the designer saves screens.
               {v.version === q.data?.current && phaseIsDesign && q.data.start_refused && <div style={{ marginTop: 6 }}>No new start now: {q.data.start_refused}.</div>}</Empty> : (
               <>
-              {dead.length > 0 && <div className="note" style={{ marginBottom: 14, overflowWrap: 'anywhere' }}>{dead.length === 1 ? '1 link leads' : `${dead.length} links lead`} nowhere: {dead.map((d) => `${d.from} -> ${d.to}`).join(', ')}</div>}
+              {dead.length > 0 && <div className="note" style={{ marginBottom: 14, overflowWrap: 'anywhere' }}>{dead.length === 1 ? '1 link leads' : `${dead.length}${dead.length >= MAX_DEAD ? ' or more' : ''} links lead`} nowhere: {dead.map((d) => `${d.from} -> ${d.to}`).join(', ')} (a link needs {'<screen-id>.html'})</div>}
               <div className="shots">
                 {v.screens.map((s) => {
                   const key = s.id

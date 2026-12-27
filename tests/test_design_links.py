@@ -46,11 +46,25 @@ def test_a_link_that_leads_somewhere_is_not_reported(flow, href):
 
 @pytest.mark.parametrize("href,named", [("payment.html", "payment"), ("payment.html#top", "payment"),
                                         ("payment", "payment"), ("pages/home.html", "pages/home"),
-                                        ("Home.html", "Home")])
+                                        ("Home.html", "Home"), ("home", "home")])  # home is saved: no ".html"
 def test_a_link_to_no_screen_is_named_to_the_designer_and_listed(flow, href, named):
     saved = save(flow, "cart", links(href, href))
-    assert saved["rendered"] and saved["warning"] == f"links to screens not saved yet: {named}"
+    assert saved["rendered"]
+    assert saved["warning"] == f"links that lead to no screen: {named} (a link needs <screen-id>.html)"
     assert current(flow)["dead_links"] == [{"from": "cart", "to": named}]
+
+
+def test_the_designer_is_told_of_a_dead_link_and_that_the_pictures_were_rendered(flow):
+    replies = []
+
+    async def designer(client, text, tools):
+        replies.append(await tools.design_write("cart", f"<html><body>{links('payment.html')}</body></html>", "Cart"))
+
+    flow.script.on["designer"] = designer
+    flow.ok(flow.post("/design/request-changes", {"note": "add a cart"}), 201)
+    flow.until(lambda: replies, "the designer's save was answered")
+    said = str(replies[0])
+    assert "saved v2/cart. Rendered desktop and phone pictures. Warning: links that lead to no screen: payment" in said
 
 
 def test_a_link_stops_being_dead_when_its_screen_is_saved(flow):
@@ -74,7 +88,14 @@ def test_a_long_list_of_dead_links_is_cut(flow):
     assert saved["warning"].count(",") == 19
 
 
-def test_a_screen_file_that_cannot_be_read_does_not_break_the_page(flow):
+@pytest.mark.parametrize("kind", ["not UTF-8", "missing", "a link"])
+def test_a_screen_file_that_cannot_be_read_does_not_break_the_page(flow, tmp_path, kind):
     save(flow, "cart", links("payment.html"))
-    (flow.repo / ".moshpit/design/v1/cart.html").write_bytes(b"\xff\xfe<a href='x.html'>")
+    f = flow.repo / ".moshpit/design/v1/cart.html"
+    f.unlink()
+    if kind == "not UTF-8":
+        f.write_bytes(b"\xff\xfe<a href='x.html'>")
+    elif kind == "a link":
+        (tmp_path / "outside.html").write_text(links("x.html"))
+        f.symlink_to(tmp_path / "outside.html")
     assert current(flow)["dead_links"] == []

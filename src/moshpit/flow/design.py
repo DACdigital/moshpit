@@ -387,8 +387,6 @@ def _dead_links(repo: str, version: int, screens: list[dict]) -> list[dict]:
         except (ReadError, UnicodeDecodeError):
             continue
         out += [{"from": s["id"], "to": to} for to in _dead_targets(html, screens)]
-        if len(out) >= MAX_DEAD_LINKS:
-            break
     return out[:MAX_DEAD_LINKS]
 
 
@@ -481,7 +479,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
     publish(bus, pid, "design", event="screen", version=version, screen=screen, rendered=warning is None)
     rendered = warning is None
     if dead := _dead_targets(html, screens)[:MAX_DEAD_LINKS]:
-        links = f"links to screens not saved yet: {', '.join(dead)}"
+        links = f"links that lead to no screen: {', '.join(dead)} (a link needs <screen-id>.html)"
         warning = f"{warning}; {links}" if warning else links
     return {"version": version, "screen": screen, "rendered": rendered, "warning": warning}
 

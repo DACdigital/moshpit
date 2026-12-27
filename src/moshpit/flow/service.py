@@ -1425,7 +1425,8 @@ class FlowService:
             finally:
                 saved()  # a save that failed before the list was written
         res = await asyncio.to_thread(work)
-        note = f" Warning: {res['warning']}" if res["warning"] else " Rendered desktop and phone pictures."
+        note = " Rendered desktop and phone pictures." if res["rendered"] else ""
+        note += f" Warning: {res['warning']}" if res["warning"] else ""
         self._schedule_feasibility(pid, res["version"])
         return f"saved v{res['version']}/{screen}.{note}"
 
@@ -1516,8 +1517,8 @@ class FlowService:
             open_c = design.list_comments(c, pid, cur, "open")
             if not open_c and not (note or "").strip():
                 raise GateError(422, "NO_FEEDBACK", "pin at least one open comment or give a note")
-            self._withdraw_design_cards(c, pid, cur + 1)  # before the copy: no old card can be approved meanwhile
             new = await asyncio.to_thread(self._next_version, pid)
+            self._withdraw_design_cards(c, pid, new)  # only now: a copy that fails leaves the person their card
             feedback = design.feedback_text(open_c, note)
             text = (f"The human asks for changes to v{cur}. Version v{new} is a copy of it; change the screens with "
                     f"moshpit_design_write.\n\nOpen comments:\n{feedback}")
