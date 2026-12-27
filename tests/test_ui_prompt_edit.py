@@ -16,7 +16,7 @@ from tests.conftest import run_git
 from tests.fakes import FakeSDK
 from tests.run_env import FakeGate, OkAdapter
 from tests.ui_server import serve
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 SIZES = [{"width": 390, "height": 844}, {"width": 1280, "height": 900}]
@@ -29,7 +29,8 @@ PROMPT_VIEW = re.compile(r"/v1/projects/demo/prompts/(role|agent)/[^/?]+$")
 class Site:
     def __init__(self, url, repo, sdk):
         self.url, self.repo, self.sdk = url, repo, sdk
-        self.http = httpx.Client(base_url=url, headers={"origin": url}, timeout=30)
+        # the usual wait (tests/waiting.py): httpx gives up after 5 s by default, and a loaded machine can need longer
+        self.http = httpx.Client(base_url=url, headers={"origin": url}, timeout=WAIT_S)
 
     def save(self, text, reason):
         url = "/v1/projects/demo/prompts/role/backend-dev"
