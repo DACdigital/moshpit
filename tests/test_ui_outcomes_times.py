@@ -25,7 +25,7 @@ def open_page_tz(browser, base_url, path, viewport, tz=TZ):
     page.goto(f"{base_url}/#{path}")
     page.wait_for_selector("main.content *")
     page.wait_for_function("!document.querySelector('main.content .spin')")
-    page.wait_for_timeout(400)
+    page.locator("article.scenario").wait_for()  # the item body, with the scenario the test reads, is in
     return ctx, page
 
 

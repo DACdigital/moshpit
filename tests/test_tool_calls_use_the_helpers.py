@@ -16,6 +16,7 @@ TAKES_ENV = {("gitsafe.py", "_read"), ("gates/autonomy.py", "_run")}
 GIT_OWN_WAY = {
     ("gitsafe.py", "run"),  # `pinned` gives the settings and the env
     ("gitsafe.py", "run_bounded"),  # `pinned` gives the settings and the env
+    ("gitsafe.py", "run_as_person"),  # adds NO_PROGRAMS itself; the env is the person's, as the shared one has no ssh
     ("gitsafe.py", "_git_version_text"),  # `git --version` reads no repository
     ("gitsafe.py", "run_new"),  # a git dir being made: its env is `git_env` less the location variables, then its own
     ("gitsafe.py", "run_lfs"),  # runs in the sandbox, on a folder being made: config and env are the sandbox's

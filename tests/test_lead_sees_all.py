@@ -302,8 +302,8 @@ def test_only_a_discovery_message_from_the_pages_gets_the_mark(build_flow):  # n
     with flow.conn() as c:
         lines = digest.build_digest(c, "demo").splitlines()
 
-    assert f'- {PERSON_MARK} "typed on the page"' in lines
-    assert '- (sender not confirmed) "posted by a program"' in lines
+    assert any(x.startswith(f'- {PERSON_MARK} "typed on the page" (at ') for x in lines)
+    assert any(x.startswith('- (sender not confirmed) "posted by a program" (at ') for x in lines)
 
 
 def test_the_digest_says_which_words_of_the_person_are_not_shown(world):

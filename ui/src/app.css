@@ -416,7 +416,7 @@ pre.diff .del { color: var(--danger); }
   .side-scrim { display: block; position: fixed; inset: 0; z-index: 90; background: rgba(5,4,8,.6); }
   .main { min-width: 0; }
 
-  .top { position: static; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
+  .top { position: relative; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }  /* relative keeps the ::after seam attached */
   .top > .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
   .top .ttl { order: 1; flex: 1 1 calc(100% - 60px); min-width: 0; font-size: 22px; max-width: none; }
   .top .menu-btn { order: 0; }
