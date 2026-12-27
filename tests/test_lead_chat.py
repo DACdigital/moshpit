@@ -1,5 +1,7 @@
 """The standing chat with the lead, part 1: messages are saved, read back, and the newest ones are in the digest."""
 
+import sqlite3
+
 import pytest
 
 from moshpit import db, digest
@@ -139,3 +141,14 @@ def test_a_database_without_the_chat_table_gets_it_at_start(tmp_path):
     conn = db.connect(path)
     assert conn.execute("SELECT COUNT(*) FROM chat_message").fetchone()[0] == 0
     conn.close()
+
+
+@pytest.mark.parametrize("sql", [
+    "INSERT INTO chat_message (id, project_id, who, text, created_at) VALUES ('x', 'demo', 'planner', 't', 'now')",
+    "INSERT INTO chat_message (id, project_id, who, text, created_at, state) VALUES ('x', 'demo', 'person', 't', 'now', 'lost')",
+    "INSERT INTO chat_message (id, project_id, who, text, created_at, reply_to) VALUES ('x', 'demo', 'lead', 't', 'now', 'no-such')",
+    "INSERT INTO chat_message (id, project_id, who, text, created_at) VALUES ('x', 'no-such', 'person', 't', 'now')",
+], ids=["unknown writer", "unknown state", "answer to no message", "unknown project"])
+def test_the_table_refuses_a_row_the_chat_cannot_read(database, sql):
+    with pytest.raises(sqlite3.IntegrityError):
+        database.execute(sql)
