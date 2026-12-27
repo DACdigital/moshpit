@@ -278,3 +278,9 @@ def test_the_done_heading_goes_when_there_is_no_room_for_it(open_at):
     scroller.evaluate("(e) => { e.scrollLeft = document.querySelector('.tl-now').offsetLeft - 60 }")
     head.wait_for(state="hidden")
     page.close()
+
+
+def test_a_task_of_the_list_is_tall_enough_to_tap_on_a_phone(open_at):
+    page = open_at(390)
+    heights = page.locator(".tl-item").evaluate_all("(es) => es.map((e) => e.getBoundingClientRect().height)")
+    assert heights and min(heights) >= 44
