@@ -120,6 +120,8 @@ def _saving(repo: Path, name: str) -> Iterator[None]:
             yield
         except Exception as e:
             restore_file(repo, path, old)  # never raises
+            if getattr(e, "code", None) == "NOT_SAVED":  # a second file saved inside this one has said it
+                raise
             raise GateError(409, "NOT_SAVED", f"saving {name} failed: {clean_error(e, repo)}") from None
 
 
@@ -265,11 +267,17 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     return get_doc(conn, project, doc)
 
 
+def _as_read(text: str) -> str:
+    """What read_sections gives back for a section written with `text`."""
+    return "\n".join(scrub_paths(text.strip()).splitlines())
+
+
 def apply_brief_changes(conn: sqlite3.Connection, bus, project: dict, changes: dict[str, str], seen: dict[str, str],
                         source: str, *, actor_type: str, actor_id: str) -> str | None:
     """Write the section texts of an accepted proposal into the signed documents, in one commit (its id; None when
     every text was there already). `changes` is {section: new text}, `seen` the fingerprint (print_of) of what the
-    signer read. All or nothing: refused when one of these sections has another text now. Commits `conn`."""
+    signer read. All or nothing: refused when one of these sections has another text now than the one seen or the
+    new one, so the same call can end a write that stopped half-way. Commits `conn`."""
     if not changes:
         raise GateError(422, "NOTHING_TO_UPDATE", "give at least one section")
     for section, text in changes.items():
@@ -285,8 +293,9 @@ def apply_brief_changes(conn: sqlite3.Connection, bus, project: dict, changes: d
     docs = [d for d, sections in DOCS.items() if changes.keys() & sections.keys()]
     with REPO_LOCK:
         try:
-            stale = changed_since(repo, seen, list(changes))
             texts = {d: read_sections(repo, d) for d in docs}
+            pending = [s for s, t in changes.items() if texts[DOC_OF[s]].get(s) != _as_read(t)]
+            stale = changed_since(repo, seen, pending)
         except (OSError, ReadError):
             raise GateError(422, "DISCOVERY_FILE_UNREADABLE", "the brief or the architecture cannot be read") from None
         if stale:

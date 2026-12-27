@@ -2,6 +2,7 @@
 
 import sqlite3
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -237,7 +238,7 @@ def test_a_caller_that_has_already_written_can_apply(signed):
 def test_the_same_call_ends_the_work_after_a_stop_behind_the_commit(signed):
     f = signed
     aid, seen = proposal(f), discovery.print_of(texts(f))
-    changes = {**CHANGES, "scope": "Card payments too.\r\nNotes in /home/someone/notes.txt\n"}
+    changes = {**CHANGES, "scope": "\n\n  Card payments too.\r\nNotes in " + str(Path.home() / "notes.txt") + "\n"}
     f.sql("CREATE TRIGGER stop BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'stop'); END")
     with pytest.raises(sqlite3.DatabaseError):
         apply(f, aid, changes=changes, seen=seen)
