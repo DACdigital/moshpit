@@ -271,6 +271,9 @@ def task_time(pid: str, tid: str, c: sqlite3.Connection = Conn) -> dict:
         c, pid, "(decided_at IS NOT NULL OR status = 'open') AND task_id = ?", tid) if w.kind == "wait_person"]
     intervals += [span(x, y, 6, "crew_paused") for x, y in run_time_store.pauses(c, pid)]
     intervals += [span(x, y, 7, "review_wait") for x, y in _review_waits(c, pid, tid)]
+    # A recorded sleep is in no segment: it only takes the place of time that nothing else explains.
+    intervals += [span(g["started"], g["ended"], 8, "server_stopped")
+                  for g in c.execute("SELECT started, ended FROM server_gap")]
     parts = dict.fromkeys(_TASK_PARTS, 0)
     for x, y, part in run_time.flatten(a, b, intervals) if b > a else []:
         parts[part] += y - x
