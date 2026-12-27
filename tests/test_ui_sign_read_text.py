@@ -20,6 +20,14 @@ def change(page, base_url, section, text):
     assert page.request.put(url, data={"text": text}).ok
 
 
+def loaded(page, base_url, name):
+    """Wait until the page has loaded what the server holds now. The file's name shows on every tab, and it comes with
+    the same answer as the text."""
+    url = f"{base_url}/v1/projects/{DEMO_ID}/discovery/material?filename={name}"
+    assert page.request.post(url, data="x").ok
+    page.get_by_text(f"Material: {name}").wait_for()
+
+
 def add_estimate(tmp_path):
     conn = db.connect(tmp_path / "m.db")
     project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
@@ -104,6 +112,37 @@ def test_a_persons_own_save_does_not_refuse_their_signature(browser, base_url): 
         page.get_by_role("textbox", name="Edit Scope").fill("My own scope.")
         page.get_by_role("button", name="Save", exact=True).click()
         page.get_by_role("textbox", name="Edit Scope").wait_for(state="detached")  # saved
+        page.get_by_role("button", name="Approve").click()
+        page.get_by_role("region", name="Signed").wait_for()
+    finally:
+        close_page(page)
+
+
+def test_a_tab_that_showed_another_text_than_the_signed_one_is_refused(browser, base_url):  # noqa: F811
+    page = open_and_raise(browser, base_url)
+    try:
+        sections = page.request.get(f"{base_url}/v1/projects/{DEMO_ID}/discovery").json()["architecture"]["sections"]
+        before = next(s["text"] for s in sections if s["section"] == "risks")
+        change(page, base_url, "risks", "A risk that is gone again.")
+        loaded(page, base_url, "first.txt")
+        show(page, "Architecture")
+        page.get_by_text("A risk that is gone again.").wait_for()  # this is what the person saw
+        show(page, "Brief")
+        change(page, base_url, "risks", before)
+        page.get_by_role("button", name="Approve").click()
+        page.get_by_text("The text changed since you opened it. Read it again.").wait_for()
+        assert page.get_by_role("button", name="Open Architecture first").is_disabled()
+    finally:
+        close_page(page)
+
+
+def test_a_tab_first_opened_after_a_change_is_signed_as_shown(browser, base_url):  # noqa: F811
+    page = open_and_raise(browser, base_url)
+    try:
+        change(page, base_url, "risks", "Written after the page was opened.")
+        loaded(page, base_url, "later.txt")
+        show(page, "Architecture")
+        page.get_by_text("Written after the page was opened.").wait_for()
         page.get_by_role("button", name="Approve").click()
         page.get_by_role("region", name="Signed").wait_for()
     finally:

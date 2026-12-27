@@ -335,3 +335,18 @@ def test_a_person_gets_the_print_of_the_section_they_saved(flow):
     saved = flow.ok(flow.c.put(flow.p + "/discovery/sections/scope", json={"text": NEW}))
 
     assert saved["fingerprint"] == {"scope": shown(flow)["scope"]}
+
+
+def test_a_save_answers_with_the_print_of_the_sent_text_not_of_a_later_write(flow, monkeypatch):
+    open_gate(flow)
+    real = discovery.update_section
+
+    def overwritten(conn, bus, project, section, text=None, complete=None, **kw):
+        real(conn, bus, project, section, text, complete, **kw)
+        return real(conn, bus, project, section, "Another writer's text.", None, **kw)
+
+    monkeypatch.setattr(discovery, "update_section", overwritten)
+
+    saved = flow.ok(flow.c.put(flow.p + "/discovery/sections/scope", json={"text": NEW}))
+
+    assert saved["fingerprint"] == discovery.print_of({"scope": NEW})

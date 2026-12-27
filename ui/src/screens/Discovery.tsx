@@ -60,7 +60,12 @@ function Delivery({ msg, pid, closed, onSent }: { msg: DiscoveryMessage; pid: st
 
 function Tick({ ok }: { ok: boolean }) { return <span className={`tick ${ok ? 'ok' : 'no'}`} title={ok ? 'complete' : 'open'}><Icon name={ok ? 'check' : 'clock'} /></span> }
 
-type Saved = (print?: Record<string, string>) => void
+type Print = Record<string, string>
+type Saved = (print?: Print) => void
+
+/** The parts of the fingerprint each tab shows. The other tabs show nothing that is signed. */
+const signedKeys = (d: Disc): Partial<Record<Tab, string[]>> => ({ brief: d.brief.sections.map((s) => s.section), architecture: d.architecture.sections.map((s) => s.section), estimate: ['estimate'] })
+const pick = (print: Print, keys: string[]): Print => Object.fromEntries(keys.filter((k) => print[k]).map((k) => [k, print[k]]))
 
 function SectionView({ s, pid, onSaved }: { s: Section; pid: string; onSaved: Saved }) {
   const [edit, setEdit] = useState(false)
@@ -169,12 +174,10 @@ export default function Discovery() {
   const [signAsk, setSignAsk] = useState(false)
   const [backAsk, setBackAsk] = useState(false)
   const send = useAction(), sign = useAction(), attach = useAction(), back = useAction(), approve = useAction()
-  // The signature covers the text of when the page was opened, not of the latest load: the page loads new text by
-  // itself. Only after a refusal the next load is taken. `shown`: the tabs of that text that were on the screen.
-  const [signs, setSigns] = useState<Record<string, string> | null>(null)
-  const [shown, setShown] = useState<Tab[]>([])
-  const passed = useRef<Disc | null>(null)  // a load that must not be signed
-  const refused = useRef<Record<string, string> | null>(null)
+  // The signature covers what each tab showed when it was first shown here, not the latest load: the page loads new
+  // text by itself. `read`: that fingerprint, by tab. `refused`: the load the server found outdated.
+  const [read, setRead] = useState<Partial<Record<Tab, Print>>>({})
+  const [refused, setRefused] = useState<Disc | null>(null)
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const sending = useRef(false)
@@ -187,19 +190,18 @@ export default function Discovery() {
   const grows = JSON.stringify([items[items.length - 1]?.id, openAsks, items.map((i) => i.delivery),
     detail?.roles, detail?.agents.map((a) => [a.id, a.role_id, a.stage_name])])
   const stick = useStickToBottom(log, [grows, own], own)
-  useEffect(() => { passed.current = d.data; refused.current = null; setSigns(null); setShown([]) }, [pid]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setRead({}); setRefused(null) }, [pid])
   useEffect(() => {
-    const now = d.data?.fingerprint
-    if (signs || !now || d.data === passed.current) return
-    const was = refused.current
-    if (was) {  // a tab with another text now has to be opened again
-      const keys: Partial<Record<Tab, string[]>> = { brief: d.data!.brief.sections.map((s) => s.section), architecture: d.data!.architecture.sections.map((s) => s.section), estimate: ['estimate'] }
-      setShown((tabs) => tabs.filter((t) => keys[t]?.every((k) => was[k] === now[k])))
-      refused.current = null
+    if (!d.data?.fingerprint || d.data === refused) return
+    const keys = signedKeys(d.data)
+    if (refused) {  // a tab with another text now has to be opened again
+      const now = d.data.fingerprint
+      setRead((r) => Object.fromEntries(Object.entries(r).filter(([t, print]) => keys[t as Tab]?.every((k) => print[k] === now[k]))))
+      setRefused(null)
+    } else if (keys[tab] && !read[tab]) {
+      setRead({ ...read, [tab]: pick(d.data.fingerprint, keys[tab]) })
     }
-    setSigns(now)
-  }, [d.data, signs])
-  useEffect(() => { if (signs && !shown.includes(tab)) setShown([...shown, tab]) }, [signs, shown, tab])
+  }, [d.data, tab, read, refused])
   if (!pid) return <Navigate to="/" replace />
 
   const disc: Disc | null = d.data
@@ -230,21 +232,20 @@ export default function Discovery() {
   const doBack = async (note: string) => { setBackAsk(false); if (await back.run(() => api.discoverySendBack(pid, note)) !== undefined) reload() }
   const doSign = async () => { setSignAsk(false); if (await sign.run(() => api.discoverySign(pid)) !== undefined) reload() }
   const gate = waiting.data?.items.find((a) => a.gate === 'phase' && a.payload?.phase_id === 'discovery')  // raised, not yet signed
-  const unread = TABS.find(([k]) => (k === 'brief' || k === 'architecture' || (k === 'estimate' && !!disc?.estimate?.epics.length)) && !shown.includes(k))
+  const unread = TABS.find(([k]) => (k === 'brief' || k === 'architecture' || (k === 'estimate' && !!disc?.estimate?.epics.length)) && !read[k])
   const doApprove = async () => {
     await approve.run(async () => {
       try {
-        await api.decide(pid, gate!.id, 'approve', undefined, undefined, undefined, signs!)
+        await api.decide(pid, gate!.id, 'approve', undefined, undefined, undefined, Object.assign({}, ...Object.values(read)))
       } catch (e) {
-        if (e instanceof ApiError && e.code === 'TEXT_CHANGED') { refused.current = signs; passed.current = disc; setSigns(null) }
+        if (e instanceof ApiError && e.code === 'TEXT_CHANGED') setRefused(disc)
         throw e
       }
     })
     reload()
   }
   // the person's own save changes only the section they saved, in what they sign
-  const saved: Saved = (print) => { setSigns((s) => s && { ...s, ...print }); reload() }
-
+  const saved: Saved = (print) => { setRead((r) => r[tab] ? { ...r, [tab]: { ...r[tab], ...print } } : r); reload() }
   const who = (msg: DiscoveryMessage) => {
     const ag = detail?.agents.find((a) => a.id === msg.agent_id) ?? detail?.agents.find((a) => a.role_id === msg.role)
     const role = detail?.roles.find((r) => r.id === (ag?.role_id ?? msg.role))
@@ -357,7 +358,7 @@ export default function Discovery() {
                 </div>
                 {stage !== 'not_started' && <button className={`btn ${notBest ? 'btn-go btn-big' : 'btn-line'}`} disabled={back.busy} onClick={() => setBackAsk(true)}><Icon name="undo" />Send back to fix</button>}
                 {!gate ? <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{disc?.verdict?.best === false ? 'Sign anyway' : 'Sign it'}</button>
-                  : gate.mode === 'human' && <button className="btn btn-go btn-big" disabled={!signs || !!unread || approve.busy} onClick={doApprove}><Icon name="check" />{unread ? `Open ${unread[1]} first` : 'Approve'}</button>}
+                  : gate.mode === 'human' && <button className="btn btn-go btn-big" disabled={!!unread || approve.busy} onClick={doApprove}><Icon name="check" />{unread ? `Open ${unread[1]} first` : 'Approve'}</button>}
               </div>
               {notBest && <div className="note" style={{ marginTop: 8 }}>The lead says not yet: {disc!.verdict!.summary?.slice(0, 300)} Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}

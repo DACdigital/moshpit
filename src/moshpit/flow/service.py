@@ -1100,7 +1100,7 @@ class FlowService:
                     discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
 
     def sign_discovery(self, c, pid: str) -> dict:
-        """Raise the phase gate 'Sign the brief and architecture'. Allowed once both documents have their required sections."""
+        """Raise the phase gate 'Sign the brief, architecture and estimate'. Allowed once both documents have their required sections."""
         p = self.project(c, pid)
         self.require_phase(p, "discovery")
         db.begin_write(c)  # a verdict and this gate cannot pass each other
