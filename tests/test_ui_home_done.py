@@ -173,6 +173,21 @@ def test_a_finding_stays_outside_the_closed_line(browser, served):  # noqa: F811
     close_page(page)
 
 
+def test_a_paused_dispatcher_stays_outside_the_closed_line(browser, served):  # noqa: F811
+    base, e, app = served  # noqa: F811
+    finish(e)
+    app.state.flow.dispatcher.pause("demo", "operator", "lunch")
+    page = open_home(browser, base)
+    page.locator("summary", has_text="Crew and settings").wait_for()
+    card = page.get_by_role("region", name="Dispatcher")
+    card.get_by_text("Paused by operator: lunch").wait_for()
+    assert card.count() == 1 and not page.locator('[aria-label="Advisor"]').is_visible()
+    card.get_by_role("textbox").fill("back")
+    card.get_by_role("button", name="Resume").click()
+    card.wait_for(state="hidden")  # nothing needs the person: it goes behind the line with the rest
+    close_page(page)
+
+
 def test_while_work_is_open_the_crew_is_on_the_page_as_before(browser, served):  # noqa: F811
     base, e, _app = served  # noqa: F811
     finish(e)

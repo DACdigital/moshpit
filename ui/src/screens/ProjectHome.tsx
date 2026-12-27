@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { ApiError, api, isMissing, type AdvisorReport, type Next, type NextAction } from '../api'
+import { ApiError, api, isMissing, type AdvisorReport, type Next, type NextAction, type Dispatcher } from '../api'
 import { useAsync, useCardFonts } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
@@ -98,6 +98,7 @@ export default function ProjectHome() {
   // what the card's button did. `left`: how many more cards it is read under, as the card it was on can be gone
   const [said, setSaid] = useState({ pid: '', text: '', card: '', left: 0 })
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
+  const dispatch = useAsync(() => api.dispatcher(pid!), [pid], tick)
   const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
   const inbox = useAsync(() => api.inbox(pid!), [pid], tick)
   const drawn = nextQ.data ? `${nextQ.data.action.kind} ${nextQ.data.action.title}` : ''
@@ -122,6 +123,7 @@ export default function ProjectHome() {
   ].map((h) => [`${h.screen} ${h.line}`, h]))
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
+  const waits = !!next?.done && !!dispatch.data?.paused  // a pause needs the person: not behind the closed line
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
   const target = act?.screen  // a card shown on this screen has no button to it
   // Not `nextQ.loading`: it is true again on each reload after a failure, which would take the passes away.
@@ -227,10 +229,11 @@ export default function ProjectHome() {
 
         {!next?.done && <FindingsList pid={pid} />}
 
-        <DispatchCard pid={pid} tick={tick} />
+        {!waits && <DispatchCard pid={pid} q={dispatch} />}
 
         <AdvisorCard pid={pid} tick={tick} />
       </CommandsCard>
+      {waits && <DispatchCard pid={pid} q={dispatch} />}
       {next?.done && <FindingsList pid={pid} />}
     </>
   )
@@ -376,8 +379,7 @@ function MarkDone({ pid, item, onDone }: { pid: string; item: string; onDone: ()
 
 
 /** What the self-dispatcher will start next, and why the other ready tasks wait. */
-function DispatchCard({ pid, tick }: { pid: string; tick: number }) {
-  const q = useAsync(() => api.dispatcher(pid), [pid], tick)
+function DispatchCard({ pid, q }: { pid: string; q: ReturnType<typeof useAsync<Dispatcher>> }) {
   const act = useAction()
   const [reason, setReason] = useState('')
   const d = q.data
