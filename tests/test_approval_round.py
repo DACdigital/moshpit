@@ -384,6 +384,18 @@ def test_a_task_with_an_approval_that_counts_is_not_stalled(one):
     assert [s["kind"] for s in stall.find(one, "p", set())] == ["review"]
 
 
+@pytest.mark.parametrize("action, obj", [("changed task status", "T-1"), ("started review", "T-1"), (approvals.STEP_FAILED, "AP-1")])
+def test_an_audit_row_that_cannot_be_read_is_skipped(one, action, obj):
+    started(one, "r1", A)
+    report(one, "r1")
+    approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": A, "main_head": B})
+    one.execute("UPDATE approval SET status = 'approved', decided_by = 'po'")
+    one.execute("INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id, detail,"
+                " created_at) VALUES ('bad', 'p', 't', 'human', 'po', ?, 'task', ?, '{not json', 't')", (action, obj))
+    assert reviewed.approved(one, "p", "T-1") and reviewed.merge_left(one, "p", "T-1", A)
+    assert stall.find(one, "p", set()) == []
+
+
 def test_a_step_that_never_ends_does_not_hold_the_request_for_ever(build_flow):  # noqa: F811
     r = Round(build_flow, "auto")
     flow = r.f.c.app.state.flow
@@ -391,6 +403,30 @@ def test_a_step_that_never_ends_does_not_hold_the_request_for_ever(build_flow): 
     flow.inflight[("demo", r.tid)] = 1  # nobody takes it away
     r.waive()
     r.f.wait_task(r.tid, "done")
+
+
+def test_an_open_gate_for_the_commit_is_not_asked_for_again(build_flow):  # noqa: F811
+    """A later red result of the same commit leaves the card to the person: the task does not get stuck beside it."""
+    r = Round(build_flow)
+    gate = r.gate()
+    with db.connect(r.f.c.app.state.db_path) as c:
+        c.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, ran_at)"
+                  " SELECT project_id, ?, task_id, kind, command, commit_sha, 'fail', ? FROM test_result WHERE commit_sha = ?"
+                  " LIMIT 1", (db.new_uid(), db.now(), r.head()))
+        c.commit()
+    r.f.c.portal.call(r.f.c.app.state.flow._auto_merge_request, "demo", r.tid)
+    assert r.f.task(r.tid)["status"] == "review" and [g["id"] for g in r.f.approvals("merge")] == [gate["id"]]
+
+
+def test_a_gate_for_a_newer_commit_leaves_a_given_yes_as_it_is(build_flow):  # noqa: F811
+    r = Round(build_flow)
+    gate = r.gate()
+    (r.f.repo / "add.py").write_text("mine")  # the merge would replace it, so it is refused
+    assert r.decide(gate, "human")
+    r.commit("late")
+    r.waive()
+    r.open_gate()
+    assert sorted(merge_gates(r.f)) == sorted([("approved", gate["payload"]["head"]), ("open", r.head())])
 
 
 def test_a_failed_merge_check_closes_the_gate_of_the_earlier_commit(build_flow, monkeypatch):  # noqa: F811
@@ -570,6 +606,41 @@ def test_when_an_approval_counts(one, event, counts):
     assert reviewed.approved(one, "p", "T-1") is True  # the next round ended with an approval
 
 
+@pytest.mark.parametrize("said, back, gate, left", [
+    ("approve", False, None, True),
+    ("changes", False, None, False),
+    ("approve", False, ("open", A), False),
+    ("approve", False, ("open", B), True),
+    ("approve", False, ("withdrawn", B), False),
+    ("approve", False, ("closed", B), True),  # by moshpit itself
+    ("approve", False, ("approved", A), True),
+    ("approve", False, ("refused", A), False),
+    ("approve", False, ("refused", B), True),
+    ("approve", False, ("other step", A), True),
+    ("approve", False, ("approved", B), True),
+    ("approve", True, ("refused", A), True),  # the fix of that merge came after it
+])
+def test_when_a_merge_is_left_after_an_approval(one, said, back, gate, left):
+    def raised(aid, status, head):
+        one.execute("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode, status, created_at)"
+                    " VALUES ('p', ?, ?, 'merge', 'm', 'T-1', ?, 'human', 'human', ?, 't')",
+                    (aid, aid, json.dumps({"head": head}), status))
+        audit.record(one, "p", "raised approval", "approval", aid, {})
+    raised("A-1", "open", A)  # from before the review: it does not count
+    started(one, "r1", A)
+    report(one, "r1", said)
+    if gate:
+        step = {"refused": approvals.MERGE_STEP, "other step": "decision"}.get(gate[0])
+        raised("A-2", "approved" if step else "withdrawn" if gate[0] == "closed" else gate[0], gate[1])
+        one.execute("UPDATE approval SET decided_by = ? WHERE id = 'A-2'", ("moshpit" if gate[0] == "closed" else "po",))
+        if step:  # a refused merge has its reason and its retry on the card
+            audit.record(one, "p", approvals.STEP_FAILED, "approval", "A-2", {"step": step})
+    if back:
+        moved(one, "review", "building", "moshpit", "checks")
+        moved(one, "building", "review", "agent")
+    assert reviewed.merge_left(one, "p", "T-1", A) is left
+
+
 # the changes since the review -------------------------------------------------------------------
 
 @pytest.fixture
@@ -592,6 +663,11 @@ def on_main(repo, files):
     run_git(repo, "checkout", "-q", "main")
     commit_in(repo, files, "main moves")
     run_git(repo, "checkout", "-q", "task")
+
+
+def test_the_reviewed_commit_itself_is_no_change_also_when_git_cannot_read(tmp_path):
+    assert merge_guard.since_review(tmp_path / "gone", A, B, B) == {}
+    assert merge_guard.since_review(tmp_path / "gone", A, A, B) == {"since_review": {"unknown": True, "reviewed": A}}
 
 
 def test_no_change_and_a_clean_merge_of_main_are_nothing_to_read(branch):
@@ -700,6 +776,21 @@ def test_who_decides_an_automatic_merge(one, autonomy, payload, mode):
     one.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at) VALUES ('p', 'g', 'merge', 'auto', 2, 't')")
     a = approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": B, "main_head": A, **payload}).approval
     assert a["mode"] == mode and a["status"] == ("approved" if mode == "auto" else "open")
+
+
+def test_a_task_that_never_had_a_review_has_no_changes_since_one(one):
+    """Without automatic review its automatic merge goes on by itself. A review whose commit is not stored is another case."""
+    one.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at) VALUES ('p', 'g', 'merge', 'auto', 2, 't')")
+
+    def ask():
+        since = reviewed.changes_since(one, {"id": "p", "repo_path": "/r"}, "T-1", A, B)
+        gate = approvals.raise_gate(one, None, "p", "merge", "m", task_id="T-1", payload={"head": B, "main_head": A, **since}).approval
+        return since, gate["mode"], gate["status"]
+
+    assert ask() == ({}, "auto", "approved")
+    started(one, "r1", None)
+    report(one, "r1")
+    assert ask() == ({"since_review": {"unknown": True, "reviewed": None}}, "lead", "open")
 
 
 def test_the_changes_cannot_pass_for_words_of_the_person(one):

@@ -176,7 +176,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     versions = design.current_version(conn, pid)
 
     invariant = ({s["id"] for s in stall.find(conn, pid, stall.covered(conn, pid, mgr, flow),
-                                              review=bool(getattr(flow, "auto_review", True)))}
+                                              review=bool(getattr(flow, "auto_review", True)))
+                  if s["kind"] != stall.SEND_BACK}  # moshpit makes that move by itself
                  if mgr is not None else set())
     stuck_or_stalled = stalled(conn, pid, busy, invariant)
     no_seat = seat.holds(conn, pid)
