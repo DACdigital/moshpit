@@ -136,6 +136,23 @@ def test_one_review_runs_at_a_time_also_while_it_waits_in_the_queue(build):  # n
         assert refused.status_code == 409 and refused.json()["error"]["code"] == "REVIEW_RUNNING"
 
 
+@pytest.mark.parametrize("queued", [False, True], ids=["a writer that hangs", "a writer still in the queue"])
+def test_a_person_who_stops_a_stuck_review_can_start_another(build, queued):  # noqa: F811
+    f = build
+    work(f)
+    add_writer(f)
+    if queued:
+        sql(f, "UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")
+    writer(f, wait=asyncio.Event())
+    first = start(f)
+    assert read(f, first["id"])["state"] == "running"
+    f.c.portal.call(f.c.app.state.flow.get_mgr().stop, "demo", first["run_id"])
+    assert settled(f, first["id"])["state"] == "failed"
+    sql(f, "UPDATE project SET max_parallel_agents = 4 WHERE id = 'demo'")
+    writer(f, report())
+    assert settled(f, start(f)["id"])["state"] == "done"
+
+
 def test_a_review_of_one_agent_counts_and_shows_only_that_agent(build):  # noqa: F811
     f = build
     work(f)
