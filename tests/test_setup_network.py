@@ -166,26 +166,26 @@ def fake_setup(monkeypatch, *codes):
 
 
 @pytest.mark.parametrize("cleaner", [privacy.agent_text, privacy.short_reason])
-def test_an_agent_reads_no_output_of_a_failed_setup(repo, tmp_path, monkeypatch, cleaner):
+def test_an_agent_reads_no_output_of_a_failed_setup(repo, monkeypatch, cleaner):
     fake_setup(monkeypatch, 2)
     with pytest.raises(WorktreeError) as failed:
-        WorktreeManager(str(repo), str(tmp_path / "wt"), "main", "true").create("T-1")
+        WorktreeManager(str(repo), ".worktrees", "main", "true").create("T-1")
     assert "FAKE private line" in str(failed.value)  # the person reads it
     said = cleaner(str(failed.value))
     assert "FAKE" not in said and "setup command failed (2" in said
 
 
-def test_a_failed_setup_leaves_nothing_that_blocks_the_next_try(repo, tmp_path, monkeypatch):
+def test_a_failed_setup_leaves_nothing_that_blocks_the_next_try(repo, monkeypatch):
     fake_setup(monkeypatch, 1, 0)
-    folders = WorktreeManager(str(repo), str(tmp_path / "wt"), "main", "true")
+    folders = WorktreeManager(str(repo), ".worktrees", "main", "true")
     with pytest.raises(WorktreeError, match="setup command failed"):
         folders.create("T-1")
-    assert not (tmp_path / "wt" / "T-1").exists()
+    assert not (repo / ".worktrees" / "T-1").exists()
     assert folders.create("T-1").path.is_dir()
 
 
-def test_a_folder_that_cannot_be_removed_is_said_with_the_first_error(repo, tmp_path, monkeypatch):
-    folders = WorktreeManager(str(repo), str(tmp_path / "wt"), "main", "true")
+def test_a_folder_that_cannot_be_removed_is_said_with_the_first_error(repo, monkeypatch):
+    folders = WorktreeManager(str(repo), ".worktrees", "main", "true")
 
     def locked(cmd, **kw):
         subprocess.run(["git", "-C", str(repo), "worktree", "lock", str(kw["cwd"])], check=True)

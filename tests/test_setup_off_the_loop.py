@@ -8,7 +8,7 @@ import pytest
 
 from moshpit import sandbox
 from moshpit.runs.manager import RunError
-from tests.command_store import offer_setting, set_command
+from tests.command_store import clear, offer_setting, set_command
 from tests.run_env import Env
 from tests.waiting import until_async
 
@@ -113,6 +113,7 @@ def test_a_failed_setup_refuses_the_start_and_frees_the_task(env, monkeypatch):
 
 
 def test_a_setup_command_that_is_not_accepted_still_refuses_the_start(env):
+    clear(env.conn, "setup")
     offer_setting(env.conn, "setup", ["true"])
 
     async def go():
