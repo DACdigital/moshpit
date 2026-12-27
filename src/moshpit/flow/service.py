@@ -3898,7 +3898,7 @@ class FlowService:
         by = po.answered_by(a)
         asked = (a["agent_id"] or "moshpit") + (f" ({role})" if role else "")
         row = ({"by": by}, "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor)
-        ids, failed = [], {}
+        ids, failed = [], dict[str, str]()
         for q, ans in pairs:  # one commit each: a failure does not take back the entry saved before it
             did, error = self._gate_decision(c, p, a, q, ans, row=row, by=by, asked_by=asked, note=a["decision_note"] or "")
             ids += [did] if did else []
