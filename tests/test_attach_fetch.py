@@ -317,3 +317,24 @@ def test_a_remote_that_does_not_answer_does_not_hold_the_reading_up(pair, tmp_pa
     _git(clone, "config", "remote.origin.url", "git@example.invalid:o/r.git")
     state = fetched_state(clone, timeout=1)
     assert state["fetch_problem"] == "the fetch took more than 1 seconds" and state["branch"] == "main"
+
+
+def test_a_git_setting_handed_down_in_the_environment_is_not_used(pair, tmp_path, monkeypatch):
+    _, clone = pair
+    program, marker = _marker(tmp_path)
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'core.sshCommand'='{program}'")
+    _git(clone, "config", "remote.origin.url", "git@example.invalid:o/r.git")
+    fetched_state(clone)
+    assert not marker.exists()
+
+
+def test_the_persons_url_settings_cannot_turn_an_address_into_another_protocol(pair, tmp_path, monkeypatch):
+    origin, clone = pair
+    _commit(origin, "two")
+    monkeypatch.setattr(gitsafe, "EXTRA_PROTOCOLS", ())
+    config = tmp_path / "global"
+    config.write_text(f'[url "file://{origin}"]\n\tinsteadOf = https://example.invalid/r\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    _git(clone, "config", "remote.origin.url", "https://example.invalid/r")
+    state = fetched_state(clone)
+    assert state["fetch_problem"] is not None and state["behind"] == 0
