@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from moshpit import gitsafe, sandbox
+from moshpit import gitsafe
 from moshpit.flow.attach import read_state, top
 from moshpit.flow.gitio import git_bytes
 from moshpit.privacy import GIT_LOCATION_VARS, NO_PROGRAMS, forge_free_env
@@ -25,8 +25,6 @@ from moshpit.safe_read import ReadError, make_dirs_under, rename_under, rmtree_u
 
 TIMEOUT_S = 120
 MAX_OUTPUT = 4_000_000
-_PERSONS_KEYS = ("credential.", "url.", "http.", "core.sshcommand", "ssh.variant", "fetch.fsckobjects",
-                 "transfer.fsckobjects")
 # Not handed on. The ask programs would open a window for a host that the repository names; the ref format would make
 # the scratch git dir ignore the file this module writes into it.
 _NOT_HANDED_ON = (*GIT_LOCATION_VARS, "GIT_ASKPASS", "SSH_ASKPASS", "GIT_DEFAULT_REF_FORMAT")
@@ -69,12 +67,17 @@ class _Limit:
         return _NoFetch(f"the fetch took more than {self.seconds} seconds")
 
 
-def _run(argv: list[str], env: Mapping[str, str], cwd: Path, limit: _Limit | None = None) -> str:
-    """`limit`: for a step that waits for the remote. A local step has the default time of its own."""
-    r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=limit.left() if limit else TIMEOUT_S,
-                               max_output=MAX_OUTPUT, encoding="latin-1")
-    if r.limit == "timeout":
-        raise (limit or _Limit(TIMEOUT_S)).over()
+def _run(args: list[str], env: Mapping[str, str], cwd: Path, limit: _Limit | None = None,
+         data: bytes | None = None) -> str:
+    """`git <args>`. `limit`: for a step under the fetch's time limit. Another step has the default time of its own."""
+    seconds = max(limit.left(), 0.001) if limit else TIMEOUT_S  # with nothing left the runner stops it at once
+    try:
+        r = gitsafe.run_as_person(args, env, cwd, timeout=seconds, max_output=MAX_OUTPUT, input=data,
+                                  encoding="latin-1")
+    except gitsafe.RunnerTimeout:
+        raise (limit or _Limit(TIMEOUT_S)).over() from None
+    except gitsafe.RunnerError:
+        raise _NoFetch("the fetch could not be run") from None
     if r.returncode != 0:
         raise _NoFetch(_UNREACHED)
     return _text(r.stdout.encode("latin-1"))
@@ -94,7 +97,7 @@ def _person_env(roots: Sequence[Path]) -> dict[str, str]:
     file of the project that their config includes is the project's text, not theirs."""
     env = {k: v for k, v in forge_free_env().items() if k not in _NOT_HANDED_ON}
     # cwd "/": a `git` of the project must not be found by a relative entry of PATH
-    listed = _run(["git", "-C", str(roots[-1]), *NO_PROGRAMS, "config", "--includes", "--show-scope", "--show-origin",
+    listed = _run(["-C", str(roots[-1]), *NO_PROGRAMS, "config", "--includes", "--show-scope", "--show-origin",
                    "-z", "--list"], env, Path("/")).split("\0")
     env = {k: v for k, v in env.items() if k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
@@ -102,7 +105,7 @@ def _person_env(roots: Sequence[Path]) -> dict[str, str]:
     own = [(key, value if separator else "true")  # a key with no value means true; an empty value stays empty
            for scope, origin, entry in zip(listed[0::3], listed[1::3], listed[2::3], strict=False)
            if scope in ("system", "global") and not _in_project(origin, roots)
-           for key, separator, value in [entry.partition("\n")] if key.startswith(_PERSONS_KEYS)]
+           for key, separator, value in [entry.partition("\n")] if key.startswith(gitsafe.PERSONS_KEYS)]
     env["GIT_CONFIG_COUNT"] = str(len(own))
     for n, (key, value) in enumerate(own):
         env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = key, value
@@ -185,9 +188,9 @@ def _download(repo: Path, roots: Sequence[Path], name: str, url: str, have: Mapp
     kind = _value(repo, "rev-parse", "--show-object-format")
     with tempfile.TemporaryDirectory(prefix="moshpit-fetch-") as tmp, _own_folder(objects) as new_objects:
         scratch = Path(tmp) / "git"
-        _run(["git", *NO_PROGRAMS, "init", "-q", "--bare", "--template=", f"--object-format={kind}", str(scratch)],
+        _run([*NO_PROGRAMS, "init", "-q", "--bare", "--template=", f"--object-format={kind}", str(scratch)],
              env, Path(tmp))
-        in_scratch = ["git", f"--git-dir={scratch}", *NO_PROGRAMS, "-c", "fetch.unpackLimit=1"]  # always a pack
+        in_scratch = [f"--git-dir={scratch}", *NO_PROGRAMS, "-c", "fetch.unpackLimit=1"]  # always a pack
         refspecs = _refspecs(repo, name, have, in_scratch, url, env, limit)
         if not refspecs:
             return {}
@@ -221,12 +224,14 @@ def _update(repo: Path, changes: list[tuple[str, str, str]], limit: _Limit) -> i
     move. One transaction for all; it fails as a whole, so after a failure they go one by one."""
     env = gitsafe.host_env(repo)
     # --no-deref, and the old value: only this ref moves, and only if nobody else moved it meanwhile
-    command = ["git", "-C", str(repo), *gitsafe.no_programs(repo), "update-ref", "--no-deref"]
+    command = ["-C", str(repo), *gitsafe.no_programs(repo), "update-ref", "--no-deref"]
 
     def moved(args: list[str], data: bytes | None = None) -> bool:
-        left = limit.left()
-        return left > 0 and sandbox.run_host_group([*command, *args], cwd=Path("/"), env=env, timeout=left,
-                                                   max_output=MAX_OUTPUT, input_data=data).returncode == 0
+        try:
+            _run([*command, *args], env, Path("/"), limit, data)
+        except _NoFetch:
+            return False
+        return True
 
     batch = "".join(f"update {ref}\0{new}\0{old}\0" for ref, new, old in changes)
     if not changes or moved(["--stdin", "-z"], batch.encode("utf-8", "surrogateescape")):

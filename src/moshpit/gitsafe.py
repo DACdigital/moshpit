@@ -1290,6 +1290,20 @@ def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes |
     return subprocess.CompletedProcess(argv, r.returncode, r.stdout, r.stderr)
 
 
+# What the fetch of an existing project takes over from the person's global and system git config: their access and
+# their object checks. A key counts when it starts with one of these.
+PERSONS_KEYS = ("credential.", "url.", "http.", "core.sshcommand", "ssh.variant", "fetch.fsckobjects",
+                "transfer.fsckobjects")
+
+
+def run_as_person(args: Sequence[str], env: Mapping[str, str], cwd: Path, *, timeout: float, max_output: int,
+                  input: bytes | None = None, encoding: str = "utf-8") -> subprocess.CompletedProcess:
+    """`git <args>` on the host for the fetch of an existing project. Unlike the calls above, `env` and the options are
+    the caller's: the fetch uses the person's own access. Raises RunnerTimeout, OutputTooLarge or RunnerError."""
+    _limits(timeout, max_output)
+    return _spawn(["git", *args], dict(env), cwd, input, timeout, max_output, encoding=encoding)
+
+
 def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
                scratch: Path | str | None = None, input: str | bytes | None = None, timeout: float = 120,
                max_output: int = MAX_OUTPUT) -> subprocess.CompletedProcess:
