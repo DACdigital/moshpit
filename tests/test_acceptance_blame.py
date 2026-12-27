@@ -1,0 +1,125 @@
+"""Who a failing scenario of an earlier item belongs to: the branch when main passes it, nobody's branch when main
+fails it too or it could not run. R-0 is built and tested on main, R-1 is being built."""
+
+import sys
+
+import pytest
+
+from moshpit.flow import acceptance
+from tests.command_store import set_command
+from tests.flow_env import builder, commit_in
+from tests.test_acceptance import to_scenario_gate, waive
+from tests.test_acceptance_earlier import BREAKS, KEEPS, R0_TESTS, merge_r1, two_items  # noqa: F401 - the fixture
+
+# main already sums absolute values: R-0 S1 is red there
+RED_MAIN = "def add(a, b):\n    return abs(a) + abs(b)\n"
+TWO_SCENARIOS = R0_TESTS + "    def test_s2_gives_a_whole_number(self):\n        self.assertIs(type(add.add(1, 1)), int)\n"
+
+
+def red_on_main(f):
+    commit_in(f.repo, {"add.py": RED_MAIN}, "R-0 S1 is red")
+
+
+def error_of(r):
+    assert r.status_code == 409, r.text
+    return r.json()["error"]["code"], r.json()["error"]["message"]
+
+
+def runs(f, key):
+    return [__import__("json").loads(r["detail"])[key]
+            for r in f.sql("SELECT detail FROM audit_event WHERE action = 'ran earlier acceptance' ORDER BY id")]
+
+
+def test_a_scenario_that_main_fails_too_is_not_sent_to_the_builder(two_items):  # noqa: F811
+    f = two_items
+    red_on_main(f)
+    code, message = error_of(merge_r1(f, RED_MAIN + "# R-1\n"))
+    assert code == "ACCEPTANCE_RED_ON_MAIN" and "R-0 S1" in message and "change your work" not in message
+    assert not f.approvals("merge")
+
+
+def test_the_builder_is_told_about_the_scenario_it_broke_beside_one_already_red(two_items):  # noqa: F811
+    f = two_items
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE scenario_set SET scenarios = ? WHERE item_id = 'R-0'",
+                  ('[{"id": "S1", "title": "Negative numbers"}, {"id": "S2", "title": "Whole numbers"}]',))
+        c.commit()
+    commit_in(f.repo, {"add.py": RED_MAIN, "tests/acceptance/R-0/test_add.py": TWO_SCENARIOS}, "two scenarios")
+    code, message = error_of(merge_r1(f, "def add(a, b):\n    return float(abs(a) + abs(b))\n"))
+    broke, _, red = message.partition("Already red on main")
+    assert code == "MERGE_CHECK" and "R-0 S2" in broke and "R-0 S1" not in broke and "R-0 S1" in red
+
+
+def test_an_earlier_item_red_on_main_does_not_blame_the_test_task(two_items):  # noqa: F811
+    f = two_items
+    f.ok(f.decide(f.ok(merge_r1(f, KEEPS), 201)["approval"]["id"]))
+    f.wait_task("T-1", "done")
+    red_on_main(f)
+    code, _ = error_of(f.post("/tasks/T-2/merge-request"))
+    assert code == "ACCEPTANCE_RED_ON_MAIN" and f.task("T-2")["status"] == "review"
+
+
+def test_what_could_not_run_refuses_without_blaming_anyone(two_items):  # noqa: F811
+    f = two_items
+    f.c.app.state.flow.earlier_limit_s = 0
+    code, message = error_of(merge_r1(f, KEEPS))
+    assert code == "ACCEPTANCE_NOT_RUN" and "R-0" in message and f.task("T-1")["status"] == "review"
+
+
+def test_the_run_on_main_is_done_once_for_each_main_and_the_time_is_recorded(two_items):  # noqa: F811
+    f = two_items
+    red_on_main(f)
+    merge_r1(f, RED_MAIN + "# R-1\n")
+    f.post("/tasks/T-1/merge-request")
+    assert runs(f, "on_main") == [["R-0"], []]
+    assert all(set(seconds) == {"R-0"} and seconds["R-0"] > 0 for seconds in runs(f, "seconds"))
+
+
+def test_a_task_of_no_item_is_refused_when_it_breaks_an_earlier_one(two_items):  # noqa: F811
+    f = two_items
+    to_scenario_gate(f)
+    f.ok(waive(f, {"note": "not needed here"}), 201)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET item_id = NULL WHERE id = 'T-1'")
+        c.commit()
+    f.script.on["backend-dev"] = builder({"add.py": BREAKS})
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "review")
+    f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"], "review of T-1")
+    code, message = error_of(f.post("/tasks/T-1/merge-request"))
+    assert code == "MERGE_CHECK" and "R-0 S1" in message
+
+
+@pytest.mark.parametrize("two_items", [{"auto_merge_request": True}], indirect=True)
+def test_a_builder_that_breaks_the_same_earlier_scenario_three_times_is_stopped(two_items):  # noqa: F811
+    f = two_items
+    turns = []
+
+    async def builds_it_wrong(client, text, tools):
+        turns.append(text)
+        commit_in(client.options.cwd, {"add.py": BREAKS + f"# try {len(turns)}\n"})
+        await tools.done("implemented", [])
+
+    f.script.on["backend-dev"] = builds_it_wrong
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    for tid in ("T-2", "T-1"):
+        f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+        f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"review of {tid}")
+    f.wait_task("T-1", "stuck")
+    assert len(f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-1' AND action = 'merge check failed'")) == 3
+    [cause] = [r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE object_id = 'T-1' AND action ="
+                                          " 'merge request failed'")]
+    assert "R-0 S1" in cause and "ask a person" in cause and "moshpit_tests_send_back" not in cause
+
+
+@pytest.mark.parametrize("line,broke", [(KEEPS, []), (BREAKS, ["S1"])], ids=["keeps it", "breaks it"])
+def test_a_pytest_project_runs_the_earlier_items_too(tmp_path, line, broke):
+    folder = tmp_path / "wt" / "tests" / "acceptance" / "R-0"
+    folder.mkdir(parents=True)
+    (folder / "test_add.py").write_text("import add\ndef test_s1_adds_negative_numbers():\n    assert add.add(-1, -1) == -2\n")
+    (tmp_path / "wt" / "add.py").write_text(line)
+    (tmp_path / "wt" / "conftest.py").write_text("")
+    spec = {"item": "R-0", "pid": "demo", "scenarios": [{"id": "S1"}], "earlier": True,
+            "command": acceptance.default_command([sys.executable, "-m", "pytest"])}
+    got = acceptance.run({}, spec, tmp_path / "wt", tmp_path / "data", task_id="T-1", commit=None, timeout=60)
+    assert [s["id"] for s in got["scenarios"] if s["outcome"] != "pass"] == broke
