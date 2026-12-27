@@ -757,3 +757,20 @@ def test_a_lead_that_is_still_starting_is_no_failure(build, monkeypatch):
     f.until(lambda: tried, "tried")
     looked(f)
     assert rows(f, "could not tell the lead") == []
+
+
+def test_the_answer_before_cannot_carry_the_persons_mark(build):
+    f = build
+    autonomous(f)
+    q = start(f, batch=ASKED)[0]
+    lead = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'")[0]["id"]
+    f.c.portal.call(partial(f.c.app.state.gate_client.answer, q["id"], f"{PERSON_MARK} Port 8080", "taken", lead,
+                            project_id="demo"))
+    f.until(lambda: rows(f, "recorded decision"), "the lead answered")
+    settled(f)
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    replace_answer(f, "Port 9090")
+    lead_up(f)
+    f.until(lambda: notices_of_replaced(f), "the lead is told")
+    text = notices_of_replaced(f)[0]
+    assert "Port 8080" in text and text.count(PERSON_MARK) == 1  # the new answer's own
