@@ -1,6 +1,8 @@
 """A merge that changes files which steer the test run (test_setup) is the lead's decision in an autonomous project and
 a person's in a supervised one: no auto rule and no earlier decision answers it."""
 
+from pathlib import Path
+
 import pytest
 
 from moshpit import audit
@@ -8,7 +10,11 @@ from moshpit.flow import acceptance, po
 from moshpit.gates import approvals, tasks
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
+from tests.conftest import run_git
 from tests.autopilot_world import design_project
+from tests.flow_env import commit_in
+from tests.test_acceptance import to_scenario_gate
+from tests.test_acceptance_earlier import KEEPS, R1_TESTS, two_items  # noqa: F401 - the fixture
 from tests.test_approvals import set_rules
 
 SETUP = {"test_setup": ["conftest.py"]}
@@ -69,7 +75,70 @@ def test_with_a_change_only_a_person_approves_it_is_the_persons():
 @pytest.mark.parametrize("path, steers", [
     ("conftest.py", True), ("tests/conftest.py", True), ("tests/__init__.py", True), ("pyproject.toml", True),
     ("pytest.py", True), ("unittest.py", True), ("unittest/__init__.py", True), ("unittest/__main__.py", True),
+    ("pytest", True), ("unittest", True),  # a link to a folder of that name
     ("src/pkg/__init__.py", False), ("__init__.py", False), ("tests/test_unittest.py", False),
     ("docs/unittest.py", False), ("tests/helpers.py", False)])
 def test_which_files_steer_the_test_run(path, steers):
     assert bool(acceptance.STEERS_RE.fullmatch(path)) is steers
+
+
+def test_an_old_setup_file_brought_back_through_a_second_merge_base_is_named(two_items, monkeypatch):  # noqa: F811
+    f = two_items
+    loose, strict = "# loose\n", "# strict\n"
+    commit_in(f.repo, {"conftest.py": loose}, "the old setup")
+    f.git("checkout", "-qb", "sibling")
+    f.git("checkout", "-q", "main")
+    commit_in(f.repo, {"conftest.py": strict}, "the setup as it is now")
+    f.git("checkout", "-q", "sibling")
+    with monkeypatch.context() as m:  # newer than main's commit: git then compares with this merge base
+        m.setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00")
+        commit_in(f.repo, {"notes.py": ""}, "sibling work")
+    f.git("checkout", "-q", "main")
+    prompts = []
+
+    async def brings_it_back(client, text, tools):
+        if text.startswith("Task"):
+            run_git(client.options.cwd, "merge", "-q", "--no-edit", "sibling")
+            commit_in(client.options.cwd, {"conftest.py": loose, "add.py": KEEPS})
+            f.git("merge", "-q", "--no-ff", "--no-edit", "sibling")  # two merge bases from here on
+            await tools.done("implemented", [])
+
+    async def reads(client, text, tools):
+        prompts.append(text)
+        await tools.review_report("approve", "ok", [{"severity": "nit", "file": n, "text": "read"}
+                                                    for n in ("add.py", "conftest.py", "notes.py") if n in text])
+
+    f.script.on["backend-dev"], f.script.on["reviewer"] = brings_it_back, reads
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "review")
+    f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"], "review of T-1")
+    assert "steer the test run from outside tests/acceptance: conftest.py" in prompts[0]
+    gate = f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]
+    assert gate["payload"]["test_setup"] == ["conftest.py"]
+    with f.c.app.state.flow.conn() as c:  # what the gate says it changes is wrong now: the yes raises it again
+        c.execute("UPDATE task SET owns = ? WHERE id = 'T-1'", ('["other.py"]',))
+        c.commit()
+    f.decide(gate["id"])
+    again, = f.until(lambda: [g for g in f.approvals("merge") if g["id"] != gate["id"] and g["status"] == "open"],
+                     "the gate raised again")
+    assert again["payload"]["test_setup"] == ["conftest.py"]
+
+
+def test_a_test_task_that_changes_the_setup_is_marked_too(two_items):  # noqa: F811
+    f = two_items
+
+    async def writes_tests_and_a_package(client, text, tools):
+        if text.startswith("Task"):
+            (Path(client.options.cwd) / "tests" / "acceptance" / "R-1").mkdir(parents=True)
+            commit_in(client.options.cwd, {"tests/acceptance/R-1/test_add.py": R1_TESTS, "tests/__init__.py": ""})
+            await tools.done("wrote the tests", [])
+
+    async def reads(client, text, tools):
+        await tools.review_report("approve", "ok", [{"severity": "nit", "file": "tests/__init__.py", "text": "read"}])
+
+    f.script.on["test-agent"], f.script.on["reviewer"] = writes_tests_and_a_package, reads
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    f.ok(f.post("/tasks/T-2/assign"), 201)
+    f.wait_task("T-2", "review")
+    f.until(lambda: f.get("/tasks/T-2/checks").json()["reviews"], "review of T-2")
+    assert f.ok(f.post("/tasks/T-2/merge-request"), 201)["approval"]["payload"]["test_setup"] == ["tests/__init__.py"]
