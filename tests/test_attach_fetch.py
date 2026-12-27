@@ -548,6 +548,13 @@ def _counting_git(tmp_path, monkeypatch, before=""):
     return log
 
 
+def test_a_step_that_the_runner_stops_is_not_blamed_on_the_remote(pair, tmp_path, monkeypatch):
+    _, clone = pair
+    _counting_git(tmp_path, monkeypatch, 'case "$*" in *" init "*) yes | head -c 5000000; exit;; esac\n')
+    state = fetched_state(clone)
+    assert state["fetch_problem"] == "the fetch could not be run" and state["branch"] == "main"
+
+
 def test_the_number_of_git_processes_does_not_grow_with_the_number_of_branches(pair, tmp_path, monkeypatch):
     origin, clone = pair
     log = _counting_git(tmp_path, monkeypatch)
