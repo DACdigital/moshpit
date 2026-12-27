@@ -326,11 +326,16 @@ def test_the_guard_lets_the_allowed_ones_through():
     assert violations(own, "flow/acceptance.py") == []  # a function of the file itself, not the runner's
 
 
-def test_only_run_beside_leaves_a_sandbox_in_the_network_it_was_started_in():
+def test_only_run_beside_and_a_setup_command_leave_a_sandbox_in_the_network_it_was_started_in():
     found = []
     for p in sorted(SRC.rglob("*.py")):
         tree = ast.parse(p.read_text())
         parents = _parents(tree)
         found += [(p.relative_to(SRC).as_posix(), _enclosing(n, parents)) for n in ast.walk(tree)
                   if isinstance(n, ast.keyword) and n.arg == "own_network"]
-    assert set(found) == {(RUNNER, "run_beside"), (RUNNER, "build_bwrap")}  # build_bwrap only hands it on
+    # build_bwrap only hands it on; run_project_command does it for network="user", which it refuses but for setup
+    assert set(found) == {(RUNNER, "run_beside"), (RUNNER, "build_bwrap"), (RUNNER, "run_project_command")}
+    tree = ast.parse((SRC / RUNNER).read_text())
+    run = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "run_project_command")
+    assert [ast.unparse(n.value) for n in ast.walk(run)
+            if isinstance(n, ast.keyword) and n.arg == "own_network"] == ["network == 'none'"]
