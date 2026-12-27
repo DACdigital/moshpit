@@ -218,7 +218,7 @@ def test_a_posted_review_that_asked_for_changes_does_not_count(m):
 @pytest.mark.parametrize("change", ["status = 'building'", "forge_state = 'pr_open'"], ids=["rework", "draft again"])
 def test_a_task_that_changes_during_the_reads_is_not_claimed(m, change):
     m.step()
-    m.before["pull"] = lambda: sql(m, f"UPDATE task SET {change}")
+    m.before["branch"] = lambda: sql(m, f"UPDATE task SET {change}")
     assert m.step(later=120) == github_merge.Step("wait", "changed") and m.log() == [] and not m.merge_calls()
 
 
@@ -299,7 +299,7 @@ def test_a_stop_that_comes_before_the_claim_claims_nothing(m):
             c.commit()
 
     m.step()
-    m.before["pull"] = stop
+    m.before["branch"] = lambda: m.before.update(pull=stop)  # the last read before the claim
     assert m.step(later=120).outcome == "held" and m.log() == [] and not m.merge_calls()
 
 
@@ -400,6 +400,13 @@ def newer_commit(m):
     run_git(folder, "commit", "-q", "--allow-empty", "-m", "newer")
 
 
+def newer_commit_with_its_own_gate(m):
+    newer_commit(m)
+    head = m.app.head(m.tid)
+    sql(m, f"UPDATE approval SET payload = json_set(payload, '$.head', '{head}') WHERE gate = 'merge'")
+    sql(m, f"UPDATE test_result SET commit_sha = '{head}'")
+
+
 def main_moves(m):
     run_git(m.app.f.repo, "commit", "-q", "--allow-empty", "-m", "another local merge")
 
@@ -413,6 +420,7 @@ DURING_THE_READS = {
     "another repository": (forge_section(remote="git@github.com:acme/other.git"), None),
     "the project goes to supervised": (lambda m: sql(m, "UPDATE project SET autonomy = 'supervised'"), None),
     "a new commit on the branch": (newer_commit, "BRANCH_MOVED"),
+    "a new commit with a gate of its own": (newer_commit_with_its_own_gate, None),
     "a file in the way": (untracked_file, "MERGE_BLOCKED"),
     "main moves": (main_moves, None),
 }
