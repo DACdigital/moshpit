@@ -208,7 +208,7 @@ def test_no_stuck_gate_while_a_question_of_the_run_is_open(flow):
     switch_on(flow)
     build(flow, [[ASK, None, None, None]])
     flow.until(lambda: flow.sql("SELECT 1 FROM agent WHERE role_id = 'backend-dev' AND step = 'idle'"), "the turn ended")
-    assert flow.sql("SELECT 1 FROM approval WHERE gate = 'stuck'") == []
+    assert flow.sql("SELECT 1 FROM approval WHERE payload LIKE '%no evidence after 3 tries%'") == []
 
 
 def test_the_tool_names_the_three_results(flow):
