@@ -376,6 +376,17 @@ def test_a_busy_analyst_is_not_interrupted(api, repo):
     assert progress(f) == []
 
 
+def test_a_project_without_an_analyst_is_not_told_to_stop_one(api, repo):
+    f = api
+    write_session(f.store, repo, A)
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'analyst'")
+        c.commit()
+    answer = post(f, [A])
+    assert answer.status_code == 409 and answer.json()["error"]["code"] == "NO_AGENT"
+    assert progress(f) == []
+
+
 def test_what_was_said_stays_out_of_the_database_and_the_log(api, repo, caplog):
     f = api
     write_session(f.store, repo, A, "PRIVATE-SAID-TEXT")
