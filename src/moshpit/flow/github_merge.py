@@ -193,17 +193,17 @@ def _take_over(run: _Run, task: dict, pull: forge_merge.Pull) -> Step:
     conn, project, pid, tid = run.conn, run.project, run.project["id"], run.tid
     if pull.base != project["main_branch"]:
         return Step("stop", "base")
+    if merge.approved_gate(conn, pid, tid)["payload"].get("head") != pull.head:
+        return Step("stop", "head_moved")
 
     def covered(task: dict) -> bool | None:
         approval = merge.approved_gate(conn, pid, tid)
         merge.require_review(conn, pid, tid, auto_review=run.auto_review)
-        if approval["payload"].get("head") != pull.head:
-            return None
         return merge.keep_branches(conn, project, run.actor["actor_type"], run.actor["actor_id"])
 
     claim = _claim(run, {"commit": pull.head, "pr": int(task["pr_number"]), "was": task["forge_state"]}, covered)
     if claim is None:
-        return Step("stop", "head_moved")
+        return Step("wait", "changed")
     return _take_back(run, claim, str(pull.merge_commit))
 
 

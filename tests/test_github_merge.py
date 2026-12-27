@@ -518,6 +518,12 @@ def test_a_merged_pull_request_is_not_taken_over_without_the_approval(m, change,
     nothing_claimed(m)
 
 
+def test_a_task_that_changes_while_a_merged_pull_request_is_taken_over_is_looked_at_again(m):
+    m.merge()
+    m.before["pull"] = lambda: sql(m, "UPDATE task SET forge_state = 'pr_open'")
+    assert m.step() == github_merge.Step("wait", "changed") and m.log() == []
+
+
 def test_a_pull_request_merged_during_the_reads_is_taken_over_by_the_next_step(m):
     m.step()
     merged = {"merged": True, "state": "closed", "merge_commit_sha": "c" * 40}
