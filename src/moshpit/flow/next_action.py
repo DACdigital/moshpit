@@ -385,8 +385,8 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                        " wait. Start planning: the planner gets the answer again.", "home", "Start planning")
             a["replan"] = True
             return a, w
-        if mgr and mgr.role_busy(pid, "planner") and (again := [x for x in replan.for_answers(conn, pid)
-                                                               if x["state"] == replan.AT_WORK and x["again"]]):
+        if mgr and (again := [x for x in replan.for_answers(conn, pid)
+                              if x["state"] == replan.AT_WORK and x["again"]]) and mgr.role_busy(pid, "planner"):
             return act("wait", "A planner is changing the plan after your answer",
                        f"The first planner wrote no plan after your answer to {', '.join(x['approval'] for x in again)}. "
                        "You will see a card here if the plan still does not follow it.", "home", "Open",
