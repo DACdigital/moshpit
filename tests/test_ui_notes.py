@@ -235,6 +235,9 @@ def test_ticked_notes_go_into_plan_more_work_and_can_be_put_back(browser, served
     taken = page.get_by_role("region", name="Taken into a plan")
     taken.get_by_text("Add a cancel link").wait_for()
     assert texts(page) == ["Show prices with VAT", "Sort the recipes"]
+    add_note(page)
+    dialog(page).get_by_role("link", name="All notes (2)").wait_for()  # the taken one is not counted
+    dialog(page).get_by_role("button", name="Cancel").click()
     taken.get_by_role("button", name="Put back").click()
     taken.wait_for(state="detached")
     assert texts(page) == ["Show prices with VAT", "Add a cancel link", "Sort the recipes"]
@@ -259,7 +262,12 @@ def test_a_note_is_deleted_after_a_yes(browser, served):  # noqa: F811
 def test_a_note_that_cannot_be_deleted_says_why(browser, served):  # noqa: F811
     base, e, _app = served
     note(e, "demo", "Taken meanwhile", 1)
-    page = open_at(browser, base, "/p/demo/notes")
+    page = browser.new_page(viewport=DESKTOP)
+    read = []
+    page.on("response", lambda r: read.append(r) if r.url.endswith("/v1/notes") else None)
+    page.goto(f"{base}/#/p/demo/notes")
+    # the menu and the list each read the notes, and once more shortly after: then only the refusal can bring news
+    until(lambda: len(read) >= 4, "the notes are read", pump=pump(page), observe=lambda: f"{len(read)} reads")
     page.get_by_role("region", name="Open notes").get_by_role("button", name="Delete").click()
     e.conn.execute("UPDATE feedback_note SET taken_at = created_at")
     e.conn.commit()
