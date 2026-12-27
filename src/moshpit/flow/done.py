@@ -1,5 +1,6 @@
 """What the home page shows when the Build work is all done: what was built, what the lead decided, how to try it."""
 
+import re
 import shlex
 import sqlite3
 
@@ -7,6 +8,7 @@ from moshpit import commands
 from moshpit.flow import mobilecheck, po
 
 PORT = 8000  # in the command a person copies; moshpit itself serves on 8765
+LEFT = re.compile(r"(?<!\$)\{[A-Za-z_][A-Za-z0-9_-]*\}")  # a {name} nobody filled; ${name} is the shell's own
 SIGNING_NOTE = "Signing the {} gate: notes and picks"  # moshpit's own entry for a note given at a signature
 PHASES = ("discovery", "design")
 
@@ -49,5 +51,8 @@ def _try_it(conn: sqlite3.Connection, project: dict) -> dict | None:
         first = [commands.substitute(setup, {})] if setup else []
     except commands.CommandError:
         return None
-    return {"command": "\n".join(shlex.join(line) for line in [*first, filled]),
+    lines = [*first, filled]
+    if any(LEFT.search(word) for line in lines for word in line):  # in a shell line an unknown name stays as written
+        return None
+    return {"command": "\n".join(shlex.join(line) for line in lines),
             "address": mobilecheck.address(project, PORT) if filled != argv else None, "folder": project["repo_path"]}

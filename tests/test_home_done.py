@@ -132,6 +132,20 @@ def test_a_setup_command_with_something_to_fill_in_leaves_try_it_out(conn, pid):
     assert try_it(conn, pid, "serve {port}") is None
 
 
+@pytest.mark.parametrize("name", ["start", "setup"])
+@pytest.mark.parametrize("left", ["{host}", "{HOST}", "{data-dir}", "{db2}"])
+def test_a_name_left_unfilled_in_a_shell_line_leaves_try_it_out(conn, pid, name, left):
+    if name == "setup":
+        set_command(conn, "setup", f"sh -c 'install --from {left}'")
+    line = f"serve --port {{port}} {left}" if name == "start" else "serve --port {port}"
+    assert try_it(conn, pid, f"sh -c '{line}'") is None
+
+
+def test_a_shell_variable_and_braces_that_name_nothing_stay_as_they_are(conn, pid):
+    shown = try_it(conn, pid, "serve --port {port} --host ${HOST} {} {a,b}")  # a shell line: it has a $
+    assert shown["command"] == "sh -c 'serve --port 8000 --host ${HOST} {} {a,b}'"
+
+
 def test_a_command_without_a_port_has_no_address(conn, pid, repo):
     mobile_url(repo, "http://127.0.0.1:{port}/")
     assert try_it(conn, pid, "python3 expenses.py 'my data.csv'") == {
