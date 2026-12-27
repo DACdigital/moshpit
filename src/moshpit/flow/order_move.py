@@ -1,6 +1,7 @@
 """A person's move of a task in the one order. A task cannot come to stand above one it waits for: the page offers to
-move both. A move names the order version it read, so two people cannot move past each other unseen. HTTP only: not an
-MCP tool, so an agent can propose a move but never apply it."""
+move both. A move names the order version it read, so two people cannot move past each other unseen.
+Not an MCP tool: agents get no way to move a task, they can only propose it. The HTTP route has no check of its own,
+like the other roadmap routes."""
 
 import sqlite3
 
@@ -43,6 +44,8 @@ def _check(c: sqlite3.Connection, pid: str, task: str, before: str | None, versi
         last = c.execute("SELECT actor_id, object_id FROM audit_event WHERE project_id = ? AND action = 'moved task'"
                          " ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
         who = f"{last['actor_id']} moved {last['object_id']}" if last else "the order changed"
+        if last and last["object_id"] in open_:
+            who += f" to place {open_.index(last['object_id']) + 1}"
         raise GateError(409, "ORDER_CHANGED", f"{who} since this order was read: load it again, then move")
     for tid in filter(None, (task, before)):
         if not c.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone():
@@ -74,9 +77,11 @@ def move(c: sqlite3.Connection, pid: str, task: str, before: str | None, *, vers
         block = [*first, task, *then]
         if first or then:
             if not both:
-                names = ", ".join(first + then)
-                said = f"{task} waits for {names}" if first else f"{names} waits for {task}"
-                raise GateError(409, "WAITS_FOR", f"{said}: move them together", files=first + then)
+                said = [f"{task} waits for {', '.join(first)}"] if first else []
+                if then:
+                    said.append(f"{', '.join(then)} {'wait' if len(then) > 1 else 'waits'} for {task}")
+                raise GateError(409, "WAITS_FOR", f"{'; '.join(said)}: move them together",
+                                files=[f"needs:{t}" for t in first] + [f"needed_by:{t}" for t in then])
             new = [t for t in open_ if t not in block]  # the block takes the place asked for, counted without it
             where = sum(t not in block for t in open_[:open_.index(before)]) if before else len(new)
             new[where:where] = block
