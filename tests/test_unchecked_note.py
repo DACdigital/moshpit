@@ -8,8 +8,10 @@ from tests.flow_env import GOOD_ADD, PLAN, builder
 from tests.test_acceptance import acc, approve_all, scenario_gates  # noqa: F401  (acc is a fixture)
 
 NO_PO = "Acceptance is not checked: no agent has the po-agent role."
-NO_TESTER = "Acceptance is not checked: no agent has the test-agent role."
+NO_TESTER = "Acceptance is not checked: the project has no test-agent role."
 NO_CRITERIA = "No acceptance check for R-1: the spec has no criteria."
+WAS_SKIPPED = "No acceptance check for R-1: no agent had the po-agent role when it was planned."
+HAD_NO_TESTER = "No acceptance check for R-1: the project had no test-agent role when its scenarios were approved."
 
 
 def sql(f, text):
@@ -46,11 +48,12 @@ def test_without_an_agent_for_the_po_role_the_item_merges_and_both_cards_say_so(
     assert lines(f) == [{"text": NO_PO, "crew": True}]
     f.plan_and_approve_specs()
     f.until(lambda: f.get("/acceptance/items/R-1").json()["status"] == "skipped", "skipped")
-    assert merge_gate(f)["unchecked"] == [{"text": NO_PO, "crew": True}]
+    assert lines(f) == [{"text": NO_PO, "crew": True}, {"text": WAS_SKIPPED, "crew": False}]
+    assert merge_gate(f)["unchecked"] == [{"text": WAS_SKIPPED, "crew": False}]
 
 
 @pytest.mark.parametrize(("break_it", "said"), [
-    (lambda f: no_role(f, "test-agent"), [{"text": NO_TESTER, "crew": True}]),
+    (lambda f: no_role(f, "test-agent"), [{"text": NO_TESTER, "crew": False}]),  # Add an agent cannot pick it
     (lambda f: no_agent(f, "test-agent"), []),           # its test task waits for an agent: not unchecked
     (lambda f: (no_role(f, "po-agent"), no_agent(f, "po-agent")), []),            # an older project: acceptance stays off without a word
 ], ids=["no test-agent role", "no test agent", "no po-agent role"])
@@ -117,3 +120,30 @@ def test_a_task_of_no_item_has_no_line(acc):  # noqa: F811
     no_agent(f, "po-agent")
     sql(f, "UPDATE task SET item_id = NULL WHERE id = 'T-1'")
     assert "unchecked" not in merge_gate(f)
+
+
+def test_an_agent_added_later_does_not_take_the_line_of_a_skipped_item_away(acc):  # noqa: F811
+    f = acc
+    no_agent(f, "po-agent")
+    f.plan_and_approve_specs()
+    f.until(lambda: f.get("/acceptance/items/R-1").json()["status"] == "skipped", "skipped")
+    sql(f, "UPDATE agent SET def_status = 'active' WHERE role_id = 'po-agent'")
+    assert lines(f) == unchecked(f, "R-1") == [{"text": WAS_SKIPPED, "crew": False}]
+
+
+def test_a_role_added_later_does_not_take_the_line_of_an_item_without_a_test_task_away(acc):  # noqa: F811
+    f = acc
+    no_role(f, "test-agent")
+    f.plan_and_approve_specs()
+    f.ok(f.decide(f.until(lambda: scenario_gates(f), "scenarios gate")[0]["id"]))
+    sql(f, "UPDATE role SET status = 'active' WHERE id = 'test-agent'")
+    assert lines(f) == unchecked(f, "R-1") == [{"text": HAD_NO_TESTER, "crew": False}]
+
+
+def test_a_project_without_the_po_role_says_nothing_about_a_skipped_item(acc):  # noqa: F811
+    f = acc
+    no_role(f, "po-agent")
+    no_agent(f, "po-agent")
+    f.plan_and_approve_specs()
+    f.until(lambda: f.get("/acceptance/items/R-1").json()["status"] == "skipped", "skipped")
+    assert lines(f) == unchecked(f, "R-1") == []
