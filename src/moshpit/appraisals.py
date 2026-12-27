@@ -106,7 +106,7 @@ async def start(pid: str, body: Start, request: Request, c: sqlite3.Connection =
     entries = [{**e, "text": appraisal_report.excerpt(e["text"])} for e in handed.evidence.values()]
     aid = appraisal_store.add(c, *row, "running", actor, numbers,
                               {"entries": entries, "agents": sorted(handed.agents),
-                               "texts": appraisal_decide.texts(c, pid, handed.agents)})
+                               **appraisal_decide.at_start(c, pid, handed.agents)})
     audit.record(c, pid, "asked for a review", "appraisal", aid, {"subject": body.subject, "period": body.period},
                  actor_id=actor)
     c.commit()

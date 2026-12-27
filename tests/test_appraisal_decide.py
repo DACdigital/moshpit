@@ -235,3 +235,62 @@ def test_a_second_start_says_that_a_review_is_running_and_about_whom(build, subj
     start(f, subject)
     message = f.post(PATH, {"subject": "crew", "period": "all"}).json()["error"]["message"]
     assert message.startswith("a review is running") and who in message
+
+
+LOGIN = "Use https://kit:hunter2hunter2@example.org first."
+
+
+@pytest.mark.parametrize("text, code", [(LOGIN, "PROMPT_HAS_SECRET"), ("Small tasks.\u202e", "BAD_PROMPT_TEXT")],
+                         ids=["a secret", "a hidden character"])
+@pytest.mark.parametrize("kind", ["task_mix", "agent_text"])
+def test_a_proposed_text_gets_the_checks_of_a_typed_one(build, kind, text, code):  # noqa: F811
+    f = build
+    aid = proposed(f, kind=kind)
+    with f.c.app.state.flow.conn() as c:  # as stored before the report was checked for it
+        c.execute("UPDATE appraisal_proposal SET text = ?", (text,))
+        c.commit()
+    refused(decide(f, aid), 422, code)
+    assert proposal(f, aid)["state"] == "open" and approvals(f) == [] and po.list_decisions(f.repo) == []
+
+
+def test_the_writer_is_told_of_a_secret_in_a_task_mix_text(build):  # noqa: F811
+    f = build
+    work(f)
+    bad = report()
+    bad["problems"][0]["proposal"].update(kind="task_mix", text=LOGIN)
+    said = writer(f, bad, report())
+    got = settled(f, start(f)["id"])
+    assert got["state"] == "done" and "holds a key" in said[1] and "hunter2" not in str(got)
+
+
+def change_role(f):
+    sql(f, "UPDATE agent SET role_id = 'architect' WHERE id = 'A-05'")
+
+
+def remove_agent(f):
+    (f.repo / ".moshpit" / "agents" / "A-05.md").unlink()
+    f.git("commit", "-qm", "A-05 leaves", "--", ".moshpit/agents/A-05.md")
+    f.ok(f.c.post(f"{f.p}/sync"))
+
+
+@pytest.mark.parametrize("kind, change, code", [
+    ("role_text", change_role, "ROLE_CHANGED"),
+    ("agent_text", remove_agent, "AGENT_GONE"),
+    ("role_text", remove_agent, "AGENT_GONE"),
+    ("task_mix", remove_agent, "AGENT_GONE"),
+], ids=["another role", "gone, agent text", "gone, role text", "gone, task mix"])
+def test_a_crew_that_changed_since_the_review_is_not_changed(build, kind, change, code):  # noqa: F811
+    f = build
+    aid = proposed(f, kind=kind)
+    change(f)
+    refused(decide(f, aid), 409, code)
+    assert proposal(f, aid)["state"] == "open" and approvals(f) == [] and po.list_decisions(f.repo) == []
+    f.ok(decide(f, aid, "reject"))
+
+
+def test_an_agent_text_follows_the_agent_to_another_role(build):  # noqa: F811
+    f = build
+    aid = proposed(f)
+    change_role(f)
+    f.ok(decide(f, aid))
+    assert approvals(f)[0]["payload"]["prompt"]["id"] == "A-05"
