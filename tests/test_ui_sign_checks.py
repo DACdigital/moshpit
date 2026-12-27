@@ -5,8 +5,6 @@ Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and i
 
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -15,7 +13,7 @@ from moshpit import db
 from moshpit.flow import discovery
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 SIGN_CARD = "section.card.hi"  # the sign card; the closed-state card carries an aria-label instead
@@ -34,8 +32,6 @@ def base_url(request, tmp_path):
     n_lines = getattr(request, "param", 1)
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
@@ -52,16 +48,8 @@ def base_url(request, tmp_path):
     finally:
         conn.close()
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(app) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")
@@ -137,6 +125,9 @@ def test_the_sign_card_and_the_pass_cut_a_long_summary(browser, base_url, tmp_pa
     try:
         page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
         note = page.get_by_text(re.compile(r"^The lead says not yet: y"))
+        # the page wait mounts the page hidden until the project is drawn, and inner_text of a hidden element
+        # is empty: wait for the shown note before reading its text
+        note.wait_for()
         assert note.inner_text().count("y" * 300) == 1 and "y" * 301 not in note.inner_text()
         page.get_by_role("button", name="Sign anyway").click()
         page.get_by_role("dialog").get_by_role("button", name="Raise the pass").click()

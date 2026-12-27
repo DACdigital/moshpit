@@ -38,6 +38,10 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 const TO_REVIEW = 'Commands to review'  // the server's messages name the section by these words
 const ACCEPTED = 'Accepted commands'
+const ARCHITECT = 'named by the architect'  // the server's reason on a test command that no file holds yet
+// Said before every yes that lets builders run a command on their own, on every card that offers one. Such a yes is
+// recorded by commands.adopt(..., unasked=True) with the accept, or by commands.allow_unasked after it.
+export const UNASKED = 'Builders then run exactly this command without asking you, and files in the task folder can change what it does.'
 
 /** A button to the commands, on a card whose text sends the operator there. */
 export function ToCommands({ detail, listed }: { detail?: string; listed: boolean }) {
@@ -55,6 +59,12 @@ export function ToCommands({ detail, listed }: { detail?: string; listed: boolea
 function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => void }) {
   const act = useAction()
   const [asked, setAsked] = useState<Commands['accepted'][number] | null>(null)
+  const [offered, setOffered] = useState<string | null>(null)  // the command shown beside the button that allows it
+  const answer = async (call: () => Promise<unknown>) => {
+    await act.run(call)
+    setOffered(null)
+    reload()
+  }
   if (!d.accepted.length && !act.error) return null
   const remove = async ({ name, argv, value }: Commands['accepted'][number]) => {
     const done = await act.run(async () => {
@@ -68,13 +78,28 @@ function Accepted({ pid, d, reload }: { pid: string; d: Commands; reload: () => 
     <>
       <h2 className="sec">{ACCEPTED} <small>{d.accepted.length} in use</small></h2>
       <section className="card stack cmds" aria-label={ACCEPTED} tabIndex={-1}>
-        {act.error && <ErrorBox error={act.error} what="Not removed." />}
+        {act.error && <ErrorBox error={act.error} what="Not saved." />}
         {d.accepted.map((c) => {
           const unchanged = asked?.name === c.name && same([asked.argv, asked.value], [c.argv, c.value])
           return (
           <div key={c.name} role="group" aria-label={`Accepted ${c.argv ? 'command' : 'setting'} ${title(c.name)}`}>
             <h3>{title(c.name)}</h3>
             {c.argv ? <Argv argv={c.argv} /> : <div><Setting name={c.name} value={c.value} /></div>}
+            {c.unasked && <div className="cmd-meta">Builders run it without asking you. Files in the task folder can change what it does.{' '}
+              <button className="btn btn-line btn-sm" disabled={act.busy} onClick={() => answer(() => api.askEachTime(pid))}>Ask each time</button>
+            </div>}
+            {c.offer && (offered === c.offer
+              ? <div className="note">
+                  <code className="cmd-line"><Exact text={c.offer} /></code>
+                  <div>{UNASKED}</div>
+                  <div className="row wrap cmd-act">
+                    <button className="btn btn-go" disabled={act.busy} onClick={() => answer(() => api.allowUnasked(pid, c.offer!))}>Yes, run it without asking</button>
+                    <button className="btn btn-line" disabled={act.busy} onClick={() => answer(() => api.keepAsking(pid, c.offer!))}>Keep asking</button>
+                  </div>
+                </div>
+              : <div className="cmd-meta">You are asked before a builder runs it.{' '}
+                  <button className="btn btn-line btn-sm" disabled={act.busy} onClick={() => setOffered(c.offer!)}>Run it without asking</button>
+                </div>)}
             {!c.argv && c.set_by === 'migration' && <div className="note">Kept by the upgrade from the hosts used before. Nobody accepted it yet.</div>}
             {c.dropped && <div className="note">The repository no longer has it. It stays {c.argv ? 'required' : 'in force'} until you remove it.</div>}
             {asked?.name === c.name && !unchanged &&
@@ -102,6 +127,7 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
   useEffect(() => onListed(listed), [listed, onListed])  // until then the button to these cards has nowhere to go
   const act = useAction()
   const [saved, setSaved] = useState<Proposal | null>(null)  // what this operator last adopted
+  const [typed, setTyped] = useState<string | null>(null)  // what the person wrote in place of the architect's command
   const d = q.data
   // The proposal on screen under each name. A reload never replaces it: only the operator's click does, so Adopt
   // always sends what they read.
@@ -117,7 +143,11 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
   if (!d) return null
   const adopt = async (p: Proposal) => {
     setSaved(null)
-    if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256)) !== undefined) setSaved(p)
+    const line = p.reason === ARCHITECT && typed !== null ? typed : undefined
+    if (await act.run(() => api.adoptCommand(pid, p.name, p.sha256, !!p.may_unask, line)) !== undefined) {
+      setSaved(p)
+      setTyped(null)
+    }
     q.reload()
   }
   const inForce = saved && d.accepted.some((c) => c.name === saved.name)  // not once it is removed, here or elsewhere
@@ -150,12 +180,19 @@ export function CommandsCard({ pid, tick, onListed }: { pid: string; tick: numbe
                   <div><Setting name={p.name} value={p.value} /></div>
                   <div className="cmd-meta">In force until you decide: <Setting name={p.name} value={latest.current} /></div>
                 </>}
+            {p.reason === ARCHITECT && <>
+              <label className="cmd-meta">Or type the test command yourself
+                <input type="text" value={typed ?? p.text} onChange={(e) => setTyped(e.target.value)} />
+              </label>
+              <div className="cmd-meta">Adopting adds this line to .moshpit/project.yaml, commits only that line and then accepts it.</div>
+            </>}
             <div className="cmd-meta">
               {p.source_file && <>From <Exact text={p.source_file} />{p.source_commit && ` at ${p.source_commit.slice(0, 10)}`}. </>}
               <Exact text={p.reason} />
             </div>
+            {p.may_unask && <div className="note">{UNASKED}</div>}
             {latest.problem && <div className="errbox"><Icon name="alert" /><div>{latest.problem}</div></div>}
-            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem} onClick={() => adopt(p)}>
+            <button className="btn btn-go cmd-act" disabled={act.busy || changed || !!latest.problem || (p.reason === ARCHITECT && typed !== null && !typed.trim())} onClick={() => adopt(p)}>
               <Icon name="check" />Adopt {title(p.name)}
             </button>
           </div>

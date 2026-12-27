@@ -140,20 +140,22 @@ def test_pids_are_private(world):
 
 
 def test_a_timeout_kills_the_whole_group_and_names_the_limit(world):
-    r = world.run("sleep 301.7 & sleep 301.7", timeout=1)
+    marker = _sleep_marker()
+    r = world.run(f"{marker} & {marker}", timeout=1)
     assert r.limit == "timeout" and "timed out after 1s" in r.reason and r.returncode is None
-    assert not _alive("sleep 301.7")
+    until(lambda: not _alive(marker), "the sandboxed command to end", wait_s=10)
 
 
 def test_an_output_cap_kills_the_command_and_names_the_limit(world):
-    r = world.run("yes | head -c 50000000; sleep 302.1", max_output=20_000, timeout=60)
+    marker = _sleep_marker()
+    r = world.run(f"yes | head -c 50000000; {marker}", max_output=20_000, timeout=60)
     assert r.limit == "output" and "output over 20000 bytes" in r.reason  # the cap, not the 60 s timeout, ended it
     assert len(r.stdout) <= 20_000
-    assert not _alive("sleep 302.1")
+    until(lambda: not _alive(marker), "the sandboxed command to end", wait_s=10)
 
 
 def test_no_sandboxed_process_outlives_moshpit(world):
-    marker = f"sleep 300.{secrets.randbelow(10**9):09d}"  # unique: no other run's sleep can match
+    marker = _sleep_marker()
     code = ("import sys;from moshpit import sandbox;"
             "sandbox.run_project_command(sys.argv[2].split(), kind='test', cwd=sys.argv[1], timeout=120, repo=sys.argv[3])")
     p = subprocess.Popen([sys.executable, "-c", code, str(world.wt), marker, str(world.repo)], start_new_session=True)
@@ -169,7 +171,7 @@ def test_no_sandboxed_process_outlives_moshpit(world):
 
 
 def test_a_mobile_style_run_shares_one_private_loopback(world):
-    """The app and the checker run in ONE sandbox: they reach each other on 127.0.0.1, the host does not."""
+    """Two processes of one run reach each other on 127.0.0.1, the host does not reach them."""
     from moshpit.flow import mobilecheck
     port = mobilecheck._free_port()  # a free port at run time: a moshpit on the machine may hold the default one
     server = f"import http.server,socketserver;socketserver.TCPServer(('127.0.0.1',{port}),http.server.SimpleHTTPRequestHandler).serve_forever()"
@@ -180,7 +182,7 @@ def test_a_mobile_style_run_shares_one_private_loopback(world):
         socket.create_connection(("127.0.0.1", port), timeout=1)
 
 
-def test_the_real_mobile_check_runs_app_and_browser_in_one_sandbox(world):
+def test_the_real_mobile_check_runs_app_and_browser_in_sandboxes(world):
     from moshpit.flow import mobilecheck
     from moshpit.flow.render import find_chrome
     if not find_chrome():
@@ -271,6 +273,11 @@ def test_without_bwrap_no_project_command_runs(world, monkeypatch):
     r = world.run("echo ran > ran.txt")
     assert r.limit == "unavailable" and "bubblewrap" in r.reason and r.returncode is None
     assert not (world.wt / "ran.txt").exists()
+
+
+def _sleep_marker() -> str:
+    """A long sleep with a command line of its own: _alive searches the whole machine, so no other run's may match."""
+    return f"sleep 300.{secrets.randbelow(10**9):09d}"
 
 
 def _alive(marker: str) -> bool:

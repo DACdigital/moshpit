@@ -2,22 +2,21 @@
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
+import contextlib
 import shutil
-import socket
-import threading
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
 TABLET = {"width": 820, "height": 1180}
 PAGES = ["", "/new", f"/p/{DEMO_ID}", f"/p/{DEMO_ID}/approvals", f"/p/{DEMO_ID}/inbox", f"/p/{DEMO_ID}/discovery",
-         f"/p/{DEMO_ID}/design", f"/p/{DEMO_ID}/crew", f"/p/{DEMO_ID}/compare", f"/p/{DEMO_ID}/runs",
+         f"/p/{DEMO_ID}/design", f"/p/{DEMO_ID}/crew", f"/p/{DEMO_ID}/compare", f"/p/{DEMO_ID}/time", f"/p/{DEMO_ID}/runs",
          f"/p/{DEMO_ID}/gates", f"/p/{DEMO_ID}/audit", f"/p/{DEMO_ID}/outcomes", f"/p/{DEMO_ID}/roadmap"]
 
 
@@ -25,22 +24,12 @@ PAGES = ["", "/new", f"/p/{DEMO_ID}", f"/p/{DEMO_ID}/approvals", f"/p/{DEMO_ID}/
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("mobile")
     seed_demo(tmp / "m.db", tmp / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")
@@ -63,11 +52,17 @@ def browser():
 
 def open_page(browser, base_url, path, viewport):
     ctx = browser.new_context(viewport=viewport, is_mobile=True, has_touch=True)
-    page = ctx.new_page()
-    page.goto(f"{base_url}/#{path}")
-    page.wait_for_selector("main.content *")
-    page.wait_for_function("!document.querySelector('main.content .spin')")
-    page.wait_for_timeout(400)
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base_url}/#{path}")
+        page.wait_for_selector("main.content *")
+        page.wait_for_function("!document.querySelector('main.content .spin')")
+        page.wait_for_timeout(400)
+    except BaseException:  # a page left open keeps its connection to the server, and a server that cannot stop
+        # fails whoever owns it: close the context, then let the original error (a slow goto, a failed wait) through
+        with contextlib.suppress(Exception):
+            ctx.close()
+        raise
     return ctx, page
 
 
@@ -159,22 +154,12 @@ def long_path_url(tmp_path_factory):
     """A server whose demo project sits in a folder with a very long name, whatever the temp dir is."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("mobile-long")
     seed_demo(tmp / "m.db", tmp / ("longfolder" * 12) / "repo")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(tmp / "m.db", ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(tmp / "m.db", ui_dist=DIST)) as base:
+        yield base
 
 
 def test_long_project_path_does_not_widen_the_phone_page(browser, long_path_url):

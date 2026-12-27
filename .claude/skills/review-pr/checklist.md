@@ -190,7 +190,7 @@ settings from a startup snapshot, and the guard-removal check for every lock.
 
 | # | Question | How |
 |---|---|---|
-| T1 | Is CI green on the head before the review starts? | `gh pr checks` |
+| T1 | Does a red CI job on the head come from this PR? Do not wait for a pending one | `gh pr checks`, job log |
 | T2 | Does each new test fail on main, and is each exemption reason true? | script: `scripts/fail-to-pass.sh` |
 | T3 | Does removing each guard line that the PR adds make at least one test fail? | self-check guard table; re-run picked rows by hand |
 | T4 | Does the test assert the exact reason or class, not only "refused", which another guard also gives? | read |

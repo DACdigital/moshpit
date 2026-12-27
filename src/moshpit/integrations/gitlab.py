@@ -60,6 +60,8 @@ class GitLab:
                     i += 1
         except ValueError as e:
             raise ForgeError(f"glab api gave no JSON: {e}")
+        if paginate and not out:  # an empty answer does not say that the list is empty
+            raise ForgeError("glab api gave no list")
         if not paginate:
             return out[0] if out else {}
         items: list[dict] = []

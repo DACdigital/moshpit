@@ -4,6 +4,7 @@ All names are invented."""
 import asyncio
 import json
 import subprocess
+from functools import partial
 
 import pytest
 
@@ -17,6 +18,7 @@ from moshpit.sandbox import RunResult
 from moshpit.template import write_template
 from tests.flow_env import GOOD_ADD, builder, make_api
 from tests.test_control_mcp import Mcp
+from tests.raised_gates import approve_review
 from tests.test_flow import manual  # noqa: F401  (fixture)
 from tests.test_lead import Crew, env, lead_agent  # noqa: F401  (env is a fixture)
 from tests.test_review_post import CHANGES, FakeForge, proj  # noqa: F401
@@ -48,6 +50,7 @@ def open_merge_gate(f, autonomy=None) -> str:
     f.ok(f.post(f"/tasks/{tid}/assign"), 201)
     f.wait_task(tid, "review")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approve_review(f, tid)
     if autonomy:
         with f.c.app.state.flow.conn() as c:
             c.execute("UPDATE project SET autonomy = ? WHERE id = 'demo'", (autonomy,))
@@ -74,7 +77,7 @@ def test_control_decide_gives_no_git_output_of_a_failed_merge(manual):  # noqa: 
 def test_lead_decide_gives_no_git_output_of_a_failed_merge(manual):  # noqa: F811
     approval = open_merge_gate(manual, autonomy="autonomous")
     gate = manual.c.app.state.gate_client
-    check_merge_failed(asyncio.run(gate.decide(approval, "approve", "x", "A-01", project_id="demo")))
+    check_merge_failed(manual.c.portal.call(partial(gate.decide, approval, "approve", "x", "A-01", project_id="demo")))
 
 
 def test_control_discovery_post_gives_a_clean_reason_for_the_agent_that_did_not_start(flow, monkeypatch):
@@ -132,8 +135,8 @@ def test_a_failed_dependency_install_tells_the_agent_and_the_audit_one_clean_lin
 
     monkeypatch.setattr(deps, "install", install)
     monkeypatch.setattr(service.get_mgr(), "deliver", deliver)
-    asyncio.run(service.install_dependency("demo", {"id": "AP-1", "run_id": "r1",
-                                                    "payload": {"package": "httpx", "version": "0.27.2"}}))
+    flow.c.portal.call(service.install_dependency, "demo", {"id": "AP-1", "run_id": "r1",
+                                                    "payload": {"package": "httpx", "version": "0.27.2"}})
     row = details(flow, "dependency install failed")
     assert clean(told[0]) and "Permission denied: '<path>'" in told[0], told
     assert clean(row) and json.loads(row)["output"] == "error: Permission denied: '<path>'", row
@@ -192,8 +195,8 @@ def test_a_failed_install_keeps_the_error_block(flow, monkeypatch, output, expec
 
     monkeypatch.setattr(deps, "install", install)
     monkeypatch.setattr(service.get_mgr(), "deliver", deliver)
-    asyncio.run(service.install_dependency("demo", {"id": "AP-1", "run_id": "r1",
-                                                    "payload": {"package": "nosuch-pkg-xyz", "version": "9.9"}}))
+    flow.c.portal.call(service.install_dependency, "demo", {"id": "AP-1", "run_id": "r1",
+                                                    "payload": {"package": "nosuch-pkg-xyz", "version": "9.9"}})
     assert json.loads(details(flow, "dependency install failed"))["output"] == expected
     assert f"the install failed: {expected.rstrip('. ')}. Tell the PO" in told[0], told
 
@@ -204,7 +207,7 @@ def test_a_failed_install_keeps_the_error_block(flow, monkeypatch, output, expec
 ])
 def test_a_crashed_mobile_check_gives_one_clean_line(monkeypatch, tmp_path, result, expected):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
-    monkeypatch.setattr(mobilecheck.sandbox, "run_project_command", lambda cmd, **kw: result)
+    monkeypatch.setattr(mobilecheck.sandbox, "run_beside", lambda *a, **kw: result)
     out = mobilecheck.run_project({"start": ["true"], "config": {"url": "http://127.0.0.1:{port}/"},
                                    "viewports": ["phone"]}, tmp_path)
     assert out["message"] == expected, out

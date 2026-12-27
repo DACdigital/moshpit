@@ -1,6 +1,6 @@
 """A screen reloads on the "decided" event of an approval. So the event is sent after what the decision does is
 done: the recorded decisions are there when it arrives."""
-import asyncio
+from functools import partial
 
 import pytest
 
@@ -51,7 +51,7 @@ def by_lead(f, aid):
     with f.c.app.state.flow.conn() as c:  # the lead answers only what the rules give to it
         c.execute("UPDATE approval SET mode = 'lead' WHERE id = ?", (aid,))
         c.commit()
-    asyncio.run(f.c.app.state.gate_client.answer(aid, ANSWERS, "known", "A-01", project_id="demo"))
+    f.c.portal.call(partial(f.c.app.state.gate_client.answer, aid, ANSWERS, "known", "A-01", project_id="demo"))
 
 
 @pytest.mark.parametrize("decide", [by_human, by_mcp, by_lead])

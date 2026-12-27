@@ -149,7 +149,8 @@ def test_the_imported_commit_is_pushed_as_the_task_branch_and_nothing_else(w):
     assert out == {"ok": True, "outcome": "ok", "code": "OK", "text": "", "first": True}
     assert w.refs() == {"refs/heads/main": w.first, BRANCH: sha}
     assert mirror_remote.pushed_sha(w.data, "p", "main", remote=URL, ref=BRANCH) == sha
-    assert w.rows() == [{"task": "T-1", "run": "R-1", "commit": sha, "outcome": "ok", "code": "OK", "text": ""}]
+    assert w.rows() == [{"task": "T-1", "run": "R-1", "commit": sha, "outcome": "ok", "code": "OK", "text": "",
+                         "server_main": w.first}]
 
 
 # ---------------------------------------------------------------- settings

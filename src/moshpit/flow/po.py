@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from moshpit import db
+from moshpit.audit import decider_of, words
 from moshpit.flow.gitio import commit_paths
 from moshpit.privacy import scrub_paths
 from moshpit.gates.errors import GateError
@@ -27,7 +28,7 @@ from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
 log = logging.getLogger(__name__)
 
 FILE = ".moshpit/decisions.md"
-HEAD = "# Decisions\n\nAnswers of the product owner. Newest first. Agents: do not ask these again.\n"
+HEAD = "# Decisions\n\nDecisions of this project, each with who made it. Newest first. Agents: do not ask these again.\n"
 KINDS = ("question", "proposal accepted", "proposal rejected", "gate", "exception", "reorder")
 ENTRY_RE = re.compile(r"^### (D-\d+): (.*)$", re.M)
 FIELDS = {"Answer": "answer", "Kind": "kind", "Asked by": "asked_by", "Answered by": "by", "Approval": "approval_id",
@@ -179,6 +180,16 @@ def add(conn, project: dict, question: str, answer: str, *, kind: str = "questio
     return {**d, "lead": by.startswith("lead"), "replaced_by": None}
 
 
+def answered_by(a: dict) -> str:
+    """The "Answered by" line of a decision on an approval. A lead's answer keeps its "lead" start: pages read it."""
+    kind, by = decider_of(a)
+    if kind == "auto" and a.get("decider_kind") == "lead":  # a gate that a recorded decision covers
+        return f"moshpit (covered by {by})"
+    if kind == "lead":
+        return "lead (autonomous)"
+    return words(kind, by, "human")
+
+
 def get(repo: Path | str, did: str) -> dict:
     for d in list_decisions(repo):
         if d["id"] == did:
@@ -199,15 +210,23 @@ def live_decision(repo: Path | str, did: str, pattern: str, also: tuple[str, ...
     return bool(re.search(pattern, text)) and (not also or any(x in text for x in also))
 
 
+def prompt_line(d: dict) -> str:
+    """A decision as the lists for agents show it: who made it is the "Answered by" line without its time, before the
+    text, so that an answer cannot pass for it."""
+    who = d["by"].rsplit(", ", 1)[0]
+    by = f", by {who}" if who else ""
+    return f"- {d['id']} ({d['kind']}{by}): {d['question']} -> {d['answer']}"
+
+
 def prompt_block(repo: Path | str, limit: int = MAX_PROMPT) -> str:
     """Live answers to questions, newest first, for task prompts and the lead digest. PO reorders of the roadmap
     are not for agents: they stay in the file and the decision log, not in a prompt."""
     items = [d for d in list_decisions(repo) if not d["replaced_by"] and d["kind"] != "reorder"][:limit]
     if not items:
         return ""
-    lines = [f"- {d['id']} ({d['kind']}): {d['question']} -> {d['answer']}"
+    lines = [prompt_line(d)
              + (f" [covers: {d['covers']}]" if d.get("covers") else "") for d in items]
-    return ("Decisions already made by the PO; do not ask these again. Follow them; if one blocks you, ask the PO "
+    return ("Decisions already made; do not ask these again. Follow them; if one blocks you, ask the PO "
             "with moshpit_ask_po and say which decision it conflicts with.\n" + "\n".join(lines))
 
 

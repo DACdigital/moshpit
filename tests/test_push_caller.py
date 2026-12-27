@@ -14,6 +14,7 @@ import yaml
 
 from moshpit import audit, cli, db, gitsafe, mirror, mirror_import, mirror_remote, sandbox, stops
 from moshpit.flow.gitio import REPO_LOCK
+from moshpit.workers.claude import ClaudeAdapter
 from moshpit.integrations import push, task_push
 from tests.conftest import fake_push_files, run_git
 from tests.flow_env import builder, commit_in
@@ -501,6 +502,24 @@ def test_an_error_around_the_push_is_logged_by_its_type_and_the_next_push_works(
 
 
 @needs_sandbox
+def test_a_push_that_a_live_process_holds_back_is_shown_as_not_pushed(forge, monkeypatch):
+    f, flow = forge.f, forge.f.c.app.state.flow
+    forge.turn(False)
+    tid = build_one(f)[0]
+    forge.runs_ended()
+    forge.turn(True)
+
+    async def held(self, *folders):
+        return True
+
+    monkeypatch.setattr(ClaudeAdapter, "held", held)
+    f.c.portal.call(flow._push_task, "demo", tid, forge.run_of(tid))
+    with flow.conn() as c:
+        [shown] = task_push.not_pushed(c, "demo")
+    assert "could not be ended" in shown["text"] and not forge.branch(tid)
+
+
+@needs_sandbox
 def test_a_push_held_by_kill_goes_out_when_the_lead_starts_and_does_not_hold_up_the_start(forge):
     f = forge.f
     forge.turn(False)
@@ -649,7 +668,8 @@ def test_which_runs_ask_for_a_push(build_flow, monkeypatch, role, task, lead, sh
         pass
     monkeypatch.setattr(runs, "_finish_steps", steps)
     build_flow.c.portal.call(runs._finish, SimpleNamespace(
-        project_id="demo", run_id="A-05.1", task_id=task, role_id=role, lead=lead, shadow=shadow, exit_reason=None))
+        project_id="demo", run_id="A-05.1", task_id=task, role_id=role, lead=lead, shadow=shadow, exit_reason=None,
+        cut_by_person=False, cut_noted=False))
     assert asked == ([("demo", "T-1", "A-05.1")] if asks else [])
 
 

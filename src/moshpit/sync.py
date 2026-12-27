@@ -2,17 +2,21 @@
 
 import hashlib
 import json
+import logging
 import sqlite3
 from pathlib import Path
 
 from moshpit import audit, commands, db
 from moshpit.db import dumps, new_uid, now
-from moshpit.flow.gitio import REPO_LOCK, git
-from moshpit.loader import Definition, LoadError, load_definition
+from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
+from moshpit.loader import (Definition, LoadError, ProjectDef, RoleDef, load_definition, project_from_text,
+                            role_from_text)
 from moshpit.project_types import dump_stored
 from moshpit.safe_read import ReadError, read_text_safe
 from moshpit.template import head_commit
 from moshpit.worktree import check_worktree_dir
+
+log = logging.getLogger(__name__)
 
 
 class ProjectExists(Exception):
@@ -247,38 +251,123 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
         )
 
 
-def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None, committed_files: set[str]) -> None:
-    """Offer the repository's commands and policy settings to the operator. Text that cannot be one is audited once per
-    text."""
-    pid = d.project.id
-    hosts, owner = d.project.sandbox_hosts, (d.project.seat_owner or "").strip()
-    found = {"setup": (d.project.setup_command, PROJECT_FILE), "test": (d.project.test_command, PROJECT_FILE),
-             "acceptance": (d.project.acceptance_command, PROJECT_FILE),
+def _commands_of(project: ProjectDef, roles: list[RoleDef]) -> dict[str, tuple[str, str]]:
+    """Name -> (text, file) of every command and policy setting the files offer."""
+    hosts, owner = project.sandbox_hosts, (project.seat_owner or "").strip()
+    found = {"setup": (project.setup_command, PROJECT_FILE), "test": (project.test_command, PROJECT_FILE),
+             "acceptance": (project.acceptance_command, PROJECT_FILE),
              "sandbox_hosts": (None if hosts is None else json.dumps(hosts), PROJECT_FILE),
              "seat_owner": (json.dumps(owner) if owner else None, PROJECT_FILE),
-             "mobile_start": (d.project.mobile_check and d.project.mobile_check.start_command, PROJECT_FILE),
-             **{f"eval:{r.id}": (r.eval_command, _role_file(r.id)) for r in d.roles.values()}}
-    wanted = {name: (text, source) for name, (text, source) in found.items() if text and text.strip()}
+             "mobile_start": (project.mobile_check and project.mobile_check.start_command, PROJECT_FILE),
+             **{f"eval:{r.id}": (r.eval_command, _role_file(r.id)) for r in roles}}
+    return {name: (text, source) for name, (text, source) in found.items() if text and text.strip()}
+
+
+def _propose_commands(conn: sqlite3.Connection, d: Definition, commit: str | None, committed_files: set[str]) -> None:
+    """Offer the repository's commands and policy settings to the operator."""
+    pid = d.project.id
+    wanted = _commands_of(d.project, list(d.roles.values()))
     for p in commands.pending(conn, pid):
-        if p["name"] not in wanted:
+        if p["name"] not in wanted and p["reason"] != commands.ARCHITECT:  # that one waits for a file to hold it
             commands.withdraw(conn, pid, p["name"])
     conn.execute("DELETE FROM repo_command WHERE project_id = ?", (pid,))
     for name, (text, source) in wanted.items():
-        at = commit if source in committed_files else None
+        _offer_command(conn, pid, name, text, source, commit if source in committed_files else None)
+
+
+def _offer_command(conn: sqlite3.Connection, pid: str, name: str, text: str, source: str, at: str | None) -> None:
+    """Text that cannot be a command is audited once per text."""
+    try:
+        commands.propose(conn, pid, name, text, source_file=source, source_commit=at, reason="from the repository")
+        commands.note_repo(conn, pid, name, text, source, at)
+    except commands.CommandError as e:
+        commands.withdraw(conn, pid, name)
+        commands.note_repo(conn, pid, name, text, source, at, error=e)
+        digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()  # any refused text, not only UTF-8
+        detail = {"name": name, "code": e.code, "sha256": digest, "source_file": source}
+        kind = commands.kind(name)
+        last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ?"
+                            " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, f"{kind}.refused", name)).fetchone()
+        if not last or json.loads(last["detail"]).get("sha256") != detail["sha256"]:
+            audit.record(conn, pid, f"{kind}.refused", kind, name, detail,
+                         actor_type="moshpit", actor_id="sync")
+
+
+def _commands_at(repo: str, commit: str) -> dict[str, tuple[str, str]]:
+    """What the files of `commit` offer. The working tree is never read. Raises LoadError."""
+    def show(path: str) -> str:
+        # a file the commit lacks reads as empty text, which the parser refuses
+        return git(repo, "show", f"{commit}:{path}", check=False).stdout
+
+    try:
+        project = project_from_text(show(PROJECT_FILE))
+        listed = git(repo, "ls-tree", "-z", "--name-only", commit, "--", ".moshpit/roles/").stdout.split("\0")
+        roles = [role_from_text(path, show(path)) for path in listed if path.endswith(".md")]
+    except UnicodeDecodeError:
+        raise LoadError(["a file of .moshpit is not valid UTF-8 text"]) from None
+    return _commands_of(project, roles)
+
+
+def reread_commands(conn: sqlite3.Connection, project: dict, before: str, after: str | None = None) -> None:
+    """After main moved from `before` to `after` (None: to where main is now): offer each command line that changed, as main holds it now (a later
+    merge may have moved it on, and its read may have run first). A line the move did not change is left as it is, so the operator's own command stays. A removed line takes its waiting offer
+    along; an accepted command stays in force and shows as dropped. Nothing is accepted here. Files that cannot be read
+    at `after` change nothing and are named once. Files that cannot be read at `before` are compared with what moshpit
+    read last. Call it with no transaction open; it never raises, and a read that cannot finish is named too."""
+    pid, repo = project["id"], project["repo_path"]
+    try:
+        after = after or branch_sha(repo, project["main_branch"])
         try:
-            commands.propose(conn, pid, name, text, source_file=source, source_commit=at, reason="from the repository")
-            commands.note_repo(conn, pid, name, text, source, at)
-        except commands.CommandError as e:
-            commands.withdraw(conn, pid, name)
-            commands.note_repo(conn, pid, name, text, source, at, error=e)
-            digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()  # any refused text, not only UTF-8
-            detail = {"name": name, "code": e.code, "sha256": digest, "source_file": source}
-            kind = commands.kind(name)
-            last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ?"
-                                " AND object_id = ? ORDER BY id DESC LIMIT 1", (pid, f"{kind}.refused", name)).fetchone()
-            if not last or json.loads(last["detail"]).get("sha256") != detail["sha256"]:
-                audit.record(conn, pid, f"{kind}.refused", kind, name, detail,
-                             actor_type="moshpit", actor_id="sync")
+            new = _commands_at(repo, after)
+        except LoadError as e:
+            _name_unread(conn, pid, after, e)
+            return
+        try:
+            old = _commands_at(repo, before)
+        except LoadError:
+            old = {r["name"]: (r["text"], r["source_file"]) for r in conn.execute(
+                "SELECT name, text, source_file FROM repo_command WHERE project_id = ?", (pid,))}
+        changed = [name for name in {*old, *new} if old.get(name) != new.get(name)]
+        if not changed:
+            return
+        db.begin_write(conn)  # from here a person's accept, and another read, waits
+        head = branch_sha(repo, project["main_branch"])  # read under the lock: two reads cannot cross
+        try:
+            new = _commands_at(repo, head)
+        except LoadError as e:
+            _name_unread(conn, pid, head, e)
+            conn.rollback()
+            return
+        for name in sorted(changed):
+            conn.execute("DELETE FROM repo_command WHERE project_id = ? AND name = ?", (pid, name))
+            if name in new:
+                _offer_command(conn, pid, name, *new[name], head)
+            else:
+                commands.withdraw(conn, pid, name)
+        conn.commit()
+    except Exception:  # the merge is done: nothing here may fail it
+        conn.rollback()
+        log.warning("the commands of project %s were not read again", pid, exc_info=True)
+        try:
+            audit.record(conn, pid, "commands not read", "project", pid,
+                         {"commit": after, "why": "the read did not finish; sync the project"},
+                         actor_type="moshpit", actor_id="sync")
+            conn.commit()
+        except Exception:  # the database is why, most likely: the log line above stays
+            conn.rollback()
+
+
+def _name_unread(conn: sqlite3.Connection, pid: str, commit: str, error: LoadError) -> None:
+    """One audit row per broken text. It names the files only: a parser's message quotes their lines."""
+    digest = hashlib.sha256("\n".join(error.problems).encode("utf-8", "surrogatepass")).hexdigest()
+    files = ", ".join(sorted({p.split(":", 1)[0] for p in error.problems}))
+    last = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = 'commands not read'"
+                        " ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
+    if last and json.loads(last["detail"]).get("sha256") == digest:
+        return
+    audit.record(conn, pid, "commands not read", "project", pid, {"commit": commit, "files": files, "sha256": digest},
+                 actor_type="moshpit", actor_id="sync")
+    conn.commit()
 
 
 def _sync_agents(conn, d: Definition, ts: str) -> None:

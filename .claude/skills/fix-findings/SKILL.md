@@ -23,8 +23,8 @@ do the checklist step in [the brief template](../../../docs/worker-brief-templat
 
 **Fix here too** items (H1, H2, ...) are part of the round, also in older code: fix each one with
 a test, except those marked "not here". In the finish-task hunk map, H1 counts like a finding
-number. If a fix changes guard, sandbox, auth or push code, say so in your `[done]` message: the
-reviewer reads that delta before merge.
+number. If a fix changes guard, sandbox, auth or push code, say so in your `[done]` message: the lead
+reads that change before merge.
 
 ## 2. Stop conditions
 
@@ -68,7 +68,7 @@ test is too weak: fix the test.
 
 ## 7. Before you push
 
-1. Run `PR_BODY_FILE=<body file> scripts/prepush.sh`. It runs the linters, the tracker-id
+1. Run `PR_BODY_FILE=<body file> scripts/prepush.sh --ci-set`. It runs the linters, the tracker-id
    and safe-read checks, the guard tests and the tests of the files you touched. Push only on
    `prepush: PASS`. CI runs the full suite, fail-to-pass and the guard check, and is the final gate;
    `--full` runs more of this locally.

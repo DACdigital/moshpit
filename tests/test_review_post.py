@@ -347,7 +347,8 @@ class StatefulGh:
             out = [[{"filename": "a.py", "patch": "@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n"}]]
         elif "--method" in argv and path.endswith("/pulls/5/reviews"):
             body = json.loads(stdin)
-            self.reviews.append({"id": 70 + len(self.reviews) + 1, "body": body["body"], "comments": body["comments"]})
+            self.reviews.append({"id": 70 + len(self.reviews) + 1, "body": body["body"], "comments": body["comments"],
+                                 "commit_id": body.get("commit_id")})
             out = {"id": self.reviews[-1]["id"]}
         elif path.endswith("/pulls/5/reviews"):
             out = [[{"id": r["id"], "body": r["body"]} for r in self.reviews]]
