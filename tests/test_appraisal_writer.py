@@ -94,6 +94,20 @@ def test_the_writer_run_can_use_nothing_but_the_report_tool(build, tools):
     assert seen[REPORT] == (None, PermissionResultAllow)
 
 
+def test_the_writer_is_not_told_to_use_tools_it_does_not_have(build):
+    f = build
+    add_writer(f)
+    seen = []
+
+    async def script(client, text, run_tools):
+        seen.append(client.options.system_prompt["append"])
+
+    ended(f, start_writer(f, script))
+    assert "You are the appraiser" in seen[0]
+    for word in ("moshpit_status", "moshpit_ask", "moshpit_done", "Use Read", "grep"):
+        assert word not in seen[0]
+
+
 def test_a_limited_run_loads_no_other_server_even_if_one_is_handed_to_the_adapter(tmp_path):
     sdk = FakeSDK()
     adapter = ClaudeAdapter(sdk)
