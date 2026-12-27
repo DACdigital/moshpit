@@ -52,21 +52,6 @@ export function useProjectEvents(pid: string | undefined, onEvent: (e: ProjectEv
   }, [pid, runId])
 }
 
-/** A counter that goes up on every project event, for `useAsync(..., live)`. */
-export function useEventTick(pid: string | undefined, filter?: (e: ProjectEvent) => boolean): number {
-  const [tick, setTick] = useState(0)
-  useProjectEvents(pid, (e) => { if (!filter || filter(e)) setTick((t) => t + 1) })
-  return tick
-}
-
-export function useLocal<T>(key: string, initial: T): [T, (v: T) => void] {
-  const [v, setV] = useState<T>(() => {
-    try { const s = localStorage.getItem(key); return s === null ? initial : (JSON.parse(s) as T) } catch { return initial }
-  })
-  const set = (x: T) => { setV(x); try { localStorage.setItem(key, JSON.stringify(x)) } catch { /* private mode */ } }
-  return [v, set]
-}
-
 export function useInterval(fn: () => void, ms: number) {
   const ref = useRef(fn)
   ref.current = fn
