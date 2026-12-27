@@ -6,6 +6,7 @@ import pytest
 from mcp import types
 
 from moshpit.flow import team_findings
+from moshpit.integrations import config
 from moshpit.workers.mcp import build_server, build_tools
 from tests.flow_env import GOOD_ADD, commit_in
 
@@ -108,6 +109,12 @@ ON = {"empty-file": "", "other-project": "other: {team_findings: {enabled: false
 def test_on_unless_switched_off_or_not_understood(tmp_path, text, on):
     (tmp_path / "integrations.yaml").write_text(text)
     assert team_findings.enabled(tmp_path, "demo", "backend-dev") is on
+
+
+@pytest.mark.parametrize("text", [OFF["list"], OFF["project-not-a-mapping"]], ids=["list", "project-not-a-mapping"])
+def test_the_setting_of_a_file_of_the_wrong_shape_reads_as_off(tmp_path, text):
+    (tmp_path / "integrations.yaml").write_text(text)
+    assert config.team_findings_enabled(tmp_path, "demo") is False
 
 
 def test_a_role_that_does_not_build_has_no_findings(tmp_path):
