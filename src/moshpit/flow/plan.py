@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from moshpit import audit, db
-from moshpit.flow import order
+from moshpit.flow import order, plan_scope
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import clean_error, commit_paths, restoring, snapshot
 from moshpit.privacy import scrub_data, scrub_paths
@@ -118,11 +118,13 @@ def _check_cover(iid: str, spec: str, item_tasks: list[dict]) -> None:
                         "criterion must be in the covers of exactly one task (like covers: \"1-3\")")
 
 
-def _check(plan: dict, roles: dict[str, str]) -> None:
+def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str]) -> None:
+    """`kept` items are not written again, so only their ids and `after` are read. The limit counts the items of
+    unfinished milestones."""
     ms = plan.get("milestones")
     if not isinstance(ms, list) or not ms:
         raise GateError(422, "BAD_PLAN", "plan.milestones must be a non-empty list")
-    seen_m, seen_i, n_items = set(), set(), 0
+    seen_m, seen_i, n_items, n_open = set(), set(), 0, 0
     for m in ms:
         if not isinstance(m, dict) or not ID_RE.match(str(m.get("id", ""))) or not str(m.get("name", "")).strip():
             raise GateError(422, "BAD_PLAN", "each milestone needs an id (like M1) and a name")
@@ -131,12 +133,15 @@ def _check(plan: dict, roles: dict[str, str]) -> None:
         seen_m.add(m["id"])
         for it in m.get("items") or []:
             n_items += 1
+            n_open += m["id"] not in closed
             iid = str(it.get("id", ""))
             if not ID_RE.match(iid) or not str(it.get("title", "")).strip():
                 raise GateError(422, "BAD_PLAN", f"each item needs an id (like R-1) and a title (milestone {m['id']})")
             if iid in seen_i:
                 raise GateError(422, "BAD_PLAN", f"item id {iid} is used twice")
             seen_i.add(iid)
+            if iid in kept:
+                continue
             if not CRITERIA_RE.search(str(it.get("spec", ""))):
                 raise GateError(422, "SPEC_NEEDS_CRITERIA", f"the spec of {iid} needs a numbered list of testable "
                                 "acceptance criteria (1. ..., 2. ...)")
@@ -155,14 +160,15 @@ def _check(plan: dict, roles: dict[str, str]) -> None:
                     raise GateError(422, "BAD_PLAN", f"task '{t.get('title')}' of {iid}: owns must list the files or "
                                     "folders the task creates or changes (like [app/store.py, tests/test_store.py])")
                 t["owns"] = tasks.clean_owns(owns)  # the one cleaning rule of the task API: two spellings of a path are one path
-    if not n_items or n_items > MAX_ITEMS:
-        raise GateError(422, "BAD_PLAN", f"the plan needs 1 to {MAX_ITEMS} items")
+    if not n_items or n_open > MAX_ITEMS:
+        raise GateError(422, "BAD_PLAN", f"the plan needs 1 to {MAX_ITEMS} items "
+                        "(finished milestones do not count)")
     for m in ms:
         own = {str(it.get("id")) for it in m.get("items") or []}
         _check_after(m.get("after"), seen_i, own, f"milestone {m['id']}")
         for it in m.get("items") or []:
             _check_after(it.get("after"), seen_i, {str(it["id"])}, f"item {it['id']}")
-    _check_owners(ms)
+    _check_owners(ms, kept)
 
 
 def waits_in_a_loop(ms: list[dict]) -> set[str]:
@@ -200,23 +206,26 @@ def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
     return out
 
 
-def file_clashes(ms: list[dict]) -> Iterator[tuple[str, dict, str, dict, list[str]]]:
+def file_clashes(ms: list[dict], kept: set[str] | frozenset[str] = frozenset()
+                 ) -> Iterator[tuple[str, dict, str, dict, list[str]]]:
     """(item, task, item, task, paths) for every two tasks of different items that own the same files while neither
-    item waits for the other. Tasks of one item that share files run in plan order (moshpit holds the later ones)."""
+    item waits for the other. Tasks of one item that share files run in plan order (moshpit holds the later ones).
+    Of a kept item only the open tasks count, and two kept items are not compared: the plan changes neither."""
     waits = _waits_for(ms)
-    tasks_ = [(str(it["id"]), t) for m in ms for it in m.get("items") or [] for t in it["tasks"]]
+    tasks_ = [(str(it["id"]), t) for m in ms for it in m.get("items") or [] for t in it["tasks"]
+              if str(it["id"]) not in kept or t["status"] not in ("done", "cancelled")]
     for n, (ia, ta) in enumerate(tasks_):
         for ib, tb in tasks_[n + 1:]:
-            if ia == ib or ia in waits[ib] or ib in waits[ia]:
+            if ia == ib or ia in waits[ib] or ib in waits[ia] or (ia in kept and ib in kept):
                 continue
             both = overlaps(ta.get("owns") or [], tb.get("owns") or [])
             if both:
                 yield ia, ta, ib, tb, both
 
 
-def _check_owners(ms: list[dict]) -> None:
+def _check_owners(ms: list[dict], kept: set[str] | frozenset[str] = frozenset()) -> None:
     """Tasks of different items that own the same files must be ordered with after."""
-    for ia, ta, ib, tb, both in file_clashes(ms):
+    for ia, ta, ib, tb, both in file_clashes(ms, kept):
         raise GateError(422, "OWNERS_CLASH", f"tasks '{ta['title']}' ({ia}) and '{tb['title']}' ({ib}) both own "
                         f"{', '.join(both)}, and neither item waits for the other. Give one task the files, or "
                         f"add after: [{ia}] to {ib} (foundation first)")
@@ -287,18 +296,21 @@ def _check_replaces(conn: sqlite3.Connection, pid: str, plan: dict) -> list[tupl
 
 
 def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agent_id: str | None,
-               actor_type: str = "agent", actor_id: str = "planner") -> dict:
-    """Replace roadmap.yaml, write the specs, create tasks for new (item, title) pairs and raise their spec gates."""
+               actor_type: str = "agent", actor_id: str = "planner", scope: plan_scope.Scope | None = None) -> dict:
+    """Replace roadmap.yaml, write the specs, create tasks for new (item, title) pairs and raise their spec gates.
+    Without a `scope` the plan may change everything but finished milestones."""
     pid, repo = project["id"], Path(project["repo_path"])
     roles = {r["id"]: r["status"] for r in conn.execute("SELECT id, status FROM role WHERE project_id = ?", (pid,))
              if r["status"] == "active"}
-    _check(plan, roles)
     db.begin_write(conn)  # from here the checks, the cancels and the writes are one step (then REPO_LOCK, in restoring)
+    plan, kept, closed = plan_scope.merge(conn, pid, plan, scope, item_done=item_done, norm=_norm)
+    _check(plan, roles, kept, closed)
     phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
     if phase != "build":  # a design approval a person reversed: the plan would be for a design they refused
         raise GateError(409, "WRONG_PHASE", f"the project is in phase '{phase}', not 'build': the plan is not written")
     _check_drops(conn, pid, plan)
     replaced = _check_replaces(conn, pid, plan)
+    plan_scope.check_replaced(conn, pid, [old for old, _ in replaced], scope, closed)
     doc: dict = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
     conn.execute("DELETE FROM roadmap_item WHERE project_id = ?", (pid,))
@@ -313,6 +325,14 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                          " human_done) VALUES (?,?,?,?,?,?,?,?)",
                          (pid, it["id"], m["id"], it["title"].strip(), ii, spec_rel,
                           json.dumps(it["after"]) if it.get("after") else None, 1 if it.get("human_done") else 0))
+            entry = {"id": it["id"], "title": it["title"].strip(), "spec": spec_rel,
+                     **({"after": it["after"]} if it.get("after") else {}),
+                     **({"human_done": True} if it.get("human_done") else {}),
+                     "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]]}
+                               for t in it["tasks"] if t.get("status") != "cancelled" or it["id"] not in kept]}
+            items.append(entry)
+            if it["id"] in kept:  # its spec and tasks stay as they are
+                continue
             body = scrub_paths(it["spec"].strip()) + "\n"
             files[f".moshpit/{spec_rel}"] = body  # written below, with the roadmap and their commit
             old = conn.execute("SELECT body, status, approved_commit FROM spec WHERE project_id = ? AND item_id = ?",
@@ -328,11 +348,6 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                              " ON CONFLICT(project_id, item_id) DO UPDATE SET body = excluded.body, status = 'draft',"
                              " approved_commit = NULL", (pid, it["id"], body))
                 specs_changed.append(it["id"])
-            items.append({"id": it["id"], "title": it["title"].strip(), "spec": spec_rel,
-                          **({"after": it["after"]} if it.get("after") else {}),
-                          **({"human_done": True} if it.get("human_done") else {}),
-                          "tasks": [{"title": t["title"].strip(), "owns": [_norm(x) for x in t["owns"]]}
-                                    for t in it["tasks"]]})
             for t in it["tasks"]:
                 role = t.get("role") or DEFAULT_ROLE
                 title = t["title"].strip()
