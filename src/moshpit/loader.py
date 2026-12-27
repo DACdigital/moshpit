@@ -466,6 +466,18 @@ def role_from_text(name: str, text: str) -> RoleDef:
     return role
 
 
+def agent_from_text(name: str, text: str) -> AgentDef:
+    """An agent file from a text, checked as `load_definition` checks it. Raises LoadError."""
+    meta, prompt = _front_matter(name, text)
+    problems: list[str] = []
+    agent = _parse(AgentDef, name, {**meta, "prompt_additions": prompt}, problems)
+    if agent and agent.id != Path(name).stem:
+        problems.append(f"{name}: id '{agent.id}' must match the file name")
+    if problems or agent is None:
+        raise LoadError(problems)
+    return agent
+
+
 def _fmt(name: str, e: ValidationError) -> list[str]:
     return [f"{name}: {'.'.join(str(p) for p in err['loc']) or '(root)'}: {err['msg']}" for err in e.errors()]
 
