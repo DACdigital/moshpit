@@ -13,6 +13,7 @@ def test_changed_sections_are_named_all_or_only_the_ones_asked_for(tmp_path):
     write(tmp_path, "brief", {"goal": "One search.", "scope": "Wiki."})
     seen = discovery.fingerprint(tmp_path)
     assert discovery.changed_since(tmp_path, seen) == []
+    assert {len(h) for h in seen.values()} == {64}  # the whole digest: a short one can be matched on purpose
 
     write(tmp_path, "brief", {"goal": "Two searches.", "scope": "Wiki and mail."})
 
