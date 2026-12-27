@@ -203,6 +203,10 @@ def test_a_recorded_gap_is_cut_out_as_far_as_it_overlaps_the_run(gap, left):
     assert recorded(1000, [end_turn(1000)], [gap]) == {"thinking": left}
 
 
+def test_a_recorded_gap_after_the_run_does_not_make_its_turn_not_known():
+    assert recorded(1800, [end_turn(1800)], [(5000, 6000)]) == {"thinking": 1800}
+
+
 def test_a_turn_that_is_quiet_only_because_of_a_recorded_gap_stays_a_turn():
     assert recorded(9100, [end_turn(9100)], [(50, 9050)]) == {"thinking": 100}
 
