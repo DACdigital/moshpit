@@ -4325,11 +4325,37 @@ class FlowService:
                 await asyncio.sleep(self.poll_s)
 
     def decisions_view(self, c, pid: str, repo) -> list[dict]:
-        """The decisions; the ones of a proposal whose replan is running say so in `replan` (the proposal id)."""
+        """The decisions; the ones of a proposal whose replan is running say so in `replan` (the proposal id). One the
+        lead had to hear of says in `followup` what came of it."""
         st = self.replan_state(c, pid)
         running = st["proposal"] if st else None
-        return [{**d, "replan": running} if running and d.get("approval_id") == running else d
-                for d in po.list_decisions(repo)]
+        out = []
+        for d in po.list_decisions(repo):
+            if running and d.get("approval_id") == running:
+                d = {**d, "replan": running}
+            if not d["replaced_by"] and (line := self._followup(c, pid, d)):
+                d = {**d, "followup": line}
+            out.append(d)
+        return out
+
+    def _followup(self, c, pid: str, d: dict) -> str | None:
+        """What the lead did with a person's late or replaced answer, from the audit rows. None: nothing was due for
+        this decision, or no lead has it yet."""
+        def rows(action: str, after: int = 0) -> list[dict]:
+            return [{"id": r["id"], **json.loads(r["detail"])} for r in c.execute(
+                "SELECT id, detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ? AND id > ?"
+                " ORDER BY id", (pid, d["approval_id"], action, after))]
+
+        due = [r for r in rows(LATE_DUE) if r["decision"] == d["id"]]
+        if not due:
+            return None
+        sections = dict.fromkeys(r["section"] for r in rows("amended brief", due[0]["id"]))
+        did = [f"Brief changed: {', '.join(s.capitalize() for s in sections)}."] if sections else []
+        if any(r["decision"] == d["id"] for r in rows(replan.ASKED)):
+            did.append("The planner was asked to change the plan.")
+        if not did and all(r["decision"] != d["id"] for r in rows(LATE_TOLD)):
+            return None
+        return " ".join(["The lead was told.", *(did or ["The lead has changed nothing so far."])])
 
     def inbox(self, c, pid: str) -> dict:
         p = self.project(c, pid)

@@ -6,7 +6,7 @@ from functools import partial
 import pytest
 from claude_agent_sdk import ResultMessage
 
-from moshpit import stops
+from moshpit import audit, stops
 from moshpit.marks import PERSON_MARK
 from tests.decide_failures import refuse_commit_of
 from tests.fakes import init_msg, rate_limit_msg, result_msg
@@ -554,3 +554,55 @@ def test_a_replaced_answer_that_cannot_be_read_is_not_told_as_the_old_one(build)
     told(f, 1)
     text = notices(f)[0] if notices(f) else notices_of_replaced(f)[0]
     assert "moshpit cannot read the new answer" in text and "8080" not in text
+
+
+# ---- the line under the answer: what came of it ----
+
+
+def line(f, n=0):
+    """The follow-up line of the n-th newest decision."""
+    return f.get("/decisions").json()["items"][n].get("followup")
+
+
+def test_the_line_says_the_lead_was_told_and_has_changed_nothing(build):
+    f = build
+    answered(f, answer="Port 8080")
+    settled(f)
+    assert line(f) is None  # nobody has it yet
+    lead_up(f)
+    told_once(f)
+    assert line(f) == "The lead was told. The lead has changed nothing so far."
+
+
+def test_an_answer_equal_to_the_suggestion_has_no_line(build):
+    f = build
+    lead_up(f)
+    answered(f, answer="80")
+    settled(f)
+    assert line(f) is None
+
+
+@pytest.mark.parametrize("action, detail, said", [
+    ("amended brief", lambda did: {"section": "Scope"}, "Brief changed: Scope."),
+    ("asked for a replan", lambda did: {"decision": did}, "The planner was asked to change the plan."),
+], ids=["brief", "plan"])
+def test_the_line_says_what_the_lead_did(build, action, detail, said):
+    f = build
+    lead_up(f)
+    q = answered(f, answer="Port 8080")
+    told_once(f)
+    did = f.get("/decisions").json()["items"][0]["id"]
+    with f.c.app.state.flow.conn() as c:  # the row the tool writes
+        audit.record(c, "demo", action, "approval", q["id"], detail(did), actor_type="agent", actor_id="A-01")
+        c.commit()
+    assert line(f) == f"The lead was told. {said}"
+
+
+def test_a_replaced_answer_has_no_line_and_the_new_one_starts_again(build):
+    f = build
+    lead_up(f)
+    answered(f, answer="Port 8080")
+    told(f, 1)
+    replace_answer(f, "Port 9090")
+    told(f, 2)
+    assert line(f, 0) == "The lead was told. The lead has changed nothing so far." and line(f, 1) is None
