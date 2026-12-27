@@ -836,3 +836,30 @@ def test_the_answer_before_cannot_carry_the_persons_mark(build):
     f.until(lambda: notices_of_replaced(f), "the lead is told")
     text = notices_of_replaced(f)[0]
     assert "Port 8080" in text and text.count(PERSON_MARK) == 1  # the new answer's own
+
+
+def test_a_change_made_for_the_answer_before_is_not_shown_under_the_new_one(build):
+    f = build
+    lead_up(f)
+    q = answered(f, answer="Port 8080")
+    told(f, 1)
+    with f.c.app.state.flow.conn() as c:
+        audit.record(c, "demo", "amended brief", "approval", q["id"], {"section": "Scope"}, actor_type="agent",
+                     actor_id="A-01")
+        c.commit()
+    replace_answer(f, "Port 9090")
+    told(f, 2)
+    assert line(f) == "The lead was told. The lead has changed nothing so far."
+
+
+def test_a_decision_that_nothing_was_due_for_has_no_line_of_the_one_before(build):
+    f = build
+    lead_up(f)
+    answered(f, answer="Port 8080")
+    told_once(f)
+    with f.c.app.state.flow.conn() as c:  # replaced without a new notice
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        old = po.get(project["repo_path"], f.get("/decisions").json()["items"][0]["id"])
+        po.add(c, project, old["question"], "Port 9090", by="human", approval_id=old["approval_id"], replaces=old["id"])
+        c.commit()
+    assert line(f) is None
