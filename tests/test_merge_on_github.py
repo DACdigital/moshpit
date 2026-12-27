@@ -7,7 +7,7 @@ from moshpit import stops
 from moshpit.flow import forge_flow
 from tests.flow_env import noop
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
-from tests.test_open_pr import OFF, p  # noqa: F401  (p is a fixture)
+from tests.test_open_pr import FORGE, OFF, configure, p  # noqa: F401  (p is a fixture)
 from tests.test_pr_ready import app, at_gate, gate, readies  # noqa: F401  (app is a fixture)
 from tests.test_push_caller import forge, needs_sandbox  # noqa: F401  (forge is a fixture)
 from tests.test_push_task import w  # noqa: F401  (fixture)
@@ -48,6 +48,7 @@ NOT_REWORK = {
     "still at the gate": lambda p: p.sql("UPDATE task SET status = 'review'"),
     "never readied": lambda p: p.sql("UPDATE task SET forge_state = 'pr_open'"),
     "no pull request": lambda p: p.sql("UPDATE task SET pr_number = NULL"),
+    "not approved for the forge": lambda p: configure(p.data, "p", p.key, forge={**FORGE, "approved": None}),
     **{k: OFF[k] for k in ("supervised", "push switched off", "gitlab")},
 }
 
@@ -97,3 +98,29 @@ def test_a_stop_during_the_way_back_to_draft_is_quiet(app, caplog):  # noqa: F81
         c.commit()
     app.f.c.portal.call(app.flow.draft_again, "demo", tid)
     assert undone(app.gh) == 0 and app.state(tid) == "pr_open"
+
+
+@needs_sandbox
+def test_rework_that_starts_while_the_ready_call_runs_is_taken_back_after_it(app):  # noqa: F811
+    app.flow.merge_on_github = True
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.idle()
+
+    def write(sql):
+        with app.flow.conn() as c:
+            c.execute(sql)
+            c.commit()
+
+    def start():
+        with app.flow.conn() as c:
+            app.flow.builder_starts(c, app.flow.project(c, "demo"), tid)
+            c.commit()
+    write("UPDATE task SET status = 'building', forge_state = 'pr_open'")  # the call has not stored its end yet
+    lock = app.flow._push_locks["demo"]
+    app.f.c.portal.call(lock.acquire)  # the ready call holds it
+    app.f.c.portal.call(start)
+    write("UPDATE task SET forge_state = 'pr_ready'")
+    app.f.c.portal.call(lock.release)
+    app.idle()
+    assert undone(app.gh) == 1 and app.state(tid) == "pr_open"
