@@ -341,8 +341,10 @@ async def post_move(pid: str, body: Move, request: Request, c: sqlite3.Connectio
     """A person moves a task in the one order (flow.order_move)."""
     await run_in_threadpool(_proj, request, c, pid)
     async with _project_lock(pid):
-        return await run_in_threadpool(order_move.move, c, pid, body.task, body.before, version=body.version,
-                                       both=body.both, reason=body.reason, actor_id=request.app.state.actor)
+        out = await run_in_threadpool(order_move.move, c, pid, body.task, body.before, version=body.version,
+                                      both=body.both, reason=body.reason, actor_id=request.app.state.actor)
+    request.app.state.bus.publish({"kind": "roadmap", "project_id": pid})  # other open pages load the new order
+    return out
 
 
 @router.get("/roadmap/order")

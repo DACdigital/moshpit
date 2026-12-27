@@ -1,0 +1,138 @@
+"""The order page: one order for all open tasks; a person moves a task and cannot put it above one it waits for.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+from pathlib import Path
+
+import pytest
+
+from moshpit import db
+from moshpit.flow import order_move
+from tests.test_task_order_move import planned, tid, titles  # noqa: F401  (planned is a fixture)
+from tests.test_ui_next_actor import browser  # noqa: F401  (the browser fixture)
+from tests.ui_server import serve
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+
+
+@pytest.fixture
+def site(planned):  # noqa: F811
+    """(flow, db path, open(width) -> the order page)."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    from moshpit.api import create_app
+
+    with planned.c.app.state.flow.conn() as c:
+        path = c.execute("PRAGMA database_list").fetchone()["file"]
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        yield planned, path, f"{base}/#/p/demo/roadmap/order"
+
+
+@pytest.fixture
+def page(browser):  # noqa: F811
+    p = browser.new_page()
+    yield p
+    p.close()
+
+
+def rows(page):
+    return page.locator("ol.order > li")
+
+
+def shows(page, *names):
+    """Waits until the rows stand in this order."""
+    page.wait_for_function("(want) => JSON.stringify([...document.querySelectorAll('ol.order .o-title')]"
+                           ".map((e) => e.textContent)) === JSON.stringify(want)", arg=list(names))
+
+
+def click(page, name):
+    page.get_by_role("button", name=name, exact=True).click()
+
+
+def test_the_rows_say_why_a_task_cannot_start(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    add = rows(page).nth(1)
+    add.get_by_text(f"waits for {tid(f, 'runbook')}").wait_for()
+    add.get_by_text("waiting", exact=True).wait_for()
+
+
+def test_an_arrow_moves_a_task_and_the_order_stays_after_a_reload(site, page):
+    f, _, url = site
+    page.goto(url)
+    click(page, f"Move {tid(f, 'page')} up")
+    shows(page, "runbook", "add", "page", "hint", "index")
+    page.get_by_role("status").get_by_text(f"{tid(f, 'page')} is now at place 3.").wait_for()
+    page.reload()
+    shows(page, "runbook", "add", "page", "hint", "index")
+    assert titles(f) == ["runbook", "add", "page", "hint", "index"]
+
+
+def test_a_move_above_what_it_waits_for_asks_to_move_both(site, page):
+    f, _, url = site
+    page.goto(url)
+    click(page, f"Move {tid(f, 'add')} up")
+    ask = page.get_by_role("alertdialog", name="Move both")
+    ask.get_by_text(f"{tid(f, 'add')} cannot stand above {tid(f, 'runbook')}, which it waits for.").wait_for()
+    click(page, "Cancel")
+    ask.wait_for(state="detached")
+    assert titles(f) == ["runbook", "add", "hint", "page", "index"]
+
+    click(page, f"Place 2 of {tid(f, 'add')}: move to another place")
+    page.get_by_role("spinbutton").fill("5")
+    click(page, "Move")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.get_by_text("Move both down, to places 4 and 5?").wait_for()
+    ask.get_by_label("Why (optional)").fill("later is fine")
+    click(page, "Move both")
+    shows(page, "runbook", "page", "index", "add", "hint")
+    assert "later is fine" in f.sql("SELECT detail FROM audit_event WHERE action = 'moved task'")[0]["detail"]
+
+
+def test_move_to_a_place_by_tapping_its_number(site, page):
+    f, _, url = site
+    page.goto(url)
+    click(page, f"Place 4 of {tid(f, 'page')}: move to another place")
+    page.get_by_role("spinbutton").fill("1")
+    click(page, "Move")
+    shows(page, "page", "runbook", "add", "hint", "index")
+
+
+def test_a_move_after_somebody_elses_move_is_not_made(site, page):
+    f, path, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    conn = db.connect(path)  # not through the server: the page hears nothing of it
+    order_move.move(conn, "demo", tid(f, "page"), tid(f, "runbook"), version=0, both=False, reason="", actor_id="ola")
+    conn.close()
+    click(page, f"Move {tid(f, 'page')} up")
+    note = page.get_by_role("status")
+    note.get_by_text("Somebody else moved a task.").wait_for()
+    note.get_by_text(f"ola moved {tid(f, 'page')}").wait_for()
+    shows(page, "page", "runbook", "add", "hint", "index")
+
+
+def test_no_open_tasks_says_so(site, page):
+    f, path, url = site
+    conn = db.connect(path)
+    conn.execute("UPDATE task SET status = 'done'")
+    conn.commit()
+    conn.close()
+    page.goto(url)
+    page.get_by_text("No open tasks").wait_for()
+
+
+def test_the_page_fits_a_phone_and_the_two_views_are_linked(site, page):
+    _, _, url = site
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+    for button in page.locator("ol.order button").all():
+        box = button.bounding_box()
+        assert box["height"] >= 44 and box["width"] >= 34, box
+    page.get_by_role("link", name="Timeline").click()
+    page.get_by_role("heading", name="Proof").wait_for()
+    page.get_by_role("link", name="Order").click()
+    shows(page, "runbook", "add", "hint", "page", "index")
