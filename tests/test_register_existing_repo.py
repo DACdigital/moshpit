@@ -301,3 +301,15 @@ def test_a_definition_with_another_id_than_the_typed_name_registers_under_its_ow
     assert r.status_code == 201, r.text
     assert r.json()["id"] == "shop" and len(r.json()["sources"]["added"]) == 1 and not r.json()["sources"]["failed"]
     assert "name = shop-po" in (old / ".git" / "config").read_text()
+
+
+def test_a_committed_gitignore_edited_to_the_default_text_is_not_committed(client, old, tmp_path):
+    write_template(init_repo(tmp_path.parent / f"{tmp_path.name}-default"), "Other", "other")
+    default = (tmp_path.parent / f"{tmp_path.name}-default" / ".gitignore").read_text()
+    (old / ".gitignore").write_text("secrets.txt\n")
+    run_git(old, "add", ".gitignore")
+    run_git(old, "commit", "-q", "-m", "ignore")
+    (old / ".gitignore").write_text(default)
+    head = run_git(old, "rev-parse", "HEAD")
+    assert register(client, old).status_code == 201
+    assert ".gitignore" not in committed(old, head)
