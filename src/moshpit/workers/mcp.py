@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from moshpit import appraisal_writer
 from moshpit.flow.evidence import EXAMPLE as EVIDENCE_EXAMPLE
 from moshpit.flow.evidence import RESULTS
 from moshpit.flow.team_findings import EXAMPLE
@@ -99,6 +100,7 @@ class RunTools(Protocol):
     async def html_text(self, path: str) -> str: ...
     async def add_dependency(self, package: str, version: str, reason: str, dev: bool) -> str: ...
     async def ask_batch(self, questions: Any) -> str: ...
+    async def review_write(self, report: Any) -> str: ...
 
 
 def _text(text: str, is_error: bool = False) -> dict[str, Any]:
@@ -124,10 +126,12 @@ NO_PO = ("fetcher",)  # roles that never ask the PO
 NO_PROMPT = ("fetcher",)  # reads pages anybody can write: a page must not suggest a prompt change
 ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dependency", *LEAD_TOOLS, "brief_update", "architecture_update", "estimate_write",
              "roadmap_draft_write", "discovery_ready", "challenge_write", "feasibility_write", "design_write", "plan_write", "scenarios_write", "review_report",
-             "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch"]
+             "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch", "review_write"]
 
 
 def tool_names(lead: bool, role_id: str | None = None) -> list[str]:
+    if role_id == appraisal_writer.ROLE:
+        return [appraisal_writer.REPORT_TOOL]
     names = ["status", "ask"] + ([] if role_id in NO_PO else ["ask_po"]) + ["handoff", "done", "html_text"] + (LEAD_TOOLS if lead else [])
     return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", [])
             + ([] if role_id in NO_PROMPT else ["propose_prompt"]) + ([] if role_id in NO_PO else ["ask_batch"])]
@@ -145,6 +149,14 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return _text(await fn(*args))
         except Exception as e:  # a failing tool must not kill the session
             return _text(f"{type(e).__name__}: {agent_error(e)}", is_error=True)
+
+    if role_id == appraisal_writer.ROLE:  # alone, also for a lead: see appraisal_writer
+        @tool(appraisal_writer.REPORT_TOOL, "Review writer only: write the review. It is your whole job.",
+              {"type": "object", "properties": {"report": {"type": "object"}}, "required": ["report"]})
+        async def review_write(args):
+            return await guarded(tools.review_write, args.get("report"))
+
+        return [review_write]
 
     @tool("moshpit_status", "Report a short progress note. Shown as your current step.",
           {"text": str})
@@ -246,7 +258,12 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
             return await guarded(tools.escalate, args["approval_id"], args["recommendation"])
 
         @tool("moshpit_propose_role",
-              "Lead only: propose a new or changed role. Raises the role gate.",
+              "Lead only: propose a new role, or new fields of an existing one. Nothing changes until the role gate "
+              "approves. role has id, purpose and prompt (the text of the role), and as needed name, label, model, mode "
+              "(plan or build), tools {allow, deny}, mcp_servers, budget {usd_per_task, max_turns}, rule_sets, context. "
+              "A role waits for a person when it gets more than yours or than it has now (a tool, an MCP server, build "
+              "mode, a higher or missing limit, a dropped deny rule or rule set), when it changes the model or worker type "
+              "of an existing role, or when it has the id of the lead role or of a role moshpit ships.",
               {"type": "object", "properties": {"role": {"type": "object"}}, "required": ["role"]})
         async def propose_role(args):
             return await guarded(tools.propose_role, args["role"])
