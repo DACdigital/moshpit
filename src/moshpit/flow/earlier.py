@@ -24,25 +24,22 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git,
     out: dict = {"broke": [], "red": [], "not_run": [], "on_main": [], "seconds": {}, "log_tail": ""}
     deadline = time.monotonic() + limit
 
-    def at(commit: str, spec: dict) -> dict | None:
-        """The run of one item on `commit` in a tree without anything an earlier command changed or left. None: the
-        time is used up."""
-        left = deadline - time.monotonic()
-        if left < 1:
-            return None
+    def at(commit: str, spec: dict) -> dict:
+        """The run of one item on `commit` in a tree without anything an earlier command changed or left. When the time
+        is used up, the runner stops it at once (no exit code)."""
         for args in (("reset", "-q", "--hard", commit), ("clean", "-qffd"), ("clean", "-qffdx", "--", "tests")):
             r = git(*args, cwd=tree)
             if r.returncode != 0:
                 raise _Tree(r.stdout + r.stderr)
         return acceptance.run(project, spec, tree, data_dir, task_id=task_id, commit=commit,
-                              timeout=int(min(timeout, left)))
+                              timeout=max(0, int(min(timeout, deadline - time.monotonic()))))
 
     try:
         for spec in specs:
             item, began = spec["item"], time.monotonic()
             titles = {s["id"]: s.get("title", "") for s in spec["scenarios"]}
             a = at(alone, spec)
-            if a is None or a["exit_code"] is None:  # the time limit or no sandbox: nothing is known about the branch
+            if a["exit_code"] is None:  # the time limit or no sandbox: nothing is known about the branch
                 out["not_run"].append({"item": item, "scenarios": [
                     {"id": i, "title": t, "outcome": "not-run", "message": "the time limit or the sandbox stopped it"}
                     for i, t in titles.items()]})
@@ -52,7 +49,7 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git,
                     before = _on_main.get(key)
                 if before is None:
                     m = at(main, spec)
-                    if m is not None and m["exit_code"] is not None:
+                    if m["exit_code"] is not None:
                         out["on_main"].append(item)
                         before = {s["id"]: s["outcome"] for s in m["scenarios"]} | {"": "pass" if m["ok"] else "fail"}
                         with _kept_guard:

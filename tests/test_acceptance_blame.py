@@ -1,6 +1,8 @@
 """Who a failing scenario of an earlier item belongs to: the branch when main passes it, nobody's branch when main
 fails it too or it could not run. R-0 is built and tested on main, R-1 is being built."""
 
+from pathlib import Path
+
 import pytest
 
 from moshpit import audit, gitsafe
@@ -9,9 +11,9 @@ from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import set_command
 from tests.conftest import run_git
-from tests.flow_env import builder, commit_in
+from tests.flow_env import builder, commit_in, noop
 from tests.test_acceptance import to_scenario_gate, waive
-from tests.test_acceptance_earlier import BREAKS, KEEPS, R0_TESTS, merge_r1, two_items  # noqa: F401 - the fixture
+from tests.test_acceptance_earlier import BREAKS, KEEPS, R0_TESTS, R1_TESTS, merge_r1, two_items  # noqa: F401 - the fixture
 
 # main already sums absolute values: R-0 S1 is red there
 RED_MAIN = "def add(a, b):\n    return abs(a) + abs(b)\n"
@@ -101,7 +103,12 @@ def test_a_builder_that_breaks_the_same_earlier_scenario_three_times_is_stopped(
         commit_in(client.options.cwd, {"add.py": BREAKS + f"# try {len(turns)}\n"})
         await tools.done("implemented", [])
 
-    f.script.on["backend-dev"] = builds_it_wrong
+    told = []
+
+    async def lead(client, text, tools):
+        told.append(text)
+
+    f.script.on.update({"backend-dev": builds_it_wrong, "lead": lead})
     f.ok(f.decide(to_scenario_gate(f)["id"]))
     for tid in ("T-2", "T-1"):
         f.ok(f.post(f"/tasks/{tid}/assign"), 201)
@@ -111,6 +118,8 @@ def test_a_builder_that_breaks_the_same_earlier_scenario_three_times_is_stopped(
     [cause] = [r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE object_id = 'T-1' AND action ="
                                           " 'merge request failed'")]
     assert "R-0 S1" in cause and "ask a person" in cause and "moshpit_tests_send_back" not in cause
+    said = f.until(lambda: [t for t in told if "T-1 is stuck" in t], "the lead to be told")
+    assert "ask a person" in said[0] and "moshpit_tests_send_back" not in said[0]
 
 
 # a program named pytest, as far as moshpit can tell: it runs the test functions of the folder and writes JUnit results
@@ -200,3 +209,37 @@ def test_three_checks_that_broke_the_same_scenario(conn, repo, between, again):
                 audit.record(conn, "demo", action, "task", "T-1", {}, actor_type=actor)
         audit.record(conn, "demo", "merge check failed", "task", "T-1", broke, actor_type="moshpit")
     assert retry.broke_earlier(conn, "demo", "T-1") == again
+
+
+def test_a_main_that_was_red_is_run_again(two_items):  # noqa: F811
+    f = two_items
+    red_on_main(f)
+    merge_r1(f, RED_MAIN + "# R-1\n")
+    f.post("/tasks/T-1/merge-request")
+    assert runs(f, "on_main") == [["R-0"], ["R-0"]]
+
+
+@pytest.mark.parametrize("two_items", [{"auto_merge_request": True}], indirect=True)
+def test_a_test_task_whose_branch_breaks_an_earlier_item_gets_it_back(two_items):  # noqa: F811
+    f = two_items
+
+    async def writes_a_fix_beside_its_tests(client, text, tools):
+        if text.startswith("Task"):
+            (Path(client.options.cwd) / "tests" / "acceptance" / "R-1").mkdir(parents=True, exist_ok=True)
+            commit_in(client.options.cwd, {"tests/acceptance/R-1/test_add.py": R1_TESTS, "fix.py": BREAKS})
+            await tools.done("wrote the tests", [])
+
+    f.script.on["test-agent"] = writes_a_fix_beside_its_tests
+    f.script.on["backend-dev"] = builder({"add.py": KEEPS + "try:\n    from fix import add\nexcept ImportError:\n    pass\n"})
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    for tid in ("T-2", "T-1"):
+        f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+        f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"review of {tid}")
+    [gate] = f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == "T-1"], "the merge gate of T-1")
+    f.script.on["test-agent"] = noop
+    f.ok(f.decide(gate["id"]))
+    f.wait_task("T-1", "done")
+    f.c.portal.call(f.c.app.state.flow.acceptance_step, "demo")  # the pass asks for the merge of the tests
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-2' AND action = ?", retry.TESTS_BACK),
+            "the tests to go back")
+    assert f.task("T-2")["status"] == "building"
