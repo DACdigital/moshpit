@@ -118,6 +118,16 @@ def test_on_a_refused_computer_no_setup_runs_and_nothing_is_written(tmp_path, re
     assert NO_KERNEL in claude.sandbox_status()["notes"]
 
 
+def test_the_shared_network_of_a_mobile_check_gets_no_resolver(tmp_path):
+    fds: list[int] = []
+    try:
+        argv = sandbox.build_bwrap(["true"], cwd=tmp_path, kind="mobile", fds=fds, own_network=False)
+    finally:
+        for fd in fds:
+            os.close(fd)
+    assert "/etc/resolv.conf" not in argv
+
+
 def test_package_installs_still_have_no_network(tmp_path):
     r = sandbox.run_project_command(["touch", "ran.txt"], kind="deps", cwd=tmp_path, timeout=20, network="user")
     assert r.limit == "unavailable" and r.reason == sandbox.NO_NETWORK
