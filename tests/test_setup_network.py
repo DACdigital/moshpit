@@ -5,11 +5,12 @@ import ast
 import json
 import os
 import socket
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from moshpit import sandbox, setup_guard
+from moshpit import privacy, sandbox, setup_guard
 from moshpit.cli import main
 from moshpit.workers import claude
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -154,3 +155,45 @@ def test_only_the_sandbox_command_line_starts_the_rule():
         used[rel] = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                      and isinstance(n.value, ast.Name) and n.value.id == "setup_guard"}
     assert used == {"sandbox.py": {"refusal", "__file__"}, "workers/claude.py": {"refusal"}}
+
+
+def fake_setup(monkeypatch, *codes):
+    """Setup commands that end with `codes` in turn and print a FAKE line."""
+    left = iter(codes)
+    monkeypatch.setattr(sandbox, "setup_refusal", lambda: None)
+    monkeypatch.setattr(sandbox, "run_project_command",
+                        lambda cmd, **kw: sandbox.RunResult(next(left), stderr="FAKE private line"))
+
+
+@pytest.mark.parametrize("cleaner", [privacy.agent_text, privacy.short_reason])
+def test_an_agent_reads_no_output_of_a_failed_setup(repo, tmp_path, monkeypatch, cleaner):
+    fake_setup(monkeypatch, 2)
+    with pytest.raises(WorktreeError) as failed:
+        WorktreeManager(str(repo), str(tmp_path / "wt"), "main", "true").create("T-1")
+    assert "FAKE private line" in str(failed.value)  # the person reads it
+    said = cleaner(str(failed.value))
+    assert "FAKE" not in said and "setup command failed (2" in said
+
+
+def test_a_failed_setup_leaves_nothing_that_blocks_the_next_try(repo, tmp_path, monkeypatch):
+    fake_setup(monkeypatch, 1, 0)
+    folders = WorktreeManager(str(repo), str(tmp_path / "wt"), "main", "true")
+    with pytest.raises(WorktreeError, match="setup command failed"):
+        folders.create("T-1")
+    assert not (tmp_path / "wt" / "T-1").exists()
+    assert folders.create("T-1").path.is_dir()
+
+
+def test_a_folder_that_cannot_be_removed_is_said_with_the_first_error(repo, tmp_path, monkeypatch):
+    folders = WorktreeManager(str(repo), str(tmp_path / "wt"), "main", "true")
+
+    def locked(cmd, **kw):
+        subprocess.run(["git", "-C", str(repo), "worktree", "lock", str(kw["cwd"])], check=True)
+        return sandbox.RunResult(1, stderr="FAKE private line")
+
+    monkeypatch.setattr(sandbox, "setup_refusal", lambda: None)
+    monkeypatch.setattr(sandbox, "run_project_command", locked)
+    with pytest.raises(WorktreeError) as failed:
+        folders.create("T-1")
+    said = str(failed.value)
+    assert said.startswith("setup command failed (1") and "could not be removed" in said
