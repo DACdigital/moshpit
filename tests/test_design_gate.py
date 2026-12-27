@@ -101,6 +101,25 @@ def test_a_rejected_version_and_a_new_version_can_be_written(flow):
     assert screen(f, 2) == CHANGED
 
 
+def test_a_change_request_withdraws_the_card_of_the_old_version(flow):
+    """Both buttons of the design page send this request. A card left open would accept the old version while the
+    designer draws the next one, and would keep the next one from being raised."""
+    f = flow
+    old = raise_design_gate(f)
+    assert f.post("/design/request-changes", {}).json()["error"]["code"] == "NO_FEEDBACK"
+    assert [a["id"] for a in f.approvals("phase")] == [old]  # a refused request keeps the card
+    f.ok(f.post("/design/request-changes", {"note": "bigger"}), 201)
+    card = next(a for a in f.approvals("phase", status="withdrawn") if a["id"] == old)
+    assert card["decider_kind"] == "human" and "v2" in card["decision_note"], card
+    assert f.phase()["design"] == "active"
+    assert f.decide(old).json()["error"]["code"] == "APPROVAL_NOT_OPEN"
+    design_now = f.get("/design").json()
+    assert design_now["accepted"] is None and design_now["current"] == 2 and f.phase()["build"] == "pending"
+    new = f.until(lambda: f.post("/design/approve").json().get("approval"), "v2 gate")
+    f.ok(f.decide(new["id"]))
+    assert f.get("/design").json()["accepted"] == 2
+
+
 def test_a_gate_raised_while_a_screen_is_written_first_closes_the_version(flow):
     """Somebody else holds the write lock and raises the gate: the writer waits, then sees it."""
     f = flow

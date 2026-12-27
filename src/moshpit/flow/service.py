@@ -1516,6 +1516,7 @@ class FlowService:
             open_c = design.list_comments(c, pid, cur, "open")
             if not open_c and not (note or "").strip():
                 raise GateError(422, "NO_FEEDBACK", "pin at least one open comment or give a note")
+            self._withdraw_design_cards(c, pid, cur + 1)  # before the copy: no old card can be approved meanwhile
             new = await asyncio.to_thread(self._next_version, pid)
             feedback = design.feedback_text(open_c, note)
             text = (f"The human asks for changes to v{cur}. Version v{new} is a copy of it; change the screens with "
@@ -1543,6 +1544,13 @@ class FlowService:
             raise GateError(409, "TURN_RUNNING", "the designer is still working; try again in a moment")
         self._note_design_start(pid)
         return {"version": new, "run_id": run_id, "comments_sent": len(open_c)}
+
+    def _withdraw_design_cards(self, c, pid: str, new: int) -> None:
+        """A person asked for changes: an open Design card shows screens that are about to be replaced."""
+        for a in c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open' AND"
+                           " json_extract(payload, '$.phase_id') = 'design'", (pid,)).fetchall():
+            approvals.decide(c, self.bus, pid, a["id"], "withdraw", decider_kind="human", decider_id=self.actor,
+                             note=f"changes were asked for: v{new} replaces this version")
 
     def _next_version(self, pid: str, *, by_moshpit: bool = False) -> int:
         with self.conn() as c:
