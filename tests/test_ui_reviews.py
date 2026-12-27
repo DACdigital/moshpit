@@ -344,12 +344,16 @@ def test_a_change_of_model_can_only_be_rejected(page, server):
 def test_a_refused_decision_says_why_and_shows_how_it_stands(page, server):
     url, path = server
     aid = propose(path)
+
+    def decided_meanwhile(route):  # somebody else is first: not before the click, or a re-read takes the button away
+        c = db.connect(path)
+        c.execute("UPDATE appraisal_proposal SET state = 'rejected' WHERE appraisal_id = ?", (aid,))
+        c.commit()
+        c.close()
+        route.continue_()
+
+    page.route("**/proposals/**", decided_meanwhile)
     page.goto(f"{url}/reviews/{aid}")
-    button(page, "Accept").wait_for()
-    c = db.connect(path)  # somebody else decided meanwhile
-    c.execute("UPDATE appraisal_proposal SET state = 'rejected' WHERE appraisal_id = ?", (aid,))
-    c.commit()
-    c.close()
     button(page, "Accept").click()
     page.get_by_role("alert").filter(has_text="This proposal is already rejected.").wait_for()
     page.get_by_text("rejected", exact=True).wait_for()
