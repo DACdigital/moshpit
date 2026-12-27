@@ -997,8 +997,7 @@ def _npm_links(root: str, modules: str, closed: Sequence[Path]) -> str | None:
         for d in (root, folder):
             with contextlib.suppress(FileExistsError):
                 os.mkdir(d, 0o700)
-            mode = os.lstat(d).st_mode
-            if not stat.S_ISDIR(mode) or stat.S_IMODE(mode) != 0o700:
+            if os.lstat(d).st_mode != stat.S_IFDIR | 0o700:  # a real folder, for this user alone
                 return None
         for name in ("npm", "npx"):
             new = os.path.join(folder, f".{name}.{uuid.uuid4().hex}")  # renamed over an old link in one step

@@ -175,11 +175,13 @@ def test_a_plain_node_folder_with_a_linked_library_lists_nothing(home, monkeypat
 
 @pytest.mark.parametrize("there", [None, "an earlier start", "an old link", "a link for the folder",
                                    "a file for the folder", "a folder others can open", "no modules open",
-                                   "a place the run cannot read"])
+                                   "a place the run cannot read", "no place for the folder"])
 def test_the_npm_links_of_a_run_are_made_in_a_folder_of_moshpit(home, tmp_path, there):
     node = str(tool(home / "node" / "bin" / "node", "x"))
     modules, root, elsewhere = str(home / "node" / "lib" / "node_modules"), tmp_path / "links", tmp_path / "elsewhere"
-    elsewhere.mkdir()
+    elsewhere.mkdir(mode=0o700)
+    if there == "no place for the folder":
+        root = tmp_path / "missing" / "links"
 
     def start():
         listed = [node] if there == "no modules open" else [node, modules]
