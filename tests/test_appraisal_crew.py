@@ -151,6 +151,16 @@ def test_a_writer_file_that_is_not_committed_is_not_loaded(build, name):  # noqa
     assert live(f, "SELECT id FROM agent WHERE role_id = 'appraiser'") is None
 
 
+def test_a_role_file_that_is_not_committed_stops_before_an_agent_is_committed(build):  # noqa: F811
+    f = build
+    (f.repo / ".moshpit" / "roles" / "appraiser.md").write_text("---\nid: appraiser\nname: R\nlabel: R\n"
+        "avatar_family: {base: ticket, color: magenta, glyph: pen, prop: notebook}\nmodel: opus\npurpose: p\n---\n")
+    at_head = head(f)
+    with pytest.raises(GateError) as e:
+        ensure(f)
+    assert e.value.code == "DEFINITION_UNCOMMITTED" and head(f) == at_head
+
+
 @pytest.mark.parametrize("role_row_too", [False, True], ids=["no agent row", "no rows"])
 def test_a_writer_that_is_in_the_files_is_loaded_not_added_again(build, role_row_too):  # noqa: F811
     f = build
