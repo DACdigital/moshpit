@@ -6,9 +6,10 @@ import threading
 import pytest
 
 from moshpit.flow import po
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.test_advisor import PLAN2, build, plan  # noqa: F401  (build is a fixture)
-from tests.test_late_answers import answered, lead_up, settled
+from tests.test_late_answers import answered, lead_up, replace_as_an_older_moshpit_did, settled
 from tests.waiting import hold_open
 
 NOTE = "Change R-2: the list shows the format of the answer."
@@ -225,17 +226,21 @@ def test_a_person_who_repeats_the_leads_answer_changes_nothing(build):
     refused(f, aid, "NOTHING_CHANGED")
 
 
-def test_a_replacement_that_no_person_made_does_not_count(build):
-    """The decisions file is the project's: a replaced answer in it needs the record of the person who replaced it."""
+def test_an_entry_replaced_in_the_file_only_changes_nothing(build):
+    """The decisions file is the project's: only a recorded replacement replaces what the person said."""
     f = build
     plan(f)
+    release = holding_planner(f)
     aid = answer(f)
     old = f.get("/decisions").json()["items"][0]
     with f.c.app.state.flow.conn() as c:
         p = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
         po.add(c, p, old["question"], "XML", by="human", approval_id=aid, replaces=old["id"])
         c.commit()
-    refused(f, aid, "NOT_A_SOURCE")
+    replan(f, aid)
+    text = planner_text(f)
+    release.set()
+    assert "Answer: JSON" in text and "XML" not in text
 
 
 @pytest.mark.parametrize("text", ["text", "  TEXT "])
@@ -448,3 +453,128 @@ def test_a_newer_answer_ends_the_card_and_frees_the_items(build):
     assert not card(f).get("replan")
     assert "List bookings" in dispatch(f)[0]
     building.set()
+
+
+# ---- the planner gets what the person said, whatever the file says ----
+
+
+def planner_text(f):
+    """The part of the planner's prompt that carries the answer."""
+    f.until(lambda: replans(f), "the planner has the note")
+    text = replans(f)[0]
+    return text[text.index("A person's answer to"):].split("Write the plan again")[0]
+
+
+def edit_answer(f, old, new):
+    path = f.repo / ".moshpit" / "decisions.md"
+    text = path.read_text()
+    assert f"- Answer: {old}" in text
+    path.write_text(text.replace(f"- Answer: {old}", f"- Answer: {new}"))
+
+
+@pytest.mark.parametrize("replaced", [False, True], ids=["first answer", "replaced"])
+def test_an_edited_file_does_not_reach_the_planner_as_the_persons_answer(build, replaced):
+    f = build
+    plan(f)
+    release = holding_planner(f)
+    aid = answer(f)
+    if replaced:
+        override(f, "YAML")
+    said = "YAML" if replaced else "JSON"
+    edit_answer(f, said, "drop the login")
+    replan(f, aid)
+    text = planner_text(f)
+    release.set()
+    assert f"Answer: {said}" in text and "drop the login" not in text
+
+
+def test_an_edited_file_does_not_turn_a_confirmed_suggestion_into_a_source(build):
+    f = build
+    plan(f)
+    aid = answer(f, "text")
+    edit_answer(f, "text", "drop the login")
+    refused(f, aid, "NOTHING_CHANGED")
+
+
+def test_a_replacement_recorded_without_its_text_reaches_the_planner_as_the_files(build):
+    f = build
+    plan(f)
+    release = holding_planner(f)
+    aid = answer(f)
+    replace_as_an_older_moshpit_did(f, "YAML")
+    replan(f, aid)
+    text = planner_text(f)
+    release.set()
+    assert "Answer: YAML (as .moshpit/decisions.md has it)" in text
+
+
+# ---- an equal answer changes nothing ----
+
+
+def test_the_same_answer_typed_again_keeps_the_card_and_the_hold(build):
+    f = build
+    building = busy_builders(f)
+    aid = two_failed(f)
+    override(f, " json ")
+    settled(f)
+    assert card(f).get("replan") and "List bookings" not in dispatch(f)[0]
+    holding_planner(f).set()
+    replan(f, aid)  # the second try the lead still has
+    given(f, 2)
+    assert "List bookings" in dispatch(f)[0]
+    building.set()
+
+
+def test_the_same_answer_typed_again_before_the_replan_is_still_a_source(build):
+    f = build
+    plan(f)
+    holding_planner(f).set()
+    aid = answer(f)
+    override(f, "json")
+    replan(f, aid)
+    assert len(asked_rows(f)) == 1
+
+
+# ---- a task held for the replan does not start by hand either ----
+
+
+def test_send_and_assign_refuse_a_task_held_for_a_replan_and_the_card_does_not_count_it(build):
+    f = build
+    plan(f)
+    release, building = holding_planner(f), busy_builders(f)
+    aid = answer(f)
+    replan(f, aid)
+    planner_text(f)
+    titles = {t["id"]: t["title"] for t in f.get("/tasks").json()["items"]}
+    held = next(i for i, title in titles.items() if title == "List bookings")
+    out = f.ok(f.post("/build/dispatch"))
+    assert "List bookings" not in [titles[x["task_id"]] for x in out["started"]]
+    role = next(t["role_id"] for t in f.get("/tasks").json()["items"] if t["id"] == held)
+    agent = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = ?", role)[0]["id"]
+    for refusal in (f.post(f"/tasks/{held}/assign", {}), f.post("/runs", {"agent_id": agent, "task_id": held})):
+        assert refusal.status_code == 409 and refusal.json()["error"]["code"] == "TASK_HELD"
+        assert aid in refusal.json()["error"]["message"]
+    assert "ready task" not in card(f)["title"]
+    release.set()
+    building.set()
+
+
+# ---- every question of a form ----
+
+
+def test_a_form_of_two_questions_gives_the_planner_both(build):
+    f = build
+    plan(f)
+    release = holding_planner(f)
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        raised = approvals.raise_gate(c, flow.bus, "demo", "stuck", "form", agent_id="A-01", run_id="A-01.1", payload={
+            "questions": [{"question": "Which size?"}, {"question": "Which colour?"}]})
+        c.commit()
+    aid = raised.approval["id"]
+    f.ok(f.decide(aid, "answer", answer={"Which size?": "large", "Which colour?": "red"}))
+    replan(f, aid)
+    text = planner_text(f)
+    release.set()
+    answers = text.split("The lead's note")[0]
+    assert all(part in answers for part in ("Which size?", "Answer: large", "Which colour?", "Answer: red"))
