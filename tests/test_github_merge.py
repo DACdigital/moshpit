@@ -305,11 +305,12 @@ def test_a_stop_that_comes_before_the_claim_claims_nothing(m):
 
 @pytest.mark.parametrize("code", [405, 409, 422])
 def test_a_refusal_gives_the_claim_back_and_keeps_githubs_words_in_the_log(m, code):
-    m.merge_answer = f"gh: FAKE words of GitHub (HTTP {code})"
+    m.merge_answer = f"gh: FAKE words of GitHub at /srv/fake/dir (HTTP {code})"
     assert m.merge_now() == github_merge.Step("stop", "refused")
     assert m.row()["forge_state"] == "pr_ready" and m.log() == ["claimed", "refused"]
     [row] = m.app.f.sql("SELECT detail FROM audit_event WHERE action = 'github merge' ORDER BY id DESC LIMIT 1")
-    assert "FAKE words" in json.loads(row["detail"])["words"]
+    words = json.loads(row["detail"])["words"]
+    assert "FAKE words" in words and "/srv/fake" not in words
 
 
 LOST = {"a server error": "gh: Bad gateway (HTTP 502)", "no status": "gh: connection reset",

@@ -182,7 +182,7 @@ def _merge(run: _Run) -> Step:
         raise
     except forge.ForgeError as e:
         if e.status in _REFUSED:
-            _release(run, claim, "refused", str(e))
+            _release(run, claim, "refused", forge.safe_reason(str(e), run.host.token))
             return Step("stop", "refused")
         return Step("wait", "no_answer")
     return _take_back(run, claim, commit)
@@ -255,7 +255,7 @@ def _release(run: _Run, claim: dict, why: str, words: str = "") -> None:
     """Give the claim back. `words`: what GitHub said, for the audit log only."""
     run.conn.execute("UPDATE task SET forge_state = ? WHERE project_id = ? AND id = ? AND forge_state = 'merging'",
                      (claim["was"], run.project["id"], run.tid))
-    _record(run, {"outcome": why, "commit": claim["commit"], **({"words": words[:300]} if words else {})})
+    _record(run, {"outcome": why, "commit": claim["commit"], **({"words": words} if words else {})})
     run.conn.commit()
 
 
