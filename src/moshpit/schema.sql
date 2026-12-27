@@ -643,7 +643,7 @@ CREATE TABLE IF NOT EXISTS appraisal_proposal (
   PRIMARY KEY (project_id, appraisal_id, section, item)
 );
 
--- Time statistics (schema 44): when the server did not run although it was started (the computer slept).
+-- Time statistics (schema 43): when the server did not run although it was started (the computer slept).
 CREATE TABLE IF NOT EXISTS server_gap (
   started TEXT NOT NULL,
   ended TEXT NOT NULL
