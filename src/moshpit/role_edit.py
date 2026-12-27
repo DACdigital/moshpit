@@ -26,7 +26,7 @@ from moshpit.safe_read import ReadError, read_bytes_under, write_bytes_under
 from moshpit.sync import add_role_row
 
 FOLDER = (".moshpit", "roles")
-KEPT = ("eval_command", "gates")  # a command to run and gate rules: a person writes those in the file
+KEPT = dict(eval_command=None, gates={})  # a person writes these in the file: a command to run, gate rules (unset value)
 
 
 def _rel(oid: str) -> str:
@@ -159,7 +159,7 @@ def _current(conn: sqlite3.Connection, pid: str, oid: str, text: str | None) -> 
     except (IndexError, TypeError, ValueError, yaml.YAMLError):
         raise GateError(409, "ROLE_UNREADABLE", f"{_rel(oid)} is damaged. Repair it in the project repo.") from None
     row = conn.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, oid)).fetchone()
-    seen = None if file is None else file.model_copy(update={"eval_command": None, "prompt": prompt_edit._lines(file.prompt)})
+    seen = None if file is None else file.model_copy(update=dict(eval_command=None, prompt=prompt_edit._lines(file.prompt)))
     held = None if row is None else _from_row(row)
     if seen != (held and held.model_copy(update={"prompt": prompt_edit._lines(held.prompt)})):
         raise GateError(409, "ROLE_NOT_SYNCED", f"{_rel(oid)} and the loaded role differ. A person first runs "
@@ -217,8 +217,8 @@ def proposal(conn: sqlite3.Connection, pid: str, agent_id: str, fields: dict[str
         before: dict[str, Any] = {}
     else:
         now = before = current.model_dump(exclude_none=True)
-    for key in KEPT:
-        if key in fields and fields[key] != before.get(key, {} if key == "gates" else None):
+    for key, unset in KEPT.items():
+        if key in fields and fields[key] != before.get(key, unset):
             raise _bad(f"{key}: an agent cannot set it; a person writes it in {_rel(oid)}")
     try:
         role = RoleDef.model_validate({**now, **fields, "status": "active",
