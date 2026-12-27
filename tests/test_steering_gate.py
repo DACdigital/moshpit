@@ -5,11 +5,11 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import acceptance, po
-from moshpit.gates import approvals
+from moshpit.gates import approvals, tasks
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
-from moshpit.tasks import service as tasks
 from tests.autopilot_world import design_project
+from tests.test_approvals import set_rules
 
 SETUP = {"test_setup": ["conftest.py"]}
 
@@ -18,10 +18,8 @@ def _merge(conn, bus, payload=SETUP, **kw):
     return approvals.raise_gate(conn, bus, "demo", "merge", "Merge it", payload=dict(payload), **kw).approval
 
 
-def _rule(conn, mode: str):
-    conn.execute("UPDATE gate_rule SET mode = ? WHERE project_id = 'demo' AND gate = 'merge'", (mode,))
-    conn.execute("INSERT INTO gate_rule (project_id, gate, mode) SELECT 'demo', 'merge', ? WHERE NOT EXISTS"
-                 " (SELECT 1 FROM gate_rule WHERE project_id = 'demo' AND gate = 'merge')", (mode,))
+def _rule(conn, mode: str, autonomy: str):
+    set_rules(conn, "demo", ("merge", mode, None, None), autonomy=autonomy)
     conn.commit()
 
 
@@ -29,14 +27,14 @@ def _rule(conn, mode: str):
 @pytest.mark.parametrize("autonomy, mode", [("supervised", "human"), ("autonomous", "lead")])
 def test_who_decides_a_merge_that_changes_the_test_setup(conn, repo, rule, autonomy, mode):
     bus = design_project(conn, repo, autonomy)
-    _rule(conn, rule)
+    _rule(conn, rule, autonomy)
     gate = _merge(conn, bus)
     assert (gate["status"], gate["mode"]) == ("open", mode)
 
 
 def test_an_earlier_decision_does_not_answer_it(conn, repo):
     bus = design_project(conn, repo, "supervised")
-    _rule(conn, "lead")
+    _rule(conn, "lead", "supervised")
     tid = tasks.create_task(conn, "demo", "the covered task", actor_id="t")
     p = dict(conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
     d = po.add(conn, p, f"Merge {tid}?", "Yes", kind="gate", by="human", covers=f"merge {tid}")
