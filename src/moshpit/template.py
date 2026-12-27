@@ -75,6 +75,16 @@ def init_branch(repo: Path) -> str:
     return name
 
 
+def register_branch(repo: Path) -> str:
+    """`init_branch` for the API and MCP, which also take a repository with no commit yet: there it is the branch HEAD
+    names, and the definition becomes its first commit."""
+    if head_commit(repo) is not None:
+        return init_branch(repo)
+    name = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip()
+    check_branch_name(repo, name)
+    return name
+
+
 def check_branch_name(repo: Path, name: str) -> None:
     """Raise NoBranch unless `name` can be a main branch (`branchname.refusal`) and `git check-ref-format --branch`
     accepts it (that check runs last)."""
@@ -216,20 +226,25 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     target = repo / ".moshpit"
     if target.exists() or target.is_symlink():  # a link that leads nowhere does not "exist"
         raise TemplateError(f"{target} already exists")
+    if git(repo, "ls-tree", "--name-only", "HEAD", "--", ".moshpit", check=False).stdout.strip():
+        raise TemplateError(".moshpit/ is in the last commit but not in the folder; restore it with "
+                            "`git checkout HEAD -- .moshpit`, or commit its removal, then try again")
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
     _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     # D-30: build output never reaches a commit (an agent committed .pyc files)
-    with contextlib.suppress(FileExistsError):  # one that is there stays as it is, a link too
+    ours = [".moshpit"]
+    with contextlib.suppress(FileExistsError):  # one that is there stays as it is, a link too, and is not committed
         write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
+        ours.append(".gitignore")
     if commit:
         try:
-            check_add(repo, host_env(repo), [".moshpit", ".gitignore"])
-            git(repo, "add", ".moshpit", ".gitignore")
+            check_add(repo, host_env(repo), ours)
+            git(repo, "add", *ours)
             msg = "Add moshpit project definition"
-            git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore")
+            git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", *ours)
         except subprocess.CalledProcessError:
             raise CommitFailed(".moshpit/ was written but not committed; commit it yourself, "
                                "or remove .moshpit/ and run init again") from None

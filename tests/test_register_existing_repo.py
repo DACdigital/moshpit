@@ -85,3 +85,12 @@ def test_a_committed_definition_is_not_replaced_when_its_folder_is_missing(clien
         write_template(old, "Todo", "todo", main_branch="master")
     run_git(old, "checkout", "-q", "HEAD", "--", ".moshpit")
     assert register(client, old).status_code == 201
+
+
+def test_a_repo_with_no_commit_on_a_task_branch_is_refused(client, tmp_path):
+    repo = tmp_path.parent / f"{tmp_path.name}-task"
+    repo.mkdir()
+    run_git(repo, "init", "-q", "-b", "task/x")
+    r = register(client, repo)
+    assert r.status_code == 409 and "task" in r.json()["error"]["message"], r.text
+    assert not (repo / ".moshpit").exists()
