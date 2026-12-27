@@ -17,6 +17,13 @@ def prompts(f):
     return [p for c in f.sdk.clients for p in c.prompts if p.startswith("Build planning")]
 
 
+def change(f, query):
+    """Set up a state in the database, committed."""
+    with f.c.app.state.flow.conn() as c:
+        c.execute(query)
+        c.commit()
+
+
 def state(f):
     """Each listed note's text -> was it taken into a plan."""
     return {n["text"]: bool(n["taken_at"]) for n in listed(f)}
@@ -51,7 +58,7 @@ def test_ticked_notes_alone_are_enough(flow):  # noqa: F811
 
 def test_a_start_that_fails_leaves_the_notes_open(flow):  # noqa: F811
     nid = note(flow, "keep me open")
-    flow.sql("UPDATE project SET current_phase = 'design' WHERE id = 'demo' RETURNING id")
+    change(flow, "UPDATE project SET current_phase = 'design' WHERE id = 'demo'")
     assert plan(flow, note_ids=[nid]).status_code == 409
     assert state(flow) == {"keep me open": False}
 
@@ -60,13 +67,13 @@ def test_a_start_that_fails_leaves_the_notes_open(flow):  # noqa: F811
 def test_a_note_that_is_not_open_here_starts_nothing(flow, why):  # noqa: F811
     nid = note(flow)
     if why == "taken":
-        flow.sql("UPDATE feedback_note SET taken_at = created_at RETURNING id")
+        change(flow, "UPDATE feedback_note SET taken_at = created_at")
     elif why == "deleted":
-        flow.sql("UPDATE feedback_note SET deleted_at = created_at RETURNING id")
+        change(flow, "UPDATE feedback_note SET deleted_at = created_at")
     elif why == "another-project":
-        flow.sql("INSERT INTO project (id, uid, name, repo_path, created_at)"
-                 " VALUES ('other', 'u-o', 'Other', '/nowhere', '2026-01-01') RETURNING id")
-        flow.sql("UPDATE feedback_note SET project_id = 'other' RETURNING id")
+        change(flow, "INSERT INTO project (id, uid, name, repo_path, created_at)"
+                 " VALUES ('other', 'u-o', 'Other', '/nowhere', '2026-01-01') ")
+        change(flow, "UPDATE feedback_note SET project_id = 'other'")
     r = plan(flow, note_ids=["nothing" if why == "unknown" else nid])
     assert r.status_code == 409 and r.json()["error"]["code"] == "NOTE_NOT_OPEN"
     assert not prompts(flow)
@@ -107,9 +114,9 @@ def test_a_deleted_note_is_gone_from_the_list_but_kept(flow):  # noqa: F811
 def test_a_note_in_another_state_is_left_alone(flow, what, before):  # noqa: F811
     nid = note(flow)
     if before:
-        flow.sql(f"UPDATE feedback_note SET {before} = created_at RETURNING id")
+        change(flow, f"UPDATE feedback_note SET {before} = created_at")
     if what == "put-back" and before:
-        flow.sql("UPDATE feedback_note SET taken_at = created_at RETURNING id")
+        change(flow, "UPDATE feedback_note SET taken_at = created_at")
     was = flow.sql("SELECT * FROM feedback_note")
     r = act(flow, nid, what)
     assert r.status_code == 409 and r.json()["error"]["code"] == "NOTE_CHANGED"
@@ -120,7 +127,7 @@ def test_a_note_in_another_state_is_left_alone(flow, what, before):  # noqa: F81
 def test_only_moshpits_own_page_may_delete_or_put_back(flow, what):  # noqa: F811
     nid = note(flow)
     if what == "put-back":
-        flow.sql("UPDATE feedback_note SET taken_at = created_at RETURNING id")
+        change(flow, "UPDATE feedback_note SET taken_at = created_at")
     was = flow.sql("SELECT * FROM feedback_note")
     assert act(flow, nid, what, headers={}).status_code == 403
     assert flow.sql("SELECT * FROM feedback_note") == was
