@@ -131,7 +131,8 @@ def gets_pr(conn: sqlite3.Connection, project: dict) -> bool | None:
 
 
 def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,
-                    runner=forge.default_runner, stopping: threading.Event | None = None) -> dict | None:
+                    runner=forge.default_runner, stopping: threading.Event | None = None,
+                    merges_on_github: bool = False) -> dict | None:
     """Open the task's pull request once its commit `sha` is on the server. None when there is nothing to do: not wanted,
     not set up (`waiting` says so), or the task has one, also one that a person closed. An open one says again what is in
     it (`pr_text`); a failure of that is only in the audit log, and the next push tries again. Asked again before each call: a
@@ -159,6 +160,9 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
                      "reason": why, "empty": sha}, actor_type="moshpit", actor_id="moshpit")
         conn.commit()
         return {"ok": False, "kind": "empty", "reason": why}  # the page changes: the caller tells it
+    if merges_on_github:  # before the call: with a pull request there, the task never merges here
+        conn.execute("UPDATE task SET merges_on_github = 1 WHERE project_id = ? AND id = ?", (project["id"], task_id))
+        conn.commit()
     return ensure_pr(conn, project, task, runner=forge.asked_first(runner, ask),
                      about=pr_text.part(conn, project, sha, server_main))
 
