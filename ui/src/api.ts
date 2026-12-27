@@ -203,7 +203,6 @@ export type RoadmapView = {
   acceptance_on?: boolean; phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
 }
 
-
 export interface OrderRow {
   id: string; title: string; place: number; functionality: string; milestone: string
   lane: RoadmapPhase['lane'] | ''; state: 'being built' | 'review' | 'stuck' | 'ready' | 'waiting'; why: string; running: boolean
