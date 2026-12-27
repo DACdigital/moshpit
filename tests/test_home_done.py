@@ -128,7 +128,7 @@ def test_a_command_without_a_port_has_no_address(conn, pid, repo):
 
 
 @pytest.mark.parametrize("url", ["http://example.com:{port}/", "javascript://localhost:{port}/%0aalert(1)",
-                                 "http://127.0.0.1:3000/", ""])
+                                 "ftp://127.0.0.1:{port}/", "http://127.0.0.1:3000/", ""])
 def test_an_address_that_is_not_this_computer_on_that_port_is_left_out(conn, pid, repo, url):
     mobile_url(repo, url)
     assert try_it(conn, pid, "serve {port}")["address"] is None
