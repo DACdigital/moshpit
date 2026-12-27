@@ -275,3 +275,73 @@ def test_a_tree_that_git_cannot_give_back_is_an_error_not_a_pass(repo, tmp_path)
                       lambda *args, cwd=None: gitsafe.run(str(repo), "rev-parse", "--verify", "no-such-commit", cwd=cwd),
                       alone="HEAD", main="HEAD", task_id="T-1", timeout=3, limit=60)
     assert set(got) == {"error"} and got["error"]
+
+
+def judged(repo, tmp_path, main, head, command):
+    """What earlier.run says of one item on `head` against `main`."""
+    spec = {"item": "R-0", "pid": "demo", "scenarios": [{"id": "S1"}], "command": command}
+    run_git(repo, "checkout", "-q", head)
+    got = earlier.run({"repo_path": str(repo)}, [spec], repo, tmp_path / "data",
+                      lambda *args, cwd=None: gitsafe.run(str(repo), *args, cwd=cwd), alone=head, main=main,
+                      task_id="T-1", timeout=10, limit=60)
+    return [k for k in ("broke", "red", "not_run") if got[k]]
+
+
+def commits(repo, main_files, branch_files):
+    commit_in(repo, main_files, "main")
+    base = run_git(repo, "rev-parse", "HEAD")
+    commit_in(repo, branch_files, "the branch")
+    return base, run_git(repo, "rev-parse", "HEAD")
+
+
+def test_a_kept_run_of_main_counts_for_that_main_and_command_only(repo, tmp_path):
+    command = ["sh", "run.sh", "{results}"]
+    main, head = commits(repo, {"mode": "ok\n", "run.sh": RUNS, "other.sh": "exit 1\n"}, {"mode": "fail\n"})
+    assert judged(repo, tmp_path, main, head, command) == ["broke"]
+    assert judged(repo, tmp_path, main, head, ["sh", "other.sh", "{results}"]) == ["red"]  # main fails that one
+    run_git(repo, "checkout", "-q", "-B", "later", main)
+    later, newer = commits(repo, {"mode": "fail\n"}, {"branch": ""})
+    assert judged(repo, tmp_path, later, newer, command) == ["red"]
+
+
+def test_what_the_branch_run_left_behind_does_not_make_main_red(repo, tmp_path):
+    # the command builds an ignored database from `mode` when there is none, and judges by that
+    builds = "[ -f app.db ] || cp mode app.db\n" + RUNS.replace("#!/bin/sh\n", "").replace("< mode", "< app.db")
+    main, head = commits(repo, {"mode": "ok\n", "run.sh": builds, ".gitignore": "app.db\n"}, {"mode": "fail\n"})
+    assert judged(repo, tmp_path, main, head, ["sh", "run.sh", "{results}"]) == ["broke"]
+
+
+def test_main_that_needs_ignored_files_is_not_red_for_their_removal(repo, tmp_path):
+    needs = "[ -f deps ] || exit 1\n" + RUNS.replace("#!/bin/sh\n", "")
+    main, head = commits(repo, {"mode": "ok\n", "run.sh": needs, ".gitignore": "deps\n"}, {"mode": "fail\n"})
+    (repo / "deps").write_text("installed\n")
+    assert judged(repo, tmp_path, main, head, ["sh", "run.sh", "{results}"]) == ["broke"]
+
+
+def test_an_own_failure_still_names_what_is_red_on_main(two_items):  # noqa: F811
+    f = two_items
+    red_on_main(f)
+    code, message = error_of(merge_r1(f, "def add(a, b):\n    return 0\n"))
+    assert code == "MERGE_CHECK" and "Already red" in message and "R-0 S1" in message
+
+
+@pytest.mark.parametrize("two_items", [{"auto_merge_request": True}], indirect=True)
+def test_breaking_an_earlier_scenario_is_counted_when_the_own_item_fails_too(two_items):  # noqa: F811
+    f = two_items
+    turns = []
+
+    async def builds_it_wrong(client, text, tools):
+        turns.append(text)
+        commit_in(client.options.cwd, {"add.py": f"def add(a, b):\n    return 0  # try {len(turns)}\n"})
+        await tools.done("implemented", [])
+
+    f.script.on["backend-dev"] = builds_it_wrong
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    (f.repo / "tests" / "acceptance" / "R-1").mkdir(parents=True)
+    commit_in(f.repo, {"tests/acceptance/R-1/test_add.py": R1_TESTS}, "the tests of R-1 are on main")
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'done' WHERE id = 'T-2'")
+        c.commit()
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "stuck")
+    assert len(f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-1' AND action = 'merge check failed'")) == 3
