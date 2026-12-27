@@ -230,12 +230,16 @@ export default function ProjectHome() {
 }
 
 
+// What was typed for more work, by project: it outlives the card, which comes and goes with what the crew does.
+const drafts = new Map<string, string>()
+
 /** The card's button when it does the thing itself. */
 function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string, left?: number) => void }) {
   const nav = useNavigate()
   const run = useAction()
   const [asks, setAsks] = useState('')  // the planner was not started: the page that lists what it asks
-  const [note, setNote] = useState('')  // what is wanted of more work: the planner does not start without it
+  const [note, setNote] = useState(() => drafts.get(pid) ?? '')  // what is wanted of more work: the planner does not start without it
+  const write = (text: string) => { drafts.set(pid, text); setNote(text) }
   const more = act.do === 'plan_more'
   const go = async () => {
     onSaid(''); setAsks('')
@@ -254,7 +258,7 @@ function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction
       }
       return true
     })
-    if (done) { setNote(''); onDone() }
+    if (done) { write(''); onDone() }
   }
   const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim())} onClick={go}>{act.primary}<Icon name="chevron" /></button>
   return (
@@ -264,7 +268,7 @@ function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction
         <div style={{ gridColumn: '1 / -1' }}>
           <div className="field">
             <label htmlFor="plan-more">What do you want planned?</label>
-            <textarea id="plan-more" rows={3} maxLength={8000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="For example: add CSV export to the report page" />
+            <textarea id="plan-more" rows={3} maxLength={8000} value={note} disabled={run.busy} onChange={(e) => write(e.target.value)} placeholder="For example: add CSV export to the report page" />
           </div>
           {button}
         </div>

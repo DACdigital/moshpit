@@ -107,6 +107,8 @@ def test_plan_more_work_asks_what_is_wanted_and_gives_it_to_the_planner(browser,
     title = move(page).get_by_role("heading").bounding_box()
     assert title["x"] - move(page).bounding_box()["x"] < 120  # the button does not widen the icon's column
     assert button.is_disabled()
+    if viewport == DESKTOP:  # the box has the card's whole width, not one column of it
+        assert box.bounding_box()["width"] > 0.9 * move(page).bounding_box()["width"]
     box.fill("   ")
     assert button.is_disabled()
     box.fill("Add CSV export to the report page")
@@ -140,6 +142,41 @@ def test_the_box_takes_no_more_than_the_server_does_and_is_empty_after_a_start(b
     assert len(box.input_value()) == 8000
     move(page).get_by_role("button", name="Do it").click()
     until(lambda: box.input_value() == "", "the box was emptied", pump=pump(page))
+    close_page(page)
+
+
+def test_the_box_takes_no_typing_while_the_planner_is_started(browser, base):  # noqa: F811
+    page = open_home(browser, base)
+    held = []
+    page.route("**/planning/start", held.append)
+    next_with(page, "plan_more")
+    box = move(page).get_by_role("textbox", name=ASKED)
+    box.fill("Add CSV export")
+    move(page).get_by_role("button", name="Do it").click()
+    until(lambda: held, "the start was asked", pump=pump(page))
+    assert box.is_disabled()  # what is typed now would be thrown away with the sent text
+    held[0].fulfill(status=201, json={})
+    until(box.is_enabled, "the box takes text again", pump=pump(page))
+    close_page(page)
+
+
+def test_typed_text_stays_with_its_project(browser, served):  # noqa: F811
+    base, e, _app = served
+    e.conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at)"
+                   " VALUES ('other', 'u-other', 'Other', '/nowhere', '2026-01-01T00:00:00Z')")
+    e.conn.commit()
+    page = open_home(browser, base)
+    next_with(page, "plan_more")
+    box = move(page).get_by_role("textbox", name=ASKED)
+    box.fill("Add CSV export")
+    page.goto(f"{base}/#/p/other")
+    page.get_by_role("heading", name="Other").wait_for()
+    box.wait_for()
+    assert box.input_value() == ""  # one project's words never reach another one's planner
+    page.goto(f"{base}/#/p/demo")
+    page.get_by_role("heading", name="Demo").wait_for()
+    box.wait_for()
+    assert box.input_value() == "Add CSV export"
     close_page(page)
 
 
