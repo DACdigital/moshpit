@@ -54,7 +54,11 @@ export default function Chat() {
   const sending = useRef(false), starting = useRef(false)
   const log = useRef<HTMLDivElement>(null)
   const items = chat.data?.items ?? []
-  const own = items.filter((i) => i.who === 'person').length
+  // How often the newest message of the person changed. Not their number: the page gets the newest 200 only.
+  const newestOwn = [...items].reverse().find((i) => i.who === 'person')?.id
+  const counted = useRef<{ id?: string; n: number }>({ n: 0 })
+  if (newestOwn !== counted.current.id) counted.current = { id: newestOwn, n: counted.current.n + 1 }
+  const own = counted.current.n
   const grows = JSON.stringify([items[items.length - 1]?.id, items.map((i) => [i.state, i.no_answer]), chat.data?.lead,
     detail?.roles, detail?.agents.map((a) => [a.id, a.role_id, a.stage_name])])
   const stick = useStickToBottom(log, [grows, own], own)

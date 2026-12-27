@@ -1008,6 +1008,11 @@ class RunManager:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
 
+    def lead_coming(self, pid: str) -> bool:
+        """A lead of the project runs, waits for a place or is starting."""
+        return bool(self.lead_runs(pid)) or any(e.lead and e.project_id == pid
+                                                for e in [*self.queue, *self._starting.values()])
+
     def lead_agents(self, pid: str) -> set[str]:
         with self._db() as c:
             return {r[0] for r in c.execute("SELECT a.id FROM agent a JOIN project p ON p.id = a.project_id AND "
