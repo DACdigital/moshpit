@@ -103,14 +103,17 @@ def test_move_to_a_place_by_tapping_its_number(site, page):
 
 def test_a_move_after_somebody_elses_move_is_not_made(site, page):
     f, path, url = site
-    held, seen, hold = [], [], [True]
+    held, old, holding = [], [], [False]
 
-    def read(route):  # the first read passes; the page reads again soon after, which would show the move too early
-        if seen and hold[0]:
+    # The page reads again soon after it opens and drops the first answer if that is still on its way. So every read
+    # until the press gets the list as it was (a late one must not show the move), and only later reads are held.
+    def read(route):
+        if holding[0]:
             held.append(route)
-        else:
-            seen.append(route)
-            route.continue_()
+            return
+        if not old:
+            old.append(route.fetch().json())
+        route.fulfill(json=old[0])
 
     page.route("**/roadmap/order", read)
     page.goto(url)
@@ -118,11 +121,12 @@ def test_a_move_after_somebody_elses_move_is_not_made(site, page):
     conn = db.connect(path)  # not through the server: the page hears nothing of it
     order_move.move(conn, "demo", tid(f, "page"), tid(f, "runbook"), version=0, both=False, reason="", actor_id="ola")
     conn.close()
+    holding[0] = True
     click(page, f"Move {tid(f, 'page')} up")
     note = page.get_by_role("status")
     note.get_by_text("Somebody else moved a task.").wait_for()
     note.get_by_text(f"ola moved {tid(f, 'page')} to place 1 while this page was open.").wait_for()
-    hold[0] = False
+    holding[0] = False
     for route in held:
         route.continue_()
     shows(page, "page", "runbook", "add", "hint", "index")
