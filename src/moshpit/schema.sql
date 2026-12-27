@@ -658,3 +658,9 @@ CREATE TABLE IF NOT EXISTS chat_message (
   numbers TEXT  -- under an answer of the lead: the state moshpit counted then, as JSON
 );
 CREATE INDEX IF NOT EXISTS chat_message_project ON chat_message (project_id);
+
+-- Time statistics (schema 43): when the server did not run although it was started (the computer slept).
+CREATE TABLE IF NOT EXISTS server_gap (
+  started TEXT NOT NULL,
+  ended TEXT NOT NULL
+);

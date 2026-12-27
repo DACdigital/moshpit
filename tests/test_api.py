@@ -165,7 +165,7 @@ def test_resync_takes_the_default_and_a_plain_relative_worktree_dir(client, proj
 def test_a_new_project_with_a_bad_worktree_dir_is_not_created(client, repo):
     from moshpit.template import write_template
 
-    write_template(repo, "Demo", commit=False)
+    write_template(repo, "Demo")
     _set_worktree_dir(repo, "/etc/wts")
     r = client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)})
     assert r.status_code == 422 and r.json()["error"]["code"] == "INVALID_DEFINITION"

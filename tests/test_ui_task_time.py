@@ -9,7 +9,7 @@ import pytest
 from moshpit import db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.test_ui_time_page import SIZES
-from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_demo import DEMO_ID, add_events, seed_demo
 from tests.ui_server import serve
 
 
@@ -29,6 +29,7 @@ def base_url(tmp_path_factory):
     c.execute("INSERT INTO run (project_id, id, uid, agent_id, task_id, mode, status, exit_reason, started_at, ended_at,"
               " created_at) VALUES (?, 'B.1', 'B.1', 'A-05', ?, 'build', 'finished', 'completed', ?, ?, ?)",
               (DEMO_ID, ids[0], start.isoformat(), (start + timedelta(minutes=90)).isoformat(), start.isoformat()))
+    add_events(c, "B.1", start, start + timedelta(minutes=90))
     c.commit()
     c.close()
     with serve(create_app(tmp / "m.db", ui_dist=DIST)) as base:
