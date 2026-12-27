@@ -128,3 +128,14 @@ def test_a_plan_goes_past_a_placed_task_that_is_in_no_item(conn, project):
     loose(conn, place=0)  # a person moved it to the top
     write(conn, project, ("M1", ("R-1", "a"), ("R-2", "b")))
     assert titles(conn) == ["loose", "a", "b"]
+
+
+def test_a_later_upgrade_keeps_the_places(conn, project):
+    write(conn, project, ("M1", ("R-1", "a"), ("R-2", "c")))
+    conn.execute("UPDATE task SET place = 3 - place WHERE project_id = 'demo'")  # a person put c above a
+    conn.execute("ALTER TABLE project DROP COLUMN order_version")  # a database of schema 38
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version (version) VALUES (38)")
+    conn.commit()
+    init_db(conn.execute("PRAGMA database_list").fetchone()["file"])
+    assert titles(conn) == ["c", "a"]

@@ -181,3 +181,17 @@ def test_a_refused_move_leaves_the_write_lock_free(planned):
                         actor_id="ola")
     assert not mine.in_transaction
     mine.close()
+
+
+@pytest.mark.parametrize("field,value", [
+    ("task", ""), ("task", "T" * 101), ("before", "T" * 101), ("version", -1), ("reason", "r" * 2001),
+], ids=["no task", "task too long", "before too long", "version below 0", "reason too long"])
+def test_a_move_outside_the_limits_is_refused(planned, field, value):
+    body = {"task": tid(planned, "page"), "before": tid(planned, "runbook"), "version": 0, field: value}
+    r = planned.c.post("/v1/projects/demo/roadmap/order/move", json=body)
+    assert r.status_code == 422, r.text
+    assert titles(planned) == START
+
+
+def test_a_reason_at_the_limit_is_taken(planned):
+    assert move(planned, "page", "runbook", reason="r" * 2000).status_code == 200
