@@ -1,8 +1,9 @@
-"""The role band name in the Discovery chat must be readable on the chat panel in both themes.
+"""The role band name must be readable where the role tag sits, in both themes.
 
-The band sits next to the role chip on the dark chat panel, not on a light card: --card-text-2 is dark
-ink in the jacket theme, so a band that keeps the card colour vanishes into the denim. The band takes the
-row colour instead. Skipped when playwright, a browser or ui/dist is missing."""
+The band sits next to the role chip on dark panels (the Discovery chat, the crew cards, the run tables) and on
+light cards (the backstage passes). --card-text-2 is dark ink in the jacket theme, so a band that keeps the
+card colour vanishes into the denim. The band takes the row colour instead. Skipped when playwright, a browser
+or ui/dist is missing."""
 
 import shutil
 from pathlib import Path
@@ -63,27 +64,33 @@ def browser():
         b.close()
 
 
-# The band's colour and the background actually painted behind it: the chat panel is semi-transparent,
-# so the ancestor backgrounds are composited over each other, images ignored.
-BAND = """() => {
-  const band = document.querySelector('.msg .who .band');
-  if (!band) return null;
-  const layers = [];
-  for (let node = band; node; node = node.parentElement) {
-    const m = getComputedStyle(node).backgroundColor.match(/rgba?\\(([^)]+)\\)/);
-    if (!m) continue;
-    const parts = m[1].split(',').map(parseFloat);
-    const alpha = parts.length > 3 ? parts[3] : 1;
-    if (alpha > 0) { layers.push([...parts.slice(0, 3), alpha]); if (alpha === 1) break; }
-  }
-  let [r, g, b] = layers.length ? layers[layers.length - 1].slice(0, 3) : [255, 255, 255];
-  for (let i = layers.length - 2; i >= 0; i--) {
-    const [lr, lg, lb, la] = layers[i];
-    r = lr * la + r * (1 - la); g = lg * la + g * (1 - la); b = lb * la + b * (1 - la);
-  }
-  const rgb = (s) => s.match(/[\\d.]+/g).slice(0, 3).map(Number);
-  return { text: band.textContent.trim(), color: rgb(getComputedStyle(band).color),
-           bg: [Math.round(r), Math.round(g), Math.round(b)] };
+# Every band the selector matches: its colour and the background actually painted behind it. Panels are
+# semi-transparent, so the ancestor backgrounds are composited over each other, images ignored.
+BAND = """(selector) => {
+  // computed colours come back as "rgb(r, g, b)" or "rgba(r, g, b, a)": take what is inside the parentheses
+  const nums = (s) => {
+    const i = s.indexOf('('), j = s.indexOf(')');
+    return i < 0 || j < 0 ? null : s.slice(i + 1, j).split(',').map((x) => parseFloat(x));
+  };
+  const measure = (band) => {
+    const layers = [];
+    for (let node = band; node; node = node.parentElement) {
+      const parts = nums(getComputedStyle(node).backgroundColor);
+      if (!parts) continue;
+      const alpha = parts.length > 3 ? parts[3] : 1;
+      if (alpha > 0) { layers.push([...parts.slice(0, 3), alpha]); if (alpha === 1) break; }
+    }
+    let [r, g, b] = layers.length ? layers[layers.length - 1].slice(0, 3) : [255, 255, 255];
+    for (let i = layers.length - 2; i >= 0; i--) {
+      const [lr, lg, lb, la] = layers[i];
+      r = lr * la + r * (1 - la); g = lg * la + g * (1 - la); b = lb * la + g * (1 - la);
+    }
+    return { text: band.textContent.trim(), color: nums(getComputedStyle(band).color),
+             bg: [Math.round(r), Math.round(g), Math.round(b)] };
+  };
+  const out = [];
+  for (const band of document.querySelectorAll(selector)) out.push(measure(band));
+  return out;
 }"""
 
 
@@ -101,6 +108,16 @@ def contrast(fg, bg):
     return (hi + 0.05) / (lo + 0.05)
 
 
+def _readable(bands, theme):
+    """Every band on the page must reach AA contrast against the colour actually painted behind it."""
+    assert bands, f"{theme}: no band name on the page"
+    for band in bands:
+        assert band["text"], f"{theme}: a band has no text: {band}"
+        ratio = contrast(band["color"], band["bg"])
+        assert ratio >= MIN_RATIO, (
+            f"{theme}: band {band['text']!r} is {ratio:.2f}:1 (text {band['color']} on {band['bg']})")
+
+
 @pytest.mark.parametrize("theme", THEMES)
 def test_band_name_is_readable_on_the_chat_panel(browser, base_url, theme):
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
@@ -111,9 +128,20 @@ def test_band_name_is_readable_on_the_chat_panel(browser, base_url, theme):
         page.wait_for_selector("main.content *")
         page.wait_for_function("!document.querySelector('main.content .spin')")
         page.wait_for_selector(".msg .who .band")
-        band = page.evaluate(BAND)
-        assert band and band["text"], f"no band name in the chat: {band}"
-        ratio = contrast(band["color"], band["bg"])
-        assert ratio >= MIN_RATIO, f"{theme}: band {band['text']!r} is {ratio:.2f}:1 (text {band['color']} on {band['bg']})"
+        _readable(page.evaluate(BAND, ".msg .who .band"), theme)
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_band_name_is_readable_on_the_crew_cards(browser, base_url, theme):
+    """The crew cards and the role cards carry the same band name on the dark panels of the crew page."""
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.add_init_script(f"localStorage.setItem('bs-theme', '{theme}')")
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/crew")
+        page.wait_for_selector(".card.m .sub .band")
+        _readable(page.evaluate(BAND, ".card.m .sub .band"), theme)
     finally:
         ctx.close()
