@@ -227,3 +227,8 @@ def test_a_delivery_while_the_planner_is_starting_does_not_drop_the_hold(running
         return out
     out = f.c.portal.call(start_is_under_way)
     assert running.ids["C"] not in [s["task_id"] for s in out["started"]]
+
+
+def test_a_blank_plan_more_work_note_holds_nothing(running):
+    running.f.ok(running.f.post("/planning/start", {"note": "  \n "}), 201)
+    assert not running.f.sql("SELECT 1 FROM held_step")
