@@ -22,6 +22,7 @@ import Crew from './screens/Crew'
 import Compare from './screens/Compare'
 import Time from './screens/Time'
 import Notes from './screens/Notes'
+import Reviews from './screens/Reviews'
 import './base.css'
 import './app.css'
 
@@ -49,6 +50,8 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/p/:pid/crew" element={<Crew />} />
             <Route path="/p/:pid/compare" element={<Compare />} />
             <Route path="/p/:pid/time" element={<Time />} />
+            <Route path="/p/:pid/reviews" element={<Reviews />} />
+            <Route path="/p/:pid/reviews/:rv" element={<Reviews />} />
             <Route path="/p/:pid/runs" element={<Runs />} />
             <Route path="/p/:pid/runs/:rid" element={<RunView />} />
             <Route path="/p/:pid/gates" element={<Gates />} />
