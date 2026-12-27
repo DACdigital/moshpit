@@ -21,6 +21,7 @@ import moshpit
 from moshpit import agent_counts, agent_view, audit, commands, db, gitsafe, models, neutral, seat, seats, startup, stops
 from moshpit import sandbox as project_sandbox
 from moshpit.command_routes import router as command_router
+from moshpit.appraisals import install as install_appraisal_routes
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
@@ -372,6 +373,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(finding_router)
     install_compare_routes(app)
     install_time_routes(app)
+    install_appraisal_routes(app)
     install_fs_routes(app)
     app.state.plane = PlaneSync(path, app.state.bus)  # one-way Plane sync; off unless integrations.yaml asks
     app.router.on_startup.append(app.state.plane.start)

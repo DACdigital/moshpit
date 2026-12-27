@@ -16,7 +16,7 @@ from moshpit.flow import acceptance, autopilot, design, discovery, github_main, 
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
-from moshpit.flow.mockup_server import MOCKUP_CSP
+from moshpit.flow.mockup_server import PAGE_CSP
 from moshpit.flow.service import FlowService
 from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates import tasks
@@ -343,7 +343,7 @@ def design_file(pid: str, version: int, name: str, request: Request, c: sqlite3.
     content = design.read_asset(p, version, name)
     headers = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
     if name.endswith(".html"):  # mockups are untrusted: no network, no access to this origin
-        headers["Content-Security-Policy"] = MOCKUP_CSP
+        headers["Content-Security-Policy"] = PAGE_CSP
     return Response(content, media_type="text/html" if name.endswith(".html") else "image/png", headers=headers)
 
 
