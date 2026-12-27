@@ -16,7 +16,7 @@ def _git(repo: str, *args: str) -> bytes:
     return r.stdout if r.returncode == 0 else b""
 
 
-def _shown(name: str) -> str:
+def shown(name: str) -> str:
     """A file name as one line of the prompt: control, separator and direction characters are escaped, and so is
     the backslash, so two different names never look the same."""
     return "".join(c if c.isprintable() and c != "\\" else c.encode("unicode_escape").decode() for c in name)
@@ -46,12 +46,12 @@ def code_map(repo: str, ref: str, max_chars: int = MAX_CHARS) -> str:
              if f and not f.startswith(SKIP_PREFIXES)]
     lines = []
     for f in files:
-        shown = _shown(f)
+        line = shown(f)
         if f.endswith(".py") and not f.startswith("tests/") and "/tests/" not in f:
             names = _names(_git(repo, "show", f"{ref}:{f}").decode("utf-8", "replace"))
-            lines.append(f"{shown}: {'; '.join(names)}" if names else shown)
+            lines.append(f"{line}: {'; '.join(names)}" if names else line)
         else:
-            lines.append(shown)
+            lines.append(line)
     text: list[str] = []
     used = 0
     for line in lines:
