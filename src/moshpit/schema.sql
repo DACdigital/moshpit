@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS project (
   budget_cap TEXT,
   synced_commit TEXT,
   gates_uncommitted INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  order_version INTEGER NOT NULL DEFAULT 0  -- moves of a task in the one order; a move names the one it read (schema 39)
 );
 
 CREATE TABLE IF NOT EXISTS counter (
@@ -158,6 +159,7 @@ CREATE TABLE IF NOT EXISTS task (
   forge_state TEXT,
   forge_error TEXT,
   forge_claimed_at TEXT,
+  place INTEGER,  -- where an open task stands in the one order, 1 at the top; NULL: last (schema 38)
   merges_on_github INTEGER NOT NULL DEFAULT 0,  -- set at a build start; such a task is never merged locally
   PRIMARY KEY (project_id, id)
 );
