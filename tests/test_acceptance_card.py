@@ -1,6 +1,9 @@
 """What the merge card is told about the checks of the merged code: the project's tests and, per item, how many
 acceptance scenarios passed. An item whose tests did not run says so."""
 
+import pytest
+
+from moshpit.flow import acceptance
 from tests.flow_env import builder
 from tests.test_acceptance import to_scenario_gate
 from tests.test_acceptance_earlier import KEEPS, merge_r1, two_items  # noqa: F401 - the fixture
@@ -35,3 +38,30 @@ def test_an_item_whose_tests_were_not_due_shows_as_not_run(two_items):  # noqa: 
     p = card_of(f, f.post("/tasks/T-1/merge-request"))
     assert p["acceptance"] == [{"item": "R-0", "passed": 1, "total": 1},
                                {"item": "R-1", "passed": 0, "total": 2, "not_run": True}]
+
+
+@pytest.mark.parametrize("change,item,ran,listed", [
+    ("", "R-0", [], True),
+    ("", "R-0", [{"item": "R-0"}], False),
+    ("", None, [], False),
+    ("", "R-9", [], False),
+    ("status = 'waived'", "R-0", [], False),
+    ("scenarios = '[]'", "R-0", [], False),
+    ("test_task_id = NULL", "R-0", [], False),
+], ids=["did not run", "ran", "a task of no item", "no set", "waived", "no scenarios", "no test task"])
+def test_which_item_gets_a_line_that_it_did_not_run(two_items, change, item, ran, listed):  # noqa: F811
+    with two_items.c.app.state.flow.conn() as c:
+        if change:
+            c.execute(f"UPDATE scenario_set SET {change}")
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        assert bool(acceptance.not_run_line(c, project, item, ran)) is listed
+        c.rollback()
+
+
+def test_a_project_without_acceptance_tests_gets_no_line(two_items):  # noqa: F811
+    f = two_items
+    y = f.repo / ".moshpit" / "project.yaml"
+    y.write_text(y.read_text() + "acceptance: false\n")
+    with f.c.app.state.flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        assert acceptance.not_run_line(c, project, "R-0", []) is None
