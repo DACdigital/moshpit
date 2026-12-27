@@ -156,7 +156,7 @@ def test_work_of_nobody_in_the_crew_is_no_evidence(client):  # noqa: F811
     assert appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY) == []
 
 
-@pytest.mark.parametrize("stored", ["not json","{\"text\": \"x\"}", "[1, \"x\"]", "7"],
+@pytest.mark.parametrize("stored", ["not json", "{\"text\": \"x\"}", "[1, \"x\"]", "7"],
                          ids=["no-json", "object", "not-objects", "number"])
 def test_a_stored_findings_list_in_a_wrong_form_gives_the_summary(client, stored):  # noqa: F811
     done(client, "T-1", "A-05", DAY + 500)
