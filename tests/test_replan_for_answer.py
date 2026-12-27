@@ -10,6 +10,7 @@ from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.test_advisor import PLAN2, build, plan  # noqa: F401  (build is a fixture)
 from tests.test_late_answers import answered, lead_up, replace_as_an_older_moshpit_did, settled
+from tests.fakes import FakeClient
 from tests.waiting import hold_open
 
 NOTE = "Change R-2: the list shows the format of the answer."
@@ -606,3 +607,17 @@ def test_an_item_still_waits_for_a_running_planner_when_a_newer_answer_comes(bui
     assert "List bookings" not in dispatch(f)[0]
     release.set()
     building.set()
+
+
+def test_an_item_stays_with_a_note_that_is_kept_again_after_its_planner_did_not_start(build, monkeypatch):
+    f = build
+    plan(f)
+    aid = answer(f)
+
+    async def no_worker(self):
+        raise RuntimeError("no worker")
+    monkeypatch.setattr(FakeClient, "connect", no_worker)
+    replan(f, aid)
+    given(f, 3)  # each failed start gives the note back
+    assert card(f)["title"] == "The planner has not taken your note"
+    refused(f, aid, "ANSWER_REPLANNED")
