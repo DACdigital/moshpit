@@ -1,6 +1,7 @@
 """Neutral demo data for the UI tests and screenshots: one project with tasks, approvals and a run."""
 
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from moshpit import db
@@ -57,3 +58,11 @@ def seed_demo(db_path: Path, repo: Path) -> str:
     finally:
         conn.close()
     return DEMO_ID
+
+
+def add_events(c, rid: str, start: datetime, end: datetime) -> None:
+    """An event every 20 minutes, as a working run has them: a long run with none counts as not known."""
+    for n in range(1 + int((end - start).total_seconds() // 1200)):
+        ts = (start + timedelta(minutes=20 * n)).isoformat()
+        c.execute("INSERT INTO run_event (project_id, run_id, seq, uid, ts, kind, payload, created_at)"
+                  " VALUES (?, ?, ?, ?, ?, 'assistant', '{}', ?)", (DEMO_ID, rid, n, f"{rid}-ev{n}", ts, ts))

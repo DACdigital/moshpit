@@ -321,7 +321,7 @@ def test_the_escalation_is_published_so_the_ui_hears_it(world):
     async def go():
         q = world.bus.subscribe()
         world.lead.escalate_unanswered()
-        await asyncio.sleep(0.01)
+        await until_async(lambda: q.qsize(), what="the escalation event")
         return [q.get_nowait() for _ in range(q.qsize())]
 
     evs = asyncio.run(go())
