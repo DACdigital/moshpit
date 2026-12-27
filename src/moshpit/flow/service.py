@@ -2052,6 +2052,14 @@ class FlowService:
                     out.append(t["id"])
         return out
 
+    async def _review_unread_tests(self, pid: str) -> None:
+        if not self.auto_review:
+            return
+        with self.conn() as c:
+            busy = stall.covered(c, pid, self.get_mgr(), self)
+        for tid in await asyncio.to_thread(self._unread_tests, pid, busy):
+            self._spawn(self._review_again(pid, tid))
+
     async def _review_again(self, pid: str, tid: str) -> None:
         with self._working(pid, tid):
             try:
@@ -2943,6 +2951,8 @@ class FlowService:
                     audit.record(c, pid, "auto merge request failed", "task", tid, {"code": e.code, "error": e.message},
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
+                if e.code == "REVIEW_REQUIRED":  # its approval asks for the merge again
+                    await self._review_unread_tests(pid)
                 return
             await self.review_step_failed(pid, tid, e.code, self._cause_of(pid, e), kind="merge_request")
         except Exception as e:  # noqa: BLE001 - a git or gate error of the merge check must show, never end in a log
@@ -2995,6 +3005,8 @@ class FlowService:
         # stand in for a branch name.
         head_sha = branch_sha(p["repo_path"], t["branch"])
         main_sha = branch_sha(p["repo_path"], p["main_branch"])
+        if auto and last and acceptance.reviewed_commit(c, p, tid) != head_sha:
+            raise GateError(409, "REVIEW_REQUIRED", f"task {tid}: its newest commit waits for a review")
         ok, why = checks.passing(c, p, t, head_sha, at_merge_check=last)
         if not ok:
             raise GateError(409, "CHECKS_REQUIRED", f"task {tid}: {why}")
@@ -3155,13 +3167,10 @@ class FlowService:
                 for tid in acceptance.tests_to_retry(c, p):
                     self._spawn(self._retry_tests(pid, tid))
             items = acceptance.items_to_start(c, pid)
-            busy = stall.covered(c, pid, self.get_mgr(), self) if self.auto_review else set()
             stalled = [] if self._po_busy(c, pid) else [i for i in acceptance.stalled(c, pid)
                                                          if (pid, i) not in self._po_sending and not acceptance.given_up(c, pid, i)
                                                          and not start_queue.is_queued(c, pid, start_queue.item_key(i), "scenarios")]
-        if self.auto_review:
-            for tid in await asyncio.to_thread(self._unread_tests, pid, busy):
-                self._spawn(self._review_again(pid, tid))
+        await self._review_unread_tests(pid)
         for item in items:
             with self.conn() as c:
                 if acceptance.has_roles(c, pid, "po-agent"):
