@@ -1,15 +1,18 @@
 """The fetch before the state of an existing project: `git fetch` with the person's own access, moving nothing but the
 remote-tracking refs. A failure never stops the reading; it is said with the state.
 
-The network step runs in an empty scratch git dir that writes into the project's object store. So the project's git
-config is not read there: nothing in it can name a program, another address or a ref to write. From the project only
-the remote's address is taken, and only an https or ssh one. From the person: their environment, their ssh, and the
-credential, url, http and ssh settings of their global and system git config."""
+The network step runs in an empty scratch git dir, so the project's git config is not read there: nothing in it can
+name a program, another address or a ref to write. From the project only the remote's address is taken (https or ssh),
+and its fetch refspec, which is only compared with the default one. From the person: their environment, their ssh, and
+the credential, url, http, ssh and fsck settings of their global and system git config."""
 
+import contextlib
 import os
 import re
+import secrets
 import tempfile
-from collections.abc import Mapping
+import time
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,11 +21,15 @@ from moshpit import gitsafe, sandbox
 from moshpit.flow.attach import read_state, top
 from moshpit.flow.gitio import git_bytes
 from moshpit.privacy import GIT_LOCATION_VARS, NO_PROGRAMS, forge_free_env
-from moshpit.safe_read import write_new_under
+from moshpit.safe_read import ReadError, make_dirs_under, rename_under, rmtree_under, write_new_under
 
 TIMEOUT_S = 120
 MAX_OUTPUT = 4_000_000
-_PERSONS_KEYS = ("credential.", "url.", "http.", "core.sshcommand", "ssh.variant")
+_PERSONS_KEYS = ("credential.", "url.", "http.", "core.sshcommand", "ssh.variant", "fetch.fsckobjects",
+                 "transfer.fsckobjects")
+# Not handed on. The ask programs would open a window for a host that the repository names; the ref format would make
+# the scratch git dir ignore the file this module writes into it.
+_NOT_HANDED_ON = (*GIT_LOCATION_VARS, "GIT_ASKPASS", "SSH_ASKPASS", "GIT_DEFAULT_REF_FORMAT")
 _REMOTE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*")
 # A host never starts with `-` (ssh would read an option), and `::` (a helper program) fits none of the three.
 _HOST = r"([^\s/@:-][^\s/@]*@)?[A-Za-z0-9\[][^\s/@]*"
@@ -38,36 +45,48 @@ class _NoFetch(Exception):
         self.message = message
 
 
+def _text(raw: bytes) -> str:
+    """git's output, byte for byte as surrogate escapes: a branch name need not be UTF-8. Lines end at "\\n" only: a
+    branch name may hold U+2028 and other characters that `splitlines` and `strip` take for line ends."""
+    return raw.decode("utf-8", "surrogateescape")
+
+
+def _lines(text: str) -> list[str]:
+    return [line for line in text.split("\n") if line]
+
+
 def _run(argv: list[str], env: Mapping[str, str], cwd: Path, timeout: float = TIMEOUT_S) -> str:
-    """git's output, byte for byte as surrogate escapes: a branch name need not be UTF-8."""
     r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=MAX_OUTPUT, encoding="latin-1")
     if r.limit == "timeout":
         raise _NoFetch(f"the fetch took more than {timeout} seconds")
     if r.returncode != 0:
         raise _NoFetch(_UNREACHED)
-    return r.stdout.encode("latin-1").decode("utf-8", "surrogateescape")
+    return _text(r.stdout.encode("latin-1"))
 
 
-def _in_project(origin: str, repo: Path) -> bool:
-    """True for a config file among the project's own files, as written or with its links followed. A path that is not
+def _in_project(origin: str, roots: Sequence[Path]) -> bool:
+    """True for a config file among the project's own files. `roots` are the project's folder as the caller named it
+    and with its links followed; the file is compared both as written and with its links followed. A path that is not
     absolute is relative to the project."""
-    path = repo / os.path.expanduser(origin.removeprefix("file:"))
-    return any(Path(p).is_relative_to(repo) for p in (os.path.normpath(path), os.path.realpath(path)))
+    path = roots[0] / os.path.expanduser(origin.removeprefix("file:"))
+    forms = (Path(os.path.normpath(path)), Path(os.path.realpath(path)))
+    return any(form.is_relative_to(root) for form in forms for root in roots)
 
 
-def _person_env(repo: Path) -> dict[str, str]:
-    """The person's environment, with only the allowed settings of their git config, as they apply in `repo`. A file
-    of the project that their config includes is the project's text, not theirs."""
-    env = {k: v for k, v in forge_free_env().items() if k not in GIT_LOCATION_VARS}
+def _person_env(roots: Sequence[Path]) -> dict[str, str]:
+    """The person's environment, with only the allowed settings of their git config, as they apply in the project. A
+    file of the project that their config includes is the project's text, not theirs."""
+    env = {k: v for k, v in forge_free_env().items() if k not in _NOT_HANDED_ON}
     # cwd "/": a `git` of the project must not be found by a relative entry of PATH
-    listed = _run(["git", "-C", str(repo), *NO_PROGRAMS, "config", "--includes", "--show-scope", "--show-origin", "-z",
-                   "--list"], env, Path("/")).split("\0")
+    listed = _run(["git", "-C", str(roots[-1]), *NO_PROGRAMS, "config", "--includes", "--show-scope", "--show-origin",
+                   "-z", "--list"], env, Path("/")).split("\0")
     env = {k: v for k, v in env.items() if k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
                SSH_ASKPASS_REQUIRE="never")  # nobody is there to answer; the runner gives no terminal either
-    own = [(key, value) for scope, origin, entry in zip(listed[0::3], listed[1::3], listed[2::3], strict=False)
-           if scope in ("system", "global") and not _in_project(origin, repo)
-           for key, _, value in [entry.partition("\n")] if key.startswith(_PERSONS_KEYS)]
+    own = [(key, value if separator else "true")  # a key with no value means true; an empty value stays empty
+           for scope, origin, entry in zip(listed[0::3], listed[1::3], listed[2::3], strict=False)
+           if scope in ("system", "global") and not _in_project(origin, roots)
+           for key, separator, value in [entry.partition("\n")] if key.startswith(_PERSONS_KEYS)]
     env["GIT_CONFIG_COUNT"] = str(len(own))
     for n, (key, value) in enumerate(own):
         env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = key, value
@@ -75,18 +94,17 @@ def _person_env(repo: Path) -> dict[str, str]:
 
 
 def _value(repo: Path, *args: str) -> str:
-    """One line git prints about the project, "" when it has none."""
+    """What git prints about the project, without the last line end; "" when it has none."""
     r = git_bytes(repo, *args)
-    return r.stdout.decode("utf-8", "surrogateescape").strip() if r.returncode == 0 else ""
+    return _text(r.stdout).removesuffix("\n") if r.returncode == 0 else ""
 
 
-def _remote(repo: Path) -> tuple[str, str]:
+def _remote(repo: Path, branch: str) -> tuple[str, str]:
     """(name, address) of the current branch's remote, else of `origin`."""
-    branch = _value(repo, "symbolic-ref", "--short", "-q", "HEAD")
     name = (_value(repo, "config", "--get", f"branch.{branch}.remote") if branch else "") or "origin"
     if not _REMOTE.fullmatch(name):
         raise _NoFetch("the remote's name is not one moshpit can fetch")
-    urls = _value(repo, "config", "--get-all", f"remote.{name}.url").splitlines()
+    urls = _lines(_value(repo, "config", "--get-all", f"remote.{name}.url"))
     if not urls:
         raise _NoFetch("there is no remote to fetch from")
     allowed = "file" in gitsafe.EXTRA_PROTOCOLS and urls[0].startswith("file://")  # the test seam
@@ -99,57 +117,147 @@ def _tracking(repo: Path, name: str) -> dict[str, tuple[str, bool]]:
     """ref -> (commit, is it a link to another ref) under refs/remotes/<name>/."""
     out = _value(repo, "for-each-ref", "--format=%(if)%(symref)%(then)link%(else)ref%(end) %(refname) %(objectname)",
                  f"refs/remotes/{name}/")
-    rows = (line.split(" ") for line in out.splitlines())
+    rows = (line.split(" ") for line in _lines(out))
     return {ref: (sha, kind == "link") for kind, ref, sha in rows}
 
 
-def _fetch(repo: Path, timeout: float) -> None:
-    if _value(repo, "rev-parse", "--is-shallow-repository") == "true":
-        raise _NoFetch("a shallow clone is not fetched")
-    if _value(repo, "config", "--get", "extensions.partialclone"):
-        raise _NoFetch("a partial clone is not fetched")
-    name, url = _remote(repo)
-    have = _tracking(repo, name)
-    env = _person_env(repo)
+def _refspecs(repo: Path, name: str, have: Mapping[str, tuple[str, bool]], in_scratch: list[str], url: str,
+              env: Mapping[str, str], timeout: float) -> list[str]:
+    """What to fetch. With the default refspec, every branch. With another one (a single-branch clone, say) the person
+    limited the project on purpose: only the branches that have a tracking ref here, and are still on the remote. The
+    project's value is only compared, never handed to git."""
+    every = f"refs/heads/*:refs/remotes/{name}/*"
+    if _lines(_value(repo, "config", "--get-all", f"remote.{name}.fetch")) in ([every], [f"+{every}"]):
+        return [f"+{every}"]
+    listed = _run([*in_scratch, "ls-remote", "--heads", "--", url], env, Path("/"), timeout)
+    offered = {line.partition("\t")[2] for line in _lines(listed)}
+    prefix = f"refs/remotes/{name}/"
+    return [f"+refs/heads/{ref.removeprefix(prefix)}:{ref}" for ref, (_, link) in have.items()
+            if not link and f"refs/heads/{ref.removeprefix(prefix)}" in offered]
+
+
+def _keep_packs(objects: Path, scratch_objects: str) -> None:
+    """Move the packs of a finished fetch into the project's object store. The index goes last: git reads a pack only
+    once its index is there."""
+    made = sorted((objects / scratch_objects / "pack").glob("pack-*"), key=lambda f: f.suffix == ".idx")
+    make_dirs_under(objects, ("pack",))
+    for file in made:
+        if file.suffix != ".keep":
+            rename_under(objects, (scratch_objects, "pack"), file.name, ("pack",))
+
+
+@contextlib.contextmanager
+def _own_folder(objects: Path) -> Iterator[Path]:
+    """A new folder in the object store, removed on the way out. The name starts with `tmp_`: should moshpit itself
+    die, `git prune` takes it away."""
+    name = f"tmp_moshpit_{secrets.token_hex(8)}"
+    make_dirs_under(objects, (name,))
+    try:
+        yield objects / name
+    finally:
+        rmtree_under(objects, (), name)
+
+
+def _download(repo: Path, roots: Sequence[Path], name: str, url: str, have: Mapping[str, tuple[str, bool]],
+              timeout: float) -> dict[str, str]:
+    """Fetch the objects into the project and return ref -> commit of what the remote has. No ref of the project
+    moves. The objects go to a folder of their own first, which is removed however the fetch ends."""
+    env = _person_env(roots)
     protocols = ("https", "ssh", *gitsafe.EXTRA_PROTOCOLS)
     env["GIT_ALLOW_PROTOCOL"] = ":".join(protocols)
-    with tempfile.TemporaryDirectory(prefix="moshpit-fetch-") as tmp:
+    objects = repo / ".git" / "objects"
+    kind = _value(repo, "rev-parse", "--show-object-format")
+    with tempfile.TemporaryDirectory(prefix="moshpit-fetch-") as tmp, _own_folder(objects) as new_objects:
         scratch = Path(tmp) / "git"
-        kind = _value(repo, "rev-parse", "--show-object-format")
         _run(["git", *NO_PROGRAMS, "init", "-q", "--bare", "--template=", f"--object-format={kind}", str(scratch)],
              env, Path(tmp))
-        env["GIT_OBJECT_DIRECTORY"] = str(repo.resolve() / ".git" / "objects")
+        in_scratch = ["git", f"--git-dir={scratch}", *NO_PROGRAMS, "-c", "fetch.unpackLimit=1"]  # always a pack
+        refspecs = _refspecs(repo, name, have, in_scratch, url, env, timeout)
+        if not refspecs:
+            return {}
+        env["GIT_OBJECT_DIRECTORY"] = str(new_objects)
+        write_new_under(new_objects, ("info",), "alternates", os.fsencode(f"{objects}\n"))  # read what is here
         # What is here already, so that only new objects come over the network. Under names of their own: an old
         # tracking ref `x` must not stand in the way of a new branch `x/y`.
         packed = "".join(f"{sha} refs/have/{sha}\n" for sha in sorted({sha for sha, _ in have.values()}))
         write_new_under(scratch, (), "packed-refs", packed.encode())
-        in_scratch = ["git", f"--git-dir={scratch}", *NO_PROGRAMS]
         _run([*in_scratch, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--",
-              url, f"+refs/heads/*:refs/remotes/{name}/*"], env, scratch, timeout)
+              url, *refspecs], env, scratch, timeout)
         got = _run([*in_scratch, "for-each-ref", "--format=%(refname) %(objectname)", f"refs/remotes/{name}/"],
                    env, scratch)
-    failed = 0
-    for ref, sha in (line.split(" ") for line in got.splitlines()):
+        _keep_packs(objects, new_objects.name)
+    return dict(line.split(" ") for line in _lines(got))
+
+
+def _linked(git_dir: Path, ref: str) -> bool:
+    """True when a link stands anywhere on the way to the ref or to its log: git would write through it, maybe into a
+    branch of the person."""
+    for path in (git_dir, git_dir / "logs"):
+        for part in ("", *ref.split("/")):
+            path = path / part
+            if path.is_symlink():
+                return True
+    return False
+
+
+def _update(repo: Path, changes: list[tuple[str, str, str]], timeout: float) -> int:
+    """Move each ref from its old commit to the new one, under one time limit for all. Returns how many did not move.
+    One transaction for all; it fails as a whole, so after a failure they go one by one."""
+    deadline = time.monotonic() + timeout
+    env = gitsafe.host_env(repo)
+    # --no-deref, and the old value: only this ref moves, and only if nobody else moved it meanwhile
+    command = ["git", "-C", str(repo), *gitsafe.no_programs(repo), "update-ref", "--no-deref"]
+
+    def moved(args: list[str], data: bytes | None = None) -> bool:
+        left = deadline - time.monotonic()
+        return left > 0 and sandbox.run_host_group([*command, *args], cwd=Path("/"), env=env, timeout=left,
+                                                   max_output=MAX_OUTPUT, input_data=data).returncode == 0
+
+    batch = "".join(f"update {ref}\0{new}\0{old}\0" for ref, new, old in changes)
+    if not changes or moved(["--stdin", "-z"], batch.encode("utf-8", "surrogateescape")):
+        return 0
+    return sum(not moved([ref, new, old]) for ref, new, old in changes)
+
+
+def _fetch(roots: Sequence[Path], timeout: float) -> None:
+    repo = roots[-1]
+    if _value(repo, "rev-parse", "--is-shallow-repository") == "true":
+        raise _NoFetch("a shallow clone is not fetched")
+    if _value(repo, "config", "--get", "extensions.partialclone"):
+        raise _NoFetch("a partial clone is not fetched")
+    branch = _value(repo, "symbolic-ref", "--short", "-q", "HEAD")
+    name, url = _remote(repo, branch)
+    have = _tracking(repo, name)
+    got = _download(repo, roots, name, url, have, timeout)
+    changes, refused = [], 0
+    for ref, sha in got.items():
         old, link = have.get(ref, ("0" * len(sha), False))
         if link or old == sha:  # a link (origin/HEAD) is never written: it could lead to a branch of the person
             continue
-        # --no-deref, and the old value: only this ref moves, and only if nobody else moved it meanwhile
-        failed += git_bytes(repo, "update-ref", "--no-deref", ref, sha, old).returncode != 0
+        if _linked(repo / ".git", ref):
+            refused += 1
+        else:
+            changes.append((ref, sha, old))
+    failed = refused + _update(repo, changes, timeout)
     if failed:
         raise _NoFetch(f"{failed} remote {'branch' if failed == 1 else 'branches'} could not be updated here")
+    upstream = _value(repo, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}") if branch else ""
+    if upstream and upstream not in got:  # what `ahead` and `behind` are counted from is as old as before
+        raise _NoFetch("the current branch's upstream was not fetched")
 
 
 def fetched_state(repo: Path | str, timeout: float = TIMEOUT_S) -> dict[str, Any]:
     """`read_state` after a fetch. `fetch_problem` is None, or why the numbers can be old."""
-    repo, _ = top(repo)
+    named = Path(os.path.abspath(top(repo)[0]))
+    resolved = named.resolve()
     problem = None
     try:
-        _fetch(repo, timeout)
+        _fetch((named, resolved), timeout)
     except _NoFetch as e:
         problem = e.message
-    except OSError:
+    except (OSError, ReadError):
         problem = "the fetch could not be run"
-    state = read_state(repo)
+    state = read_state(resolved)
     if problem is None:  # FETCH_HEAD is not written: nothing but the tracking refs changes
         state["last_fetch"] = datetime.now(UTC).isoformat()
     return {**state, "fetch_problem": problem}

@@ -397,7 +397,9 @@ def test_the_include_of_a_project_file_is_dropped_however_the_project_is_named(p
 def test_what_the_persons_ssh_and_sign_in_get(pair, tmp_path, monkeypatch):
     _, clone = pair
     seen = tmp_path / "seen"
-    script = (f"#!/bin/sh\n{{ git config --type=bool --get http.sslVerify\n git config --get-all credential.helper\n"
+    # git takes the count out of ssh's environment and leaves the entries, so the script counts them again
+    script = (f"#!/bin/sh\nexport GIT_CONFIG_COUNT=$(env | grep -c '^GIT_CONFIG_KEY_')\n"
+              f"{{ git config --type=bool --get http.sslVerify\n git config --get-all credential.helper\n"
               f" git config --get fetch.fsckObjects\n git config --get transfer.fsckObjects\n"
               f' echo "ask=$GIT_ASKPASS$SSH_ASKPASS format=$GIT_DEFAULT_REF_FORMAT"\n }} > {seen}\nexit 1\n')
     for name in ("GIT_ASKPASS", "SSH_ASKPASS"):
@@ -542,3 +544,12 @@ def test_a_fetch_that_is_stopped_leaves_nothing_in_the_project(pair, tmp_path, m
     before = sorted(str(p) for p in objects.rglob("*"))
     assert fetched_state(clone, timeout=3)["fetch_problem"] == "the fetch took more than 3 seconds"
     assert sorted(str(p) for p in objects.rglob("*")) == before
+
+
+def test_a_narrowed_clone_with_a_tracked_branch_gone_still_gets_the_others(pair, tmp_path):
+    origin, clone = pair
+    _git(clone, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+    _git(origin, "branch", "-D", "gone")  # it has a tracking ref here
+    _commit(origin, "two")
+    state = fetched_state(clone)
+    assert (state["fetch_problem"], state["behind"]) == (None, 1)
