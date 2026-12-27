@@ -81,26 +81,21 @@ def test_the_page_says_where_the_order_of_the_tasks_is_changed(open_at):
     assert link.get_attribute("href").endswith("/roadmap/order")
 
 
-def test_a_functionality_with_tasks_has_no_move_buttons(open_at):
-    page = open_at(1280)
-    assert page.get_by_role("button", name="Move ").count() == 0
-
-
-@pytest.mark.parametrize("width", [1280, 390])
-def test_a_functionality_without_tasks_is_moved_with_an_optional_reason(browser, tmp_path, open_at, width):  # noqa: F811
-    rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], []), ("Export", ["Do it"], [], []), ("Import", ["Do it"], [], [])]
-    done = [("Sign in", ["Sign in"], [("Accounts", "w", 1, 0)], [])]
-    with site(tmp_path, [("Early work", done), ("Later work", rows)]) as address:
-        page = open_at(width, address, "Export")
-        page.get_by_role("button", name="Show 1 functionality").click()
-        assert page.get_by_role("button", name="Move Has a task up").count() == 0
-        assert page.get_by_role("button", name="Move Import down").is_disabled()
-        for name, reason in (("Import", ""), ("Export", "Users ask for it")):
-            page.get_by_role("button", name=f"Move {name} up").click()
-            page.get_by_label(f"Why move {name}? (optional)").fill(reason)
-            page.get_by_role("button", name="Record and move").click()
-            page.get_by_role("status").filter(has_text="Recorded as").wait_for()
-            page.wait_for_function("(n) => [...document.querySelectorAll('.tl-card h3')].map((h) => h.textContent)[2] === n", arg=name)
-            assert page.get_by_role("heading", name="Sign in", level=3).is_visible()  # what was open stays open
-        assert not page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+def test_no_functionality_has_move_buttons_and_one_without_tasks_says_so(browser, tmp_path, open_at):  # noqa: F811
+    rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], []), ("Export", ["Do it"], [], [])]
+    with site(tmp_path, [("Later work", rows)]) as address:
+        page = open_at(390, address, "Export")
+        page.locator(".tl-card", has_text="Export").get_by_text("No tasks yet").wait_for()
+        assert page.get_by_role("button", name="Move ").count() == 0
         page.close()
+
+
+def test_a_blocked_task_of_the_list_has_the_red_edge_of_its_box(open_at):
+    page = open_at(390)
+    edge = page.locator(".tl-item", has_text="Reopen on a new mail").evaluate(
+        "(e) => { const s = getComputedStyle(e); return [s.borderLeftStyle, parseFloat(s.borderLeftWidth) > 0, s.borderLeftColor,"
+        " getComputedStyle(document.documentElement).getPropertyValue('--danger').trim()] }")
+    assert edge[:2] == ["solid", True]
+    red = page.evaluate("(c) => { const e = document.body.appendChild(document.createElement('i')); e.style.color = c;"
+                        " return getComputedStyle(e).color }", edge[3])
+    assert edge[2] == red
