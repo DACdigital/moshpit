@@ -97,7 +97,7 @@ EVERY_WORKER = {"moshpit_status", "moshpit_ask", "moshpit_ask_po", "moshpit_hand
 LEAD_ONLY = {"moshpit_decide", "moshpit_escalate", "moshpit_propose_role", "moshpit_verdict_write", "moshpit_answer",
              "moshpit_brief_amend", "moshpit_replan", "moshpit_proposal_applied", "moshpit_retry_review",
              "moshpit_task_restart", "moshpit_tests_send_back", "moshpit_findings_list", "moshpit_finding_drop",
-             "moshpit_approval_read"}
+             "moshpit_approval_read", "moshpit_chat_answer"}
 
 
 @pytest.mark.parametrize("role, own", [(None, set()), ("backend-dev", {"moshpit_add_dependency"})])
