@@ -61,8 +61,8 @@ def asks(conn: sqlite3.Connection, pid: str, did: str) -> int:
 
 def answers(conn: sqlite3.Connection, project: dict, a: dict) -> list[dict]:
     """The answers of the gate `a` as they stand, from the database: one per question that has a decision. Each is
-    {"decision", "question", "answer", "note", "person", "repeated", "source", "at"}; `at` is the audit row that
-    recorded the answer that stands. An equal answer without a note changes
+    {"decision", "question", "answer", "note", "person", "repeated", "source", "at", "file"}; `at` is the audit row that
+    recorded the answer that stands, `file` says its text is read from the decisions file. An equal answer without a note changes
     nothing, so `decision` is the last one that differed. `source`: a person gave it, and it differs from what the crew
     worked with until then. `repeated`: a person said again what stood."""
     rows = conn.execute("SELECT id, object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded decision'"
@@ -82,7 +82,7 @@ def answers(conn: sqlite3.Connection, project: dict, a: dict) -> list[dict]:
                 repeated = repeated or step["person"]
                 continue
             before, now = now["answer"], step
-        out.append({"at": now["at"], "decision": now["id"], "question": question, "answer": now["answer"], "note": now["note"],
+        out.append({"at": now["at"], "file": now.get("file", False), "decision": now["id"], "question": question, "answer": now["answer"], "note": now["note"],
                     "person": now["person"], "repeated": repeated,
                     "source": now["person"] and bool(now["note"] or po.plain(now["answer"]) != po.plain(before))})
     return out

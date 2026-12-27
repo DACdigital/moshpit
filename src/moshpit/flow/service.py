@@ -4356,7 +4356,7 @@ class FlowService:
                            " a.id = json_extract(e.detail, '$.approval') WHERE e.project_id = ? AND e.action ="
                            " 'recorded decision'", (pid,)).fetchall():
             newer += [x for x in replan.answers(c, p, approvals.get(c, pid, r["id"]))
-                      if x["person"] and x["at"] > approved]
+                      if x["person"] and not x["file"] and x["at"] > approved]
         if not newer:
             return ""
         lines = ["Decisions a person made after this spec was approved, so newer than the spec, from moshpit's records:"]
