@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import agent_counts, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
+from moshpit import agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
@@ -1211,6 +1211,8 @@ class RunManager:
                 raise RunError(409, "RUN_ACTIVE", f"run '{run_id}' is still running")
             if not old["session_id"]:
                 raise RunError(409, "NO_SESSION", f"run '{run_id}' has no session to resume")
+            if appraisal_store.wrote(c, project_id, run_id):  # whatever role the agent has by now
+                raise RunError(409, "REVIEW_WRITER_RESUME", "the run of a review is not resumed")
             agent_id = old["agent_id"]
             project, agent, task, role = self._load(c, project_id, agent_id, None)
             if role["id"] == appraisal_writer.ROLE:  # one turn over untrusted text: a new review is a new run
@@ -4137,7 +4139,9 @@ class _Tools:
     async def review_write(self, report: Any) -> str:
         if self.lv.role_id != appraisal_writer.ROLE:
             raise PermissionError("only the review writer writes a review")
-        raise ValueError("no review is waiting for this run")
+        with self.m._db() as c:
+            appraisal_store.take_report(c, self.lv.project_id, self.lv.run_id, report)
+        return "The review is stored."
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":

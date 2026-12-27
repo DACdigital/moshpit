@@ -1,0 +1,146 @@
+"""The routes of the reviews of the crew: a person starts one, lists them and reads one.
+
+moshpit counts first. With too few done tasks no run starts. One review runs in a project at a time: there is one
+writer, and a crew review and an agent's review would read the same work.
+"""
+
+import sqlite3
+from typing import Iterator, Literal
+
+from fastapi import APIRouter, Depends, FastAPI, Request
+from pydantic import BaseModel
+
+from moshpit import appraisal_crew, appraisal_numbers, appraisal_report, appraisal_store, appraisal_writer, audit, db
+from moshpit import run_time, time_api
+from moshpit.gates.errors import GateError
+from moshpit.runs.manager import RunError
+
+MIN_TASKS = 5  # done tasks in the period, of the agent or of the crew
+
+router = APIRouter(prefix="/v1/projects/{pid}/appraisals")
+
+
+def _conn(request: Request) -> Iterator[sqlite3.Connection]:
+    c = db.connect(request.app.state.db_path)
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+Conn = Depends(_conn)
+
+
+class Start(BaseModel):
+    subject: str  # "crew" or an agent id
+    period: Literal["7d", "30d", "since", "all"]
+
+
+def _settle(c: sqlite3.Connection, mgr, pid: str) -> None:
+    """A review whose run has ended without a report has failed. A queued run is still to come."""
+    for row in appraisal_store.running(c, pid):
+        if not row["run_id"]:  # it is being started
+            continue
+        try:
+            alive = mgr.get_run(pid, row["run_id"])["status"] == "running"
+        except RunError:  # a queued start that was dropped
+            alive = False
+        if not alive:
+            appraisal_store.end(c, pid, row["id"], "failed")
+    c.commit()
+
+
+def _project(c: sqlite3.Connection, pid: str) -> None:
+    if not c.execute("SELECT 1 FROM project WHERE id = ?", (pid,)).fetchone():
+        raise GateError(404, "PROJECT_NOT_FOUND", f"project '{pid}' not found")
+
+
+def _subject(c: sqlite3.Connection, pid: str, subject: str) -> None:
+    if subject == "crew":
+        return
+    row = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?", (pid, subject)).fetchone()
+    if not row:
+        raise GateError(404, "AGENT_NOT_FOUND", f"agent '{subject}' not found")
+    if row["role_id"] == appraisal_writer.ROLE:
+        raise GateError(422, "REVIEW_OF_WRITER", "the review writer is not reviewed")
+
+
+def _since(c: sqlite3.Connection, pid: str, subject: str, period: str, now: int) -> int | None:
+    if period == "since":
+        row = c.execute("SELECT until FROM appraisal WHERE project_id = ? AND subject = ? AND state = 'done'"
+                        " ORDER BY rowid DESC LIMIT 1", (pid, subject)).fetchone()
+        return row["until"] if row else None
+    return now - time_api.PERIODS[period] if period in time_api.PERIODS else None
+
+
+def _refuse_second(c: sqlite3.Connection, pid: str) -> None:
+    if rows := appraisal_store.running(c, pid):
+        raise GateError(409, "REVIEW_RUNNING", f"review {rows[0]['id']} is being written; wait for it")
+
+
+@router.post("", status_code=201)
+async def start(pid: str, body: Start, request: Request, c: sqlite3.Connection = Conn) -> dict:
+    mgr, actor = request.app.state.runs, request.app.state.actor
+    _project(c, pid)
+    _subject(c, pid, body.subject)
+    _settle(c, mgr, pid)
+    _refuse_second(c, pid)
+    until = run_time.seconds(db.now()) + 1  # what happens in this second counts
+    since = _since(c, pid, body.subject, body.period, until)
+    numbers = appraisal_numbers.numbers(c, pid, since, until)
+    evidence = appraisal_numbers.evidence(c, pid, since, until)
+    handed = appraisal_report.data_block(numbers, evidence, body.subject)
+    if body.subject != "crew":
+        numbers = {k: None if p is None else appraisal_report.of(p, body.subject) for k, p in numbers.items()}
+    counted = [f["tasks_done"] for a, f in numbers["now"]["agents"].items() if body.subject in ("crew", a)]
+    row = (pid, body.subject, body.period, since, until)
+    if sum(counted) < MIN_TASKS:
+        db.begin_write(c)
+        aid = appraisal_store.add(c, *row, "too_few", actor, numbers)
+        c.commit()
+        return appraisal_store.get(c, pid, aid) or {}
+    writer = appraisal_crew.ensure_writer(c, pid, actor)
+    db.begin_write(c)
+    _refuse_second(c, pid)
+    entries = [{**e, "text": appraisal_report.excerpt(e["text"])} for e in handed.evidence.values()]
+    aid = appraisal_store.add(c, *row, "running", actor, numbers,
+                              {"entries": entries, "agents": sorted(handed.agents)})
+    audit.record(c, pid, "asked for a review", "appraisal", aid, {"subject": body.subject, "period": body.period},
+                 actor_id=actor)
+    c.commit()
+    what = "the whole crew" if body.subject == "crew" else f"agent {body.subject}"
+    try:
+        run = await mgr.start_phase_run(pid, writer, f"Write the review of {what}, then call moshpit_review_write "
+                                        f"once.\n\n{handed.text}", actor)
+    except BaseException:
+        appraisal_store.end(c, pid, aid, "failed")
+        c.commit()
+        raise
+    appraisal_store.set_run(c, pid, aid, run["id"])
+    c.commit()
+    return appraisal_store.get(c, pid, aid) or {}
+
+
+@router.get("")
+async def history(pid: str, request: Request, c: sqlite3.Connection = Conn) -> dict:
+    _project(c, pid)
+    _settle(c, request.app.state.runs, pid)
+    return {"items": appraisal_store.history(c, pid)}
+
+
+@router.get("/{aid}")
+async def one(pid: str, aid: str, request: Request, c: sqlite3.Connection = Conn) -> dict:
+    _project(c, pid)
+    _settle(c, request.app.state.runs, pid)
+    if found := appraisal_store.get(c, pid, aid):
+        return found
+    raise GateError(404, "REVIEW_NOT_FOUND", f"review '{aid}' not found")
+
+
+def install(app: FastAPI) -> None:
+    c = db.connect(app.state.db_path)
+    try:
+        appraisal_store.sweep(c)
+    finally:
+        c.close()
+    app.include_router(router)
