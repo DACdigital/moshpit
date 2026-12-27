@@ -45,10 +45,11 @@ class Handed:
     crew: bool
 
 
-def _line(text: str) -> str:
-    """One line with nothing hidden and no secret. What is unseen goes first: inside a key it would hide the key."""
+def excerpt(text: str) -> str:
+    """One line with nothing hidden and no secret, cut. What is unseen goes first: inside a key it would hide the
+    key. The cut comes last, so no half key is left."""
     kept = "".join(c for c in " ".join(text.split()) if not unseen(c))
-    return " ".join(safe_text(kept, secrets=True).split())
+    return " ".join(safe_text(kept, secrets=True).split())[:MAX_TEXT]
 
 
 def _pick(evidence: list[dict]) -> list[dict]:
@@ -60,7 +61,7 @@ def _pick(evidence: list[dict]) -> list[dict]:
     return sorted(turns[:MAX_EVIDENCE], key=lambda e: e["at"])
 
 
-def _of(period: dict, agent: str) -> dict:
+def of(period: dict, agent: str) -> dict:
     """The figures of the agent and of the others of its role."""
     role = (period["agents"].get(agent) or {}).get("role_id")
     return {"agents": {a: f for a, f in period["agents"].items() if f["role_id"] == role},
@@ -72,12 +73,12 @@ def data_block(numbers: dict, evidence: list[dict], subject: str) -> Handed:
     crew = subject == "crew"
     if not crew:
         evidence = [e for e in evidence if e["agent_id"] == subject]
-        numbers = {k: None if p is None else _of(p, subject) for k, p in numbers.items()}
+        numbers = {k: None if p is None else of(p, subject) for k, p in numbers.items()}
     picked = _pick(evidence)
     agents = (frozenset(numbers["now"]["agents"]) | {e["agent_id"] for e in picked if e["agent_id"]}
               if crew else frozenset({subject}))
     rows = [json.dumps({"id": e["id"], "kind": "good work" if e["good"] else "mistake", "agent": e["agent_id"],
-                        "task": e["task_id"], "text": _line(e["text"])[:MAX_TEXT]},
+                        "task": e["task_id"], "text": excerpt(e["text"])},
                        ensure_ascii=False).replace("<", "\\u003c")  # no text can close the block
             for e in picked]
     text = "\n".join(["## Numbers, counted by moshpit", json.dumps(numbers), "", "## Evidence", NOTICE,
