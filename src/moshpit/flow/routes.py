@@ -301,10 +301,11 @@ def chat_messages(pid: str, request: Request, c: sqlite3.Connection = Conn):
 
 @router.post("/chat/messages", status_code=201)
 def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.Connection = Conn):
-    """Save what the person wrote to the lead. It starts no agent."""
+    """Save what the person wrote to the lead, then give it to the lead in the background."""
     _proj(request, c, pid)
     message = lead_chat.send(c, pid, body.text, _flow(request).actor)
     c.commit()
+    _flow(request).kick_chat(pid)
     return message
 
 
