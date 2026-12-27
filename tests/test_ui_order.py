@@ -103,6 +103,16 @@ def test_move_to_a_place_by_tapping_its_number(site, page):
 
 def test_a_move_after_somebody_elses_move_is_not_made(site, page):
     f, path, url = site
+    held, seen, hold = [], [], [True]
+
+    def read(route):  # the first read passes; the page reads again soon after, which would show the move too early
+        if seen and hold[0]:
+            held.append(route)
+        else:
+            seen.append(route)
+            route.continue_()
+
+    page.route("**/roadmap/order", read)
     page.goto(url)
     shows(page, "runbook", "add", "hint", "page", "index")
     conn = db.connect(path)  # not through the server: the page hears nothing of it
@@ -112,6 +122,9 @@ def test_a_move_after_somebody_elses_move_is_not_made(site, page):
     note = page.get_by_role("status")
     note.get_by_text("Somebody else moved a task.").wait_for()
     note.get_by_text(f"ola moved {tid(f, 'page')} to place 1 while this page was open.").wait_for()
+    hold[0] = False
+    for route in held:
+        route.continue_()
     shows(page, "page", "runbook", "add", "hint", "index")
 
 
