@@ -204,8 +204,9 @@ def test_a_role_file_that_is_not_loaded_yet_is_refused(api):  # noqa: F811
 
 
 @pytest.mark.parametrize("text", ["no front matter\n", "x---\nid: scribe\n---\ny\n", "---\nid: scribe\n---\ny\n", "---\nid: scribe\n",
-                                  "---\n: [\n---\ny\n", "---\n- a\n---\ny\n", "---\n"],
-                         ids=["none", "not-at-start", "fields", "no-end", "yaml", "list", "open"])
+                                  "---\n: [\n---\ny\n", "---\n- a\n---\ny\n", "---\n",
+                                  "---\nid: !!bool maybe\n---\ny\n"],
+                         ids=["none", "not-at-start", "fields", "no-end", "yaml", "list", "open", "tag-value"])
 def test_a_damaged_role_file_is_refused(api, text):  # noqa: F811
     in_repo(api, text)
     assert code(lambda: propose(api)) == "ROLE_UNREADABLE"
