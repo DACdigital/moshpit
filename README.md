@@ -33,7 +33,7 @@ uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's 
 
 Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a computer name is refused.
 
-`moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records `main` as the main branch if the repo has one, else the branch you are on; this is `main_branch` in `.moshpit/project.yaml`), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if the repo has none, a `.gitignore`. Then it **commits** both, on the branch you are on, with the message "Add moshpit project definition" (an uncommitted change in an existing `.gitignore` goes into that commit too). If `.moshpit/` already exists, it is kept as it is and only registered. Use a branch or a throwaway repo if you want to try it first.
+`moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records the branch you are on as the main branch, `main_branch` in `.moshpit/project.yaml`; if the repo has a `main` branch, you must be on it, and a detached HEAD is refused), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if neither the folder nor the last commit has one, a `.gitignore`. Then it **commits** what it wrote, on that branch, with the message "Add moshpit project definition". If the commit fails, the files stay in the folder, unstaged. A `.gitignore` of your own is not committed. If `.moshpit/` is already committed on the main branch (`main_branch` in its `project.yaml`), it is kept as it is and only registered, also from another branch; a `.moshpit/` that the main branch does not hold is refused. A `.moshpit/` that is in the folder but not in the last commit, or in the last commit but not in the folder, is refused. Use a branch or a throwaway repo if you want to try it first.
 
 moshpit does not run git in a repository whose own git config has one of these: a conditional include (`includeIf`), a plain include of a file among the project's files, a filter other than the standard git-lfs commands, a merge driver, or a git-lfs setting that names a program (`lfs.extension.*`, `lfs.customtransfer.*`, `lfs.standalonetransferagent`). The error names the entry and the folder, and, except for a filter, the command that removes it. Your user and system git config are not checked.
 
@@ -227,7 +227,7 @@ Before you start you need a GitHub repository with a `main` branch that has at l
 
 **Project.** A git repo with a `.moshpit/` folder: `project.yaml`, `roles/`, `agents/`, `rules/` and `gates.yaml`. `moshpit init` writes the default template. moshpit loads the folder into its database and reloads it on `POST /v1/projects/{id}/sync`.
 
-**Roles and agents.** A role is a job description with its tools and rules. The default roles are: lead, analyst, architect, designer, planner, backend-dev, frontend-dev, agentic-engineer, devops, qa, docs-writer, reviewer, advisor and fetcher. An agent is one worker with a role and a stage name. Each run of an agent is a Claude Code session in a clean environment.
+**Roles and agents.** A role is a job description with its tools and rules. The default roles are: lead, analyst, architect, designer, planner, backend-dev, frontend-dev, agentic-engineer, devops, qa, docs-writer, reviewer, advisor, fetcher, po-agent and test-agent. An agent is one worker with a role and a stage name. Each run of an agent is a Claude Code session in a clean environment.
 
 **Flow.** Each project goes through three phases:
 
@@ -421,7 +421,7 @@ Then set the agent (or role) model to `local:<endpoint>/<model>`, for example `l
 - **Cost and meter:** local runs record tokens, wall time and tokens/s. Their cost is 0, and they do not count against the seat meter.
 - **Fit:** a role is refused when its peak context is more than the endpoint `context` minus 16k, the space Claude Code uses for its own prompt and tools.
 
-Which roles fit? This is from `docs/m5/context-use.md`, a study of 113 dogfood runs. It gives peaks as a share of the context window. Those runs had a 400k window (each turn reports `max_tokens` 400000), so a share of 0.22 is about 88k tokens.
+Which roles fit? This is from a study of 113 dogfood runs. It gives peaks as a share of the context window. Those runs had a 400k window (each turn reports `max_tokens` 400000), so a share of 0.22 is about 88k tokens.
 
 | Role | Measured peak | Fits 64k (48k free) | Fits 128k (112k free) |
 |---|---|---|---|
@@ -515,7 +515,7 @@ What prepush does not cover, and how it tells you:
 - CI runs more: `audit.yml` (`uv audit`, `npm audit`, gitleaks, zizmor), the UI build and the Playwright tests. Prepush runs none of them.
 - Related tests are picked from the diff, uncommitted and untracked files included (the run says so). By default a test is picked when it is a touched test file, is named after a changed module, or names a changed file; `--full` also picks every test that imports a changed module. A test that reaches a changed module only through other modules is not picked; CI finds it. With `--full`, a change to a hub module (the db or api layer) picks most of the suite, so the run is slow.
 - A changed file no test is found for is printed as `prepush: unmapped: PATH` (ui/, `conftest.py`, `pyproject.toml`, a module no test names).
-- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`, and without `--full` it always starts with `short:`. Push on a line with brackets only when you know CI covers what is listed.
+- The last line is a bare `prepush: PASS` only when nothing was skipped and nothing is unmapped. Otherwise it reads like `prepush: PASS (skipped: no related tests, fail-to-pass; unmapped: 2 files; CI covers them)`, and without `--full` it starts with `short:`, or with `CI set:` when `--ci-set` runs the CI set. Push on a line with brackets only when you know CI covers what is listed.
 
 ```
 scripts/prepush.sh                     # the one check before a push (BASE defaults to origin/main; --full for the long version)
@@ -533,7 +533,7 @@ Dependency and secret checks:
 - Pin every GitHub Action to a full commit SHA with the version in a trailing comment.
 - Hooks `gitleaks`, `check-added-large-files` (600 KB) and `check-merge-conflict` run before each commit.
 
-The design docs, lessons and decisions are in the separate docs repo: `docs/concept.md`, `docs/spec/` and `docs/m5/`.
+The design docs, lessons and decisions are in the separate docs repo: `docs/concept.md` and `docs/spec/`.
 
 Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/worker-brief-template.md). Review rules: [docs/reviewer-rubric.md](docs/reviewer-rubric.md).
 
