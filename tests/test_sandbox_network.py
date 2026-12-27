@@ -1,23 +1,15 @@
-"""Network for deps and setup is off: the user-mode stack cannot hand the sandbox its bind fds yet (a current pasta
-closes every inherited fd before it starts its command). So every entry that asks for network="user" refuses before
-it spawns anything, with one fixed reason. It never falls back to a plain sandbox with a network, and never binds a
-source by path."""
+"""Package installs (deps) get no network yet: every entry that would install refuses before it spawns anything, with
+one fixed reason. It never falls back to a sandbox with the computer's network, and never binds a source by path. Setup
+has its own tests (test_setup_network.py)."""
 
 import asyncio
-import contextlib
 import os
 import subprocess
 
 import pytest
-from fastapi.testclient import TestClient
-
 from moshpit import sandbox
-from moshpit.api import create_app
-from moshpit.db import connect
 from moshpit.flow import deps
 from moshpit.workers import claude
-from moshpit.worktree import WorktreeError, WorktreeManager
-from tests.command_store import set_command
 
 REASON = "sandboxed network not available yet"
 
@@ -52,42 +44,13 @@ def _sandbox(kind):
     return go
 
 
-def _create(tmp_path, repo, spawns):
-    with pytest.raises(WorktreeError) as e:
-        WorktreeManager(repo, setup=["touch", "ran.txt"]).create("T-1")
-    return str(e.value), [repo / ".worktrees" / "T-1"]
-
-
-def _run_setup(tmp_path, repo, spawns):
-    with pytest.raises(WorktreeError) as e:
-        WorktreeManager(repo, setup=["touch", "ran.txt"]).run_setup(tmp_path)
-    return str(e.value), [tmp_path / "ran.txt"]
-
-
 def _deps(tmp_path, repo, spawns):
     ok, out = asyncio.run(deps.install(str(tmp_path), "httpx", "0.27.2"))
     assert ok is False
     return out, [tmp_path / ".venv"]
 
 
-def _api(tmp_path, repo, spawns):
-    db = tmp_path / "db" / "api.db"
-    spawns.armed = False
-    app = create_app(db)
-    with TestClient(app) as c:
-        spawns.armed = True
-        assert c.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
-        with contextlib.closing(connect(db)) as conn:
-            set_command(conn, "setup", "touch ran.txt")
-        c.post("/v1/projects/demo/tasks", json={"title": "x"})
-        r = c.post("/v1/projects/demo/tasks/T-1/worktree")
-    assert r.status_code == 409 and r.json()["error"]["code"] == "WORKTREE_FAILED", r.text
-    assert str(repo) not in r.text and str(tmp_path) not in r.text and "Traceback" not in r.text
-    return r.json()["error"]["message"], [repo / ".worktrees" / "T-1"]
-
-
-ENTRIES = {"sandbox setup": _sandbox("setup"), "sandbox deps": _sandbox("deps"), "worktree create": _create,
-           "worktree setup": _run_setup, "deps install": _deps, "api worktree": _api}
+ENTRIES = {"sandbox deps": _sandbox("deps"), "deps install": _deps}
 
 
 @pytest.mark.parametrize("entry", ENTRIES.values(), ids=ENTRIES.keys())
