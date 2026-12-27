@@ -180,9 +180,11 @@ def test_a_review_read_while_its_queued_writer_starts_is_still_running(build):  
     mgr.auth_check, mgr.adapter.check = True, slow_check  # the queued run has left the queue and has no row yet
     sql(f, "UPDATE project SET max_parallel_agents = 4 WHERE id = 'demo'")
     drain = f.c.portal.start_task_soon(mgr.wake_queue)
-    f.until(lambda: asked, "the queued writer is starting")
-    assert read(f, aid)["state"] == "running"
-    f.c.portal.call(go.set)
+    try:
+        f.until(lambda: asked, "the queued writer is starting")
+        assert read(f, aid)["state"] == "running"
+    finally:
+        f.c.portal.call(go.set)  # or a failed assert waits in the teardown until the time limit
     drain.result()
     assert settled(f, aid)["state"] == "done" and said[1] == "The review is stored."
 
