@@ -115,6 +115,26 @@ export interface AgentDetail {
   prompt: { role: string; additions: string; rules: { id: string; body: string }[]; system: string }
 }
 export type PromptKind = 'role' | 'agent'
+export type ReviewPeriod = '7d' | '30d' | 'since' | 'all'
+export type Mvp = { agent: string; reasons: { text: string; evidence: string[] }[] } | { none: string }
+export interface ReviewHead {
+  id: string; subject: string; period: ReviewPeriod; state: 'running' | 'done' | 'too_few' | 'failed'
+  run_id: string | null; created_at: string
+}
+export type ReviewListed = ReviewHead & { summary: string | null; mvp: Mvp | null; open: number; accepted: number; rejected: number }
+export interface ReviewProposal {
+  agent: string; kind: 'role_text' | 'agent_text' | 'model' | 'task_mix' | 'none'; text: string | null; reason: string
+  state: 'open' | 'accepted' | 'rejected'; approval_id: string | null; gate: 'waiting' | 'applied' | 'refused' | 'undone' | null
+}
+export interface ReviewItem { agent: string; title: string; text?: string; why?: string; evidence: string[]; proposal: ReviewProposal | null }
+export interface ReviewFigures {
+  tasks_done: number; first_pass: number | null; review_rounds: number | null; test_fail_rate: number | null; stuck: number
+}
+export type Review = ReviewHead & {
+  numbers: { now: { agents: Record<string, ReviewFigures> }; before: { agents: Record<string, ReviewFigures> } | null }
+  report: { summary: string; mvp: Mvp | null; great: ReviewItem[]; problems: ReviewItem[] } | null
+  evidence: { id: string; text: string; link: string }[]
+}
 /** A text a person can edit. `text` and `base` are null when it cannot be edited here; `problem` says why. A `problem`
  *  beside a text: the agents still run an older one. */
 export interface PromptView {
@@ -366,6 +386,9 @@ export const api = {
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
   time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
+  reviews: (pid: string) => get<{ items: ReviewListed[] }>(`${P(pid)}/appraisals`),
+  review: (pid: string, rid: string) => get<Review>(`${P(pid)}/appraisals/${encodeURIComponent(rid)}`),
+  startReview: (pid: string, subject: string, period: ReviewPeriod) => post<Review>(`${P(pid)}/appraisals`, { subject, period }),
   taskTime: (pid: string, tid: string) => get<TaskTimes>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/time`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
