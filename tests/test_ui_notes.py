@@ -318,3 +318,38 @@ def test_a_note_that_cannot_be_deleted_says_why(browser, served):  # noqa: F811
     page.get_by_text("the note is not there any more").wait_for()
     page.get_by_role("region", name="Taken into a plan").get_by_text("Taken meanwhile").wait_for()
     close_page(page)
+
+
+def test_a_ticked_note_that_went_away_is_dropped_from_the_plan(browser, served):  # noqa: F811
+    base, e, _app = served
+    finish(e)
+    note(e, "demo", "Stays here", 1)
+    note(e, "demo", "Goes away", 2)
+    page = open_at(browser, base, "/p/demo")
+    card = plan_card(page)
+    for name in ("Stays here", "Goes away"):
+        card.get_by_role("checkbox", name=name).check()
+    e.conn.execute("UPDATE feedback_note SET deleted_at = created_at WHERE id = 'n2'")
+    e.conn.commit()
+    card.get_by_role("button", name="Plan more work").click()  # refused, and the list is read again
+    card.get_by_text("Take in your notes (1 of 1)").wait_for()
+    card.get_by_role("button", name="Plan more work").click()
+    until(lambda: any("- Stays here" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
+          pump=pump(page))
+    close_page(page)
+
+
+def test_nothing_can_be_pressed_twice_while_a_note_changes(browser, served):  # noqa: F811
+    base, e, _app = served
+    note(e, "demo", "Once only", 1)
+    page = open_at(browser, base, "/p/demo/notes")
+    held = []
+    page.route("**/v1/notes/n1", held.append)
+    button = page.get_by_role("region", name="Open notes").get_by_role("button", name="Delete")
+    button.click()
+    page.get_by_role("dialog", name="Delete note?").get_by_role("button", name="Delete").click()
+    until(lambda: held, "the delete was asked", pump=pump(page))
+    assert button.is_disabled()
+    held[0].continue_()
+    page.get_by_text("No notes yet").wait_for()
+    close_page(page)

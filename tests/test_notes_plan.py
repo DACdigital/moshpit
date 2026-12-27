@@ -86,6 +86,11 @@ def test_notes_too_long_together_start_nothing(flow):  # noqa: F811
     assert not prompts(flow) and not any(state(flow).values())
 
 
+def test_one_start_takes_at_most_100_notes(flow):  # noqa: F811
+    r = plan(flow, note_ids=[str(n) for n in range(101)])
+    assert r.status_code == 422 and not prompts(flow)
+
+
 def test_only_moshpits_own_page_may_take_notes(flow):  # noqa: F811
     r = plan(flow, headers={}, note_ids=[note(flow)])
     assert r.status_code == 403 and not prompts(flow) and not any(state(flow).values())
