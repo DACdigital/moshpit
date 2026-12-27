@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api } from '../api'
+import { api, type Waivable } from '../api'
 import { Icon } from './avatar'
 import { ErrorBox, useAction } from '../ui'
 
@@ -13,6 +13,28 @@ export function WaiveAcceptance({ pid, item, onDone }: { pid: string; item: stri
       <textarea id="waive" rows={2} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
       {run.error && <ErrorBox error={run.error} />}
       <button className="btn btn-go" disabled={run.busy || !note.trim()} onClick={() => run.run(async () => { await api.waiveAcceptance(pid, item, note.trim()); onDone() })}>Merge without this check<Icon name="check" /></button>
+    </section>
+  )
+}
+
+/** A person lets one merge of a task go on although scenarios of earlier items do not pass. */
+export function WaiveScenarios({ pid, task, offered, onDone }: { pid: string; task: string; offered: Waivable[]; onDone: () => void }) {
+  const [note, setNote] = useState('')
+  const run = useAction()
+  const what = offered.map((o) => `${o.item} ${o.scenarios.join(', ')}`).join('; ')
+  const go = () => run.run(async () => {
+    for (const o of offered) await api.waiveScenarios(pid, task, o, note.trim())
+    await api.retryReview(pid, task)
+    onDone()
+  })
+  return (
+    <section className="card" aria-label={`Merge ${task} with failing scenarios`} style={{ marginTop: 14 }}>
+      <p className="detail">The merge check did not pass these scenarios of earlier items: <b>{what}</b></p>
+      <label className="plain" htmlFor="waive-scenarios">Why {task} may merge with them failing</label>
+      <textarea id="waive-scenarios" rows={2} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
+      {run.error && <ErrorBox error={run.error} />}
+      <button className="btn btn-line" disabled={run.busy || !note.trim()} onClick={go}>Ask to merge anyway<Icon name="check" /></button>
+      <p className="detail">Only for the commit that was checked. The merge approval still waits for a person and lists them.</p>
     </section>
   )
 }

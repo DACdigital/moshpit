@@ -266,6 +266,8 @@ You review outcomes, not code. For every roadmap item, after its spec is approve
 
 If the scenario writer cannot start, or saves nothing after its restarts, the merge waits and the home page says so. You can try again, or merge without the check with a reason, which is kept in the audit log. Only a person can waive the check.
 
+A merge check can also refuse a task because a scenario of an earlier item does not pass. When the task is stuck on that, its card lets a person ask for the merge anyway, with a reason. This holds for the scenarios that check named and for the commit it checked only, the merge approval lists them, and only a person decides it.
+
 Read the result with `GET /v1/projects/{pid}/acceptance`, `.../acceptance/items/{item}` and `.../acceptance/tasks/{task}`.
 
 In `.moshpit/project.yaml`:

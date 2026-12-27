@@ -114,3 +114,28 @@ def test_a_failure_that_names_no_scenario_cannot_be_waived_away():
     assert taken == [{"item": "R-2", "scenarios": ["S2"], "note": "why"}]
     assert lists == {"broke": [{"item": "R-0", "scenarios": []}],
                      "red": [{"item": "R-2", "scenarios": [{"id": "S1"}]}], "not_run": []}
+
+
+def test_the_stuck_card_offers_what_the_last_refused_check_named(two_items):  # noqa: F811
+    f = two_items
+    red_on_main(f)
+    merge_r1(f, RED_MAIN + "# R-1\n")
+    with f.c.app.state.flow.conn() as c:
+        project = f.c.app.state.flow.project(c, "demo")
+        assert waiver.offered(c, project, "T-1") == [{"item": "R-0", "scenarios": ["S1"]}]
+        assert waiver.offered(c, project, "T-2") == []  # no check has refused it
+    f.ok(waive(f), 201)
+    with f.c.app.state.flow.conn() as c:
+        assert waiver.offered(c, project, "T-1") == []  # already waived
+    assert f.get("/next").json()["action"].get("waivable") is None
+
+
+def test_a_missing_branch_offers_nothing(two_items):  # noqa: F811
+    f = two_items
+    red_on_main(f)
+    merge_r1(f, RED_MAIN + "# R-1\n")
+    with f.c.app.state.flow.conn() as c:
+        project = f.c.app.state.flow.project(c, "demo")
+    f.git("update-ref", "-d", "refs/heads/task/T-1")
+    with f.c.app.state.flow.conn() as c:
+        assert waiver.offered(c, project, "T-1") == []  # no branch: nothing to offer, and /next still answers

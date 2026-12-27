@@ -26,14 +26,33 @@ def grant(conn: sqlite3.Connection, project: dict, tid: str, item: str, scenario
     if not note:
         raise GateError(422, "NOTE_REQUIRED", "say why these scenarios may stay as they are")
     t = tasks.get(conn, project["id"], tid)
-    last = (_rows(conn, project["id"], tid, "merge check failed") or [{}])[-1]
-    named = {s["id"] for k in NAMED for e in last.get(k, ()) if e["item"] == item for s in e["scenarios"]}
-    if not scenarios or not set(scenarios) <= named or last.get("head") != branch_sha(project["repo_path"], t["branch"]):
+    named = {s for e in offered(conn, project, tid) if e["item"] == item for s in e["scenarios"]}
+    if not scenarios or not set(scenarios) <= named:
         raise GateError(422, "NOTHING_TO_WAIVE", f"the last merge check of {tid} did not refuse these scenarios of "
                         f"{item} for its current commit; ask for the merge again and look at what it names")
-    detail = {"item": item, "scenarios": sorted(set(scenarios)), "note": note, "head": last["head"]}
+    detail = {"item": item, "scenarios": sorted(set(scenarios)), "note": note,
+              "head": branch_sha(project["repo_path"], t["branch"])}
     audit.record(conn, project["id"], ACTION, "task", tid, detail, actor_type="human", actor_id=actor_id)
     return detail
+
+
+def offered(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
+    """[{item, scenarios}]: what the task's last refused merge check named for the branch as it is, and nobody has
+    waived yet."""
+    t = tasks.get(conn, project["id"], tid)
+    last = (_rows(conn, project["id"], tid, "merge check failed") or [{}])[-1]
+    try:
+        head = branch_sha(project["repo_path"], t["branch"])
+    except GateError:  # no branch to read
+        return []
+    if last["head"] != head:
+        return []
+    gone = waived(conn, project["id"], tid, head)
+    named: dict[str, set[str]] = {}
+    for key in NAMED:
+        for e in last.get(key, ()):
+            named.setdefault(e["item"], set()).update(s["id"] for s in e["scenarios"] if (e["item"], s["id"]) not in gone)
+    return [{"item": item, "scenarios": sorted(ids)} for item, ids in sorted(named.items()) if ids]
 
 
 def waived(conn: sqlite3.Connection, pid: str, tid: str, head: str) -> dict[tuple[str, str], str]:
