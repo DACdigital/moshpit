@@ -239,8 +239,8 @@ def test_a_call_still_running_is_one_openable_row_with_a_ticking_duration(run_se
         dur = running.locator(".d")
         assert DUR.match(dur.text_content() or ""), f"the duration counts: {dur.text_content()!r}"
         first = dur.text_content()
-        page.wait_for_timeout(2200)
-        assert dur.text_content() != first, "the duration of a running call keeps counting"
+        until(lambda: dur.text_content() != first, "the duration of a running call keeps counting",
+              observe=lambda: dur.text_content())
         running.click()
         assert running.get_attribute("aria-expanded") == "true"
         opened = running.text_content() or ""
