@@ -112,6 +112,7 @@ GETS_A_PR = {
     "a misspelled key in push": (lambda p: configure(p.data, "p", p.key, task_branchs=True), None),
     "task_branches is not a yes or no": (lambda p: configure(p.data, "p", p.key, task_branches="yes"), None),
     "branches that keep task branches in": (lambda p: configure(p.data, "p", p.key, branches=["main"]), None),
+    "push is not a mapping": (lambda p: (p.data / "integrations.yaml").write_text("p: {forge: {}, push: origin}\n"), None),
     "a file nobody can read": (lambda p: (p.data / "integrations.yaml").write_text("p: [\n"), None),
 }
 
