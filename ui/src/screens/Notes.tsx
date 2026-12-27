@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api, type FeedbackNote } from '../api'
 import { useAsync } from '../hooks'
@@ -20,24 +20,28 @@ function pageName(path: string): string {
   return PAGES[part] ?? path
 }
 
-// what was typed and not saved: closing the dialog by accident loses nothing
-let draft = ''
+// what was typed and not saved, by project ('' outside one): closing the dialog by accident loses nothing
+const drafts = new Map<string, string>()
 
 export function NoteDialog({ pid, page, count, onClose, onSaved }: { pid?: string; page: string; count?: number; onClose: () => void; onSaved: () => void }) {
   const projects = useStore().overview?.projects ?? []
-  const [text, setText] = useState(draft)
+  const [text, setText] = useState(() => drafts.get(pid ?? '') ?? '')
   const [picked, setPicked] = useState(() => (projects.length === 1 ? projects[0].id : ''))
   const run = useAction()
   const to = pid ?? picked
   const name = projects.find((p) => p.id === pid)?.name ?? pid
-  const write = (v: string) => { draft = v; setText(v) }
+  const write = (v: string) => { drafts.set(pid ?? '', v); setText(v) }
+  const saving = useRef(false)
+  saving.current = run.busy
+  // nothing closes the dialog while it saves: a failure must find it open, with the text
+  const close = useCallback(() => { if (!saving.current) onClose() }, [onClose])
   const save = () => run.run(async () => {
     await api.writeNote(to, text, page)
-    draft = ''
+    drafts.delete(pid ?? '')
     onSaved()
   })
   return (
-    <Modal title="New note" onClose={onClose}>
+    <Modal title="New note" onClose={close}>
       {pid ? <p className="note-where">{name}, written on the {pageName(page)} page</p> : (
         <div className="field">
           <label htmlFor="note-project">Project</label>
@@ -53,9 +57,9 @@ export function NoteDialog({ pid, page, count, onClose, onSaved }: { pid?: strin
       </div>
       {run.error && <p className="note-lost" role="alert">Not saved. {run.error}</p>}
       <div className="row note-acts">
-        <Link to={pid ? `/p/${pid}/notes` : '/notes'} onClick={onClose}>{count === undefined ? 'All notes' : `All notes (${count})`}</Link>
+        <Link to={pid ? `/p/${pid}/notes` : '/notes'} onClick={(e) => { if (run.busy) e.preventDefault(); else close() }}>{count === undefined ? 'All notes' : `All notes (${count})`}</Link>
         <span className="grow" />
-        <button className="btn btn-no" onClick={() => { draft = ''; onClose() }}>Cancel</button>
+        <button className="btn btn-no" disabled={run.busy} onClick={() => { drafts.delete(pid ?? ''); close() }}>Cancel</button>
         <button className="btn btn-go" disabled={run.busy || !text.trim() || !to} onClick={save}>Save note</button>
       </div>
     </Modal>
