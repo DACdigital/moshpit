@@ -155,12 +155,19 @@ REFUSED = {
     "agent on a problem's proposal": (changed(("problems", 0, "proposal", "agent"), "A-06"), "unknown key agent"),
     "role text from a great thing": (changed(("great", 0, "proposal"), {**PROPOSAL, "kind": "role_text",
                                                                         "agent": "A-06"}), "two agents"),
-    "great proposal for nobody":(changed(("great", 0, "proposal"), PROPOSAL), "another agent"),
+    "great proposal for nobody": (changed(("great", 0, "proposal"), PROPOSAL), "another agent"),
     "great proposal for the praised": (changed(("great", 0, "proposal"), {**PROPOSAL, "agent": "A-05"}),
                                        "another agent"),
     "great proposal for an outsider": (changed(("great", 0, "proposal"), {**PROPOSAL, "agent": "A-99"}),
                                        "another agent"),
 }
+
+
+@pytest.mark.parametrize("second", [None, "A-91"], ids=["nobody", "another-without-a-role"])
+def test_a_missing_role_is_not_a_shared_one(second):
+    handed = block([entry("z1", "A-90"), entry("z2", second)])  # whoever hands it over: no role, no role text
+    with pytest.raises(ValueError, match="two agents"):
+        appraisal_report.check_report(role_problem("z1", "z2", agent="A-90"), handed)
 
 
 def role_problem(*cited, agent="A-05"):

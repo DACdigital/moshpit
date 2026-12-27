@@ -148,7 +148,15 @@ def test_the_writer_of_reviews_is_not_among_the_reviewed_agents(client):  # noqa
     assert [(e["agent_id"], e["role_id"]) for e in found] == [("A-05", "backend-dev")]
 
 
-@pytest.mark.parametrize("stored", ["not json", "{\"text\": \"x\"}", "[1, \"x\"]", "7"],
+def test_work_of_nobody_in_the_crew_is_no_evidence(client):  # noqa: F811
+    done(client, "T-1", "A-05", DAY + 500)
+    review(client, "v1", "T-1", "changes", DAY + 100)
+    client.db.execute("UPDATE task SET agent_id = 'A-90' WHERE id = 'T-1'")  # removed from the crew: no row is left
+    stuck(client, "AP-1", None, DAY + 200)
+    assert appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY) == []
+
+
+@pytest.mark.parametrize("stored", ["not json","{\"text\": \"x\"}", "[1, \"x\"]", "7"],
                          ids=["no-json", "object", "not-objects", "number"])
 def test_a_stored_findings_list_in_a_wrong_form_gives_the_summary(client, stored):  # noqa: F811
     done(client, "T-1", "A-05", DAY + 500)
