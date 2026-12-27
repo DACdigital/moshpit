@@ -9,7 +9,7 @@ import yaml
 
 from moshpit import db
 from moshpit.events import EventBus
-from moshpit.flow import future, plan
+from moshpit.flow import future, plan, roadmap_view
 from moshpit.flow.plan_scope import Scope
 from moshpit.gates.errors import GateError
 from tests.test_flow import build_flow, plan_db  # noqa: F401  (fixtures)
@@ -35,6 +35,8 @@ def add(world, **fields):
 def change(world, call, mid, **fields):
     conn, project = world
     try:
+        if "after" in fields:
+            return call(conn, EventBus(), project, mid, **fields, actor_id="po")
         body = [future.Future(**fields)] if fields else []
         return call(conn, EventBus(), project, mid, *body, actor_id="po")
     finally:
@@ -134,6 +136,38 @@ def test_a_scoped_plan_leaves_it_and_one_that_names_it_fills_it(planned):
     got = milestones(planned)["M3"]
     assert [i["id"] for i in got["items"]] == ["R-9"] and got["goal"] == EXPORT["goal"]
     refused(lambda: change(planned, future.remove, "M3"), "MILESTONE_STARTED")
+
+
+def test_a_filled_milestone_is_planned_work_like_any_other(planned, tmp_path):
+    add(planned)
+    export = {"id": "M3", "name": "Export", "items": [item("R-9")]}
+    write(planned, {"milestones": [export]}, Scope(new_in=frozenset({"M3"})))
+    changed = {**export, "items": [{**item("R-9"), "title": "Export as CSV"}]}
+    write(planned, {"milestones": [*BASE["milestones"], changed]})
+    assert milestones(planned)["M3"]["items"][0]["title"] == "Export as CSV"
+    conn, project = planned
+    shown = {p["id"]: p for p in roadmap_view.build(conn, tmp_path, project["id"])["phases"]}
+    assert shown["M3"]["future"] is False and shown["M1"]["lane"] == "now"
+    assert shown["M3"]["lane"] == "later" and shown["M2"]["lane"] == "next"
+    change(planned, plan_hold, "M3", after=["R-1"])
+
+
+def plan_hold(conn, bus, project, mid, *, after, actor_id):
+    return plan.set_after(conn, project, "milestone", mid, after, actor_id=actor_id)
+
+
+@pytest.mark.parametrize("call, fields", [(future.edit, EXPORT), (future.remove, {})], ids=["edit", "remove"])
+def test_an_empty_milestone_of_the_planner_is_not_one_a_person_kept(planned, call, fields):
+    write(planned, {"milestones": [*BASE["milestones"], {"id": "M7", "name": "Sketch", "items": []}]})
+    refused(lambda: change(planned, call, "M7", **fields), "MILESTONE_STARTED")
+    assert "M7" in milestones(planned)
+
+
+def test_a_milestone_kept_for_later_waits_for_nothing_yet(planned):
+    mid = add(planned)["id"]
+    refused(lambda: change(planned, plan_hold, mid, after=["R-2"]), "MILESTONE_KEPT")
+    assert milestones(planned)[mid]["after"] == []
+    change(planned, plan_hold, mid, after=[])
 
 
 def test_a_failed_file_write_keeps_nothing(planned):

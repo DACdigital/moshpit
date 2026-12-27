@@ -344,3 +344,10 @@ def test_a_milestone_kept_for_later_is_not_sent_to_plane(env, mode):
     assert run(env.sync.sync_project("mock"))["status"] == "ok"
     sent = [a["name"] for _, a in env.sess.calls if a["action"] in ("create", "update") and "name" in a]
     assert any("Core" in n for n in sent) and not any("Export" in n for n in sent)
+
+
+def test_a_milestone_kept_for_later_and_since_filled_is_sent_to_plane(env):
+    env.conn.execute("UPDATE milestone SET goal = 'Do sums.', features = '[]' WHERE id = 'M1'")
+    env.conn.commit()
+    assert run(env.sync.sync_project("mock"))["status"] == "ok"
+    assert [a["name"] for a in env.sess.of("module", "create")] == ["Core"]
