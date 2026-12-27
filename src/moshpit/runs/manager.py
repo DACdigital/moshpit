@@ -654,6 +654,7 @@ class RunManager:
         self._timers: dict[str, asyncio.Task] = {}
         self._said_headers_ignored = False
         self._launching = 0
+        self.folder_waits = 0  # starts that left the event loop for a setup command
         # (project, task) -> launches between the queue and `live`. A count, not a set: resume_run has no TASK_BUSY
         # guard, so two launches for one task can overlap, and the first to end must not clear the other's mark.
         self._launching_tasks: dict[tuple[str, str], int] = {}
@@ -742,12 +743,14 @@ class RunManager:
             with contextlib.suppress(sqlite3.Error):
                 self._event(pid, run_id, "system", {"event": "team_findings_shown", "ids": ids})
 
-    def _start_state(self, c, pid: str, task_id: str) -> tuple[str | None, bool]:
-        """What a caller of `start_run` checked before the start: the task's status, and its item not in a replan."""
+    def _start_state(self, c, pid: str, task_id: str) -> tuple[str | None, bool, bool]:
+        """What a caller of `start_run` checked before the start: the task's status, its item not in a replan, and no
+        hold on it."""
         row = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?", (pid, task_id)).fetchone()
         read = getattr(self.flow, "replan_state", None)
         replan = read(c, pid) if read else None
-        return row["status"] if row else None, bool(replan and row and row["item_id"] in replan["items"])
+        held = c.execute("SELECT 1 FROM dispatch_hold WHERE project_id = ? AND task_id = ?", (pid, task_id)).fetchone()
+        return row["status"] if row else None, bool(replan and row and row["item_id"] in replan["items"]), bool(held)
 
     async def start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None = None,
                         actor_id: str = "human", manual: bool = False) -> dict:
@@ -755,14 +758,15 @@ class RunManager:
             with self._db() as c:
                 asked = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?",
                                   (project_id, agent_id)).fetchone()
-            seen: list[tuple[str | None, bool]] = []  # filled only when the read below waits
+            seen: list[tuple[str | None, bool, bool]] = []  # filled only when the read below waits
             # read before every check: from the checks to the enqueue nothing may wait, or a second start gets in
             notes = await self._team_notes(project_id, asked["role_id"] if asked else None, task_id,
                                            lambda c: seen.append(self._start_state(c, project_id, task_id)))
             return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes, seen)
 
     async def _start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None, actor_id: str,
-                         manual: bool, notes: tuple[str, list[str]], seen: list[tuple[str | None, bool]]) -> dict:
+                         manual: bool, notes: tuple[str, list[str]],
+                         seen: list[tuple[str | None, bool, bool]]) -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
@@ -1394,6 +1398,7 @@ class RunManager:
         long as the thread works, so a second start of it is refused, and a cancelled start still records the folder."""
         key = (project["id"], task["id"])
         self._launching_tasks[key] = 1  # no await since the checks
+        self.folder_waits += 1
 
         def make() -> None:
             with self._db() as c:
