@@ -24,7 +24,17 @@ class TemplateError(Exception):
 
 class CommitFailed(Exception):
     """`git add` or `git commit` failed after the files were written. Not a TemplateError: the API keeps its
-    answer for it. The text holds no path and no git output."""
+    answer for it. The text holds no path and no git output. `gitignore` as in `not_committed`."""
+
+    def __init__(self, gitignore: bool):
+        super().__init__(not_committed(gitignore))
+        self.gitignore = gitignore
+
+
+def not_committed(gitignore: bool) -> str:
+    """What a CommitFailed says. `gitignore`: moshpit's own .gitignore waits for the commit too, so it is named."""
+    what, them = (".moshpit/ and .gitignore were", "them") if gitignore else (".moshpit/ was", "it")
+    return f"{what} written but not committed; commit {them} yourself, or remove .moshpit/ and run init again"
 
 
 class NoBranch(TemplateError):
@@ -54,8 +64,6 @@ def head_commit(repo: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-NOT_COMMITTED = (".moshpit/ was written but not committed; commit it yourself, "
-                 "or remove .moshpit/ and run init again")
 DETACHED = "no branch is checked out (detached HEAD); check out a branch, then try again"
 NO_BRANCH = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
 _BRANCH_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
@@ -96,7 +104,7 @@ def check_committed(repo: Path) -> None:
     """Raise CommitFailed for a `.moshpit/` of which the last commit holds no project.yaml: a commit that failed leaves
     it so, and it is not registered."""
     if not _in_head(repo, ".moshpit/project.yaml"):
-        raise CommitFailed(NOT_COMMITTED)
+        raise CommitFailed(_waiting_gitignore(repo))
 
 
 def _in_head(repo: Path, path: str) -> bool:
@@ -114,10 +122,16 @@ def _default_gitignore(repo: Path) -> bool:
     """Write the default .gitignore where the repository has none. True when the file is moshpit's to commit: written
     now, or left uncommitted by a commit that failed. One in the last commit is the person's, also when the folder
     lacks it, and one that is there with another text stays as it is, a link too."""
+    if not _in_head(repo, ".gitignore"):
+        with contextlib.suppress(FileExistsError):
+            write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
+    return _waiting_gitignore(repo)
+
+
+def _waiting_gitignore(repo: Path) -> bool:
+    """True when the folder holds moshpit's own .gitignore and the last commit holds none."""
     if _in_head(repo, ".gitignore"):
         return False
-    with contextlib.suppress(FileExistsError):
-        write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
     try:
         return read_bytes_under(repo, (), ".gitignore") == GITIGNORE.encode()
     except ReadError:  # a link or a folder
@@ -280,5 +294,5 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
             msg = "Add moshpit project definition"
             git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", *ours)
         except subprocess.CalledProcessError:
-            raise CommitFailed(NOT_COMMITTED) from None
+            raise CommitFailed(".gitignore" in ours) from None
     return pid

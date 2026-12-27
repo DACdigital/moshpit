@@ -207,7 +207,7 @@ def test_a_failed_commit_says_the_files_are_written_but_not_committed(tmp_path, 
     before, dbp = _log(repo), tmp_path / "c.db"
     assert main(["init", str(repo), "--db", str(dbp)]) == 1
     cap = capsys.readouterr()
-    assert cap.err.strip() == ("error: .moshpit/ was written but not committed; commit it yourself, "
+    assert cap.err.strip() == ("error: .moshpit/ and .gitignore were written but not committed; commit them yourself, "
                                "or remove .moshpit/ and run init again")
     assert "wrote" not in cap.out and str(tmp_path) not in cap.err
     assert (repo / ".moshpit" / "project.yaml").exists() and not dbp.exists()
@@ -226,7 +226,7 @@ def test_write_template_names_a_failed_commit_without_a_path(tmp_path):
     run_git(repo, "config", "core.hooksPath", str(hooks))
     with pytest.raises(CommitFailed) as e:
         write_template(repo, "r")
-    assert str(e.value) == (".moshpit/ was written but not committed; commit it yourself, "
+    assert str(e.value) == (".moshpit/ and .gitignore were written but not committed; commit them yourself, "
                             "or remove .moshpit/ and run init again")
     assert (repo / ".moshpit" / "project.yaml").exists()
 
