@@ -131,6 +131,94 @@ Main settings, all optional:
 | `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
 | `MOSHPIT_EXTRA_PATH` | Extra folders to search for tools the Bash sandbox needs (bwrap, socat), split by `:` |
 
+## First project on GitHub
+
+moshpit opens no pull requests in supervised mode, the default. There, `push.task_branches: true` pushes task branches (and `push.branches` must allow `task/*`), but no pull request ever comes. The switch to autonomous is on the Gates page ("Let it rip"), and the list below ends at it.
+
+Before you start you need a GitHub repository with a `main` branch that has at least one commit, and a clone of it on this machine. moshpit works in that clone. Neither `moshpit init` nor "New project" connects a folder to GitHub, and a repo made with `git init` shares no history with GitHub's, so do not start from one.
+
+1. **Get moshpit.** Clone the repo and install what [Install and run](#install-and-run) lists:
+
+    ```sh
+    git clone https://github.com/DACdigital/moshpit.git
+    cd moshpit
+    curl -LsSf https://astral.sh/uv/install.sh | sh    # uv
+    source $HOME/.local/bin/env                        # puts uv on PATH in this shell
+    sudo apt install git                               # 2.43 on Ubuntu 24.04, inside the tested range
+    curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+    sudo apt install -y nodejs                         # Node 22: the Node.js of Ubuntu 24.04 is older
+    uv sync                                           # installs the Claude CLI the runs use
+    (cd ui && npm install && npm run build)          # the server serves no page without the built UI
+    ```
+
+2. **Sandbox.** Run `sudo apt install bubblewrap socat`, then, on Ubuntu 24.04 and later, the three commands in [Linux sandbox](#linux-sandbox) once from the moshpit folder (nothing to restart yet, the server starts in step 4). While a sandbox tool is missing, no run starts; the log and a banner on every page say so.
+
+3. **Sign in.** Sign in to your Claude account with the CLI moshpit runs: the one `uv sync` installed, or `claude` on your `PATH` if there is none. When a seat is not signed in, the server's terminal shows the sign-in command (`auth login`, with the CLI's own config dir); run it in a terminal on that machine, then try again.
+
+4. **Serve.** `uv run moshpit serve` serves http://127.0.0.1:8765, local only: open it in a browser. It runs in the foreground; keep that terminal open, it shows the sign-in command and the sandbox warnings.
+
+5. **Add the project.** `uv run moshpit init /path/to/clone`, or "New project" in the UI with the clone's path (do not let it create a new folder). The clone must be under your home folder (or a folder listed in `fs.roots`). Both write `.moshpit/`, commit it on the repo's current branch, and register the project in the same database, `~/.moshpit/moshpit.db`.
+
+6. **Test command.** The architect names one during Discovery. Adopt it under "Commands to review" on the project home page: that commits the one `test_command` line to `.moshpit/project.yaml` and accepts it. To use your own line, type it under "Or type the test command yourself" there, then adopt. If the architect named none, add the line to `.moshpit/project.yaml`, commit it, press "Sync the project" on the card on the project home page (it shows in Build), then accept it under "Commands to review". Build waits without an accepted command: a card says "Set test_command in project.yaml".
+
+7. **Deploy key.** Make a key without a passphrase and add it to the GitHub repo with write access (the repo's Settings, Deploy keys):
+
+    ```sh
+    ssh-keygen -t ed25519 -f ~/.ssh/moshpit_deploy -N ""
+    chmod 600 ~/.ssh/moshpit_deploy
+    ```
+
+    Add `~/.ssh/moshpit_deploy.pub` there. moshpit passes the private key to ssh with no prompt, so a passphrase stops the push, and it refuses a key file open to group or others. Name the path of the private key in `push.key` below.
+
+8. **integrations.yaml.** Create `~/.moshpit/integrations.yaml` (the data dir). Its top key is the project id: the slug of the project name, the repo folder name by default, so a folder `my-project` gives the key `my-project`:
+
+    ```yaml
+    my-project:
+      push:
+        remote: git@github.com:example-org/my-project.git  # the real host: a Host alias from ~/.ssh/config does not work
+        key: ~/.ssh/moshpit_deploy
+        branches: [task/*]       # not main: the push of main is refused until merges run in the mirror
+      forge:
+        kind: github             # only github.com for now
+        host: github.com         # must equal the host in push.remote
+        token: my-project        # the name of the token file: a-z, 0-9, _ and -
+        approved: {by: your name, at: 2026-12-27}   # a person signs: who approved and when
+    ```
+
+    GitHub is reached through `gh`: install 2.48 or newer from [GitHub's own package source](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) (the package of Ubuntu 24.04 is older). moshpit passes the token to each call, so no `gh auth login` is needed. If any project has a forge section, `GH_TOKEN` and `GITHUB_TOKEN` must be unset in the environment moshpit starts in: it refuses to start and says what to do.
+
+9. **Token file.** The token lives in a file, never in the environment. The folder must be 0700 and the file 0600, with one line. `read -s` keeps the token out of your shell history:
+
+    ```sh
+    mkdir -m 700 ~/.moshpit/forge
+    read -rs TOKEN    # paste the token, then press Enter
+    (umask 077 && printf '%s\n' "$TOKEN" > ~/.moshpit/forge/my-project.token)
+    unset TOKEN
+    ```
+
+    moshpit refuses a folder or file that group or others can access, a link and a second line. A fine-grained token works: moshpit makes only pull request calls with it (open, update, mark ready, review), so Pull requests: Read and write is what it needs.
+
+10. **Pin the host key.** From a terminal:
+
+    ```
+    uv run moshpit mirror trust-host my-project
+    ```
+
+    It shows the fingerprint of GitHub's host key. Compare it with the fingerprints GitHub publishes (https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) and paste it back.
+
+11. **Make the mirror.** `uv run moshpit mirror setup my-project` lists the commits GitHub's main lacks. It waits for you unless GitHub already has the `init` commit ("Add moshpit project definition"): if you pushed it yourself, the output says `main is set to <sha>, the forge's main`, and you skip step 12. Otherwise the output names the next command:
+
+    ```
+    not set yet. The commit that waits is 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b; 1 commit the forge's main lacks:
+      1a2b3c4d5e6f  Add moshpit project definition
+    Confirm only if you know these commits. Then run:
+      moshpit mirror confirm-main my-project 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b
+    ```
+
+12. **Confirm main.** Only if you know those commits, run the `confirm-main` line the setup showed. The mirror is now the source of the pushes.
+
+13. **Switch to autonomous.** On the project's Gates page press "Let it rip". This also lets the lead agent decide most gates for you. moshpit pushes task branches and opens one draft pull request per task, from `task/<id>` to main; it marks the pull request ready when the task's merge gate opens. After the task is merged in moshpit the pull request is still open on GitHub: merge it there, then press "Look at GitHub now" on the project home page to bring GitHub's main back into the project. A task branch also carries moshpit's plan files and earlier approved work that GitHub's main does not have yet; the pull request shows them, and that is normal.
+
 ## Main concepts
 
 **Project.** A git repo with a `.moshpit/` folder: `project.yaml`, `roles/`, `agents/`, `rules/` and `gates.yaml`. `moshpit init` writes the default template. moshpit loads the folder into its database and reloads it on `POST /v1/projects/{id}/sync`.
@@ -224,7 +312,7 @@ my-project:
   push:
     remote: git@github.com:example-org/my-project.git
     key: ~/.ssh/my_project_deploy       # moshpit passes this path to ssh and never reads the key
-    branches: [main, task/*]
+    branches: [task/*]                  # not main: the push of main is refused until merges run in the mirror
     task_branches: true                 # push the branch of a task from the moshpit mirror. Default: on in autonomous mode, else off
   plane:
     mcp_config: ~/.claude.json          # where the "plane" MCP server is defined
