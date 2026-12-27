@@ -180,6 +180,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v37 adds run_time (a new table only).
     v38 adds task.place and numbers the open tasks (see flow.order.number_all).
     v39 adds project.order_version: how often a person moved a task.
+    v40 adds task.merges_on_github.
     v41 adds appraisal and appraisal_proposal (new tables only)."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
@@ -210,7 +211,8 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("review", "rework", "INTEGER NOT NULL DEFAULT 0"),  # v34
                                 ("run", "task_id", "TEXT"),  # v36
                                 ("task", "place", "INTEGER"),  # v38
-                                ("project", "order_version", "INTEGER NOT NULL DEFAULT 0")):  # v39
+                                ("project", "order_version", "INTEGER NOT NULL DEFAULT 0"),  # v39
+                                ("task", "merges_on_github", "INTEGER NOT NULL DEFAULT 0")):  # v40
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted
