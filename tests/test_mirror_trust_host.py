@@ -24,7 +24,7 @@ import pytest
 
 from moshpit import cli, db, gitsafe, mirror, mirror_remote
 from moshpit.api import create_app
-from moshpit.workers.mcp import build_tools
+from tests.tool_helpers import tool_names
 
 PID = "toy"
 HOST = "forge.example"
@@ -312,7 +312,7 @@ def test_only_the_command_line_can_trust_a_host(tmp_path):
     assert (args.mirror_cmd, args.project_id) == ("trust-host", PID)
     app = create_app(tmp_path / "data" / "moshpit.db")
     tools = [t.name for t in asyncio.run(app.state.control_mcp.list_tools())]
-    tools += [t.name for t in build_tools(None, True)] + [t.name for t in build_tools(None, False, "po")]
+    tools += tool_names(lead=True) + tool_names(lead=False, role_id="po")
     assert len(tools) > 20
     assert not [t for t in tools if any(word in t for word in ("trust", "mirror", "host_key", "known_host"))]
     paths = [r.path for r in app.routes if hasattr(r, "path")]

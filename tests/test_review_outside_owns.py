@@ -10,9 +10,9 @@ from moshpit.gates import approvals
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.flow_env import GOOD_ADD, builder, commit_in
-from tests.task_helpers import create_task
 from tests.test_flow import build_one
 from tests.waiting import until
+from tests import task_helpers as tasks
 
 BELONGS = "belongs in this task: nit, the lead decides it at the merge gate"
 DOES_NOT = "does not belong: blocking"
@@ -121,7 +121,7 @@ def test_merge_auto_does_not_count_with_files_outside_owns(conn, proj, autonomy,
 
 def test_a_recorded_decision_does_not_cover_a_merge_with_files_outside_owns(conn, proj):
     conn.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
-    tid = create_task(conn, "demo", "the covered task", actor_id="t")
+    tid = tasks.create_task(conn, "demo", "the covered task", actor_id="t")
     d = po.add(conn, dict(proj), f"Merge {tid}?", "Yes", kind="gate", by="human", covers=f"merge {tid}")
     audit.record(conn, "demo", "recorded decision", "decision", d["id"], {"covers": d["covers"]})
     conn.commit()

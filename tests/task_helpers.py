@@ -6,6 +6,10 @@ the tests now."""
 import sqlite3
 
 from moshpit import db
+from moshpit.gates.tasks import get, transition
+
+
+__all__ = ["create_task", "get", "transition"]  # what a test file needs when it imports this as `tasks`
 
 
 def create_task(conn: sqlite3.Connection, project_id: str, title: str, *, actor_id: str,

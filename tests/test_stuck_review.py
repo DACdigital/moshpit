@@ -20,7 +20,7 @@ from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import clear, set_command
 from tests.flow_env import BAD_ADD, GOOD_ADD, PLAN, builder, commit_in
-from tests.task_helpers import create_task
+from tests import task_helpers as tasks
 
 OLD = "2020-01-01T00:00:00+00:00"
 
@@ -81,7 +81,7 @@ def pid(conn, repo):
 
 
 def _task(conn, status, created_at=None):
-    tid = create_task(conn, "demo", "Fix the thing", actor_id="t")
+    tid = tasks.create_task(conn, "demo", "Fix the thing", actor_id="t")
     conn.execute("UPDATE task SET status = ?, created_at = COALESCE(?, created_at) WHERE id = ?", (status, created_at, tid))
     conn.commit()
     return tid
@@ -536,7 +536,7 @@ def test_a_failure_report_for_a_task_that_moved_on_tells_the_lead_nothing(build_
 
     monkeypatch.setattr(mgr, "start_lead", record_start)
     with flow.conn() as c:
-        tid = create_task(c, "demo", "Fix the thing", actor_id="t")
+        tid = tasks.create_task(c, "demo", "Fix the thing", actor_id="t")
         c.execute("UPDATE task SET status = 'done' WHERE id = ?", (tid,))
         c.commit()
     f.c.portal.call(flow.review_step_failed, "demo", tid, "REVIEW_GONE", "the reviewer seat is gone")

@@ -24,6 +24,7 @@ from tests.run_env import Env
 from tests.test_control_mcp import mc  # noqa: F401  (mc is a fixture)
 from tests.test_lead import env, tools_of  # noqa: F401  (env is a fixture)
 from tests.test_stop_means_stop import LEAD_RUN, audited, crash_then_hang, hang, lead_runs_in_db, wire
+from tests.tool_helpers import tool_names
 
 pytestmark = pytest.mark.usefixtures("short_stop_grace")
 
@@ -396,8 +397,8 @@ def test_only_the_lead_gets_the_tool_that_starts_a_set_aside_task():
             asked.append(task_id)
             return "ok"
 
-    assert "moshpit_task_restart" in {t.name for t in build_tools(Tools(), True, "lead")}
-    assert "moshpit_task_restart" not in {t.name for t in build_tools(Tools(), False, "backend-dev")}
+    assert "moshpit_task_restart" in tool_names(True, "lead")
+    assert "moshpit_task_restart" not in tool_names(False, "backend-dev")
     tool = {t.name: t for t in build_tools(Tools(), True, "lead")}["moshpit_task_restart"]
     asyncio.run(tool.handler({"task_id": "T-1"}))
     assert asked == ["T-1"]

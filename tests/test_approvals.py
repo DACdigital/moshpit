@@ -6,11 +6,11 @@ import pytest
 
 from moshpit import db
 from moshpit.events import EventBus
-from moshpit.gates import approvals, phases, tasks
+from moshpit.gates import approvals, phases
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
-from tests.task_helpers import create_task
+from tests import task_helpers as tasks
 
 LEAD = "A-01"  # template: the lead agent
 DEV = "A-05"
@@ -224,7 +224,7 @@ def test_escalate_supervised(conn, bus, pid):
 
 def test_escalate_autonomous_parks_task(conn, bus, pid):
     set_rules(conn, pid, ("stuck", "lead", None, None), autonomy="autonomous")
-    t = create_task(conn, pid, "t", actor_id="m")
+    t = tasks.create_task(conn, pid, "t", actor_id="m")
     for to in ("spec", "ready", "building"):
         tasks.transition(conn, bus, pid, t, to, actor_id="m", via_gate=True)
     a = raise_(conn, bus, pid, "stuck", agent_id=DEV, task_id=t).approval["id"]
@@ -290,7 +290,7 @@ def test_expiry(conn, bus, pid):
 # ---- task transitions ----
 
 def mk_task(conn, pid):
-    return create_task(conn, pid, "task", actor_id="m")
+    return tasks.create_task(conn, pid, "task", actor_id="m")
 
 
 def test_task_happy_path_with_gates(conn, bus, pid):
