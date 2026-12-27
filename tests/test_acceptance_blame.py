@@ -1,11 +1,8 @@
 """Who a failing scenario of an earlier item belongs to: the branch when main passes it, nobody's branch when main
 fails it too or it could not run. R-0 is built and tested on main, R-1 is being built."""
 
-import sys
-
 import pytest
 
-from moshpit.flow import acceptance
 from tests.command_store import set_command
 from tests.flow_env import builder, commit_in
 from tests.test_acceptance import to_scenario_gate, waive
@@ -112,14 +109,41 @@ def test_a_builder_that_breaks_the_same_earlier_scenario_three_times_is_stopped(
     assert "R-0 S1" in cause and "ask a person" in cause and "moshpit_tests_send_back" not in cause
 
 
-@pytest.mark.parametrize("line,broke", [(KEEPS, []), (BREAKS, ["S1"])], ids=["keeps it", "breaks it"])
-def test_a_pytest_project_runs_the_earlier_items_too(tmp_path, line, broke):
-    folder = tmp_path / "wt" / "tests" / "acceptance" / "R-0"
-    folder.mkdir(parents=True)
-    (folder / "test_add.py").write_text("import add\ndef test_s1_adds_negative_numbers():\n    assert add.add(-1, -1) == -2\n")
-    (tmp_path / "wt" / "add.py").write_text(line)
-    (tmp_path / "wt" / "conftest.py").write_text("")
-    spec = {"item": "R-0", "pid": "demo", "scenarios": [{"id": "S1"}], "earlier": True,
-            "command": acceptance.default_command([sys.executable, "-m", "pytest"])}
-    got = acceptance.run({}, spec, tmp_path / "wt", tmp_path / "data", task_id="T-1", commit=None, timeout=60)
-    assert [s["id"] for s in got["scenarios"] if s["outcome"] != "pass"] == broke, got
+# a program named pytest, as far as moshpit can tell: it runs the test functions of the folder and writes JUnit results
+PYTEST = """#!/usr/bin/env python3
+import pathlib, runpy, sys
+sys.path.insert(0, ".")
+cases = []
+for file in pathlib.Path(sys.argv[1]).glob("test_*.py"):
+    for name, test in runpy.run_path(str(file)).items():
+        if name.startswith("test_"):
+            try:
+                test()
+                cases.append(f'<testcase name="{name}"/>')
+            except AssertionError:
+                cases.append(f'<testcase name="{name}"><failure message="wrong"/></testcase>')
+pathlib.Path(sys.argv[3].partition("=")[2]).write_text("<testsuite>" + "".join(cases) + "</testsuite>")
+sys.exit(any("<failure" in c for c in cases))
+"""
+PYTEST_R0 = "import add\ndef test_s1_adds_negative_numbers():\n    assert add.add(-1, -1) == -2\n"
+
+
+@pytest.mark.parametrize("code,status", [(KEEPS, 201), (BREAKS, 409)], ids=["keeps it", "breaks it"])
+def test_a_pytest_project_runs_the_earlier_items_too(two_items, code, status):  # noqa: F811
+    f = two_items
+    (f.repo / "tools").mkdir()
+    (f.repo / "tests" / "unit").mkdir()
+    commit_in(f.repo, {"tools/pytest": PYTEST, "tests/unit/test_ok.py": "def test_ok():\n    pass\n", "tests/acceptance/R-0/test_add.py": PYTEST_R0}, "a pytest project")
+    (f.repo / "tools" / "pytest").chmod(0o755)
+    f.git("commit", "-qam", "runnable")
+    to_scenario_gate(f)
+    f.ok(waive(f, {"note": "R-1 has no tests here"}), 201)
+    with f.c.app.state.flow.conn() as c:
+        set_command(c, "test", "tools/pytest tests/unit -q --junitxml=/dev/null")
+    f.script.on["backend-dev"] = builder({"add.py": code})
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "review")
+    f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"], "review of T-1")
+    r = f.post("/tasks/T-1/merge-request")
+    assert r.status_code == status, r.text
+    assert status == 201 or "R-0 S1" in r.json()["error"]["message"]
