@@ -110,5 +110,3 @@ export function stateOf(status?: string, startedAt?: string | null, step?: strin
 }
 
 export const STATE_INFO = STATES
-
-export function stageNameFor(family: string): string { return BS.stageName(family) }
