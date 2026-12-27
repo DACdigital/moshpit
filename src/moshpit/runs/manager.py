@@ -790,7 +790,10 @@ class RunManager:
             if seen and self._start_state(c, project_id, task_id) != seen[0]:  # after the stop rules: they say more
                 raise RunError(409, "TASK_CHANGED", f"task {task_id} changed while its start was prepared")
             if not task["worktree_path"]:
-                task = self._make_worktree(c, project, task, actor_id)
+                seen = seen or [self._start_state(c, project_id, task_id)]
+                await self._make_folder(project, task, actor_id)
+                # it waited: every check again, against the state as it was before
+                return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes, seen)
             before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
@@ -1376,6 +1379,20 @@ class RunManager:
     def _check_free(self, pid: str, agent_id: str) -> None:
         if agent_id in self.busy_agents(pid):
             raise RunError(409, "AGENT_BUSY", f"agent '{agent_id}' already has an active or queued run")
+
+    async def _make_folder(self, project: dict, task: dict, actor_id: str) -> None:
+        """`_make_worktree` off the event loop: its setup command can take minutes. The task counts as launching for as
+        long as the thread works, so a second start of it is refused, and a cancelled start still records the folder."""
+        key = (project["id"], task["id"])
+        self._launching_tasks[key] = 1  # no await since the checks
+
+        def make() -> None:
+            with self._db() as c:
+                self._make_worktree(c, project, task, actor_id)
+
+        work = asyncio.ensure_future(asyncio.to_thread(make))
+        work.add_done_callback(lambda _: self._launching_tasks.pop(key))
+        await asyncio.shield(work)
 
     def _make_worktree(self, c, project: dict, task: dict, actor_id: str) -> dict:
         try:
