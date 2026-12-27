@@ -4,6 +4,8 @@ moshpit counts first. With too few done tasks no run starts. One review runs in 
 writer, and a crew review and an agent's review would read the same work.
 """
 
+import asyncio
+import contextlib
 import sqlite3
 from typing import Iterator, Literal
 
@@ -13,7 +15,7 @@ from pydantic import BaseModel
 from moshpit import appraisal_crew, appraisal_numbers, appraisal_report, appraisal_store, appraisal_writer, audit, db
 from moshpit import run_time, stops, time_api
 from moshpit.gates.errors import GateError
-from moshpit.runs.manager import RunError, RunManager
+from moshpit.runs.manager import RunManager
 
 MIN_TASKS = 5  # done tasks in the period, of the agent or of the crew
 
@@ -39,13 +41,7 @@ class Start(BaseModel):
 def _settle(c: sqlite3.Connection, mgr: RunManager, pid: str) -> None:
     """A review whose run has ended without a report has failed. A queued run is still to come."""
     for row in appraisal_store.running(c, pid):
-        if not row["run_id"]:  # it is being started
-            continue
-        try:
-            alive = mgr.get_run(pid, row["run_id"])["status"] == "running"
-        except RunError:  # a queued start that was dropped
-            alive = False
-        if not alive:
+        if row["run_id"] and not mgr.pending(pid, row["run_id"]):  # without an id it is being started
             appraisal_store.end(c, pid, row["id"], "failed")
     c.commit()
 
@@ -85,13 +81,9 @@ async def start(pid: str, body: Start, request: Request, c: sqlite3.Connection =
     _subject(c, pid, body.subject)
     _settle(c, mgr, pid)
     _refuse_second(c, pid)
-    until = run_time.seconds(db.now()) + 1  # what happens in this second counts
-    since = _since(c, pid, body.subject, body.period, until)
-    numbers = appraisal_numbers.numbers(c, pid, since, until)
-    evidence = appraisal_numbers.evidence(c, pid, since, until)
-    handed = appraisal_report.data_block(numbers, evidence, body.subject)
-    if body.subject != "crew":
-        numbers = {k: None if p is None else appraisal_report.of(p, body.subject) for k, p in numbers.items()}
+    db_path = request.app.state.db_path
+    # the counting, git and the lock waits run beside the event loop, so the server answers meanwhile
+    since, until, numbers, handed = await asyncio.to_thread(_count, db_path, pid, body)
     counted = [f["tasks_done"] for a, f in numbers["now"]["agents"].items() if body.subject in ("crew", a)]
     row = (pid, body.subject, body.period, since, until)
     if sum(counted) < MIN_TASKS:
@@ -99,7 +91,7 @@ async def start(pid: str, body: Start, request: Request, c: sqlite3.Connection =
         aid = appraisal_store.add(c, *row, "too_few", actor, numbers)
         c.commit()
         return appraisal_store.get(c, pid, aid) or {}
-    writer = appraisal_crew.ensure_writer(c, pid, actor)
+    writer = await asyncio.to_thread(_writer, db_path, pid, actor)
     db.begin_write(c)
     _refuse_second(c, pid)
     entries = [{**e, "text": appraisal_report.excerpt(e["text"])} for e in handed.evidence.values()]
@@ -109,16 +101,38 @@ async def start(pid: str, body: Start, request: Request, c: sqlite3.Connection =
                  actor_id=actor)
     c.commit()
     what = "the whole crew" if body.subject == "crew" else f"agent {body.subject}"
+
+    def bind(run_id: str) -> None:  # before the run can start: a report is taken from this run only
+        appraisal_store.set_run(c, pid, aid, run_id)
+        c.commit()
+
     try:
-        run = await mgr.start_phase_run(pid, writer, f"Write the review of {what}, then call moshpit_review_write "
-                                        f"once.\n\n{handed.text}", actor)
+        await mgr.start_phase_run(pid, writer, f"Write the review of {what}, then call moshpit_review_write once."
+                                  f"\n\n{handed.text}", actor, on_run_id=bind)
     except BaseException:
         appraisal_store.end(c, pid, aid, "failed")
         c.commit()
         raise
-    appraisal_store.set_run(c, pid, aid, run["id"])
-    c.commit()
     return appraisal_store.get(c, pid, aid) or {}
+
+
+def _count(db_path: str, pid: str, body: Start) -> tuple[int | None, int, dict, appraisal_report.Handed]:
+    """The period, the numbers of the subject and what the writer is handed. A connection of its own: it runs in a
+    thread."""
+    with contextlib.closing(db.connect(db_path)) as c:
+        until = run_time.seconds(db.now()) + 1  # what happens in this second counts
+        since = _since(c, pid, body.subject, body.period, until)
+        numbers = appraisal_numbers.numbers(c, pid, since, until)
+        evidence = appraisal_numbers.evidence(c, pid, since, until)
+    handed = appraisal_report.data_block(numbers, evidence, body.subject)
+    if body.subject != "crew":
+        numbers = {k: None if p is None else appraisal_report.of(p, body.subject) for k, p in numbers.items()}
+    return since, until, numbers, handed
+
+
+def _writer(db_path: str, pid: str, actor: str) -> str:
+    with contextlib.closing(db.connect(db_path)) as c:
+        return appraisal_crew.ensure_writer(c, pid, actor)
 
 
 @router.get("")

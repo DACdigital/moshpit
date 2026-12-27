@@ -946,8 +946,10 @@ class RunManager:
             raise
 
     async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit",
-                              refs: list[str] | None = None) -> dict:
-        """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
+                              refs: list[str] | None = None,
+                              on_run_id: Callable[[str], None] | None = None) -> dict:
+        """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir.
+        `on_run_id` is told the id before the run can start."""
         with self._db() as c:
             _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
@@ -958,6 +960,8 @@ class RunManager:
             c.commit()
         entry = self._entry(project_id, agent_id, run_id, prompt, None, False, agent)
         entry.refs = list(refs or ())
+        if on_run_id:
+            on_run_id(run_id)
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
     def held_refs(self) -> set[str]:
@@ -980,6 +984,11 @@ class RunManager:
         elif (turn_end and not ev.data.get("is_error")) or (ev.kind in ANSWERED and not ev.data.get("error")):
             live.entry.refs = []
             self._event(live, None, "system", {"event": "chat_delivered", "chat": refs})
+
+    def pending(self, pid: str, run_id: str) -> bool:
+        """The run is queued, starting or live: it may still do its work. One that starts from the queue has no row yet."""
+        return (pid, run_id) in self.live or any((e.project_id, e.run_id) == (pid, run_id)
+                                                 for e in [*self.queue, *self._starting.values()])
 
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
         """(project id, run id) of live lead sessions, of one project or of all."""

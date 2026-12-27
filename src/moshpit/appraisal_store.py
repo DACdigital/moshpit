@@ -55,9 +55,8 @@ def take_report(c: sqlite3.Connection, pid: str, run_id: str, report: Any) -> No
     waits: the first report that passes is the only one. Commits."""
     db.begin_write(c)
     try:
-        # run_id is not yet stored while the run is starting; only one review runs in a project
-        row = c.execute("SELECT * FROM appraisal WHERE project_id = ? AND state = 'running' AND (run_id = ? OR run_id"
-                        " IS NULL)", (pid, run_id)).fetchone()
+        row = c.execute("SELECT * FROM appraisal WHERE project_id = ? AND state = 'running' AND run_id = ?",
+                        (pid, run_id)).fetchone()
         if not row:
             raise ValueError("no review is waiting for this run")
         stored = json.loads(row["evidence"])
@@ -74,8 +73,8 @@ def take_report(c: sqlite3.Connection, pid: str, run_id: str, report: Any) -> No
                               " text, line, reason, target, target_value, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,'open')",
                               (pid, row["id"], section, n, agent, p["kind"], p.get("text"), p.get("line"),
                                p["reason"], p.get("target"), value))
-        c.execute("UPDATE appraisal SET report = ?, run_id = ? WHERE project_id = ? AND id = ?",
-                  (json.dumps(checked), run_id, pid, row["id"]))
+        c.execute("UPDATE appraisal SET report = ? WHERE project_id = ? AND id = ?",
+                  (json.dumps(checked), pid, row["id"]))
         end(c, pid, row["id"], "done")
         c.commit()
     except BaseException:
