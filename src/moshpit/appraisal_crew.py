@@ -114,6 +114,10 @@ def _add(c: sqlite3.Connection, project: sqlite3.Row, actor_id: str) -> str:
     if not has_role:
         insert_role(c, pid, role_from_text(ROLE_FILE, _committed(repo, "roles", ROLE_FILE)), db.now())
         loaded.append(f".moshpit/roles/{ROLE_FILE}")
+    if c.execute("SELECT 1 FROM agent WHERE project_id = ? AND stage_name = ? AND id != ?",
+                 (pid, agent.stage_name, aid)).fetchone():
+        raise GateError(409, "DEFINITION_NOT_SYNCED", f"The stage name of the review writer ({aid}) is another agent's "
+                        "here. Sync the project first.")
     upsert_agent(c, pid, agent, db.now())
     count_agent_ids(c, pid, [aid])
     commit = branch_sha(repo, main_branch)
