@@ -205,3 +205,65 @@ def test_on_a_phone_the_button_leaves_the_end_of_a_page_free(browser, served):  
                            ".filter((el) => el.checkVisibility()).map((el) => el.getBoundingClientRect().bottom))")
     assert lowest <= fab["y"]
     close_page(page)
+
+
+def plan_card(page):
+    move(page).get_by_role("button", name="Plan more work").click()  # the box opens on a press
+    return move(page)
+
+
+@VIEWS
+def test_ticked_notes_go_into_plan_more_work_and_can_be_put_back(browser, served, viewport):  # noqa: F811
+    base, e, app = served
+    other_project(e)
+    finish(e)
+    note(e, "demo", "Add a cancel link", 1)
+    note(e, "demo", "Show prices with VAT", 2)
+    note(e, "other", "Sort the recipes", 3)
+    page = open_at(browser, base, "/p/demo", viewport)
+    card = plan_card(page)
+    ticks = card.get_by_role("checkbox")
+    ticks.first.wait_for()
+    assert ticks.count() == 2 and not ticks.first.is_checked() and not ticks.last.is_checked()
+    button = card.get_by_role("button", name="Plan more work")
+    assert button.is_disabled()
+    card.get_by_role("checkbox", name="Add a cancel link").check()
+    button.click()
+    until(lambda: any("- Add a cancel link" in p for c in e.sdk.clients for p in c.prompts), "the planner got the note",
+          pump=pump(page))
+    page.goto(f"{base}/#/p/demo/notes")
+    taken = page.get_by_role("region", name="Taken into a plan")
+    taken.get_by_text("Add a cancel link").wait_for()
+    assert texts(page) == ["Show prices with VAT", "Sort the recipes"]
+    taken.get_by_role("button", name="Put back").click()
+    taken.wait_for(state="detached")
+    assert texts(page) == ["Show prices with VAT", "Add a cancel link", "Sort the recipes"]
+    close_page(page)
+
+
+def test_a_note_is_deleted_after_a_yes(browser, served):  # noqa: F811
+    base, e, _app = served
+    note(e, "demo", "Wrong note", 1)
+    page = open_at(browser, base, "/p/demo/notes")
+    notes = page.get_by_role("region", name="Open notes")
+    ask = page.get_by_role("dialog", name="Delete note?")
+    notes.get_by_role("button", name="Delete").click()
+    ask.get_by_role("button", name="Cancel").click()
+    assert texts(page) == ["Wrong note"]
+    notes.get_by_role("button", name="Delete").click()
+    ask.get_by_role("button", name="Delete").click()
+    page.get_by_text("No notes yet").wait_for()
+    close_page(page)
+
+
+def test_a_note_that_cannot_be_deleted_says_why(browser, served):  # noqa: F811
+    base, e, _app = served
+    note(e, "demo", "Taken meanwhile", 1)
+    page = open_at(browser, base, "/p/demo/notes")
+    page.get_by_role("region", name="Open notes").get_by_role("button", name="Delete").click()
+    e.conn.execute("UPDATE feedback_note SET taken_at = created_at")
+    e.conn.commit()
+    page.get_by_role("dialog", name="Delete note?").get_by_role("button", name="Delete").click()
+    page.get_by_text("the note is not there any more").wait_for()
+    page.get_by_role("region", name="Taken into a plan").get_by_text("Taken meanwhile").wait_for()
+    close_page(page)
