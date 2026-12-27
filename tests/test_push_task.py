@@ -792,3 +792,18 @@ def test_a_rewritten_branch_says_why_it_is_not_pushed(w):
     assert (out["outcome"], out["code"]) == ("refused", "NOT_FAST_FORWARD"), out
     assert "rewritten" in out["text"] and "is not replaced" in out["text"] and w.refs()[BRANCH] == pushed
     assert [t["text"] for t in task_push.not_pushed(w.conn, "p")] == [out["text"]]  # the project page lists it
+
+
+@pytest.mark.parametrize(("git_remote", "push", "told"), [
+    (False, {}, False), (None, {}, True), ("no git", {}, True), ("broken", {}, True), (True, {}, True), (False, {"remote": URL}, True), (False, {"task_branches": True}, True)],
+    ids=["no remote at all", "the repo cannot be read", "not a git repo", "git cannot read it", "the repo has one", "push.remote is set", "switched on"])
+def test_a_project_without_a_remote_is_not_told_that_its_branches_are_not_pushed(w, git_remote, push, told):
+    repo = {None: w.dir / "gone", "no git": w.dir}.get(git_remote, w.work)  # w.dir is a plain folder
+    w.sql("UPDATE project SET autonomy = 'autonomous', repo_path = ?", str(repo))
+    if git_remote == "broken":
+        (w.work / ".git" / "config").write_text("[core\n")
+    if git_remote is True:
+        run_git(w.work, "remote", "add", "origin", URL)
+    (w.data / "integrations.yaml").write_text(yaml.safe_dump({"p": {"push": push}}))
+    titles = [n["title"] for n in task_push.not_pushed(w.conn, "p")]
+    assert titles == (["Task branches are not pushed yet"] if told else [])
