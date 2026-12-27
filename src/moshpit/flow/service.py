@@ -256,6 +256,8 @@ class FlowService:
         self.step_error: dict[str, str] = {}  # project -> why its last step failed, for the home card
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
+        self.chat_locks: dict[str, asyncio.Lock] = {}  # lead_chat: one delivery at a time per project
+        self._chat_turns: dict[tuple[str, str], int] = {}  # (project, lead run) -> the last turn counted
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
     # helpers ---------------------------------------------------------------------------------
@@ -2505,8 +2507,32 @@ class FlowService:
         """A person resumed dispatch: try what the pause held."""
         self._later(self._after_resume)
 
+    def kick_chat(self, pid: str) -> None:
+        """The person wrote to the lead: deliver in the background."""
+        self._later(self.deliver_chat, pid)
+
+    async def deliver_chat(self, pid: str) -> None:
+        await lead_chat.deliver(self, pid)
+
+    async def _deliver_all_chats(self) -> None:
+        with self.conn() as c:
+            pids = lead_chat.waiting_projects(c)
+        for pid in pids:
+            self._later(self.deliver_chat, pid)
+
+    def on_lead_turn_end(self, pid: str, run_id: str, turn: int, queued: set[str]) -> None:
+        """The manager ended a turn of the lead. It may call twice for one turn, so each is counted once."""
+        if self._chat_turns.get((pid, run_id)) == turn:
+            return
+        with self.conn() as c:
+            remind = lead_chat.turn_ended(c, pid, run_id, queued)
+            c.commit()
+        self._chat_turns[(pid, run_id)] = turn
+        self._later(lead_chat.follow_up, self, pid, run_id, remind)
+
     async def _after_resume(self) -> None:
         await self._replay_held()
+        await self._deliver_all_chats()
         await self.drain_start_queue()
         await self.get_mgr().wake_queue()
 
@@ -2523,6 +2549,7 @@ class FlowService:
 
     async def _after_boot(self) -> None:
         await self._replay_held()
+        await self._deliver_all_chats()
         await self.drain_start_queue()
         await self.stalled_pass()
         self._ask_left_merges()

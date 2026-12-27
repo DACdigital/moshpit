@@ -542,6 +542,7 @@ class _Live:
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
+    turns: int = 0  # turns sent after the first prompt
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
     began: bool = False  # the worker sent its first event: a crash after that is a run's crash, not a failed start
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
@@ -2715,6 +2716,8 @@ class RunManager:
         if live.paused:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
+        if live.lead and self.flow:
+            self.flow.on_lead_turn_end(live.project_id, live.run_id, live.turns, set(_refs(live.outbox)))
         if live.role_id == "architect" and self.flow:
             self.flow.on_architect_turn_end(live.project_id)
         if live.done:
@@ -3268,6 +3271,7 @@ class RunManager:
 
     async def _send(self, live: _Live, text: str) -> None:
         live.turn_active, live.last_event = True, self._clock()
+        live.turns += 1
         live.wrote_plan = False  # the new turn may change the plan
         try:
             await self.adapter.send(live.run_handle, text)
@@ -3953,6 +3957,14 @@ class _Tools:
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+
+    async def chat_answer(self, message_id: str, text: str) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            lead_chat.answer(c, self.m.data_dir, self.lv.project_id, message_id, text)
+            c.commit()
+        self.m.bus.publish({"project_id": self.lv.project_id, "run_id": None, "kind": "chat"})
+        return "ok. The person sees your answer in the chat."
 
     async def approval_read(self, approval_id: str, offset: int = 0) -> str:
         self._lead_only()

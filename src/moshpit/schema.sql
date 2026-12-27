@@ -652,6 +652,9 @@ CREATE TABLE IF NOT EXISTS chat_message (
   text TEXT NOT NULL,
   created_at TEXT NOT NULL,
   reply_to TEXT REFERENCES chat_message(id),
-  state TEXT CHECK (state IN ('saved','with_lead','answered'))
+  state TEXT CHECK (state IN ('saved','with_lead','answered')),
+  run_id TEXT,  -- the lead run that has it (schema 43)
+  asks INTEGER NOT NULL DEFAULT 0,  -- turns of that run that ended with it and no answer
+  numbers TEXT  -- under an answer of the lead: the state moshpit counted then, as JSON
 );
 CREATE INDEX IF NOT EXISTS chat_message_project ON chat_message (project_id);
