@@ -12,7 +12,7 @@ from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
 from tests.autopilot_world import design_project
-from tests.flow_env import commit_in
+from tests.flow_env import builder, commit_in
 from tests.test_acceptance import to_scenario_gate
 from tests.test_acceptance_earlier import KEEPS, R1_TESTS, two_items  # noqa: F401 - the fixture
 from tests.test_approvals import set_rules
@@ -105,14 +105,19 @@ def test_an_old_setup_file_brought_back_through_a_second_merge_base_is_named(two
 
     async def reads(client, text, tools):
         prompts.append(text)
+        outside = text.partition("outside the task's owns: ")[2].partition(". For each")[0]  # one finding each
         await tools.review_report("approve", "ok", [{"severity": "nit", "file": n, "text": "read"}
-                                                    for n in ("add.py", "conftest.py", "notes.py") if n in text])
+                                                    for n in outside.split(", ") if n])
 
     f.script.on["backend-dev"], f.script.on["reviewer"] = brings_it_back, reads
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    f.ok(f.post("/tasks/T-2/assign"), 201)  # the tests of R-1, which the merge check of its code task takes in
+    f.wait_task("T-2", "review")
+    f.until(lambda: f.get("/tasks/T-2/checks").json()["reviews"], "review of T-2")
     f.ok(f.post("/tasks/T-1/assign"), 201)
     f.wait_task("T-1", "review")
     f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"], "review of T-1")
-    assert "steer the test run from outside tests/acceptance: conftest.py" in prompts[0]
+    assert "steer the test run from outside tests/acceptance: conftest.py" in prompts[-1]
     gate = f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]
     assert gate["payload"]["test_setup"] == ["conftest.py"]
     with f.c.app.state.flow.conn() as c:  # what the gate says it changes is wrong now: the yes raises it again
@@ -137,8 +142,12 @@ def test_a_test_task_that_changes_the_setup_is_marked_too(two_items):  # noqa: F
         await tools.review_report("approve", "ok", [{"severity": "nit", "file": "tests/__init__.py", "text": "read"}])
 
     f.script.on["test-agent"], f.script.on["reviewer"] = writes_tests_and_a_package, reads
+    f.script.on["backend-dev"] = builder({"add.py": KEEPS})
     f.ok(f.decide(to_scenario_gate(f)["id"]))
-    f.ok(f.post("/tasks/T-2/assign"), 201)
-    f.wait_task("T-2", "review")
-    f.until(lambda: f.get("/tasks/T-2/checks").json()["reviews"], "review of T-2")
+    for tid in ("T-1", "T-2"):
+        f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+        f.wait_task(tid, "review")
+        f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"review of {tid}")
+    f.ok(f.decide(f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]["id"]))  # the code merges first
+    f.wait_task("T-1", "done")
     assert f.ok(f.post("/tasks/T-2/merge-request"), 201)["approval"]["payload"]["test_setup"] == ["tests/__init__.py"]
