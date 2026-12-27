@@ -90,7 +90,7 @@ ASKED = "What do you want planned?"
 @pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
 def test_plan_more_work_asks_what_is_wanted_and_gives_it_to_the_planner(browser, served, viewport):  # noqa: F811
     base, e, _app = served
-    _task(e.conn, "done")  # a finished plan: home says "All quiet"
+    _task(e.conn, "done")  # a finished plan: home says "Built"
     e.conn.commit()
     prompts = []
 
