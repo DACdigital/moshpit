@@ -3549,15 +3549,9 @@ class FlowService:
                 f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks. Send the whole "
                 f"plan (every milestone and item from .moshpit/roadmap.yaml), not only {item}: the plan replaces the "
                 f"roadmap, and an item left out is refused.")
-        mine = not c.in_transaction  # an open one is the caller's, and its commit keeps the note
-        running = item in stall.running_items(c, pid)
         self._keep_note(c, pid, text, item)
-        if mine:
-            c.commit()  # at once: a dispatch that comes next must see that the item waits; no caller commits
-        if running:
-            self._later(self.deliver_planner_notes, pid)
-        else:
-            self._later(self._to_planner, pid, text)
+        c.commit()  # at once: a dispatch that comes next must see that the item waits; no caller commits
+        self._later(self.deliver_planner_notes, pid)  # it waits there if the item has work running
         return {"sent_to_planner": item}
 
     async def _stop_spec_rounds(self, pid: str, reason: str) -> None:
