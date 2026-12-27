@@ -89,3 +89,41 @@ def test_a_scenario_that_did_not_run_or_failed_says_so():
     assert marked([], NOT_RUN)["marks"] == ["could not run: needs a machine we do not have"]
     assert marked([], {**NOT_RUN, "note": ""})["marks"] == ["could not run: no reason given"]
     assert marked(call("python3 check.py"), {**RAN, "result": "fail"})["marks"] == ["fails"]
+
+
+def test_a_report_is_held_to_its_sizes():
+    long = "x" * 20000
+    got = evidence.report({"scenarios": [{"title": long, "command": long, "note": long, "result": long}] * 11})
+    assert len(got["scenarios"]) == 10
+    assert {key: len(value) for key, value in got["scenarios"][0].items()} == {
+        "title": 200, "command": 8000, "note": 500, "result": 40}
+    assert len(evidence.report({"no_runtime_change": long})["no_runtime_change"]) == 500
+
+
+@pytest.mark.parametrize("path", [
+    "requirements.txt", "requirements-test.txt", "requirements/base.txt", "sub/constraints.txt", "CMakeLists.txt",
+    "native/CMakeLists.txt",
+])
+def test_a_dependency_or_build_file_is_not_text(path):
+    assert evidence.is_text(path) is False
+
+
+def test_a_document_about_requirements_stays_text():
+    assert evidence.is_text("docs/requirements.md") is True
+
+
+@pytest.mark.parametrize("sent,mark", [
+    ("failed", "unclear result: failed"), ("FAIL", "unclear result: FAIL"), ("not run", "unclear result: not run"),
+    ("skipped", "unclear result: skipped"), ("", "unclear result: none given"), (True, "unclear result: none given"),
+], ids=["failed", "capitals", "not-run-in-words", "skipped", "none", "not-a-word"])
+def test_a_result_that_is_none_of_the_three_is_marked(sent, mark):
+    assert marked(call("python3 check.py"), {**RAN, "result": sent})["marks"] == [mark]
+
+
+def test_a_command_without_a_logged_result_is_marked():
+    assert marked(call("python3 check.py")[:1], RAN)["marks"] == ["no result in the log"]
+
+
+def test_no_runtime_change_with_an_empty_branch_is_refused():
+    why = evidence.missing(evidence.report({"no_runtime_change": "docs"}), [])
+    assert why is not None and "commit" in why
