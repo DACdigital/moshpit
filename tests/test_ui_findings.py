@@ -73,3 +73,21 @@ def test_a_person_reads_a_finding_and_drops_it(browser, project):  # noqa: F811
         assert card.get_by_role("button", name="Drop").count() == 0
     finally:
         page.close()
+
+
+def test_long_words_do_not_widen_a_phone_page(browser, project, tmp_path):  # noqa: F811
+    conn = db.connect(tmp_path / "m.db")
+    try:
+        conn.execute("UPDATE team_finding SET fact = ?, checked = ?", ("a_very_long_name_" * 17, "tests/a_long_path_" * 8))
+        conn.commit()
+    finally:
+        conn.close()
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    try:
+        page.goto(project)
+        card = page.get_by_role("region", name="Finding F-1")
+        card.get_by_role("button", name="Drop").click()
+        card.get_by_label("Why drop it").wait_for()
+        assert card.evaluate("e => e.scrollWidth <= e.clientWidth")
+    finally:
+        page.close()
