@@ -87,3 +87,13 @@ def test_findings_asked_by_id_are_given_also_past_the_newest_ones(flow):  # noqa
     assert "F-1" not in listed(flow)
     got = flow.ok(flow.get("/findings?id=F-1&id=F-2"))["findings"]
     assert [r["id"] for r in got] == ["F-2", "F-1"]
+
+
+def test_an_empty_list_runs_no_git(flow, monkeypatch):  # noqa: F811
+    """The empty-list guard saves the read budget: with nothing to list, no git call runs."""
+    def no_git(*args):
+        raise AssertionError("git must not run for a project with no findings")
+
+    monkeypatch.setattr(team_findings, "_main", no_git)
+    got = flow.ok(flow.get("/findings"))
+    assert (got["findings"], got["total"]) == ([], 0)
