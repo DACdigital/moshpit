@@ -25,6 +25,7 @@ from moshpit.workers import claude
 from moshpit.workers.base import Seat
 from moshpit.workers.claude import ClaudeAdapter, extra_path
 from tests.test_claude_adapter import spec
+from tests.waiting import until_async
 
 SECRETS = {"GITHUB_TOKEN": "FAKE-github-token", "GH_TOKEN": "FAKE-gh-token", "SSH_AUTH_SOCK": "/FAKE-sock",
            "AWS_SECRET_ACCESS_KEY": "FAKE-aws", "ANTHROPIC_API_KEY": "FAKE-anthropic", "MOSHPIT_FORGE_X": "FAKE-forge",
@@ -118,16 +119,19 @@ async def look_during(conn, project, tmp_path, before):
 
 @pytest.fixture
 def fake_cli(tmp_path, monkeypatch):
-    """A CLI that writes the environment it was started with (NUL separated) to a file and exits."""
+    """A CLI that writes the environment it was started with (NUL separated) to a file and exits. The dump goes to a
+    part file and is moved into place last, so `seen.dump_path` exists only when the whole dump is written."""
     dump = tmp_path / "cli-env.dump"
     cli = tmp_path / "fake-claude"
-    cli.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo 9.9.9 && exit 0\n/usr/bin/env -0 > {dump}\n')
+    cli.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo 9.9.9 && exit 0\n'
+                   f'/usr/bin/env -0 > {dump}.part && mv {dump}.part {dump}\n')
     cli.chmod(0o755)
     monkeypatch.setattr(claude, "resolve_cli", lambda: str(cli), raising=False)
 
     def seen() -> dict[str, str]:
         raw = dump.read_bytes().decode()
         return dict(item.split("=", 1) for item in raw.split("\0") if item)
+    seen.dump_path = dump
     return seen
 
 
@@ -215,7 +219,7 @@ def test_the_real_sdk_transport_starts_the_wrapper(settings, fake_cli):
     async def go():
         t = SubprocessCLITransport(prompt="x", options=opts)
         await t.connect()
-        await asyncio.sleep(0.5)
+        await until_async(lambda: fake_cli.dump_path.exists(), what="the cli wrote its env dump")
         with __import__("contextlib").suppress(Exception):
             await t.close()
 

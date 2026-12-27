@@ -38,7 +38,7 @@ def place_new(c: sqlite3.Connection, pid: str, new: list[str], replaced: list[tu
     rows = c.execute("SELECT id, item_id, place, status FROM task WHERE project_id = ?", (pid,)).fetchall()
     item = {r["id"]: r["item_id"] for r in rows}
     olds = {old for old, _ in replaced}  # cancelled by now, and still where the new task goes
-    order = [r["id"] for r in sorted((r for r in rows if r["place"] is not None and r["id"] not in new
+    order = [r["id"] for r in sorted((r for r in rows if r["place"] is not None
                                       and (r["status"] not in ("done", "cancelled") or r["id"] in olds)),
                                      key=lambda r: r["place"])]
     keys = _item_keys(c, pid)

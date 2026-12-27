@@ -33,6 +33,8 @@ _INSTRUCTIONS = re.compile(r"(^|/)(CLAUDE|AGENTS|GEMINI|CONTRIBUTING)\.md$|(^|/)
 _PARSED = ("package.json", "pyproject.toml", "Cargo.toml")
 _NAMED = ("requirements.txt", "go.mod", "pom.xml", "build.gradle", "Gemfile", "composer.json", "Makefile", "Dockerfile",
           "docker-compose.yml", "compose.yaml")
+# what a repository holds before there is any code: moshpit's own files and the papers
+_NOT_CODE = re.compile(r"(\.moshpit/.*|\.gitignore|\.gitattributes|(README|LICENSE|COPYING)[^/]*)")
 
 
 def top(repo: Path | str) -> tuple[Path, str]:
@@ -230,3 +232,16 @@ def inventory(repo: Path | str) -> list[str]:
         "## Commits", *(_clean(s) for s in subjects),
         "## Files (lines)", *files,
     ])
+
+
+def existing_code(repo: Path | str) -> str | None:
+    """The inventory's first part when the last commit holds code, else None; also None for a repository that
+    cannot be read this way, so that Discovery still starts."""
+    try:
+        repo, commit = top(repo)
+        if all(_NOT_CODE.fullmatch(path) for path in _tree(repo, commit)):
+            return None
+        first, *rest = inventory(repo)
+    except GateError:
+        return None
+    return first + ("\n(Only the first part of the inventory is shown; find the other files with Glob.)" if rest else "")
