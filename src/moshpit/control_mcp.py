@@ -388,7 +388,9 @@ def install(app: FastAPI) -> MCPServer:
     async def run_log(project_id: str, run_id: str, after_seq: int = 0, limit: int = 200) -> dict:
         """The run and its events after `after_seq`. Use `next_after_seq` to read on."""
         out = mgr().get_run(project_id, run_id, after_seq)
-        events = out.get("events", [])[:max(1, min(limit, 1000))]
+        events = [e for e in out.get("events", [])  # the call records are numbers for the run page, not log
+                  if not (e["kind"] == "system" and e["payload"].get("event") == "call_usage")]
+        events = events[:max(1, min(limit, 1000))]
         out["events"] = events
         out["next_after_seq"] = events[-1]["seq"] if events else after_seq
         return out

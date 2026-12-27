@@ -18,7 +18,7 @@ import yaml
 from moshpit import audit, db
 from moshpit.flow import render
 from moshpit.flow.discovery import publish
-from moshpit.flow.gitio import FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
+from moshpit.flow.gitio import REPO_LOCK, FileKept, GitReadError, commit_paths, head_blob, restore_file, snapshot
 from moshpit.privacy import agent_error, scrub_paths
 from moshpit.gates.errors import GateError
 from moshpit.safe_read import ReadError, plain_files_under, read_bytes_under, read_text_safe, write_bytes_under
@@ -342,6 +342,54 @@ def check_html(html: str) -> None:
         raise _refuse("the markup cannot be parsed") from None
 
 
+# links between screens: information only, so a dead one never refuses a save ---------------------
+
+MAX_DEAD_LINKS = 20
+MAX_LINK_NAME = 80
+
+
+class _Links(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("a", "area"):
+            self.hrefs += [value for name, value in attrs if name == "href" and value]
+
+
+def _dead_targets(html: str, screens: list[dict]) -> list[str]:
+    """What this page links to that is no screen of the version, by name, sorted, each once."""
+    parser = _Links()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:  # agent-written: a page the parser cannot read has no links to report
+        return []
+    files = {s["file"] for s in screens}
+    dead = set()
+    for href in parser.hrefs:
+        url = _bare(href)
+        if _SCHEME_START.match(url):
+            continue
+        path = unquote(re.split(r"[?#]", url, maxsplit=1)[0]).replace("\\", "/").removeprefix("./")
+        if path and path not in files and not path.endswith(".png"):  # a picture of the folder is served too
+            dead.add(path.removesuffix(".html")[:MAX_LINK_NAME])
+    return sorted(dead)
+
+
+def _dead_links(repo: str, version: int, screens: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for s in screens:
+        try:
+            raw = read_bytes_under(repo, vparts(version), s["file"], max_bytes=render.MAX_HTML_BYTES)
+            html = raw.decode("utf-8")
+        except (ReadError, UnicodeDecodeError):
+            continue
+        out += [{"from": s["id"], "to": to} for to in _dead_targets(html, screens)]
+    return out[:MAX_DEAD_LINKS]
+
+
 def gated(conn: sqlite3.Connection, pid: str, version: int) -> bool:
     """The version has an open or approved gate."""
     return bool(conn.execute(
@@ -378,6 +426,31 @@ def _refuse_closed(conn: sqlite3.Connection, pid: str, version: int) -> None:
                         "change until a change request starts the next version")
 
 
+def _held(repo: Path, rel: str) -> bytes | None:
+    """What a design file holds now; None when there is none, or it cannot be read as a plain file."""
+    try:
+        return snapshot(repo, rel)
+    except ReadError:
+        return None
+
+
+def _commit_version(repo: Path, version: int, message: str, old: dict[str, bytes | None],
+                    wrote: dict[str, bytes | None], listing: str | None = None) -> str | None:
+    """Commit the version folder. When that fails, each file in `wrote` comes back as `old` holds it (a new one is
+    removed); a file somebody changed since it was written is left as it is. When that file is `listing`, all are
+    left: the list may still name them."""
+    with REPO_LOCK:
+        try:
+            return commit_paths(repo, [f".moshpit/design/v{version}"], message)
+        except Exception:
+            if listing and _held(repo, listing) != wrote[listing]:
+                raise
+            for rel, data in wrote.items():
+                if _held(repo, rel) == data:
+                    restore_file(repo, rel, old[rel])  # never raises
+            raise
+
+
 def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html: str, title: str | None = None, *,
                  actor_type: str, actor_id: str, saved: Callable[[], None] = lambda: None) -> dict:
     """Save one screen into the working (latest) version, render it, commit. Render failures are reported, not raised.
@@ -399,6 +472,10 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
         known = read_screens_strict(repo, version)
     except ReadError:
         raise unsafe from None
+    folder = f".moshpit/design/v{version}"
+    page, listing = f"{folder}/{screen}.html", f"{folder}/screens.yaml"
+    pictures = [f"{folder}/{screen}.png", f"{folder}/{screen}.phone.png"]
+    old = {rel: _held(repo, rel) for rel in (page, *pictures)}
     try:  # no link below the repo is followed, and a link in place of the file is replaced, not written through
         write_bytes_under(repo, vparts(version), f"{screen}.html", html.encode())
     except (ReadError, OSError):  # OSError: a folder at the name, permission, a full disk
@@ -419,17 +496,24 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
         screens.append({"id": screen, "title": title or prev.get("title") or screen, "file": f"{screen}.html",
                         "png": f"{screen}.png", "phone_png": f"{screen}.phone.png"})
         screens.sort(key=lambda s: s["id"])
-        write_bytes_under(repo, vparts(version), "screens.yaml", yaml.safe_dump({"screens": screens}, sort_keys=False).encode())
+        data = yaml.safe_dump({"screens": screens}, sort_keys=False).encode()
+        old[listing] = _held(repo, listing)
+        write_bytes_under(repo, vparts(version), "screens.yaml", data)
     except (ReadError, OSError):
         conn.rollback()
         raise unsafe from None
     conn.commit()
-    commit = commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: {screen}")
+    wrote = {page: html.encode(), listing: data, **{rel: _held(repo, rel) for rel in pictures}}
+    commit = _commit_version(repo, version, f"Design v{version}: {screen}", old, wrote, listing)
     audit.record(conn, pid, "wrote mockup", "design", f"v{version}/{screen}",
                  {"rendered": warning is None, "commit": commit}, actor_type=actor_type, actor_id=actor_id)
     conn.commit()
     publish(bus, pid, "design", event="screen", version=version, screen=screen, rendered=warning is None)
-    return {"version": version, "screen": screen, "rendered": warning is None, "warning": warning}
+    rendered = warning is None
+    if dead := _dead_targets(html, screens)[:MAX_DEAD_LINKS]:
+        links = f"links that lead to no screen: {', '.join(dead)} (a link needs <screen-id>.html)"
+        warning = f"{warning}; {links}" if warning else links
+    return {"version": version, "screen": screen, "rendered": rendered, "warning": warning}
 
 
 def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
@@ -452,6 +536,9 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
             raise GateError(422, "MOCKUP_UNREADABLE", f"{s['id']}: the mockup file cannot be read") from None
         except GateError as e:
             raise GateError(e.status, e.code, f"{s['id']}: {e.message}") from None
+    pictures = [f".moshpit/design/v{version}/{s[key]}" for s in screens if _screen_names_ok(s)
+                for key in ("png", "phone_png")]
+    old = {rel: _held(repo, rel) for rel in pictures}
     errors = []
     for n, s in enumerate(screens, 1):
         ok = _screen_names_ok(s)  # screens.yaml is agent-written: any entry, any type
@@ -463,7 +550,7 @@ def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
             render.render_png(repo, vparts(version), s["file"], s["phone_png"], render.PHONE)
         except render.RenderError as e:
             errors.append(f"{label}: {agent_error(e)}")
-    commit_paths(repo, [f".moshpit/design/v{version}"], f"Design v{version}: render")
+    _commit_version(repo, version, f"Design v{version}: render", old, {rel: _held(repo, rel) for rel in pictures})
     audit.record(conn, project["id"], "rendered design", "design", f"v{version}",
                  {"errors": errors}, actor_id=actor_id)
     conn.commit()
@@ -477,18 +564,23 @@ def next_version(conn, bus, project: dict, *, actor_id: str, actor_type: str = "
     if not cur:
         raise GateError(409, "NO_DESIGN", "there is no design version yet")
     new = cur + 1
+    old: dict[str, bytes | None] = {}
+    wrote: dict[str, bytes | None] = {}
     try:  # plain files only, read and written below a no-follow walk: a link an agent left is never followed
         for name in plain_files_under(repo, vparts(cur)):
             try:
                 data = read_bytes_under(repo, vparts(cur), name)
             except ReadError:  # swapped for a link or a FIFO since the listing: left out
                 continue
+            rel = f".moshpit/design/v{new}/{name}"
+            old[rel] = _held(repo, rel)
             write_bytes_under(repo, vparts(new), name, data)
+            wrote[rel] = data
     except (ReadError, OSError):
         raise GateError(422, "UNSAFE_DESIGN_PATH", "the design folder or a file in it is a link, not a plain file, "
                         "or not valid") from None
     _ensure_row(conn, pid, new)
-    commit = commit_paths(repo, [f".moshpit/design/v{new}"], f"Design v{new}: start from v{cur}")
+    commit = _commit_version(repo, new, f"Design v{new}: start from v{cur}", old, wrote)
     audit.record(conn, pid, "started design version", "design", f"v{new}", {"from": cur, "commit": commit},
                  actor_type=actor_type, actor_id=actor_id)
     conn.commit()
@@ -631,7 +723,11 @@ def get_design(conn, project: dict) -> dict:
                          "phone_png_url": f"/v1/projects/{pid}/design/v{v}/{s['phone_png']}",
                          "html_url": f"/v1/projects/{pid}/design/v{v}/{s['file']}"} for s in read_screens(repo, v)],
             "comments_open": sum(1 for c in comments if c["status"] == "open"), "comments_total": len(comments)})
-    return {"current": current_version(conn, pid), "accepted": accepted_version(conn, pid), "versions": versions}
+    current = current_version(conn, pid)
+    for item in versions:  # the current version only: the page reloads often, and only this one can still change
+        if item["version"] == current:
+            item["dead_links"] = _dead_links(repo, item["version"], read_screens(repo, item["version"]))
+    return {"current": current, "accepted": accepted_version(conn, pid), "versions": versions}
 
 
 def read_asset(project: dict, version: int, name: str) -> bytes:
