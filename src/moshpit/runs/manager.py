@@ -1642,16 +1642,29 @@ class RunManager:
         return sum(1 for k in self.live if k[0] == pid)
 
     def _ordered(self) -> list[_Entry]:
-        """Queue order: lead and resuming runs first, then the project with the lowest running/share."""
+        """Queue order: lead and resuming runs first, then the project with the lowest running/share. A project's own
+        turns go to its tasks in the one order (flow.order), read now, so a move reaches a queued run."""
         with self._db() as c:
             shares = {r["id"]: r["share"] for r in c.execute("SELECT id, share FROM project")}
+            places = {(r["project_id"], r["id"]): r["place"]
+                      for r in c.execute("SELECT project_id, id, place FROM task WHERE place IS NOT NULL")}
 
         def key(e: _Entry) -> tuple:
             fair = self._running(e.project_id) / (shares.get(e.project_id) or 1.0)
             return (0 if e.lead else 1, 0 if e.resuming else 1,
                     0.0 if e.lead or e.resuming else fair, e.task_created, e.seq)
 
-        return sorted(self.queue, key=key)
+        out = sorted(self.queue, key=key)
+        turns: dict[str, list[int]] = {}  # project -> where its task runs stand, resuming ones left out
+        for n, e in enumerate(out):
+            if e.task_id and not e.resuming:  # a lead run has no task
+                turns.setdefault(e.project_id, []).append(n)
+        for slots in turns.values():
+            mine = sorted((out[n] for n in slots), key=lambda e: (
+                (e.project_id, e.task_id) not in places, places.get((e.project_id, e.task_id), 0), e.task_created, e.seq))
+            for n, e in zip(slots, mine, strict=True):
+                out[n] = e
+        return out
 
     async def _drain(self) -> None:
         if (task := asyncio.current_task()) and task.cancelling():  # loop closing: nothing would end what starts now
@@ -3880,6 +3893,10 @@ class _Tools:
         await self._flow().restart_stopped(self.lv.project_id, task_id, actor_id=self.lv.agent_id)
         return f"ok. {task_id} is ready again: the dispatcher gives it to a builder."
 
+    async def tests_send_back(self, task_id: str, reason: str) -> str:
+        self._lead_only()
+        return await self._flow().send_tests_back(self.lv.project_id, task_id, reason, self.lv.agent_id)
+
     async def proposal_applied(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().proposal_applied(self.lv.project_id, self.lv.agent_id, proposal_id, note)
@@ -4010,9 +4027,11 @@ class _Tools:
             raise PermissionError("only the analyst writes the brief")
         return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "brief", section, text, complete)
 
-    async def architecture_update(self, section: str, text: str | None, complete: bool | None) -> str:
+    async def architecture_update(self, section: str, text: str | None, complete: bool | None,
+                                  test_command: str | None = None) -> str:
         self._architect_only()
-        return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "architecture", section, text, complete)
+        return await self._flow().doc_update(self.lv.project_id, self.lv.agent_id, "architecture", section, text, complete,
+                                             test_command)
 
     def _architect_only(self) -> None:
         if self.lv.role_id != "architect":

@@ -51,8 +51,9 @@ def case(body):
     ("async def test_s1(self): self.fail('never reached')", "failure", 1),
     ("def test_s1(self):\n    self.fail('never reached')\n    yield", "failure", 1),
     ("async def test_s1(self):\n    self.fail('never reached')\n    yield", "failure", 1),
+    ("def test_s1(self):\n    self.params = ['a']\n    self.fail('no')", "failure", 1),
 ], ids=["passes", "assertion", "exception", "sys exit", "setup", "skipped", "expected failure",
-        "unexpected success", "coroutine never awaited", "generator never run", "async generator"])
+        "unexpected success", "coroutine never awaited", "generator never run", "async generator", "a test with its own params"])
 def test_only_a_test_that_ran_and_passed_is_a_pass(tmp_path, body, tag, code):
     got_code, cases, _ = run(tmp_path, case(body))
     assert (got_code, cases["test_s1"][0]) == (code, tag)
@@ -121,9 +122,10 @@ def test_an_async_test_case_runs_and_passes(tmp_path):
 
 
 @pytest.mark.parametrize("second,tag,name", [
-    ("self.fail('too wide')", "failure", "test_s1 (viewport='desktop')"),
+    ("self.fail('too wide')", "failure", "test_s1[desktop]"),
     ("self.skipTest('no browser')", "skipped", "test_s1"),
-], ids=["a size fails", "a size is skipped"])
+    ("pass", "pass", "test_s1[phone desktop]"),  # the sizes that passed: moshpit sees a size that never ran
+], ids=["a size fails", "a size is skipped", "every size passes"])
 def test_one_screen_size_decides_the_whole_test(tmp_path, second, tag, name):
     _, cases, _ = run(tmp_path, case(f"""
         def test_s1(self):
@@ -133,6 +135,16 @@ def test_one_screen_size_decides_the_whole_test(tmp_path, second, tag, name):
                         {second}
     """))
     assert list(cases) == [name] and cases[name][0] == tag
+
+
+def test_a_screen_size_is_listed_once(tmp_path):
+    _, cases, _ = run(tmp_path, case("""
+        def test_s1(self):
+            for size in ("phone", "desktop", "phone"):
+                with self.subTest(viewport=size):
+                    pass
+    """))
+    assert list(cases) == ["test_s1[phone desktop]"]
 
 
 def test_a_file_that_does_not_import_fails_under_its_name_and_says_why(tmp_path):
