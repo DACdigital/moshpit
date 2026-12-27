@@ -284,7 +284,8 @@ def make_api(tmp_path, repo, monkeypatch, *, eval_command=None, auto_review=True
     if not real_render:
         monkeypatch.setattr(render, "render_png", _fake_render_png)
     monkeypatch.setattr(manager_mod, "build_server",
-                        lambda tools, lead=False, role_id=None: {"type": "sdk", "name": "moshpit", "tools": tools})
+                        lambda tools, lead=False, role_id=None, done_only=False: {
+                            "type": "sdk", "name": "moshpit", "tools": tools, "done_only": done_only})
     if not existing_project:
         make_project(repo, eval_command, acceptance=acceptance, acceptance_command=acceptance_command)
     app = create_app(tmp_path / "db" / "api.db")

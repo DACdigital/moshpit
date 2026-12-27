@@ -34,6 +34,10 @@ class ChatMessage(BaseModel):
     replaces: str | None = Field(None, max_length=200)  # the chat item this one is sent again for
 
 
+class ImportSessions(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=session_import.MAX_IDS)
+
+
 class LeadMessage(BaseModel):
     text: str = Field(min_length=1, max_length=lead_chat.MAX_TEXT, pattern=r"\S")  # not only blanks
 
@@ -173,6 +177,26 @@ def list_sessions(pid: str, request: Request, c: sqlite3.Connection = Conn):
         return refused
     p = _proj(request, c, pid)
     return {"items": [asdict(s) for s in session_import.listed_sessions(c, p)]}
+
+
+@router.post("/discovery/sessions/import", status_code=202, dependencies=PERSON)
+async def import_sessions(pid: str, body: ImportSessions, request: Request):
+    """Import the picked sessions, one note each, in the background.
+    Errors: FOREIGN_HOST, FOREIGN_ORIGIN, SESSION_NOT_FOUND, SESSION_OTHER_PROJECT, ANALYST_BUSY, IMPORT_RUNNING."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    return {"items": await session_import.start(_flow(request), pid, body.ids)}
+
+
+@router.get("/discovery/sessions/import")
+def import_progress(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """How far the last import is: per session waiting, running, done or failed with the reason."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    _proj(request, c, pid)
+    return {"items": session_import.progress(_flow(request), pid)}
 
 
 @router.get("/discovery/sources")
