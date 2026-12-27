@@ -102,10 +102,15 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | No
     project = dict(c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
     # these wait for a command the card names: the card says it, so they are not stalled
     waiting = set(acceptance.waiting_tasks(c, pid)) if acceptance.command_wait(c, project) else set()
+    # reviewed tests that merge after the code wait on purpose; the code tasks have their own rows
+    waiting |= {t["id"] for t in acceptance.tests_in_review(c, project)
+                if acceptance.merge_wait(c, project, t) and acceptance.reviewed_commit(c, project, t["id"])
+                and c.execute(acceptance.OPEN_BUILDER, (pid, t["item_id"])).fetchone()}
     gated = {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND status = 'open' AND "
                                      "task_id IS NOT NULL", (pid,))}
     out = []
-    for t in c.execute("SELECT id, title, status, created_at FROM task WHERE project_id = ? AND status IN "
+    project = dict(c.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
+    for t in c.execute("SELECT id, item_id, role_id, title, status, created_at FROM task WHERE project_id = ? AND status IN "
                        "('building', 'review', 'stuck') ORDER BY rowid", (pid,)):
         if t["id"] in gated or t["id"] in waiting:
             continue
@@ -114,7 +119,9 @@ def stalled(c: sqlite3.Connection, pid: str, busy: int, invariant: set[str] | No
         idle_s = _now() - _ts(last)
         if t["status"] != "stuck" and t["id"] not in invariant and (busy or idle_s <= STALL_S):
             continue
-        hint = _stuck_cause(c, pid, t["id"]) if t["status"] == "stuck" else _waits_for(c, pid, t["id"], t["status"])
+        hint = (_stuck_cause(c, pid, t["id"]) if t["status"] == "stuck" else
+                t["status"] == "review" and acceptance.merge_wait(c, project, dict(t))
+                or _waits_for(c, pid, t["id"], t["status"]))
         out.append({"id": t["id"], "title": t["title"], "status": t["status"], "minutes": int(idle_s // 60),
                     "hint": hint})
     out.sort(key=lambda x: x["status"] != "stuck")  # stuck first, then creation order (the sort is stable)
@@ -261,7 +268,7 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
 
         def scenarios_card(h: dict):
             a, w = act("stuck", h["title"], h["detail"], "home", "Open")
-            return a | {k: h[k] for k in ("retry_item", "waive_item") if k in h}, w
+            return a | {k: h[k] for k in ("retry_item", "retry_task", "waive_item") if k in h}, w
 
         if held_up and held_up["merge_waits"]:  # before the other work: until a task is built it comes after it
             return scenarios_card(held_up)

@@ -17,7 +17,7 @@ from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import accept, set_command
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
-from tests.test_acceptance import RUNNER, S1, S2, approve_all, scenario_gates, writes_tests
+from tests.test_acceptance import RUNNER, S1, S2, approve_all, merge_tests_by_hand, scenario_gates, writes_tests
 from tests.test_policy_settings import UI
 
 WHERE = "'Commands to review' on the project home page"
@@ -97,8 +97,7 @@ def ready_to_merge(f):
         f.ok(f.post(f"/tasks/{tid}/assign"), 201)
         f.wait_task(tid, "review")
         f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"the review of {tid}")
-    gate = f.ok(f.post("/tasks/T-2/merge-request"), 201)["approval"]
-    assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["outcome"] == "merged"
+    merge_tests_by_hand(f)
     return "T-1"
 
 
@@ -520,8 +519,6 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
         f.ok(f.decide(f.until(lambda: scenario_gates(f), "the scenarios gate")[0]["id"]))
         for tid in ("T-1", "T-2", "T-3"):
             f.ok(f.post(f"/tasks/{tid}/assign"), 201)
-        gate = f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == "T-3"], "the merge gate of the tests")[0]
-        f.ok(f.decide(gate["id"]))
 
         def refused_both():
             rows = f.sql("SELECT DISTINCT object_id FROM audit_event WHERE action = 'auto merge request failed'"
@@ -549,7 +546,8 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
             y = f.repo / ".moshpit" / "project.yaml"
             y.write_text(y.read_text() + "acceptance: false\n")
             f.git("commit", "-qam", "no acceptance")
-            assert [t["id"] for t in f.get("/next").json()["stalled"]] == ["T-1", "T-2"]  # nothing to wait for now
+            # nothing to wait for now; the tests wait to be merged too
+            assert [t["id"] for t in f.get("/next").json()["stalled"]] == ["T-1", "T-2", "T-3"]
             f.ok(f.post("/sync"))
             f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
             return

@@ -3880,6 +3880,10 @@ class _Tools:
         await self._flow().restart_stopped(self.lv.project_id, task_id, actor_id=self.lv.agent_id)
         return f"ok. {task_id} is ready again: the dispatcher gives it to a builder."
 
+    async def tests_send_back(self, task_id: str, reason: str) -> str:
+        self._lead_only()
+        return await self._flow().send_tests_back(self.lv.project_id, task_id, reason, self.lv.agent_id)
+
     async def proposal_applied(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().proposal_applied(self.lv.project_id, self.lv.agent_id, proposal_id, note)

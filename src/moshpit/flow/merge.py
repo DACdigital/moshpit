@@ -8,7 +8,7 @@ from typing import NoReturn
 import yaml
 
 from moshpit import audit, db, push_scan, sync
-from moshpit.flow import checks, hygiene, merge_guard, po, reviewed, team_findings
+from moshpit.flow import acceptance, checks, hygiene, merge_guard, po, reviewed, team_findings
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes, head
 from moshpit.gates import approvals, tasks
@@ -300,6 +300,10 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
     require_review(conn, pid, tid, auto_review=auto_review)
     sha = _approved_commit(repo, main, task, approval, project["worktree_dir"])
     _require_checks(conn, project, task, sha)
+    changed = acceptance.tests_changed(conn, project, task, approval["payload"].get("tests_with"))
+    if changed:
+        raise GateError(409, "TESTS_CHANGED", f"task {tid}: {changed}. Nothing was merged; ask for the merge again "
+                        "after their review")
     seen = merge_guard.check(repo, branch_sha(repo, main), sha, project["worktree_dir"], tid)
     if seen.conflict:  # never started, so there is nothing to undo
         _stuck(conn, bus, pid, tid, seen.files, seen.reason)
