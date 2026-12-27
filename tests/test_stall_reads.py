@@ -9,7 +9,6 @@ import pytest
 from moshpit import db
 from moshpit.flow import plan, stall
 
-DEC = "2025-12-01T00:00:00Z"
 JAN = "2026-01-01T00:00:00Z"
 JAN15 = "2026-01-15T00:00:00Z"
 FEB = "2026-02-01T00:00:00Z"
@@ -61,9 +60,9 @@ def task(conn, tid, status, project="demo", created_at=JAN, role_id=None):
     conn.commit()
 
 
-def review_row(conn, tid, ts, project="demo"):
+def review_row(conn, tid, ts, project="demo", verdict="approve"):
     conn.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
-                 " VALUES (?, ?, ?, NULL, 'approve', 's', '[]', ?)", (project, f"rv-{project}-{tid}", tid, ts))
+                 " VALUES (?, ?, ?, NULL, ?, 's', '[]', ?)", (project, f"rv-{project}-{tid}", tid, verdict, ts))
     conn.commit()
 
 
@@ -154,23 +153,26 @@ def test_find_lists_stalled_tasks_and_drops_review_tasks_when_the_project_review
 
 
 def test_a_review_counts_only_after_the_last_move_into_review(conn):
-    """A review report belongs to the current round only when it is at or after the task's last move into review; a
-    report from before that move is an earlier round. A task whose move was never recorded counts from its creation,
-    so an older report does not count either. A broken audit row is skipped: an older valid move still sets the
-    boundary, and another project's report for the same task id does not count."""
+    """A report that asked for changes belongs to the current round only when it is stored after the task's last move into
+    review; one stored before that move is an earlier round. An approval counts for the task, also from before the move. A
+    task whose move was never recorded has no earlier round, so any report counts. A broken audit row is skipped: an older
+    valid move still sets the boundary, and another project's report for the same task id does not count."""
     task(conn, "T-1", "review", created_at=JAN)   # reported this round: not stalled
     task(conn, "T-2", "review", created_at=JAN)   # its report is from before the move: stalled
-    task(conn, "T-3", "review", created_at=JAN)   # no audit rows: an older report does not count
+    task(conn, "T-3", "review", created_at=JAN)   # no audit rows: there is no earlier round, its report counts
     task(conn, "T-4", "review", created_at=JAN)   # newest row broken: the older move still sets the boundary
     task(conn, "T-5", "review", created_at=JAN)   # no report at all
+    task(conn, "T-6", "review", created_at=JAN)   # approved before the move: not stalled
     status_row(conn, "T-1", "review", ts=FEB)     # rid 1
-    review_row(conn, "T-1", FEB)                  # at the exact time of the move: this round is reported
+    review_row(conn, "T-1", FEB)                  # approved: not stalled
     status_row(conn, "T-2", "review", ts=FEB)     # rid 2
-    review_row(conn, "T-2", JAN15)                # before the move: an earlier round
+    review_row(conn, "T-2", JAN15, verdict="changes")  # before the move: an earlier round
     review_row(conn, "T-2", FEB15, project="other")  # after the move, but of another project
-    review_row(conn, "T-3", DEC)                  # before T-3's creation: not this round
+    review_row(conn, "T-3", JAN15, verdict="changes")
     status_row(conn, "T-4", "review", ts=FEB)     # rid 3: the last valid move into review
-    review_row(conn, "T-4", JAN15)                # before rid 3: not this round
+    review_row(conn, "T-4", JAN15, verdict="changes")  # before rid 3: not this round
     broken_status_row(conn, "T-4", ts=MAR)        # rid 4: the newest row, not JSON: skipped
     status_row(conn, "T-5", "review", ts=MAR)     # rid 5: a newer move, of another task
-    assert [s["id"] for s in stall.find(conn, "demo", set(), review=True)] == ["T-2", "T-3", "T-4", "T-5"]
+    status_row(conn, "T-6", "review", ts=FEB)
+    review_row(conn, "T-6", JAN15)
+    assert [s["id"] for s in stall.find(conn, "demo", set(), review=True)] == ["T-2", "T-4", "T-5"]
