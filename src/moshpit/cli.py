@@ -282,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         db.init_db(path)
         conn = db.connect(path)
         # a definition written just now is on the main branch; one that was there has to be
-        pid = sync_project(conn, repo, **({} if wrote else {"check": check_committed}))
+        pid = sync_project(conn, repo) if wrote else sync_project(conn, repo, check=check_committed)
         if wrote:  # said only once the files are written, committed and registered
             print(f"wrote {repo / '.moshpit'}")
         print(f"project '{pid}' registered in {path}")
