@@ -296,3 +296,24 @@ def test_a_branch_name_that_is_not_utf8_is_fetched_as_it_is(pair):
     _git(origin, "branch", name)
     assert fetched_state(clone)["fetch_problem"] is None
     assert (clone / ".git" / "refs" / "remotes" / "origin" / name).is_file()
+
+
+def test_a_link_to_a_branch_that_does_not_exist_makes_no_branch(pair):
+    origin, clone = pair
+    _git(origin, "branch", "new")
+    _git(clone, "symbolic-ref", "refs/remotes/origin/new", "refs/heads/made-by-a-link")
+    fetched_state(clone)
+    assert "refs/heads/made-by-a-link" not in _refs(clone)
+
+
+def test_a_remote_that_does_not_answer_does_not_hold_the_reading_up(pair, tmp_path, monkeypatch):
+    _, clone = pair
+    silent = tmp_path / "silent-ssh"
+    silent.write_text("#!/bin/sh\nexec sleep 30\n")
+    silent.chmod(0o755)
+    config = tmp_path / "global"
+    config.write_text(f"[core]\n\tsshCommand = {silent}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    _git(clone, "config", "remote.origin.url", "git@example.invalid:o/r.git")
+    state = fetched_state(clone, timeout=1)
+    assert state["fetch_problem"] == "the fetch took more than 1 seconds" and state["branch"] == "main"

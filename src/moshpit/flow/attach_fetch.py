@@ -38,11 +38,11 @@ class _NoFetch(Exception):
         self.message = message
 
 
-def _run(argv: list[str], env: Mapping[str, str], cwd: Path) -> str:
+def _run(argv: list[str], env: Mapping[str, str], cwd: Path, timeout: float = TIMEOUT_S) -> str:
     """git's output, byte for byte as surrogate escapes: a branch name need not be UTF-8."""
-    r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=TIMEOUT_S, max_output=MAX_OUTPUT, encoding="latin-1")
+    r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=MAX_OUTPUT, encoding="latin-1")
     if r.limit == "timeout":
-        raise _NoFetch(f"the fetch took more than {TIMEOUT_S} seconds")
+        raise _NoFetch(f"the fetch took more than {timeout} seconds")
     if r.returncode != 0:
         raise _NoFetch(_UNREACHED)
     return r.stdout.encode("latin-1").decode("utf-8", "surrogateescape")
@@ -103,7 +103,7 @@ def _tracking(repo: Path, name: str) -> dict[str, tuple[str, bool]]:
     return {ref: (sha, kind == "link") for kind, ref, sha in rows}
 
 
-def _fetch(repo: Path) -> None:
+def _fetch(repo: Path, timeout: float) -> None:
     if _value(repo, "rev-parse", "--is-shallow-repository") == "true":
         raise _NoFetch("a shallow clone is not fetched")
     if _value(repo, "config", "--get", "extensions.partialclone"):
@@ -125,7 +125,7 @@ def _fetch(repo: Path) -> None:
         write_new_under(scratch, (), "packed-refs", packed.encode())
         in_scratch = ["git", f"--git-dir={scratch}", *NO_PROGRAMS]
         _run([*in_scratch, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--",
-              url, f"+refs/heads/*:refs/remotes/{name}/*"], env, scratch)
+              url, f"+refs/heads/*:refs/remotes/{name}/*"], env, scratch, timeout)
         got = _run([*in_scratch, "for-each-ref", "--format=%(refname) %(objectname)", f"refs/remotes/{name}/"],
                    env, scratch)
     failed = 0
@@ -139,12 +139,12 @@ def _fetch(repo: Path) -> None:
         raise _NoFetch(f"{failed} remote {'branch' if failed == 1 else 'branches'} could not be updated here")
 
 
-def fetched_state(repo: Path | str) -> dict[str, Any]:
+def fetched_state(repo: Path | str, timeout: float = TIMEOUT_S) -> dict[str, Any]:
     """`read_state` after a fetch. `fetch_problem` is None, or why the numbers can be old."""
     repo, _ = top(repo)
     problem = None
     try:
-        _fetch(repo)
+        _fetch(repo, timeout)
     except _NoFetch as e:
         problem = e.message
     except OSError:
