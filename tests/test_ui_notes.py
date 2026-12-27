@@ -89,6 +89,47 @@ def test_a_note_that_cannot_be_saved_stays_in_the_dialog(browser, served, viewpo
     close_page(page)
 
 
+def test_the_dialog_cannot_be_closed_while_it_saves(browser, served):  # noqa: F811
+    base, _e, _app = served
+    page = open_at(browser, base, "/p/demo")
+    held = []
+    page.route("**/projects/demo/notes", held.append)
+    add_note(page)
+    box(page).fill("Not to be lost")
+    save(page)
+    until(lambda: held, "the save was asked", pump=pump(page))
+    page.keyboard.press("Escape")
+    page.mouse.click(5, 5)  # beside the dialog
+    dialog(page).get_by_role("button", name="Cancel").click(force=True)
+    dialog(page).get_by_role("link", name="All notes").click()
+    held[0].abort()
+    dialog(page).get_by_role("alert").get_by_text("Not saved").wait_for()
+    assert box(page).input_value() == "Not to be lost"
+    assert page.url.endswith("#/p/demo")
+    page.keyboard.press("Escape")  # once the save has ended it closes again
+    dialog(page).wait_for(state="detached")
+    close_page(page)
+
+
+def test_what_is_typed_stays_with_its_project(browser, served):  # noqa: F811
+    base, e, _app = served
+    other_project(e)
+    page = open_at(browser, base, "/p/demo")
+    add_note(page)
+    box(page).fill("About the demo")
+    page.keyboard.press("Escape")
+    page.goto(f"{base}/#/p/other")
+    page.locator("header.top").get_by_text("Recipes").wait_for()
+    add_note(page)
+    assert box(page).input_value() == ""
+    page.keyboard.press("Escape")
+    page.goto(f"{base}/#/p/demo")
+    page.locator("header.top").get_by_text("Demo", exact=True).wait_for()
+    add_note(page)
+    assert box(page).input_value() == "About the demo"
+    close_page(page)
+
+
 def test_one_press_saves_one_note(browser, served):  # noqa: F811
     base, e, _app = served
     page = open_at(browser, base, "/p/demo")
