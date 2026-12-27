@@ -347,6 +347,41 @@ def has_roles(conn, pid: str, *roles: str) -> list[str]:
     return [r for r in roles if r not in have]
 
 
+def _missing_writer(conn, pid: str) -> str | None:
+    """The role without which nothing checks an item. None for a project without the po-agent role: acceptance stays off
+    there without a word. A test-agent role with no agent is not one: its test task waits for the agent."""
+    if has_roles(conn, pid, "po-agent"):
+        return None
+    if not conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = 'po-agent' AND def_status = 'active'",
+                        (pid,)).fetchone():
+        return "po-agent"
+    return "test-agent" if has_roles(conn, pid, "test-agent") else None
+
+
+def unchecked(conn, project: dict, item: str | None = None) -> list[dict]:
+    """The lines {text, crew} about merges without an acceptance check, for the project page or, with `item`, for the merge
+    card of a code task of that item. `crew`: the Crew page is where a person can change it."""
+    pid = project["id"]
+    if not settings(project)["on"]:
+        return []
+    role = _missing_writer(conn, pid)
+    if item:
+        s = get_set(conn, pid, item)
+        no_criteria = [item] if s and s["status"] == "approved" and s["no_criteria"] else []
+        # an item with a test task, or one a person waived, needs no word about who could write its tests
+        if s and (s["status"] not in ("skipped", "approved") or s["test_task_id"] or no_criteria):
+            role = None
+    else:
+        rows = conn.execute("SELECT item_id FROM scenario_set WHERE project_id = ? AND status = 'approved' AND"
+                            " no_criteria = 1 ORDER BY item_id", (pid,)).fetchall()
+        no_criteria = [r["item_id"] for r in rows if conn.execute(OPEN_BUILDER, (pid, r["item_id"])).fetchone()]
+    out = [{"text": f"Acceptance is not checked: no agent has the {role} role.", "crew": True}] if role else []
+    if no_criteria:
+        why = "the spec has no criteria" if len(no_criteria) == 1 else "their specs have no criteria"
+        out.append({"text": f"No acceptance check for {', '.join(no_criteria)}: {why}.", "crew": False})
+    return out
+
+
 def prompt(project: dict, item: str, spec_body: str, note: str | None = None, previous: str | None = None) -> str:
     head = [f"Acceptance scenarios for item {item} of project '{project['name']}'. You are the po-agent.",
             "", f"The approved spec of {item} (.moshpit/specs/{item}.md):", "", spec_body.strip(), ""]

@@ -461,4 +461,5 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
     return {"phase": phase, "phases": phases, "progress": progress, "action": action, "waiting_on": waiting_on,
             "stalled": stuck_or_stalled, "not_pushed": [*forge_flow.waiting(conn, dict(p)), *review_post.not_posted(conn, pid),
                                                          *github_main.on_page(conn, dict(p))],
-            "pr_note": forge_flow.supervised_note(conn, p)}
+            "pr_note": forge_flow.supervised_note(conn, p),
+            "unchecked": acceptance.unchecked(conn, p)}
