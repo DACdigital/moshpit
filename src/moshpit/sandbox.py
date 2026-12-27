@@ -5,8 +5,9 @@ command from moshpit's stored project config (or committed main), never from the
 A guard test (tests/test_project_command_guard.py) fails when another module runs `shell=True` or a project command.
 """
 
-import errno
 import contextlib
+import errno
+import hashlib
 import logging
 import os
 import re
@@ -17,16 +18,19 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import gitsafe, neutral
+from moshpit import gitsafe, neutral, setup_guard
 from moshpit.integrations import config as integrations_config
 from moshpit.privacy import short_reason
+from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
 BIND_REFUSED = "a bind source was refused (see the server log)"  # the detail can hold a path: it stays in the log
@@ -36,15 +40,33 @@ NO_BIND_FD = ("this bubblewrap cannot bind an open fd (--bind-fd, bubblewrap 0.8
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
 KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render", "git")
 NETWORK_KINDS = ("setup", "deps")  # package registries: the only commands that get any network
-# There is no sandboxed network yet: a command that asks for one fails closed, and never falls back to the host
-# network or to a sandbox bound by path.
+# A setup command shares this computer's network and is held by setup_guard's kernel rule to these ports. Package
+# installs have no way out yet: they fail closed, and never fall back to the computer's network.
+SETUP_PORTS = (53, 80, 443)
+SETUP_LIMITS = "setup reaches only ports 53, 80 and 443"
 NO_NETWORK = "sandboxed network not available yet"
 
 
 def network_refusal() -> str | None:
-    """Why a command that needs the sandboxed network cannot run now (None once it can). Callers that would write
-    anything before such a command (a worktree, a venv) ask this first, so a refusal leaves nothing behind."""
+    """Why a package install cannot run now (None once it can). A caller that would write anything before it (a venv)
+    asks this first, so a refusal leaves nothing behind."""
     return NO_NETWORK
+
+
+def setup_refusal() -> str | None:
+    """The same for a setup command, for a caller that would write a worktree first."""
+    ok, why = available()
+    return why if not ok else setup_guard.refusal()
+
+
+def _guarded(inner: list[str]) -> tuple[list[str], Path]:
+    """`inner` started through the kernel rule, and the tree to bind for it. The Python is the base one of moshpit's
+    own, never one a project can write, and it gets the rule as text: nothing of moshpit is bound."""
+    base = Path(sys.base_prefix).resolve()
+    python = base / "bin" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    ports = ",".join(map(str, SETUP_PORTS))
+    rule = read_text_safe(Path(setup_guard.__file__), follow_symlinks=True)  # a package file, may be linked
+    return [str(python), "-I", "-c", rule, ports, *inner], base
 
 
 @dataclass
@@ -777,6 +799,12 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
             a.extend(["--symlink", os.readlink(ep), str(ep)])
         else:
             _bind_system(a, str(ep), str(ep))
+    if kind == "setup" and not own_network:  # the resolver's text only: /run, where it often lives, stays hidden
+        with tempfile.TemporaryFile() as text, contextlib.suppress(OSError):
+            text.write(Path("/etc/resolv.conf").read_bytes())
+            text.seek(0)
+            fds.append(fd := os.dup(text.fileno()))
+            a.extend(["--ro-bind-data", str(fd), "/etc/resolv.conf"])
     for link in SYSTEM_LINKS:
         lp = Path(link)
         if lp.is_symlink():
@@ -870,9 +898,10 @@ def _in_tool_config(p: Path) -> bool:
 def toolchain_ro() -> list[Path]:
     """The one list of tool paths for every sandbox, read-only, besides the system dirs: the python builds that uv
     manages (a project's .venv/bin/python links into them), the Playwright browsers, `uv` and `uvx` as single files
-    (their folder can hold anything), and the active node: `bin` and `lib` (npm) of its version folder. A node in a
-    folder that is not named after a version is left out: that folder can hold other things too. So is a `lib` that
-    is a link, and a tool under agent or tool config.
+    (their folder can hold anything), and the active node: `bin` and `lib` (npm) of its version folder. A folder that
+    is not named after a version can hold other things too: of it only the file `bin/node` and `lib/node_modules` are
+    listed, when npm is there and the folder is not HOME or above it. A `lib` or `node_modules` that is a link is left out, and so
+    is a tool under agent or tool config.
     The names are fixed; only the operator's PATH says where uv and node are. Other caches and tools are the call
     site's own `ro`."""
     home = Path.home()
@@ -883,11 +912,18 @@ def toolchain_ro() -> list[Path]:
     found = {name: exe for name, exe in found.items() if not _in_tool_config(exe)}
     node = found.pop("node", None)
     out.extend(found.values())
-    if node and node.parent.name == "bin" and _NODE_VERSION.fullmatch(node.parent.parent.name):
+    if not node or node.parent.name != "bin":
+        return out
+    install = node.parent.parent
+    lib = install / "lib"
+    modules = lib / "node_modules"
+    if _NODE_VERSION.fullmatch(install.name):
         out.append(node.parent)
-        lib = node.parent.parent / "lib"
         if not lib.is_symlink():
             out.append(lib)
+    elif not (home.resolve().is_relative_to(install) or lib.is_symlink() or modules.is_symlink()) and (
+            modules / "npm").is_dir():
+        out += [node, modules]
     return out
 
 
@@ -950,19 +986,58 @@ def operator_read_paths(paths: Sequence[str], deny: Sequence[str], repo: str | N
     return [str(p) for p in out]
 
 
-def run_path(path: str, readable: Sequence[str], deny: Sequence[str], repo: str | None = None) -> tuple[str, list[str]]:
-    """The PATH for the Bash of an agent run, and the link names to open with it. A tool is opened where it really is, and
-    a link on the way there does not exist in the sandbox: so each entry is its real folder, and the real folder of node
-    comes before the one node was found in. `uv`, `uvx` and `socat` may be links to a file with another name: their own
-    name is opened too (it shows only that file), unless it is in a `deny` path or the main checkout `repo`."""
+def _npm_links(root: str, modules: str, closed: Sequence[Path]) -> str | None:
+    """A folder under `root` with the links `npm` and `npx` into the npm of `modules`, one for each Node install.
+    `root` is moshpit's own: no run can write it, because it is on the PATH of the CLI too, which is not sandboxed.
+    None when the run could not read the folder, or it cannot be had as a folder of this user alone."""
+    folder = os.path.join(root, hashlib.sha256(os.fsencode(modules)).hexdigest()[:16])
+    if _inside(Path(folder), closed):
+        return None
+    try:
+        for d in (root, folder):
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(d, 0o700)
+            if os.lstat(d).st_mode != stat.S_IFDIR | 0o700:  # a real folder, for this user alone
+                return None
+        for name in ("npm", "npx"):
+            new = os.path.join(folder, f".{name}.{uuid.uuid4().hex}")  # renamed over an old link in one step
+            os.symlink(os.path.join(modules, "npm", "bin", f"{name}-cli.js"), new)
+            try:
+                os.replace(new, os.path.join(folder, name))
+            except OSError:
+                os.unlink(new)
+                raise
+    except OSError:
+        return None
+    return folder
+
+
+def run_path(path: str, readable: Sequence[str], deny: Sequence[str], repo: str | None = None,
+             links: str | None = None) -> tuple[str, list[str]]:
+    """The PATH for the Bash of an agent run, and what else to open with it: link names and the folder of npm links.
+    A tool is opened where it really is, and a link on the way there does not exist in the sandbox: so each entry is
+    its real folder, and the real folder of node comes before the one node was found in. `uv`, `uvx` and `socat` may be
+    links to a file with another name: their own name is opened too (it shows only that file), unless it is in a `deny`
+    path or the main checkout `repo`. A node listed as a file has no `npm` beside it in the sandbox, and a link opened
+    by name is a plain file there, which npm cannot start from: so real links to npm are made in a folder under
+    `links`, which is opened and on the PATH."""
     closed = names_and_targets([Path(d) for d in deny]) + ([Path(os.path.realpath(repo))] if repo else [])
     entries = [os.path.realpath(d) if d.startswith("/") else d for d in path.split(":")]
     found = {name: exe for name in ("node", "uv", "uvx", "socat")
              if (exe := shutil.which(name, path=":".join(d for d in entries if d.startswith("/"))))}
-    if (node := found.pop("node", None)) and (folder := os.path.dirname(os.path.realpath(node))) in readable:
-        entries.insert(entries.index(os.path.dirname(node)), folder)
-    return ":".join(entries), [exe for exe in found.values() if os.path.islink(exe) and os.path.realpath(exe) in readable
-                               and not _inside(Path(exe), closed)]
+    made = None
+    if node := found.pop("node", None):
+        real = os.path.realpath(node)
+        folder, at = os.path.dirname(real), entries.index(os.path.dirname(node))
+        if folder in readable:
+            entries.insert(at, folder)
+        elif real in readable:  # only node itself is open there
+            modules = os.path.join(os.path.dirname(folder), "lib", "node_modules")
+            made = _npm_links(links, modules, closed) if links and modules in readable else None
+            entries[at:at] = [p for p in (made, folder) if p]
+    names = [exe for exe in found.values() if os.path.islink(exe) and os.path.realpath(exe) in readable
+             and not _inside(Path(exe), closed)]
+    return ":".join(entries), [*names, made] if made else names
 
 
 def python_runtime() -> list[Path]:
@@ -988,7 +1063,8 @@ def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeo
     """Run one project command in the sandbox. `cmd` is an argv list, never a shell line; `kind` is one of KINDS.
     `env` holds the site's own variables on top of the default-deny env. `ro` and `rw` name extra trees to bind
     (a toolchain, a cache dir, an output dir); `cwd_rw=False` binds the working dir read-only. `network` is "none"
-    (a private network namespace) or "user" (refused for now: see NO_NETWORK). `repo` is the project's main checkout,
+    (a private network namespace) or "user": for setup, this computer's network behind the rule of setup_guard; for deps,
+    refused (see NO_NETWORK). `repo` is the project's main checkout,
     which a worktree `cwd` must be registered in (see build_bwrap). Blocking: call it from a
     thread. The result carries the exit code (None when moshpit killed it or refused to start it), both streams, and
     which limit was hit: "timeout", "output", or "unavailable" (no sandbox here: nothing ran)."""
@@ -999,18 +1075,23 @@ def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeo
         raise ValueError(f"unknown network mode: {network}")
     if network == "user" and kind not in NETWORK_KINDS:
         raise ValueError(f"a {kind} command never gets a network: only {', '.join(NETWORK_KINDS)} do")
-    if network == "user":  # no sandboxed network exists yet: refused before anything is probed or spawned
+    if network == "user" and kind != "setup":  # refused before anything is probed or spawned
         return RunResult(None, limit="unavailable", reason=NO_NETWORK)
     ok, why = available()
     if not ok:
         return RunResult(None, limit="unavailable", reason=why)
+    if network == "user":
+        if refused := setup_guard.refusal():
+            return RunResult(None, limit="unavailable", reason=refused)
+        inner, base = _guarded(inner)
+        ro = [*ro, base]
     host_env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
     fds: list[int] = []  # the bind fds: bwrap gets them, and moshpit closes its own once the run is over
     try:
         try:
             plain = build_bwrap(inner, cwd=Path(cwd), kind=kind, env=env,
                                 data_dir=Path(data_dir) if data_dir else None, hide=hide, ro=ro, rw=rw,
-                                cwd_rw=cwd_rw, fds=fds, repo=repo)
+                                cwd_rw=cwd_rw, fds=fds, repo=repo, own_network=network == "none")
         except SecretsUnknown as e:
             return RunResult(None, limit="unavailable", reason=e.message)
         except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
