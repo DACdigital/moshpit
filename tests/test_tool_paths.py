@@ -144,18 +144,55 @@ def test_uv_and_uvx_are_listed_as_single_files(home, monkeypatch):
 
 
 @pytest.mark.parametrize(("folder", "listed"), [
-    (".nvm/versions/node/v20.1.0", True),
-    (".asdf/installs/nodejs/20.1.0", True),
-    (".local", False),       # node unpacked into a folder that holds other things
-    ("", False),
-    ("tools/v20.1-old", False),
-    ("work/2024", False),    # a plain number is not a version
+    (".nvm/versions/node/v20.1.0", "version"),
+    (".asdf/installs/nodejs/20.1.0", "version"),
+    ("tools/node-lts", "plain"),
+    ("tools/v20.1-old", "plain"),
+    ("work/2024", "plain"),  # a plain number is not a version
+    (".local", "plain"),     # holds other things too: only the two folders of node
+    ("", "none"),            # the install folder would be the home
 ])
-def test_only_a_folder_of_one_node_version_is_listed(home, monkeypatch, folder, listed):
+def test_what_of_a_node_install_is_listed(home, monkeypatch, folder, listed):
     prefix = home / folder
     on_path(monkeypatch, node_install(prefix))
-    got = [p for p in sandbox.toolchain_ro() if p in (prefix, prefix / "bin", prefix / "lib")]
-    assert got == ([prefix / "bin", prefix / "lib"] if listed else [])
+    whole = [prefix, prefix / "bin", prefix / "lib", prefix / "lib" / "node_modules"]
+    got = [p for p in sandbox.toolchain_ro() if p in whole]
+    assert got == {"version": [prefix / "bin", prefix / "lib"],
+                   "plain": [prefix / "bin", prefix / "lib" / "node_modules"], "none": []}[listed]
+
+
+@pytest.mark.parametrize("linked", ["lib", "lib/node_modules"])
+def test_a_plain_node_folder_with_a_linked_library_lists_nothing(home, monkeypatch, linked):
+    prefix = home / "node"
+    tool(prefix / "bin" / "node", "x")
+    (home / "Documents" / "node_modules" / "npm").mkdir(parents=True)
+    (home / "Documents" / "npm").mkdir()
+    (prefix / linked).parent.mkdir(exist_ok=True)
+    (prefix / linked).symlink_to(home / "Documents")
+    on_path(monkeypatch, prefix / "bin")
+    assert not [p for p in sandbox.toolchain_ro() if p.is_relative_to(prefix)]
+
+
+def test_a_node_in_a_plain_folder_without_npm_lists_nothing(home, monkeypatch):
+    prefix = home / "scripts"
+    tool(prefix / "bin" / "node", "x")
+    (prefix / "lib" / "node_modules").mkdir(parents=True)
+    on_path(monkeypatch, prefix / "bin")
+    assert not [p for p in sandbox.toolchain_ro() if p.is_relative_to(prefix)]
+
+
+@real_bwrap
+def test_a_project_command_runs_npm_of_a_node_in_a_plain_folder(world, monkeypatch):
+    prefix = world.home / "tools" / "node-lts"
+    node_install(prefix)
+    tool(prefix / "lib" / "other", SECRET)
+    bindir = world.home / ".local" / "bin"  # the usual links: the install folder itself is not on the PATH
+    bindir.mkdir(parents=True)
+    (bindir / "node").symlink_to(prefix / "bin" / "node")
+    (bindir / "npm").symlink_to(prefix / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js")
+    on_path(monkeypatch, bindir)
+    r = world.run(f"node; npm; cat '{prefix}/etc/npmrc' '{prefix}/lib/other' 2>&1; true")
+    assert r.stdout.split()[:2] == ["fake-node", "fake-npm"] and SECRET not in r.output, r.output
 
 
 def test_a_node_that_is_not_in_a_bin_folder_is_not_listed(home, monkeypatch):
