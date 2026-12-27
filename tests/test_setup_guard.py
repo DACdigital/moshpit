@@ -181,3 +181,11 @@ def test_the_command_cannot_be_a_server_on_this_computer(host, family):
     act = f"socket.socket(socket.{family}).bind(({host!r}, 0))"
     assert guarded(act, guard=False) == "ok"
     assert guarded(act) == "EACCES"
+
+
+def test_a_port_the_command_may_connect_to_cannot_be_bound():
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]  # free once closed
+    act = f"socket.socket().bind(('127.0.0.1', {port}))"
+    assert guarded(act, guard=False) == "ok"
+    assert guarded(act, f"443,{port}") == "EACCES"
