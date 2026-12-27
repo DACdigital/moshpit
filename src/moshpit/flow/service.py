@@ -106,10 +106,6 @@ async def _in_daemon_thread[T](work: Callable[[], T]) -> T:
     return out[0]
 
 
-def _plain(text: str) -> str:
-    return " ".join(text.split()).casefold()
-
-
 def _cut_answer(text: str, did: str | None, how: str = "in .moshpit/decisions.md") -> str:
     """A decision's text on one line for a message; a long one is cut, and the cut says where the whole is."""
     line = " ".join((text or "").split()).rstrip(".")
@@ -1795,6 +1791,8 @@ class FlowService:
             held = plan.task_hold(c, pid, t)
             if held:  # a later milestone waits for a review gate item
                 raise GateError(409, "TASK_HELD", f"task {tid} waits for {', '.join(held)} to be done")
+            if why := replan.answer_hold(c, pid, t["item_id"]):
+                raise GateError(409, "TASK_HELD", f"task {tid} waits: {why}")
             agent_id = agent_id or self.pick_agent(c, pid, t["role_id"] or DEFAULT_ROLE)
         try:
             return await self.get_mgr().start_run(pid, agent_id, tid, actor_id=self.actor)
@@ -3947,18 +3945,13 @@ class FlowService:
         written to the decisions file, and in Discovery the other role hears it too."""
         p, pl = self.project(c, a["project_id"]), a["payload"]
         role = approvals._agent_role(c, p["id"], a["agent_id"])
-        if pl.get("questions"):
-            qs = [q.get("question") or q.get("text") or "" for q in pl["questions"]]
-            given = a["answer"] if isinstance(a["answer"], dict) else {}
-            pairs = [(q, str(given.get(q, ""))) for q in qs if given.get(q) not in (None, "")] or \
-                [("; ".join(qs), po.answer_text(a["answer"]))]
-        else:  # a batch question keeps its number, so a run that starts later can tell which question it is
-            pairs = [((f"Q-{pl['number']}: " if pl.get("number") else "") + pl["question"], po.answer_text(a["answer"]))]
+        pairs = po.answer_pairs(a)
         by = po.answered_by(a)
         asked = (a["agent_id"] or "moshpit") + (f" ({role})" if role else "")
-        row = ({"by": by}, "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor)
+        kind, actor = "agent" if a["decider_kind"] == "lead" else "human", a["decided_by"] or self.actor
         ids, failed = [], dict[str, str]()
-        for q, ans in pairs:  # one commit each: a failure does not take back the entry saved before it
+        for n, (q, ans) in enumerate(pairs):  # one commit each: a failure does not take back the entry saved before it
+            row = ({"by": by, "pair": n}, kind, actor)
             did, error = self._gate_decision(c, p, a, q, ans, row=row, by=by, asked_by=asked, note=a["decision_note"] or "")
             ids += [did] if did else []
             failed |= error
@@ -3996,7 +3989,7 @@ class FlowService:
         if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE \
                 and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]):
             return False
-        return bool(a["decision_note"]) or _plain(po.answer_text(a["answer"])) != _plain(str(pl.get("suggested_answer") or ""))
+        return bool(a["decision_note"]) or po.plain(po.answer_text(a["answer"])) != po.plain(str(pl.get("suggested_answer") or ""))
 
     async def tell_lead_late_answers(self, pid: str | None = None) -> None:
         """The late answers no lead has taken yet: at a server start, and for a project whose lead came up."""
@@ -4067,12 +4060,12 @@ class FlowService:
             answer, note, theirs = po.answer_text(a["answer"]), a["decision_note"], from_person
             if new := po.replacement(c, self.project(c, pid), did):  # replaced since
                 answer, note, did = new["answer"], new["note"], new["id"]
-                theirs = from_person if new["person"] else unmark
-            if not note and _plain(answer) == _plain(str(a["payload"].get("suggested_answer") or "")):
+                theirs = from_person if new["person"] and not new["file"] else unmark
+            if not note and po.plain(answer) == po.plain(str(a["payload"].get("suggested_answer") or "")):
                 audit.record(c, pid, LATE_MOOT, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
                 c.commit()
                 return None
-            replaced = bool(d and d["replaces"])
+            replaced = bool(new)
         return self._late_text(a, did, answer, note, theirs, replaced)
 
     @staticmethod
@@ -4568,26 +4561,18 @@ class FlowService:
             c.commit()
         return f"ok. Section {section} rewritten for {aid}."
 
-    def _answer_of_person(self, c, p: dict, aid: str) -> dict:
-        """The decision a person made with their answer to `aid`, or by replacing an answer to it. Refused when no person
-        answered, and when the answer is the one the crew worked with until then."""
-        a = approvals.get(c, p["id"], aid)
-        first = c.execute("SELECT object_id FROM audit_event WHERE project_id = ? AND action = 'recorded decision' AND"
-                          " json_extract(detail, '$.approval') = ? ORDER BY id DESC LIMIT 1", (p["id"], aid)).fetchone()
-        d = po.newest(p["repo_path"], first["object_id"]) if first else None
-        if d and d["id"] != first["object_id"]:
-            person = c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'overrode decision' AND"
-                               " actor_type = 'human' AND json_extract(detail, '$.new') = ?", (p["id"], d["id"])).fetchone()
-            before = next((x["answer"] for x in po.list_decisions(p["repo_path"]) if x["replaced_by"] == d["id"]), "")
-        else:
-            person = a["decider_kind"] == "human" and a["status"] == "answered"
-            before = str(a["payload"].get("suggested_answer") or a["payload"].get("recommendation") or "")
-        if not d or not person:
+    def _answers_of_person(self, c, p: dict, aid: str) -> list[dict]:
+        """The answers of `aid` as they stand, one per question. Refused when no person gave one of them, and when each
+        is the answer the crew worked with until then."""
+        answers = replan.answers(c, p, approvals.get(c, p["id"], aid))
+        if answers and not any(x["source"] for x in answers):
+            if any(x["person"] or x["repeated"] for x in answers):
+                raise GateError(409, "NOTHING_CHANGED", f"the person's answer to {aid} is the one the crew works with "
+                                                        "already, so the plan stays as it is")
+            answers = []
+        if not answers:
             raise GateError(409, "NOT_A_SOURCE", f"{aid} has no answer of a person, so it is no reason for a replan")
-        if not d["note"] and _plain(d["answer"]) == _plain(before):
-            raise GateError(409, "NOTHING_CHANGED", f"the person's answer to {aid} is the one the crew works with already, "
-                                                    "so the plan stays as it is")
-        return d
+        return answers
 
     def _replan_for_answer(self, pid: str, agent_id: str, aid: str, note: str) -> str:
         """Keep a person's answer and the lead's note for the planner, who gets them as the note of a rejected spec: one
@@ -4597,26 +4582,32 @@ class FlowService:
             db.begin_write(c)  # two calls at once: the second sees the first
             p = self.project(c, pid)
             self.require_phase(p, "build")
-            d = self._answer_of_person(c, p, aid)
-            if asks := replan.asks(c, pid, d["id"]):
-                ended = any(x["decision"] == d["id"] and x["state"] == replan.ENDED for x in replan.for_answers(c, pid))
+            answers = self._answers_of_person(c, p, aid)
+            did = replan.newest_id(answers)
+            if asks := replan.asks(c, pid, did):
+                ended = any(x["decision"] == did and x["state"] == replan.ENDED for x in replan.for_answers(c, pid))
                 if not ended or asks >= replan.ASKS:
                     raise GateError(409, "ANSWER_REPLANNED", f"the planner was already asked to change the plan for this answer to "
-                                    f"{aid} ({d['id']}). " + ("It wrote no plan twice: a person decides now" if ended else
-                                                              "Only a newer answer of the person opens it again"))
+                                    f"{aid} ({did}). " + ("It wrote no plan twice: a person decides now" if ended else
+                                                          "Only a newer answer of the person opens it again"))
+            said = []
+            for x in answers:
+                said += [f"Question: {x['question']}",
+                         f"Answer: {x['answer']}" + ("" if x["person"] else " (not the person's)")]
+                said += [f"The person's note: {x['note']}"] if x["note"] and f"The person's note: {x['note']}" not in said \
+                    else []
             text = "\n".join([
-                replan.answer_head(aid, d["id"]), f"Question: {d['question']}", f"Answer: {d['answer']}",
-                *([f"The person's note: {d['note']}"] if d["note"] else []), f"The lead's note: {note}", "",
+                replan.answer_head(aid, did), *said, f"The lead's note: {note}", "",
                 "Write the plan again with moshpit_plan_write: change only what this answer asks, in the items the lead's note "
                 "names, and keep everything else as it is. Send the whole plan (every milestone and item from "
                 ".moshpit/roadmap.yaml): an item left out is refused."])
             stops.keep(c, pid, PLANNER_NOTE, [pid, text])
             audit.record(c, pid, replan.ASKED, "approval", aid, {
-                "decision": d["id"], "note": note, "items": replan.named_items(c, pid, note)},
-                actor_type="agent", actor_id=agent_id)
+                "decision": did, "decisions": [x["decision"] for x in answers], "note": note,
+                "items": replan.named_items(c, pid, note)}, actor_type="agent", actor_id=agent_id)
             c.commit()
         self._later(self.deliver_planner_notes, pid)
-        return (f"ok. The planner gets this answer ({d['id']}) and your note for its next turn or start. A changed spec goes "
+        return (f"ok. The planner gets this answer ({did}) and your note for its next turn or start. A changed spec goes "
                 "to its gate, and no ready task of the items you named starts before.")
 
     async def replan(self, pid: str, agent_id: str, aid: str, note: str) -> str:
