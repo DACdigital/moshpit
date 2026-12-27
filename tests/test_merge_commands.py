@@ -3,6 +3,7 @@
 import ast
 import copy
 import json
+import os
 import re
 import shutil
 import threading
@@ -705,8 +706,13 @@ def test_the_card_names_a_shell_line_as_the_person_wrote_it():
     assert 'your test command "make test" is not' in acceptance.no_command(["make", "test"])
 
 
-def test_the_card_of_an_npm_project_lets_a_person_merge_without_the_check(f, ran):
+def test_the_card_of_an_npm_project_lets_a_person_merge_without_the_check(f, ran, tmp_path, monkeypatch):
     """moshpit cannot run acceptance tests with `npm test`. The card says so and takes a waive with a note."""
+    npm = tmp_path / "bin" / "npm"  # a stand-in: not every machine has an npm that the sandbox opens
+    npm.parent.mkdir()
+    npm.write_text("#!/bin/sh\nexit 0\n")
+    npm.chmod(0o755)
+    monkeypatch.setenv("PATH", str(npm.parent), prepend=os.pathsep)
     commit_in(f.repo, {"package.json": json.dumps({"scripts": {"test": "exit 0"}})}, "npm project")
     operator_accepts(f, {"test": "npm test"})
     f.script.on["reviewer"] = approve_all
