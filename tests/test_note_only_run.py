@@ -157,11 +157,16 @@ def held(f, marker):
 
 
 @pytest.mark.parametrize("ending", ["a turn that ends well", "a turn that fails", "a worker that crashes"])
-def test_nothing_the_model_quotes_is_kept(build, caplog, ending):
+def test_nothing_the_model_quotes_is_kept(build, caplog, tmp_path, ending):
     f = build
     quote = "QUOTED-SESSION-LINE"
+    flow(f).get_mgr().transcripts_root = tmp_path / "cli"  # the CLI's own file of the run, read when it ends
 
     async def behaviour(client, text):
+        (tmp_path / "cli" / "repo").mkdir(parents=True, exist_ok=True)
+        call = {"type": "tool_use", "id": "from-the-file", "name": f"Tool-{quote}"}
+        (tmp_path / "cli" / "repo" / f"{client.options.session_id}.jsonl").write_text(
+            json.dumps({"type": "assistant", "message": {"id": "m", "content": [call]}}) + "\n", encoding="utf-8")
         yield init_msg()
         yield text_msg(f"it said {quote}")
         for n, name in enumerate(("Bash", f"Tool-{quote}", DONE)):
@@ -181,7 +186,8 @@ def test_nothing_the_model_quotes_is_kept(build, caplog, ending):
         return await flow(f).get_mgr().start_phase_run("demo", agent, TEXT, done_only=True)
 
     run_id = f.c.portal.call(go)["id"]
-    f.until(lambda: not flow(f).get_mgr().pending("demo", run_id), "the run ended")
+    ended(f, run_id)
+    f.c.portal.call(asyncio.sleep, 0)  # the loop is free again: the CLI's file has been read
     assert held(f, quote) == [] and quote not in caplog.text
 
 
