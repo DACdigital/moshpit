@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from moshpit import audit, db, stops
 from moshpit.events import EventBus
-from moshpit.flow import acceptance, checks, forge_flow, merge, merge_checks
+from moshpit.flow import acceptance, checks, forge_flow, merge, merge_checks, merge_guard
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
 from moshpit.gates import tasks
 from moshpit.integrations import config, forge, forge_config, forge_merge
@@ -98,21 +98,24 @@ def _merge(run: _Run) -> Step:
         return Step("stop", "not_in_review")
     if not task["pr_number"]:
         return Step("wait", "no_pull_request")
-    main = project["main_branch"]
+    main, number = project["main_branch"], int(task["pr_number"])
+    pull = run.host.pull(number)
+    if pull.merged:  # no merge to guard any more, and main may have it: then the branch changes nothing against main
+        return _take_over(run, task, pull)
     db.begin_write(conn)
     try:
-        with REPO_LOCK:
+        with REPO_LOCK:  # refuse before the slow work; the claim asks again, so nothing here is kept
             approval = merge.approved_gate(conn, pid, tid)
-            sha, keep = merge.approved_to_merge(conn, project, task, approval, auto_review=run.auto_review, **run.actor)
-        conn.commit()
+            sha, _ = merge.approved_to_merge(conn, project, task, approval, auto_review=run.auto_review, **run.actor)
     finally:
-        if conn.in_transaction:
-            conn.rollback()
+        conn.rollback()
 
     took = run.take_main()
     if took is None or took["outcome"] not in ("taken", "same"):
         return Step("held", "stopped") if took and took["outcome"] == "held" else Step("wait", "main")
-    main_sha = branch_sha(project["repo_path"], main)
+    with REPO_LOCK:
+        main_sha = branch_sha(project["repo_path"], main)
+        merge_guard.check(project["repo_path"], main_sha, sha, project["worktree_dir"], tid)
     if run.memory.checked.get(tid) != (sha, main_sha):  # not again while GitHub's checks run
         spec = acceptance.should_run(conn, project, task)
         commands = checks.merge_commands(conn, project, task, spec)
@@ -124,7 +127,6 @@ def _merge(run: _Run) -> Step:
         run.memory.checked[tid] = (sha, main_sha)
 
     # Everything below is read now, right before the claim: no stored answer decides.
-    number = int(task["pr_number"])
     ours = {r["github_review_id"] for r in conn.execute(
         "SELECT p.github_review_id FROM review_post p JOIN review r ON r.uid = p.review_uid WHERE p.project_id = ?"
         " AND p.task_id = ? AND p.pr = ? AND r.verdict = 'approve' AND p.github_review_id IS NOT NULL",
@@ -149,16 +151,30 @@ def _merge(run: _Run) -> Step:
         return Step("stop", "head_moved")
     if pull.base != main:
         return Step("stop", "base")
-    if not pull.merged and pull.state != "open":
+    if pull.merged:
+        return Step("wait", "changed")  # the next step takes it over
+    if pull.state != "open":
         return Step("stop", "closed")
-    if not pull.merged and pull.draft:
+    if pull.draft:
         return Step("wait", "draft")
 
-    claim = {"commit": sha, "pr": number, "keep": keep, "was": task["forge_state"]}
-    if not _claim(run, claim):
+    def still(task: dict) -> bool | None:
+        """The local rules again, for what there is now: the reads took long. Whether to keep the branch, or None."""
+        now = forge_flow._wanted(conn, project)
+        if now is None or not now.on or now.config is None or now.config.owner_repo != run.host.repo:
+            return None
+        if said.why == "no_checks" and not now.config.no_checks:
+            return None
+        approval = merge.approved_gate(conn, pid, tid)
+        got_sha, keep = merge.approved_to_merge(conn, project, task, approval, auto_review=run.auto_review, **run.actor)
+        if got_sha != sha or branch_sha(project["repo_path"], main) != main_sha:
+            return None
+        merge_guard.check(project["repo_path"], main_sha, sha, project["worktree_dir"], tid)
+        return keep
+
+    claim = _claim(run, {"commit": sha, "pr": number, "was": task["forge_state"]}, still)
+    if claim is None:
         return Step("wait", "changed")
-    if pull.merged:  # by a person, with the commit that was approved
-        return _take_back(run, claim, str(pull.merge_commit))
     try:
         commit = run.host.merge(number, sha)
     except forge.Stopped:
@@ -170,6 +186,25 @@ def _merge(run: _Run) -> Step:
             return Step("stop", "refused")
         return Step("wait", "no_answer")
     return _take_back(run, claim, commit)
+
+
+def _take_over(run: _Run, task: dict, pull: forge_merge.Pull) -> Step:
+    """A person merged the pull request. The gate and the review must cover what they merged."""
+    conn, project, pid, tid = run.conn, run.project, run.project["id"], run.tid
+    if pull.base != project["main_branch"]:
+        return Step("stop", "base")
+
+    def covered(task: dict) -> bool | None:
+        approval = merge.approved_gate(conn, pid, tid)
+        merge.require_review(conn, pid, tid, auto_review=run.auto_review)
+        if approval["payload"].get("head") != pull.head:
+            return None
+        return merge.keep_branches(conn, project, run.actor["actor_type"], run.actor["actor_id"])
+
+    claim = _claim(run, {"commit": pull.head, "pr": int(task["pr_number"]), "was": task["forge_state"]}, covered)
+    if claim is None:
+        return Step("stop", "head_moved")
+    return _take_back(run, claim, str(pull.merge_commit))
 
 
 def _ask_first(run: _Run, task: dict) -> Step | None:
@@ -191,20 +226,26 @@ def _record(run: _Run, detail: dict) -> None:
     audit.record(run.conn, run.project["id"], ACTION, "task", run.tid, detail, actor_type="moshpit", actor_id="moshpit")
 
 
-def _claim(run: _Run, claim: dict) -> bool:
-    """One write. False when the task changed since it was read; raises forge.Stopped when a stop holds."""
+def _claim(run: _Run, claim: dict, rules: Callable[[dict], bool | None]) -> dict | None:
+    """One write, under the locks a local merge holds: `rules` reads what allows the merge and says whether to keep the
+    branch. None when it, or the task, says no; raises forge.Stopped when a stop holds, and GateError as `rules` does."""
     conn, pid = run.conn, run.project["id"]
     db.begin_write(conn)
     try:
-        if stops.holds_posts(conn, pid, run.tid):
-            raise forge.Stopped
-        changed = conn.execute("UPDATE task SET forge_state = 'merging' WHERE project_id = ? AND id = ?"
-                               " AND status = 'review' AND forge_state IS ?", (pid, run.tid, claim["was"])).rowcount
-        if not changed:
-            return False
-        _record(run, {"outcome": "claimed", **claim})
-        conn.commit()
-        return True
+        with REPO_LOCK:
+            if stops.holds_posts(conn, pid, run.tid):
+                raise forge.Stopped
+            keep = rules(tasks.get(conn, pid, run.tid))
+            if keep is None:
+                return None
+            changed = conn.execute("UPDATE task SET forge_state = 'merging' WHERE project_id = ? AND id = ?"
+                                   " AND status = 'review' AND forge_state IS ?", (pid, run.tid, claim["was"])).rowcount
+            if not changed:
+                return None
+            claim = {**claim, "keep": keep}
+            _record(run, {"outcome": "claimed", **claim})
+            conn.commit()
+            return claim
     finally:
         if conn.in_transaction:
             conn.rollback()
