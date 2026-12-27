@@ -373,3 +373,9 @@ def test_an_old_fault_does_not_let_a_new_one_through(conn, card, fault):
         conn.commit()
         move = moved("R-9", 1, milestone="M2")
     assert refused(card, move).code == "BAD_CHANGE"
+
+
+def test_an_old_clash_stays_the_same_one_when_a_move_turns_the_pair_around(conn, card):
+    conn.execute("UPDATE task SET owns = '[\"R-2-0.py\"]' WHERE item_id = 'R-6'")
+    conn.commit()
+    assert card(moved("R-6", 1, milestone="M1"))["changes"]

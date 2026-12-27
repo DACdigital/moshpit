@@ -74,15 +74,16 @@ def _cut_note(states: list[str]) -> str:
     return ", ".join(parts)
 
 
-def _refusal(ms: list[dict]) -> str | None:
-    """Why a plan with these waits and files would be refused, or would never run."""
-    try:
-        plan.check_waits(ms)
-    except GateError as e:
-        return e.message
-    if loop := plan.waits_in_a_loop(ms):
-        return f"{', '.join(sorted(loop))} would wait for each other"
-    return None
+def _faults(ms: list[dict]) -> dict[tuple, str]:
+    """Every single reason why a plan with these waits and files would be refused or would never run, so that a fault
+    that is there already can be told from a new one."""
+    out: dict[tuple, str] = {}
+    for iid in sorted(plan.waits_in_a_loop(ms)):  # an item its own milestone waits for is one of these
+        out["loop", iid] = f"{iid} would wait for itself"
+    for a, _, b, _, paths in plan.file_clashes(ms):
+        out["files", frozenset((a, b)), tuple(paths)] = (f"{a} and {b} would both own {', '.join(paths)} with neither "
+                                                         "waiting for the other")
+    return out
 
 
 def _as_plan(conn: sqlite3.Connection, pid: str, road: list[dict], order: dict[str, list[str]],
@@ -186,9 +187,9 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
             place = order[mid].index(iid) + 1
             line["note"] = (f"from {old} to {mid}, place {place}" if mid != old else
                             f"from place {was} to place {place}" if place != was else f"place {place}")
-        refusal = _refusal(_as_plan(conn, pid, road, order, cut, changed))
-        if refusal and not _refusal(_as_plan(conn, pid, road, start, set(), changed)):
-            _bad(f"after these moves: {refusal}")
+        had = _faults(_as_plan(conn, pid, road, start, set(), changed))
+        if new := [why for key, why in _faults(_as_plan(conn, pid, road, order, cut, changed)).items() if key not in had]:
+            _bad(f"after these moves: {'; '.join(new[:3])}")
 
     rank = {"new": 0, "changed": 1, "moved": 2, "cut": 3}
     shown = [{"id": mid, "name": names[mid], "lines": sorted(ls, key=lambda ln: rank[ln["kind"]])}

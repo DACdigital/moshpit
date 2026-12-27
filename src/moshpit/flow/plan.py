@@ -3,7 +3,7 @@
 import json
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import yaml
@@ -157,17 +157,11 @@ def _check(plan: dict, roles: dict[str, str]) -> None:
                 t["owns"] = tasks.clean_owns(owns)  # the one cleaning rule of the task API: two spellings of a path are one path
     if not n_items or n_items > MAX_ITEMS:
         raise GateError(422, "BAD_PLAN", f"the plan needs 1 to {MAX_ITEMS} items")
-    check_waits(ms)
-
-
-def check_waits(ms: list[dict]) -> None:
-    """What waits for what, and which files two tasks share, in milestones shaped as a plan."""
-    items = {str(it.get("id")) for m in ms for it in m.get("items") or []}
     for m in ms:
         own = {str(it.get("id")) for it in m.get("items") or []}
-        _check_after(m.get("after"), items, own, f"milestone {m['id']}")
+        _check_after(m.get("after"), seen_i, own, f"milestone {m['id']}")
         for it in m.get("items") or []:
-            _check_after(it.get("after"), items, {str(it["id"])}, f"item {it['id']}")
+            _check_after(it.get("after"), seen_i, {str(it["id"])}, f"item {it['id']}")
     _check_owners(ms)
 
 
@@ -206,9 +200,9 @@ def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
     return out
 
 
-def _check_owners(ms: list[dict]) -> None:
-    """Tasks of different items that own the same files must be ordered with after. Tasks of one item that
-    share files run in plan order (moshpit holds the later ones)."""
+def file_clashes(ms: list[dict]) -> Iterator[tuple[str, dict, str, dict, list[str]]]:
+    """(item, task, item, task, paths) for every two tasks of different items that own the same files while neither
+    item waits for the other. Tasks of one item that share files run in plan order (moshpit holds the later ones)."""
     waits = _waits_for(ms)
     tasks_ = [(str(it["id"]), t) for m in ms for it in m.get("items") or [] for t in it["tasks"]]
     for n, (ia, ta) in enumerate(tasks_):
@@ -217,9 +211,15 @@ def _check_owners(ms: list[dict]) -> None:
                 continue
             both = overlaps(ta.get("owns") or [], tb.get("owns") or [])
             if both:
-                raise GateError(422, "OWNERS_CLASH", f"tasks '{ta['title']}' ({ia}) and '{tb['title']}' ({ib}) both own "
-                                f"{', '.join(both)}, and neither item waits for the other. Give one task the files, or "
-                                f"add after: [{ia}] to {ib} (foundation first)")
+                yield ia, ta, ib, tb, both
+
+
+def _check_owners(ms: list[dict]) -> None:
+    """Tasks of different items that own the same files must be ordered with after."""
+    for ia, ta, ib, tb, both in file_clashes(ms):
+        raise GateError(422, "OWNERS_CLASH", f"tasks '{ta['title']}' ({ia}) and '{tb['title']}' ({ib}) both own "
+                        f"{', '.join(both)}, and neither item waits for the other. Give one task the files, or "
+                        f"add after: [{ia}] to {ib} (foundation first)")
 
 
 def _check_after(after, items: set[str], own: set[str], where: str) -> None:
