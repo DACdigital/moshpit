@@ -896,9 +896,10 @@ def _in_tool_config(p: Path) -> bool:
 def toolchain_ro() -> list[Path]:
     """The one list of tool paths for every sandbox, read-only, besides the system dirs: the python builds that uv
     manages (a project's .venv/bin/python links into them), the Playwright browsers, `uv` and `uvx` as single files
-    (their folder can hold anything), and the active node: `bin` and `lib` (npm) of its version folder. A node in a
-    folder that is not named after a version is left out: that folder can hold other things too. So is a `lib` that
-    is a link, and a tool under agent or tool config.
+    (their folder can hold anything), and the active node: `bin` and `lib` (npm) of its version folder. A folder that
+    is not named after a version can hold other things too: of it only `bin` and `lib/node_modules` are listed, when
+    npm is there and the folder is not HOME or above it. A `lib` or `node_modules` that is a link is left out, and so
+    is a tool under agent or tool config.
     The names are fixed; only the operator's PATH says where uv and node are. Other caches and tools are the call
     site's own `ro`."""
     home = Path.home()
@@ -909,11 +910,18 @@ def toolchain_ro() -> list[Path]:
     found = {name: exe for name, exe in found.items() if not _in_tool_config(exe)}
     node = found.pop("node", None)
     out.extend(found.values())
-    if node and node.parent.name == "bin" and _NODE_VERSION.fullmatch(node.parent.parent.name):
+    if not node or node.parent.name != "bin":
+        return out
+    install = node.parent.parent
+    lib = install / "lib"
+    modules = lib / "node_modules"
+    if _NODE_VERSION.fullmatch(install.name):
         out.append(node.parent)
-        lib = node.parent.parent / "lib"
         if not lib.is_symlink():
             out.append(lib)
+    elif not (home.resolve().is_relative_to(install) or lib.is_symlink() or modules.is_symlink()) and (
+            modules / "npm").is_dir():
+        out += [node.parent, modules]
     return out
 
 
