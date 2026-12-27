@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -183,7 +183,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
     v40 adds task.merges_on_github.
     v41 adds appraisal and appraisal_proposal (new tables only).
     v42 adds chat_message (a new table only).
-    v43 adds chat_message.run_id, asks and numbers."""
+    v44 adds chat_message.run_id, asks and numbers."""
     cols = lambda t: {r["name"] for r in conn.execute(f"PRAGMA table_info({t})")}  # noqa: E731
     for table, column, decl in (("project", "test_command", "TEXT"), ("role", "eval_command", "TEXT"),
                                 ("task", "role_id", "TEXT"), ("project", "share", "REAL NOT NULL DEFAULT 1"),
@@ -215,7 +215,7 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("task", "place", "INTEGER"),  # v38
                                 ("project", "order_version", "INTEGER NOT NULL DEFAULT 0"),  # v39
                                 ("task", "merges_on_github", "INTEGER NOT NULL DEFAULT 0"),  # v40
-                                ("chat_message", "run_id", "TEXT"),  # v43
+                                ("chat_message", "run_id", "TEXT"),  # v44
                                 ("chat_message", "asks", "INTEGER NOT NULL DEFAULT 0"),
                                 ("chat_message", "numbers", "TEXT")):
         if column not in cols(table):
