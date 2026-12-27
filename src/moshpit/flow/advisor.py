@@ -39,7 +39,7 @@ FAILS = 3
 COST_OVER = 1.2
 COST_STEP = 0.25
 SCOPE_STEP = 3
-NOT_BUILD = ("lead", "planner", "analyst", "architect", "designer", "fetcher", "advisor", "reviewer")
+NOT_BUILD = ("lead", "planner", "analyst", "architect", "designer", "fetcher", "advisor", "reviewer", "appraiser")
 MAX_FIELD = 2000
 
 
