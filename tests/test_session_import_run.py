@@ -299,21 +299,31 @@ def test_a_turn_that_fails_says_the_session_may_be_too_long(api, repo):
     assert states(f) == [(A, "failed", "the note run failed: the session may be too long for one run")]
 
 
-@pytest.mark.parametrize("entry", ["written by hand", "a folder used again"])
+@pytest.mark.parametrize("entry", ["written by hand", "a folder used again", "now another repo's worktree",
+                                   "a pointer that does not say gitdir", "written by hand, the folder gone"])
 def test_a_folder_the_repo_only_lists_as_a_worktree_is_not_the_project(api, repo, tmp_path, entry):
     f = api
     other = tmp_path / "beside"
-    if entry == "written by hand":
-        subprocess.run(["git", "init", "-q", str(other)], check=True)
-        record = repo / ".git" / "worktrees" / "x"
+    record = repo / ".git" / "worktrees" / "x"
+    if entry.startswith("written by hand"):
+        if entry == "written by hand":
+            subprocess.run(["git", "init", "-q", str(other)], check=True)
         record.mkdir(parents=True)
         (record / "gitdir").write_text(f"{other}/.git\n")
         (record / "commondir").write_text("../..\n")
         (record / "HEAD").write_text("ref: refs/heads/main\n")
     else:
         subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(other)], check=True)
-        shutil.rmtree(other)
-        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        if entry == "a pointer that does not say gitdir":
+            (other / ".git").write_text(f"{repo}/.git/worktrees/beside\n")
+        else:
+            shutil.rmtree(other)
+            subprocess.run(["git", "init", "-q", str(other)], check=True)
+        if entry == "now another repo's worktree":
+            shutil.rmtree(other)
+            elsewhere = tmp_path / "elsewhere"
+            subprocess.run(["git", "clone", "-q", str(repo), str(elsewhere)], check=True)
+            subprocess.run(["git", "-C", str(elsewhere), "worktree", "add", "-q", "--detach", str(other)], check=True)
     listing = subprocess.run(["git", "-C", str(repo), "worktree", "list"], capture_output=True, text=True, check=True)
     assert str(other) in listing.stdout  # git still names it
     write_session(f.store, other, A, cwd=str(other))

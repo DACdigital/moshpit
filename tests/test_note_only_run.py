@@ -189,6 +189,9 @@ def test_nothing_the_model_quotes_is_kept(build, caplog, tmp_path, ending):
     ended(f, run_id)
     f.c.portal.call(asyncio.sleep, 0)  # the loop is free again: the CLI's file has been read
     assert held(f, quote) == [] and quote not in caplog.text
+    with flow(f).conn() as c:  # and no empty entry stands in the run's events for what was left out
+        kinds = {r[0] for r in c.execute("SELECT kind FROM run_event WHERE run_id = ?", (run_id,))}
+    assert kinds & {"assistant", "tool_call", "tool_result"} == set()
 
 
 def test_a_note_with_a_key_is_not_kept_and_a_clean_one_is(build):
