@@ -98,6 +98,11 @@ def test_a_cut_says_what_happens_to_started_work(conn, card):
     assert note == "1 open task is cancelled, 1 done task stays in the code"
 
 
+def test_a_stuck_task_of_a_cut_item_counts_as_started(conn, card):
+    _status(conn, "R-8", "stuck")
+    assert card(cut("R-8"))["milestones"][0]["lines"][0]["note"] == "1 open task is cancelled"
+
+
 def test_the_brief_lines_are_the_difference_to_the_signed_text(card):
     out = card(brief={"scope": "A list can be shared.\n\nA list can be exported as CSV.\n"})
     assert out["milestones"] == []
@@ -119,7 +124,7 @@ def test_an_unfinished_change_list_is_normalized(card):
 @pytest.mark.parametrize("change", [
     "cut R-9", None, {}, {"kind": "future", "title": "Later"}, {"kind": "cut"}, {"kind": "cut", "item": 9},
     {"kind": "cut", "item": "R-9", "milestone": "M3"}, changed(what=""), changed(what="x" * 501), changed(what=None),
-    new(title=" "), new(title="x" * 201), new(title=5), new(milestone=None), new(after="R-6"), new(after=[6]),
+    {"kind": "cut", "item": ["R-9"]}, moved(milestone=["M2"]), new(title=" "), new(title="x" * 201), new(title=5), new(milestone=None), new(after="R-6"), new(after=[6]),
     moved(place=0), moved(place=4), moved(place="1"), moved(place=True), moved(place=3),
 ], ids=str)
 def test_a_change_of_a_wrong_shape_is_refused(card, change):
@@ -138,7 +143,7 @@ def test_an_empty_card_is_refused(card):
 
 
 def test_the_list_and_the_brief_must_be_a_list_and_a_table(conn, project, pid):
-    for changes, brief in ((None, {}), ({}, {}), ([], None), ([], ["scope"])):
+    for changes, brief in ((None, {"scope": "x"}), (None, {}), ({"kind": "cut"}, {}), ("cut R-9", {}), ([], None), ([], ["scope"])):
         with pytest.raises(GateError) as e:
             chat_change.card(conn, project, changes, brief)
         assert e.value.code == "BAD_CHANGE"
@@ -230,4 +235,14 @@ def test_a_brief_that_cannot_be_read_is_refused(project, card, repo, data):
     path.unlink()
     path.write_bytes(data) if data else path.mkdir()
     e = refused(card, brief={"scope": "Another text."})
+    assert (e.status, e.code) == (422, "DISCOVERY_FILE_UNREADABLE") and str(repo) not in e.message
+
+
+def test_a_brief_folder_that_cannot_be_opened_is_refused(card, repo):
+    folder = repo / ".moshpit" / "discovery"
+    folder.chmod(0)
+    try:
+        e = refused(card, brief={"scope": "Another text."})
+    finally:
+        folder.chmod(0o755)
     assert (e.status, e.code) == (422, "DISCOVERY_FILE_UNREADABLE") and str(repo) not in e.message

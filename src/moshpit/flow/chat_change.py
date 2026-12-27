@@ -165,7 +165,7 @@ def _brief(project: dict, brief: dict) -> list[dict]:
         doc = discovery.DOC_OF[section]
         try:
             was = discovery.read_sections(repo, doc).get(section, "")
-        except (OSError, ReadError, UnicodeDecodeError):
+        except (OSError, ReadError):
             raise GateError(422, "DISCOVERY_FILE_UNREADABLE", f"{doc}.md cannot be read") from None
         new = "\n".join(scrub_paths(text.strip()).splitlines())
         diff = difflib.ndiff(*([ln.strip() for ln in t.splitlines() if ln.strip()] for t in (was, new)))
