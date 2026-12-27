@@ -198,6 +198,8 @@ export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: nu
 
 /** What the builder of a task said it ran, checked against the run log. */
 export interface TaskEvidence {
+  error?: string
+  summary?: string
   no_pictures?: boolean
   no_runtime_change?: string
   scenarios?: { title: string; command: string; result: string; note: string; output: string; marks: string[] }[]

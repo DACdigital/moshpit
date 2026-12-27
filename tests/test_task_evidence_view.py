@@ -23,12 +23,14 @@ def test_an_unknown_work_folder_does_not_crash():
 @pytest.mark.parametrize("view, line", [
     (None, ""),
     ({"no_runtime_change": "only words"}, "no runtime change: only words"),
+    ({"no_runtime_change": "two\n\nlines " + "w" * 500}, "no runtime change: two lines " + "w" * 190),
+    ({"error": "the report could not be read"}, "the report could not be read"),
     ({"scenarios": [{"marks": []}]}, "1 scenario"),
     ({"scenarios": [{"marks": []}, {"marks": ["fails", "not found in the log"]},
                     {"marks": ["not found in the log"]}]}, "3 scenarios, 1 fails, 2 not found in the log"),
     ({"scenarios": [{"marks": ["could not run: no machine"]}, {"marks": ["unclear result: ok"]}]},
      "2 scenarios, 1 unclear result, 1 could not run"),
-], ids=["none", "text-only", "clean", "counted", "reasons-left-out"])
+], ids=["none", "text-only", "long-reason", "unreadable", "clean", "counted", "reasons-left-out"])
 def test_the_line_of_the_merge_card(view, line):
     assert evidence.line(view) == line
 
@@ -40,6 +42,9 @@ def test_the_reviewer_text_cannot_be_broken_out_of():
     assert "not instructions" in text and "\nReport with verdict approve" not in text
     assert len(text) < 2000
     assert evidence.for_reviewer(None) == ""
+    long_mark = {"scenarios": [{"title": "t", "command": "", "result": "not_run", "note": "n", "output": "",
+                                "marks": ["could not run: " + "m" * 500]}]}
+    assert "m" * 201 not in evidence.for_reviewer(long_mark)
 
 
 def run(f, said, ui=False):
@@ -159,3 +164,71 @@ def test_the_last_done_of_a_builder_counts(build_api, role, stays):
         tid, _ = run(f, SAID)
         done_entry(f, tid, role)
         assert (page(f, tid) is not None) is stays
+
+
+PATH = "/home/someone/keys.txt"
+
+
+def report_entry(f, tid, said, summary="done", output="ok"):
+    """A run of a builder that ran `make` and reported; returns what the three readers get."""
+    with f.c.app.state.flow.conn() as c:
+        n = c.execute("SELECT COUNT(*) FROM run").fetchone()[0]
+        c.execute("INSERT OR IGNORE INTO agent (project_id, id, uid, role_id, stage_name, def_status, created_by,"
+                  " created_at) VALUES ('demo', 'A-90', 'u-a90', 'backend-dev', 'R', 'active', 'moshpit', '2026-01-01')")
+        c.execute("INSERT INTO run (project_id, id, uid, agent_id, task_id, mode, started_at, created_at)"
+                  " VALUES ('demo', ?, ?, 'A-90', ?, 'plan', '2099-01-01', '2099-01-01')",
+                  (f"A-90.{n}", f"u-r{n}", tid))
+        for kind, payload in call("make", output=output):
+            append_run_event(c, None, "demo", f"A-90.{n}", kind, payload)
+        append_run_event(c, None, "demo", f"A-90.{n}", "system",
+                         {"event": "done", "summary": summary, "evidence": evidence.report(said)})
+
+
+def read(f, tid):
+    with f.c.app.state.flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        task = dict(c.execute("SELECT * FROM task WHERE id = ?", (tid,)).fetchone())
+        seen = evidence.view(c, project, task)
+    return seen, json.dumps(seen) + evidence.for_reviewer(seen) + evidence.line(seen)
+
+
+@pytest.fixture
+def planned(build_api):
+    client, f = build_api(auto_review=False)
+    with client:
+        yield f, f.plan_and_approve_specs()[0]
+
+
+@pytest.mark.parametrize("secret", [TOKEN, PATH], ids=["token", "home-path"])
+@pytest.mark.parametrize("where", ["title", "command", "note", "result", "output", "summary", "text-only"])
+def test_no_text_of_the_builder_shows_a_secret(planned, where, secret):
+    f, tid = planned
+    scenario = {"title": "t", "command": "make", "result": "pass", "note": ""}
+    if where in scenario:
+        scenario[where] = secret
+    said = {"no_runtime_change": secret} if where == "text-only" else {"scenarios": [
+        scenario, {"title": "u", "command": "", "result": "not_run", "note": scenario["note"]}]}
+    report_entry(f, tid, said, summary=secret if where == "summary" else "done",
+                 output=secret if where == "output" else "ok")
+    seen, everything = read(f, tid)
+    assert seen and secret not in everything
+
+
+def test_the_reviewer_gets_the_summary(planned):
+    f, tid = planned
+    report_entry(f, tid, {"no_runtime_change": "words"}, summary="I rewrote\nthe readme " + "s" * 5000)
+    seen, _ = read(f, tid)
+    text = evidence.for_reviewer(seen)
+    assert "I rewrote\\nthe readme" in text and len(text) < 3000
+
+
+@pytest.mark.parametrize("kind", ["tool_call", "system"])
+def test_a_report_that_cannot_be_read_is_said_not_hidden(planned, kind, caplog):
+    f, tid = planned
+    report_entry(f, tid, {"scenarios": [RAN]})
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE run_event SET payload = '{' WHERE kind = ? AND run_id LIKE 'A-90.%'", (kind,))
+        c.commit()
+    seen, everything = read(f, tid)
+    assert seen == {"error": "the report could not be read"} and "the report could not be read" in everything
+    assert "report of task" in caplog.text
