@@ -604,14 +604,13 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
     assert part != long_q and long_q not in text
 
 
-def test_lead_decide_and_propose_role(env):
+def test_lead_decides_an_approval(env):
     out = {}
 
     async def behavior(client, text):
         yield init_msg()
         t = tools_of(client)
         out["decide"] = await t.decide("AP-3", "approve", "tests pass")
-        out["role"] = await t.propose_role({"id": "devops"})
         try:
             await t.decide("AP-3", "maybe", "x")
         except ValueError as e:
@@ -619,7 +618,6 @@ def test_lead_decide_and_propose_role(env):
         yield result_msg()
 
     env.sdk.behavior = behavior
-    env.gate.decisions = {"role": Decision(False, "not now")}
     tid = env.task()
 
     async def go():
@@ -628,8 +626,6 @@ def test_lead_decide_and_propose_role(env):
 
     run(go())
     assert env.gate.decided == [("AP-3", "approve", "tests pass", "A-01")]
-    assert out["role"] == "rejected: not now"
-    assert env.gate.calls[0][0] == "role" and env.gate.calls[0][2] == {"role": {"id": "devops"}}
 
 
 # concurrency queue ------------------------------------------------------------------------------
@@ -1719,6 +1715,9 @@ def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
         def _take_over(self, *a):  # a launch of a task run asks for it
             pass
 
+        def builder_starts(self, *a):  # a start of a task run tells it
+            pass
+
         def on_run_end(self):
             self.ends += 1
 
@@ -1743,6 +1742,9 @@ def test_both_run_end_hooks_run_when_an_earlier_end_step_raises(env):
         reviews, ends = 0, 0
 
         def _take_over(self, *a):
+            pass
+
+        def builder_starts(self, *a):
             pass
 
         def on_review_run_ended(self, pid, tid, run_id, reason):

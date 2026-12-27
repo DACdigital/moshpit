@@ -44,7 +44,7 @@ _BARE_PATH = re.compile(
     rf"|(?<![ \t])(?:(?:[ \t](?:and|or|to|->))?[ \t]+{_PATH_START}\S|[ \t]+$))", re.M)  # once per run of spaces: linear
 _YAML_QUOTE = re.compile(r"\n[ \t]+[^\n]*\n[ \t]*\^")  # the lines of the file a YAML error prints, with their mark
 _GIT_OUTPUT = re.compile(r"\bgit ([\w-]+)((?: [\w-]+)?)[^\n]{0,4096}? failed:(?s:.*)")  # 4096: the longest path
-_SETUP_OUTPUT = re.compile(r"(setup command failed \(-?\d+\)):(?s:.*)")
+_SETUP_OUTPUT = re.compile(r"(setup command failed \(-?\d+[^)\n]*\)):(?s:.*)")
 
 
 def hide_paths(text: str) -> str:

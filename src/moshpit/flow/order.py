@@ -1,17 +1,19 @@
 """The one order of the open tasks: `task.place`, a number per open task of the roadmap, 1 at the top.
 
-A plan gives a new task its place and leaves the other tasks in the order they have. A task made outside a plan has no
-place and goes last."""
+A plan gives a new task its place and leaves the other tasks in the order they have; an acceptance test task goes before
+the code of its item. Any other task made outside a plan has no place and goes last. The starter and the run queue follow
+this order."""
 
 import sqlite3
 
 OPEN = "status NOT IN ('done', 'cancelled')"
+TOP_FIRST = "place IS NULL, place, rowid"  # ORDER BY for tasks: the starter takes them in this order
 
 
 def open_order(c: sqlite3.Connection, pid: str) -> list[str]:
     """The ids of the open tasks, top first."""
     return [r["id"] for r in c.execute(f"SELECT id FROM task WHERE project_id = ? AND {OPEN}"
-                                       " ORDER BY place IS NULL, place, rowid", (pid,))]
+                                       f" ORDER BY {TOP_FIRST}", (pid,))]
 
 
 def _item_keys(c: sqlite3.Connection, pid: str) -> dict[str, tuple[int, int]]:
@@ -49,6 +51,21 @@ def place_new(c: sqlite3.Connection, pid: str, new: list[str], replaced: list[tu
                  if item[other] in keys and keys[item[other]] > keys[item[tid]])
         order.insert(same[-1] + 1 if same else next(later, len(order)), tid)
     number(c, pid, [tid for tid in order if tid not in olds])
+
+
+def place_first(c: sqlite3.Connection, pid: str, tid: str) -> None:
+    """Put `tid` just before the other open tasks of its item: an item's acceptance test task goes before the code it
+    tests. With no such task it goes where a new task would. The caller commits."""
+    rows = c.execute(f"SELECT id, item_id FROM task WHERE project_id = ? AND {OPEN} AND place IS NOT NULL AND id != ?"
+                     " ORDER BY place", (pid, tid)).fetchall()
+    item = c.execute("SELECT item_id FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()["item_id"]
+    at = next((n for n, r in enumerate(rows) if r["item_id"] == item), None)
+    if at is None:
+        place_new(c, pid, [tid], [])
+        return
+    ids = [r["id"] for r in rows]
+    ids.insert(at, tid)
+    number(c, pid, ids)
 
 
 def number_all(c: sqlite3.Connection) -> None:

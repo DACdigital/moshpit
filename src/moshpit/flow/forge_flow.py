@@ -106,6 +106,30 @@ def _wanted(conn: sqlite3.Connection, project: dict, *, if_autonomous: bool = Fa
     return forge_config.forge_mode(conn, project)
 
 
+def gets_pr(conn: sqlite3.Connection, project: dict) -> bool | None:
+    """Should a task of this project get a pull request now? False only when the settings clearly say no: supervised, no
+    forge section, nothing to push to or not to GitHub, or the push switched off. None when nobody can tell: the file or
+    the push section is wrong. True also with a forge section that is wrong or not approved: somebody wants one."""
+    pid = project["id"]
+    row = conn.execute("SELECT autonomy FROM project WHERE id = ?", (pid,)).fetchone()
+    if row is None or row["autonomy"] == "supervised":
+        return False if row else None
+    try:
+        entry = config.project_strict(config.data_dir_of(conn), pid) or {}
+    except config.ConfigError:
+        return None
+    push = entry.get("push")
+    if entry.get("forge") is None or push is None:
+        return False
+    if not isinstance(push, dict):
+        return None
+    remote = push.get("remote")
+    parts = forge_config.split_remote(str(remote)) if remote else None
+    if not remote or parts and parts[0] != "github.com" or push.get("task_branches") is False:
+        return False
+    return True if _wanted(conn, project) is not None else None
+
+
 def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,
                     runner=forge.default_runner, stopping: threading.Event | None = None) -> dict | None:
     """Open the task's pull request once its commit `sha` is on the server. None when there is nothing to do: not wanted,
@@ -139,18 +163,31 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
                      about=pr_text.part(conn, project, sha, server_main))
 
 
-def ready_at_gate(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner) -> dict | None:
+def ready_at_gate(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner,
+                  reopened: bool = False) -> dict | None:
     """Take the task's pull request out of draft once its merge gate opened and GitHub has the commit of that gate. None when
     there is nothing to do, also while the task has no pull request or its push failed: the step after the push asks again.
-    A pull request that is closed there is not asked for again. Raises forge.Stopped when `runner` does."""
+    A pull request that is closed there is not asked for again, except with `reopened`: then a person may have opened it
+    again, and GitHub refuses the call if not. Raises forge.Stopped when `runner` does."""
     mode, task = _wanted(conn, project), _fresh(conn, project, {"id": task_id})
     if mode is None or not mode.on or task.get("forge_state") != "pr_open" or task["status"] != "review":
         return None
     if (task_id, _gate_commit(conn, project["id"], task_id)) not in task_push.pushed(conn, project["id"]):
         return None
-    if task["forge_error"] == PR_FAILED and _last(conn, project["id"], task_id).get("reason") == forge.CLOSED:
+    if not reopened and task["forge_error"] == PR_FAILED and _last(conn, project["id"], task_id).get("reason") == forge.CLOSED:
         return None
     return mark_pr_ready(conn, project, task, runner=runner)
+
+
+def draft_again(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner) -> dict | None:
+    """Put the ready pull request of a task that a builder works on again back to draft. The task is at 'pr_open' before
+    the call, so the next merge gate takes it out of draft whatever GitHub did. Raises forge.Stopped when `runner` does."""
+    mode, task = _wanted(conn, project), _fresh(conn, project, {"id": task_id})
+    if mode is None or not mode.on or mode.config is None or task.get("status") != "building" or not task.get("pr_number"):
+        return None
+    if not _write(conn, project, task, {"forge_state": "pr_open"}, ("pr_ready",)):
+        return None
+    return forge.mark_draft(conn, project, task, mode.config, int(task["pr_number"]), runner=runner)
 
 
 def _gate_commit(conn: sqlite3.Connection, pid: str, task_id: str) -> str | None:
