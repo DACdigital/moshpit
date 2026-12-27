@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from pydantic import BaseModel
 
 from moshpit import appraisal_crew, appraisal_numbers, appraisal_report, appraisal_store, appraisal_writer, audit, db
-from moshpit import run_time, time_api
+from moshpit import run_time, stops, time_api
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, RunManager
 
@@ -78,7 +78,7 @@ def _refuse_second(c: sqlite3.Connection, pid: str) -> None:
         raise GateError(409, "REVIEW_RUNNING", f"review {rows[0]['id']} is being written; wait for it")
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(stops.person_request)])  # a person starts the writer
 async def start(pid: str, body: Start, request: Request, c: sqlite3.Connection = Conn) -> dict:
     mgr, actor = request.app.state.runs, request.app.state.actor
     _project(c, pid)
