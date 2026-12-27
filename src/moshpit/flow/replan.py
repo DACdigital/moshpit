@@ -17,6 +17,10 @@ START_LIMIT_S = 300  # a `started replan` row counts as live for 5 minutes: a st
 STARTED = "started replan"
 ACTION = "replan run"
 NOT_STARTED = "replan not started"
+ASKED = "asked for a replan"  # for a person's answer: kept for the planner, see `for_answers`
+GIVEN = "gave planner the notes"
+ASKS = 2  # for one answer: the second only after a planner that wrote no plan
+AT_WORK, ENDED = "at work", "ended"
 LOOKBACK = 20  # the newest replan rows; older ones are long over
 
 
@@ -42,6 +46,43 @@ def running(conn: sqlite3.Connection, pid: str, queued: set[str] | frozenset[str
             return {"proposal": aid, "run_id": d.get("run_id"), "agent_id": d.get("agent_id"),
                     "items": d.get("items") or []}
     return None
+
+
+def answer_head(aid: str, did: str) -> str:
+    """The first line of the kept planner note for an answer; it finds the note again."""
+    return f"A person's answer to {aid} ({did}) changes the plan."
+
+
+def asks(conn: sqlite3.Connection, pid: str, did: str) -> int:
+    return conn.execute("SELECT COUNT(*) FROM audit_event WHERE project_id = ? AND action = ? AND"
+                        " json_extract(detail, '$.decision') = ?", (pid, ASKED, did)).fetchone()[0]
+
+
+def for_answers(conn: sqlite3.Connection, pid: str) -> list[dict]:
+    """The replans for a person's answer that have no new plan yet: {"approval", "decision", "note", "items", "state"}.
+    AT_WORK while the note waits for a planner or its planner runs, ENDED when that planner wrote no plan."""
+    out: dict[str, dict] = {}
+    for r in conn.execute("SELECT id, object_id, detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY id",
+                          (pid, ASKED)).fetchall():
+        d = json.loads(r["detail"])
+        out.pop(d["decision"], None)  # the newest ask counts
+        head = answer_head(r["object_id"], d["decision"])
+        state = AT_WORK
+        if not conn.execute("SELECT 1 FROM held_step WHERE project_id = ? AND substr(json_extract(args, '$[1]'), 1, ?) = ?",
+                            (pid, len(head), head)).fetchone():
+            given = conn.execute(
+                "SELECT (SELECT status FROM run WHERE project_id = e.project_id AND id = e.object_id) status, EXISTS (SELECT 1"
+                " FROM audit_event w WHERE w.project_id = e.project_id AND w.action = 'wrote plan' AND w.id >"
+                " json_extract(e.detail, '$.since')) planned FROM audit_event e WHERE project_id = ? AND action = ? AND id > ?"
+                " AND EXISTS (SELECT 1 FROM json_each(e.detail, '$.notes') WHERE value = ?) ORDER BY id DESC LIMIT 1",
+                (pid, GIVEN, r["id"], head)).fetchone()
+            if given and given["planned"]:
+                continue
+            if given and given["status"] != "running":
+                state = ENDED
+        out[d["decision"]] = {"approval": r["object_id"], "decision": d["decision"], "note": d["note"], "items": d["items"],
+                              "state": state}
+    return list(out.values())
 
 
 def starting(conn: sqlite3.Connection, pid: str, agent_id: str) -> str | None:

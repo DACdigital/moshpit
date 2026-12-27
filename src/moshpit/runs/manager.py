@@ -3966,9 +3966,9 @@ class _Tools:
         self._lead_only()
         return await self._flow().brief_amend(self.lv.project_id, self.lv.agent_id, source_id, section, text)
 
-    async def replan(self, proposal_id: str, note: str) -> str:
+    async def replan(self, source_id: str, note: str) -> str:
         self._lead_only()
-        return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+        return await self._flow().replan(self.lv.project_id, self.lv.agent_id, source_id, note)
 
     async def approval_read(self, approval_id: str, offset: int = 0) -> str:
         self._lead_only()

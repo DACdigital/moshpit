@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from moshpit import audit, commands, db, models, seat, stops
-from moshpit.flow import order, plan
+from moshpit.flow import order, plan, replan
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
 
@@ -33,6 +33,11 @@ class _State:
 
 
 TRIGGERS = {"task": ("ready", "done", "cancelled", "stuck"), "agent": ("done", "stopped", "failed")}
+
+
+def _answer_holds(c, pid: str) -> dict[str, dict]:
+    """By roadmap item: the replan for a person's answer that has no new plan yet. Its ready tasks wait."""
+    return {i: x for x in replan.for_answers(c, pid) for i in x["items"]}
 
 
 class Dispatcher:
@@ -327,6 +332,7 @@ class Dispatcher:
         started, waiting = [], [r for r in plan_ if r["reason"]]
         with self.flow.conn() as c:  # once per pass: the state covers every item
             replanning = self.flow.replan_state(c, pid)
+            answers = _answer_holds(c, pid)
         mgr = self.flow.get_mgr()
         decided, waits = {r["task_id"]: r for r in plan_}, mgr.folder_waits
         for row in plan_:
@@ -337,6 +343,7 @@ class Dispatcher:
                 with self.flow.conn() as c:
                     decided = {r["task_id"]: r for r in self.evaluate(c, pid)}
                     replanning = self.flow.replan_state(c, pid)
+                    answers = _answer_holds(c, pid)
             now = decided.get(row["task_id"])
             if now and not now["agent_id"]:
                 row["reason"] = now["reason"]
@@ -349,6 +356,11 @@ class Dispatcher:
                 continue
             if replanning and still["item_id"] in replanning["items"]:  # the planner is about to rewrite it
                 row["reason"] = f"its item is being replanned for {replanning['proposal']}"
+                waiting.append(row)
+                continue
+            if x := answers.get(still["item_id"]):
+                row["reason"] = f"its item is being replanned for {x['approval']}" + (
+                    ": the planner ended without a plan" if x["state"] == replan.ENDED else "")
                 waiting.append(row)
                 continue
             try:
