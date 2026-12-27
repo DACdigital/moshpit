@@ -153,7 +153,9 @@ REFUSED = {
     "key in the reason": (changed(("problems", 0, "proposal", "reason"), "See https://bot:fake@example.test/x"),
                           "login"),
     "agent on a problem's proposal": (changed(("problems", 0, "proposal", "agent"), "A-06"), "unknown key agent"),
-    "great proposal for nobody": (changed(("great", 0, "proposal"), PROPOSAL), "another agent"),
+    "role text from a great thing": (changed(("great", 0, "proposal"), {**PROPOSAL, "kind": "role_text",
+                                                                        "agent": "A-06"}), "two agents"),
+    "great proposal for nobody":(changed(("great", 0, "proposal"), PROPOSAL), "another agent"),
     "great proposal for the praised": (changed(("great", 0, "proposal"), {**PROPOSAL, "agent": "A-05"}),
                                        "another agent"),
     "great proposal for an outsider": (changed(("great", 0, "proposal"), {**PROPOSAL, "agent": "A-99"}),
@@ -172,8 +174,8 @@ def test_a_role_text_may_rest_on_the_same_mistake_of_two_agents_of_the_role():
 
 
 @pytest.mark.parametrize("cited, word", [(("m3", "m4"), "one of that agent"), (("m1", "q1"), "q1"),
-                                         (("m1", "s1"), "s1"), (("m1", "g3"), "g3")],
-                         ids=["none-of-its-own", "another-role", "nobody", "good-work"])
+                                         (("m1", "s1"), "s1"), (("m1", "g3"), "g3"), (("m1", "m2"), "two agents")],
+                         ids=["none-of-its-own", "another-role", "nobody", "good-work", "one-agent-only"])
 def test_a_role_text_still_needs_the_agent_and_its_role(cited, word):
     with pytest.raises(ValueError, match=word):
         appraisal_report.check_report(role_problem(*cited), handed_crew())
