@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from moshpit import audit, commands, db, models, seat, stops
-from moshpit.flow import order, plan
+from moshpit.flow import order, plan, stall
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
 
@@ -154,6 +154,7 @@ class Dispatcher:
         no_setup = commands.refusal(c, pid, "setup")
         if commands.waiting(c, pid, "setup"):
             no_setup = "waiting for you to accept the setup command"
+        noted = stall.noted_items(c, pid)
         taken: set[str] = set()
         out = []
         for t in [dict(r) for r in c.execute(
@@ -172,6 +173,9 @@ class Dispatcher:
                 continue
             if no_setup and not t["worktree_path"]:  # a new worktree needs the setup command
                 row["reason"] = no_setup
+                continue
+            if t["item_id"] in noted:  # built now, it would be built without the note
+                row["reason"] = "a note for its item waits for the planner"
                 continue
             held = plan.task_hold(c, pid, t)
             if held:

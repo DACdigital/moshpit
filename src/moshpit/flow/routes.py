@@ -403,6 +403,7 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
         run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
+        flow.keep_for_running(pid, body.note if body else None)
         with flow.conn() as c:
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()
