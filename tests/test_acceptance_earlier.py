@@ -5,11 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow import acceptance, hygiene
+from moshpit.flow import acceptance, hygiene, service
 from tests.command_store import set_command
 from tests.conftest import run_git
 from tests.flow_env import builder, commit_in
 from tests.test_acceptance import S1, S2, to_scenario_gate
+from tests.test_policy_settings import UI
 
 # R-0 S1 holds for a real sum only; R-1's scenarios (1+2 and 0+0) also hold for a sum of absolute values
 R0_TESTS = """import unittest
@@ -78,8 +79,8 @@ async def writes_r1_tests(client, text, tools):
 
 
 @pytest.fixture
-def two_items(build_api, repo):
-    client, f = build_api(acceptance=True)
+def two_items(build_api, repo, request):
+    client, f = build_api(acceptance=True, **getattr(request, "param", {}))
     with client:
         (repo / "tests" / "acceptance" / "R-0").mkdir(parents=True)
         commit_in(repo, {"test_ok.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n",
@@ -189,6 +190,15 @@ def test_a_file_the_project_tests_leave_is_gone_before_an_earlier_item_runs(two_
                        "test_ok.py": project_test(f'pathlib.Path({left!r}).write_text("")'),
                        "tests/acceptance/R-0/test_add.py": R0_WANTS_NO.format(left)}, "a test that leaves a file")
     f.ok(merge_r1(f, KEEPS), 201)
+    assert (Path(f.c.app.state.runs.data_dir) / "earlier" / "demo" / "R-0" / "S1").is_dir()
+
+
+def test_a_folder_with_its_own_git_dir_left_in_the_tree_is_gone_too(two_items):
+    f = two_items
+    body = 'os.system("git init -q left"); pathlib.Path("left/x").write_text("")'
+    commit_in(f.repo, {"test_ok.py": project_test(body), "tests/acceptance/R-0/test_add.py": R0_WANTS_NO.format("left")},
+              "a test that leaves a repository")
+    f.ok(merge_r1(f, KEEPS), 201)
 
 
 def test_a_scratch_tree_that_cannot_be_cleaned_is_a_failed_check_not_a_pass(two_items):
@@ -205,7 +215,8 @@ def test_a_scratch_tree_that_cannot_be_cleaned_is_a_failed_check_not_a_pass(two_
     ([], ["R-0"]),
     (["UPDATE scenario_set SET status = 'waived'"], []),
     (["UPDATE task SET status = 'ready' WHERE id = 'T-90'"], []),
-    (["UPDATE scenario_set SET item_id = 'R-7'", "UPDATE task SET item_id = 'R-7'"], []),
+    (["UPDATE scenario_set SET item_id = 'R-7'", "UPDATE task SET item_id = 'R-7'",
+      "UPDATE task SET status = 'review' WHERE id = 'T-91'"], []),
     (["UPDATE scenario_set SET scenarios = '[]'"], []),
 ], ids=["on main", "waived", "no merged code", "no tests on main", "no scenarios"])
 def test_which_items_the_check_of_another_task_runs(two_items, change, listed):
@@ -237,3 +248,42 @@ def test_the_folder_a_task_is_held_to(tmp_path, role, off, folder):
     (tmp_path / ".moshpit").mkdir()
     (tmp_path / ".moshpit" / "project.yaml").write_text("name: Demo\n" + off)
     assert acceptance.own_tests({"repo_path": str(tmp_path)}, {"role_id": role, "item_id": "R-1"}) == folder
+
+
+def test_tests_that_are_gone_from_main_refuse_the_merge_and_say_so(two_items):
+    f = two_items
+    f.git("rm", "-rq", "tests/acceptance/R-0")
+    f.git("commit", "-qm", "the tests are gone")
+    r = merge_r1(f, KEEPS)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "ACCEPTANCE_MISSING", r.text
+    assert "tests/acceptance/R-0/" in r.json()["error"]["message"]
+
+
+def test_the_note_about_unmerged_tests_is_not_put_on_an_earlier_items_failure():
+    m = {"reason": "earlier_fail", "earlier": [{"item": "R-0", "scenarios": []}]}
+    assert "task T-2" not in service.merge_check_message(m, "main", {"task": "T-2"})
+
+
+@pytest.mark.parametrize("two_items", [{"auto_merge_request": True}], indirect=True)
+def test_a_task_of_no_item_waits_for_a_command_the_earlier_items_need(two_items):
+    f = two_items
+    to_scenario_gate(f)  # plans T-1; its item's scenarios stay open
+    with f.c.app.state.flow.conn() as c:
+        set_command(c, "test", "python3 check.py")  # neither pytest nor unittest: nothing can run R-0's tests
+        c.execute("UPDATE task SET item_id = NULL WHERE id = 'T-1'")
+        c.commit()
+    commit_in(f.repo, {"check.py": "print('ok')\n"}, "a check")
+    f.script.on["backend-dev"] = builder({"add.py": KEEPS})
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-1' AND action = 'auto merge request waits'"
+                          " AND detail LIKE '%NO_ACCEPTANCE_COMMAND%'"), "the merge request to wait")
+    assert f.task("T-1")["status"] == "review"
+    card = f.get("/next").json()["action"]
+    assert card["kind"] == "setup" and "acceptance_command" in card["detail"]
+    y = f.repo / ".moshpit" / "project.yaml"
+    y.write_text(y.read_text().replace("test_command: python3 check.py", "test_command: python3 -m unittest"))
+    f.git("commit", "-qam", "unittest")
+    f.ok(f.post("/sync"))
+    [offer] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "test"]
+    f.ok(f.post("/commands/adopt", {"name": "test", "sha256": offer["sha256"]}, headers=UI))
+    f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == "T-1"], "the merge gate of T-1")
