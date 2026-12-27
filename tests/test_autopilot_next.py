@@ -42,7 +42,7 @@ def test_a_started_again_version_keeps_the_persons_change_note(auto):
     f.script.on["designer"] = quiet
     f.ok(f.post("/design/request-changes", {"note": "use a darker header"}), 201)
     f.until(lambda: prompts, "asked")
-    f.until(lambda: not f.c.app.state.runs.role_busy("demo", "designer"), "run over")
+    f.until(lambda: not f.c.app.state.runs.role_busy("demo", "designer", or_idle=True), "run over")
     advance(f)
     f.until(lambda: len(prompts) == 2, "started again")
     assert "use a darker header" in prompts[1]
@@ -86,7 +86,7 @@ def test_a_try_of_the_old_version_does_not_count_for_the_next_one(auto):
     f.script.on["designer"] = quiet
     advance(f)
     f.until(lambda: len(rows(f, "autopilot try failed")) == 3, "v2 saved nothing")
-    f.until(lambda: not f.c.app.state.runs.role_busy("demo", "designer"), "run over")
+    f.until(lambda: not f.c.app.state.runs.role_busy("demo", "designer", or_idle=True), "run over")
     advance(f)
     f.until(lambda: len(rows(f, "autopilot try failed")) == 4, "tried again")
     assert rows(f, "autopilot gave up") == []
