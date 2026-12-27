@@ -155,3 +155,17 @@ def test_a_refused_start_says_why_and_shows_the_running_review(page, server):
     page.get_by_role("button", name="Start review").click()
     page.get_by_role("alert").filter(has_text="a review is running: of the whole crew").wait_for()
     page.get_by_role("button", name="A review is running: the whole crew").wait_for()
+
+
+def test_the_review_writer_cannot_be_picked(page, server):
+    url, path = server
+    c = db.connect(path)
+    c.execute("UPDATE agent SET role_id = 'appraiser', stage_name = 'Liner Notes' WHERE project_id = ? AND id = 'A-05'",
+              (DEMO_ID,))
+    c.commit()
+    c.close()
+    page.goto(f"{url}/reviews")
+    page.get_by_role("button", name="Start review").wait_for()
+    options = page.get_by_label("Who").locator("option")
+    options.nth(1).wait_for(state="attached")
+    assert "Liner Notes" not in options.all_inner_texts()
