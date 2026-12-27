@@ -145,7 +145,7 @@ def rule_bodies(c, pid: str, rule_sets: list[str]) -> list[tuple[str, str]]:
 
 def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, str]]) -> str:
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
-    if role["id"] == appraisal_writer.ROLE:  # the footer and the hints name tools this run does not have
+    if role.get("id") == appraisal_writer.ROLE:  # the footer and the hints name tools this run does not have
         own = build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules])
         return own.removesuffix(RULES_FOOTER)
     allow = list(setup["tools"].get("allow", []))
