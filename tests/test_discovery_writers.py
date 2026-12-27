@@ -163,3 +163,22 @@ def test_two_verdict_writers_leave_the_file_and_the_row_agreeing(flow, monkeypat
     assert not second.is_alive()
     row = json.loads(f.sql("SELECT verdict FROM discovery")[0]["verdict"])
     assert f"yes: {row['summary']}\n" in (f.repo / ".moshpit" / "discovery" / "verdict.md").read_text()
+
+
+def test_a_second_ensure_row_writes_nothing(flow):
+    """The guard in ensure_row: once the row is there a second call must not run an INSERT. An ignored INSERT still
+    holds the database lock until commit or close, so the guard returns before it reaches the INSERT."""
+    f = flow
+
+    def run(conn, _bus, project):
+        discovery.ensure_row(conn, project)  # the row is there from here on
+        seen = []
+        conn.set_trace_callback(seen.append)
+        try:
+            discovery.ensure_row(conn, project)
+        finally:
+            conn.set_trace_callback(None)
+        assert seen, "the second call ran no statement at all"
+        assert not [s for s in seen if s.lstrip().upper().startswith("INSERT")], seen
+
+    call(f, Bus(), run)

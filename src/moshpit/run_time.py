@@ -102,7 +102,7 @@ def _paused_by_limit(end: int, events: list) -> list:
     return out + ([(since, end, LIMIT, "wait_limit")] if since is not None else [])
 
 
-def _flatten(start: int, end: int, intervals: list) -> list[tuple[int, int, str]]:
+def flatten(start: int, end: int, intervals: list) -> list[tuple[int, int, str]]:
     intervals = sorted((max(a, start), min(b, end), rank, kind) for a, b, rank, kind in intervals if a < end and b > start)
     points = sorted({start, end, *(i[0] for i in intervals), *(i[1] for i in intervals)})
     active: list[tuple[int, int, str]] = []  # (rank, end, kind)
@@ -142,4 +142,4 @@ def split(started_at: str, ended_at: str, events: Iterable[tuple[str, str, dict]
         intervals += [(x, y, WAIT, w.kind) for x, y in held]
     if cut_by_restart:
         intervals.append((rows[-1][0] if rows else start, end, SERVER, "server_stopped"))
-    return _flatten(start, end, intervals) if end > start else []
+    return flatten(start, end, intervals) if end > start else []

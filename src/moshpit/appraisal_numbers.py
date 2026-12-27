@@ -1,0 +1,161 @@
+"""The numbers and the evidence a review of the crew is written from. Read only.
+
+Definitions, for a period [since, until) in seconds since 1970; no `since`: everything, with no period before:
+- A task belongs to its builder, task.agent_id. A done task belongs to the period in which it was marked done.
+- tasks_done and median_task_seconds: those tasks, and the builder's agent time on each, also before the period.
+  The median is over the tasks that have recorded time.
+- review_rounds and first_pass: the tasks whose first review is in the period (see time_api).
+- test_runs and test_fail_rate: results of the period, skipped ones left out. stuck: stuck gates raised in the period,
+  without questions.
+- Task size is the number of paths a task owns; a task without any has none. The agents of one role are compared per
+  size over the done tasks of the period, only those with MIN_PER_SIDE of them, and only when two or more have that.
+
+The texts of the evidence are as their writers left them. Whoever shows them to an agent cleans and cuts them first.
+"""
+
+import json
+import sqlite3
+from statistics import median
+from urllib.parse import quote
+
+from moshpit import compare, run_time, time_api
+
+SIZES = ("1", "2-3", "4+")
+MIN_PER_SIDE = 3
+
+
+def _size(owns: str | None) -> str | None:
+    n = len(json.loads(owns or "[]"))
+    return None if not n else SIZES[0] if n == 1 else SIZES[1] if n <= 3 else SIZES[2]
+
+
+def _within(ts: str, since: int, until: int) -> bool:
+    return since <= run_time.seconds(ts) < until
+
+
+def _tasks(c: sqlite3.Connection, pid: str) -> dict[str, sqlite3.Row]:
+    """Every task that has a builder."""
+    return {r["id"]: r for r in c.execute(
+        "SELECT id, agent_id, owns, title FROM task WHERE project_id = ? AND agent_id IS NOT NULL ORDER BY id",
+        (pid,))}
+
+
+def _per_task(c: sqlite3.Connection, pid: str, tids: list[str], seconds: dict[str, int],
+              since: int, until: int) -> dict:
+    timed = [seconds[t] for t in tids if t in seconds]
+    return {"tasks_done": len(tids), "median_task_seconds": median(timed) if timed else None,
+            **time_api._reviews(c, pid, set(tids), since, until)}
+
+
+def _period(c: sqlite3.Connection, pid: str, pieces: list[time_api.Piece], since: int, until: int) -> dict:
+    tasks = _tasks(c, pid)
+    finished = time_api._done_tasks(c, pid)
+    done = [t for t in tasks if t in finished and since <= finished[t] < until]
+    seconds: dict[str, int] = {}
+    for p in pieces:
+        if p.task in tasks and p.agent == tasks[p.task]["agent_id"] and p.kind in time_api.WORK_KINDS:
+            seconds[p.task] = seconds.get(p.task, 0) + p.ended - p.started
+    results = [r for r in c.execute("SELECT task_id, outcome, ran_at FROM test_result WHERE project_id = ?"
+                                    " AND outcome != 'skipped'", (pid,)) if _within(r["ran_at"], since, until)]
+    stuck = [r["agent_id"] for r in c.execute(
+        f"SELECT agent_id, created_at FROM approval WHERE project_id = ? AND {compare.STUCK}", (pid,))
+        if _within(r["created_at"], since, until)]
+    agents = {}
+    roles: dict[str, list[str]] = {}
+    for a in c.execute("SELECT id, role_id FROM agent WHERE project_id = ? ORDER BY id", (pid,)).fetchall():
+        aid = a["id"]
+        mine = {t for t, row in tasks.items() if row["agent_id"] == aid}
+        ran = {p.run for p in pieces if p.agent == aid and p.ended > since and p.started < until}
+        tested = [r["outcome"] for r in results if r["task_id"] in mine]
+        figures = {
+            "role_id": a["role_id"], **_per_task(c, pid, [t for t in done if t in mine], seconds, 0, until),
+            **time_api._reviews(c, pid, mine, since, until),
+            "test_runs": len(tested),
+            "test_fail_rate": sum(o != "pass" for o in tested) / len(tested) if tested else None,
+            "stuck": stuck.count(aid), **time_api._tokens(c, pid, ran)}
+        if figures["tasks_done"] or figures["reviewed_tasks"] or tested or figures["stuck"] or ran:
+            agents[aid] = figures
+            roles.setdefault(a["role_id"], []).append(aid)
+    sized: dict[str, dict] = {}
+    for role, members in roles.items():
+        sized[role] = {}
+        for size in SIZES:
+            sides = {a: [t for t in done if tasks[t]["agent_id"] == a and _size(tasks[t]["owns"]) == size]
+                     for a in members}
+            enough = {a: _per_task(c, pid, tids, seconds, 0, until)
+                      for a, tids in sides.items() if len(tids) >= MIN_PER_SIDE}
+            sized[role][size] = enough if len(enough) > 1 else None
+    return {"agents": agents, "roles": sized}
+
+
+def numbers(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> dict:
+    """{"now": {agents, roles}, "before": the same for the period of the same length before, or None}."""
+    runs = c.execute("SELECT r.id, r.agent_id, r.task_id, r.mode, r.started_at, a.role_id FROM run r LEFT JOIN agent a"
+                     " ON a.project_id = r.project_id AND a.id = r.agent_id WHERE r.project_id = ?"
+                     " ORDER BY r.started_at, r.rowid", (pid,)).fetchall()
+    pieces = time_api._pieces(c, pid, runs)
+    return {"now": _period(c, pid, pieces, since or 0, until),
+            "before": None if since is None else _period(c, pid, pieces, 2 * since - until, since)}
+
+
+def _findings(stored: str) -> list[dict]:
+    try:
+        found = json.loads(stored)
+    except (ValueError, RecursionError):
+        return []
+    return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+
+
+def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> list[dict]:
+    """The mistakes and the good work of the period, oldest first. Each entry: id (stable), good, agent_id, task_id,
+    at (seconds), text and link (a path of the UI)."""
+    since = since or 0
+    tasks = _tasks(c, pid)
+    root = f"/p/{quote(pid)}"
+    out: list[dict] = []
+
+    def add(eid: str, good: bool, tid: str, ts: int, text: str, link: str | None = None) -> None:
+        if since <= ts < until:
+            out.append({"id": eid, "good": good, "agent_id": tasks[tid]["agent_id"], "task_id": tid, "at": ts,
+                        "text": text, "link": link or f"{root}/outcomes?task={quote(tid, safe='')}"})
+
+    first: set[str] = set()
+    for r in c.execute("SELECT uid, task_id, run_id, verdict, summary, findings, created_at FROM review"
+                       " WHERE project_id = ? ORDER BY created_at, rowid", (pid,)).fetchall():
+        tid, ts = r["task_id"], run_time.seconds(r["created_at"])
+        if tid not in tasks:
+            continue
+        if tid not in first and r["verdict"] == "approve":
+            add(f"first_pass:{tid}", True, tid, ts, f"approved at the first review: {tasks[tid]['title']}")
+        first.add(tid)
+        if r["verdict"] != "changes":
+            continue
+        link = f"{root}/runs/{quote(r['run_id'])}" if r["run_id"] else None
+        blocking = [(n, f) for n, f in enumerate(_findings(r["findings"])) if f.get("severity") not in ("nit", "advisory")]
+        for n, f in blocking:
+            where = ":".join(str(f[k]) for k in ("file", "line") if f.get(k))
+            add(f"finding:{r['uid']}:{n}", False, tid, ts, ": ".join(x for x in (where, f.get("text")) if x), link)
+        if not blocking:
+            add(f"finding:{r['uid']}:0", False, tid, ts, r["summary"], link)
+
+    results: dict[str, list[sqlite3.Row]] = {}
+    for r in c.execute("SELECT uid, task_id, kind, command, outcome, ran_at FROM test_result WHERE project_id = ?"
+                       " AND outcome != 'skipped' ORDER BY ran_at, rowid", (pid,)).fetchall():
+        if r["task_id"] in tasks:
+            results.setdefault(r["task_id"], []).append(r)
+            if r["outcome"] != "pass":
+                add(f"test:{r['uid']}", False, r["task_id"], run_time.seconds(r["ran_at"]),
+                    f"{r['kind']} {r['outcome']}: {r['command']}")
+
+    for r in c.execute(f"SELECT id, task_id, agent_id, title, created_at FROM approval WHERE project_id = ?"
+                       f" AND {compare.STUCK} ORDER BY created_at, id", (pid,)).fetchall():
+        ts = run_time.seconds(r["created_at"])
+        if since <= ts < until:
+            out.append({"id": f"stuck:{r['id']}", "good": False, "agent_id": r["agent_id"], "task_id": r["task_id"],
+                        "at": ts, "text": r["title"], "link": f"{root}/approvals"})
+
+    finished = time_api._done_tasks(c, pid)
+    for tid, rows in results.items():
+        if tid in finished and all(r["outcome"] == "pass" for r in rows):
+            add(f"green:{tid}", True, tid, finished[tid], f"done with every check green: {tasks[tid]['title']}")
+    return sorted(out, key=lambda e: e["at"])

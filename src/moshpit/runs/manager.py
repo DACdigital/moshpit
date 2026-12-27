@@ -9,6 +9,7 @@ import contextlib
 import dataclasses
 import json
 import logging
+import math
 import os
 import random
 import shutil
@@ -21,11 +22,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import agent_counts, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
+from moshpit import agent_counts, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
+from moshpit.flow import evidence as task_evidence
 from moshpit.flow import hygiene, retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
@@ -73,7 +75,7 @@ HANDOFF_PROMPT = (
     "Keep it under 1,000 words. Do not do other work."
 )
 # Roles that work on the project, not on a task: they run in the project repo, read only (mode "plan": no edit tools).
-TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent")
+TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent", appraisal_writer.ROLE)
 CONNECTOR_ROLES = ("fetcher",)  # runs that load the seat's claude.ai connectors (read tools only)
 REPO_MCP_CONFIG_MESSAGE = ("the repository has a .mcp.json at its root; moshpit does not start the source fetcher"
                            " while it exists. Remove it from main.")
@@ -105,6 +107,8 @@ PO_IDLE_PROMPT = ("You ended your turn without saved scenarios. Call moshpit_sce
                   "if it did). If you are blocked, call moshpit_ask with your question.")
 PLAN_IDLE_PROMPT = ("You got a message after you saved the plan. If it changes the plan, send the whole plan with "
                     "moshpit_plan_write now (fix what it refused, if it did). If not, say so and stop.")
+NO_EVIDENCE = "no evidence after 3 tries"
+EVIDENCE_TRIES = 3  # refused moshpit_done calls before the stuck gate opens
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
@@ -141,6 +145,9 @@ def rule_bodies(c, pid: str, rule_sets: list[str]) -> list[tuple[str, str]]:
 
 def system_append(role: dict, agent: dict, setup: dict, rules: list[tuple[str, str]]) -> str:
     """Everything a run of this agent appends to the system prompt. A launch and the agent view both use it."""
+    if role.get("id") == appraisal_writer.ROLE:  # the footer and the hints name tools this run does not have
+        own = build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules])
+        return own.removesuffix(RULES_FOOTER)
     allow = list(setup["tools"].get("allow", []))
     edits = setup["mode"] != "plan" and edit_scopes(allow)
     text = build_system_prompt(role["prompt"], agent["prompt_additions"], [body for _, body in rules]) \
@@ -387,13 +394,23 @@ def build_prompt(task: dict, note: str | None = None, decisions: str = "") -> st
     return "\n\n".join(parts)
 
 
+def _env_seconds(name: str, default: float) -> float:
+    """A time setting from the environment: a finite number from 0, or else the default."""
+    try:
+        v = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return v if math.isfinite(v) and v >= 0 else default
+
+
 def _env_stale_s() -> float:
     """MOSHPIT_METER_STALE_S: 0 turns the stale rule off, default 900."""
-    try:
-        v = float(os.environ.get("MOSHPIT_METER_STALE_S", "900"))
-    except ValueError:
-        return 900.0
-    return v if v >= 0 else 900.0
+    return _env_seconds("MOSHPIT_METER_STALE_S", 900.0)
+
+
+def _env_done_grace() -> float:
+    """MOSHPIT_DONE_GRACE: how long a run that said done may go on without a turn end, default 120."""
+    return _env_seconds("MOSHPIT_DONE_GRACE", 120.0)
 
 
 _GIB = 1024 ** 3
@@ -509,6 +526,7 @@ class _Live:
     context_tokens: int | None = None  # context size at the last turn end
     waiting: int = 0  # open gate requests
     idle_nudges: int = 0  # turns ended without moshpit_done
+    refusals: int = 0  # moshpit_done calls refused for missing evidence, since the stuck gate last opened
     wrote_plan: bool = False  # the planner's plan is saved and nothing was sent since: its run ends at the turn end
     planned: bool = False  # it saved a plan once, so a turn without one must not leave it idle for good
     ending: bool = False  # that end has begun: the run takes no more messages
@@ -608,7 +626,7 @@ class RunManager:
         self.ask_wait_s, self.auth_check = ask_wait_s, auth_check
         self.jitter_max_s, self.backoff_base_s, self.backoff_cap_s = jitter_max_s, backoff_base_s, backoff_cap_s
         self.poll_min_s, self.poll_on_start, self.idle_nudge = poll_min_s, poll_on_start, idle_nudge
-        self.done_grace = float(os.environ.get("MOSHPIT_DONE_GRACE", "120"))  # stop a run with done but no turn end
+        self.done_grace = _env_done_grace()  # stop a run with done but no turn end
         self.db_retry_s = 0.5  # back-off step when the database is busy
         self.transcripts_root: Path | None = None  # None: the seat's Claude config dir
         self.global_cap: int | None = global_cap if global_cap is not None else _env_cap()
@@ -703,14 +721,15 @@ class RunManager:
     async def _team_notes(self, pid: str, role_id: str | None, task_id: str,
                           before_wait: Callable[[sqlite3.Connection], None] = lambda c: None) -> tuple[str, list[str]]:
         """The team findings block and its ids for one builder start. It runs git, so off the event loop. It waits
-        for nothing when the role or the task gets none, and a failure gives none: it never blocks a start. `before_wait`
+        for nothing when the role or the task gets none or no finding is merged yet, and a failure gives none: it never blocks a start. `before_wait`
         runs right before the wait, and only when there is one."""
         try:
             if not team_findings.enabled(self.data_dir, pid, role_id):
                 return "", []
             with self._db() as c:
                 row = c.execute("SELECT p.repo_path, p.main_branch, t.owns FROM task t JOIN project p ON p.id ="
-                                " t.project_id WHERE p.id = ? AND t.id = ?",
+                                " t.project_id WHERE p.id = ? AND t.id = ? AND EXISTS (SELECT 1 FROM team_finding f"
+                                " WHERE f.project_id = p.id AND f.state = 'active' AND f.base_commit IS NOT NULL)",
                                 (pid, task_id)).fetchone()
                 if not row or not (owns := json.loads(row["owns"] or "[]")):
                     return "", []
@@ -1271,6 +1290,8 @@ class RunManager:
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
         if role["id"] in CONNECTOR_ROLES and task and not phase:  # a task worktree is agent-writable
             raise RunError(409, "CONNECTOR_ROLE_WITH_TASK", CONNECTOR_ON_TASK_MESSAGE)
+        if role["id"] == appraisal_writer.ROLE and task and not phase:
+            raise RunError(409, "REVIEW_WRITER_WITH_TASK", appraisal_writer.TASK_MESSAGE)
         if role["id"] in CONNECTOR_ROLES and _has_repo_mcp_config(project["repo_path"]):
             raise RunError(422, "REPO_MCP_CONFIG", REPO_MCP_CONFIG_MESSAGE)
         local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
@@ -1826,6 +1847,9 @@ class RunManager:
             project, agent, task, role = self._load(c, e.project_id, e.agent_id, None)
             e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
+            writer = role["id"] == appraisal_writer.ROLE
+            if writer:  # a server its files name is not looked up, so one that is unknown cannot stop the run
+                setup = {**setup, "mcp_servers": []}
             target = local_target(setup["model"], e.project_id, self.data_dir, role["id"])
             seat = self._seat(c, agent) if not target else Seat(
                 e.seat_key, str(self.data_dir / "local-config" / target[0].name), "none")
@@ -1903,6 +1927,7 @@ class RunManager:
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
+            only_tools=appraisal_writer.ONLY_TOOLS if writer else None,
             sandbox_hosts=None if hosts is None else tuple(hosts),
             main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
             task_root=_task_root(project), main_branch=project["main_branch"],
@@ -2657,6 +2682,9 @@ class RunManager:
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
             return
+        if live.role_id == appraisal_writer.ROLE:  # no tool for a handoff note or for done: a turn is the whole run
+            await self.close(live)
+            return
         if live.handoff_wanted:
             if self.switching.get(live.project_id) == live.run_id:
                 return  # a switch is in flight: its messages go to the fresh run, no second handoff
@@ -2692,6 +2720,11 @@ class RunManager:
             self._set_agent(live.project_id, live.agent_id, status="paused",
                             step="waiting for the PO: " + ", ".join(sorted(live.po_wait)))
             return
+        if live.refusals >= EVIDENCE_TRIES and not answer_due:
+            live.refusals = 0
+            self._open_stuck(live, "Refused: " + NO_EVIDENCE, NO_EVIDENCE,
+                             "Call moshpit_done with evidence; a scenario you could not run is not_run with the reason.")
+            return
         po = live.role_id == "po-agent"
         if self.idle_nudge and (live.task_id or po or live.planned) and not live.lead and not answer_due:
             # A task run that stops talking without moshpit_done, or a po-agent without its write, holds its slot.
@@ -2704,9 +2737,7 @@ class RunManager:
                     self._ended_without_plan(live)
                 await self.close(live)
                 return
-            t = asyncio.create_task(self._idle_stuck(live, str(d.get("result") or "")[:500]))
-            live.gate_tasks.add(t)
-            t.add_done_callback(live.gate_tasks.discard)
+            self._open_stuck(live, str(d.get("result") or "")[:500])
             return
         self._flow_turn_over(live, settled, failed)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
@@ -2754,17 +2785,23 @@ class RunManager:
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)
 
-    async def _idle_stuck(self, live: _Live, last: str) -> None:
+    def _open_stuck(self, live: _Live, last: str, reason: str = "ended without done",
+                    go_on: str = "Finish the task, then call moshpit_done.") -> None:
+        t = asyncio.create_task(self._idle_stuck(live, last, reason, go_on))
+        live.gate_tasks.add(t)
+        t.add_done_callback(live.gate_tasks.discard)
+
+    async def _idle_stuck(self, live: _Live, last: str, reason: str, go_on: str) -> None:
         """Ask the stuck gate: allow = continue with the decider's note, deny = stop the run."""
-        self._set_agent(live.project_id, live.agent_id, status="stuck", step="ended without done")
-        d = await self._ask_gate(live, "stuck", {"reason": "ended without done", "last_message": last}, {})
+        self._set_agent(live.project_id, live.agent_id, status="stuck", step=reason)
+        d = await self._ask_gate(live, "stuck", {"reason": reason, "last_message": last}, {})
         if (live.project_id, live.run_id) not in self.live:
             return
         if d.allow:
             live.idle_nudges = 0
-            await self._send(live, "Continue. " + (d.message or "Finish the task, then call moshpit_done."))
+            await self._send(live, "Continue. " + (d.message or go_on))
         else:
-            self._set_agent(live.project_id, live.agent_id, status="stuck", step="ended without done")
+            self._set_agent(live.project_id, live.agent_id, status="stuck", step=reason)
             await self.close(live, "stopped")
 
     async def _finish(self, live: _Live) -> None:
@@ -3980,15 +4017,56 @@ class _Tools:
         note = "Team findings were not saved." if note is None else note or "Team notes saved."
         return f"ok. {note} Stop now."
 
-    async def done(self, summary: str, commits: list[str], findings: object = None) -> str:
+    @property
+    def task_evidence(self) -> bool:
+        """Whether this run's moshpit_done needs a report of what ran."""
+        lv = self.lv
+        if not lv.task_id or lv.role_id == "reviewer":  # a lead that works on a task is asked like any builder
+            return False
+        with self.m._db() as c:
+            project = c.execute("SELECT repo_path FROM project WHERE id = ?", (lv.project_id,)).fetchone()
+        return hygiene.task_evidence_on(dict(project))
+
+    async def _branch_files(self) -> list[str] | None:
+        """The files the task branch changes; None when they cannot be read."""
+        lv = self.lv
+        try:
+            with self.m._db() as c:
+                task = gate_tasks.get(c, lv.project_id, lv.task_id or "")
+                project = c.execute("SELECT * FROM project WHERE id = ?", (lv.project_id,)).fetchone()
+            if self.m.flow:  # first: the commits may still be in the builder's own repository
+                await asyncio.to_thread(self.m._take_over, project, task)
+            return await asyncio.to_thread(hygiene.changed_files, project["repo_path"], project["main_branch"],
+                                           WorktreeManager.branch_for(task["id"]))
+        except Exception as e:  # noqa: BLE001 - what cannot be read refuses nobody
+            self.m._event(lv, None, "system", {"event": "evidence_diff_not_read", "reason": agent_error(e)})
+            return None
+
+    def _refuse_evidence(self, why: str) -> str:
+        """The tool's answer only: the task stays in building and the same run goes on."""
+        lv = self.lv
+        lv.refusals += 1
+        then = ("End your turn now: moshpit asks whether the task may go on." if lv.refusals >= EVIDENCE_TRIES else
+                "The task stays in building. Call moshpit_done again.")
+        return f"Refused: {why} {then}"
+
+    async def done(self, summary: str, commits: list[str], findings: object = None,
+                   evidence: object = None) -> str:
         lv = self.lv
         if lv.role_id == "advisor":
             raise ValueError("the advisor ends with moshpit_advisor_report (what you read and the checklist)")
         if lv.notes_retry is not None:
             return await self._second_send(findings)
+        said = None
+        if self.task_evidence:
+            said = task_evidence.report(evidence)
+            changed = await self._branch_files() if said and "no_runtime_change" in said else None
+            if why := task_evidence.missing(said, changed):
+                return self._refuse_evidence(why)
         lv.done, lv.said = True, summary
         self.m.watch_done(lv)
-        self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits})
+        self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits,
+                                           **({"evidence": said} if said else {})})
         if not lv.task_id:
             return "ok. Stop now."
         with self.m._db() as c:
@@ -4062,6 +4140,11 @@ class _Tools:
         reply, self.lv.done = await self._flow().source_failed(self.lv.project_id, self.lv.agent_id, self.lv.run_id,
                                                            source_id, reason)
         return reply
+
+    async def review_write(self, report: Any) -> str:
+        if self.lv.role_id != appraisal_writer.ROLE:
+            raise PermissionError("only the review writer writes a review")
+        raise ValueError("no review is waiting for this run")
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":

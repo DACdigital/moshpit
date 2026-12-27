@@ -86,6 +86,7 @@ GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
 # Off in every run: they change which folder is the workdir, of the run or of an agent it starts.
 WORKTREE_TOOLS = ("EnterWorktree", "ExitWorktree", "Workflow")
 ISOLATION_REFUSED = "A subagent works in your own project folder: start it without isolation."
+ONLY_REFUSED = "This run has no such tool."
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
 # Bash runs in the CLI sandbox (bubblewrap on Linux). Package registries stay reachable so builds can install
 # dependencies.
@@ -968,6 +969,9 @@ class ClaudeAdapter:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": ISOLATION_REFUSED}}
             tool = (hook_input or {}).get("tool_name")
+            if spec.only_tools is not None and tool not in spec.only_tools:  # the CLI allows some reads by itself
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": ONLY_REFUSED}}
             if tool == "WebFetch":  # it runs outside the sandbox, so its host is checked here
                 url = str(((hook_input or {}).get("tool_input") or {}).get("url") or "")
                 if why := await netguard.url_refusal(url):
@@ -1053,6 +1057,9 @@ class ClaudeAdapter:
             # joined into one text. Commands typed in a message are plain text too.
             verbatim_prompts=True,
         )
+        if spec.only_tools is not None:  # not even loaded: the denials in the hook and callback are the second layer
+            kw.update(tools=[], allowed_tools=list(spec.only_tools), strict_mcp_config=True,
+                      mcp_servers={k: v for k, v in servers.items() if k == "moshpit"})
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
             raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: it is "
@@ -1398,6 +1405,8 @@ class ClaudeAdapter:
     # permission callback ---------------------------------------------------------------------
 
     async def _can_use_tool(self, sess: _Session, tool: str, tool_input: dict):
+        if sess.spec.only_tools is not None and tool not in sess.spec.only_tools:  # not even a person may add one
+            return PermissionResultDeny(message=ONLY_REFUSED)
         # Before any rule or question: no role, rule or person may open this computer to a run.
         if tool == netguard.NETWORK_TOOL and (why := await netguard.refusal(str(tool_input.get("host") or ""))):
             return PermissionResultDeny(message=why)
