@@ -6,6 +6,7 @@ changed by a shell command.
 """
 
 import json
+import sqlite3
 from pathlib import PurePosixPath
 
 MAX_SCENARIOS = 10
@@ -73,6 +74,17 @@ def missing(said: dict | None, changed: list[str] | None) -> str | None:
     return (f"{why} Give evidence={EXAMPLE} with 2 or 3 scenarios, one of them an error or edge case. A scenario you "
             'could not run is result "not_run" with the reason in note. For a change to text files only, '
             'evidence={"no_runtime_change": "why"}.')
+
+
+def task_log(conn: sqlite3.Connection, project_id: str, task_id: str) -> list[tuple[str, dict]]:
+    """The tool calls and results of the task's builder runs, oldest first."""
+    rows = conn.execute(
+        "SELECT e.kind, e.payload FROM run_event e"
+        " JOIN run r ON r.project_id = e.project_id AND r.id = e.run_id"
+        " JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
+        " WHERE r.project_id = ? AND r.task_id = ? AND a.role_id != 'reviewer'"
+        " AND e.kind IN ('tool_call', 'tool_result') ORDER BY r.rowid, e.seq", (project_id, task_id))
+    return [(r["kind"], json.loads(r["payload"])) for r in rows]
 
 
 def _in_work_folder(path: str, root: str) -> str | None:

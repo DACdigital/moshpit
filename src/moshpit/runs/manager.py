@@ -26,6 +26,7 @@ from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
+from moshpit.flow import evidence as task_evidence
 from moshpit.flow import hygiene, retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
@@ -105,6 +106,8 @@ PO_IDLE_PROMPT = ("You ended your turn without saved scenarios. Call moshpit_sce
                   "if it did). If you are blocked, call moshpit_ask with your question.")
 PLAN_IDLE_PROMPT = ("You got a message after you saved the plan. If it changes the plan, send the whole plan with "
                     "moshpit_plan_write now (fix what it refused, if it did). If not, say so and stop.")
+NO_EVIDENCE = "no evidence after 3 tries"
+EVIDENCE_TRIES = 3  # refused moshpit_done calls, counted with the turns that ended without one
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
@@ -508,7 +511,8 @@ class _Live:
     context_fraction: float = 0.0
     context_tokens: int | None = None  # context size at the last turn end
     waiting: int = 0  # open gate requests
-    idle_nudges: int = 0  # turns ended without moshpit_done
+    idle_nudges: int = 0  # turns ended without moshpit_done, and refused moshpit_done calls
+    evidence_stuck: bool = False  # too many refusals: the stuck gate opens at the turn end
     wrote_plan: bool = False  # the planner's plan is saved and nothing was sent since: its run ends at the turn end
     planned: bool = False  # it saved a plan once, so a turn without one must not leave it idle for good
     ending: bool = False  # that end has begun: the run takes no more messages
@@ -2679,6 +2683,11 @@ class RunManager:
             self._set_agent(live.project_id, live.agent_id, status="paused",
                             step="waiting for the PO: " + ", ".join(sorted(live.po_wait)))
             return
+        if live.evidence_stuck and not answer_due:
+            live.evidence_stuck = False
+            self._open_stuck(live, "Refused: " + NO_EVIDENCE, NO_EVIDENCE,
+                             "Call moshpit_done with evidence; a scenario you could not run is not_run with the reason.")
+            return
         po = live.role_id == "po-agent"
         if self.idle_nudge and (live.task_id or po or live.planned) and not live.lead and not answer_due:
             # A task run that stops talking without moshpit_done, or a po-agent without its write, holds its slot.
@@ -2691,9 +2700,7 @@ class RunManager:
                     self._ended_without_plan(live)
                 await self.close(live)
                 return
-            t = asyncio.create_task(self._idle_stuck(live, str(d.get("result") or "")[:500]))
-            live.gate_tasks.add(t)
-            t.add_done_callback(live.gate_tasks.discard)
+            self._open_stuck(live, str(d.get("result") or "")[:500])
             return
         self._flow_turn_over(live, settled, failed)
         if live.exit_reason != "stopped":  # a stopped run (a fresh run stopped in the overlap) leaves the row alone
@@ -2741,17 +2748,23 @@ class RunManager:
         live.gate_tasks.add(t)
         t.add_done_callback(live.gate_tasks.discard)
 
-    async def _idle_stuck(self, live: _Live, last: str) -> None:
+    def _open_stuck(self, live: _Live, last: str, reason: str = "ended without done",
+                    go_on: str = "Finish the task, then call moshpit_done.") -> None:
+        t = asyncio.create_task(self._idle_stuck(live, last, reason, go_on))
+        live.gate_tasks.add(t)
+        t.add_done_callback(live.gate_tasks.discard)
+
+    async def _idle_stuck(self, live: _Live, last: str, reason: str, go_on: str) -> None:
         """Ask the stuck gate: allow = continue with the decider's note, deny = stop the run."""
-        self._set_agent(live.project_id, live.agent_id, status="stuck", step="ended without done")
-        d = await self._ask_gate(live, "stuck", {"reason": "ended without done", "last_message": last}, {})
+        self._set_agent(live.project_id, live.agent_id, status="stuck", step=reason)
+        d = await self._ask_gate(live, "stuck", {"reason": reason, "last_message": last}, {})
         if (live.project_id, live.run_id) not in self.live:
             return
         if d.allow:
             live.idle_nudges = 0
-            await self._send(live, "Continue. " + (d.message or "Finish the task, then call moshpit_done."))
+            await self._send(live, "Continue. " + (d.message or go_on))
         else:
-            self._set_agent(live.project_id, live.agent_id, status="stuck", step="ended without done")
+            self._set_agent(live.project_id, live.agent_id, status="stuck", step=reason)
             await self.close(live, "stopped")
 
     async def _finish(self, live: _Live) -> None:
@@ -3967,15 +3980,59 @@ class _Tools:
         note = "Team findings were not saved." if note is None else note or "Team notes saved."
         return f"ok. {note} Stop now."
 
-    async def done(self, summary: str, commits: list[str], findings: object = None) -> str:
+    @property
+    def task_evidence(self) -> bool:
+        """Whether this run's moshpit_done needs a report of what ran."""
+        lv = self.lv
+        if not lv.task_id or lv.lead or lv.role_id == "reviewer":
+            return False
+        with self.m._db() as c:
+            project = c.execute("SELECT repo_path FROM project WHERE id = ?", (lv.project_id,)).fetchone()
+        return hygiene.task_evidence_on(dict(project))
+
+    async def _branch_files(self) -> list[str] | None:
+        """The files the task branch changes; None when they cannot be read."""
+        lv = self.lv
+        try:
+            with self.m._db() as c:
+                task = gate_tasks.get(c, lv.project_id, lv.task_id or "")
+                project = c.execute("SELECT * FROM project WHERE id = ?", (lv.project_id,)).fetchone()
+            if self.m.flow:  # first: the commits may still be in the builder's own repository
+                await asyncio.to_thread(self.m._take_over, project, task)
+            return await asyncio.to_thread(hygiene.changed_files, project["repo_path"], project["main_branch"],
+                                           WorktreeManager.branch_for(task["id"]))
+        except Exception as e:  # noqa: BLE001 - what cannot be read refuses nobody
+            self.m._event(lv, None, "system", {"event": "evidence_diff_not_read", "reason": agent_error(e)})
+            return None
+
+    def _refuse_evidence(self, why: str) -> str:
+        """The tool's answer only: the task stays in building and the same run goes on."""
+        lv = self.lv
+        if not lv.evidence_stuck:
+            lv.idle_nudges += 1
+            lv.evidence_stuck = lv.idle_nudges >= EVIDENCE_TRIES
+        then = ("End your turn now: moshpit asks whether the task may go on." if lv.evidence_stuck else
+                "The task stays in building. Call moshpit_done again.")
+        return f"Refused: {why} {then}"
+
+    async def done(self, summary: str, commits: list[str], findings: object = None,
+                   evidence: object = None) -> str:
         lv = self.lv
         if lv.role_id == "advisor":
             raise ValueError("the advisor ends with moshpit_advisor_report (what you read and the checklist)")
         if lv.notes_retry is not None:
             return await self._second_send(findings)
+        said = None
+        if self.task_evidence:
+            said = task_evidence.report(evidence)
+            changed = await self._branch_files() if said and "no_runtime_change" in said else None
+            if why := task_evidence.missing(said, changed):
+                return self._refuse_evidence(why)
+            lv.evidence_stuck = False
         lv.done, lv.said = True, summary
         self.m.watch_done(lv)
-        self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits})
+        self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits,
+                                           **({"evidence": said} if said else {})})
         if not lv.task_id:
             return "ok. Stop now."
         with self.m._db() as c:
