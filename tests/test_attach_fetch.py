@@ -14,7 +14,7 @@ FAKE = "FAKE-token-0000"
 
 def _git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@invalid", *args],
-                          check=True, capture_output=True, text=True).stdout.strip()
+                          check=True, capture_output=True, text=True, errors="surrogateescape").stdout.strip()
 
 
 def _commit(repo, name):
