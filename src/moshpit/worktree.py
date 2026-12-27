@@ -124,7 +124,14 @@ class WorktreeManager:
             raise WorktreeError(f"setup command did not run: {refused}")
         branch, start = self._new_start(task_id)
         _git(self.repo, "worktree", "add", "-b", branch, str(path), start)
-        self.run_setup(path)
+        try:
+            self.run_setup(path)
+        except BaseException as e:  # else the next try finds the folder and never gets to setup
+            try:
+                self.remove(task_id, force=True, delete_branch=True)
+            except WorktreeError:
+                raise WorktreeError(f"{e}\nand the task folder could not be removed") from e
+            raise
         return Worktree(path, branch, _git(self.repo, "rev-parse", "HEAD", cwd=path))
 
     def _new_path(self, task_id: str) -> Path:
