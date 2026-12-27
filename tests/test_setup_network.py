@@ -199,3 +199,15 @@ def test_a_folder_that_cannot_be_removed_is_said_with_the_first_error(repo, monk
         folders.create("T-1")
     said = str(failed.value)
     assert said.startswith("setup command failed (1") and "could not be removed" in said
+    assert "its branch task/T-1" in said
+
+
+def test_another_error_is_not_joined_when_the_folder_cannot_be_removed(repo, monkeypatch):
+    def broken(cmd, **kw):
+        subprocess.run(["git", "-C", str(repo), "worktree", "lock", str(kw["cwd"])], check=True)
+        raise RuntimeError("FAKE other error")
+
+    monkeypatch.setattr(sandbox, "setup_refusal", lambda: None)
+    monkeypatch.setattr(sandbox, "run_project_command", broken)
+    with pytest.raises(RuntimeError, match="FAKE other error"):
+        WorktreeManager(str(repo), ".worktrees", "main", "true").create("T-1")
