@@ -37,6 +37,7 @@ EXCEPTIONS = {
                           "`claude auth status`: the CLI of the runs and a fixed argv, before any agent runs"),
     "gitsafe.py": ({"subprocess"}, "pinned git calls"),
     "netguard.py": ({"ctypes"}, "getifaddrs of the C library, to read this machine's addresses; it starts nothing"),
+    "setup_guard.py": ({"ctypes"}, "Landlock and seccomp calls of the C library, which Python lacks; it starts nothing"),
     "workers/runspace.py": ({"ctypes"}, "pidfd_open and pidfd_send_signal, which uv's Python lacks; it starts nothing"),
     "upload_pack_wrapper.py": ({"subprocess"}, "git starts it for the import: it runs the sandbox command moshpit built"),
     "flow/gitio.py": ({"subprocess"}, "git on the main repo"),
