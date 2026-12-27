@@ -208,3 +208,42 @@ def test_a_committed_definition_registers_and_gets_the_identity_when_it_can(clie
         (old / ".git" / "config.lock").write_text("")
     assert register(client, old).status_code == 201
     assert ("name = todo-po" in (old / ".git" / "config").read_text()) is not locked
+
+
+@pytest.mark.parametrize("branch", ["master", "main"], ids=["no main", "with main"])
+def test_init_refuses_a_detached_head_before_anything_is_written(old, tmp_path, capsys, branch):
+    run_git(old, "branch", "-m", "master", branch)
+    run_git(old, "checkout", "-q", "--detach")
+    head = run_git(old, "rev-parse", "HEAD")
+    assert main(["init", str(old), "--db", str(tmp_path / "cli.db")]) == 2
+    assert capsys.readouterr().err == (
+        "error: no branch is checked out (detached HEAD); check out a branch, then try again\n")
+    assert run_git(old, "rev-parse", "HEAD") == head and not (old / ".moshpit").exists()
+
+
+@pytest.mark.parametrize("switch", [("-b",), ("--orphan",)], ids=["branch", "branch with no commit"])
+def test_another_branch_than_main_is_refused_when_main_exists(client, old, tmp_path, capsys, switch):
+    run_git(old, "branch", "-m", "master", "main")
+    run_git(old, "checkout", "-q", *switch, "feature/x")
+    log = run_git(old, "log", "--all", "--format=%H")
+    said = ("main is the main branch of this repository, but feature/x is checked out; "
+            "check out main, then try again")
+    r = register(client, old)
+    assert r.status_code == 409 and r.json()["error"]["message"] == said, r.text
+    capsys.readouterr()
+    assert main(["init", str(old), "--db", str(tmp_path / "cli.db")]) == 2
+    assert capsys.readouterr().err == f"error: {said}\n"
+    assert run_git(old, "log", "--all", "--format=%H") == log and not (old / ".moshpit").exists()
+
+
+def test_a_commit_refused_during_a_merge_leaves_nothing_staged(client, old):
+    run_git(old, "checkout", "-q", "-b", "side")
+    (old / "side.txt").write_text("side\n")
+    run_git(old, "add", "side.txt")
+    run_git(old, "commit", "-q", "-m", "side")
+    run_git(old, "checkout", "-q", "master")
+    run_git(old, "merge", "-q", "--no-ff", "--no-commit", "side")
+    r = register(client, old)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "COMMIT_FAILED", r.text
+    assert run_git(old, "diff", "--cached", "--name-only") == "side.txt"
+    assert (old / ".moshpit" / "project.yaml").exists()
