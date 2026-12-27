@@ -20,7 +20,7 @@ from typing import Any
 from moshpit import gitsafe
 from moshpit.flow.attach import read_state, top
 from moshpit.flow.gitio import git_bytes
-from moshpit.privacy import GIT_LOCATION_VARS, NO_PROGRAMS, forge_free_env
+from moshpit.privacy import GIT_LOCATION_VARS, forge_free_env
 from moshpit.safe_read import ReadError, make_dirs_under, rename_under, rmtree_under, write_new_under
 
 TIMEOUT_S = 120
@@ -99,8 +99,8 @@ def _person_env(roots: Sequence[Path]) -> dict[str, str]:
     file of the project that their config includes is the project's text, not theirs."""
     env = {k: v for k, v in forge_free_env().items() if k not in _NOT_HANDED_ON}
     # cwd "/": a `git` of the project must not be found by a relative entry of PATH
-    listed = _run(["-C", str(roots[-1]), *NO_PROGRAMS, "config", "--includes", "--show-scope", "--show-origin",
-                   "-z", "--list"], env, Path("/")).split("\0")
+    listed = _run(["-C", str(roots[-1]), "config", "--includes", "--show-scope", "--show-origin", "-z", "--list"],
+                  env, Path("/")).split("\0")
     env = {k: v for k, v in env.items() if k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
                SSH_ASKPASS_REQUIRE="never")  # nobody is there to answer; the runner gives no terminal either
@@ -190,9 +190,8 @@ def _download(repo: Path, roots: Sequence[Path], name: str, url: str, have: Mapp
     kind = _value(repo, "rev-parse", "--show-object-format")
     with tempfile.TemporaryDirectory(prefix="moshpit-fetch-") as tmp, _own_folder(objects) as new_objects:
         scratch = Path(tmp) / "git"
-        _run([*NO_PROGRAMS, "init", "-q", "--bare", "--template=", f"--object-format={kind}", str(scratch)],
-             env, Path(tmp))
-        in_scratch = [f"--git-dir={scratch}", *NO_PROGRAMS, "-c", "fetch.unpackLimit=1"]  # always a pack
+        _run(["init", "-q", "--bare", "--template=", f"--object-format={kind}", str(scratch)], env, Path(tmp))
+        in_scratch = [f"--git-dir={scratch}", "-c", "fetch.unpackLimit=1"]  # always a pack
         refspecs = _refspecs(repo, name, have, in_scratch, url, env, limit)
         if not refspecs:
             return {}

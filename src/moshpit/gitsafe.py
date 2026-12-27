@@ -1301,10 +1301,10 @@ PERSONS_KEYS = ("credential.", "url.", "http.", "core.sshcommand", "ssh.variant"
 
 def run_as_person(args: Sequence[str], env: Mapping[str, str], cwd: Path, *, timeout: float, max_output: int,
                   input: bytes | None = None, encoding: str = "utf-8") -> subprocess.CompletedProcess:
-    """`git <args>` on the host for the fetch of an existing project. Unlike the calls above, `env` and the options are
+    """`git <args>` on the host for the fetch of an existing project, with NO_PROGRAMS. Unlike the calls above, `env` is
     the caller's: the fetch uses the person's own access. Raises RunnerTimeout, OutputTooLarge or RunnerError."""
     _limits(timeout, max_output)
-    return _spawn(["git", *args], dict(env), cwd, input, timeout, max_output, encoding=encoding)
+    return _spawn(["git", *NO_PROGRAMS, *args], dict(env), cwd, input, timeout, max_output, encoding=encoding)
 
 
 def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
