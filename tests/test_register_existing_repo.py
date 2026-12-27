@@ -164,3 +164,11 @@ def test_the_retry_after_a_failed_commit_commits_the_gitignore_moshpit_wrote(cli
     assert register(client, old).status_code == 201
     assert run_git(old, "status", "--porcelain") == ""
     assert run_git(old, "show", "HEAD:.gitignore").startswith("__pycache__/")
+
+
+def test_a_linked_gitignore_stays_as_it_is_and_is_not_committed(client, old):
+    (old / "ignore-list").write_text("notes.txt\n")
+    (old / ".gitignore").symlink_to("ignore-list")
+    head = run_git(old, "rev-parse", "HEAD")
+    assert register(client, old).status_code == 201
+    assert ".gitignore" not in committed(old, head) and (old / ".gitignore").is_symlink()

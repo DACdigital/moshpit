@@ -51,7 +51,8 @@ from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
-from moshpit.template import (NOT_COMMITTED, CommitFailed, TemplateError, check_committed, ensure_identity, git_init, register_branch,
+from moshpit.template import (NOT_COMMITTED, CommitFailed, TemplateError, check_committed, check_not_removed, ensure_identity,
+                              git_init, register_branch,
                               slugify, write_template)
 from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -263,13 +264,18 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         except (OSError, subprocess.CalledProcessError) as e:
             raise ApiError(409, "REPO_INIT_FAILED", f"cannot create the repository: {e}")
     try:
-        ensure_identity(repo, pid)
+        # a refused registration leaves the repository's git config as it was: the checks come before the identity
         if not (repo / ".moshpit").exists():
+            branch = register_branch(repo)
+            check_not_removed(repo)
+            ensure_identity(repo, pid)
             write_template(repo, body.name, pid, project_type=types, share=body.share,
-                           max_agents=body.max_parallel_agents, main_branch=register_branch(repo))
+                           max_agents=body.max_parallel_agents, main_branch=branch)
+            sync_project(conn, repo, actor_id=app.state.actor)
         else:
             check_committed(repo)
-        sync_project(conn, repo, actor_id=app.state.actor)
+            sync_project(conn, repo, actor_id=app.state.actor)
+            ensure_identity(repo, pid)
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
     except CommitFailed:

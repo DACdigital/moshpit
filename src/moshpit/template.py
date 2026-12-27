@@ -12,7 +12,7 @@ from moshpit import branchname
 from moshpit.gitsafe import check_add, host_env, no_programs
 from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
 from moshpit.project_types import as_list
-from moshpit.safe_read import read_text_safe, write_new_under
+from moshpit.safe_read import ReadError, read_bytes_under, read_text_safe, write_new_under
 
 
 log = logging.getLogger(__name__)
@@ -95,8 +95,33 @@ def register_branch(repo: Path) -> str:
 def check_committed(repo: Path) -> None:
     """Raise CommitFailed for a `.moshpit/` of which the last commit holds no project.yaml: a commit that failed leaves
     it so, and it is not registered."""
-    if not git(repo, "ls-tree", "--name-only", "HEAD", "--", ".moshpit/project.yaml", check=False).stdout.strip():
+    if not _in_head(repo, ".moshpit/project.yaml"):
         raise CommitFailed(NOT_COMMITTED)
+
+
+def _in_head(repo: Path, path: str) -> bool:
+    return bool(git(repo, "ls-tree", "--name-only", "HEAD", "--", path, check=False).stdout.strip())
+
+
+def check_not_removed(repo: Path) -> None:
+    """Raise TemplateError when the last commit holds a `.moshpit/` that the folder lacks: a new one would replace it."""
+    if _in_head(repo, ".moshpit"):
+        raise TemplateError(".moshpit/ is in the last commit but not in the folder; restore it with "
+                            "`git checkout HEAD -- .moshpit`, or commit its removal, then try again")
+
+
+def _default_gitignore(repo: Path) -> bool:
+    """Write the default .gitignore where the repository has none. True when the file is moshpit's to commit: written
+    now, or left uncommitted by a commit that failed. One in the last commit is the person's, also when the folder
+    lacks it, and one that is there with another text stays as it is, a link too."""
+    if _in_head(repo, ".gitignore"):
+        return False
+    with contextlib.suppress(FileExistsError):
+        write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
+    try:
+        return read_bytes_under(repo, (), ".gitignore") == GITIGNORE.encode()
+    except ReadError:  # a link or a folder
+        return False
 
 
 def check_branch_name(repo: Path, name: str) -> None:
@@ -240,22 +265,17 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     target = repo / ".moshpit"
     if target.exists() or target.is_symlink():  # a link that leads nowhere does not "exist"
         raise TemplateError(f"{target} already exists")
-    if git(repo, "ls-tree", "--name-only", "HEAD", "--", ".moshpit", check=False).stdout.strip():
-        raise TemplateError(".moshpit/ is in the last commit but not in the folder; restore it with "
-                            "`git checkout HEAD -- .moshpit`, or commit its removal, then try again")
+    check_not_removed(repo)
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
     _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     # D-30: build output never reaches a commit (an agent committed .pyc files)
-    ours = [".moshpit"]
-    with contextlib.suppress(FileExistsError):  # one that is there stays as it is, a link too, and is not committed
-        write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
-        ours.append(".gitignore")
+    ours = [".moshpit", ".gitignore"] if _default_gitignore(repo) else [".moshpit"]
     if commit:
         try:
-            check_add(repo, host_env(repo), ours)
+            check_add(repo, host_env(repo), [".moshpit", ".gitignore"])  # .gitignore also when it is not added
             git(repo, "add", *ours)
             msg = "Add moshpit project definition"
             git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", *ours)
