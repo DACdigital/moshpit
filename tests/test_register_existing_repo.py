@@ -118,3 +118,49 @@ def test_a_commit_that_fails_is_said_and_a_retry_registers_nothing(client, old, 
     run_git(old, "add", "-f", ".moshpit")
     run_git(old, "commit", "-q", "-m", "definition")
     assert register(client, old).status_code == 201
+
+
+def test_a_committed_gitignore_missing_from_the_folder_is_not_replaced(client, old):
+    (old / ".gitignore").write_text("secrets.txt\n")
+    run_git(old, "add", ".gitignore")
+    run_git(old, "commit", "-q", "-m", "ignore")
+    (old / ".gitignore").unlink()
+    head = run_git(old, "rev-parse", "HEAD")
+    assert register(client, old).status_code == 201
+    assert not (old / ".gitignore").exists() and ".gitignore" not in committed(old, head)
+
+
+def _detached(repo):
+    run_git(repo, "checkout", "-q", "--detach")
+
+
+def _definition_removed(repo):
+    write_template(repo, "Todo", "todo", main_branch="master")
+    shutil.rmtree(repo / ".moshpit")
+
+
+def _definition_uncommitted(repo):
+    write_template(repo, "Todo", "todo", commit=False, main_branch="master")
+
+
+@pytest.mark.parametrize("prepare", [_detached, _definition_removed, _definition_uncommitted])
+def test_a_refused_registration_writes_no_git_config(client, old, prepare):
+    prepare(old)
+    config = (old / ".git" / "config").read_bytes()
+    assert register(client, old).status_code == 409
+    assert (old / ".git" / "config").read_bytes() == config
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_the_retry_after_a_failed_commit_commits_the_gitignore_moshpit_wrote(client, old, tmp_path):
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+    (hooks / "pre-commit").chmod(0o755)
+    run_git(old, "config", "core.hooksPath", str(hooks))
+    assert register(client, old).status_code == 409
+    shutil.rmtree(old / ".moshpit")  # what the message says to do
+    run_git(old, "config", "--unset", "core.hooksPath")
+    assert register(client, old).status_code == 201
+    assert run_git(old, "status", "--porcelain") == ""
+    assert run_git(old, "show", "HEAD:.gitignore").startswith("__pycache__/")
