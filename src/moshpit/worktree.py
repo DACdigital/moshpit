@@ -130,7 +130,9 @@ class WorktreeManager:
             try:
                 self.remove(task_id, force=True, delete_branch=True)
             except WorktreeError:
-                raise WorktreeError(f"{e}\nand the task folder could not be removed") from e
+                if isinstance(e, WorktreeError):  # moshpit's own message: say what is left behind
+                    raise WorktreeError(f"{e}\nand the task folder and its branch {branch} could not be removed") from e
+                raise e
             raise
         return Worktree(path, branch, _git(self.repo, "rev-parse", "HEAD", cwd=path))
 
