@@ -334,7 +334,11 @@ def finish_merged(conn, project: dict, task: dict, merge_commit: str, *, keep: b
                   actor_id: str) -> dict:
     """The task whose commit the project's main has now, in `merge_commit`, is done, and its worktree goes. `keep`: the
     project keeps merged branches, read before the merge. Call it in a DB write transaction and under REPO_LOCK; it
-    commits. `clean_up_merged` follows."""
+    commits. `clean_up_merged` follows.
+
+    The caller makes sure, under the same locks, that the task is still in review (else this raises and the task never
+    finishes) and that its branch and folder hold nothing newer than what was merged: the worktree is removed by
+    force."""
     pid, repo, tid = project["id"], project["repo_path"], task["id"]
     out = tasks.apply_transition(conn, pid, tid, "done", actor_type=actor_type, actor_id=actor_id,
                                  note=f"merged as {merge_commit[:8]}", via="gate")
@@ -374,7 +378,8 @@ def clean_up_merged(conn, bus, project: dict, task: dict, merged: dict, *, actor
 
 
 def delete_remote(conn, project: dict, task: dict, branches: dict, *, actor_type: str, actor_id: str) -> None:
-    """Delete the task branch on the server too, once the server's main has the merge. Adds the outcome to `branches`."""
+    """Delete the task branch on the server too. Call it only when the server's main has the merge and `branches["local"]`
+    is "deleted": a project that keeps its branches keeps them on the server too. Adds the outcome to `branches`."""
     try:
         branches["remote"] = push.delete_remote_branch(conn, project, task["branch"], actor_type=actor_type,
                                                        actor_id=actor_id)["outcome"]
