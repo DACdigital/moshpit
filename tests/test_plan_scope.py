@@ -187,6 +187,11 @@ def test_an_id_that_is_not_text_is_refused_not_a_crash(finished, scope):
     refused(finished, doc, "BAD_PLAN" if scope is None else "OUT_OF_SCOPE", scope)
 
 
+@pytest.mark.parametrize("milestones", [None, "M2", 3, ["M2"]], ids=["none", "text", "number", "not objects"])
+def test_milestones_of_the_wrong_shape_are_refused_not_a_crash(finished, milestones):
+    refused(finished, {"milestones": milestones}, "BAD_PLAN", SCOPE)
+
+
 def test_an_item_that_is_not_an_object_is_refused(finished):
     refused(finished, only(("M2", "R-2")), "BAD_PLAN", SCOPE)
 
