@@ -22,7 +22,7 @@ def test_the_card_counts_the_scenarios_of_the_own_and_each_earlier_item(two_item
                                {"item": "R-0", "passed": 1, "total": 1}]
 
 
-def test_an_item_whose_tests_were_not_due_shows_as_not_run(two_items):  # noqa: F811
+def test_an_item_whose_tests_are_not_due_names_the_tasks_it_waits_for(two_items):  # noqa: F811
     f = two_items
     f.script.on["backend-dev"] = builder({"add.py": KEEPS})
     f.ok(f.decide(to_scenario_gate(f)["id"]))
@@ -37,7 +37,7 @@ def test_an_item_whose_tests_were_not_due_shows_as_not_run(two_items):  # noqa: 
         c.commit()
     p = card_of(f, f.post("/tasks/T-1/merge-request"))
     assert p["acceptance"] == [{"item": "R-0", "passed": 1, "total": 1},
-                               {"item": "R-1", "passed": 0, "total": 2, "not_run": True}]
+                               {"item": "R-1", "passed": 0, "total": 2, "waiting": ["T-80"]}]
 
 
 @pytest.mark.parametrize("change,item,ran,listed", [
@@ -49,12 +49,12 @@ def test_an_item_whose_tests_were_not_due_shows_as_not_run(two_items):  # noqa: 
     ("scenarios = '[]'", "R-0", [], False),
     ("test_task_id = NULL", "R-0", [], False),
 ], ids=["did not run", "ran", "a task of no item", "no set", "waived", "no scenarios", "no test task"])
-def test_which_item_gets_a_line_that_it_did_not_run(two_items, change, item, ran, listed):  # noqa: F811
+def test_which_item_gets_a_line_that_its_tests_are_not_due(two_items, change, item, ran, listed):  # noqa: F811
     with two_items.c.app.state.flow.conn() as c:
         if change:
             c.execute(f"UPDATE scenario_set SET {change}")
         project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
-        assert bool(acceptance.not_run_line(c, project, item, ran)) is listed
+        assert bool(acceptance.not_due_line(c, project, {"id": "T-1", "item_id": item}, ran)) is listed
         c.rollback()
 
 
@@ -64,4 +64,4 @@ def test_a_project_without_acceptance_tests_gets_no_line(two_items):  # noqa: F8
     y.write_text(y.read_text() + "acceptance: false\n")
     with f.c.app.state.flow.conn() as c:
         project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
-        assert acceptance.not_run_line(c, project, "R-0", []) is None
+        assert acceptance.not_due_line(c, project, {"id": "T-1", "item_id": "R-0"}, []) is None

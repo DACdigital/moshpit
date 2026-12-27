@@ -16,7 +16,7 @@ from tests.ui_routes import close_page
 
 PAYLOAD = {"branch": "task/T-2", "merged_with_main": "tests pass", "acceptance": [
     {"item": "R-2", "passed": 19, "total": 19, "own": True}, {"item": "R-1", "passed": 15, "total": 15},
-    {"item": "R-3", "passed": 0, "total": 1, "not_run": True}]}
+    {"item": "R-3", "passed": 0, "total": 1, "waiting": ["T-80"]}]}
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -33,7 +33,7 @@ def test_the_card_lists_the_project_tests_and_each_item(browser, served, tmp_pat
         checks.wait_for()
         assert checks.get_by_role("listitem").all_inner_texts() == [
             "Project tests: passed", "Acceptance R-2 (this task): 19 of 19 passed", "Acceptance R-1: 15 of 15 passed",
-            "Acceptance R-3: not run, 1 scenario"]
+            "Acceptance R-3: not due yet. Runs when its last code task merges (waiting for T-80)."]
         assert checks.get_by_role("link", name="R-1").get_attribute("href").endswith(f"/p/{DEMO_ID}/outcomes/R-1")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         if folder := os.environ.get("MERGE_CARD_PICTURES"):
