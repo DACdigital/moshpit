@@ -467,7 +467,8 @@ def run_project(spec: dict, worktree: Path | str, *, repo: Path | str | None = N
     r = sandbox.run_beside(
         start, [*driver, "--check"], lambda boxes: [*driver, "--drive", json.dumps({**boxes, "base": base})],
         kind="mobile", cwd=worktree, timeout=total, repo=repo, input_data=(json.dumps(job) + "\n").encode(),
-        ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
+        # moshpit's own trees are for the checker alone: the app is the project's code
+        check_ro=[*sandbox.python_runtime(), Path(chrome).resolve().parent])
     if r.limit == "timeout":
         return {"status": "fail", "message": f"the mobile check timed out after {timeout}s", "findings": []}
     if r.limit:

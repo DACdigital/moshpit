@@ -8,9 +8,11 @@ A guard test (tests/test_project_command_guard.py) fails when another module run
 import contextlib
 import errno
 import hashlib
+import json
 import logging
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -733,6 +736,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
     secrets = secret_paths(data_dir, hide, config_paths, roots=[r for r in (cwd, repo) if r])
     hidden_home = private_home_paths() + config_paths
     never = _ids([Path("/"), home, *secrets])  # the same dirs by identity: a bind mount or a moved dir is no way round
+    closed = names_and_targets([Path(h) for h in hide])  # the caller's own: nothing is bound inside one
     a = [exe, "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent",
          "--new-session", "--cap-drop", "ALL", "--clearenv"]
     if own_network:
@@ -755,6 +759,10 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
         if source not in BIND_SOURCES:
             raise BindRefused(f"{path}: {source} is not a known bind source")
         p = Path(path)
+        if _inside(p, closed):
+            if refuse or source == "ro":  # a tree the caller named: it asked for both, so nothing is started
+                raise BindRefused(f"{path}: a {source} bind source is inside a hidden path")
+            return False
         if not writable and _inside(p, ro_roots) and opened is None:
             return True
         fd = _open_nofollow(path) if opened is None else opened
@@ -1105,15 +1113,44 @@ def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeo
 
 
 def _own_network(argv: Sequence[str]) -> list[str]:
-    """`argv` in a network of its own, with the files as they are: nothing is hidden and nothing an agent names is
-    bound. For moshpit's own launcher of run_beside, so that the sandboxes it starts are made as any other."""
-    return [os.path.abspath(shutil.which("bwrap") or "bwrap"), "--unshare-net", "--die-with-parent", "--dev-bind", "/",
-            "/", "--", *argv]
+    """`argv` in a network and a process space of its own, with the files as they are: nothing is hidden and nothing an
+    agent names is bound. For moshpit's own launcher of two sandboxes, so that they are made as any other. Its process
+    space ends with it, and it ends with moshpit: nothing it started is left."""
+    return [os.path.abspath(shutil.which("bwrap") or "bwrap"), "--unshare-net", "--unshare-pid", "--die-with-parent",
+            "--dev-bind", "/", "/", "--proc", "/proc", "--", *argv]
+
+
+class BesideError(Exception):
+    """The two sandboxes did not start, or their pipe broke. `reason` is moshpit's own text."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _two_boxes(app: list[str], check: list[str], *, kind: str, app_cwd: Path, check_cwd: Path,
+               app_ro: Sequence[Path | str], app_hide: Sequence[Path | str], check_ro: Sequence[Path | str],
+               check_hide: Sequence[Path | str], repo: Path | str | None, check_repo: Path | str | None,
+               app_fds: list[int], check_fds: list[int]) -> dict:
+    """The bwrap command lines of two sandboxes in the network of whoever starts them. Each has its own read-only
+    trees and hidden paths. The second gets its working folder read-only."""
+    try:
+        return {"app": build_bwrap(app, cwd=app_cwd, kind=kind, ro=app_ro, hide=app_hide, fds=app_fds, repo=repo,
+                                   own_network=False),
+                "check": build_bwrap(check, cwd=check_cwd, kind=kind, ro=check_ro, hide=check_hide, cwd_rw=False,
+                                     fds=check_fds, repo=check_repo, own_network=False),
+                "app_fds": app_fds, "check_fds": check_fds}
+    except SecretsUnknown as e:
+        raise BesideError(e.message) from None
+    except BindRefused as e:
+        log.warning("a bind source was refused: %s", e)
+        raise BesideError(BIND_REFUSED) from None
 
 
 def run_beside(app: Sequence[str], check: Sequence[str], launcher: Callable[[dict], Sequence[str]], *, kind: str,
-               cwd: Path | str, timeout: float, ro: Sequence[Path | str] = (), repo: Path | str | None = None,
-               input_data: bytes | None = None) -> RunResult:
+               cwd: Path | str, timeout: float, app_ro: Sequence[Path | str] = (), app_hide: Sequence[Path | str] = (),
+               check_ro: Sequence[Path | str] = (), check_hide: Sequence[Path | str] = (),
+               repo: Path | str | None = None, input_data: bytes | None = None) -> RunResult:
     """A project command and moshpit's check of it, in two sandboxes beside each other: each has its own processes,
     files and temp folders, and they share only a private loopback. `check` gets the worktree read-only.
 
@@ -1129,23 +1166,217 @@ def run_beside(app: Sequence[str], check: Sequence[str], launcher: Callable[[dic
     check_fds: list[int] = []
     try:
         try:
-            job = {"app": build_bwrap(app, cwd=Path(cwd), kind=kind, ro=ro, fds=app_fds, repo=repo, own_network=False),
-                   "check": build_bwrap(check, cwd=Path(cwd), kind=kind, ro=ro, cwd_rw=False, fds=check_fds, repo=repo,
-                                        own_network=False),
-                   "app_fds": app_fds, "check_fds": check_fds}
+            job = _two_boxes(app, check, kind=kind, app_cwd=Path(cwd), check_cwd=Path(cwd), app_ro=app_ro,
+                             app_hide=app_hide, check_ro=check_ro, check_hide=check_hide, repo=repo, check_repo=repo,
+                             app_fds=app_fds, check_fds=check_fds)
             here = neutral.folder()
-        except SecretsUnknown as e:
-            return RunResult(None, limit="unavailable", reason=e.message)
-        except BindRefused as e:
-            log.warning("a bind source was refused: %s", e)
-            return RunResult(None, limit="unavailable", reason=BIND_REFUSED)
-        except neutral.Refused as e:
+        except (BesideError, neutral.Refused) as e:
             return RunResult(None, limit="unavailable", reason=e.reason)
         return _run_group(_own_network(launcher(job)), cwd=here, env={"PATH": os.environ.get("PATH", DEFAULT_PATH)}, timeout=timeout,
                           max_output=DEFAULT_MAX_OUTPUT, pass_fds=[*app_fds, *check_fds], input_data=input_data)
     finally:
         for fd in (*app_fds, *check_fds):
             os.close(fd)
+
+
+# The long-lived pair ----------------------------------------------------------------------------------------------
+
+PAIR_LOG_BYTES = 16_384  # of what the two boxes print beside the replies: all that is ever held of it
+BROWSER_FOLDERS = (".cache/ms-playwright",)  # below HOME, in toolchain_ro: not for the app's box
+# moshpit's launcher of a long-lived pair. It starts two sandboxes and nothing else, and it touches no byte of them: the
+# second holds the pipes to moshpit itself, the app can write only to the log. When it ends, its process space ends.
+_PAIR = """
+import json, subprocess, sys
+job = json.loads(sys.argv[1])
+app = subprocess.Popen(job["app"], pass_fds=job["app_fds"], stdin=subprocess.DEVNULL, stdout=2)
+sys.exit(subprocess.run(job["check"], pass_fds=job["check_fds"]).returncode)
+"""
+
+
+def _started_at(pid: int) -> str | None:
+    """The start time of a process that has not ended yet, else None. With the pid it names one process."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:  # /proc: a bounded kernel file, not a project file
+            state, *rest = f.read(4096).decode(errors="replace").rpartition(")")[2].split()
+    except OSError:
+        return None
+    return None if state in ("Z", "X") else rest[18]
+
+
+def _first_process(info: int) -> int | None:
+    """The pid from what bwrap wrote to --info-fd; None when it ended without saying."""
+    said = b""
+    while b"}" not in said and len(said) < 4096 and (chunk := os.read(info, 4096)):
+        said += chunk
+    try:
+        return int(json.loads(said)["child-pid"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+class Pair:
+    """Two sandboxes that stay: moshpit writes lines to the second one and reads lines from it. Made by start_beside."""
+
+    def __init__(self, argv: list[str], *, cwd: str, pass_fds: Sequence[int], folder: str) -> None:
+        self.ended = False
+        self._folder = folder
+        self._said = bytearray()
+        self._tail = bytearray()
+        info, info_w = os.pipe()
+        started = threading.Event()
+        failed: list[BaseException] = []
+
+        def own() -> None:
+            # The thread that starts it lives as long as it does: --die-with-parent counts from that thread.
+            try:
+                self._proc = subprocess.Popen(
+                    [argv[0], "--info-fd", str(info_w), *argv[1:]], cwd=cwd, start_new_session=True,
+                    env={"PATH": os.environ.get("PATH", DEFAULT_PATH)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, pass_fds=(*pass_fds, info_w))
+            except BaseException as e:
+                failed.append(e)
+                return
+            finally:
+                started.set()
+            self._proc.wait()
+
+        try:
+            try:
+                threading.Thread(target=own, daemon=True).start()
+                started.wait()
+            finally:
+                os.close(info_w)
+            if failed:
+                raise failed[0]
+            # The first process of its process space: once that one has ended, the kernel has ended all of them.
+            self._first = _first_process(info)
+        finally:
+            os.close(info)
+        self._since = None if self._first is None else _started_at(self._first)
+        self._logger = threading.Thread(target=self._keep_log, daemon=True)
+        self._logger.start()
+        os.set_blocking(self._proc.stdin.fileno(), False)  # type: ignore[union-attr]
+        if self._first is None:
+            self.close()
+            raise BesideError("the sandboxes did not start")
+
+    def _keep_log(self) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            while chunk := self._proc.stderr.read1(65536):  # type: ignore[union-attr]
+                self._tail += chunk
+                del self._tail[:-PAIR_LOG_BYTES]
+
+    @property
+    def log(self) -> bytes:
+        """The end of what the two boxes printed beside the replies. The project's code writes it."""
+        return bytes(self._tail)
+
+    def _broken(self, why: str) -> BesideError:
+        self.close()
+        return BesideError(why)
+
+    def _ready(self, fd: int, event: int, deadline: float) -> bool:
+        poll = select.poll()  # not select.select: a server has descriptors over its limit
+        poll.register(fd, event)
+        return bool(poll.poll(max(0.0, deadline - time.monotonic()) * 1000))
+
+    def send(self, data: bytes, *, timeout: float) -> None:
+        """Write `data` to the second box. BesideError, with the pair closed, when it does not take it in time."""
+        if self.ended:
+            raise BesideError("the sandboxes have ended")
+        deadline, left = time.monotonic() + timeout, memoryview(data)
+        fd = self._proc.stdin.fileno()  # type: ignore[union-attr]
+        while left:
+            if not self._ready(fd, select.POLLOUT, deadline):
+                raise self._broken("the request was not read in time")
+            try:
+                left = left[os.write(fd, left):]
+            except BlockingIOError:
+                continue
+            except OSError:
+                raise self._broken("the sandboxes have ended") from None
+
+    def read_line(self, max_bytes: int, *, timeout: float) -> bytes:
+        """The next line of the second box, without its end. BesideError, with the pair closed, when none comes in time,
+        when it is longer than `max_bytes`, or when the box has ended: a late line is never taken for a later one."""
+        if self.ended:
+            raise BesideError("the sandboxes have ended")
+        deadline = time.monotonic() + timeout
+        fd = self._proc.stdout.fileno()  # type: ignore[union-attr]
+        while (end := self._said.find(b"\n")) < 0 and len(self._said) <= max_bytes:
+            if not self._ready(fd, select.POLLIN, deadline):
+                raise self._broken("no reply in time")
+            if not (chunk := os.read(fd, 65536)):
+                raise self._broken("the sandboxes have ended")
+            self._said += chunk
+        if end < 0 or end > max_bytes:
+            raise self._broken("the reply is too long")
+        line = bytes(self._said[:end])
+        del self._said[:end + 1]
+        return line
+
+    def close(self, *, wait: float = 10) -> bool:
+        """Kill everything in both boxes. True once it is seen to have ended; False when it has not after `wait`
+        seconds, and then close can be called again."""
+        if self.ended:
+            return True
+        deadline = time.monotonic() + wait
+        if self._first is not None and self._since is not None:
+            while _started_at(self._first) == self._since:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(self._first, signal.SIGKILL)
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.01)
+        _kill_group(self._proc.pid)
+        try:
+            self._proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            return False
+        self._logger.join(2)
+        for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+            with contextlib.suppress(OSError):
+                pipe.close()  # type: ignore[union-attr]
+        shutil.rmtree(self._folder, ignore_errors=True)
+        self.ended = True
+        return True
+
+
+def start_beside(app: Sequence[str], browser: Sequence[str], *, cwd: Path | str, kind: str,
+                 app_ro: Sequence[Path | str] = (), app_hide: Sequence[Path | str] = (),
+                 browser_ro: Sequence[Path | str] = (), browser_hide: Sequence[Path | str] = (),
+                 repo: Path | str | None = None) -> Pair:
+    """Start a project command and moshpit's browser in two sandboxes that stay until Pair.close, moshpit's end, or the
+    end of the second one. They share only a private loopback. The app runs in `cwd` and never gets the browser folders
+    of the toolchain. The browser runs in an empty folder of its own, and `cwd` and `repo` are hidden from it.
+    BesideError when they do not start."""
+    app, browser = _argv(app), _argv(browser)
+    if kind not in KINDS:
+        raise ValueError(f"unknown project command kind: {kind}")
+    ok, why = available()
+    if not ok:
+        raise BesideError(why)
+    app_fds: list[int] = []
+    browser_fds: list[int] = []
+    folder = os.path.realpath(tempfile.mkdtemp(prefix="moshpit-browser-"))
+    pair = None
+    try:
+        job = _two_boxes(app, browser, kind=kind, app_cwd=Path(cwd), check_cwd=Path(folder), app_ro=app_ro,
+                         app_hide=[*app_hide, *(Path.home() / f for f in BROWSER_FOLDERS)], check_ro=browser_ro,
+                         check_hide=[*browser_hide, cwd, *([repo] if repo else [])], repo=repo, check_repo=None,
+                         app_fds=app_fds, check_fds=browser_fds)
+        try:
+            here = neutral.folder()
+        except neutral.Refused as e:
+            raise BesideError(e.reason) from None
+        launcher = [sys.executable, "-I", "-c", _PAIR, json.dumps(job)]
+        pair = Pair(_own_network(launcher), cwd=str(here), pass_fds=[*app_fds, *browser_fds], folder=folder)
+        return pair
+    finally:
+        for fd in (*app_fds, *browser_fds):
+            os.close(fd)
+        if pair is None:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def spawn_group(cmd: Sequence[str], *, cwd, stdout, env: Mapping[str, str] | None = None,
