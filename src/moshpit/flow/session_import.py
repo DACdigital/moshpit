@@ -23,7 +23,7 @@ from moshpit.runs import transcript
 from moshpit.runs.manager import RunError
 from moshpit.sessions.locate import SessionInfo, list_sessions, repo_cwds, session_files
 from moshpit.sessions.reader import SessionReadError, read_lines
-from moshpit.sessions.stage import SessionStageError, session_text
+from moshpit.sessions.stage import NO_TEXT, SessionStageError, session_text
 
 if TYPE_CHECKING:
     from moshpit.flow.service import FlowService
@@ -167,8 +167,8 @@ async def _one(flow: "FlowService", project: dict, item: Picked) -> str | None:
     pid, mgr = project["id"], flow.get_mgr()
     try:
         text = await asyncio.to_thread(session_text, item.path)
-    except SessionStageError as e:
-        _fail(flow, pid, item, str(e))
+    except SessionStageError:
+        _fail(flow, pid, item, NO_TEXT)
         return None
     except SessionReadError:
         _fail(flow, pid, item, UNREADABLE)
