@@ -68,7 +68,7 @@ def test_only_the_current_version_lists_its_dead_links(flow):
 
 
 def test_a_long_list_of_dead_links_is_cut(flow):
-    saved = save(flow, "cart", links(*[f"s{n:03}.html" for n in range(60)], "x" * 200 + ".html"))
+    saved = save(flow, "cart", links(*[f"s{n:03}.html" for n in range(60)], "a" * 200 + ".html"))  # sorts first: kept
     listed = current(flow)["dead_links"]
     assert len(listed) == 20 and max(len(d["to"]) for d in listed) <= 80
     assert saved["warning"].count(",") == 19
