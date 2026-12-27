@@ -234,6 +234,14 @@ def test_a_start_that_names_nothing_real_is_refused(build, subject, period, stat
     assert build.post(PATH, {"subject": subject, "period": period}).status_code == status
 
 
+@pytest.mark.parametrize("path, code", [("/v1/projects/none/appraisals", "PROJECT_NOT_FOUND"),
+                                        ("/v1/projects/demo/appraisals/RV-99", "REVIEW_NOT_FOUND")],
+                         ids=["no such project", "no such review"])
+def test_reading_what_is_not_there_answers_404(build, path, code):  # noqa: F811
+    got = build.c.get(path)
+    assert got.status_code == 404 and got.json()["error"]["code"] == code
+
+
 def test_the_writer_itself_is_not_reviewed(build):  # noqa: F811
     f = build
     add_writer(f)
