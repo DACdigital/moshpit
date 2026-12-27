@@ -8,7 +8,7 @@ from typing import NoReturn
 import yaml
 
 from moshpit import audit, db, push_scan, sync
-from moshpit.flow import acceptance, checks, hygiene, merge_guard, po, reviewed, team_findings
+from moshpit.flow import acceptance, checks, forge_flow, hygiene, merge_guard, po, reviewed, team_findings
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git, git_bytes, head
 from moshpit.gates import approvals, tasks
@@ -74,7 +74,7 @@ def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, acto
     try:
         with REPO_LOCK:
             if merge_on_github:
-                _refuse_github_task(conn, project["id"], task["id"])
+                _refuse_github_task(conn, project, task["id"])
             merged = _merge_task(conn, bus, project, task, actor_type=actor_type, actor_id=actor_id, auto_review=auto_review)
     finally:
         if conn.in_transaction:
@@ -82,11 +82,15 @@ def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, acto
     return _after_merge(conn, bus, project, task, merged, actor_type=actor_type, actor_id=actor_id)
 
 
-def _refuse_github_task(conn, pid: str, tid: str) -> None:
-    """A task that has a pull request, or was built to get one, is never merged here, also when GitHub fails. Read
-    under the DB write lock."""
-    task = tasks.get(conn, pid, tid)
-    if task["merges_on_github"] or task["pr_number"]:
+def _refuse_github_task(conn, project: dict, tid: str) -> None:
+    """A task that has a pull request, was built to get one or would get one now is never merged here, also when GitHub
+    fails. So is one whose settings nobody can read. Read under the DB write lock."""
+    task = tasks.get(conn, project["id"], tid)
+    now = False if task["merges_on_github"] or task["pr_number"] else forge_flow.gets_pr(conn, project)
+    if now is None:
+        raise GateError(409, "MERGES_ON_GITHUB", f"task {tid} was not merged: moshpit cannot tell from "
+                        "integrations.yaml if it is merged on GitHub. Fix the push section, then ask for the merge again")
+    if now or task["merges_on_github"] or task["pr_number"]:
         raise GateError(409, "MERGES_ON_GITHUB", f"task {tid} is merged by its pull request on GitHub, not here")
 
 
