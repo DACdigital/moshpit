@@ -4064,11 +4064,10 @@ class FlowService:
             a = approvals.get(c, pid, approval_id)
             did = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND"
                                        " action = ?", (pid, approval_id, LATE_DUE)).fetchone()["detail"])["decision"]
-            repo = self.project(c, pid)["repo_path"]
-            answer, note, d = po.answer_text(a["answer"]), a["decision_note"], po.newest(repo, did)
-            theirs = from_person  # the gate's words are the person's; an entry read from the project's file is not marked
-            if d and d["id"] != did:  # replaced since: else the question's own words are exact
-                answer, note, did, theirs = d["answer"], d["note"], d["id"], unmark
+            answer, note, theirs = po.answer_text(a["answer"]), a["decision_note"], from_person
+            if new := po.replacement(c, self.project(c, pid), did):  # replaced since
+                answer, note, did = new["answer"], new["note"], new["id"]
+                theirs = from_person if new["person"] else unmark
             if not note and _plain(answer) == _plain(str(a["payload"].get("suggested_answer") or "")):
                 audit.record(c, pid, LATE_MOOT, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
                 c.commit()
@@ -4111,7 +4110,8 @@ class FlowService:
             raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
         d = self._add_decision(c, p, old["question"], answer.strip(), by="human", asked_by=old["asked_by"],
                    approval_id=old["approval_id"], context=old["context"], note=note, replaces=did)
-        audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note}, actor_id=self.actor)
+        audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": d["note"],
+                     "answer": d["answer"]}, actor_id=self.actor)
         if asked := c.execute("SELECT agent_id FROM approval WHERE project_id = ? AND id = ?",
                               (pid, old["approval_id"] or "")).fetchone():  # only a person comes here
             self._person_answer_lifts(c, p, asked["agent_id"], self.actor,

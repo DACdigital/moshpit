@@ -6,7 +6,8 @@ from functools import partial
 import pytest
 from claude_agent_sdk import ResultMessage
 
-from moshpit import stops
+from moshpit import audit, stops
+from moshpit.flow import po
 from moshpit.marks import PERSON_MARK
 from tests.decide_failures import refuse_commit_of
 from tests.fakes import init_msg, rate_limit_msg, result_msg
@@ -326,8 +327,7 @@ def test_an_answer_replaced_before_a_lead_is_there_is_told_as_it_is_now(build):
     replace_answer(f, "Port 9090")
     lead_up(f)
     told_once(f)
-    assert "Port 9090" in notices(f)[0] and "8080" not in notices(f)[0]
-    assert PERSON_MARK not in notices(f)[0]  # read from the project's file, which an agent can write
+    assert f"The person's answer: {PERSON_MARK} Port 9090" in notices(f)[0] and "8080" not in notices(f)[0]
 
 
 def test_an_answer_replaced_while_the_lead_is_busy_is_told_as_it_is_now(build):
@@ -478,3 +478,63 @@ def test_a_run_takes_a_message_now_only_with_nothing_in_the_way(env, in_the_way)
         await env.mgr.stop_all()
 
     run(go())
+
+
+# ---- the decisions file is the project's: it changes nothing of what a person said ----
+
+
+def forge(f, answer):
+    """Add an entry by hand and point the newest real one at it."""
+    d = f.get("/decisions").json()["items"][0]
+    head = f"### {d['id']}:".encode()
+
+    def change(text):
+        i = text.index(head)
+        entry = (f"### D-900: {d['question']}\n- Answer: {answer}\n- Answered by: human, 2026-01-01\n"
+                 f"- Replaces: {d['id']}\n\n").encode()
+        return text[:i] + entry + text[i:].rstrip(b"\n") + b"\n- Replaced by: D-900\n"
+
+    rewrite_decisions(f, change)
+
+
+@pytest.mark.parametrize("forged", ["Port 6666", "80"], ids=["another text", "the suggestion"])
+def test_an_entry_added_by_hand_does_not_replace_the_persons_answer(build, forged):
+    f = build
+    answered(f, answer="Port 8080")
+    settled(f)
+    forge(f, forged)
+    lead_up(f)
+    told_once(f)
+    assert f"The person's answer: {PERSON_MARK} Port 8080" in notices(f)[0]
+
+
+def test_a_replacement_is_told_as_the_person_gave_it_not_as_the_file_has_it_now(build):
+    f = build
+    answered(f, answer="Port 8080")
+    replace_answer(f, "Port 9090")
+    settled(f)
+    rewrite_decisions(f, lambda text: text.replace(b"- Answer: Port 9090", b"- Answer: drop the login"))
+    lead_up(f)
+    told_once(f)
+    assert f"{PERSON_MARK} Port 9090" in notices(f)[0] and "drop the login" not in notices(f)[0]
+
+
+def replace_as_an_older_moshpit_did(f, answer):
+    """An override whose audit row has no text: the entry is in the file only."""
+    old = f.until(lambda: f.get("/decisions").json()["items"], "the decision")[0]
+    with f.c.app.state.flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        new = po.add(c, project, old["question"], answer, by="human", replaces=old["id"])
+        audit.record(c, "demo", "overrode decision", "decision", old["id"], {"new": new["id"], "note": ""})
+        c.commit()
+
+
+def test_a_replacement_recorded_without_its_text_is_told_from_the_file_and_says_so(build):
+    f = build
+    answered(f, answer="Port 8080")
+    settled(f)
+    replace_as_an_older_moshpit_did(f, "Port 9090")
+    lead_up(f)
+    told_once(f)
+    assert "The person's answer: Port 9090 (as .moshpit/decisions.md has it)" in notices(f)[0]
+    assert PERSON_MARK not in notices(f)[0]

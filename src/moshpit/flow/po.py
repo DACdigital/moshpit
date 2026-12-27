@@ -13,6 +13,7 @@ Every task prompt and the lead digest carry them, so an answered question is not
 A replaced decision gets `- Replaced by: D-5`.
 """
 
+import json
 import logging
 import re
 from contextlib import AbstractContextManager, nullcontext
@@ -203,15 +204,26 @@ def get(repo: Path | str, did: str) -> dict:
     raise GateError(404, "DECISION_NOT_FOUND", f"no decision {did}")
 
 
-def newest(repo: Path | str, did: str) -> dict | None:
-    """The last entry on the "Replaced by" chain from `did`, None when `did` is not there. The file is the project's,
-    so a chain can lead to a missing entry or back to one it passed: it ends at the last entry found."""
-    by_id = {d["id"]: d for d in _readable_decisions(repo)}
-    last, seen = by_id.get(did), {did}
-    while last and last["replaced_by"] not in seen and last["replaced_by"] in by_id:
-        seen.add(last["replaced_by"])
-        last = by_id[last["replaced_by"]]
-    return last
+def replacement(conn, project: dict, did: str | None) -> dict | None:
+    """What a person last replaced the decision `did` with, or how `did` itself came to be when it is a replacement:
+    {"id", "answer", "note", "person"}; None for a first answer that stands. Read from the audit rows: the decisions
+    file is the project's, so it says neither which decision replaced which nor what a person said. A row without the
+    text (written by an older moshpit) is answered from the file, and `person` is then False."""
+    pid = project["id"]
+    while row := conn.execute("SELECT json_extract(detail, '$.new') new FROM audit_event WHERE project_id = ? AND"
+                              " action = 'overrode decision' AND object_id = ? ORDER BY id DESC LIMIT 1",
+                              (pid, did)).fetchone():
+        did = row["new"]  # a new number each time, so the chain ends
+    made = conn.execute("SELECT actor_type, detail FROM audit_event WHERE project_id = ? AND action ="
+                        " 'overrode decision' AND json_extract(detail, '$.new') = ?", (pid, did)).fetchone()
+    if not made:
+        return None
+    detail = json.loads(made["detail"])
+    if "answer" in detail:
+        return {"id": did, "answer": detail["answer"], "note": detail["note"], "person": made["actor_type"] == "human"}
+    entry = next((d for d in _readable_decisions(project["repo_path"]) if d["id"] == did), None)
+    said = entry["answer"] if entry else "moshpit cannot read it"
+    return {"id": did, "answer": f"{said} (as {FILE} has it)", "note": detail.get("note"), "person": False}
 
 
 def live_decision(repo: Path | str, did: str, pattern: str, also: tuple[str, ...] = ()) -> bool:
