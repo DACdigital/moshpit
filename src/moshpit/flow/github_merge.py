@@ -197,7 +197,7 @@ def _take_over(run: _Run, task: dict, pull: forge_merge.Pull) -> Step:
         return Step("stop", "head_moved")
 
     def covered(task: dict) -> bool | None:
-        approval = merge.approved_gate(conn, pid, tid)
+        merge.approved_gate(conn, pid, tid)  # still approved; its head was compared above
         merge.require_review(conn, pid, tid, auto_review=run.auto_review)
         return merge.keep_branches(conn, project, run.actor["actor_type"], run.actor["actor_id"])
 
