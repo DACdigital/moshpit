@@ -35,6 +35,7 @@ def on(gh) -> forge_merge.GitHubMerge:
 
 
 def pages(key, *items, total=None):
+    items = [{"id": i, **x} if isinstance(x, dict) else x for i, x in enumerate(items)]
     return [{"total_count": len(items) if total is None else total, key: list(items)}]
 
 
@@ -46,8 +47,8 @@ def run(state="completed", conclusion="success", name="test"):
     return {"name": name, "status": state, "conclusion": conclusion}
 
 
-def suite(state, runs):
-    return {"status": state, "latest_check_runs_count": runs}
+def suite(state, runs, conclusion=None, app="ci-app"):
+    return {"status": state, "conclusion": conclusion, "latest_check_runs_count": runs, "app": {"slug": app}}
 
 
 def checks(statuses=(), runs=(), suites=()):
@@ -120,8 +121,8 @@ def test_what_a_check_says(one_status, one_run, outcome):
 
 def test_statuses_and_check_runs_together_and_every_page():
     gh = checks()
-    gh.answers["check_runs"] = [{"total_count": 2, "check_runs": [run(name="a")]},
-                                {"total_count": 2, "check_runs": [run(name="b")]}]
+    gh.answers["check_runs"] = [{"total_count": 2, "check_runs": [{"id": 1, **run(name="a")}]},
+                                {"total_count": 2, "check_runs": [{"id": 2, **run(name="b")}]}]
     gh.answers["status"] = pages("statuses", status("success"))
     assert [n for n, _ in on(gh).checks(SHA).entries] == ["ci", "a", "b"]
     assert all("--paginate" in argv and "--slurp" in argv and SHA in argv[2] for argv, _ in gh.calls)
@@ -138,6 +139,36 @@ SUITES = {"none": ([], False), "one that ran": ([suite("completed", 2)], False),
 @pytest.mark.parametrize(("suites", "running"), SUITES.values(), ids=SUITES)
 def test_a_suite_with_runs_that_is_not_done_is_running(suites, running):
     assert on(checks(suites=suites)).checks(SHA).suites_running is running
+
+
+FAILED_WITHOUT_RUNS = {"startup_failure": "failed", "failure": "failed", "action_required": "failed",
+                       "cancelled": "failed", None: "unknown", "stale": "unknown", "a new one": "unknown"}
+
+
+@pytest.mark.parametrize(("conclusion", "outcome"), FAILED_WITHOUT_RUNS.items(), ids=map(str, FAILED_WITHOUT_RUNS))
+def test_a_suite_that_ended_badly_without_a_run_is_a_check(conclusion, outcome):
+    """A workflow that could not start has a suite and no check run."""
+    got = on(checks(runs=[run()], suites=[suite("completed", 0, conclusion)])).checks(SHA)
+    assert got.entries == [("test", "ok"), ("ci-app", outcome)]
+
+
+@pytest.mark.parametrize("conclusion", ["success", "neutral", "skipped"])
+def test_a_suite_that_ended_well_adds_nothing(conclusion):
+    assert on(checks(runs=[run()], suites=[suite("completed", 0, conclusion)])).checks(SHA).entries == [("test", "ok")]
+
+
+def test_a_suite_without_runs_that_has_not_ended_adds_nothing():
+    assert on(checks(suites=[suite("queued", 0)])).checks(SHA).entries == []
+
+
+def test_a_failed_suite_with_runs_is_told_by_its_runs():
+    assert on(checks(runs=[run()], suites=[suite("completed", 1, "failure")])).checks(SHA).entries == [("test", "ok")]
+
+
+@pytest.mark.parametrize("app", [None, "ci", {}, {"slug": 7}])
+def test_a_suite_without_an_app_name_still_counts(app):
+    broken = {**suite("completed", 0, "startup_failure"), "app": app}
+    assert on(checks(suites=[broken])).checks(SHA).entries == [("check suite", "failed")]
 
 
 @pytest.mark.parametrize("code", ["403", "404"])
@@ -157,6 +188,10 @@ UNREADABLE = {
     "no page": ("status", []),
     "no pages": ("status", {"total_count": 0, "statuses": []}),
     "a check without a name": ("check_runs", pages("check_runs", {"status": "completed", "conclusion": "success"})),
+    "one item twice hides another": ("check_runs", [{"total_count": 2, "check_runs": [{"id": 1, **run()}]}] * 2),
+    "an item without an id": ("check_runs", [{"total_count": 1, "check_runs": [run()]}]),
+    "the later page says fewer": ("check_runs", [{"total_count": 2, "check_runs": [{"id": 1, **run()}]},
+                                                 {"total_count": 1, "check_runs": []}]),
     "a status without a state": ("status", pages("statuses", {"context": "ci"})),
     "an entry that is no object": ("check_runs", pages("check_runs", "x")),
     "a suite without a count": ("check_suites", pages("check_suites", {"status": "queued"})),

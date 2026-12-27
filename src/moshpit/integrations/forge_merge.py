@@ -36,7 +36,8 @@ class Review:
 
 @dataclass(frozen=True)
 class Checks:
-    entries: list[tuple[str, str]]  # (name, "ok" | "running" | "failed" | "unknown"): statuses and check runs
+    entries: list[tuple[str, str]]  # (name, "ok" | "running" | "failed" | "unknown"): statuses, check runs and
+    # suites that ended badly without a run
     suites_running: bool | None  # a check suite with runs is not done; None: the token may not read suites
 
 
@@ -75,7 +76,8 @@ class GitHubMerge(forge.GitHubPulls):
                   and type(page.get("total_count")) is int, "a list")
             items += page[key]
             total = max(total, page["total_count"])
-        _need(len(items) >= total and all(isinstance(x, dict) for x in items), "a list")
+        _need(all(isinstance(x, dict) and type(x.get("id")) is int for x in items), "a list")
+        _need(len({x["id"] for x in items}) >= total, "a list")  # one item twice can hide another
         return items
 
     def pull(self, number: int) -> Pull:
@@ -113,17 +115,28 @@ class GitHubMerge(forge.GitHubPulls):
             else:
                 outcome = "running" if r["status"] in _NOT_DONE else "unknown"
             entries.append((r["name"], outcome))
-        return Checks(entries, self._suites_running(at))
+        running, failed = self._suites(at)
+        return Checks(entries + failed, running)
 
-    def _suites_running(self, at: str) -> bool | None:
+    def _suites(self, at: str) -> tuple[bool | None, list[tuple[str, str]]]:
+        """(a suite with runs is not done, the suites that ended badly without a run). A workflow that could not start
+        has such a suite and no check run."""
         try:
             suites = self._all(f"{at}/check-suites", "check_suites")
         except forge.ForgeError as e:
-            if e.status in (403, 404) and "rate limit" not in str(e).lower():  # a limit passes; wait for it
-                return None
+            if e.status in (403, 404) and not e.rate_limited:  # a limit passes; wait for it
+                return None, []
             raise
         _need(all(type(s.get("latest_check_runs_count")) is int for s in suites), "a check suite")
-        return any(s["latest_check_runs_count"] > 0 and s.get("status") != "completed" for s in suites)
+        failed = []
+        for s in suites:
+            outcome = _RESULT.get(s.get("conclusion") or "", "unknown")
+            if s["latest_check_runs_count"] == 0 and s.get("status") == "completed" and outcome != "ok":
+                app = s.get("app")
+                name = app.get("slug") if isinstance(app, dict) else None
+                failed.append((name if isinstance(name, str) else "check suite", outcome))
+        running = any(s["latest_check_runs_count"] > 0 and s.get("status") != "completed" for s in suites)
+        return running, failed
 
     def merge(self, number: int, sha: str) -> str:
         """Merge the pull request as a merge commit, only while its head is `sha`. Returns the merge commit."""
