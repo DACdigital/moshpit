@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import agent_counts, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
+from moshpit import agent_counts, appraisal_writer, audit,commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
@@ -73,7 +73,7 @@ HANDOFF_PROMPT = (
     "Keep it under 1,000 words. Do not do other work."
 )
 # Roles that work on the project, not on a task: they run in the project repo, read only (mode "plan": no edit tools).
-TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent")
+TASKLESS_ROLES = ("analyst", "architect", "designer", "planner", "fetcher", "advisor", "po-agent", appraisal_writer.ROLE)
 CONNECTOR_ROLES = ("fetcher",)  # runs that load the seat's claude.ai connectors (read tools only)
 REPO_MCP_CONFIG_MESSAGE = ("the repository has a .mcp.json at its root; moshpit does not start the source fetcher"
                            " while it exists. Remove it from main.")
@@ -1271,6 +1271,8 @@ class RunManager:
             raise RunError(422, "WORKER_UNSUPPORTED", "only the claude worker is available")
         if role["id"] in CONNECTOR_ROLES and task and not phase:  # a task worktree is agent-writable
             raise RunError(409, "CONNECTOR_ROLE_WITH_TASK", CONNECTOR_ON_TASK_MESSAGE)
+        if role["id"] == appraisal_writer.ROLE and task and not phase:
+            raise RunError(409, "REVIEW_WRITER_WITH_TASK", appraisal_writer.TASK_MESSAGE)
         if role["id"] in CONNECTOR_ROLES and _has_repo_mcp_config(project["repo_path"]):
             raise RunError(422, "REPO_MCP_CONFIG", REPO_MCP_CONFIG_MESSAGE)
         local = local_target(resolve_setup(role, agent)["model"], pid, self.data_dir, role["id"])
@@ -1813,6 +1815,9 @@ class RunManager:
             project, agent, task, role = self._load(c, e.project_id, e.agent_id, None)
             e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
+            writer = role["id"] == appraisal_writer.ROLE
+            if writer:  # a server its files name is not looked up, so one that is unknown cannot stop the run
+                setup = {**setup, "mcp_servers": []}
             target = local_target(setup["model"], e.project_id, self.data_dir, role["id"])
             seat = self._seat(c, agent) if not target else Seat(
                 e.seat_key, str(self.data_dir / "local-config" / target[0].name), "none")
@@ -1890,6 +1895,7 @@ class RunManager:
             resume_session_id=e.resume_session_id, seat=seat, moshpit_server=build_server(tools, e.lead, role["id"]),
             mcp_servers=extra, cost_baseline_usd=baseline,
             connectors=source_rules(repo) if role["id"] in CONNECTOR_ROLES else None, deny_read=denied,
+            only_tools=appraisal_writer.ONLY_TOOLS if writer else None,
             sandbox_hosts=None if hosts is None else tuple(hosts),
             main_checkout=task is None, read_programs=programs, repo=str(repo), read_paths=read_paths,
             task_root=_task_root(project), main_branch=project["main_branch"],
@@ -2643,6 +2649,9 @@ class RunManager:
             live.handoff_wanted, live.note_builder, live.on_switch, live.on_abandon = False, None, None, None
         if live.outbox and not live.handoff_wanted and not live.exit_reason:
             await self._flush_outbox(live)
+            return
+        if live.role_id == appraisal_writer.ROLE:  # no tool for a handoff note or for done: a turn is the whole run
+            await self.close(live)
             return
         if live.handoff_wanted:
             if self.switching.get(live.project_id) == live.run_id:
@@ -4049,6 +4058,11 @@ class _Tools:
         reply, self.lv.done = await self._flow().source_failed(self.lv.project_id, self.lv.agent_id, self.lv.run_id,
                                                            source_id, reason)
         return reply
+
+    async def review_write(self, report: Any) -> str:
+        if self.lv.role_id != appraisal_writer.ROLE:
+            raise PermissionError("only the review writer writes a review")
+        raise ValueError("no review is waiting for this run")
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":
