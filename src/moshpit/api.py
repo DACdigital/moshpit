@@ -51,7 +51,7 @@ from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
-from moshpit.template import (CommitFailed, TemplateError, check_committed, ensure_identity, git_init, register_branch,
+from moshpit.template import (NOT_COMMITTED, CommitFailed, TemplateError, check_committed, ensure_identity, git_init, register_branch,
                               slugify, write_template)
 from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
@@ -272,8 +272,8 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         sync_project(conn, repo, actor_id=app.state.actor)
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
-    except CommitFailed as e:
-        raise ApiError(409, "COMMIT_FAILED", str(e))
+    except CommitFailed:
+        raise ApiError(409, "COMMIT_FAILED", NOT_COMMITTED)
     except (TemplateError, ProjectExists) as e:
         raise ApiError(409, "PROJECT_CONFLICT", str(e))
     added, failed = [], []
