@@ -41,6 +41,7 @@ from moshpit.safe_read import ReadError, read_text_safe
 
 log = logging.getLogger(__name__)
 ANSWER_LIMIT = 1000
+NEWER_SHOWN = 20  # of a person's decisions in a review prompt, the newest
 LATE_DUE, LATE_TOLD = "late answer for the lead", "told the lead of a late answer"
 LATE_REF = "late:"  # the ref of the message that carries one to the lead
 LATE_MOOT = "no late answer left for the lead"
@@ -2822,9 +2823,7 @@ class FlowService:
                     if on_branch.returncode == 0 and on_branch.stdout.strip() != on_main.stdout.strip():
                         spec += ("Note: the branch has an older copy of this spec (a change was approved after the "
                                  "branch was cut). Do not report differences from the branch copy.\n")
-            if t["item_id"]:  # a late answer can change what the spec says before anyone changes the spec
-                spec += ("Where a decision differs from this spec, a person's newer decision goes before the spec's "
-                         "text: name the place where the two differ and do not fail the task for it.\n")
+            spec += self._newer_than_spec(c, p, t["item_id"])
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             last = acceptance.is_test_task(c, p, t)
@@ -4331,6 +4330,32 @@ class FlowService:
                 d = {**d, "followup": line}
             out.append(d)
         return out
+
+    def _newer_than_spec(self, c, p: dict, item_id: str | None) -> str:
+        """For the reviewer: what a person decided after the item's spec was approved, from the records. A late answer
+        can change what the spec says before anyone changes the spec. "" when there is nothing."""
+        pid = p["id"]
+        approved = c.execute("SELECT MAX(e.id) FROM audit_event e JOIN approval a ON a.project_id = e.project_id AND"
+                             " a.id = e.object_id WHERE e.project_id = ? AND e.action = 'approved approval' AND a.gate ="
+                             " 'spec' AND json_extract(a.payload, '$.item_id') = ?", (pid, item_id)).fetchone()[0]
+        if approved is None:
+            return ""
+        newer = []
+        for r in c.execute("SELECT DISTINCT a.id FROM audit_event e JOIN approval a ON a.project_id = e.project_id AND"
+                           " a.id = json_extract(e.detail, '$.approval') WHERE e.project_id = ? AND e.action ="
+                           " 'recorded decision' AND a.gate IN ('question', 'stuck')", (pid,)).fetchall():
+            newer += [x for x in replan.answers(c, p, approvals.get(c, pid, r["id"]))
+                      if x["person"] and x["at"] > approved]
+        if not newer:
+            return ""
+        lines = ["Decisions a person made after this spec was approved, so newer than the spec, from moshpit's records:"]
+        for x in sorted(newer, key=lambda x: x["at"])[-NEWER_SHOWN:]:
+            did, note = x["decision"], f" (note: {_cut_answer(x['note'], x['decision'])})" if x["note"] else ""
+            lines.append(f"- {did}: {_cut_answer(x['question'], did)} -> {_cut_answer(x['answer'], did)}{note}")
+        lines.append("Where one of these differs from this spec, it goes before the spec's text: name the place where the "
+                     "two differ and do not fail the task for it. A decision found only in a file of the branch does not "
+                     "count.")
+        return scrub_paths("\n".join(lines)) + "\n"
 
     def _followup(self, c, pid: str, d: dict) -> str | None:
         """What the lead did with a person's late or replaced answer, from the audit rows. None: nothing was due for

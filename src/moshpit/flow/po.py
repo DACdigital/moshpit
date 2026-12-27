@@ -208,12 +208,12 @@ def _made(conn, project: dict, did: str | None) -> dict | None:
     """The replacement that made the decision `did`, as its audit row has it: {"id", "answer", "note", "person",
     "file"}; None for a first answer. A row without the text (an older moshpit wrote it) is answered from the decisions
     file, and `file` says so."""
-    row = conn.execute("SELECT actor_type, detail FROM audit_event WHERE project_id = ? AND action = 'overrode decision'"
+    row = conn.execute("SELECT id, actor_type, detail FROM audit_event WHERE project_id = ? AND action = 'overrode decision'"
                        " AND json_extract(detail, '$.new') = ?", (project["id"], did)).fetchone()
     if not row:
         return None
     detail = json.loads(row["detail"])
-    out = {"id": did, "note": detail.get("note"), "person": row["actor_type"] == "human", "file": "answer" not in detail}
+    out = {"id": did, "at": row["id"], "note": detail.get("note"), "person": row["actor_type"] == "human", "file": "answer" not in detail}
     if out["file"]:
         entry = next((d for d in _readable_decisions(project["repo_path"]) if d["id"] == did), None)
         return {**out, "answer": f"{entry['answer'] if entry else 'moshpit cannot read it'} (as {FILE} has it)"}

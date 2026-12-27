@@ -62,26 +62,28 @@ def asks(conn: sqlite3.Connection, pid: str, did: str) -> int:
 
 def answers(conn: sqlite3.Connection, project: dict, a: dict) -> list[dict]:
     """The answers of the gate `a` as they stand, from the database: one per question that has a decision. Each is
-    {"decision", "question", "answer", "note", "person", "repeated", "source"}. An equal answer without a note changes
+    {"decision", "question", "answer", "note", "person", "repeated", "source", "at"}; `at` is the audit row that
+    recorded the answer that stands. An equal answer without a note changes
     nothing, so `decision` is the last one that differed. `source`: a person gave it, and it differs from what the crew
     worked with until then. `repeated`: a person said again what stood."""
-    rows = conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded decision'"
+    rows = conn.execute("SELECT id, object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded decision'"
                         " AND json_extract(detail, '$.approval') = ? ORDER BY id", (project["id"], a["id"])).fetchall()
-    first = {json.loads(r["detail"]).get("pair", n): r["object_id"] for n, r in enumerate(rows)}
+    first = {json.loads(r["detail"]).get("pair", n): (r["object_id"], r["id"]) for n, r in enumerate(rows)}
     out = []
     for n, (question, answer) in enumerate(po.answer_pairs(a)):
         if n not in first:
             continue
-        now = {"id": first[n], "answer": answer, "note": a["decision_note"],
+        did, at = first[n]
+        now = {"id": did, "at": at, "answer": answer, "note": a["decision_note"],
                "person": a["decider_kind"] == "human" and a["status"] == "answered"}
         before = str(a["payload"].get("suggested_answer") or a["payload"].get("recommendation") or "")
         repeated = False
-        for step in po.chain(conn, project, first[n]):
+        for step in po.chain(conn, project, did):
             if po.plain(step["answer"]) == po.plain(now["answer"]) and not step["note"]:
                 repeated = repeated or step["person"]
                 continue
             before, now = now["answer"], step
-        out.append({"decision": now["id"], "question": question, "answer": now["answer"], "note": now["note"],
+        out.append({"at": now["at"], "decision": now["id"], "question": question, "answer": now["answer"], "note": now["note"],
                     "person": now["person"], "repeated": repeated,
                     "source": now["person"] and bool(now["note"] or po.plain(now["answer"]) != po.plain(before))})
     return out
