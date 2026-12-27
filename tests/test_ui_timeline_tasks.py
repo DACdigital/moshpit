@@ -126,3 +126,9 @@ def test_the_list_says_why_a_functionality_cannot_move(browser, tmp_path, open_a
             "Asks": ["A blocking question is open"], "Marked by you": ["Waits for you to mark it done"],
             "Loop a": ["Waits in a loop: nothing here can start"], "Loop b": ["Waits in a loop: nothing here can start"]}
         page.close()
+
+
+def test_a_task_of_the_list_is_tall_enough_to_tap_on_a_phone(open_at):
+    page = open_at(390)
+    heights = page.locator(".tl-item").evaluate_all("(es) => es.map((e) => e.getBoundingClientRect().height)")
+    assert heights and min(heights) >= 44
