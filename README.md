@@ -29,6 +29,8 @@ uv run moshpit serve                 # http://127.0.0.1:8765, local only
 uv run moshpit init /path/to/repo    # write .moshpit/, commit it to the repo's current branch (main when it exists), register the project
 ```
 
+`moshpit serve --port <n>` serves on another port (default 8765). `moshpit init --name <n>` names the project when `init` writes `.moshpit/` (default: the repo folder's name); it does nothing when `.moshpit/` already exists.
+
 Open http://127.0.0.1:8765 in a browser. Open it by IP address or `localhost`; a computer name is refused.
 
 `moshpit init` changes your repo. The repo must already be a git repository, it needs at least one commit on a branch (moshpit records the branch you are on as the main branch, `main_branch` in `.moshpit/project.yaml`; if the repo has a `main` branch, you must be on it, and a detached HEAD is refused), the branch name may use only letters, digits, `.`, `_`, `-` and `/`, and it must be under your home folder (to use other folders, list them all in `fs: {roots: [/abs/path, ...]}` in `~/.moshpit/config.yaml`; this list replaces the home folder, so add home to it if you still want it). It writes a `.moshpit/` folder (project settings, roles, agents, rules, gates and discovery questions) and, if neither the folder nor the last commit has one, a `.gitignore`. Then it **commits** what it wrote, on that branch, with the message "Add moshpit project definition". If the commit fails, the files stay in the folder, unstaged. A `.gitignore` of your own is not committed. If `.moshpit/` is already committed on the main branch (`main_branch` in its `project.yaml`), it is kept as it is and only registered, also from another branch; a `.moshpit/` that the main branch does not hold is refused. A `.moshpit/` that is in the folder but not in the last commit, or in the last commit but not in the folder, is refused. Use a branch or a throwaway repo if you want to try it first.
@@ -121,7 +123,7 @@ Main settings, all optional:
 |---|---|
 | `MOSHPIT_MAX_AGENTS` | Most runs at once over all projects. No default: unset means no global cap, and the per-project cap (`max_parallel_agents` in project.yaml) still applies. A value that is not a whole number is ignored, with a warning; one below 1 counts as 1 |
 | `MOSHPIT_WARN_AT` | Warn when the seat's usage window reaches this share (default `0.75`). A value that is not above 0 and at most 1 is ignored |
-| `MOSHPIT_PAUSE_AT` | Pause runs when the seat's usage window reaches this share (for example `0.8`) |
+| `MOSHPIT_PAUSE_AT` | Pause runs when the seat's usage window reaches this share (default `0.9`) |
 | `MOSHPIT_MIN_FREE_GB` | Free disk, in GiB, that a new run waits for (default 20). `0` turns the check off |
 | `MOSHPIT_METER_POLL_S` | Seconds between polls of each seat's usage (default 300) |
 | `MOSHPIT_METER_STALE_S` | A reading older than this is stale (default 900, three missed polls). Nothing new starts on a seat with a stale or missing reading, and the panel says why. Running agents are not touched. Local models are exempt. `0` turns the stale rule off. If it is not above the poll interval, moshpit uses 3 times the poll interval. |
@@ -130,6 +132,8 @@ Main settings, all optional:
 | `MOSHPIT_CONFIG` | User config file outside any repo (default `~/.moshpit/config.yaml`). `hygiene: {no_ai_attribution: true}` makes the merge check and the reviewer block AI attribution in commit messages. Off by default. A project can set the same key in `.moshpit/project.yaml`, and the project value wins. Apart from that rule, the workers are told to add no AI attribution to their commits, PR texts or a session link; `hygiene: {ai_attribution: true}` in `.moshpit/project.yaml` lets them. Both true at once is a definition problem. Build output, home paths and OS user names are always blocked |
 | `MOSHPIT_ACTOR` | Actor id in records and repo files (default `po`). The OS user name is never used |
 | `MOSHPIT_EXTRA_PATH` | Extra folders to search for tools the Bash sandbox needs (bwrap, socat), split by `:` |
+| `MOSHPIT_DONE_GRACE` | Seconds a run that has said done may go on without a turn end before moshpit stops it (default 120) |
+| `MOSHPIT_BASH_SANDBOX` | Removed setting: moshpit has no Bash sandbox switch. While it is set, with any value, no run starts. Unset it and restart moshpit |
 
 ## First project on GitHub
 
