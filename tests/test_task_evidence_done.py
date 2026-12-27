@@ -1,5 +1,6 @@
 """moshpit_done asks a builder for its report: the refusal, the count, the stuck gate and what is kept."""
 
+import asyncio
 import json
 
 import pytest
@@ -27,13 +28,13 @@ def switch_on(f):
     run_git(f.repo, "commit", "-q", "-am", "ask builders for evidence")
 
 
-ASK = object()  # in a turn of `build`: ask the PO a blocking question
+ASK = object()  # in a turn of `build`: ask a question and do not wait for the answer
 
 
 def build(f, turns, files=None, before=()):
     """One task. Each entry of `turns` is what the builder sends as evidence in that call; the calls of one list
     happen in the same turn. `before` are messages the builder's model sends before its first call."""
-    replies, offered, prompts = [], [], []
+    replies, offered, prompts, asked = [], [], [], []
     turns = list(turns)
 
     async def behavior(client, text):
@@ -52,8 +53,10 @@ def build(f, turns, files=None, before=()):
                 yield m
         if turns:
             for sent in turns.pop(0):
-                if sent is ASK:
-                    await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal")
+                if sent is ASK:  # the question stays open while the turn goes on and ends
+                    asked.append(asyncio.create_task(tools.ask("Which colour?", ["red", "blue"], "red", "legal")))
+                    while not f.sql("SELECT 1 FROM approval WHERE gate IN ('question', 'stuck')"):
+                        await asyncio.sleep(0.01)
                 else:
                     replies.append(await tools.done("implemented", [], None, sent))
         yield text_msg("turn over")
@@ -107,13 +110,14 @@ def test_a_text_only_change_needs_only_the_reason(flow):
 
 def test_the_third_refusal_asks_the_stuck_gate_and_an_allow_lets_the_builder_go_on(flow):
     switch_on(flow)
-    tid, replies, _, prompts = build(flow, [[None, None, None], [{"scenarios": [NOT_RUN]}]])
+    tid, replies, _, prompts = build(flow, [[None, None, None], [None, {"scenarios": [NOT_RUN]}]])
     gate = flow.until(lambda: flow.approvals("stuck"), "stuck gate")[0]
     assert "no evidence after 3 tries" in json.dumps(gate) and flow.task(tid)["status"] == "building"
     assert "End your turn" in replies[2] and "End your turn" not in replies[1]
     flow.ok(flow.decide(gate["id"], note="report not_run and say why"))
     flow.until(lambda: flow.task(tid)["status"] == "review", "review")
     assert "report not_run and say why" in prompts[-1]
+    assert "End your turn" not in replies[3]  # the count started again with the gate
 
 
 def test_a_denied_gate_stops_the_run(flow):
@@ -200,13 +204,11 @@ def test_an_ended_turn_does_not_count_as_a_refusal(flow):
     assert "End your turn" not in replies[1] and flow.approvals("stuck") == []
 
 
-def test_the_gate_waits_while_the_po_owes_the_run_an_answer(flow):
+def test_no_stuck_gate_while_a_question_of_the_run_is_open(flow):
     switch_on(flow)
     build(flow, [[ASK, None, None, None]])
-    flow.until(lambda: flow.sql("SELECT 1 FROM agent WHERE step LIKE 'waiting for the PO%'"), "the turn ended")
-    assert flow.approvals("stuck") == []
-    flow.ok(flow.decide(flow.approvals("question")[0]["id"], "answer", answer="red"))
-    flow.until(lambda: flow.approvals("stuck"), "the gate, after the answer")
+    flow.until(lambda: flow.sql("SELECT 1 FROM agent WHERE role_id = 'backend-dev' AND step = 'idle'"), "the turn ended")
+    assert flow.sql("SELECT 1 FROM approval WHERE gate = 'stuck'") == []
 
 
 def test_the_tool_names_the_three_results(flow):
