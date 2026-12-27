@@ -3075,10 +3075,11 @@ class FlowService:
         if wait:
             raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
         merge.refuse_credentials(p["repo_path"], main_sha, head_sha, t)
+        seen = merge_guard.preview(p["repo_path"], main_sha, head_sha)
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
+                             merged=tuple(c.path.decode(errors="replace") for c in seen.changes),
                              guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t),
                              own_tests=acceptance.own_tests(p, t))
-        seen = merge_guard.preview(p["repo_path"], main_sha, head_sha)
         own = merge_guard.moshpit_paths(seen.changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
             found["blockers"].insert(0, merge_guard.moshpit_paths_message(own))

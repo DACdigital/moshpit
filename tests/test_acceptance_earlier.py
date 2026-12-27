@@ -338,11 +338,12 @@ def test_an_older_earlier_test_brought_back_through_a_second_merge_base_is_refus
     assert test in r.json()["error"]["message"] and not f.approvals("merge")
 
 
-def test_an_item_with_no_scenarios_asks_for_no_command(two_items):
+@pytest.mark.parametrize("change", ["scenarios = '[]'", "test_task_id = NULL"], ids=["no scenarios", "no test task"])
+def test_an_item_that_has_no_tests_to_run_asks_for_no_command(two_items, change):
     f = two_items
     with f.c.app.state.flow.conn() as c:
         set_command(c, "test", "make test")
-        c.execute("UPDATE scenario_set SET scenarios = '[]'")
+        c.execute(f"UPDATE scenario_set SET {change}")
         c.execute("UPDATE task SET status = 'review' WHERE id = 'T-91'")
         assert acceptance.command_wait(c, dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())) is None
         c.rollback()

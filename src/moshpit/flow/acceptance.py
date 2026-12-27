@@ -195,8 +195,9 @@ def items_to_check(conn, pid: str) -> list[str]:
                   key=lambda i: all(t["status"] != "review" for t in open_by_item[i]))
 
 
-# approved items with merged code: theirs are the tests that every later merge check runs
-_MERGED_ITEMS = ("SELECT s.item_id FROM scenario_set s WHERE s.project_id = ? AND s.status = 'approved' AND EXISTS"
+# approved items with scenarios, a test task and merged code: theirs are the tests that every later merge check runs
+_MERGED_ITEMS = ("SELECT s.item_id FROM scenario_set s WHERE s.project_id = ? AND s.status = 'approved' AND"
+                 " s.scenarios != '[]' AND s.test_task_id IS NOT NULL AND EXISTS"
                  " (SELECT 1 FROM task t WHERE t.project_id = s.project_id AND t.item_id = s.item_id AND t.status = 'done'"
                  " AND COALESCE(t.role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent')) ORDER BY s.item_id")
 
@@ -796,8 +797,7 @@ def earlier_items(conn, project: dict, task: dict, main_sha: str, own: dict | No
             continue
         s = get_set(conn, pid, item)
         held = gitsafe.run(project["repo_path"], "ls-tree", main_sha, "--", f"tests/acceptance/{item}", check=True)
-        if not s or not s["scenarios"]:
-            continue
+        assert s  # the query above reads the same table
         if not held.stdout:  # a git that fails raises above: it never reads as "no tests"
             if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND id = ? AND status = 'done'",
                             (pid, s["test_task_id"])).fetchone():
