@@ -13,6 +13,7 @@ from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
 from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, session_import, sources
+from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import PAGE_CSP
@@ -569,14 +570,15 @@ def acceptance_item(pid: str, item: str, request: Request, c: sqlite3.Connection
 
 @router.get("/acceptance/tasks/{tid}")
 def acceptance_task(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, ...item view},
-    where each scenario shows only runs made for this task (not-run when there is none)."""
-    _proj(request, c, pid)
+    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, evidence, ...item
+    view}, where each scenario shows only runs made for this task (not-run when there is none). `evidence` is what the
+    builder said it ran, checked against the run log, or null."""
+    project = _proj(request, c, pid)
     t = tasks.get(c, pid, tid)
     view = acceptance.item_view(c, request.app.state.runs.data_dir, pid, t["item_id"], tid) if t["item_id"] else {
         "item_id": None, "status": "none", "scenarios": [], "uncovered": [], "totals": {"pass": 0, "fail": 0, "not_run": 0}}
     return {"task": {k: t[k] for k in ("id", "title", "status", "role_id", "item_id")},
-            "done_summary": acceptance.done_summary(c, pid, tid), **view}
+            "done_summary": acceptance.done_summary(c, pid, tid), "evidence": task_evidence.view(c, project, t), **view}
 
 
 class Waive(BaseModel):

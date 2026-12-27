@@ -801,6 +801,8 @@ class RunManager:
                 task = self._make_worktree(c, project, task, actor_id)
             before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
+            if self.flow is not None:
+                self.flow.builder_starts(c, project, task_id)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             c.execute("UPDATE agent SET task_id = ? WHERE project_id = ? AND id = ?", (task_id, project_id, agent_id))
             if task["status"] != "review" or role["id"] != "reviewer":  # a review leaves the task with its builder, who gets it back
@@ -4192,5 +4194,10 @@ class _Tools:
             raise PermissionError("only the lead agent's own session can do this")
 
     async def propose_role(self, role: dict) -> str:
-        d = await self.m._ask_gate(self.lv, "role", {"role": role})
-        return "approved" if d.allow else f"rejected: {d.message or 'no reason given'}"
+        self._lead_only()
+        lv = self.lv
+        a = await asyncio.to_thread(self._flow().propose_role, lv.project_id, lv.agent_id, lv.run_id, role)  # git
+        if a["status"] == "approved":
+            return f"{a['id']}: saved. An agent can be created with this role now."
+        return (f"{a['id']} waits for the {a['mode']}. Nothing has changed yet. Go on with your work; the decision comes "
+                "as a message.")
