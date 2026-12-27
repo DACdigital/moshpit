@@ -13,6 +13,7 @@ import OrderView from './screens/OrderView'
 import Roadmap from './screens/Roadmap'
 import Inbox from './screens/Inbox'
 import Questions from './screens/Questions'
+import Chat from './screens/Chat'
 import Discovery from './screens/Discovery'
 import DesignReview from './screens/DesignReview'
 import Runs, { RunView } from './screens/Runs'
@@ -41,6 +42,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/p/:pid/outcomes/:item" element={<Outcomes />} />
             <Route path="/p/:pid/inbox" element={<Inbox />} />
             <Route path="/p/:pid/questions" element={<Questions />} />
+            <Route path="/p/:pid/chat" element={<Chat />} />
             <Route path="/p/:pid/discovery" element={<Discovery />} />
             <Route path="/p/:pid/design" element={<DesignReview />} />
             <Route path="/p/:pid/crew" element={<Crew />} />
