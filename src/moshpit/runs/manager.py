@@ -1914,7 +1914,7 @@ class RunManager:
             e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
             writer = role["id"] == appraisal_writer.ROLE
-            if writer:  # a server its files name is not looked up, so one that is unknown cannot stop the run
+            if writer or e.done_only:  # no server its files name is looked up: none is loaded, and none can stop it
                 setup = {**setup, "mcp_servers": []}
             target = local_target(setup["model"], e.project_id, self.data_dir, role["id"])
             seat = self._seat(c, agent) if not target else Seat(
