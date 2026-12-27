@@ -53,13 +53,21 @@ def _out(repo: Path, *args: str, none_is: int = 0) -> list[str]:
     return [x for x in r.stdout.decode("utf-8", "surrogateescape").split("\0") if x]
 
 
+def _name(repo: Path, *args: str) -> str | None:
+    """The branch of the full ref name git prints, fit to be shown, or None. Full, as git's short form of a name that a
+    tag shares is longer. Read as bytes, as it need not be UTF-8, and only the last line end is cut: `strip` would also
+    cut characters that a name may end with."""
+    r = git_bytes(repo, *args)
+    ref = r.stdout.decode("utf-8", "surrogateescape").removesuffix("\n") if r.returncode == 0 else ""
+    return shown(ref.removeprefix("refs/heads/").removeprefix("refs/remotes/")) or None
+
+
 def read_state(repo: Path | str) -> dict[str, Any]:
     """What a person sees before anything is read. `ahead` and `behind` come from the refs already there (nothing is
     fetched), so `last_fetch` says how old they can be; all three are None when there is nothing to tell them from."""
     repo, commit = _top(repo)
-    branch = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip()
-    upstream = git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False)
-    name = upstream.stdout.strip() if upstream.returncode == 0 else None
+    branch = _name(repo, "symbolic-ref", "-q", "HEAD")
+    name = _name(repo, "rev-parse", "--symbolic-full-name", "@{upstream}")
     ahead = behind = None
     if name:
         counts = git(repo, "rev-list", "--left-right", "--count", f"{commit}...@{{upstream}}").stdout.split()
@@ -72,7 +80,7 @@ def read_state(repo: Path | str) -> dict[str, Any]:
     # --no-optional-locks: a status must not rewrite the index
     entries = _out(repo, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
                    "--untracked-files=normal", "--ignore-submodules=dirty")
-    return {"branch": branch or None, "commit": commit, "upstream": name, "ahead": ahead, "behind": behind,
+    return {"branch": branch, "commit": commit, "upstream": name, "ahead": ahead, "behind": behind,
             "last_fetch": last_fetch, "changed": sorted(shown(e[3:]) for e in entries if not e.startswith("??")),
             "untracked": sorted(shown(e[3:]) for e in entries if e.startswith("??"))}
 
