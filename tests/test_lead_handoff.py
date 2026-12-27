@@ -1131,6 +1131,29 @@ def test_messages_sent_in_the_overlap_reach_the_new_lead_in_order(env, monkeypat
     assert text.index("approve X") < text.index("then Y")
 
 
+def test_a_message_of_the_overlap_keeps_its_ref(env, monkeypatch):
+    """The sender of a message with a ref waits to hear that a lead answered it, whichever lead that is."""
+    crew = Crew(env)
+    gate = gate_second_connect(monkeypatch, env)
+    seen = {}
+
+    def delivered():
+        return [e["chat"] for e in env.events("A-01.2", "system") if e.get("event") == "chat_delivered"]
+
+    async def go():
+        _, task = await open_overlap(env, crew)
+        seen["takes"] = env.mgr.takes_now("demo", "A-01.1")  # no turn runs, but the switch is on its way
+        await env.mgr.send_message("demo", "A-01.1", "x", "chat-1")
+        gate.set()
+        await task
+        await env.until(delivered)
+        seen["delivered"] = delivered()
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen == {"takes": False, "delivered": [["chat-1"]]}
+
+
 def test_a_message_that_arrives_right_before_the_old_run_stops_is_not_lost(env, monkeypatch):
     crew = Crew(env)
     seen = {}
