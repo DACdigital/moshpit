@@ -367,6 +367,9 @@ def test_a_branch_with_an_odd_name_is_fetched_as_it_is(pair, name):
     _commit(origin, "two")
     state = fetched_state(clone)  # known here, and the current one
     assert (state["fetch_problem"], state["behind"]) == (None, 1)
+    _git(origin, "checkout", "-q", "main")
+    _git(origin, "branch", "-D", name)
+    assert fetched_state(clone)["fetch_problem"] == "the current branch's upstream was not fetched"
 
 
 @pytest.mark.parametrize("how", ["through a link", "relative", "through a link, a link to outside"])
