@@ -76,7 +76,7 @@ def _auto_exception(f, flow, tid):
 
 
 def _auto_gate_error(f, flow, tid):
-    def refuse(c, pid, tid):
+    def refuse(c, pid, tid, **kw):
         raise GateError(409, "CHECKS_REQUIRED", LEAK)
 
     flow.request_merge = refuse

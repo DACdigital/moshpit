@@ -8,9 +8,12 @@ import sqlite3
 
 import pytest
 
+from moshpit import stops
 from moshpit.flow import checks, reviewed
 from moshpit.gates import approvals
-from tests.flow_env import make_api
+from moshpit.gates.errors import GateError
+from tests.flow_env import GOOD_ADD, PLAN, commit_in, make_api
+from tests.test_acceptance import RUNNER, S1, S2, approve_all, scenario_gates, writes_tests
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
 from tests.test_approval_round import Round, merge_gates
 
@@ -88,3 +91,108 @@ def test_a_start_asks_for_no_merge_again_that_somebody_has_answered(build_flow, 
     monkeypatch.setattr(checks, "merged_with_main", lambda *a, **kw: {"ok": False, "reason": "error"})
     assert r.f.post(f"/tasks/{r.tid}/merge-request").status_code == 409  # a new request fails: the card keeps its retry
     assert sorted(s for s, _ in merge_gates(r.f)) == ["approved", "withdrawn"]
+
+
+def pause(r):
+    r.f.ok(r.f.post("/build/dispatcher/pause", {"reason": "hold on"}))
+
+
+def resume(r):
+    r.f.ok(r.f.post("/build/dispatcher/resume", {"reason": "go on"}))
+
+
+def kept(r):
+    """Nothing is asked, and the merge request is kept for the end of the hold."""
+    flow = r.f.c.app.state.flow
+    r.f.until(lambda: not flow.background and r.f.sql("SELECT 1 FROM held_step WHERE step = '_auto_merge_request'"),
+              "the kept merge request")
+    assert merge_gates(r.f) == []
+
+
+@pytest.mark.parametrize("hold", ["paused", "task stopped", "killed"])
+def test_a_start_in_a_held_project_asks_for_the_left_merge_after_the_hold(build_flow, hold):  # noqa: F811
+    r = Round(build_flow)  # approved while merges were not asked by themselves: a merge is left to ask
+    flow = r.f.c.app.state.flow
+
+    r.commit("late")  # no check ran on it: the merge request runs the checks first, and only once
+    ran = len(r.actions("ran tests"))
+
+    def work(change):
+        with flow.conn() as c:
+            change(c, "demo", r.tid)
+            c.commit()
+
+    if hold == "paused":
+        pause(r)
+    elif hold == "task stopped":
+        work(stops.stop_work)
+    else:
+        r.f.ok(r.f.c.post("/v1/stop-all"))
+    r.f.c.portal.call(flow._after_boot)
+    kept(r)
+    if hold == "paused":
+        resume(r)
+    elif hold == "task stopped":
+        work(stops.lift_work)
+        flow.replay_held()  # as when a person's run of that work is up
+    else:
+        r.f.post("/lead")  # the person starts the lead: the stop is lifted
+    r.open_gate()
+    r.f.until(lambda: not flow.background, "what the end of the hold started to end")
+    assert len(r.actions("ran tests")) == ran + 1
+
+
+def test_a_review_step_of_an_approved_task_keeps_its_merge_request_in_a_pause(build_flow):  # noqa: F811
+    r = Round(build_flow)
+    flow = r.f.c.app.state.flow
+    pause(r)
+    r.f.c.portal.call(flow._check_and_review, "demo", r.tid)
+    kept(r)
+    resume(r)
+    r.open_gate()
+
+
+def test_a_pause_before_the_checks_of_a_new_commit_keeps_them_from_running(build_flow, monkeypatch):  # noqa: F811
+    r = Round(build_flow)
+    flow = r.f.c.app.state.flow
+    r.commit("late")  # no check ran on it, so the merge request runs the checks first
+    ran = len(r.actions("ran tests"))
+
+    async def pause_and_say_no_run_is_left(pid, tid):
+        flow.dispatcher.pause(pid, "human", "hold on")
+        return False
+    monkeypatch.setattr(flow, "_run_left", pause_and_say_no_run_is_left)
+
+    with pytest.raises(GateError) as refusal:
+        r.f.c.portal.call(flow._auto_merge_request, "demo", r.tid)
+    assert refusal.value.code == stops.HELD
+    assert len(r.actions("ran tests")) == ran and merge_gates(r.f) == []
+
+
+def test_the_pass_that_asks_for_approved_tests_keeps_its_request_in_a_pause(build_api, repo):
+    client, f = build_api(acceptance=True, acceptance_command="python3 fake_accept.py {item} {results} {evidence}")
+    with client:
+        commit_in(repo, {"fake_accept.py": RUNNER, "add.py": GOOD_ADD}, "runner")
+        flow = f.c.app.state.flow
+        flow.auto_merge_request = False  # the approved tests wait for the pass
+
+        async def po(client, text, tools):
+            await tools.scenarios_write("R-1", [S1, S2], None)
+        f.script.on.update({"po-agent": po, "reviewer": approve_all, "test-agent": writes_tests({"S1": "pass", "S2": "pass"})})
+        f.plan_and_approve_specs(PLAN)
+        f.ok(f.decide(f.until(lambda: scenario_gates(f), "the scenarios gate")[0]["id"]))
+        f.ok(f.post("/tasks/T-2/assign"), 201)
+        f.wait_task("T-2", "review")
+        f.until(lambda: f.get("/tasks/T-2/checks").json()["reviews"] and not flow.background, "the review of the tests")
+
+        flow.auto_merge_request = True
+        f.ok(f.post("/build/dispatcher/pause", {"reason": "hold on"}))
+        with flow.conn() as c:  # the code of the item is merged: the approved tests may merge now
+            c.execute("UPDATE task SET status = 'done' WHERE id = 'T-1'")
+            c.commit()
+        f.c.portal.call(flow.acceptance_step, "demo")
+        f.until(lambda: not flow.background and f.sql("SELECT 1 FROM held_step WHERE step = '_auto_merge_request'"),
+                "the kept merge request")
+        assert not f.approvals("merge")
+        f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+        f.until(lambda: [a["task_id"] for a in f.approvals("merge")] == ["T-2"], "the merge gate of the tests")
