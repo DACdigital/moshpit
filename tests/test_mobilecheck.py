@@ -581,6 +581,20 @@ def test_the_start_wait_gives_up_only_after_its_seconds_of_awake_time(monkeypatc
     assert clock.mono >= mobilecheck.START_WAIT_S  # the budget was spent in full: one retry after a night is not it
 
 
+def test_the_stop_grace_still_has_its_seconds_after_the_computer_slept(monkeypatch, tmp_path):
+    """The computer slept in the middle of the grace after the SIGTERM: after the wake the app still has its whole
+    grace of awake time to end itself before the SIGKILL."""
+    import subprocess
+    clock = SleepyClock()
+    monkeypatch.setattr(mobilecheck, "time", clock)
+    ready = tmp_path / "ignoring-sigterm"
+    code = f"import signal,time,pathlib;signal.signal(signal.SIGTERM, signal.SIG_IGN);pathlib.Path('{ready}').touch();time.sleep(60)"
+    proc = subprocess.Popen(f"python3 -c \"{code}\"", shell=True, start_new_session=True)
+    until(ready.exists, "the server ignores SIGTERM")
+    mobilecheck._stop(proc)
+    assert clock.mono >= mobilecheck.STOP_GRACE_S  # the grace was spent in full: a night inside it is not awake time
+
+
 def test_an_app_that_does_not_start_fails_the_merge_check(build_flow, monkeypatch, real_home):
     f = build_flow
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/bin/true")
