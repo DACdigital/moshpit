@@ -237,7 +237,7 @@ def test_the_persons_include_for_this_folder_applies(pair, tmp_path, monkeypatch
 # A server that lies about its branch names: the real upload-pack, with hostile lines added to what it offers.
 _HOSTILE = '''#!/usr/bin/env python3
 import os, subprocess, sys, threading
-env = {k: v for k, v in os.environ.items() if k != "GIT_PROTOCOL"}
+env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 p = subprocess.Popen(["git", "upload-pack", ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 out, sha = sys.stdout.buffer, None
 while (size := p.stdout.read(4)) != b"0000":
@@ -286,6 +286,7 @@ def test_a_branch_name_of_the_remote_cannot_leave_its_tracking_folder(pair, tmp_
     after = _refs(clone)
     changed = {r for r in {*before, *after} if before.get(r) != after.get(r)}
     assert all(r.startswith("refs/remotes/origin/") for r in changed), changed
+    assert after["refs/remotes/origin/main"] == _git(origin, "rev-parse", "main")  # the fetch itself worked
     assert (clone / ".git" / "config").read_bytes() == kept
     assert not list((clone / ".git").rglob("evil*"))
 
@@ -338,3 +339,206 @@ def test_the_persons_url_settings_cannot_turn_an_address_into_another_protocol(p
     _git(clone, "config", "remote.origin.url", "https://example.invalid/r")
     state = fetched_state(clone)
     assert state["fetch_problem"] is not None and state["behind"] == 0
+
+
+# ---- a remote played by a script that stands in for the person's ssh
+
+_ADDRESS = "git@example.invalid:o/r.git"
+# the script is a child of the fetch: what it runs on the two repositories must not inherit the fetch's git env
+_UNSET = "unset GIT_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES\n"
+
+
+def _through_ssh(clone, tmp_path, monkeypatch, script, config=""):
+    server = tmp_path / "fake-ssh"
+    server.write_text(script)
+    server.chmod(0o755)
+    own = tmp_path / "global"
+    own.write_text(f"[core]\n\tsshCommand = {server}\n[ssh]\n\tvariant = simple\n{config}")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(own))
+    _git(clone, "config", "remote.origin.url", _ADDRESS)
+
+
+@pytest.mark.parametrize("name", ["a\u2028b", "c\u0085d", "x\u2028", os.fsdecode(b"caf\xe9")])
+def test_a_branch_with_an_odd_name_is_fetched_as_it_is(pair, name):
+    origin, clone = pair
+    _git(origin, "checkout", "-q", "-b", name)
+    assert fetched_state(clone)["fetch_problem"] is None  # new here
+    _git(clone, "checkout", "-q", "-b", name, "--track", f"origin/{name}")
+    _commit(origin, "two")
+    state = fetched_state(clone)  # known here, and the current one
+    assert (state["fetch_problem"], state["behind"]) == (None, 1)
+
+
+@pytest.mark.parametrize("how", ["through a link", "relative", "through a link, a link to outside"])
+def test_the_include_of_a_project_file_is_dropped_however_the_project_is_named(pair, tmp_path, monkeypatch, how):
+    _, clone = pair
+    link = tmp_path / "lnk"
+    link.symlink_to(clone)
+    program, marker = _marker(tmp_path)
+    settings = f"[core]\n\tsshCommand = {program}\n"
+    included = clone / "settings"
+    if "outside" in how:
+        (tmp_path / "outside").write_text(settings)
+        included.symlink_to(tmp_path / "outside")
+        included = link / "settings"
+    else:
+        included.write_text(settings)
+    _, own_marker = _marker(tmp_path, "own-ssh")
+    config = tmp_path / "global"
+    config.write_text(f"[core]\n\tsshCommand = {tmp_path / 'own-ssh.sh'}\n[include]\n\tpath = {included}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    _git(clone, "config", "remote.origin.url", _ADDRESS)
+    monkeypatch.chdir(tmp_path)
+    state = fetched_state("clone" if how == "relative" else link)
+    assert own_marker.exists() and not marker.exists()
+    assert state["fetch_problem"] == "the remote could not be reached, or it refused the sign-in"
+
+
+def test_what_the_persons_ssh_and_sign_in_get(pair, tmp_path, monkeypatch):
+    _, clone = pair
+    seen = tmp_path / "seen"
+    script = (f"#!/bin/sh\n{{ git config --type=bool --get http.sslVerify\n git config --get-all credential.helper\n"
+              f" git config --get fetch.fsckObjects\n git config --get transfer.fsckObjects\n"
+              f' echo "ask=$GIT_ASKPASS$SSH_ASKPASS format=$GIT_DEFAULT_REF_FORMAT"\n }} > {seen}\nexit 1\n')
+    for name in ("GIT_ASKPASS", "SSH_ASKPASS"):
+        monkeypatch.setenv(name, "/bin/false")  # it would open a window for a host the repository names
+    monkeypatch.setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
+    _through_ssh(clone, tmp_path, monkeypatch, script,
+                 "[http]\n\tsslVerify\n[credential]\n\thelper = one\n\thelper =\n\thelper = two\n"
+                 "[fetch]\n\tfsckObjects = true\n[transfer]\n\tfsckObjects\n")
+    fetched_state(clone)
+    lines = seen.read_text().splitlines()
+    assert lines[0] == "true"  # a key with no value means true
+    assert lines[1:4] == ["one", "", "two"]  # a written empty value resets the list
+    assert lines[4:] == ["true", "true", "ask= format="]
+
+
+def test_a_tracking_ref_that_somebody_moved_meanwhile_keeps_their_value(pair, tmp_path, monkeypatch):
+    origin, clone = pair
+    _commit(origin, "two")
+    theirs = _git(clone, "commit-tree", "-m", "theirs", "HEAD^{tree}")
+    _through_ssh(clone, tmp_path, monkeypatch, f"#!/bin/sh\n{_UNSET}"
+                 f"git -C {clone} update-ref refs/remotes/origin/main {theirs}\nexec git upload-pack {origin}\n")
+    state = fetched_state(clone)
+    assert state["fetch_problem"] == "1 remote branch could not be updated here"
+    assert _git(clone, "rev-parse", "refs/remotes/origin/main") == theirs
+
+
+@pytest.mark.parametrize("link, to", [("refs/remotes/origin", "../heads"), ("refs/remotes/origin/feature", "../../heads"),
+                                      ("logs/refs/remotes/origin", "../heads"), ("refs/remotes", "heads")])
+def test_a_linked_folder_of_the_tracking_refs_is_not_written_through(pair, link, to):
+    origin, clone = pair
+    _git(origin, "branch", "feature/main")
+    assert fetched_state(clone)["fetch_problem"] is None
+    _git(clone, "pack-refs", "--all")
+    path = clone / ".git" / link
+    shutil.rmtree(path, ignore_errors=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(to)
+    for branch in ("main", "feature/main"):
+        _git(origin, "checkout", "-q", branch)
+        _commit(origin, f"on-{branch.replace('/', '-')}")
+    before = (_git(clone, "rev-parse", "refs/heads/main"), _git(clone, "reflog", "show", "refs/heads/main"))
+    state = fetched_state(clone)
+    assert "could not be updated here" in state["fetch_problem"] and state["last_fetch"] is None
+    assert (_git(clone, "rev-parse", "refs/heads/main"), _git(clone, "reflog", "show", "refs/heads/main")) == before
+    assert _git(clone, "for-each-ref", "--format=%(refname)", "refs/heads") == "refs/heads/main"
+
+
+@pytest.mark.parametrize("why", ["the refspec maps elsewhere", "the branch is gone from the remote"])
+def test_numbers_are_not_called_fresh_when_the_upstream_was_not_fetched(pair, why):
+    origin, clone = pair
+    if "refspec" in why:
+        _git(clone, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/up/*")
+        _git(clone, "update-ref", "refs/remotes/up/main", "HEAD")
+        _commit(origin, "two")
+        _git(origin, "branch", "new")
+    else:
+        _git(origin, "checkout", "-q", "-b", "other")
+        _git(origin, "branch", "-D", "main")
+    state = fetched_state(clone)
+    assert state["fetch_problem"] == "the current branch's upstream was not fetched"
+    assert state["last_fetch"] is None
+    assert "refs/remotes/origin/new" not in _refs(clone)
+
+
+def test_a_single_branch_clone_gets_only_what_it_tracks(pair, tmp_path):
+    origin, _ = pair
+    single = tmp_path / "single"
+    subprocess.run(["git", "clone", "-q", "--single-branch", f"file://{origin}", str(single)], check=True)
+    _git(origin, "checkout", "-q", "-b", "secret")
+    _commit(origin, "secret")
+    secret = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "checkout", "-q", "main")
+    _commit(origin, "two")
+    state = fetched_state(single)
+    assert (state["fetch_problem"], state["behind"]) == (None, 1)
+    assert set(_refs(single, "refs/remotes")) == {"refs/remotes/origin/HEAD", "refs/remotes/origin/main"}
+    assert subprocess.run(["git", "-C", str(single), "cat-file", "-e", secret], capture_output=True).returncode != 0
+
+
+def _counting_git(tmp_path, monkeypatch, before=""):
+    """A `git` first on PATH that notes each start, then does what `before` says, then is git."""
+    log, folder = tmp_path / "starts", tmp_path / "bin"
+    folder.mkdir()
+    (folder / "git").write_text(f'#!/bin/sh\necho x >> {log}\n{before}exec {shutil.which("git")} "$@"\n')
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return log
+
+
+def test_the_number_of_git_processes_does_not_grow_with_the_number_of_branches(pair, tmp_path, monkeypatch):
+    origin, clone = pair
+    log = _counting_git(tmp_path, monkeypatch)
+    starts = []
+    for count in (2, 30):
+        for n in range(count):
+            _git(origin, "branch", f"new-{count}-{n}")
+        log.write_text("")
+        assert fetched_state(clone)["fetch_problem"] is None
+        starts.append(len(log.read_text().splitlines()))
+    assert starts[0] == starts[1]
+
+
+def test_updating_the_refs_one_by_one_has_one_time_limit(pair, tmp_path, monkeypatch):
+    origin, clone = pair
+    _git(origin, "branch", "-D", "gone")
+    _git(origin, "branch", "gone/deeper")  # makes the single transaction fail
+    for n in range(12):
+        _git(origin, "branch", f"new-{n}")
+    _counting_git(tmp_path, monkeypatch, 'case "$*" in *update-ref*) sleep 0.4;; esac\n')
+    state = fetched_state(clone, timeout=1)
+    assert state["fetch_problem"].endswith("could not be updated here")
+    assert len(_refs(clone, "refs/remotes/origin")) < 10
+
+
+# the real upload-pack, which stops after the start of the pack
+_STALLING = '''#!/usr/bin/env python3
+import os, subprocess, sys, threading, time
+env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+p = subprocess.Popen(["git", "upload-pack", ORIGIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+def feed():
+    while data := os.read(0, 65536):
+        p.stdin.write(data)
+        p.stdin.flush()
+threading.Thread(target=feed, daemon=True).start()
+sent = 0
+while data := p.stdout.read1(65536):
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    sent += len(data)
+    if sent > 300_000:
+        time.sleep(60)
+'''
+
+
+def test_a_fetch_that_is_stopped_leaves_nothing_in_the_project(pair, tmp_path, monkeypatch):
+    origin, clone = pair
+    (origin / "big").write_bytes(os.urandom(3_000_000))
+    _git(origin, "add", "big")
+    _git(origin, "commit", "-qm", "big")
+    _through_ssh(clone, tmp_path, monkeypatch, _STALLING.replace("ORIGIN", repr(str(origin))))
+    objects = clone / ".git" / "objects"
+    before = sorted(str(p) for p in objects.rglob("*"))
+    assert fetched_state(clone, timeout=3)["fetch_problem"] == "the fetch took more than 3 seconds"
+    assert sorted(str(p) for p in objects.rglob("*")) == before

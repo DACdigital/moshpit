@@ -228,3 +228,14 @@ def test_a_git_command_that_fails_is_an_error_and_not_an_empty_answer(tmp_path):
     with pytest.raises(GateError) as e:
         read_state(repo)
     assert (e.value.code, e.value.message) == ("GIT_FAILED", "git status failed")
+
+
+@pytest.mark.parametrize("name", [os.fsdecode(b"caf\xe9"), "a\u2028", "b\u0085c"])
+def test_state_reads_a_branch_and_an_upstream_with_an_odd_name(tmp_path, name):
+    repo = _repo(tmp_path / "r", {"a": "1\n"})
+    shown = name.encode("unicode_escape").decode() if name.isprintable() is False else name
+    _git(repo, "checkout", "-q", "-b", name)
+    state = read_state(repo)
+    assert (state["branch"], state["upstream"]) == (shown, None)
+    _git(repo, "checkout", "-q", "-b", "mine", "--track", name)
+    assert read_state(repo)["upstream"] == shown
