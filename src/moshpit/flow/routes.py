@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+from dataclasses import asdict
 from typing import BinaryIO, Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -11,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, session_import, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
@@ -155,6 +156,17 @@ def override_decision(pid: str, did: str, body: Override, request: Request, c: s
     """The PO replaces an answer; the old one stays in the file, marked replaced."""
     _proj(request, c, pid)
     return _flow(request).override_decision(c, pid, did, body.answer, body.note)
+
+
+@router.get("/discovery/sessions")
+def list_sessions(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """The person's Claude Code sessions of this project that can be imported: metadata only, never content.
+    Errors: FOREIGN_HOST, FOREIGN_ORIGIN (the request does not come from moshpit's own page)."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    p = _proj(request, c, pid)
+    return {"items": [asdict(s) for s in session_import.listed_sessions(c, p)]}
 
 
 @router.get("/discovery/sources")
@@ -389,7 +401,11 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
-        return await flow.start_planning(pid, note=body.note if body else None)
+        run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
+        with flow.conn() as c:
+            autopilot.clear(c, pid, "planning")  # a person took the step again
+            c.commit()
+        return run
 
 
 @router.put("/roadmap/{kind}/{target}/after")
@@ -422,6 +438,13 @@ def get_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = C
     if not row:
         raise GateError(404, "SPEC_NOT_FOUND", f"no spec for item '{item_id}'")
     return dict(row)
+
+
+@router.post("/specs/{item_id}/ask", status_code=201, dependencies=PERSON)
+def ask_for_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """Put a draft spec that blocks tasks, with no approval open for it, on the Spec review page."""
+    _proj(request, c, pid)
+    return plan.ask_for_draft(c, _flow(request).bus, pid, item_id, request.app.state.actor, request.app.state.runs)
 
 
 @router.post("/build/dispatch", dependencies=PERSON)

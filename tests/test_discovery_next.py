@@ -459,6 +459,8 @@ class FakeMgr:
     def active_task_ids(self, pid):
         return set()  # Discovery runs belong to no task
 
+    def busy_agents(self, pid):
+        return {aid for p, aid in self.live if p == pid}
     def stale_agents(self, c, pid):
         return set()  # every run it holds is live
 

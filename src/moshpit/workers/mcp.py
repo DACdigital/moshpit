@@ -9,6 +9,8 @@ from typing import Any, Protocol
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from moshpit import appraisal_writer
+from moshpit.flow.evidence import EXAMPLE as EVIDENCE_EXAMPLE
+from moshpit.flow.evidence import RESULTS
 from moshpit.flow.team_findings import EXAMPLE
 from moshpit.gates.routing import KINDS_TEXT
 from moshpit.privacy import agent_error
@@ -67,7 +69,10 @@ class RunTools(Protocol):
     async def handoff(self, note: str) -> str: ...
     @property
     def team_findings(self) -> bool: ...  # moshpit_done takes findings
-    async def done(self, summary: str, commits: list[str], findings: object = None) -> str: ...
+    @property
+    def task_evidence(self) -> bool: ...  # moshpit_done takes, and needs, a report of what ran
+    async def done(self, summary: str, commits: list[str], findings: object = None,
+                   evidence: object = None) -> str: ...
     @property
     def lead_findings(self) -> bool: ...  # the lead's team finding tools are offered
     async def findings_list(self) -> str: ...
@@ -190,9 +195,23 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
         done_args["findings"] = {"description": "The team notes, as a list.",
                                  "anyOf": [{"type": "array", "items": entry}, {}]}
 
+    if getattr(tools, "task_evidence", False):
+        done_text += (" evidence is required: 2 or 3 scenarios you ran, one of them an error or edge case, each with "
+                      f"the command as you typed it. The form: evidence={EVIDENCE_EXAMPLE}. A scenario you could not "
+                      'run is not_run with the reason in note. For a change to text files only: '
+                      'evidence={"no_runtime_change": "why"}.')
+        said = {"type": "string"}
+        result = {"type": "string", "enum": list(RESULTS)}
+        scenario = {"type": "object", "properties": {"title": said, "command": said, "result": result, "note": said}}
+        form = {"type": "object", "properties": {"scenarios": {"type": "array", "items": scenario},
+                                                 "no_runtime_change": said}}
+        # the empty alternative: moshpit's own refusal says what is missing and counts it
+        done_args["evidence"] = {"description": "What you ran to show that it works.", "anyOf": [form, {}]}
+
     @tool("moshpit_done", done_text, {"type": "object", "properties": done_args, "required": ["summary"]})
     async def done(args):
-        return await guarded(tools.done, args["summary"], args.get("commits") or [], args.get("findings"))
+        return await guarded(tools.done, args["summary"], args.get("commits") or [], args.get("findings"),
+                             args.get("evidence"))
 
     @tool("moshpit_ask_po",
           "Ask the product owner (PO) a business question: what to build, which behaviour, what to cut, what a "
