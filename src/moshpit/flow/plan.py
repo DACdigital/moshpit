@@ -163,9 +163,9 @@ def _check_cover(iid: str, spec: str, item_tasks: list[dict]) -> None:
                         "criterion must be in the covers of exactly one task (like covers: \"1-3\")")
 
 
-def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str]) -> None:
+def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str], stored: dict[str, set[str]]) -> None:
     """`kept` items are not written again, so only their ids and `after` are read. The limit counts the items of
-    unfinished milestones."""
+    unfinished milestones. `stored` is what each item waits for now."""
     ms = plan.get("milestones")
     if not isinstance(ms, list) or not ms:
         raise GateError(422, "BAD_PLAN", "plan.milestones must be a non-empty list")
@@ -214,8 +214,9 @@ def _check(plan: dict, roles: dict[str, str], kept: set[str], closed: set[str]) 
         _check_after(m.get("after"), seen_i, own, f"milestone {m['id']}")
         for it in m.get("items") or []:
             _check_after(it.get("after"), seen_i, {str(it["id"])}, f"item {it['id']}")
-    direct = _direct_waits(ms)  # a loop made only of kept items is from before: it must not block every later plan
-    _refuse_loop(direct, [(i, x) for i, waits in direct.items() if i not in kept for x in sorted(waits)])
+    direct = _direct_waits(ms)  # a loop stored already, among kept items only, must not block every later plan
+    _refuse_loop(direct, [(i, x) for i, waits in direct.items() for x in sorted(waits)
+                          if i not in kept or x not in stored.get(i, ())])
     _check_owners(ms, kept)
 
 
@@ -257,6 +258,14 @@ def _refuse_loop(direct: dict[str, set[str]], links: list[tuple[str, str]]) -> N
             path = [item, *reversed(path[1:]), item]
             raise GateError(422, "AFTER_LOOP", f"after would make a loop: {path[0]} waits for "
                             f"{', which waits for '.join(path[1:])}. None of them could ever start: remove one of these links")
+
+
+def _stored_waits(conn: sqlite3.Connection, pid: str) -> dict[str, set[str]]:
+    return _direct_waits([
+        {"after": json.loads(m["after_items"] or "[]"), "items": [
+            {"id": i["id"], "after": json.loads(i["after_items"] or "[]")} for i in conn.execute(
+                "SELECT id, after_items FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, m["id"]))]}
+        for m in conn.execute("SELECT id, after_items FROM milestone WHERE project_id = ?", (pid,)).fetchall()])
 
 
 def _waits_for(ms: list[dict]) -> dict[str, set[str]]:
@@ -370,7 +379,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
              if r["status"] == "active"}
     db.begin_write(conn)  # from here the checks, the cancels and the writes are one step (then REPO_LOCK, in restoring)
     plan, kept, closed = plan_scope.merge(conn, pid, plan, scope, item_done=item_done, norm=_norm)
-    _check(plan, roles, kept, closed)
+    _check(plan, roles, kept, closed, _stored_waits(conn, pid))
     phase = conn.execute("SELECT current_phase FROM project WHERE id = ?", (pid,)).fetchone()[0]
     if phase != "build":  # a design approval a person reversed: the plan would be for a design they refused
         raise GateError(409, "WRONG_PHASE", f"the project is in phase '{phase}', not 'build': the plan is not written")
