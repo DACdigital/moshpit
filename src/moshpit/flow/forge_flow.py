@@ -106,11 +106,28 @@ def _wanted(conn: sqlite3.Connection, project: dict, *, if_autonomous: bool = Fa
     return forge_config.forge_mode(conn, project)
 
 
-def gets_pr(conn: sqlite3.Connection, project: dict) -> bool:
-    """A task that is built now should get a pull request. Also with a forge section that is wrong or not approved:
-    somebody wants one, so its work does not take another way."""
-    mode = _wanted(conn, project)
-    return mode is not None and mode.code != "absent"
+def gets_pr(conn: sqlite3.Connection, project: dict) -> bool | None:
+    """Should a task of this project get a pull request now? False only when the settings clearly say no: supervised, no
+    forge section, nothing to push to or not to GitHub, or the push switched off. None when nobody can tell: the file or
+    the push section is wrong. True also with a forge section that is wrong or not approved: somebody wants one."""
+    pid = project["id"]
+    row = conn.execute("SELECT autonomy FROM project WHERE id = ?", (pid,)).fetchone()
+    if row is None or row["autonomy"] == "supervised":
+        return False if row else None
+    try:
+        entry = config.project_strict(config.data_dir_of(conn), pid) or {}
+    except config.ConfigError:
+        return None
+    push = entry.get("push")
+    if entry.get("forge") is None or push is None:
+        return False
+    if not isinstance(push, dict):
+        return None
+    remote = push.get("remote")
+    parts = forge_config.split_remote(str(remote)) if remote else None
+    if not remote or parts and parts[0] != "github.com" or push.get("task_branches") is False:
+        return False
+    return True if _wanted(conn, project) is not None else None
 
 
 def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,

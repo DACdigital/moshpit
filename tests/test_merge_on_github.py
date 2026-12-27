@@ -3,6 +3,7 @@ and a reopened one is used again. `gh`, the agents and the ssh in front of the s
 
 import pytest
 
+from moshpit import stops
 from moshpit.flow import forge_flow
 from tests.flow_env import noop
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
@@ -84,6 +85,20 @@ def test_a_builder_that_starts_again_takes_it_back_to_draft(app, on):  # noqa: F
     assert undone(app.gh) == on and app.gh.prs[0]["draft"] is on
 
 
+@needs_sandbox
+def test_a_stop_during_the_way_back_to_draft_is_quiet(app, caplog):  # noqa: F811
+    app.flow.merge_on_github = True
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.idle()
+    with app.flow.conn() as c:
+        c.execute("UPDATE task SET status = 'building'")
+        stops.stop_work(c, "demo", tid)
+        c.commit()
+    app.f.c.portal.call(app.flow.draft_again, "demo", tid)
+    assert undone(app.gh) == 0 and app.state(tid) == "pr_open"
+
+
 # ---------------------------------------------------------------- how a task merges
 
 
@@ -93,6 +108,11 @@ GETS_A_PR = {
     "no token file": (lambda p: configure(p.data, "p", p.key, forge={**FORGE, "token": "other"}), True),
     "no forge section": (lambda p: configure(p.data, "p", p.key, forge=None), False),
     **{k: (OFF[k], False) for k in ("supervised", "push switched off", "gitlab")},
+    "no remote": (lambda p: configure(p.data, "p", p.key, remote=""), False),
+    "a misspelled key in push": (lambda p: configure(p.data, "p", p.key, task_branchs=True), None),
+    "task_branches is not a yes or no": (lambda p: configure(p.data, "p", p.key, task_branches="yes"), None),
+    "branches that keep task branches in": (lambda p: configure(p.data, "p", p.key, branches=["main"]), None),
+    "a file nobody can read": (lambda p: (p.data / "integrations.yaml").write_text("p: [\n"), None),
 }
 
 
@@ -115,9 +135,11 @@ def recorded(app, tid):  # noqa: F811
     return app.f.sql("SELECT merges_on_github FROM task WHERE id = ?", tid)[0]["merges_on_github"]
 
 
+SUPERVISED = "UPDATE project SET autonomy = 'supervised'"  # now the settings ask for no pull request
 ONE_SIGN = {
-    "recorded at build start": "UPDATE task SET pr_number = NULL",
-    "it has a pull request": "UPDATE task SET merges_on_github = 0",
+    "recorded at build start": (SUPERVISED, "UPDATE task SET pr_number = NULL"),
+    "it has a pull request": (SUPERVISED, "UPDATE task SET merges_on_github = 0"),
+    "the settings ask for one now": ("UPDATE task SET pr_number = NULL, merges_on_github = 0",),
 }
 
 
@@ -127,15 +149,30 @@ def test_such_a_task_is_not_merged_here(app, leave):  # noqa: F811
     tid, gate_id = approved_at_the_gate(app, on=True)
     assert recorded(app, tid) == 1
     with app.flow.conn() as c:
-        c.execute(leave)
+        for change in leave:
+            c.execute(change)
         c.commit()
+    not_merged(app, tid, gate_id, "MERGES_ON_GITHUB")
+
+
+@needs_sandbox
+def test_settings_nobody_can_read_merge_nothing_here(app):  # noqa: F811
+    tid, gate_id = approved_at_the_gate(app, on=True)
+    with app.flow.conn() as c:
+        c.execute("UPDATE task SET pr_number = NULL, merges_on_github = 0")
+        c.commit()
+    configure(app.data, "demo", app.key, task_branchs=True)
+    not_merged(app, tid, gate_id, "MERGES_ON_GITHUB")
+
+
+def not_merged(app, tid, gate_id, code):  # noqa: F811
     main = app.f.git("rev-parse", "main")
     app.f.decide(gate_id)
     app.idle()
     assert app.f.task(tid)["status"] == "review" and app.f.git("rev-parse", "main") == main
     [row] = app.f.sql("SELECT json_extract(detail, '$.code') AS code FROM audit_event WHERE object_id = ?"
                       " AND json_extract(detail, '$.step') = 'merge'", gate_id)
-    assert row["code"] == "MERGES_ON_GITHUB"
+    assert row["code"] == code
 
 
 @needs_sandbox
