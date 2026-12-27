@@ -307,8 +307,11 @@ def test_a_link_to_a_branch_that_does_not_exist_makes_no_branch(pair):
     assert "refs/heads/made-by-a-link" not in _refs(clone)
 
 
-def test_a_remote_that_does_not_answer_does_not_hold_the_reading_up(pair, tmp_path, monkeypatch):
+@pytest.mark.parametrize("narrowed", [False, True])  # a narrowed clone lists the remote before it fetches
+def test_a_remote_that_does_not_answer_does_not_hold_the_reading_up(pair, tmp_path, monkeypatch, narrowed):
     _, clone = pair
+    if narrowed:
+        _git(clone, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
     silent = tmp_path / "silent-ssh"
     silent.write_text("#!/bin/sh\nexec sleep 30\n")
     silent.chmod(0o755)

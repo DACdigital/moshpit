@@ -71,10 +71,8 @@ class _Limit:
 
 def _run(argv: list[str], env: Mapping[str, str], cwd: Path, limit: _Limit | None = None) -> str:
     """`limit`: for a step that waits for the remote. A local step has the default time of its own."""
-    limit_s = limit.left() if limit else TIMEOUT_S
-    if limit and limit_s <= 0:
-        raise limit.over()
-    r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=limit_s, max_output=MAX_OUTPUT, encoding="latin-1")
+    r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=limit.left() if limit else TIMEOUT_S,
+                               max_output=MAX_OUTPUT, encoding="latin-1")
     if r.limit == "timeout":
         raise (limit or _Limit(TIMEOUT_S)).over()
     if r.returncode != 0:
