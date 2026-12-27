@@ -266,3 +266,12 @@ def test_a_scenario_red_on_main_stops_the_task_and_the_lead_is_told(two_items): 
     f.wait_task("T-1", "stuck")
     said = f.until(lambda: [t for t in told if "T-1 is stuck" in t], "the lead to be told")
     assert "R-0 S1" in said[0]
+
+
+def test_a_tree_that_git_cannot_give_back_is_an_error_not_a_pass(repo, tmp_path):
+    commit_in(repo, {"mode": "ok\n", "run.sh": RUNS}, "main")
+    spec = {"item": "R-0", "pid": "demo", "scenarios": [{"id": "S1"}], "command": ["sh", "run.sh", "{results}"]}
+    got = earlier.run({"repo_path": str(repo)}, [spec], repo, tmp_path / "data",
+                      lambda *args, cwd=None: gitsafe.run(str(repo), "rev-parse", "--verify", "no-such-commit", cwd=cwd),
+                      alone="HEAD", main="HEAD", task_id="T-1", timeout=3, limit=60)
+    assert set(got) == {"error"} and got["error"]
