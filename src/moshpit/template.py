@@ -54,6 +54,9 @@ def head_commit(repo: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+NOT_COMMITTED = (".moshpit/ was written but not committed; commit it yourself, "
+                 "or remove .moshpit/ and run init again")
+DETACHED = "no branch is checked out (detached HEAD); check out a branch, then try again"
 NO_BRANCH = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
 _BRANCH_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
 
@@ -77,12 +80,23 @@ def init_branch(repo: Path) -> str:
 
 def register_branch(repo: Path) -> str:
     """`init_branch` for the API and MCP, which also take a repository with no commit yet: there it is the branch HEAD
-    names, and the definition becomes its first commit."""
+    names, and the definition becomes its first commit. A detached HEAD is refused, also with a `main` branch: the
+    definition would be committed on no branch."""
+    r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+    if r.returncode != 0:
+        raise NoBranch(DETACHED)
     if head_commit(repo) is not None:
         return init_branch(repo)
-    name = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.strip()
+    name = r.stdout.strip()
     check_branch_name(repo, name)
     return name
+
+
+def check_committed(repo: Path) -> None:
+    """Raise CommitFailed for a `.moshpit/` of which the last commit holds no project.yaml: a commit that failed leaves
+    it so, and it is not registered."""
+    if not git(repo, "ls-tree", "--name-only", "HEAD", "--", ".moshpit/project.yaml", check=False).stdout.strip():
+        raise CommitFailed(NOT_COMMITTED)
 
 
 def check_branch_name(repo: Path, name: str) -> None:
@@ -246,6 +260,5 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
             msg = "Add moshpit project definition"
             git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", *ours)
         except subprocess.CalledProcessError:
-            raise CommitFailed(".moshpit/ was written but not committed; commit it yourself, "
-                               "or remove .moshpit/ and run init again") from None
+            raise CommitFailed(NOT_COMMITTED) from None
     return pid

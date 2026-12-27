@@ -12,7 +12,7 @@ from moshpit.gates.errors import GateError
 from moshpit.loader import LoadError
 from moshpit.pathguard import FsError, check_dir
 from moshpit.sync import ProjectExists, sync_project
-from moshpit.template import CommitFailed, NoBranch, TemplateError, init_branch, write_template
+from moshpit.template import CommitFailed, NoBranch, TemplateError, check_committed, init_branch, write_template
 
 if TYPE_CHECKING:
     from moshpit.mirror_setup import Outcome
@@ -279,6 +279,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {e}", file=sys.stderr)
                 return 1
             wrote = True
+        else:
+            try:
+                check_committed(repo)
+            except CommitFailed as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
         db.init_db(path)
         conn = db.connect(path)
         pid = sync_project(conn, repo)
