@@ -9,7 +9,7 @@ import sqlite3
 from pathlib import Path
 
 from moshpit import audit, db, stops
-from moshpit.flow import autopilot
+from moshpit.flow import autopilot, lead_chat
 from moshpit.gates import routing
 from moshpit.marks import PERSON_MARK, unmark
 
@@ -33,6 +33,7 @@ TASK_LIMIT = 30
 AUDIT_LIMIT = 15
 DECISION_LIMIT = 5
 SAID_LIMIT = 800  # characters of one text of the person in the digest; the first Discovery message gets NOTE_LIMIT
+CHAT_LIMIT = 10  # newest messages of the chat with the person that the digest shows
 DECIDED_LIMIT = 8  # decisions of the person the lead is shown
 PAYLOAD_LIMIT = 400
 DESIGN_LIST_LIMIT = 20  # screens or comments of a design gate listed before "and N more"
@@ -111,9 +112,21 @@ def _decided(conn, pid: str) -> tuple[list[str], int]:
     return section, len(rows) - len(out)
 
 
-def _not_shown(older: int, between: int = 0, earlier_lead: bool = False) -> list[str]:
+def _chat(conn, pid: str) -> tuple[list[str], int]:
+    """The newest messages of the chat with the lead, and how many older ones of the person are left out. Only the
+    page route writes as the person, so those get the mark."""
+    shown = lead_chat.newest(conn, pid, CHAT_LIMIT)
+    lines = []
+    for m in shown:
+        text = json.dumps(cut_words(unmark(m["text"]), SAID_LIMIT), ensure_ascii=False)
+        lines.append(_Own(f"- {PERSON_MARK} {text}") if m["who"] == "person" else f"- you answered: {text}")
+    return lines, lead_chat.older_from_person(conn, pid, shown)
+
+
+def _not_shown(older: int, between: int = 0, earlier_lead: bool = False, chat: int = 0) -> list[str]:
     """One line on the words of the person that are not listed, so that the lead does not take the list for all."""
     gaps = [text for text, there in ((f"{older} older decisions", older), (f"{between} Discovery messages in between", between),
+                                     (f"{chat} older chat messages", chat),
                                      ("what they typed to an earlier lead session", earlier_lead)) if there]
     if not gaps:
         return []
@@ -421,9 +434,12 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
     said, between = _said(conn, project_id)
     if said:
         out += ["", "## Discovery messages (oldest first)", *said]
+    chat, older_chat = _chat(conn, project_id)
+    if chat:
+        out += ["", "## Chat with the person (oldest first)", *chat]
     earlier = conn.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                            " WHERE r.project_id = ? AND a.role_id = ?", (project_id, p["lead_role"])).fetchone()
-    out += _not_shown(older, between, bool(earlier))
+    out += _not_shown(older, between, bool(earlier), older_chat)
 
     events, _ = audit.list_events(conn, project_id, None, AUDIT_LIMIT)
     out += ["", "## Recent audit (newest first)"]
