@@ -19,7 +19,7 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, commands, db, prompt_edit, stops
+from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
 from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
@@ -4207,6 +4207,22 @@ class FlowService:
                                        run_id=run_id, prompt=prompt)
         return cast(dict, res.approval)
 
+    def propose_role(self, pid: str, agent_id: str, run_id: str | None, definition: dict) -> dict:
+        """The lead proposes a new or changed role. The `role` gate decides; returns the approval."""
+        with self.conn() as c:
+            db.begin_write(c)  # the checks and the new gate are one step
+            new = role_edit.proposal(c, pid, agent_id, definition, self.get_mgr().data_dir)
+            known = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'role' AND status = 'open'"
+                              " AND json_extract(payload, '$.new_role.id') = ?", (pid, new["id"])).fetchone()
+            if known:
+                raise GateError(409, "DUPLICATE_GATE", f"{known['id']} already proposes this role; wait for its decision")
+            res = approvals.raise_gate(c, self.bus, pid, "role", f"{'Change' if new['base'] else 'New'} role: {new['id']}",
+                                       agent_id=agent_id, run_id=run_id, new_role=new)
+        if not res.approval:  # an autonomous project, and no rule says who approves what the lead proposes
+            raise GateError(403, "ROLE_REFUSED", f"not proposed: {res.decision.reason}. The person in charge can set "
+                                                 "the role gate to auto, or add the role file.")
+        return res.approval
+
     def request_dependency(self, pid: str, agent_id: str, run_id: str, task_id: str, package: str, version: str,
                            reason: str, dev: bool) -> dict:
         """D-29: an agent asks for a Python package. Always the human; moshpit installs it on approval."""
@@ -4452,6 +4468,13 @@ class FlowService:
                             + (" It counts from the next run." if a["status"] == "approved" else "")
                             + (f" {note}" if note else ""))
             return {"prompt": a["status"]}
+        if approvals.is_role_change(a) and a["status"] in ("approved", "rejected"):
+            if a.get("run_id"):
+                note = (a["decision_note"] or "").strip()
+                self._later(self.get_mgr().deliver, a["project_id"], a["run_id"],
+                            f"{a['id']}: the role {a['payload']['new_role']['id']} was {a['status']}."
+                            + (f" {note}" if note else ""))
+            return {"role": a["status"]}
         if a["gate"] == "merge" and a["payload"].get("github_main"):  # a yes: take it; a no: the page says so
             if a["status"] in ("approved", "rejected"):
                 self._later(self._look_after_a_decision, a["project_id"])

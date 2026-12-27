@@ -75,7 +75,8 @@ export function answerText(v: unknown): string {
 export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; readOnly?: boolean }) {
   const prompt = a.gate === 'role' ? a.payload?.prompt : undefined  // a proposed prompt text, not a new role
   const gate = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
-  const info = prompt ? { ...gate, fun: 'New lyrics', plain: 'Prompt change' } : gate
+  const newRole = a.gate === 'role' ? a.payload?.new_role : undefined  // a role the lead proposed, as a file
+  const info = prompt ? { ...gate, fun: 'New lyrics', plain: 'Prompt change' } : newRole?.base ? { ...gate, plain: 'Role change' } : gate
   const agent = d?.agents.find((x) => x.id === a.agent_id)
   const role = d?.roles.find((r) => r.id === (agent?.role_id || a.payload?.role))
   const act = useAction()
@@ -118,6 +119,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {prompt && <PromptChange a={a} d={d} />}
+        {newRole && <RoleChange a={a} d={d} />}
         {a.gate === 'merge' && a.payload?.config_diff && <ShownChange p={a.payload} diff={a.payload.config_diff} cut={a.payload.config_cut} hidden={a.payload.config_hidden} />}
         {a.gate === 'merge' && a.payload?.since_review?.diff && <ShownChange p={a.payload} title="Changes since the review" {...a.payload.since_review} />}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
@@ -137,7 +139,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             {!readOnly && a.merge_retry && a.task_id && (
               <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
             )}
-            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && (
+            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && !(newRole && a.status === 'approved') && (
               <button className="btn btn-no btn-sm" disabled={busy} onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
             )}
           </div>
@@ -205,6 +207,21 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
     <div className="promptchange">
       <p className="detail">Proposed by {by ? name(by) : a.agent_id}. Why: {p.reason}</p>
       <p className="detail">{to.length ? `Goes to ${to.map(name).join(', ')}.` : `No agent has the role ${p.id} now.`} An approval counts from the next run. A run that is live now keeps the old text.</p>
+      <Diff text={p.diff} />
+    </div>
+  )
+}
+
+/** A proposed role: who proposed it, why only a person may approve it, and all of the file. */
+function RoleChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
+  const p = a.payload.new_role
+  const by = d?.agents.find((x) => x.id === a.agent_id)
+  const why: string[] = p.why_person
+  return (
+    <div className="promptchange">
+      <p className="detail">Proposed by {by ? `${by.stage_name} (${by.id})` : a.agent_id}. Approve saves .moshpit/roles/{p.id}.md in the project repo.</p>
+      {why.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Only you can approve this: {why.join('; ')}.</div>}
+      {p.base && <p className="detail">A run that is live now keeps the old rights until its next session. The settings are written anew, so comments in them are lost.</p>}
       <Diff text={p.diff} />
     </div>
   )
