@@ -5,6 +5,7 @@ import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Empty, Guard, PageHead, Time, useAction } from '../ui'
 import { TaskTime } from './TaskTime'
+import { WaiveAcceptance } from '../lib/waive'
 
 /** Outcomes, not code. Each roadmap item's acceptance scenarios with pass or fail and the evidence
  * (screenshot, video, trace). The same page works as the demo for the customer. Built for a phone first. */
@@ -83,6 +84,7 @@ function ItemBody({ pid, it }: { pid: string; it: AcceptanceItem }) {
       {it.uncovered.length > 0 && <div className="note warn-note">No scenario covers criteria {it.uncovered.join(', ')} of the spec.</div>}
       {it.no_criteria && <div className="note warn-note">The spec has no acceptance criteria, so there are no scenarios. {it.note}</div>}
       {it.approval_id && it.status === 'review' && <Link className="btn btn-go" to={`/p/${pid}/approvals`}><Icon name="ticket" />Review the scenarios ({it.approval_id})</Link>}
+      {it.merge_waits && <WaiveAcceptance key={it.item_id} pid={pid} item={it.item_id} onDone={() => {}} />}
       {sc.map((s) => <ScenarioCard key={s.id} s={s} />)}
     </div>
   )

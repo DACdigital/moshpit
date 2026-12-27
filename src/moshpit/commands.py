@@ -39,6 +39,7 @@ _BUILTINS = frozenset("! . : alias builtin case cd command eval exec exit export
 
 
 WHERE = "'Commands to review' on the project home page"  # the screen where the operator accepts a command
+ARCHITECT = "named by the architect"  # the reason of a test command no file holds yet (flow/testline.py)
 
 
 class CommandError(ValueError):
@@ -451,7 +452,10 @@ def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
         return None
     row = conn.execute("SELECT code, reason, source_file FROM repo_command WHERE project_id = ? AND name = ?",
                        (project_id, name)).fetchone()
-    if any(p["name"] == name for p in pending(conn, project_id)) or (row and row["code"] is None):
+    offer_ = next((p for p in pending(conn, project_id) if p["name"] == name), None)
+    if offer_ and offer_["reason"] == ARCHITECT:
+        return f"The {_label(name)} the architect named is not accepted yet. Accept it under {WHERE}."
+    if offer_ or (row and row["code"] is None):
         return f"The {_label(name)} from the repository is not accepted yet. Accept it under {WHERE}."
     if row:
         return (f"The {_label(name)} from the repository cannot be used: {row['reason']}. Change it in"

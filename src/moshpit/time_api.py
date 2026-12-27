@@ -22,6 +22,7 @@ import contextlib
 import json
 import logging
 import sqlite3
+import threading
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
@@ -96,15 +97,19 @@ def _pieces(c: sqlite3.Connection, pid: str, runs: list[sqlite3.Row]) -> list[Pi
     return out
 
 
-def _store_old_runs(path: Path | str) -> None:
-    """Once per server start, in a thread: a long run takes seconds to split."""
-    with contextlib.closing(db.connect(path)) as c:
-        for project in c.execute("SELECT id FROM project").fetchall():
-            try:
-                run_time_store.fill_missing(c, project["id"])
-            except Exception:  # the statistics page still computes these runs
-                c.rollback()
-                log.warning("the run times of a project were not stored", exc_info=True)
+def _store_old_runs(path: Path | str, stopping: threading.Event) -> None:
+    """Once per server start, in a thread: a long run takes seconds to split. No error leaves it: at the server stop
+    it would skip the steps after this one. The statistics page still computes what is not stored."""
+    try:
+        with contextlib.closing(db.connect(path)) as c:
+            for project in c.execute("SELECT id FROM project").fetchall():
+                try:
+                    run_time_store.fill_missing(c, project["id"], stop=stopping.is_set)
+                except Exception:  # the other projects are still stored
+                    c.rollback()
+                    log.warning("the run times of a project were not stored", exc_info=True)
+    except Exception:
+        log.warning("the run times were not stored", exc_info=True)
 
 
 def _done_tasks(c: sqlite3.Connection, pid: str) -> dict[str, int]:
@@ -276,10 +281,14 @@ def install(app: FastAPI) -> None:
     app.include_router(router)
     started: list[asyncio.Task] = []
 
+    stopping = threading.Event()
+
     async def start() -> None:
-        started.append(asyncio.create_task(asyncio.to_thread(_store_old_runs, app.state.db_path)))
+        stopping.clear()
+        started.append(asyncio.create_task(asyncio.to_thread(_store_old_runs, app.state.db_path, stopping)))
 
     async def stop() -> None:
+        stopping.set()
         await asyncio.gather(*started)
 
     app.router.on_startup.append(start)

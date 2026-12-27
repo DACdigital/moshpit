@@ -306,7 +306,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"]) or silent_give_up_line(conn, p["id"])})
     q = mgr.overview_queue()
-    return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
+    return {"projects": out, "settings_problem": mgr.keys_problem(), "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
             "sandbox": sandbox_status(), "disk": mgr.disk_status(), "version": moshpit.__version__}
 
@@ -455,6 +455,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         flow = getattr(app.state, "flow", None)
         if flow:  # a sync can add or activate agents, or drop an unaccepted seat owner: what waited can go now
             flow.dispatch_resumed()
+            flow.release_command_waiting(pid)  # it may have dropped what merge requests waited for
         return project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
 
     @app.get("/v1/projects/{pid}/agents")

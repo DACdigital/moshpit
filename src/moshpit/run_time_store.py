@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections.abc import Callable
 
 from moshpit import commands, run_time
 
@@ -75,7 +76,10 @@ def unstored(conn: sqlite3.Connection, pid: str) -> list[str]:
         " (SELECT 1 FROM run_time t WHERE t.project_id = run.project_id AND t.run_id = run.id)", (pid,)).fetchall()]
 
 
-def fill_missing(conn: sqlite3.Connection, pid: str) -> None:
-    """Store the segments of the runs that have none. It writes: not for a page read."""
+def fill_missing(conn: sqlite3.Connection, pid: str, stop: Callable[[], bool] = lambda: False) -> None:
+    """Store the segments of the runs that have none. It writes: not for a page read. `stop` is asked before each
+    run; the runs left out stay for a later call."""
     for run_id in unstored(conn, pid):
+        if stop():
+            return
         store(conn, pid, run_id)

@@ -103,7 +103,7 @@ def test_the_note_says_that_runs_have_not_ended(browser, base_url, running, note
         page.wait_for_selector("table[aria-label='By activity']")
         assert page.locator("main .note").all_text_contents() == [note]
     finally:
-        close_page(page)
+        close_page(page)  # a poll's handler can still be reading its response when the test ends
         ctx.close()
 
 
