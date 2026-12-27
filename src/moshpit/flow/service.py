@@ -237,6 +237,7 @@ class FlowService:
         self.stall_passes = 0  # how many stalled passes ran: server start and the end of the last live run
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
+        self.merge_on_github = False  # merging by the pull request is not finished, so off
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict, str], forge.Forge | None] = self._default_forge_for
         self.pr_runner = forge.default_runner  # runs `gh` and `glab`; tests inject a fake
@@ -1856,11 +1857,38 @@ class FlowService:
         def work() -> dict | None:
             with self.conn() as c:
                 try:
-                    out = forge_flow.ready_at_gate(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid))
+                    out = forge_flow.ready_at_gate(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid),
+                                                   reopened=self.merge_on_github)
                 except forge.Stopped:
                     self._refuse_held(True)
                 return tasks.get(c, pid, tid) if out else None
         async with self._push_locks[pid]:  # one at a time, and after a push that opens the pull request
+            task = await asyncio.to_thread(work)
+        if task:
+            tasks.publish_task(self.bus, pid, task)
+
+    def builder_starts(self, c, project: dict, tid: str) -> None:
+        """A run that works on the task was just started, inside the caller's transaction."""
+        if not self.merge_on_github:
+            return
+        task = tasks.get(c, project["id"], tid)
+        if task["status"] != "building":
+            return
+        if forge_flow.gets_pr(c, project):  # never taken back: the settings can change while the task is built
+            c.execute("UPDATE task SET merges_on_github = 1 WHERE project_id = ? AND id = ?", (project["id"], tid))
+        # rework; at pr_open a "ready" call can still be running, so draft_again looks again after it
+        if task["pr_number"] and task["forge_state"] in ("pr_open", "pr_ready"):
+            self._later(self.draft_again, project["id"], tid)
+
+    async def draft_again(self, pid: str, tid: str) -> None:
+        def work() -> dict | None:
+            with self.conn() as c:
+                try:
+                    out = forge_flow.draft_again(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid))
+                except forge.Stopped:
+                    return None  # the task is at pr_open already: the next gate takes it out of draft, which is fine
+                return tasks.get(c, pid, tid) if out else None
+        async with self._push_locks[pid]:  # one at a time with the other calls for this pull request
             task = await asyncio.to_thread(work)
         if task:
             tasks.publish_task(self.bus, pid, task)
@@ -3759,7 +3787,8 @@ class FlowService:
     def _merge(self, c, pid: str, tid: str) -> dict:
         try:
             r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
-                                 actor_type="human", actor_id=self.actor, auto_review=self.auto_review)
+                                 actor_type="human", actor_id=self.actor, auto_review=self.auto_review,
+                                 merge_on_github=self.merge_on_github)
         except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
             if moved.commit != branch_sha(self.project(c, pid)["repo_path"], tasks.get(c, pid, tid)["branch"]):
                 self._later(self._auto_merge_request, pid, tid)  # checks the new commit first, if none ran on it
