@@ -13,6 +13,10 @@ if not (DIST / "index.html").exists():
     pytest.skip("ui/dist is not built (cd ui && npm run build)", allow_module_level=True)
 
 from tests.tasks_seed import seed, stress  # noqa: E402
+
+
+from moshpit import db  # noqa: E402
+from tests.tasks_seed import seed  # noqa: E402
 from tests.test_ui_time import browser  # noqa: E402,F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo  # noqa: E402
 from tests.ui_server import serve  # noqa: E402
@@ -234,4 +238,30 @@ def test_a_row_without_tasks_says_so(browser, tmp_path, open_at):  # noqa: F811
     with site(tmp_path, [("Later work", rows)]) as address:
         page = open_at(1280, address)
         page.locator(".tl-names .tl-name", has_text="Export").get_by_text("no tasks yet").wait_for()
+        page.close()
+
+
+def test_the_list_says_why_a_functionality_cannot_move(browser, tmp_path, open_at):  # noqa: F811
+    def one(title, state="q", after=()):
+        return (title, ["Do it"], [(f"Task of {title}", state, 1, 0)], list(after))
+
+    rows = [one("Stuck one", "x"), one("Waits on it", after=["Stuck one"]), one("Asks"), one("Marked by you", "u"),
+            one("Loop a"), one("Loop b", after=["Loop a"])]
+    with site(tmp_path, [("Later work", rows)]) as address:
+        conn = db.connect(tmp_path / "db.sqlite")
+        conn.execute("UPDATE roadmap_item SET after_items = '[\"R-6\"]' WHERE project_id = ? AND id = 'R-5'", (DEMO_ID,))
+        conn.execute("UPDATE roadmap_item SET human_done = 1 WHERE project_id = ? AND id = 'R-4'", (DEMO_ID,))
+        task = conn.execute("SELECT id FROM task WHERE project_id = ? AND item_id = 'R-3'", (DEMO_ID,)).fetchone()[0]
+        conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode,"
+                     " created_at) VALUES (?, 'AP-90', 'u90', 'question', 'Q', ?, '{\"blocking\": true}', 'human', 'human', 't')",
+                     (DEMO_ID, task))
+        conn.commit()
+        conn.close()
+        page = open_at(390, address)
+        why = {name: page.locator(".tl-card", has=page.get_by_role("heading", name=name, exact=True)).locator(".why").all_inner_texts()
+               for name, *_ in rows}
+        assert why == {
+            "Stuck one": ["A task is stuck: open it to answer"], "Waits on it": ["Waits for: Stuck one"],
+            "Asks": ["A blocking question is open"], "Marked by you": ["Waits for you to mark it done"],
+            "Loop a": ["Waits in a loop: nothing here can start"], "Loop b": ["Waits in a loop: nothing here can start"]}
         page.close()

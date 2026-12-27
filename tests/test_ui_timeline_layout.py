@@ -133,3 +133,8 @@ def test_arrows_run_only_in_the_gaps(browser):  # noqa: F811
     d = out[0]["d"]
     assert d.startswith("M132 67H") and d.endswith("H286")  # leaves the right edge, enters left of b
     assert "V101H" in d or "V103H" in d or "V105H" in d  # runs across in the gap above row 1
+
+
+def test_tasks_that_cover_no_criterion_of_the_spec_stand_apart(browser):  # noqa: F811
+    out = run(browser, "layout", view([item("A", task("a", covers=[]), task("b", covers=[9]))]))
+    assert [(s["n"], [t["id"] for t in s["tasks"]]) for s in out["rows"][0]["steps"]] == [(None, ["a", "b"])]
