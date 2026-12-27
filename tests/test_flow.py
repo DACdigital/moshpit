@@ -19,7 +19,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
 from tests.raised_gates import approve_review
-from tests.waiting import until
+from tests.waiting import WAIT_S, until
 
 
 @pytest.fixture
@@ -283,7 +283,8 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_too
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
     fake = tmp_path / "chrome"
-    seconds = f"31.77{secrets.randbelow(10**9):09d}"  # this run's own: helpers() searches the whole machine
+    # This run's own (helpers() searches the whole machine), and far over the wait below: it does not end by itself.
+    seconds = f"{int(WAIT_S) * 10}.77{secrets.randbelow(10**9):09d}"
     fake.write_text("#!/bin/sh\n"
                     "trap 'exit 0' TERM\n"
                     f"(trap '' TERM; exec sleep {seconds}) &\n"
@@ -310,7 +311,7 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_too
 
     try:
         # before the fix: the helper survived, only a live leader got SIGKILL
-        until(lambda: not helpers(), "the helper that ignores TERM is gone", wait_s=5)
+        until(lambda: not helpers(), "the helper that ignores TERM is gone")
     finally:
         for pid in helpers():
             with contextlib.suppress(OSError):
