@@ -665,7 +665,7 @@ CREATE TABLE IF NOT EXISTS server_gap (
   ended TEXT NOT NULL
 );
 
--- The person's feedback notes (schema 47). Deleting keeps the row; taken_* say which planner start got the words.
+-- The person's feedback notes (schema 46). Deleting keeps the row; taken_* say which planner start got the words.
 CREATE TABLE IF NOT EXISTS feedback_note (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES project(id),
