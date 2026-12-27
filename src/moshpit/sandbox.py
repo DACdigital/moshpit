@@ -1015,11 +1015,12 @@ def _npm_links(root: str, modules: str, closed: Sequence[Path]) -> str | None:
 def run_path(path: str, readable: Sequence[str], deny: Sequence[str], repo: str | None = None,
              links: str | None = None) -> tuple[str, list[str]]:
     """The PATH for the Bash of an agent run, and what else to open with it: link names and the folder of npm links.
-    A tool is opened where it really is, and a link on the way there does not exist in the sandbox: so each entry is its real folder, and the real folder of node
-    comes before the one node was found in. `uv`, `uvx` and `socat` may be links to a file with another name: their own
-    name is opened too (it shows only that file), unless it is in a `deny` path or the main checkout `repo`. A node
-    listed as a file has no `npm` beside it in the sandbox, and a link opened by name is a plain file there, which npm
-    cannot start from: so real links to npm are made in a folder under `links`, which is opened and on the PATH."""
+    A tool is opened where it really is, and a link on the way there does not exist in the sandbox: so each entry is
+    its real folder, and the real folder of node comes before the one node was found in. `uv`, `uvx` and `socat` may be
+    links to a file with another name: their own name is opened too (it shows only that file), unless it is in a `deny`
+    path or the main checkout `repo`. A node listed as a file has no `npm` beside it in the sandbox, and a link opened
+    by name is a plain file there, which npm cannot start from: so real links to npm are made in a folder under
+    `links`, which is opened and on the PATH."""
     closed = names_and_targets([Path(d) for d in deny]) + ([Path(os.path.realpath(repo))] if repo else [])
     entries = [os.path.realpath(d) if d.startswith("/") else d for d in path.split(":")]
     found = {name: exe for name in ("node", "uv", "uvx", "socat")
