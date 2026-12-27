@@ -7,6 +7,7 @@ import pytest
 from claude_agent_sdk import AssistantMessage, TextBlock
 
 from moshpit.gates.client import EngineGate
+from moshpit.runs.routes import list_runs_data
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
 
@@ -77,3 +78,60 @@ def test_calls_are_told_during_the_turn_and_the_usage_rows_stay_as_before(env, e
 
     asyncio.run(go())
     assert env.q(ROWS) == rows
+
+
+def figures(env, rid):
+    """(calls, in, out, average context, max context) of the run in the list."""
+    r = next(r for r in list_runs_data(env.mgr, "demo")["items"] if r["id"] == rid)
+    return r["calls"], r["tokens_in"], r["tokens_out"], r["avg_context"], r["max_context"]
+
+
+def bigger_call_msg(mid, out):
+    msg = call_msg(mid, out)
+    msg.usage["cache_read_input_tokens"] = 3000
+    return msg
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["ends", "fails"])
+def test_the_run_list_counts_the_running_turn_once_and_the_stored_turns_as_before(env, fails):
+    gates = [asyncio.Event(), asyncio.Event()]
+    turns = []
+
+    async def behavior(client, text):
+        turns.append(text)
+        yield init_msg()
+        if len(turns) == 1:
+            yield call_msg("m1", 1)
+            yield call_msg("m1", 7)  # one call, told twice: its latest numbers count
+            yield bigger_call_msg("m2", 2)
+            await gates[0].wait()
+            yield result_msg(tokens=(200, 9))
+        else:
+            yield call_msg("m3", 4)
+            await gates[1].wait()
+            if fails:
+                raise RuntimeError("gone")
+            yield result_msg(tokens=(100, 4))
+
+    env.sdk.behavior = behavior
+
+    async def go():
+        rid = (await env.mgr.start_run("demo", "A-05", env.task()))["id"]
+        await env.until(lambda: len(progress(env, rid)) == 3)
+        assert figures(env, rid) == (2, 200, 9, 2150, 3150)
+        assert env.q(ROWS) == []  # budgets and caps read the rows: a list read writes nothing
+        gates[0].set()
+        await env.until(lambda: env.events(rid, "turn_end"))
+        assert figures(env, rid) == (2, 200, 9, 2150, 3150)
+        await env.mgr.send_message("demo", rid, "go on")
+        await env.until(lambda: len(progress(env, rid)) == 4)
+        assert figures(env, rid) == (3, 300, 13, 1817, 3150)  # the stored turn and the call of the running one
+        gates[1].set()
+        await env.until(lambda: env.events(rid, "error") if fails else len(env.q(ROWS)) == 2)
+        if not fails:
+            await env.mgr.stop("demo", rid)
+        await env.until(lambda: env.run(rid)["status"] != "running")
+        # a turn that ended without a total leaves its calls uncounted
+        assert figures(env, rid)[:3] == ((2, 200, 9) if fails else (3, 300, 13))
+
+    asyncio.run(go())
