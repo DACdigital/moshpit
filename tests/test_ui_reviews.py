@@ -1,4 +1,5 @@
-"""The Reviews view in a real browser, on a phone and on a desktop: start, the history and one review, read only.
+"""The Reviews view in a real browser, on a phone and on a desktop: start, the history, one review and the decision
+on its proposals.
 
 Skipped when playwright, a browser or ui/dist is missing."""
 
@@ -6,7 +7,7 @@ import json
 
 import pytest
 
-from moshpit import appraisal_store, db
+from moshpit import appraisal_decide, appraisal_store, db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_server import serve
@@ -31,7 +32,8 @@ def add(path, state, subject="crew", report=None):
     numbers = {"now": {"agents": {"A-05": FIGURES}, "roles": {}},
                "before": {"agents": {"A-05": {**FIGURES, "tasks_done": 4}}, "roles": {}}}
     aid = appraisal_store.add(c, DEMO_ID, subject, "7d", 1, 2, state, "kit", numbers,
-                              {"entries": EVIDENCE, "agents": ["A-05"]})
+                              {"entries": EVIDENCE, "agents": ["A-05"],
+                               **appraisal_decide.at_start(c, DEMO_ID, frozenset(["A-05"]))})
     if report:
         c.execute("UPDATE appraisal SET report = ? WHERE id = ?", (json.dumps(report), aid))
         c.execute("INSERT INTO appraisal_proposal (project_id, appraisal_id, section, item, agent, kind, text, reason,"
@@ -87,7 +89,6 @@ def test_the_history_lists_every_review_and_one_opens(page, server):
     assert page.get_by_text(EVIDENCE[0]["text"]).first.is_visible()  # as text, never as markup
     assert page.get_by_role("link", name=EVIDENCE[0]["text"]).first.get_attribute("href") == "#" + EVIDENCE[0]["link"]
     assert "6 (4)" in page.locator("table[aria-label='Numbers']").inner_text()
-    assert page.get_by_role("button", name="Accept").count() == 0  # read only
     assert fits(page)
 
 
@@ -238,3 +239,175 @@ def test_the_reviewed_agent_is_marked_and_first_in_the_numbers(page, server):
     rows = page.locator("table[aria-label='Numbers'] tbody tr")
     rows.nth(1).wait_for()
     assert "(reviewed)" in rows.nth(0).inner_text() and "(reviewed)" not in rows.nth(1).inner_text()
+
+
+def propose(path, kind="agent_text", text="Run the checks before done.", section="problems"):
+    aid = add(path, "done", report=REPORT)
+    c = db.connect(path)
+    c.execute("DELETE FROM appraisal_proposal WHERE appraisal_id = ?", (aid,))
+    c.execute("INSERT INTO appraisal_proposal (project_id, appraisal_id, section, item, agent, kind, text, reason,"
+              " state) VALUES (?, ?, ?, 0, 'A-05', ?, ?, 'Two checks failed.', 'open')",
+              (DEMO_ID, aid, section, kind, text))
+    c.commit()
+    c.close()
+    return aid
+
+
+def button(page, name):
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def decided(page, do):
+    with page.expect_request(lambda r: r.method == "POST" and "/proposals/" in r.url) as sent:
+        do()
+    return sent.value
+
+
+@pytest.mark.parametrize("section", ["problems", "great"])
+def test_an_accepted_text_change_shows_its_gate(page, server, section):
+    url, path = server
+    aid = propose(path, section=section)
+    page.goto(f"{url}/reviews/{aid}")
+    sent = decided(page, button(page, "Accept").click)
+    assert sent.url.endswith(f"/{aid}/proposals/{section}/0") and sent.post_data_json == {"action": "accept"}
+    gate = page.get_by_role("link", name="gate AP-")
+    gate.wait_for()
+    assert "accepted" in page.locator(".card", has=gate).inner_text()
+    assert button(page, "Accept").count() == 0 and button(page, "Reject").count() == 0
+    assert fits(page)
+
+
+def test_a_rejected_proposal_stays_readable(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    assert decided(page, button(page, "Reject").click).post_data_json == {"action": "reject"}
+    page.get_by_text("rejected", exact=True).wait_for()
+    assert page.get_by_text("Run the checks before done.").is_visible() and button(page, "Accept").count() == 0
+
+
+@pytest.mark.parametrize("kind", ["agent_text", "role_text"])
+def test_change_shows_the_difference_to_the_text_in_use(page, server, kind):
+    url, path = server
+    aid = propose(path, kind)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    box = page.get_by_label("Text to add")
+    assert box.input_value() == "Run the checks before done."
+    diff = page.locator("pre.diff")
+    diff.wait_for()
+    assert "+Run the checks before done." in diff.inner_text()
+    box.fill("Run every check before done.")
+    assert diff.count() == 0  # it was the difference of another text
+    button(page, "Show the difference").click()
+    diff.wait_for()
+    assert "+Run every check before done." in diff.inner_text()
+    assert fits(page)
+    sent = decided(page, button(page, "Accept").click)
+    assert sent.post_data_json == {"action": "accept", "text": "Run every check before done."}
+    page.get_by_role("link", name="gate AP-").wait_for()
+    assert box.count() == 0
+
+
+def test_cancel_drops_the_change(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.get_by_label("Text to add").fill("Something else.")
+    button(page, "Cancel").click()
+    assert page.get_by_label("Text to add").count() == 0
+    assert decided(page, button(page, "Accept").click).post_data_json == {"action": "accept"}
+
+
+def test_an_accepted_mix_of_tasks_is_recorded_without_a_gate(page, server):
+    url, path = server
+    aid = propose(path, "task_mix", "Give fewer database tasks.")
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.get_by_label("Decision").fill("Give no database tasks.")
+    assert button(page, "Show the difference").count() == 0 and page.locator("pre.diff").count() == 0
+    decided(page, button(page, "Accept").click)
+    page.get_by_text("accepted, recorded for the planner").wait_for()
+    assert page.get_by_role("link", name="gate AP-").count() == 0
+
+
+def test_a_change_of_model_can_only_be_rejected(page, server):
+    url, path = server
+    aid = propose(path, "model", "a-larger-model")
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Reject").wait_for()
+    assert button(page, "Accept").count() == 0 and button(page, "Change").count() == 0
+    assert page.get_by_text("moshpit cannot change an agent's model yet").is_visible()
+
+
+def test_a_refused_decision_says_why_and_shows_how_it_stands(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Accept").wait_for()
+    c = db.connect(path)  # somebody else decided meanwhile
+    c.execute("UPDATE appraisal_proposal SET state = 'rejected' WHERE appraisal_id = ?", (aid,))
+    c.commit()
+    c.close()
+    button(page, "Accept").click()
+    page.get_by_role("alert").filter(has_text="This proposal is already rejected.").wait_for()
+    page.get_by_text("rejected", exact=True).wait_for()
+    assert button(page, "Accept").count() == 0
+
+
+def test_the_menu_leads_to_the_reviews(page, server):
+    url, _ = server
+    page.goto(url)
+    if page.viewport_size["width"] < 800:
+        button(page, "Menu").click()
+    page.locator("#side nav a", has_text="Reviews").click()
+    page.get_by_role("heading", name="Reviews", exact=True).wait_for()
+    assert page.url.endswith("/reviews")
+
+
+def test_a_refused_change_says_why_and_keeps_what_was_typed(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.locator("pre.diff").wait_for()
+    box = page.get_by_label("Text to add")
+    box.fill("")
+    button(page, "Show the difference").click()
+    page.get_by_text("No difference to the current text.").wait_for()
+    page.route("**/preview", lambda route: route.fulfill(
+        status=422, json={"error": {"code": "BAD_PROMPT_TEXT", "message": "too long"}}))
+    box.fill("x")
+    button(page, "Show the difference").click()
+    page.get_by_role("alert").filter(has_text="No difference to show.").wait_for()
+    box.fill("")
+    button(page, "Accept").click()
+    page.get_by_role("alert").filter(has_text="Write the text.").wait_for()
+    assert box.input_value() == "" and button(page, "Reject").is_enabled()
+
+
+def test_the_text_waits_while_its_difference_is_read(page, server):
+    url, path = server
+    aid = propose(path)
+    held = []
+    page.route("**/preview", held.append)
+    page.goto(f"{url}/reviews/{aid}")
+    with page.expect_request("**/preview"):
+        button(page, "Change").click()
+    box = page.get_by_label("Text to add")
+    assert not box.is_editable()  # the answer is about the text as it is now
+    held[0].continue_()
+    page.locator("pre.diff").wait_for()
+    assert box.is_editable()
+
+
+def test_every_button_of_a_proposal_can_be_read(page, server):
+    url, path = server
+    aid = propose(path)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.locator("pre.diff").wait_for()
+    for name in ("Accept", "Cancel", "Reject"):
+        colour, back = button(page, name).evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]")
+        assert back == "rgba(0, 0, 0, 0)" or name == "Accept", (name, colour, back)  # an outline or the go button
