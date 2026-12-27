@@ -71,4 +71,4 @@
 .tl-item span { min-width: 0; overflow-wrap: anywhere; }
 .tl-item span:last-child { flex: none; color: var(--text-2); font-size: 13px; text-align: right; }
 
-@media (max-width: 700px) { .tl-item { min-height: 44px; } }
+@media (max-width: 700px) { .tl-item, .tasks-level .seg button { min-height: 44px; } }
