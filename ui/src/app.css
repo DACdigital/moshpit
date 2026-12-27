@@ -506,6 +506,7 @@ pre.diff .del { color: var(--danger); }
 .scenario .t { min-width: 0; overflow-wrap: anywhere; }
 .fail-msg { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--danger); font-size: 0.85em; margin: 6px 0; }
 .ran pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85em; margin: 6px 0; max-height: 240px; overflow-y: auto; }
+.ran-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ran .verdict { margin: 0 6px 4px 0; }
 details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; }
 

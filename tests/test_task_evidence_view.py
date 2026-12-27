@@ -220,6 +220,7 @@ def test_the_reviewer_gets_the_summary(planned):
     seen, _ = read(f, tid)
     text = evidence.for_reviewer(seen)
     assert "I rewrote\\nthe readme" in text and len(text) < 3000
+    assert len(seen["summary"]) == 4000
 
 
 @pytest.mark.parametrize("kind", ["tool_call", "system"])

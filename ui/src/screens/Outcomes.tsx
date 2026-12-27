@@ -79,6 +79,7 @@ function EvidenceCard({ e }: { e: TaskEvidence }) {
       <div className="t">What the builder ran</div>
       <p className="detail">The builder's own report, compared with the run log. moshpit does not check that a scenario tests the goal.</p>
       {e.error && <p className="note warn-note">{e.error}</p>}
+      {e.summary && <p className="detail ran-summary">{e.summary}</p>}
       {e.no_runtime_change !== undefined && <p className="detail">No runtime change: {e.no_runtime_change}</p>}
       {(e.scenarios ?? []).map((s, i) => (
         <article key={i} className="ran">

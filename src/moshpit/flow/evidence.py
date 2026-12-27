@@ -30,9 +30,9 @@ EXAMPLE = ('{"scenarios": [{"title": "...", "command": "the command you ran, as 
            '"result": "pass, fail or not_run", "note": "for not_run: why"}]}')
 MARKS = ("fails", "unclear result", "no result in the log", "did not run", "ended with an error", "could not run",
          "not found in the log", "ran before the last change")  # the order of the merge card's line
-SHOWN = {"title": 200, "command": 1000, "note": 500, "output": 1000}
+SHOWN = {"title": 200, "command": 1000, "note": 500, "output": 1000}  # on the task page
 SUMMARY = {"page": 4000, "reviewer": 2000}
-CARD_REASON = 200  # on the task page
+CARD_REASON = 200  # on the merge card
 TOLD = {"title": 200, "command": 300, "note": 200, "output": 300}  # in the reviewer's start message
 
 

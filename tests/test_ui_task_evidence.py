@@ -26,7 +26,7 @@ def site(tmp_path_factory):
     try:
         conn.execute("UPDATE run SET task_id = 'T-2' WHERE project_id = ? AND id = 'R-91'", (DEMO_ID,))
         conn.commit()
-        append_run_event(conn, None, DEMO_ID, "R-91", "system", {"event": "done", "summary": "done", "evidence": {
+        append_run_event(conn, None, DEMO_ID, "R-91", "system", {"event": "done", "summary": "Added a second code to the cart", "evidence": {
             "scenarios": [{"title": "two codes", "command": LONG, "result": "pass", "note": "with two codes"}]}})
         approvals.raise_gate(conn, None, DEMO_ID, "merge", "Merge the cart", task_id="T-2",
                              payload={"evidence": "1 scenario, 1 not found in the log"})
@@ -47,6 +47,7 @@ def test_the_merge_card_leads_to_the_report(site, browser):  # noqa: F811
         report = page.get_by_role("region", name="What the builder ran")
         report.get_by_text("two codes", exact=True).wait_for()
         assert report.get_by_text("Note: with two codes").is_visible()
+        assert report.get_by_text("Added a second code to the cart").is_visible()
         assert report.get_by_text("not found in the log").is_visible()
         assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0 and "task=T-2" in page.url
     finally:
