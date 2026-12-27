@@ -35,6 +35,10 @@ def _conn(request: Request) -> Iterator[sqlite3.Connection]:
 
 Conn = Depends(_conn)
 
+# The stuck gates of an agent that went stuck: questions use the same gate.
+STUCK = ("gate = 'stuck' AND json_extract(payload, '$.questions') IS NULL"
+         " AND json_extract(payload, '$.question') IS NULL")
+
 
 def _minutes(start: str, end: str) -> float:
     return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 60
@@ -61,8 +65,7 @@ def _agent_row(c: sqlite3.Connection, pid: str, a: sqlite3.Row) -> dict:
         " WHERE t.project_id = ? AND t.agent_id = ? AND r.outcome != 'skipped'", (pid, aid)).fetchone()
     fail_rate = tr["bad"] / tr["n"] if tr["n"] else None
 
-    stuck = one("SELECT COUNT(*) FROM approval WHERE project_id = ? AND agent_id = ? AND gate = 'stuck'"
-                " AND json_extract(payload, '$.questions') IS NULL AND json_extract(payload, '$.question') IS NULL")
+    stuck = one(f"SELECT COUNT(*) FROM approval WHERE project_id = ? AND agent_id = ? AND {STUCK}")
 
     micro = one("SELECT COALESCE(SUM(u.cost_estimate_usd_micro), 0) FROM usage_record u"
                 " JOIN run r ON r.project_id = u.project_id AND r.id = u.run_id"

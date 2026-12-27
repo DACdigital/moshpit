@@ -19,7 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from moshpit import audit
-from moshpit.flow import acceptance, discovery, plan, po, roadmap_draft
+from moshpit.flow import acceptance, discovery, order_move, plan, po, roadmap_draft
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, git, snapshot
 from moshpit.flow.gitio import head as commit_head
 from moshpit.flow.routes import Conn, _proj
@@ -326,6 +326,23 @@ async def _project_lock(pid: str):
         entry[1] -= 1
         if entry[1] == 0:
             _locks.pop(pid, None)
+
+
+class Move(BaseModel):
+    task: str = Field(min_length=1, max_length=100)
+    before: str | None = Field(default=None, max_length=100)  # None: to the end
+    version: int = Field(ge=0)  # of the order this move was made from
+    both: bool = False  # take along what waits for it, or what it waits for
+    reason: str = Field(default="", max_length=2000)
+
+
+@router.post("/roadmap/order/move")
+async def post_move(pid: str, body: Move, request: Request, c: sqlite3.Connection = Conn):
+    """A person moves a task in the one order (flow.order_move)."""
+    await run_in_threadpool(_proj, request, c, pid)
+    async with _project_lock(pid):
+        return await run_in_threadpool(order_move.move, c, pid, body.task, body.before, version=body.version,
+                                       both=body.both, reason=body.reason, actor_id=request.app.state.actor)
 
 
 @router.put("/roadmap/order")

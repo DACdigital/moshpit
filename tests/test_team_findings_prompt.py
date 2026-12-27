@@ -149,6 +149,14 @@ def test_no_read_when_off_not_a_builder_or_no_owns(env, monkeypatch, value, agen
     assert not [e for e in env.events(rid, "system") if e.get("event") == "team_findings_shown"]
 
 
+def test_a_builder_start_reads_nothing_while_no_finding_is_merged(env, monkeypatch):
+    env.conn.execute("UPDATE team_finding SET base_commit = NULL")
+    env.conn.commit()
+    read = Read(monkeypatch, env)
+    _, prompt = start(env, "A-05", owned_task(env))
+    assert FRAME not in prompt and read.on_loop == []
+
+
 def test_a_failing_log_or_read_does_not_block_the_start(env, monkeypatch):
     switch(env)
     env.conn.execute("CREATE TRIGGER no_log BEFORE INSERT ON run_event WHEN NEW.payload LIKE '%findings_shown%'"

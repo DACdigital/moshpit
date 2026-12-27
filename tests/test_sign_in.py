@@ -3,6 +3,7 @@ where to look, the server's terminal shows the command. The CLIs are fake."""
 
 import asyncio
 import logging
+import re
 import shlex
 import subprocess
 
@@ -73,7 +74,7 @@ def test_the_command_to_sign_in_can_be_pasted_into_a_shell(cli, tmp_path, own_fo
     assert not st.ok and st.detail == SAYS and str(tmp_path) not in st.detail
     start = [f"CLAUDE_CONFIG_DIR={folder}"] if own_folder else ["env", "-u", "CLAUDE_CONFIG_DIR"]
     assert shlex.split(st.sign_in) == [*start, str(exe), "auth", "login"]
-    assert "s1" not in st.sign_in
+    assert not any("s1" in re.split(r"[/=]", word) for word in shlex.split(st.sign_in)), "the seat id is not in it"
 
 
 @pytest.mark.parametrize("own_folder", [True, False])
