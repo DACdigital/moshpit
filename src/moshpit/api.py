@@ -51,7 +51,8 @@ from moshpit.integrations.config import ConfigError
 from moshpit.integrations import review_post
 from moshpit.integrations.plane import PlaneSync
 from moshpit.project_types import PROJECT_TYPE_IDS, PROJECT_TYPES, as_list
-from moshpit.template import TemplateError, ensure_identity, git_init, slugify, write_template
+from moshpit.template import (CommitFailed, TemplateError, check_committed, check_not_removed, ensure_identity,
+                              git_init, give_identity, not_committed, register_branch, slugify, write_template)
 from moshpit.time_api import install as install_time_routes
 from moshpit.worktree import WorktreeError, WorktreeManager
 from moshpit.workers import readonly
@@ -262,13 +263,24 @@ async def create_project_from(app: FastAPI, conn: sqlite3.Connection, body: Crea
         except (OSError, subprocess.CalledProcessError) as e:
             raise ApiError(409, "REPO_INIT_FAILED", f"cannot create the repository: {e}")
     try:
-        ensure_identity(repo, pid)
+        # a refused registration leaves the repository's git config as it was: the checks come before the identity
+        if (repo / ".moshpit").is_symlink() and not (repo / ".moshpit").exists():
+            raise TemplateError(".moshpit is a link that leads nowhere; remove it, then try again")
         if not (repo / ".moshpit").exists():
+            branch = register_branch(repo)
+            check_not_removed(repo)
+            ensure_identity(repo, pid)
             write_template(repo, body.name, pid, project_type=types, share=body.share,
-                           max_agents=body.max_parallel_agents)
-        sync_project(conn, repo, actor_id=app.state.actor)
+                           max_agents=body.max_parallel_agents, main_branch=branch)
+            pid = sync_project(conn, repo, actor_id=app.state.actor)
+        else:
+            # the definition's own id, which the typed name need not give
+            pid = sync_project(conn, repo, actor_id=app.state.actor, check=check_committed)
+            give_identity(repo, pid)  # the project is saved: a locked config is logged, each run start sets it again
     except LoadError as e:
         raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
+    except CommitFailed as e:
+        raise ApiError(409, "COMMIT_FAILED", not_committed(e.gitignore))
     except (TemplateError, ProjectExists) as e:
         raise ApiError(409, "PROJECT_CONFLICT", str(e))
     added, failed = [], []

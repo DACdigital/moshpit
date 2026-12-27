@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from moshpit import db, digest
+from moshpit import db, digest, stops
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import lead_chat
 from moshpit.gates import approvals
@@ -12,9 +12,13 @@ from moshpit.marks import PERSON_MARK
 
 
 @pytest.fixture
-def chat(build_api):
+def chat(build_api, tmp_path):
     client, f = build_api()
     with client:
+        conn = db.connect(tmp_path / "db" / "api.db")
+        stops.stop(conn, "demo", stops.LEAD)  # the person stopped the lead: a message stays as it was saved
+        conn.commit()
+        conn.close()
         yield f
 
 

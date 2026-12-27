@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Link } from 'react-router-dom'
 import { errText, isMissing, type PhaseInfo } from './api'
 import { Icon } from './lib/avatar'
 import { formatStamp } from './lib/time'
@@ -176,8 +175,6 @@ export function useAction() {
 export function PageHead({ title, sub, children }: { title: string; sub?: string; children?: ReactNode }) {
   return <div className="page-h"><h1>{title}</h1>{sub && <span className="sub">{sub}</span>}<span className="grow" />{children}</div>
 }
-
-export function ToScreen({ pid, screen }: { pid: string; screen: string }) { return <Link to={screenPath(pid, screen)}>{screen}</Link> }
 
 /** Map action.screen of /next to a route. */
 export function screenPath(pid: string, screen: string): string {
