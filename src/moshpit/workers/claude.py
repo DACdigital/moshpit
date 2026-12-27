@@ -39,7 +39,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from moshpit import gitsafe, netguard, neutral
+from moshpit import gitsafe, netguard, neutral, setup_guard
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.gates.engine import match_action
@@ -563,7 +563,9 @@ def sandbox_status() -> dict:
     """Can agent Bash and project commands run in the sandbox on this machine? Checked at start and shown on home,
     so a missing tool is seen before the first run fails, not after. `notes` are non-blocking."""
     refused = project_sandbox.network_refusal()
-    notes = [f"{refused}: setup commands and package installs do not run"] if refused else []
+    notes = [f"{refused}: package installs do not run"] if refused else []
+    if why := setup_guard.refusal():
+        notes.append(why)
     try:
         gitsafe.require_git()
     except gitsafe.GitTooOld as e:
