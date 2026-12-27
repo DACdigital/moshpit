@@ -40,6 +40,7 @@ from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, secret_line, short_reason
 from moshpit.runs import merge_commands, scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
+from moshpit.run_time import OPEN_CALL_S, SILENT_STOP_S
 from moshpit.servergap import server_gap
 from moshpit.template import give_identity
 from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager, review_key
@@ -129,9 +130,9 @@ HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
 SILENT_SHOW_S = 900  # no worker event for this long while a turn is on: "no sign of life"
-SILENT_STOP_S = 1800  # ... and for this long: the run is stopped
-OPEN_CALL_S = 7200  # an open tool call keeps a run from counting as silent for this long (connector tools and
-# subagents have no time limit of their own); after it, only with SILENT_STOP_S of quiet
+# run_time.SILENT_STOP_S: ... and for this long: the run is stopped. run_time.OPEN_CALL_S: an open tool call keeps a run
+# from counting as silent for this long (connector tools and subagents have no time limit of their own); after it, only
+# with SILENT_STOP_S of quiet
 SEAT_CHECK_S = 120  # a seat login check with no answer: the start fails and gives its slot back
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
@@ -2291,11 +2292,19 @@ class RunManager:
         last = self._clock()
         while True:
             await self._sleep(every_s)
-            if server_gap(last, self._clock(), every_s):  # the workers stood still too: nothing is silent for that time
+            if gap := server_gap(last, self._clock(), every_s):  # the workers stood still too: nothing is silent for that time
                 for live in list(self.live.values()):
                     self._restart_clock(live)
+                try:
+                    await asyncio.to_thread(self._record_gap, *gap)
+                except Exception:  # the watch must go on; the statistics then count that time as not known or as work
+                    log.exception("the time in which the server did not run could not be kept")
             await self.end_silent()
             last = self._clock()
+
+    def _record_gap(self, since: float, until: float) -> None:
+        with self._db() as c:
+            run_time_store.record_gap(c, since, until)
 
     async def end_silent(self) -> None:
         """Stop the live runs that had no sign of life for SILENT_STOP_S."""
