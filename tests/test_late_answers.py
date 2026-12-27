@@ -9,6 +9,7 @@ from claude_agent_sdk import ResultMessage
 from moshpit import audit, stops
 from moshpit.flow import po
 from moshpit.marks import PERSON_MARK
+from moshpit.runs.manager import RunError
 from tests.decide_failures import refuse_commit_of
 from tests.fakes import init_msg, rate_limit_msg, result_msg
 from tests.flow_env import GOOD_ADD, commit_in, tools_of
@@ -569,3 +570,36 @@ def test_in_discovery_the_answer_for_an_ending_asker_is_kept_for_the_lead(flow):
         f.until(lambda: rows(f, DUE), "kept for the lead")
     finally:
         lv.exit_reason = None
+
+
+def test_a_lead_run_that_fails_to_start_is_written_down(build, monkeypatch):
+    f = build
+    answered(f, answer="Port 8080")  # supervised: due, nobody to tell
+    settled(f)
+
+    async def fails(pid, *a, **kw):
+        return {"status": "failed"}  # such as an expired login
+
+    monkeypatch.setattr(f.c.app.state.runs, "start_lead", fails)
+    autonomous(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    f.until(lambda: rows(f, "could not tell the lead"), "written down")
+    assert rows(f, TOLD) == []
+
+
+def test_a_lead_that_is_still_starting_is_no_failure(build, monkeypatch):
+    f = build
+    answered(f, answer="Port 8080")
+    settled(f)
+    tried = []
+
+    async def busy(pid, *a, **kw):
+        tried.append(pid)
+        raise RunError(409, "AGENT_BUSY", "the lead is starting")
+
+    monkeypatch.setattr(f.c.app.state.runs, "start_lead", busy)
+    autonomous(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    f.until(lambda: tried, "tried")
+    looked(f)
+    assert rows(f, "could not tell the lead") == []
