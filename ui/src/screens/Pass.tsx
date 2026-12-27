@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
+import { UncheckedNotes } from '../lib/unchecked'
 import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
 
 /** Gate kinds in band words, with the plain term always shown. */
@@ -119,6 +120,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {prompt && <PromptChange a={a} d={d} />}
+        {a.gate === 'merge' && <UncheckedNotes pid={pid} lines={a.payload?.unchecked} />}
         {newRole && <RoleChange a={a} d={d} />}
         {a.gate === 'merge' && a.payload?.config_diff && <ShownChange p={a.payload} diff={a.payload.config_diff} cut={a.payload.config_cut} hidden={a.payload.config_hidden} />}
         {a.gate === 'merge' && a.payload?.since_review?.diff && <ShownChange p={a.payload} title="Changes since the review" {...a.payload.since_review} />}

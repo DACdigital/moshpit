@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import agent_counts, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
+from moshpit import agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
@@ -484,6 +484,7 @@ class _Entry:
     manual: bool = False  # a person asked for this start: a stop does not refuse it
     kills: int = 0  # Kill the amps presses seen when the start was asked for: a later press refuses it
     refs: list[str] = field(default_factory=list)  # chat messages given to the worker, not answered yet
+    role_id: str | None = None  # the role the start was asked for
     dropped: bool = False  # moshpit no longer wants this run: it stops as soon as it is up
     stopped: bool = False  # a stop came while it was starting, before it was live: the start is refused
 
@@ -947,8 +948,10 @@ class RunManager:
             raise
 
     async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit",
-                              refs: list[str] | None = None) -> dict:
-        """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
+                              refs: list[str] | None = None,
+                              on_run_id: Callable[[str], None] | None = None) -> dict:
+        """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir.
+        `on_run_id` is told the id before the run can start."""
         with self._db() as c:
             _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
@@ -959,6 +962,8 @@ class RunManager:
             c.commit()
         entry = self._entry(project_id, agent_id, run_id, prompt, None, False, agent)
         entry.refs = list(refs or ())
+        if on_run_id:
+            on_run_id(run_id)
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
     def held_refs(self) -> set[str]:
@@ -981,6 +986,10 @@ class RunManager:
         elif (turn_end and not ev.data.get("is_error")) or (ev.kind in ANSWERED and not ev.data.get("error")):
             live.entry.refs = []
             self._event(live, None, "system", {"event": "chat_delivered", "chat": refs})
+
+    def pending(self, pid: str, run_id: str) -> bool:
+        """The run is queued, starting or live: it may still do its work. One that starts from the queue has no row yet."""
+        return (pid, run_id) in self.live or run_id in self.pending_runs(pid)
 
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
         """(project id, run id) of live lead sessions, of one project or of all."""
@@ -1212,8 +1221,12 @@ class RunManager:
                 raise RunError(409, "RUN_ACTIVE", f"run '{run_id}' is still running")
             if not old["session_id"]:
                 raise RunError(409, "NO_SESSION", f"run '{run_id}' has no session to resume")
+            if appraisal_store.wrote(c, project_id, run_id):  # whatever role the agent has by now
+                raise RunError(409, "REVIEW_WRITER_RESUME", "the run of a review is not resumed")
             agent_id = old["agent_id"]
             project, agent, task, role = self._load(c, project_id, agent_id, None)
+            if role["id"] == appraisal_writer.ROLE:  # one turn over untrusted text: a new review is a new run
+                raise RunError(409, "REVIEW_WRITER_RESUME", "the run of the review writer is not resumed")
             self._check_free(project_id, agent_id)
             n = db.next_id(c, project_id, "run:" + agent_id)
             said = self._to_lead(project["lead_role"] == role["id"], prompt, manual) if prompt else prompt
@@ -1426,7 +1439,7 @@ class RunManager:
         created = (row["created_at"], row["rowid"]) if row else ("", 0)
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=stops.decided(self._kills),
                       seq=self._seq, task_id=task["id"] if task else None, manual=stops.asked(),
-                      seat_key=seat_key)
+                      seat_key=seat_key, role_id=agent["role_id"])
 
     @staticmethod
     def _seat_key(c: sqlite3.Connection, agent: dict[str, Any]) -> str:
@@ -1847,6 +1860,9 @@ class RunManager:
     async def _launch_inner(self, e: _Entry) -> None:
         with self._db() as c:
             project, agent, task, role = self._load(c, e.project_id, e.agent_id, None)
+            if e.role_id == appraisal_writer.ROLE and role["id"] != e.role_id:
+                # its prompt holds what agents wrote: another role's tools must not come with it
+                raise RunError(409, "REVIEW_WRITER_ROLE_CHANGED", f"agent '{e.agent_id}' is no longer the review writer")
             e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
             writer = role["id"] == appraisal_writer.ROLE
@@ -4146,7 +4162,9 @@ class _Tools:
     async def review_write(self, report: Any) -> str:
         if self.lv.role_id != appraisal_writer.ROLE:
             raise PermissionError("only the review writer writes a review")
-        raise ValueError("no review is waiting for this run")
+        with self.m._db() as c:
+            appraisal_store.take_report(c, self.lv.project_id, self.lv.run_id, report)
+        return "The review is stored."
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":
