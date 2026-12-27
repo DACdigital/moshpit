@@ -109,7 +109,7 @@ def test_menu_and_bottom_bar_work_on_phone(browser, base_url):
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")  # drawer is closed
         page.get_by_role("button", name="Menu").click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
-        page.wait_for_timeout(250)  # the slide-in
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'")  # the slide-in is done
         audit = page.get_by_role("link", name="Audit")
         assert 0 <= audit.bounding_box()["x"] < 390
         audit.click()
