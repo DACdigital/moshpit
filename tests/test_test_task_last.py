@@ -182,6 +182,41 @@ def late_commit_of_the_tests(f):
     commit_in(folder, {"tests/acceptance/R-1/late.txt": "more"}, "late")
 
 
+def code_merged_and_a_late_commit(f):
+    both_in_review(f)
+    assert merged(f, gate_of(f))["outcome"] == "merged"
+    late_commit_of_the_tests(f)
+
+
+@pytest.mark.parametrize("after", ["a start", "a pause"])
+def test_a_merge_request_of_moshpit_for_a_late_commit_of_the_tests_comes_after_its_review(acc, after):
+    f = acc
+    flow = f.c.app.state.flow
+    code_merged_and_a_late_commit(f)
+    flow.auto_merge_request = True
+    if after == "a pause":
+        f.ok(f.post("/build/dispatcher/pause", {"reason": "wait"}))
+    f.c.portal.call(flow._ask_left_merges)
+    if after == "a pause":
+        f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_auto_merge_request'"), "the kept request")
+        assert reviews_of(f, "T-2") == 1
+        f.ok(f.post("/build/dispatcher/resume", {"reason": "go"}))
+    gate = f.until(lambda: f.approvals("merge"), "the gate of the tests")[0]
+    assert gate["task_id"] == "T-2" and gate["payload"]["head"] == f.git("rev-parse", "task/T-2").strip()
+    assert reviews_of(f, "T-2") == 2
+    raised = f.sql("SELECT id FROM audit_event WHERE action = 'raised approval' AND object_id = ?", gate["id"])[0]["id"]
+    read = f.sql("SELECT id FROM audit_event WHERE action = 'reported review' AND object_id = 'T-2' ORDER BY id")
+    assert len(read) == 2 and read[1]["id"] < raised
+    assert not f.sql("SELECT 1 FROM held_step")
+
+
+def test_a_person_may_ask_for_the_merge_of_a_late_commit_of_the_tests(acc):
+    f = acc
+    code_merged_and_a_late_commit(f)
+    assert gate_of(f, "T-2")["payload"]["head"] == f.git("rev-parse", "task/T-2").strip()
+    assert reviews_of(f, "T-2") == 1
+
+
 def test_a_paused_review_of_the_tests_is_queued_once_and_runs_after_resume(acc):
     f = acc
     flow = f.c.app.state.flow

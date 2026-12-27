@@ -445,6 +445,29 @@ def test_waive_needs_a_note_records_a_decision_and_lets_the_builder_go(acc):
     assert gate["gate"] == "merge"
 
 
+def test_a_builder_released_in_a_paused_project_asks_for_the_merge_after_the_resume(acc):
+    f = acc
+    flow = f.c.app.state.flow
+    flow.auto_merge_request = True
+    f.script.on["reviewer"] = approve_all
+    f.script.on["backend-dev"] = builder({"add.py": GOOD_ADD + "# built\n"})
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "review")
+    f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"], "review")
+    f.ok(f.post("/tasks/T-2/transition", {"to": "cancelled"}))
+
+    def gates():
+        return [a["task_id"] for a in f.approvals("merge")]
+
+    f.ok(f.post("/build/dispatcher/pause", {"reason": "hold on"}))
+    f.ok(waive(f, {"note": "no browser here"}), 201)  # the person's answer lets the builder go
+    f.until(lambda: not flow.background, "what the answer started to end")
+    assert gates() == []
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+    f.until(lambda: gates() == ["T-1"], "the merge gate")
+
+
 def test_the_waiting_builders_are_released_when_the_tests_are_merged_or_not_needed(acc):
     f = acc
     flow = f.c.app.state.flow

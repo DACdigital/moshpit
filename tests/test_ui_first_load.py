@@ -189,6 +189,33 @@ def test_a_project_that_failed_before_is_waited_for_again(browser, app):  # noqa
         close_page(page)
 
 
+def test_a_failure_that_arrives_after_the_project_was_left_is_not_kept(browser, app):  # noqa: F811
+    """The app asks for the detail twice at the start. One ask fails while the project is open, the other only after it
+    was left: the next visit still waits for its own answer."""
+    asks = []
+    page = browser.new_page(viewport=SIZES["desktop"])
+    try:
+        page.add_init_script(HOLD_FONT_LIMIT)
+        page.route(DETAIL, asks.append)
+        page.goto(f"{app[0]}/#/p/{DEMO_ID}/discovery")
+        until(lambda: len(asks) == 2, "both first asks", observe=lambda: len(asks), pump=pump(page))
+        asks[1].fulfill(status=500, body="no")
+        _box(page).wait_for()
+        page.evaluate("location.hash = '#/new'")
+        page.get_by_role("heading", name="New project").first.wait_for()
+        with page.expect_response(DETAIL) as late:
+            asks[0].fulfill(status=500, body="late")
+        late.value.finished()
+        _drawn(page)
+        page.route(DETAIL, Detail())
+        page.evaluate(f"location.hash = '#/p/{DEMO_ID}/discovery'")
+        _send(page).wait_for(state="attached")
+        _drawn(page)
+        assert _place(page) is None
+    finally:
+        close_page(page)
+
+
 def test_a_later_reload_takes_nothing_away(browser, app):  # noqa: F811
     base, built = app
     held, answered = Detail(), []

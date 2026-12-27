@@ -531,7 +531,7 @@ def test_the_automatic_merge_request_waits_for_the_key(build_api, monkeypatch):
             write(data, "other: {push: {}}\n")
 
         flow.get_mgr()._sleep = sleep
-        monkeypatch.setattr(flow, "request_merge", lambda c, pid, tid: asked.append(flow.get_mgr().keys_problem()))
+        monkeypatch.setattr(flow, "request_merge", lambda c, pid, tid, **kw: asked.append(flow.get_mgr().keys_problem()))
         client.portal.call(flow._auto_merge_request, "demo", "T-1")
 
     assert asked == [None]
@@ -548,7 +548,7 @@ def test_a_merge_request_that_runs_the_checks_first_waits_for_the_key_at_each_st
         def step(name):
             steps.append((name, flow.get_mgr().keys_problem()))
 
-        def request(c, pid, tid):
+        def request(c, pid, tid, **kw):
             step("request")
             if len(steps) == 1:
                 if breaks == "before the checks":

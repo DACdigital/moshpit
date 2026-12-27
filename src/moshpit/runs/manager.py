@@ -9,6 +9,7 @@ import contextlib
 import dataclasses
 import json
 import logging
+import math
 import os
 import random
 import shutil
@@ -390,13 +391,23 @@ def build_prompt(task: dict, note: str | None = None, decisions: str = "") -> st
     return "\n\n".join(parts)
 
 
+def _env_seconds(name: str, default: float) -> float:
+    """A time setting from the environment: a finite number from 0, or else the default."""
+    try:
+        v = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return v if math.isfinite(v) and v >= 0 else default
+
+
 def _env_stale_s() -> float:
     """MOSHPIT_METER_STALE_S: 0 turns the stale rule off, default 900."""
-    try:
-        v = float(os.environ.get("MOSHPIT_METER_STALE_S", "900"))
-    except ValueError:
-        return 900.0
-    return v if v >= 0 else 900.0
+    return _env_seconds("MOSHPIT_METER_STALE_S", 900.0)
+
+
+def _env_done_grace() -> float:
+    """MOSHPIT_DONE_GRACE: how long a run that said done may go on without a turn end, default 120."""
+    return _env_seconds("MOSHPIT_DONE_GRACE", 120.0)
 
 
 _GIB = 1024 ** 3
@@ -612,7 +623,7 @@ class RunManager:
         self.ask_wait_s, self.auth_check = ask_wait_s, auth_check
         self.jitter_max_s, self.backoff_base_s, self.backoff_cap_s = jitter_max_s, backoff_base_s, backoff_cap_s
         self.poll_min_s, self.poll_on_start, self.idle_nudge = poll_min_s, poll_on_start, idle_nudge
-        self.done_grace = float(os.environ.get("MOSHPIT_DONE_GRACE", "120"))  # stop a run with done but no turn end
+        self.done_grace = _env_done_grace()  # stop a run with done but no turn end
         self.db_retry_s = 0.5  # back-off step when the database is busy
         self.transcripts_root: Path | None = None  # None: the seat's Claude config dir
         self.global_cap: int | None = global_cap if global_cap is not None else _env_cap()

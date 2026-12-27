@@ -191,10 +191,17 @@ class Flow:
             await tools.plan_write(plan)
         self.script.on["planner"] = planner
         self.ok(self.post("/planning/start"), 201)
-        ids = self.until(lambda: [a["id"] for a in self.approvals("spec")], "spec gates")
+        ids = until(lambda: [a["id"] for a in self.approvals("spec")], "spec gates", observe=self.why_no_plan)
         for aid in ids:
             self.ok(self.decide(aid))
         return [t["id"] for t in self.get("/tasks").json()["items"]]
+
+    def why_no_plan(self) -> dict:
+        """For the timeout text: what became of the runs. A plan write that fails reaches only the run's events."""
+        errors = self.sql("SELECT run_id, payload FROM run_event WHERE kind = 'error' ORDER BY rowid DESC LIMIT 2")
+        return {"errors": [(e["run_id"], json.loads(e["payload"]).get("message", "")[:120]) for e in errors],
+                "runs": [tuple(r.values()) for r in self.sql("SELECT id, status, exit_reason FROM run")],
+                "queued": [r["run_id"] for r in self.c.app.state.runs.queued()]}
 
     def wait_task(self, tid, status):
         return self.until(lambda: (t := self.task(tid))["status"] == status and t, f"{tid} {status}")

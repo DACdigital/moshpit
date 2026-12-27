@@ -1683,6 +1683,26 @@ def test_an_approving_review_requests_the_merge_by_itself(build_flow):
     assert f.task(tid)["status"] == "review" and not (f.repo / "add.py").exists()   # nothing merged without the human
 
 
+def test_an_approving_review_in_a_paused_project_asks_for_the_merge_after_the_resume(build_flow):
+    f = build_flow
+    flow = f.c.app.state.flow
+    flow.auto_merge_request = True
+
+    async def reviewer(client, text, tools):
+        flow.dispatcher.pause("demo", "human", "hold on")  # the person pauses while the reviewer works
+        await tools.review_report("approve", "ok", [])
+
+    def gates():
+        return [a["task_id"] for a in f.approvals("merge")]
+
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_auto_merge_request'"), "the kept merge request")
+    assert gates() == []
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+    f.until(lambda: gates() == [tid], "the merge gate")
+
+
 def test_an_approved_task_that_clashes_with_main_goes_back_to_the_builder(manual):
     """The auto merge request keeps the merge check; a clash goes back to the builder, no gate opens."""
     f = manual
