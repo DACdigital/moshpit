@@ -3984,7 +3984,7 @@ class _Tools:
     def task_evidence(self) -> bool:
         """Whether this run's moshpit_done needs a report of what ran."""
         lv = self.lv
-        if not lv.task_id or lv.role_id == "reviewer":  # the lead never has a task: no plan gives it one
+        if not lv.task_id or lv.role_id == "reviewer":  # a lead that works on a task is asked like any builder
             return False
         with self.m._db() as c:
             project = c.execute("SELECT repo_path FROM project WHERE id = ?", (lv.project_id,)).fetchone()
