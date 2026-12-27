@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from moshpit.flow import acceptance, hygiene, service
+from moshpit.flow import acceptance, checks, hygiene, service
 from tests.command_store import set_command
 from tests.conftest import run_git
 from tests.flow_env import builder, commit_in
@@ -347,3 +347,17 @@ def test_an_item_that_has_no_tests_to_run_asks_for_no_command(two_items, change)
         c.execute("UPDATE task SET status = 'review' WHERE id = 'T-91'")
         assert acceptance.command_wait(c, dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())) is None
         c.rollback()
+
+
+def test_a_merge_check_whose_own_scenarios_pass_says_so_and_names_them(repo, tmp_path):
+    script = 'echo "<testsuite><testcase name=\'test_s1\'/></testsuite>" > "$1"\n'
+    (repo / "tests" / "acceptance" / "R-1").mkdir(parents=True)
+    commit_in(repo, {"run.sh": script, "tests/acceptance/R-1/test_it.py": ""}, "a runner and the item's tests")
+    run_git(repo, "worktree", "add", "-q", "-b", "task/T-1", str(tmp_path / "wt"), "main")
+    spec = {"item": "R-1", "pid": "demo", "scenarios": [{"id": "S1"}], "extra": [], "tests": None,
+            "command": ["sh", "run.sh", "{results}"]}
+    task = {"id": "T-1", "branch": "task/T-1", "worktree_path": str(tmp_path / "wt")}
+    res = checks.merged_with_main({"id": "demo", "repo_path": str(repo), "main_branch": "main"}, task, test=["true"], acceptance_spec=spec,
+                                  data_dir=tmp_path / "data", timeout=60)
+    assert res["ok"] and res["reason"] == "acceptance_pass", res
+    assert [s["outcome"] for s in res["scenarios"]] == ["pass"]
