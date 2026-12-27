@@ -182,9 +182,10 @@ class _Check:
         out["target"] = p.get("target")
         if out["target"] not in TARGETS:
             self.wrong.append(f"{where}: target is one of {', '.join(TARGETS)}")
+        if kind in TEXT_KINDS or kind == "task_mix":  # these go into the project repo
+            self.no_secret(out["text"], where)
         if kind in TEXT_KINDS:
             out["line"] = None  # room for the one line of the present text that `text` replaces
-            self.no_secret(out["text"], where)
             self.no_secret(out["reason"], where)
         return out
 
