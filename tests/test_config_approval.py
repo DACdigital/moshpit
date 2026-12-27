@@ -448,26 +448,35 @@ def test_other_work_is_still_approved_by_the_mode(build_flow):  # noqa: F811
                                              ("requirements.txt", lambda text: "fake-package\n", "dependency_files")],
                          ids=["setup file", "dependency file"])
 @pytest.mark.parametrize("who", ["lead", "mcp"])
-def test_an_approval_by_an_agent_opens_a_gate_for_a_person(build_flow, who, path, edit, key):  # noqa: F811
-    """A gate that did not say what the branch changes, for example one from before an update."""
+@pytest.mark.parametrize("named", [True, False], ids=["commit named", "no commit named"])
+def test_an_approval_by_an_agent_opens_a_gate_for_a_person(build_flow, named, who, path, edit, key):  # noqa: F811
+    """A gate that did not say what the branch changes, for example one from before an update. Without its commit the
+    merge is asked for again in the background, so the gate for a person comes a moment later."""
     f = build_flow
     tid = _reviewed(f, {path: edit})
     _mode(f, "lead")
-    a = _raw_merge_gate(f, tid)
+    t = f.task(tid)
+    head = f.git("rev-parse", t["branch"]).strip()
+    a = open_gate(f.c.app, gate="merge", title="merge", task_id=tid, role=t["role_id"],
+                  payload={"branch": t["branch"], "head": head}) if named else _raw_merge_gate(f, tid)
     _decide(f, a, who)
     main = f.git("rev-parse", "main")
     r = f.post(f"/tasks/{tid}/merge")
     assert r.status_code == 403 and r.json()["error"]["code"] == "HUMAN_ONLY", r.text
     assert f.git("rev-parse", "main") == main
+    if not named:
+        f.until(lambda: f.approvals("merge"), "the gate for a person")
     new, = f.approvals("merge")
-    assert new["id"] in r.json()["error"]["message"]
-    assert new["mode"] == "human" and new["payload"][key] == [path]
+    assert (new["id"] if named else "it opens when the checks") in r.json()["error"]["message"]
+    assert new["mode"] == "human" and new["payload"][key] == [path] and new["payload"]["head"] == head
+    assert f.git("rev-parse", "main") == main
     f.ok(f.decide(new["id"]))
     assert f.task(tid)["status"] == "done"
 
 
-@pytest.mark.parametrize("late, same", [(False, True), (True, False)], ids=["same commit", "a later commit"])
-def test_the_new_gate_says_if_the_commit_is_another_one(build_flow, late, same):  # noqa: F811
+@pytest.mark.parametrize("late", [False, True], ids=["same commit", "a later commit"])
+def test_the_new_gate_says_if_the_commit_is_another_one(build_flow, late):  # noqa: F811
+    """For the same commit the new gate is there at once and says so. A later commit is checked first."""
     f = build_flow
     tid = _reviewed(f, {ROLE: _more})
     t = f.task(tid)
@@ -479,11 +488,17 @@ def test_the_new_gate_says_if_the_commit_is_another_one(build_flow, late, same):
         "branch": t["branch"], "head": f.git("rev-parse", t["branch"]).strip()})
     if late:
         commit_in(t["worktree_path"], {"late.py": "x = 1\n"}, "late")
+        f.c.app.state.flow.auto_merge_request = True  # as in the app; build_flow turns it off
+    main = f.git("rev-parse", "main")
     f.ok(f.decide(a["id"]))  # a person, who was not told about the role
-    assert f.task(tid)["status"] == "review"
+    if late:
+        f.until(lambda: f.approvals("merge"), "the gate of the later commit")
+    assert f.task(tid)["status"] == "review" and f.git("rev-parse", "main") == main
     p = f.approvals("merge")[0]["payload"]
-    assert p["config_changed"] == [ROLE] and p["same_commit"] is same
-    assert ("did not run on this commit" in p["note"]) is late
+    assert p["config_changed"] == [ROLE] and p["head"] == f.git("rev-parse", t["branch"]).strip()
+    assert len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 1
+    assert p.get("since_review", {}).get("files") == (["late.py"] if late else None)
+    assert late or p["same_commit"] is True
 
 
 def test_an_approval_counts_only_for_the_change_that_was_shown(build_flow):  # noqa: F811

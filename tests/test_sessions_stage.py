@@ -60,6 +60,11 @@ def test_the_staged_file_holds_both_sides_in_order(tmp_path, out):
     pytest.param(turn("user", "<bash-stdout>LEFT-OUT</bash-stdout>"), id="shell-output"),
     pytest.param(turn("user", "<bash-stderr>LEFT-OUT</bash-stderr>"), id="shell-errors"),
     pytest.param(turn("user", "<local-command-stdout>LEFT-OUT</local-command-stdout>"), id="command-output"),
+    pytest.param(turn("user", "<local-command-stderr>LEFT-OUT</local-command-stderr>"), id="command-errors"),
+    pytest.param(turn("user", "<task-notification><result>LEFT-OUT</result></task-notification>"),
+                 id="notification-without-origin"),
+    pytest.param(turn("user", "LEFT-OUT", origin={"kind": "task-notification"}), id="origin-not-a-person"),
+    pytest.param(turn("assistant", [text("LEFT-OUT")], isApiErrorMessage=True), id="api-error"),
     pytest.param({"type": "system", "content": "LEFT-OUT", "message": {"content": "LEFT-OUT"}}, id="system"),
     pytest.param({"type": "user", "message": "LEFT-OUT"}, id="message-not-an-object"),
     pytest.param(turn("user", {"text": "LEFT-OUT"}), id="content-not-text"),
@@ -70,6 +75,16 @@ def test_nothing_but_said_text_is_staged(tmp_path, out, record):
     body = stage_session(path, out).read_text(encoding="utf-8")
     assert "kept" in body and "LEFT-OUT" not in body
     assert len(body.split("\n## ")) == 2  # the header and the one turn: no empty heading
+
+
+@pytest.mark.parametrize("origin", [
+    pytest.param({"kind": "human"}, id="human"),
+    pytest.param({}, id="no-kind"),
+    pytest.param("an-unknown-shape", id="not-an-object"),
+])
+def test_a_line_not_marked_as_from_something_else_is_staged(tmp_path, out, origin):
+    path = session(tmp_path, turn("user", "kept", origin=origin))
+    assert "kept" in stage_session(path, out).read_text(encoding="utf-8")
 
 
 def test_a_half_character_in_the_text_is_replaced(tmp_path, out):
