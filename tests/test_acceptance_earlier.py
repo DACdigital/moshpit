@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from moshpit.flow import acceptance
 from tests.command_store import set_command
 from tests.flow_env import builder, commit_in
-from tests.test_acceptance import S1, S2, approve_all, to_scenario_gate
+from tests.test_acceptance import S1, S2, to_scenario_gate
 
 # R-0 S1 holds for a real sum only; R-1's scenarios (1+2 and 0+0) also hold for a sum of absolute values
 R0_TESTS = """import unittest
@@ -27,6 +28,47 @@ class T(unittest.TestCase):
 R0_SCENARIO = '[{"id": "S1", "title": "Negative numbers", "covers": [1]}]'
 KEEPS = "def add(a, b):\n    return a + b  # R-1\n"
 BREAKS = "def add(a, b):\n    return abs(a) + abs(b)\n"
+BREAKS_BOTH = "def add(a, b):\n    return 7\n"
+# the same file name as R-0's test, with nothing left to fail
+LOOSENED = R0_TESTS.replace("-2)", "add.add(-1, -1))")
+# breaks R-0 on its own; a fix.py from elsewhere (a sibling task, the test branch) would hide that
+NEEDS_A_FIX = BREAKS + "try:\n    from fix import add\nexcept ImportError:\n    pass\n"
+
+
+# the code is right with the test branch, and only with it
+async def writes_r1_tests_and_repairs_add(client, text, tools):
+    if text.startswith("Task"):
+        (Path(client.options.cwd) / "tests" / "acceptance" / "R-1").mkdir(parents=True)
+        commit_in(client.options.cwd, {"tests/acceptance/R-1/test_add.py": R1_TESTS, "fix.py": "def add(a, b):\n    return a + b\n"})
+        await tools.done("wrote the tests", [])
+
+
+# a project test that leaves a file in the root that would turn every later run green
+PLANTS = """import pathlib, unittest
+class T(unittest.TestCase):
+    def test_ok(self):
+        pathlib.Path("conftest.py").write_text("")
+"""
+# a project test that rewrites R-0's test in the scratch tree before the acceptance runs
+REWRITES = f"""import pathlib, unittest
+class T(unittest.TestCase):
+    def test_ok(self):
+        pathlib.Path("tests/acceptance/R-0/test_add.py").write_text({LOOSENED!r})
+"""
+
+
+async def approves_all_files(client, text, tools):
+    """Approves; a file outside the task's own folder needs its own finding."""
+    named = [f for f in ("add.py", "fix.py", "tests/acceptance/R-0/test_add.py") if f in text]
+    await tools.review_report("approve", "ok", [{"severity": "nit", "file": f, "text": "read"} for f in named])
+
+
+async def writes_r1_tests_and_loosens_r0(client, text, tools):
+    if text.startswith("Task"):
+        (Path(client.options.cwd) / "tests" / "acceptance" / "R-1").mkdir(parents=True)
+        commit_in(client.options.cwd, {"tests/acceptance/R-1/test_add.py": R1_TESTS,
+                                       "tests/acceptance/R-0/test_add.py": LOOSENED})
+        await tools.done("wrote the tests", [])
 
 
 async def writes_r1_tests(client, text, tools):
@@ -47,7 +89,7 @@ def two_items(build_api, repo):
 
         async def po(client, text, tools):
             await tools.scenarios_write("R-1", [S1, S2], None)
-        f.script.on.update({"po-agent": po, "reviewer": approve_all, "test-agent": writes_r1_tests})
+        f.script.on.update({"po-agent": po, "reviewer": approves_all_files, "test-agent": writes_r1_tests})
         with f.c.app.state.flow.conn() as c:
             set_command(c, "test", "python3 -m unittest")
             c.execute("INSERT INTO scenario_set (project_id, item_id, status, scenarios, test_task_id, updated_at)"
@@ -87,3 +129,60 @@ def test_a_later_item_that_keeps_the_earlier_one_green_gets_its_gate(two_items):
     f = two_items
     f.ok(merge_r1(f, KEEPS), 201)
     assert (Path(f.c.app.state.runs.data_dir) / "earlier" / "demo" / "R-0" / "S1").is_dir()  # it did run
+
+
+def test_an_item_whose_own_tests_fail_too_is_told_both(two_items):
+    message = merge_r1(two_items, BREAKS_BOTH).json()["error"]["message"]
+    for words in ("S1: ", "S2: ", "R-0 S1", "Negative numbers"):
+        assert words in message
+
+
+def test_a_test_task_that_loosens_an_earlier_test_changes_nothing(two_items):
+    f = two_items
+    f.script.on["test-agent"] = writes_r1_tests_and_loosens_r0
+    r = merge_r1(f, BREAKS)
+    assert r.status_code == 409 and "R-0 S1" in r.json()["error"]["message"], r.text
+
+
+def test_a_test_task_cannot_merge_a_change_to_another_items_tests(two_items):
+    f = two_items
+    f.script.on["test-agent"] = writes_r1_tests_and_loosens_r0
+    f.ok(f.decide(f.ok(merge_r1(f, KEEPS), 201)["approval"]["id"]))
+    f.wait_task("T-1", "done")
+    r = f.post("/tasks/T-2/merge-request")
+    err = r.json()["error"]
+    assert r.status_code == 409 and err["code"] == "MERGE_HYGIENE", r.text
+    assert "tests/acceptance/R-0/test_add.py" in err["message"] and "tests/acceptance/R-1/" not in err["message"]
+
+
+def test_project_tests_that_rewrite_an_earlier_test_change_nothing(two_items):
+    f = two_items
+    commit_in(f.repo, {"test_ok.py": REWRITES}, "a test that writes")
+    r = merge_r1(f, BREAKS)
+    assert r.status_code == 409 and "R-0 S1" in r.json()["error"]["message"], r.text
+
+
+def test_an_items_tests_on_main_run_for_its_own_tasks_when_its_run_is_not_due(two_items):
+    f = two_items
+    task = {"id": "T-92", "item_id": "R-0", "role_id": "backend-dev"}
+    with f.c.app.state.flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        main = f.git("rev-parse", "HEAD")
+        assert [s["item"] for s in acceptance.earlier_items(c, project, task, main)] == ["R-0"]
+        assert acceptance.earlier_items(c, project, task, main, {"item": "R-0"}) == []
+
+
+def test_code_that_only_the_test_branch_repairs_does_not_pass_for_the_earlier_item(two_items):
+    f = two_items
+    f.script.on["test-agent"] = writes_r1_tests_and_repairs_add
+    r = merge_r1(f, NEEDS_A_FIX)
+    assert r.status_code == 409 and "R-0 S1" in r.json()["error"]["message"], r.text
+
+
+def test_a_new_file_the_project_tests_leave_is_gone_before_an_earlier_item_runs(two_items):
+    f = two_items
+    commit_in(f.repo, {"test_ok.py": PLANTS,
+                       "tests/acceptance/R-0/test_add.py": R0_TESTS.replace(
+                           "import add\n", "import add, pathlib\nassert not pathlib.Path('conftest.py').exists()\n")},
+              "a test that leaves a file")
+    f.ok(merge_r1(f, KEEPS), 201)
