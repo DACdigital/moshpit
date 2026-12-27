@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, type RoadmapDraft } from '../api'
 import { useAsync } from '../hooks'
@@ -13,7 +12,6 @@ import { Empty, Guard, PageHead } from '../ui'
  * functionality under its steps. No calendar. The order of the open tasks is the Order view's. */
 export default function Roadmap() {
   const { pid, tick } = useProject()
-  const [done, setDone] = useState('')
   const q = useAsync(() => (pid ? api.roadmapView(pid) : Promise.resolve({ phases: [] })), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
   const phases = q.data?.phases ?? []
@@ -24,7 +22,6 @@ export default function Roadmap() {
     <>
       <PageHead title="Roadmap" sub="Order, not dates" />
       <RoadmapViews pid={pid} on="timeline" />
-      {done && <div className="note" role="status">{done}</div>}
       <Guard loading={q.loading} error={q.error} what="the roadmap">
         {phases.length === 0
           ? (structured && structured.phases.length > 0
@@ -32,7 +29,7 @@ export default function Roadmap() {
             : draft
             ? <Draft draft={draft} />
             : <Empty icon="list" title="No roadmap yet">When the planner has written the plan, its phases and their order show up here.</Empty>)
-          : <TaskTimeline key={pid} pid={pid} view={q.data!} moved={(m) => { setDone(m); if (m) q.reload() }} />}
+          : <TaskTimeline key={pid} pid={pid} view={q.data!} />}
       </Guard>
     </>
   )

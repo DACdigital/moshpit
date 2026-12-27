@@ -27,7 +27,7 @@ def site(tmp_path, phases=None):
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
     with serve(app) as base:
-        seed(path, Path(app.state.runs.data_dir), phases, tmp_path / "repo")
+        seed(path, Path(app.state.runs.data_dir), phases)
         yield f"{base}/#/p/{DEMO_ID}/roadmap"
 
 
