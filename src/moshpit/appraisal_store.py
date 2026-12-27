@@ -12,6 +12,8 @@ from typing import Any
 from moshpit import appraisal_report, db
 
 DECIDED = ("open", "accepted", "rejected")
+GATE = {"open": "waiting", "approved": "applied", "rejected": "refused", "withdrawn": "refused", "expired": "refused",
+        "reversed": "undone"}
 
 
 def wrote(c: sqlite3.Connection, pid: str, run_id: str) -> bool:
@@ -20,7 +22,7 @@ def wrote(c: sqlite3.Connection, pid: str, run_id: str) -> bool:
 
 
 def running(c: sqlite3.Connection, pid: str) -> list[sqlite3.Row]:
-    return c.execute("SELECT id, run_id FROM appraisal WHERE project_id = ? AND state = 'running'", (pid,)).fetchall()
+    return c.execute("SELECT id, run_id, subject FROM appraisal WHERE project_id = ? AND state = 'running'", (pid,)).fetchall()
 
 
 def add(c: sqlite3.Connection, pid: str, subject: str, period: str, since: int | None, until: int, state: str,
@@ -83,9 +85,12 @@ def take_report(c: sqlite3.Connection, pid: str, run_id: str, report: Any) -> No
 
 
 def _proposals(c: sqlite3.Connection, pid: str, aid: str) -> list[dict]:
-    return [dict(r) for r in c.execute("SELECT section, item, agent, kind, text, line, reason, target, target_value,"
-                                       " state FROM appraisal_proposal WHERE project_id = ? AND appraisal_id = ?"
-                                       " ORDER BY section, item", (pid, aid))]
+    """`gate` says what came of an accepted text change: its approval is the record."""
+    rows = c.execute("SELECT p.section, p.item, p.agent, p.kind, p.text, p.line, p.reason, p.target, p.target_value,"
+                     " p.state, p.approval_id, p.decided_by, p.applied_at, a.status AS gate FROM appraisal_proposal p"
+                     " LEFT JOIN approval a ON a.project_id = p.project_id AND a.id = p.approval_id"
+                     " WHERE p.project_id = ? AND p.appraisal_id = ? ORDER BY p.section, p.item", (pid, aid))
+    return [{**dict(r), "gate": GATE.get(r["gate"])} for r in rows]
 
 
 def _head(row: sqlite3.Row) -> dict:

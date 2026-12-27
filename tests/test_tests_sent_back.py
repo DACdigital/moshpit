@@ -18,6 +18,7 @@ from tests.raised_gates import open_gate
 from tests.test_acceptance import acc, approve_all, to_scenario_gate, waive, writes_tests  # noqa: F401 - acc is a fixture
 from tests.test_judged_together import OUTCOMES, PASSING, both_in_review, folder_of, gate_of, merged, reviewed
 from tests.tool_helpers import tool_names
+from tests.waiting import until
 
 RED = {"S1": "pass", "S2": "fail"}
 UNTESTED = {"S1": "pass"}
@@ -400,7 +401,13 @@ def test_code_that_wrong_tests_stopped_gets_its_gate_when_the_lead_does_what_the
             await tools.done("wrote the tests", [])
     f.real = f.c.app.state.flow.auto_merge_request = True
     both_in_review(f, dev=dev, tester=tester)
-    f.wait_task("T-1", "stuck")
+    # one wait for each round (a build, a review and a merge check), and a timeout says where it stood
+    def seen():
+        return statuses(f), len(f.sent), f.why_no_plan()
+
+    for n in (1, 2):
+        until(lambda: len(f.sent) >= n, f"send-back {n} of T-1", observe=seen)  # noqa: B023
+    until(lambda: f.task("T-1")["status"] == "stuck", "T-1 stuck after the third failed check", observe=seen)
     assert [tid for tid, _ in f.sent] == ["T-1", "T-1"]
     f.until(lambda: "moshpit_tests_send_back" in (f.told or [""])[-1], "the lead is told")
     answer = lead_sends(f)
