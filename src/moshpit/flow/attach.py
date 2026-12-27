@@ -49,7 +49,7 @@ def _out(repo: Path, *args: str, none_is: int = 0) -> list[str]:
     """The NUL-separated records of a git command. `none_is`: an exit code that means "nothing found"."""
     r = git_bytes(repo, *args)
     if r.returncode not in (0, none_is):
-        raise GateError(409, "GIT_FAILED", f"git {args[0]} failed")
+        raise GateError(409, "GIT_FAILED", f"git {next(a for a in args if not a.startswith('-'))} failed")
     return [x for x in r.stdout.decode("utf-8", "surrogateescape").split("\0") if x]
 
 

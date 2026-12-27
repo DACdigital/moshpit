@@ -216,3 +216,15 @@ def test_reading_starts_no_program_of_the_repository_and_ignores_its_output_sett
     text = _all(repo)
     assert "SEEN_NAME (a.py)" in text and "a.py (1)" in text and "\x1b" not in text
     assert not marker.exists()
+
+
+def test_a_git_command_that_fails_is_an_error_and_not_an_empty_answer(tmp_path):
+    repo = _repo(tmp_path / "r", {"a": "1\n"})
+    _git(repo, "config", "grep.threads", "nonsense")  # git grep stops on it
+    with pytest.raises(GateError) as e:
+        inventory(repo)
+    assert (e.value.code, e.value.message) == ("GIT_FAILED", "git grep failed")
+    (repo / ".git" / "index").write_bytes(b"not an index")
+    with pytest.raises(GateError) as e:
+        read_state(repo)
+    assert (e.value.code, e.value.message) == ("GIT_FAILED", "git status failed")
