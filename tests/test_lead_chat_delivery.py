@@ -5,9 +5,10 @@ import threading
 
 import pytest
 
-from moshpit import db
+from moshpit import db, stops
 from moshpit.flow import lead_chat
 from moshpit.marks import PERSON_MARK
+from tests.fakes import FakeClient
 from tests.flow_env import make_api
 from tests.waiting import hold_open
 
@@ -152,6 +153,7 @@ def test_a_new_lead_gets_what_the_one_before_did_not_answer(api):
     api.ok(api.post(f"/runs/{old}/stop"), 202)
     release.set()
     api.until(lambda: lead_runs(api)[0]["status"] != "running")
+    api.until(lambda: mine(api, mid)["state"] == "saved")  # nobody has it now
 
     lead = Lead(api)
     new = api.ok(api.post("/lead"), 201)["run_id"]
@@ -256,3 +258,78 @@ def test_a_database_from_part_one_gets_the_delivery_columns(tmp_path):
     conn.execute("SELECT run_id, asks, numbers FROM chat_message").fetchall()
     conn.close()
 
+
+
+def stopped_lead(database) -> None:
+    conn = database()
+    stops.stop(conn, "demo", stops.LEAD)  # nothing is delivered: the rows stay as the test writes them
+    conn.commit()
+    conn.close()
+
+
+def given_to(database, run_id: str, *ids: str) -> None:
+    conn = database()
+    conn.executemany("UPDATE chat_message SET state = 'with_lead', run_id = ? WHERE id = ?", [(run_id, i) for i in ids])
+    conn.commit()
+    conn.close()
+
+
+def test_a_message_still_waiting_to_go_out_is_not_counted_as_unanswered(api, database):
+    stopped_lead(database)
+    sent, waiting = say(api, "one"), say(api, "two")
+    settled(api)
+    given_to(database, "A-01.9", sent, waiting)
+
+    conn = database()
+    first = lead_chat.turn_ended(conn, "demo", "A-01.9", {f"chat/{waiting}"})
+    second = lead_chat.turn_ended(conn, "demo", "A-01.9", {f"chat/{waiting}"})
+    conn.commit()
+    conn.close()
+
+    assert (first, second) == ([sent], [])  # reminded once
+    assert [mine(api, m)["no_answer"] for m in (sent, waiting)] == [True, False]
+
+
+def test_a_turn_that_is_told_of_twice_counts_once(api, database):
+    stopped_lead(database)
+    mid = say(api, "one")
+    settled(api)
+    given_to(database, "A-01.9", mid)
+    flow = api.c.app.state.flow
+
+    for _ in range(2):  # the manager runs its turn end again when the database was busy
+        api.c.portal.call(flow.on_lead_turn_end, "demo", "A-01.9", 3, set())
+    settled(api)
+
+    assert not mine(api, mid)["no_answer"]
+
+
+def test_a_lead_that_cannot_start_leaves_the_message_saved(api, monkeypatch):
+    async def broken(client):
+        raise RuntimeError("the login has expired")
+
+    monkeypatch.setattr(FakeClient, "connect", broken)
+    before = len(lead_runs(api))
+
+    mid = say(api, "How far are we?")
+
+    api.until(lambda: [r["status"] for r in lead_runs(api)[:len(lead_runs(api)) - before]] == ["failed"])
+    api.until(lambda: (mine(api, mid)["state"], mine(api, mid)["run_id"]) == ("saved", None))
+
+
+def test_an_agent_that_is_not_the_lead_cannot_answer(api, database):
+    stopped_lead(database)
+    mid = say(api, "How far are we?")
+    refused: list[str] = []
+
+    async def advisor(client, text, tools):
+        with pytest.raises(PermissionError) as e:
+            await tools.chat_answer(mid, "I am the lead")
+        refused.append(str(e.value))
+
+    api.script.on["advisor"] = advisor
+
+    api.ok(api.post("/advisor", {}), 201)
+
+    api.until(lambda: refused)
+    assert [m["who"] for m in read(api)] == ["person"]

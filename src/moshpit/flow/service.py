@@ -2530,6 +2530,12 @@ class FlowService:
         self._chat_turns[(pid, run_id)] = turn
         self._later(chat_delivery.follow_up, self, pid, run_id, remind)
 
+    def on_lead_run_ended(self, pid: str, run_id: str) -> None:
+        with self.conn() as c:
+            lead_chat.run_ended(c, pid, run_id)
+            c.commit()
+        publish(self.bus, pid, "chat")
+
     async def _after_resume(self) -> None:
         await self._replay_held()
         await self._deliver_all_chats()

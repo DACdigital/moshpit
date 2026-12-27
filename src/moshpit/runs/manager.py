@@ -2878,6 +2878,11 @@ class RunManager:
                     on_task(live.project_id, live.task_id, live.run_id)
                 except Exception:  # noqa: BLE001
                     log.exception("moshpit: the push hook for run %s failed", live.run_id)
+            if live.lead and not live.shadow and self.flow:
+                try:
+                    self.flow.on_lead_run_ended(live.project_id, live.run_id)
+                except Exception:  # noqa: BLE001
+                    log.exception("moshpit: the chat hook for lead run %s failed", live.run_id)
             on_end = getattr(self.flow, "on_run_end", None)  # a start refused as busy may go now
             if on_end:
                 try:

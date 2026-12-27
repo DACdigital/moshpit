@@ -87,6 +87,11 @@ def turn_ended(conn: sqlite3.Connection, pid: str, run_id: str, queued: set[str]
     return [r["id"] for r in rows if r["asks"] + 1 < ASKS]
 
 
+def run_ended(conn: sqlite3.Connection, pid: str, run_id: str) -> None:
+    """What the run had and did not answer is with nobody now: saved again, for the next lead. The caller commits."""
+    conn.execute(f"UPDATE chat_message SET state = 'saved', run_id = NULL WHERE {OPEN} AND run_id = ?", (pid, ASKS, run_id))
+
+
 def waiting_projects(conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in conn.execute("SELECT DISTINCT project_id FROM chat_message WHERE who = 'person'"
                                        " AND state != 'answered' AND asks < ?", (ASKS,))]
