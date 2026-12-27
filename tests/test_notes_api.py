@@ -36,7 +36,7 @@ def test_the_server_names_the_author_and_the_audit_keeps_no_words(flow):
     note = flow.ok(write(flow, "secret words", author="lead"), 201)
     assert note["author"] == flow.c.app.state.actor
     rows = flow.sql("SELECT * FROM audit_event WHERE action = 'wrote note'")
-    assert [(a["actor_type"], a["actor_id"], a["entity_id"]) for a in rows] == [
+    assert [(a["actor_type"], a["actor_id"], a["object_id"]) for a in rows] == [
         ("human", note["author"], note["id"])]
     assert "secret" not in str(rows[0])
 
