@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from moshpit import commands, db
+from moshpit.flow import testline
 from tests.command_store import accept as accept_all
+from tests.conftest import run_git
 from tests.command_store import offer_setting, set_setting
 from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
@@ -667,3 +669,21 @@ def test_one_click_takes_the_yes_back(server, open_home, width, tmp_path):
     back.click()
     accepted.get_by_role("button", name="Run it without asking").wait_for()
     assert back.count() == 0 and stored(server[1], "test") == ["python3", "-m", "unittest"]
+
+
+def test_the_architects_command_can_be_retyped_and_is_committed(server, open_home):
+    base, path, app = server
+    change(path)
+    conn = db.connect(path)
+    repo = Path(conn.execute("SELECT repo_path FROM project WHERE id = ?", (DEMO_ID,)).fetchone()[0])
+    testline.name_it(conn, DEMO_ID, "A-01", "python3 -m pytest")
+    conn.close()
+    page, card = open_home()
+    field = card.get_by_label("Or type the test command yourself")
+    assert field.input_value() == "python3 -m pytest"
+    field.fill("  ")
+    assert card.get_by_role("button", name="Adopt test").is_disabled()
+    field.fill("python3 -m unittest")
+    card.get_by_role("button", name="Adopt test").click()
+    until(lambda: stored(path, "test") == ["python3", "-m", "unittest"], "the typed command in force", pump=pump(page))
+    assert 'test_command: "python3 -m unittest"' in run_git(repo, "show", "main:.moshpit/project.yaml")
