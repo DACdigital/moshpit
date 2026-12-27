@@ -726,3 +726,15 @@ def test_the_card_of_an_npm_project_lets_a_person_merge_without_the_check(f, ran
     f.wait_task("T-1", "done")
     [row] = f.sql("SELECT actor_type, object_id, detail FROM audit_event WHERE action = 'waived acceptance'")
     assert (row["actor_type"], row["object_id"]) == ("human", "R-1") and "no browser tests here" in row["detail"]
+
+
+def test_the_item_with_a_task_in_review_is_the_one_to_waive_first(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    for item, tid, status in (("R-1", "T-1", "ready"), ("R-2", "T-2", "review")):
+        conn.execute("INSERT INTO scenario_set (project_id, item_id, status, test_task_id, updated_at)"
+                     " VALUES ('demo', ?, 'approved', 'T-9', 'now')", (item,))
+        conn.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, status, branch, created_by,"
+                     " created_at) VALUES ('demo', ?, ?, ?, 'build', 'Feature', 'backend-dev', ?, ?, 'po', 'now')",
+                     (tid, tid, item, status, f"task/{tid}"))
+    assert acceptance.items_to_check(conn, "demo") == ["R-2", "R-1"]

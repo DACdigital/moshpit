@@ -353,8 +353,9 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
             # a command that waits for its acceptance is named in the words, and the page shows it
             a, w = act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
                        do=None if commands.WHERE in setup else "sync")
-            if unrun:  # a person who cannot give the command may let the item merge without its check
-                a["waive_item"] = acceptance.items_to_check(conn, pid)[0]
+            # a person who cannot give the command may let an item merge without its check
+            if unrun and (items := acceptance.items_to_check(conn, pid)):  # read again: the last task may have ended
+                a["waive_item"] = items[0]
             if not busy and not auto and not planned():  # the planner needs no test command
                 a["also"] = {"do": "plan", "primary": "Start planning"}
             return a, w
