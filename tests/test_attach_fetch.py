@@ -556,3 +556,14 @@ def test_a_narrowed_clone_with_a_tracked_branch_gone_still_gets_the_others(pair,
     _commit(origin, "two")
     state = fetched_state(clone)
     assert (state["fetch_problem"], state["behind"]) == (None, 1)
+
+
+def test_a_narrowed_clone_that_tracks_nothing_downloads_nothing(pair):
+    origin, clone = pair
+    _git(clone, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/up/main")
+    for ref in _refs(clone, "refs/remotes/origin"):
+        _git(clone, "update-ref", "--no-deref", "-d", ref)
+    _commit(origin, "two")
+    new = _git(origin, "rev-parse", "HEAD")
+    fetched_state(clone)
+    assert subprocess.run(["git", "-C", str(clone), "cat-file", "-e", new], capture_output=True).returncode != 0
