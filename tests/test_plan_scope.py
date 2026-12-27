@@ -186,6 +186,15 @@ def test_an_id_that_is_not_text_is_refused_not_a_crash(finished, scope):
     refused(finished, doc, "BAD_PLAN" if scope is None else "OUT_OF_SCOPE", scope)
 
 
+def test_an_item_that_is_not_an_object_is_refused(finished):
+    refused(finished, only(("M2", "R-2")), "BAD_PLAN", SCOPE)
+
+
+def test_kept_work_sent_with_owns_that_is_not_a_list_is_refused(finished):
+    doc = only(("M2", item("R-3", tasks=[{"title": "Build R-3", "owns": 3}])))
+    refused(finished, doc, "OUT_OF_SCOPE", SCOPE)
+
+
 def test_an_id_sent_twice_is_refused(finished):
     refused(finished, only(("M2", item("R-2"), item("R-2"))), "BAD_PLAN", SCOPE)
 
