@@ -72,6 +72,14 @@ def test_a_task_that_replaces_another_takes_its_place(conn, project):
     assert [places(conn)[t] for t in titles(conn)] == [1, 2, 3, 4]
 
 
+def test_a_replacement_keeps_a_place_that_a_person_gave_the_old_task(conn, project):
+    write(conn, project, ("M1", ("R-1", "a"), ("R-2", "c"), ("R-3", "d")))
+    conn.execute("UPDATE task SET place = 0 WHERE title = 'c'")  # a person put it above the other items
+    conn.commit()
+    write(conn, project, ("M1", ("R-1", "a"), ("R-2", f"c2<{tid(conn, 'c')}"), ("R-3", "d")))
+    assert titles(conn) == ["c2", "a", "d"]
+
+
 def test_an_upgrade_numbers_only_open_tasks_of_the_roadmap(conn, project):
     write(conn, project, ("M1", ("R-1", "a"), ("R-2", "b", "old")))
     conn.execute("UPDATE task SET status = 'done' WHERE title = 'old'")
