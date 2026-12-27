@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, github_main, lead_chat, plan, session_import, sources
+from moshpit.flow import acceptance, autopilot, chat_delivery, design, discovery, github_main, lead_chat, plan, session_import, sources
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
@@ -293,10 +293,14 @@ async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
 # Chat with the lead -----------------------------------------------------------------------------
 
 @router.get("/chat/messages")
-def chat_messages(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """The newest messages of the chat between the person and the lead, oldest first."""
-    _proj(request, c, pid)
-    return {"items": lead_chat.newest(c, pid)}
+async def chat_messages(pid: str, request: Request):
+    """The newest messages of the chat between the person and the lead, oldest first. `lead`: one runs or waits for
+    a place."""
+    flow = _flow(request)
+    with flow.conn() as c:
+        _proj(request, c, pid)
+        items = lead_chat.newest(c, pid)
+    return {"items": items, "lead": chat_delivery.lead_coming(flow, pid)}  # on the event loop: the manager's lists
 
 
 @router.post("/chat/messages", status_code=201)

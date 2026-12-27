@@ -506,3 +506,26 @@ def test_a_queued_lead_stopped_while_it_starts_gives_the_message_back(api, monke
     release.set()
 
     api.until(lambda: given_back(api, mid))
+
+
+def lead_coming(f) -> bool:
+    return f.ok(f.get("/chat/messages"), 200)["lead"]
+
+
+def test_the_page_is_told_whether_a_lead_runs_or_waits(api):
+    assert lead_coming(api) is False
+    mid, run = queued_lead(api)
+
+    assert lead_coming(api) is True
+
+    api.ok(api.post(f"/runs/{run}/stop"), 202)
+
+    assert lead_coming(api) is False and given_back(api, mid)
+
+
+def test_the_page_is_told_of_a_lead_that_runs(api):
+    Lead(api)
+    say(api, "How far are we?")
+    settled(api)
+
+    assert lead_coming(api) is True

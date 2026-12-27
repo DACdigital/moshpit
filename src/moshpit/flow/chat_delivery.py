@@ -57,6 +57,12 @@ def _lock(flow, pid: str) -> asyncio.Lock:
     return flow.chat_locks.setdefault(pid, asyncio.Lock())  # one delivery at a time: a message goes to one run once
 
 
+def lead_coming(flow, pid: str) -> bool:
+    """A lead runs, or waits for a place: a saved message reaches it without the person doing anything."""
+    mgr = flow.get_mgr()
+    return bool(mgr.lead_runs(pid)) or any(e["agent_id"] in mgr.lead_agents(pid) for e in mgr.queued(pid))
+
+
 async def deliver(flow, pid: str) -> None:
     """Give the lead every open message it does not have. With no lead one is started, unless a stop or a pause holds
     the project: the message stays saved until a lead runs."""
@@ -77,7 +83,7 @@ async def _deliver(flow, pid: str) -> None:
         try:
             if run:
                 await _send_each(flow, pid, run, waiting)
-            elif any(e["agent_id"] in mgr.lead_agents(pid) for e in mgr.queued(pid)):
+            elif lead_coming(flow, pid):
                 return  # a lead waits for a place: the end of its first turn brings the messages
             else:
                 await _start(flow, pid, waiting)
