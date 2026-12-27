@@ -18,7 +18,7 @@ import sqlite3
 from statistics import median
 from urllib.parse import quote
 
-from moshpit import compare, run_time, time_api
+from moshpit import appraisal_writer, compare, run_time, time_api
 
 SIZES = ("1", "2-3", "4+")
 MIN_PER_SIDE = 3
@@ -62,7 +62,8 @@ def _period(c: sqlite3.Connection, pid: str, pieces: list[time_api.Piece], since
         if _within(r["created_at"], since, until)]
     agents = {}
     roles: dict[str, list[str]] = {}
-    for a in c.execute("SELECT id, role_id FROM agent WHERE project_id = ? ORDER BY id", (pid,)).fetchall():
+    for a in c.execute("SELECT id, role_id FROM agent WHERE project_id = ? AND role_id != ? ORDER BY id",
+                       (pid, appraisal_writer.ROLE)).fetchall():  # the writer is never reviewed
         aid = a["id"]
         mine = {t for t, row in tasks.items() if row["agent_id"] == aid}
         ran = {p.run for p in pieces if p.agent == aid and p.ended > since and p.started < until}
@@ -107,10 +108,11 @@ def _findings(stored: str) -> list[dict]:
 
 
 def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> list[dict]:
-    """The mistakes and the good work of the period, oldest first. Each entry: id (stable), good, agent_id, task_id,
-    at (seconds), text and link (a path of the UI)."""
+    """The mistakes and the good work of the period, oldest first. Each entry: id (stable), good, agent_id, role_id,
+    task_id, at (seconds), text and link (a path of the UI). Only work of an agent of the crew, not of the writer."""
     since = since or 0
     tasks = _tasks(c, pid)
+    roles = dict(c.execute("SELECT id, role_id FROM agent WHERE project_id = ?", (pid,)).fetchall())
     root = f"/p/{quote(pid)}"
     out: list[dict] = []
 
@@ -158,4 +160,6 @@ def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> 
     for tid, rows in results.items():
         if tid in finished and all(r["outcome"] == "pass" for r in rows):
             add(f"green:{tid}", True, tid, finished[tid], f"done with every check green: {tasks[tid]['title']}")
-    return sorted(out, key=lambda e: e["at"])
+    out = [{**e, "role_id": roles.get(e["agent_id"])} for e in out]
+    # no role: nobody's, or of an agent that left the crew, for whom nothing can be proposed
+    return sorted((e for e in out if e["role_id"] not in (None, appraisal_writer.ROLE)), key=lambda e: e["at"])
