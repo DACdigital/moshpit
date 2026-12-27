@@ -369,3 +369,17 @@ def test_a_second_run_of_main_that_hits_the_limit_is_not_red(repo, tmp_path):
     main, head = commits(repo, {"mode": "fail\n", "run.sh": waits, ".gitignore": "deps\n"}, {"branch": ""})
     (repo / "deps").write_text("installed\n")
     assert judged(repo, tmp_path, main, head, ["sh", "run.sh", "{results}"], timeout=3) == ["not_run"]
+
+
+def test_a_scenario_main_passed_once_stays_passed_when_the_bare_run_fails_it(repo, tmp_path):
+    two = """#!/bin/sh
+read mode < mode
+[ -f deps ] && [ "$mode" = half ] && one= || one='<failure message="wrong"/>'
+echo "<testsuite><testcase name='test_s1'>$one</testcase><testcase name='test_s2'><failure/></testcase></testsuite>" > "$1"
+exit 1
+"""
+    main, head = commits(repo, {"mode": "half\n", "run.sh": two, ".gitignore": "deps\n"}, {"mode": "fail\n"})
+    (repo / "deps").write_text("installed\n")
+    scenarios = [{"id": "S1"}, {"id": "S2"}]
+    got = judged(repo, tmp_path, main, head, ["sh", "run.sh", "{results}"], scenarios=scenarios)
+    assert got == ["broke", "red"]
