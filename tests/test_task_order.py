@@ -139,3 +139,12 @@ def test_a_later_upgrade_keeps_the_places(conn, project):
     conn.commit()
     init_db(conn.execute("PRAGMA database_list").fetchone()["file"])
     assert titles(conn) == ["c", "a"]
+
+
+def test_a_test_task_of_an_item_with_no_open_task_goes_where_a_new_task_would(conn, project):
+    write(conn, project, ("M1", ("R-1", "a"), ("R-2", "c")))
+    conn.execute("UPDATE task SET status = 'done' WHERE title = 'a'")
+    conn.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, branch, created_by, created_at)"
+                 " VALUES ('demo', 'T-9', 'u9', 'R-1', 'build', 'test', 'task/T-9', 't', 't')")
+    order.place_first(conn, "demo", "T-9")
+    assert titles(conn) == ["test", "c"]

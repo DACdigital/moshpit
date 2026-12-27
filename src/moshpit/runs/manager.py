@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator, cast
 
-from moshpit import agent_counts, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
+from moshpit import agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
 from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
@@ -484,6 +484,7 @@ class _Entry:
     manual: bool = False  # a person asked for this start: a stop does not refuse it
     kills: int = 0  # Kill the amps presses seen when the start was asked for: a later press refuses it
     refs: list[str] = field(default_factory=list)  # chat messages given to the worker, not answered yet
+    role_id: str | None = None  # the role the start was asked for
     dropped: bool = False  # moshpit no longer wants this run: it stops as soon as it is up
     stopped: bool = False  # a stop came while it was starting, before it was live: the start is refused
 
@@ -661,6 +662,7 @@ class RunManager:
         self._timers: dict[str, asyncio.Task] = {}
         self._said_headers_ignored = False
         self._launching = 0
+        self.folder_waits = 0  # starts that left the event loop for a setup command
         # (project, task) -> launches between the queue and `live`. A count, not a set: resume_run has no TASK_BUSY
         # guard, so two launches for one task can overlap, and the first to end must not clear the other's mark.
         self._launching_tasks: dict[tuple[str, str], int] = {}
@@ -750,12 +752,14 @@ class RunManager:
             with contextlib.suppress(sqlite3.Error):
                 self._event(pid, run_id, "system", {"event": "team_findings_shown", "ids": ids})
 
-    def _start_state(self, c, pid: str, task_id: str) -> tuple[str | None, bool]:
-        """What a caller of `start_run` checked before the start: the task's status, and its item not in a replan."""
+    def _start_state(self, c, pid: str, task_id: str) -> tuple[str | None, bool, bool]:
+        """What a caller of `start_run` checked before the start: the task's status, its item not in a replan, and no
+        hold on it."""
         row = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?", (pid, task_id)).fetchone()
         read = getattr(self.flow, "replan_state", None)
         replan = read(c, pid) if read else None
-        return row["status"] if row else None, bool(replan and row and row["item_id"] in replan["items"])
+        held = c.execute("SELECT 1 FROM dispatch_hold WHERE project_id = ? AND task_id = ?", (pid, task_id)).fetchone()
+        return row["status"] if row else None, bool(replan and row and row["item_id"] in replan["items"]), bool(held)
 
     async def start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None = None,
                         actor_id: str = "human", manual: bool = False) -> dict:
@@ -763,14 +767,15 @@ class RunManager:
             with self._db() as c:
                 asked = c.execute("SELECT role_id FROM agent WHERE project_id = ? AND id = ?",
                                   (project_id, agent_id)).fetchone()
-            seen: list[tuple[str | None, bool]] = []  # filled only when the read below waits
+            seen: list[tuple[str | None, bool, bool]] = []  # filled only when the read below waits
             # read before every check: from the checks to the enqueue nothing may wait, or a second start gets in
             notes = await self._team_notes(project_id, asked["role_id"] if asked else None, task_id,
                                            lambda c: seen.append(self._start_state(c, project_id, task_id)))
             return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes, seen)
 
     async def _start_run(self, project_id: str, agent_id: str, task_id: str, prompt: str | None, actor_id: str,
-                         manual: bool, notes: tuple[str, list[str]], seen: list[tuple[str | None, bool]]) -> dict:
+                         manual: bool, notes: tuple[str, list[str]],
+                         seen: list[tuple[str | None, bool, bool]]) -> dict:
         with self._db() as c:
             project, agent, task, role = self._load(c, project_id, agent_id, task_id)
             # a planner run started with a task took the task over (ready -> building -> review) and skipped
@@ -797,7 +802,12 @@ class RunManager:
                 raise RunError(409, *why)
             if seen and self._start_state(c, project_id, task_id) != seen[0]:  # after the stop rules: they say more
                 raise RunError(409, "TASK_CHANGED", f"task {task_id} changed while its start was prepared")
-            if not task["worktree_path"]:
+            if not task["worktree_path"] and self._has_setup(c, project_id):
+                seen = seen or [self._start_state(c, project_id, task_id)]
+                await self._make_folder(project, task, actor_id)
+                # it waited: every check again, against the state as it was before
+                return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes, seen)
+            if not task["worktree_path"]:  # no setup command: only git, done at once
                 task = self._make_worktree(c, project, task, actor_id)
             before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
@@ -947,8 +957,10 @@ class RunManager:
             raise
 
     async def start_phase_run(self, project_id: str, agent_id: str, prompt: str, actor_id: str = "moshpit",
-                              refs: list[str] | None = None) -> dict:
-        """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir."""
+                              refs: list[str] | None = None,
+                              on_run_id: Callable[[str], None] | None = None) -> dict:
+        """Start an analyst, architect, designer or planner run: no task, the project repo is its workdir.
+        `on_run_id` is told the id before the run can start."""
         with self._db() as c:
             _, agent, _, role = self._load(c, project_id, agent_id, None, phase=True)
             if role["id"] not in TASKLESS_ROLES:
@@ -959,6 +971,8 @@ class RunManager:
             c.commit()
         entry = self._entry(project_id, agent_id, run_id, prompt, None, False, agent)
         entry.refs = list(refs or ())
+        if on_run_id:
+            on_run_id(run_id)
         return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
 
     def held_refs(self) -> set[str]:
@@ -981,6 +995,10 @@ class RunManager:
         elif (turn_end and not ev.data.get("is_error")) or (ev.kind in ANSWERED and not ev.data.get("error")):
             live.entry.refs = []
             self._event(live, None, "system", {"event": "chat_delivered", "chat": refs})
+
+    def pending(self, pid: str, run_id: str) -> bool:
+        """The run is queued, starting or live: it may still do its work. One that starts from the queue has no row yet."""
+        return (pid, run_id) in self.live or run_id in self.pending_runs(pid)
 
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
         """(project id, run id) of live lead sessions, of one project or of all."""
@@ -1212,8 +1230,12 @@ class RunManager:
                 raise RunError(409, "RUN_ACTIVE", f"run '{run_id}' is still running")
             if not old["session_id"]:
                 raise RunError(409, "NO_SESSION", f"run '{run_id}' has no session to resume")
+            if appraisal_store.wrote(c, project_id, run_id):  # whatever role the agent has by now
+                raise RunError(409, "REVIEW_WRITER_RESUME", "the run of a review is not resumed")
             agent_id = old["agent_id"]
             project, agent, task, role = self._load(c, project_id, agent_id, None)
+            if role["id"] == appraisal_writer.ROLE:  # one turn over untrusted text: a new review is a new run
+                raise RunError(409, "REVIEW_WRITER_RESUME", "the run of the review writer is not resumed")
             self._check_free(project_id, agent_id)
             n = db.next_id(c, project_id, "run:" + agent_id)
             said = self._to_lead(project["lead_role"] == role["id"], prompt, manual) if prompt else prompt
@@ -1389,6 +1411,28 @@ class RunManager:
         if agent_id in self.busy_agents(pid):
             raise RunError(409, "AGENT_BUSY", f"agent '{agent_id}' already has an active or queued run")
 
+    @staticmethod
+    def _has_setup(c, pid: str) -> bool:
+        try:
+            return bool(commands.runnable(c, pid, "setup"))
+        except commands.CommandError:
+            return False  # `_make_worktree` refuses it, with the reason
+
+    async def _make_folder(self, project: dict, task: dict, actor_id: str) -> None:
+        """`_make_worktree` off the event loop: its setup command can take minutes. The task counts as launching for as
+        long as the thread works, so a second start of it is refused, and a cancelled start still records the folder."""
+        key = (project["id"], task["id"])
+        self._launching_tasks[key] = 1  # no await since the checks
+        self.folder_waits += 1
+
+        def make() -> None:
+            with self._db() as c:
+                self._make_worktree(c, project, task, actor_id)
+
+        work = asyncio.ensure_future(asyncio.to_thread(make))
+        work.add_done_callback(lambda _: self._launching_tasks.pop(key))
+        await asyncio.shield(work)
+
     def _make_worktree(self, c, project: dict, task: dict, actor_id: str) -> dict:
         try:
             setup = commands.runnable(c, project["id"], "setup")
@@ -1426,7 +1470,7 @@ class RunManager:
         created = (row["created_at"], row["rowid"]) if row else ("", 0)
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=stops.decided(self._kills),
                       seq=self._seq, task_id=task["id"] if task else None, manual=stops.asked(),
-                      seat_key=seat_key)
+                      seat_key=seat_key, role_id=agent["role_id"])
 
     @staticmethod
     def _seat_key(c: sqlite3.Connection, agent: dict[str, Any]) -> str:
@@ -1665,16 +1709,29 @@ class RunManager:
         return sum(1 for k in self.live if k[0] == pid)
 
     def _ordered(self) -> list[_Entry]:
-        """Queue order: lead and resuming runs first, then the project with the lowest running/share."""
+        """Queue order: lead and resuming runs first, then the project with the lowest running/share. A project's own
+        turns go to its tasks in the one order (flow.order), read now, so a move reaches a queued run."""
         with self._db() as c:
             shares = {r["id"]: r["share"] for r in c.execute("SELECT id, share FROM project")}
+            places = {(r["project_id"], r["id"]): r["place"]
+                      for r in c.execute("SELECT project_id, id, place FROM task WHERE place IS NOT NULL")}
 
         def key(e: _Entry) -> tuple:
             fair = self._running(e.project_id) / (shares.get(e.project_id) or 1.0)
             return (0 if e.lead else 1, 0 if e.resuming else 1,
                     0.0 if e.lead or e.resuming else fair, e.task_created, e.seq)
 
-        return sorted(self.queue, key=key)
+        out = sorted(self.queue, key=key)
+        turns: dict[str, list[int]] = {}  # project -> where its task runs stand, lead and resuming runs left out
+        for n, e in enumerate(out):
+            if e.task_id and not e.lead and not e.resuming:
+                turns.setdefault(e.project_id, []).append(n)
+        for slots in turns.values():
+            mine = sorted((out[n] for n in slots), key=lambda e: (
+                (e.project_id, e.task_id) not in places, places.get((e.project_id, e.task_id), 0), e.task_created, e.seq))
+            for n, e in zip(slots, mine, strict=True):
+                out[n] = e
+        return out
 
     async def _drain(self) -> None:
         if (task := asyncio.current_task()) and task.cancelling():  # loop closing: nothing would end what starts now
@@ -1834,6 +1891,9 @@ class RunManager:
     async def _launch_inner(self, e: _Entry) -> None:
         with self._db() as c:
             project, agent, task, role = self._load(c, e.project_id, e.agent_id, None)
+            if e.role_id == appraisal_writer.ROLE and role["id"] != e.role_id:
+                # its prompt holds what agents wrote: another role's tools must not come with it
+                raise RunError(409, "REVIEW_WRITER_ROLE_CHANGED", f"agent '{e.agent_id}' is no longer the review writer")
             e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
             writer = role["id"] == appraisal_writer.ROLE
@@ -4133,7 +4193,9 @@ class _Tools:
     async def review_write(self, report: Any) -> str:
         if self.lv.role_id != appraisal_writer.ROLE:
             raise PermissionError("only the review writer writes a review")
-        raise ValueError("no review is waiting for this run")
+        with self.m._db() as c:
+            appraisal_store.take_report(c, self.lv.project_id, self.lv.run_id, report)
+        return "The review is stored."
 
     def _fetcher_only(self) -> None:
         if self.lv.role_id != "fetcher":

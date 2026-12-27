@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -1754,7 +1754,7 @@ class FlowService:
         with self.conn() as c:
             self.project(c, pid)
             self.check_build_start(c, pid)
-            ready = [r["id"] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND status = 'ready' ORDER BY rowid", (pid,))]
+            ready = [r["id"] for r in c.execute(f"SELECT id FROM task WHERE project_id = ? AND status = 'ready' ORDER BY {order.TOP_FIRST}", (pid,))]
         started, waiting = [], []
         for tid in ready:
             try:
@@ -3140,6 +3140,8 @@ class FlowService:
                 payload["tests_with"] = acc_spec["tests"]
                 if beside := acceptance.outside_tests(p["repo_path"], main_sha, acc_spec["tests"]["commit"]):
                     payload["tests_outside"] = beside
+            if t["item_id"] and (lines := acceptance.unchecked(c, p, t["item_id"])):
+                payload["unchecked"] = lines
             setup = self._steers_tests(p, t, main_sha, head_sha)
             if setup:  # named, not blocked
                 payload["test_setup"] = setup

@@ -63,7 +63,7 @@ def test_the_ui_gets_the_reason_from_the_health_and_overview_routes(tmp_path, mo
 def test_the_network_being_off_is_shown_but_does_not_stop_agents():
     s = claude.sandbox_status()
     assert s["ok"] is True  # agents and project tests still run
-    assert s["notes"] == ["sandboxed network not available yet: setup commands and package installs do not run"]
+    assert s["notes"] == ["sandboxed network not available yet: package installs do not run"]
 
 
 # a read refused for lack of a sandbox says where the reason is ----------------------------------------
