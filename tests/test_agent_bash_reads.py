@@ -127,10 +127,11 @@ def test_a_node_in_a_shared_folder_runs_without_opening_the_rest_of_it(place, mo
         bindir.mkdir()
         (bindir / "node").symlink_to(prefix / "bin" / "node")
     monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
-    said = place.run("for t in node npm npx; do $t --version >/dev/null && echo \"ran-$t\"; done",
+    said = place.run("for t in node npm npx; do $t --version >/dev/null && echo \"ran-$t\"; command -v $t; done",
                      f"cat {prefix}/bin/dep''loy.sh 2>&1; true")
     for name in ("node", "npm", "npx"):
-        assert f"ran-{name}" in said, said
+        found = f"{prefix}/bin/node" if name == "node" else f"{place.own}/node-bin/{name}"
+        assert f"ran-{name}" in said and found in said, said  # this folder's node, not one of the system
     listed = sandbox.run_read_paths(str(place.wt), [], [])
     assert PLANTED not in said and not any(script.is_relative_to(p) for p in listed), listed
 
