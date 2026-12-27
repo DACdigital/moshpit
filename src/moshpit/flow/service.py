@@ -1861,7 +1861,11 @@ class FlowService:
         if not self.merge_on_github:
             return
         task = tasks.get(c, project["id"], tid)
-        if task["status"] == "building" and task["forge_state"] == "pr_ready":  # rework of a ready pull request
+        if task["status"] != "building":
+            return
+        if forge_flow.gets_pr(c, project):  # never taken back: the settings can change while the task is built
+            c.execute("UPDATE task SET merges_on_github = 1 WHERE project_id = ? AND id = ?", (project["id"], tid))
+        if task["forge_state"] == "pr_ready":  # rework of a ready pull request
             self._later(self.draft_again, project["id"], tid)
 
     async def draft_again(self, pid: str, tid: str) -> None:
@@ -3767,7 +3771,8 @@ class FlowService:
     def _merge(self, c, pid: str, tid: str) -> dict:
         try:
             r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
-                                 actor_type="human", actor_id=self.actor, auto_review=self.auto_review)
+                                 actor_type="human", actor_id=self.actor, auto_review=self.auto_review,
+                                 merge_on_github=self.merge_on_github)
         except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
             if moved.commit != branch_sha(self.project(c, pid)["repo_path"], tasks.get(c, pid, tid)["branch"]):
                 self._later(self._auto_merge_request, pid, tid)  # checks the new commit first, if none ran on it

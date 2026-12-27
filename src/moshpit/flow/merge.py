@@ -62,9 +62,10 @@ def _delete_branches(conn, bus, project, task, *, keep: bool, actor_type, actor_
 
 
 def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, actor_type: str, actor_id: str,
-               auto_review: bool = True) -> dict:
+               auto_review: bool = True, merge_on_github: bool = False) -> dict:
     """`git merge --no-ff task/<id>` in the project repo, mark the task done, remove its worktree. `auto_review`: moshpit
-    reviews every task, so one without a review is not merged.
+    reviews every task, so one without a review is not merged. `merge_on_github`: that way of merging is on, so a task
+    that takes it is refused here.
 
     Lock order, as in every other path: the DB write lock first, then REPO_LOCK. Both are released by the
     commit before the push and the branch clean-up, which write audit rows and so must not run under REPO_LOCK."""
@@ -72,11 +73,21 @@ def merge_task(conn: sqlite3.Connection, bus, project: dict, task: dict, *, acto
         db.begin_write(conn)
     try:
         with REPO_LOCK:
+            if merge_on_github:
+                _refuse_github_task(conn, project["id"], task["id"])
             merged = _merge_task(conn, bus, project, task, actor_type=actor_type, actor_id=actor_id, auto_review=auto_review)
     finally:
         if conn.in_transaction:
             conn.rollback()  # an error before the commit: release the DB lock, keep nothing half written
     return _after_merge(conn, bus, project, task, merged, actor_type=actor_type, actor_id=actor_id)
+
+
+def _refuse_github_task(conn, pid: str, tid: str) -> None:
+    """A task that has a pull request, or was built to get one, is never merged here, also when GitHub fails. Read
+    under the DB write lock."""
+    task = tasks.get(conn, pid, tid)
+    if task["merges_on_github"] or task["pr_number"]:
+        raise GateError(409, "MERGES_ON_GITHUB", f"task {tid} is merged by its pull request on GitHub, not here")
 
 
 class NewGateNeeded(GateError):

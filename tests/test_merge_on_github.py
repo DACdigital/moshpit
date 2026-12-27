@@ -6,7 +6,7 @@ import pytest
 from moshpit.flow import forge_flow
 from tests.flow_env import noop
 from tests.test_flow import build_flow, build_one  # noqa: F401  (build_flow is a fixture)
-from tests.test_open_pr import OFF, p  # noqa: F401  (p is a fixture)
+from tests.test_open_pr import FORGE, OFF, configure, p  # noqa: F401  (p is a fixture)
 from tests.test_pr_ready import app, at_gate, gate, readies  # noqa: F401  (app is a fixture)
 from tests.test_push_caller import forge, needs_sandbox  # noqa: F401  (forge is a fixture)
 from tests.test_push_task import w  # noqa: F401  (fixture)
@@ -82,3 +82,65 @@ def test_a_builder_that_starts_again_takes_it_back_to_draft(app, on):  # noqa: F
         app.f.until(lambda: app.gh.prs[0]["draft"] is True, "GitHub has it")
     app.idle()
     assert undone(app.gh) == on and app.gh.prs[0]["draft"] is on
+
+
+# ---------------------------------------------------------------- how a task merges
+
+
+GETS_A_PR = {
+    "set up": (lambda p: None, True),
+    "not approved": (lambda p: configure(p.data, "p", p.key, forge={**FORGE, "approved": None}), True),
+    "no token file": (lambda p: configure(p.data, "p", p.key, forge={**FORGE, "token": "other"}), True),
+    "no forge section": (lambda p: configure(p.data, "p", p.key, forge=None), False),
+    **{k: (OFF[k], False) for k in ("supervised", "push switched off", "gitlab")},
+}
+
+
+@pytest.mark.parametrize(("change", "gets"), GETS_A_PR.values(), ids=GETS_A_PR)
+def test_which_projects_merge_on_github(p, change, gets):  # noqa: F811
+    change(p)
+    assert forge_flow.gets_pr(p.conn, p.project) is gets
+
+
+def approved_at_the_gate(app, on):  # noqa: F811
+    """A task built with the switch `on`, at its open merge gate. Returns (task id, gate id)."""
+    app.flow.merge_on_github = on
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.idle()
+    return tid, app.f.sql("SELECT id FROM approval WHERE gate = 'merge'")[0]["id"]
+
+
+def recorded(app, tid):  # noqa: F811
+    return app.f.sql("SELECT merges_on_github FROM task WHERE id = ?", tid)[0]["merges_on_github"]
+
+
+ONE_SIGN = {
+    "recorded at build start": "UPDATE task SET pr_number = NULL",
+    "it has a pull request": "UPDATE task SET merges_on_github = 0",
+}
+
+
+@needs_sandbox
+@pytest.mark.parametrize("leave", ONE_SIGN.values(), ids=ONE_SIGN)
+def test_such_a_task_is_not_merged_here(app, leave):  # noqa: F811
+    tid, gate_id = approved_at_the_gate(app, on=True)
+    assert recorded(app, tid) == 1
+    with app.flow.conn() as c:
+        c.execute(leave)
+        c.commit()
+    main = app.f.git("rev-parse", "main")
+    app.f.decide(gate_id)
+    app.idle()
+    assert app.f.task(tid)["status"] == "review" and app.f.git("rev-parse", "main") == main
+    [row] = app.f.sql("SELECT json_extract(detail, '$.code') AS code FROM audit_event WHERE object_id = ?"
+                      " AND json_extract(detail, '$.step') = 'merge'", gate_id)
+    assert row["code"] == "MERGES_ON_GITHUB"
+
+
+@needs_sandbox
+def test_switched_off_a_task_with_a_pull_request_merges_here_as_before(app):  # noqa: F811
+    tid, gate_id = approved_at_the_gate(app, on=False)
+    assert recorded(app, tid) == 0
+    app.f.ok(app.f.decide(gate_id))
+    app.f.until(lambda: app.f.task(tid)["status"] == "done", "merged")

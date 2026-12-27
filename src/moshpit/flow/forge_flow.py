@@ -106,6 +106,13 @@ def _wanted(conn: sqlite3.Connection, project: dict, *, if_autonomous: bool = Fa
     return forge_config.forge_mode(conn, project)
 
 
+def gets_pr(conn: sqlite3.Connection, project: dict) -> bool:
+    """A task that is built now should get a pull request. Also with a forge section that is wrong or not approved:
+    somebody wants one, so its work does not take another way."""
+    mode = _wanted(conn, project)
+    return mode is not None and mode.code != "absent"
+
+
 def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,
                     runner=forge.default_runner, stopping: threading.Event | None = None) -> dict | None:
     """Open the task's pull request once its commit `sha` is on the server. None when there is nothing to do: not wanted,

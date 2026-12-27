@@ -158,6 +158,7 @@ CREATE TABLE IF NOT EXISTS task (
   forge_state TEXT,
   forge_error TEXT,
   forge_claimed_at TEXT,
+  merges_on_github INTEGER NOT NULL DEFAULT 0,  -- set at a build start; such a task is never merged locally
   PRIMARY KEY (project_id, id)
 );
 
