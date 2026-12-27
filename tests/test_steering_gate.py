@@ -49,6 +49,7 @@ def test_an_earlier_decision_does_not_answer_it(conn, repo):
 
 def test_an_open_one_goes_back_to_the_person_when_the_project_becomes_supervised(conn, repo):
     bus = design_project(conn, repo)
+    _rule(conn, "lead", "autonomous")  # a rule that names the lead stays one, so the mark is what returns it
     gate = _merge(conn, bus)
     set_autonomy(conn, bus, "demo", "supervised", actor_id="alex")
     assert approvals.get(conn, "demo", gate["id"])["mode"] == "human"

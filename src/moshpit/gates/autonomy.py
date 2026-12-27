@@ -141,7 +141,7 @@ def set_autonomy(conn, bus, project_id: str, autonomy: str, *, actor_id: str) ->
         # Open decisions that only went to the lead because of autonomy go back to the human inbox.
         rows = conn.execute("SELECT id FROM approval WHERE project_id = ? AND status = 'open' AND mode = 'lead'"
                             " AND (configured_mode != 'lead' OR (gate = 'merge' AND (json_extract(payload, '$.lead_may')"
-                            " OR json_extract(payload, '$.mobile_checked'))))",
+                            " OR json_extract(payload, '$.mobile_checked') OR json_type(payload, '$.test_setup') = 'array')))",
                             (project_id,)).fetchall()
         returned = [r["id"] for r in rows]
         for aid in returned:

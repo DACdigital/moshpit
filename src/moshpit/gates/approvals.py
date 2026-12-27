@@ -340,7 +340,8 @@ def raise_gate(conn: sqlite3.Connection, bus, project_id: str, gate: str, title:
         payload["kind"] = known_kind(payload.get("kind"))
     role = role or _agent_role(conn, project_id, agent_id)
     policy, autonomy = load_policy(conn, project_id)
-    # someone looks at these files, at a gate raised again, at a mobile check, or at changes no reviewer read: no auto, no cover
+    # someone looks at these files, at a gate raised again, at a mobile check, at files that steer the test run, or at
+    # changes no reviewer read: no auto, no cover
     outside = gate == "merge" and ("human" if any(payload.get(k) for k in ("outside_owns", "reopened", *LEAD_WHEN_AUTONOMOUS))
                                    else "lead" if payload.get("since_review") else None)
     decision = decide_mode(policy, gate, role=role, action=action, autonomy=autonomy,
@@ -588,8 +589,8 @@ def _side_effects_rejected(conn, bus, a: dict, actor_type: str, actor_id: str) -
 # ---- decide ----
 
 # What a merge gate can carry that only a person may decide
-MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "github_main")
-LEAD_WHEN_AUTONOMOUS = ("mobile_checked",)  # the lead's in an autonomous project, never automatic
+MERGE_HUMAN_KEYS = ("dependency_files", "gates_changed", "config_changed", "mobile_checked", "test_setup", "github_main")
+LEAD_WHEN_AUTONOMOUS = ("mobile_checked", "test_setup")  # the lead's in an autonomous project, never automatic
 LEAD_REJECTIONS = 2  # design gates the lead may reject before the next one is the person's
 
 
@@ -617,8 +618,8 @@ def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
     """A proposal the lead passed on, new dependencies (D-29), blocking PO questions, a design or Discovery gate after
     the lead's rejections and a merge that changes the project's own setup (merge_guard.config_changes) always go to the
     human (the PO), whatever the rules and the autonomy mode say. Only the human can decide them. A merge that went
-    through the mobile check is the human's too, unless `autonomous` (the project is autonomous and the lead or moshpit
-    asks): then it is the lead's.
+    through the mobile check, or changes files that steer the test run, is the human's too, unless `autonomous` (the
+    project is autonomous and the lead or moshpit asks): then it is the lead's.
 
     A question or stuck gate whose payload has a `kind` key follows its kind (gates/routing.py), with or without a
     question text: only how, what and why may go to an agent seat, a blocking one included ("blocking" means the asker

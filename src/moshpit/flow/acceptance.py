@@ -71,7 +71,7 @@ NO_COMMAND = ('moshpit cannot tell how to run the acceptance tests: your test co
 UNITTEST_RUNNER = "<moshpit unittest runner>"  # stands for the copy of the runner a run makes; no typed line can hold `<`
 PROTECTED = (".moshpit/scenarios/", "tests/acceptance/")
 STEERS_RE = re.compile(r"(tests/)?(conftest\.py|\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg|pyproject\.toml)"
-                       r"|pytest\.py|pytest/__(init|main)__\.py")
+                       r"|(pytest|unittest)\.py|(pytest|unittest)/__(init|main)__\.py|tests/__init__\.py")
 WRITERS = ("po-agent", "test-agent")
 PO_WAITS = "po-agent waits for a person"  # audit actions
 PO_GAVE_UP = "po-agent gave up"
@@ -720,7 +720,8 @@ def tests_changed(conn, project: dict, task: dict, tests: dict | None) -> str | 
 
 def steers_tests(repo: str, base: str, branch: str) -> list[str]:
     """Files the branch changes outside tests/acceptance that can change how those tests run: a conftest.py or a
-    pytest settings file in the root or in tests/, and a root module that stands in for pytest."""
+    pytest settings file in the root or in tests/, tests/__init__.py, and a root module that stands in for pytest or
+    unittest."""
     out = gitsafe.run(repo, "diff", "--name-only", "--no-renames", "-z", f"{base}...{branch}", text=False,
                       check=True).stdout.decode("utf-8", "replace").split("\0")
     return [hygiene.shown(f) for f in out if STEERS_RE.fullmatch(f)]
