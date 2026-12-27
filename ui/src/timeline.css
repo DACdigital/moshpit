@@ -1,0 +1,22 @@
+/* The Tasks level of the roadmap timeline. */
+.tasks-level { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.tl-collapse { align-self: flex-start; min-height: 44px; }
+
+.s-works-now { border-color: var(--acid); }
+.s-being-built { border-color: var(--cyan); }
+.s-waiting { border-color: var(--paused); border-style: dashed; }
+.s-blocked { border-color: var(--danger); border-width: 3px; }
+.s-built-not-checked { border-color: var(--amber); border-style: double; border-width: 4px; }
+
+.tl-list { display: flex; flex-direction: column; gap: 14px; }
+.tl-list section { display: flex; flex-direction: column; gap: 8px; }
+.tl-mh { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.tl-list p { margin: 0; }
+.tl-card { border: 1px dashed var(--seam-soft); border-radius: 8px; background: var(--panel); padding: 12px; }
+.tl-card h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.tl-card .why { margin-top: 3px; font-size: 13px; color: var(--text-2); }
+.tl-card h4 { margin: 10px 0 4px; font: 700 12px/1.3 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); overflow-wrap: anywhere; }
+.tl-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 28px; margin-top: 4px; padding: 8px 10px; background: var(--well); color: var(--text); text-decoration: none; border-width: 0 0 0 4px; }
+.tl-item.s-blocked, .tl-item.s-built-not-checked { border-width: 0 0 0 6px; }
+.tl-item span { min-width: 0; overflow-wrap: anywhere; }
+.tl-item span:last-child { flex: none; color: var(--text-2); font-size: 13px; text-align: right; }

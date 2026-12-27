@@ -178,6 +178,11 @@ export type RoadmapBlocker = { kind: 'item' | 'human' | 'stuck' | 'question'; re
 export type RoadmapItem = {
   id: string; title: string; priority: number; status: string; after: string[]; human_step: boolean
   blocked_by: RoadmapBlocker[]; tasks_done: number; tasks_total: number; scenarios: { pass: number; fail: number; not_run: number }
+  in_loop: boolean; criteria: RoadmapCriterion[]; tasks: RoadmapTask[]
+}
+export type RoadmapCriterion = { n: number; name: string | null; text: string; scenarios: { pass: number; fail: number; not_run: number } }
+export type RoadmapTask = {
+  id: string; title: string; status: string; covers: number[] | null; waits_for: string[]; started_at: string | null; ended_at: string | null
 }
 export type RoadmapPhase = {
   id: string; name: string; position: number; lane: 'now' | 'next' | 'later' | 'done'; after: string[]; blocked_by: RoadmapBlocker[]
@@ -195,9 +200,8 @@ export type RoadmapDraftPhase = {
 }
 export type RoadmapDraftStructured = { phases: RoadmapDraftPhase[] }
 export type RoadmapView = {
-  phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
+  acceptance_on?: boolean; phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
 }
-export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 
 export interface OrderRow {
   id: string; title: string; place: number; functionality: string; milestone: string
@@ -314,7 +318,6 @@ export const api = {
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
-  reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   taskOrder: (pid: string) => get<OrderList>(`${P(pid)}/roadmap/order`),
   moveTask: (pid: string, b: TaskMove) => post<{ order: string[]; version: number; moved: string[] }>(`${P(pid)}/roadmap/order/move`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
