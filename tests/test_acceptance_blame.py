@@ -34,11 +34,15 @@ def runs(f, key):
             for r in f.sql("SELECT detail FROM audit_event WHERE action = 'ran earlier acceptance' ORDER BY id")]
 
 
-def test_a_scenario_that_main_fails_too_is_not_sent_to_the_builder(two_items):  # noqa: F811
+@pytest.mark.parametrize("autonomy,who", [("autonomous", "order a fix of the code"), ("supervised", "A person decides")])
+def test_a_scenario_that_main_fails_too_is_not_sent_to_the_builder(two_items, autonomy, who):  # noqa: F811
     f = two_items
+    with f.c.app.state.flow.conn() as c:
+        c.execute("UPDATE project SET autonomy = ?", (autonomy,))
+        c.commit()
     red_on_main(f)
     code, message = error_of(merge_r1(f, RED_MAIN + "# R-1\n"))
-    assert code == "ACCEPTANCE_RED_ON_MAIN" and "R-0 S1" in message and "change your work" not in message
+    assert code == "ACCEPTANCE_RED_ON_MAIN" and "R-0 S1" in message and "change your work" not in message and who in message
     assert not f.approvals("merge")
 
 
@@ -243,3 +247,22 @@ def test_a_test_task_whose_branch_breaks_an_earlier_item_gets_it_back(two_items)
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-2' AND action = ?", retry.TESTS_BACK),
             "the tests to go back")
     assert f.task("T-2")["status"] == "building"
+
+
+@pytest.mark.parametrize("two_items", [{"auto_merge_request": True}], indirect=True)
+def test_a_scenario_red_on_main_stops_the_task_and_the_lead_is_told(two_items):  # noqa: F811
+    f = two_items
+    told = []
+
+    async def lead(client, text, tools):
+        told.append(text)
+
+    f.script.on.update({"backend-dev": builder({"add.py": RED_MAIN + "# R-1\n"}), "lead": lead})
+    red_on_main(f)
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    for tid in ("T-2", "T-1"):
+        f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+        f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"review of {tid}")
+    f.wait_task("T-1", "stuck")
+    said = f.until(lambda: [t for t in told if "T-1 is stuck" in t], "the lead to be told")
+    assert "R-0 S1" in said[0]

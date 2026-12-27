@@ -3149,7 +3149,7 @@ class FlowService:
                                     f"{merge_check_message(merged, p['main_branch'])}")
                 said = merge_check_message(merged, p["main_branch"], tests)
                 if code := {"main_red": "ACCEPTANCE_RED_ON_MAIN", "earlier_not_run": "ACCEPTANCE_NOT_RUN"}.get(merged["reason"]):
-                    who = ("Retry the review once it can pass, or order a fix of the code or of the tests; a red "
+                    who = ("Retry the review once it can pass, or order a fix of the code as a new task; a red "
                            "scenario is not merged around." if p["autonomy"] == "autonomous" else "A person decides.")
                     raise GateError(409, code, f"task {tid}: {said} {who}")  # no send-back, no tests asked for again
                 text = f"task {tid}: {said}\n" + merged.get("log_tail", "")[-800:]
