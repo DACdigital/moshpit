@@ -1435,7 +1435,8 @@ class FlowService:
             finally:
                 saved()  # a save that failed before the list was written
         res = await asyncio.to_thread(work)
-        note = f" Warning: {res['warning']}" if res["warning"] else " Rendered desktop and phone pictures."
+        note = " Rendered desktop and phone pictures." if res["rendered"] else ""
+        note += f" Warning: {res['warning']}" if res["warning"] else ""
         self._schedule_feasibility(pid, res["version"])
         return f"saved v{res['version']}/{screen}.{note}"
 
@@ -1527,6 +1528,8 @@ class FlowService:
             if not open_c and not (note or "").strip():
                 raise GateError(422, "NO_FEEDBACK", "pin at least one open comment or give a note")
             new = await asyncio.to_thread(self._next_version, pid)
+            self.require_phase(self.project(c, pid), "design")  # a card approved during the copy stands: start nothing
+            self._withdraw_design_cards(c, pid, new)  # only now: a copy that fails leaves the person their card
             feedback = design.feedback_text(open_c, note)
             text = (f"The human asks for changes to v{cur}. Version v{new} is a copy of it; change the screens with "
                     f"moshpit_design_write.\n\nOpen comments:\n{feedback}")
@@ -1553,6 +1556,13 @@ class FlowService:
             raise GateError(409, "TURN_RUNNING", "the designer is still working; try again in a moment")
         self._note_design_start(pid)
         return {"version": new, "run_id": run_id, "comments_sent": len(open_c)}
+
+    def _withdraw_design_cards(self, c, pid: str, new: int) -> None:
+        """A person asked for changes: an open Design card shows screens that are about to be replaced."""
+        for a in c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'phase' AND status = 'open' AND"
+                           " json_extract(payload, '$.phase_id') = 'design'", (pid,)).fetchall():
+            approvals.decide(c, self.bus, pid, a["id"], "withdraw", decider_kind="human", decider_id=self.actor,
+                             note=f"changes were asked for: v{new} replaces this version")
 
     def _next_version(self, pid: str, *, by_moshpit: bool = False) -> int:
         with self.conn() as c:

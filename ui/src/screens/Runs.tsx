@@ -50,6 +50,7 @@ export default function Runs() {
                 })}
               </tbody>
             </table>
+            {items.some((r) => ['running', 'waiting', 'paused'].includes(r.state ?? '')) && <p className="muted" style={{ fontSize: 12.5, margin: '8px 10px' }}>A working run shows its figures so far. Output tokens may be low until the turn ends.</p>}
           </div>
         )}
       </Guard>
@@ -244,6 +245,43 @@ function line(e: RunEvent): string {
   }
 }
 
+/** The progress record one model call of a running turn leaves: a number to show, not a step. */
+const isCallUsage = (e: RunEvent): boolean => e.kind === 'system' && e.payload?.event === 'call_usage'
+
+type Tokens = { input: number; output: number; cache: number }
+
+const tokensOf = (e: RunEvent): Tokens => ({
+  input: Number(e.payload?.tokens_in) || 0,
+  output: Number(e.payload?.tokens_out) || 0,
+  cache: (Number(e.payload?.cache_read) || 0) + (Number(e.payload?.cache_write) || 0),
+})
+
+/** What a run has done so far. A finished turn counts by its `usage` event; the calls of the running turn count by
+ * their own records until that total, or the turn's end, takes their place, and not at all once the run is over.
+ * `tokens` is null when nothing told a number: a runtime that reports none writes zeros, which are not a count. */
+function runNumbers(events: RunEvent[], live: boolean) {
+  let tools = 0
+  let calls = 0
+  const told: Tokens[] = []
+  const running = new Map<string, Tokens>()
+  for (const e of events) {
+    if (e.kind === 'tool_call') tools += 1
+    else if (isCallUsage(e)) running.set(String(e.payload.call), tokensOf(e))
+    else if (e.kind === 'usage') {
+      calls += Number(e.payload?.calls) || 0
+      told.push(tokensOf(e))
+      running.clear()
+    } else if (e.kind === 'turn_end') running.clear()
+  }
+  if (live) {
+    calls += running.size
+    told.push(...running.values())
+  }
+  const sum = told.reduce((a, t) => ({ input: a.input + t.input, output: a.output + t.output, cache: a.cache + t.cache }),
+    { input: 0, output: 0, cache: 0 })
+  return { tools, calls, tokens: sum.input + sum.output + sum.cache > 0 ? sum : null }
+}
+
 /** A click that works with text rather than the row: inside the opened text, or ending a selection. */
 function selecting(click: MouseEvent<HTMLElement>): boolean {
   if ((click.target as HTMLElement).closest('.tool-in, .tool-res')) return true
@@ -276,7 +314,8 @@ export function RunView() {
     else next.add(key)
     return next
   })
-  const rows = useMemo(() => pairRows(events), [events])
+  const steps = useMemo(() => events.filter((e) => !isCallUsage(e)), [events]) // what the log shows
+  const rows = useMemo(() => pairRows(steps), [steps])
   useProjectEvents(pid, (e) => {
     // run events carry seq and their real kind (assistant, tool_call, ...); project events do not
     if (e.run_id !== rid || typeof e.seq !== 'number') return
@@ -303,6 +342,7 @@ export function RunView() {
   const ghost = run?.state === 'stale' // the database says running; no process is behind it
   const live = !ghost && (run?.status === 'running' || run?.state === 'running' || run?.state === 'waiting')
   const state = run?.state ?? run?.status
+  const { tools, calls, tokens } = useMemo(() => runNumbers(events, live), [events, live])
   // a paused, waiting or queued run is not working; nor is a live run whose agent waits (idle, at a gate) or is
   // paused (waiting for the PO). A held run names its state, shows no amber, and nothing counts up.
   const held = state === 'waiting' || state === 'paused' || state === 'queued'
@@ -353,10 +393,10 @@ export function RunView() {
                 </div>
               )}
               <div className="runlog" ref={log} tabIndex={0} aria-label="Run log" aria-live="polite" onScroll={(e) => { const t = e.currentTarget; setFollow(t.scrollTop + t.clientHeight >= t.scrollHeight - 30) }}>
-                {events.length === 0 && <div className="muted">No output yet. The log fills as the agent works.</div>}
+                {steps.length === 0 && <div className="muted">No output yet. The log fills as the agent works.</div>}
                 {rows.map((row) => {
                   const e = row.e
-                  const { secs, ticking } = rowSpan(events, row, live, now, run?.ended_at)
+                  const { secs, ticking } = rowSpan(steps, row, live, now, run?.ended_at)
                   const over = !held && secs != null && secs > OVER_S
                   // a tool call and its result are one row, collapsed to a single line until it is opened
                   const isTool = e.kind === 'tool_call'
@@ -426,7 +466,11 @@ export function RunView() {
                   <dt>Started</dt><dd><Time ts={run.started_at} /></dd>
                   {run.exit_reason && <><dt>Ended</dt><dd>{run.exit_reason}</dd></>}
                   <dt>Cost</dt><dd>${((run.cost_estimate_usd_micro ?? 0) / 1e6).toFixed(2)} <span className="muted">estimate</span></dd>
+                  <dt>Tool calls</dt><dd>{tools}</dd>
+                  <dt>Model calls</dt><dd>{calls || (live ? 0 : 'no data')}</dd>
+                  <dt>Tokens</dt><dd>{tokens ? `${kn(tokens.input)} in · ${kn(tokens.output)} out · ${kn(tokens.cache)} cache` : live ? 'not known yet' : 'no data'}</dd>
                 </dl>
+                {live && <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>A running turn counts what each model call has reported; its total replaces that when the turn ends.</p>}
               </div>
               <div className="card">
                 <div className="row" style={{ marginBottom: 6 }}><span className="lbl">Context</span><span className="grow" /><b>{ctx === null ? 'no data' : (run.context_label ?? `${ctx}%`)}</b></div>

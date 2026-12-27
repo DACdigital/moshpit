@@ -13,6 +13,15 @@ const FEAS: Record<string, { cls: string; text: string }> = {
   blocker: { cls: 'bad', text: 'The architect sees a blocker' },
 }
 
+const CLICKABLE = [
+  'Make this design clickable. Keep the look.',
+  'Link the screens with <a href="<screen-id>.html">, so that every main journey can be clicked from start to end.',
+  'Show simple states (dialog open, list empty, saved) with <details>, or with #name and CSS :target.',
+  'No scripts, and no forms that submit.',
+].join('\n')
+
+const MAX_DEAD = 20  // GET /design sends no more than this many dead links
+
 export default function DesignReview() {
   const { pid, detail, tick } = useProject()
   const nav = useNavigate()
@@ -23,7 +32,7 @@ export default function DesignReview() {
   const cm = useAsync(() => (v ? api.designComments(pid!, v.version) : Promise.resolve({ items: [] })), [pid, v?.version], tick)
   const [draft, setDraft] = useState<{ screen: string; x: number; y: number } | null>(null)
   const [dtext, setDtext] = useState('')
-  const [dlg, setDlg] = useState<null | 'changes' | 'approve'>(null)
+  const [dlg, setDlg] = useState<null | 'changes' | 'clickable' | 'approve'>(null)
   const act = useAction()
   useEffect(() => { setDraft(null) }, [v?.version])
   if (!pid) return <Navigate to="/" replace />
@@ -41,12 +50,15 @@ export default function DesignReview() {
   }
   const feas = v?.feasibility
   const phaseIsDesign = detail?.current_phase === 'design'
+  const askChanges = (note?: string) => { setDlg(null); act.run(() => api.designRequestChanges(pid, note)).then(() => { q.reload(); cm.reload() }) }
+  const dead = v?.dead_links ?? []
 
   return (
     <>
       <PageHead title="Design review" sub="Album art: look at the mockups">
         {v && <>
           <button className="btn btn-line" disabled={act.busy || open.length === 0} onClick={() => setDlg('changes')} title="Send the open pins to the designer for the next version"><Icon name="rework" />Request changes{open.length ? ` (${open.length})` : ''}</button>
+          <button className="btn btn-line" disabled={act.busy || !phaseIsDesign || v.version !== q.data?.current || v.screens.length === 0} onClick={() => setDlg('clickable')} title="Ask the designer to link the screens in the next version"><Icon name="play" />Make it clickable</button>
           <button className="btn btn-go" disabled={act.busy || v.screens.length === 0} onClick={() => setDlg('approve')} title={v.screens.length === 0 ? 'Nothing to approve: this version has no screens' : undefined}><Icon name="check" />Approve v{v.version}</button>
         </>}
       </PageHead>
@@ -79,6 +91,8 @@ export default function DesignReview() {
                 : <button className="btn btn-go btn-big" disabled={act.busy} onClick={() => act.run(() => api.designStart(pid)).then(q.reload)}><Icon name="play" />Start the design</button>}>
               Nothing to approve yet: screenshots appear when the designer saves screens.
               {v.version === q.data?.current && phaseIsDesign && q.data.start_refused && <div style={{ marginTop: 6 }}>No new start now: {q.data.start_refused}.</div>}</Empty> : (
+              <>
+              {dead.length > 0 && <div className="note" style={{ marginBottom: 14, overflowWrap: 'anywhere' }}>{dead.length === 1 ? '1 link leads' : `${dead.length}${dead.length >= MAX_DEAD ? ' or more' : ''} links lead`} nowhere: {dead.map((d) => `${d.from} -> ${d.to}`).join(', ')} (a link needs {'<screen-id>.html'})</div>}
               <div className="shots">
                 {v.screens.map((s) => {
                   const key = s.id
@@ -89,11 +103,12 @@ export default function DesignReview() {
                         {comments.filter((c) => c.screen === key).map((c, i) => <span key={c.uid} className={`pinmark ${c.status !== 'open' ? 'done' : ''}`} style={{ left: `${c.x}%`, top: `${c.y}%` }} title={c.text}><span>{i + 1}</span></span>)}
                         {draft?.screen === key && <span className="pinmark" style={{ left: `${draft.x}%`, top: `${draft.y}%` }}><span>+</span></span>}
                       </div>
-                      <figcaption className="cap">{s.title} {s.html_url && <a href={s.html_url} target="_blank" rel="noreferrer" style={{ float: 'right' }}>open mockup</a>}</figcaption>
+                      <figcaption className="cap">{s.title} {s.html_url && <a href={s.html_url} target="_blank" rel="noreferrer" style={{ float: 'right' }}>Click through from here</a>}</figcaption>
                     </figure>
                   )
                 })}
               </div>
+              </>
             )}
             {draft && (
               <div className="card hi" style={{ marginTop: 14 }}>
@@ -120,7 +135,9 @@ export default function DesignReview() {
           </>
         )}
       </Guard>
-      {dlg === 'changes' && <NoteDialog title="Request changes" text={`${open.length} open pin${open.length === 1 ? '' : 's'} go to the designer. Add a note if you want.`} ok="Send to designer" onCancel={() => setDlg(null)} onOk={(n) => { setDlg(null); act.run(() => api.designRequestChanges(pid, n || undefined)).then(() => { q.reload(); cm.reload() }) }} />}
+      {dlg === 'changes' && <NoteDialog title="Request changes" text={`${open.length} open pin${open.length === 1 ? '' : 's'} go to the designer. Add a note if you want.`} ok="Send to designer" onCancel={() => setDlg(null)} onOk={(n) => askChanges(n || undefined)} />}
+      {dlg === 'clickable' && <NoteDialog title="Make it clickable" ok="Send to designer" onCancel={() => setDlg(null)} onOk={(n) => askChanges(n ? `${CLICKABLE}\n\n${n}` : CLICKABLE)}
+        text={<>The designer gets this{open.length ? `, with ${open.length} open pin${open.length === 1 ? '' : 's'}` : ''}. Add a note if you want.<span className="note" style={{ display: 'block', marginTop: 8, whiteSpace: 'pre-wrap' }}>{CLICKABLE}</span></>} />}
       {dlg === 'approve' && v && <Confirm title={`Approve design v${v.version}?`} ok="Raise the pass" text={<>This raises the phase approval for Design{open.length ? ` (${open.length} pins are still open)` : ''}. You decide on it in <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>} onCancel={() => setDlg(null)} onOk={() => { setDlg(null); act.run(() => api.designApprove(pid, v.version)).then((r) => { if (r !== undefined) nav(`/p/${pid}/approvals`) }) }} />}
     </>
   )
