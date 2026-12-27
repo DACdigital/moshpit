@@ -239,3 +239,13 @@ def test_state_reads_a_branch_and_an_upstream_with_an_odd_name(tmp_path, name):
     assert (state["branch"], state["upstream"]) == (shown, None)
     _git(repo, "checkout", "-q", "-b", "mine", "--track", name)
     assert read_state(repo)["upstream"] == shown
+
+
+@pytest.mark.parametrize("tag", ["main", "origin/main"])
+def test_a_tag_with_the_name_of_a_branch_does_not_change_the_names(tmp_path, tag):
+    origin = _repo(tmp_path / "origin", {"a": "1\n"})
+    repo = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    _git(repo, "tag", tag)
+    state = read_state(repo)
+    assert (state["branch"], state["upstream"]) == ("main", "origin/main")

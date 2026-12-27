@@ -54,19 +54,20 @@ def _out(repo: Path, *args: str, none_is: int = 0) -> list[str]:
 
 
 def _name(repo: Path, *args: str) -> str | None:
-    """A branch name git prints, fit to be shown, or None. Read as bytes, as it need not be UTF-8, and only the last
-    line end is cut: `strip` would also cut characters that a name may end with."""
+    """The branch of the full ref name git prints, fit to be shown, or None. Full, as git's short form of a name that a
+    tag shares is longer. Read as bytes, as it need not be UTF-8, and only the last line end is cut: `strip` would also
+    cut characters that a name may end with."""
     r = git_bytes(repo, *args)
-    name = r.stdout.decode("utf-8", "surrogateescape").removesuffix("\n") if r.returncode == 0 else ""
-    return shown(name) or None
+    ref = r.stdout.decode("utf-8", "surrogateescape").removesuffix("\n") if r.returncode == 0 else ""
+    return shown(ref.removeprefix("refs/heads/").removeprefix("refs/remotes/")) or None
 
 
 def read_state(repo: Path | str) -> dict[str, Any]:
     """What a person sees before anything is read. `ahead` and `behind` come from the refs already there (nothing is
     fetched), so `last_fetch` says how old they can be; all three are None when there is nothing to tell them from."""
     repo, commit = top(repo)
-    branch = _name(repo, "symbolic-ref", "--short", "-q", "HEAD")
-    name = _name(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+    branch = _name(repo, "symbolic-ref", "-q", "HEAD")
+    name = _name(repo, "rev-parse", "--symbolic-full-name", "@{upstream}")
     ahead = behind = None
     if name:
         counts = git(repo, "rev-list", "--left-right", "--count", f"{commit}...@{{upstream}}").stdout.split()
@@ -198,7 +199,7 @@ def inventory(repo: Path | str) -> list[str]:
     """The inventory of the last commit, in parts of at most PART_CHARS. The file list comes last, so that a
     repository too large for MAX_PARTS loses names of files and nothing else; the last line then says how many."""
     repo, commit = top(repo)
-    tree = _tree(repo, commit)
+    tree =_tree(repo, commit)
     lines_of = _line_counts(repo, commit)
     env: dict[str, set[str]] = {}
     manifests: list[str] = []
