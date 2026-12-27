@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from moshpit import commands, sandbox, stops
+from moshpit import audit, commands, sandbox, stops
 from moshpit.flow import acceptance, checks, mobilecheck, next_action
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
@@ -469,6 +469,14 @@ def test_the_home_card_says_what_acceptance_waits_for(conn, repo):
     assert card["kind"] == "setup" and "waive_item" not in card
 
 
+@pytest.mark.parametrize("action", ["auto merge request waits", "auto merge request failed"])  # the second: older rows
+def test_a_task_that_waits_for_a_command_is_found_by_its_row(conn, action):
+    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, role_id, status, created_by, created_at)"
+                 " VALUES ('demo', 'T-1', 'u1', 'build', 'Feature', 'backend-dev', 'review', 'po', 'now')")
+    audit.record(conn, "demo", action, "task", "T-1", {"code": "NO_ACCEPTANCE_COMMAND"}, actor_type="moshpit")
+    assert acceptance.waiting_tasks(conn, "demo") == ["T-1"]
+
+
 def test_a_task_that_did_not_wait_for_a_command_is_not_asked_again(f, ran):
     operator_accepts(f, ACCEPTED)
     ready_to_merge(f)  # T-1 waits for a person to ask: nothing refused it
@@ -532,11 +540,12 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
             f.ok(f.post(f"/tasks/{tid}/assign"), 201)
 
         def refused_both():
-            rows = f.sql("SELECT DISTINCT object_id FROM audit_event WHERE action = 'auto merge request failed'"
+            rows = f.sql("SELECT DISTINCT object_id FROM audit_event WHERE action = 'auto merge request waits'"
                          " AND detail LIKE ?", f"%{code}%")
             return len(rows) == 2
 
         f.until(refused_both, "both merge requests to be refused")
+        assert f.sql("SELECT 1 FROM audit_event WHERE action = 'auto merge request failed'") == []  # nothing failed
         assert [f.task(t)["status"] for t in ("T-1", "T-2")] == ["review", "review"]
         out = f.get("/next").json()
         assert out["stalled"] == [] and out["action"]["kind"] == "setup"
@@ -568,7 +577,7 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
             y.write_text(y.read_text().replace("test_command: python3 check.py", f"test_command: {line}"))
             f.git("commit", "-qam", "pytest")
             f.ok(f.post("/sync"))
-            f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'auto merge request failed'"
+            f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'auto merge request waits'"
                                       " AND detail LIKE '%NO_ACCEPTANCE%'")) == 4, "the sync's asking to end")
             [offer] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "test"]
             def test_runs():
