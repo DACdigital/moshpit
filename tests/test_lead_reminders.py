@@ -11,6 +11,7 @@ from moshpit.lead import LeadAgent
 from tests.test_approvals import set_rules
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
 from tests.test_lead_escalation import Runs, World
+from tests.waiting import until_async
 
 LEAD = ("demo", "A-01.1")
 
@@ -200,10 +201,7 @@ def test_an_overdue_approval_at_a_restart_goes_to_the_new_lead_first(world, gate
 
     async def go():
         await world.lead.start()
-        for _ in range(500):
-            if world.runs.live:
-                break
-            await asyncio.sleep(0.01)
+        await until_async(lambda: world.runs.live, what="the lead run started")
         await world.lead.stop()
 
     asyncio.run(go())
@@ -298,14 +296,8 @@ def test_the_server_tells_the_lead_at_start_and_its_ticker_reminds(world):
     async def go():
         world.minutes_after(5)
         await world.lead.start()
-        for _ in range(500):
-            if world.runs.sent:
-                break
-            await asyncio.sleep(0.01)
-        for _ in range(500):
-            if len(world.runs.sent) >= 2:
-                break
-            await asyncio.sleep(0.01)
+        await until_async(lambda: world.runs.sent, what="the message sent at start")
+        await until_async(lambda: len(world.runs.sent) >= 2, what="the reminder")
         await world.lead.stop()
 
     asyncio.run(go())

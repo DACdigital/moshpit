@@ -17,6 +17,7 @@ from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, PLAN, commit_in
 from tests.test_flow import build_flow  # noqa: F401  (a fixture)
 from tests.test_policy_settings import UI
+from tests.waiting import until_async
 
 
 class Round:
@@ -356,11 +357,12 @@ def test_an_approval_that_is_faster_than_the_step_that_started_it_waits_for_the_
     async def slow(*args, **kw):
         run = await start(*args, **kw)
         if "Review task" in str(args):
-            for _ in range(300):  # long enough for a gate that does not wait
+            def merge_gate():
                 with flow.conn() as c:
-                    if c.execute("SELECT 1 FROM approval WHERE gate = 'merge'").fetchone():
-                        break
-                await asyncio.sleep(0.01)
+                    return c.execute("SELECT 1 FROM approval WHERE gate = 'merge'").fetchone()
+            # the gate waits for the stored commit, which lands when this step returns: give it a moment, then move on
+            with contextlib.suppress(AssertionError):
+                await until_async(merge_gate, what="the merge gate", wait_s=3)
         return run
 
     async def at_once():

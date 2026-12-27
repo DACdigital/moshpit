@@ -4,13 +4,14 @@ the fit on a 390 px phone.
 Skipped when playwright, a browser or ui/dist is missing."""
 
 import json
+from datetime import datetime
 import shutil
 from pathlib import Path
 
 import pytest
 
 from moshpit import db
-from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_demo import DEMO_ID, add_events, seed_demo
 from tests.ui_routes import close_page, pump, wait_for_frame
 from tests.ui_server import serve
 from tests.waiting import until
@@ -45,6 +46,8 @@ def seed_compare_agents(path):
     def run(rid, agent, start, end):
         ins("run", id=rid, uid=db.new_uid(), agent_id=agent, mode="build", status="finished" if end else "running",
             started_at=T0 + start, ended_at=(T0 + end) if end else None, created_at=now)
+        if end:
+            add_events(c, rid, datetime.fromisoformat(T0 + start), datetime.fromisoformat(T0 + end))
 
     def usage(rid, micro):
         ins("usage_record", uid=db.new_uid(), run_id=rid, ts=now, model="m", cost_estimate_usd_micro=micro, created_at=now)
