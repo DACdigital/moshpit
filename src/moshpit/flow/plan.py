@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from moshpit import audit, db
+from moshpit.flow import order
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import clean_error, commit_paths, restoring, snapshot
 from moshpit.privacy import scrub_data, scrub_paths
@@ -353,6 +354,8 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                                      note=f"replaced by {by}"[:200], via="plan")
         cancelled.append(out["id"])
         cancelled_rows.append(out)
+    made = {f"{item}: {title}": tid for tid, item, title, _ in new_tasks}
+    order.place_new(conn, pid, list(made.values()), [(old, made[by]) for old, by in replaced if by in made])
     files[".moshpit/roadmap.yaml"] = roadmap_text(doc)
     with restoring(repo, list(files)) as wrote:  # write and commit as one step; the database write lock is held
         for rel, text in files.items():
