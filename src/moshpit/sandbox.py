@@ -17,6 +17,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -24,9 +25,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from moshpit import gitsafe, neutral
+from moshpit import gitsafe, neutral, setup_guard
 from moshpit.integrations import config as integrations_config
 from moshpit.privacy import short_reason
+from moshpit.safe_read import read_text_safe
 
 log = logging.getLogger(__name__)
 BIND_REFUSED = "a bind source was refused (see the server log)"  # the detail can hold a path: it stays in the log
@@ -36,15 +38,33 @@ NO_BIND_FD = ("this bubblewrap cannot bind an open fd (--bind-fd, bubblewrap 0.8
 DEFAULT_MAX_OUTPUT = 4_000_000  # bytes per stream
 KINDS = ("test", "merge_check", "setup", "acceptance", "mobile", "deps", "render", "git")
 NETWORK_KINDS = ("setup", "deps")  # package registries: the only commands that get any network
-# There is no sandboxed network yet: a command that asks for one fails closed, and never falls back to the host
-# network or to a sandbox bound by path.
+# A setup command shares this computer's network and is held by setup_guard's kernel rule to these ports. Package
+# installs have no way out yet: they fail closed, and never fall back to the computer's network.
+SETUP_PORTS = (53, 80, 443)
+SETUP_LIMITS = "setup reaches only ports 53, 80 and 443"
 NO_NETWORK = "sandboxed network not available yet"
 
 
 def network_refusal() -> str | None:
-    """Why a command that needs the sandboxed network cannot run now (None once it can). Callers that would write
-    anything before such a command (a worktree, a venv) ask this first, so a refusal leaves nothing behind."""
+    """Why a package install cannot run now (None once it can). A caller that would write anything before it (a venv)
+    asks this first, so a refusal leaves nothing behind."""
     return NO_NETWORK
+
+
+def setup_refusal() -> str | None:
+    """The same for a setup command, for a caller that would write a worktree first."""
+    ok, why = available()
+    return why if not ok else setup_guard.refusal()
+
+
+def _guarded(inner: list[str]) -> tuple[list[str], Path]:
+    """`inner` started through the kernel rule, and the tree to bind for it. The Python is the base one of moshpit's
+    own, never one a project can write, and it gets the rule as text: nothing of moshpit is bound."""
+    base = Path(sys.base_prefix).resolve()
+    python = base / "bin" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    ports = ",".join(map(str, SETUP_PORTS))
+    rule = read_text_safe(Path(setup_guard.__file__), follow_symlinks=True)  # a package file, may be linked
+    return [str(python), "-I", "-c", rule, ports, *inner], base
 
 
 @dataclass
@@ -777,6 +797,12 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
             a.extend(["--symlink", os.readlink(ep), str(ep)])
         else:
             _bind_system(a, str(ep), str(ep))
+    if kind == "setup" and not own_network:  # the resolver's text only: /run, where it often lives, stays hidden
+        with tempfile.TemporaryFile() as text, contextlib.suppress(OSError):
+            text.write(Path("/etc/resolv.conf").read_bytes())
+            text.seek(0)
+            fds.append(fd := os.dup(text.fileno()))
+            a.extend(["--ro-bind-data", str(fd), "/etc/resolv.conf"])
     for link in SYSTEM_LINKS:
         lp = Path(link)
         if lp.is_symlink():
@@ -988,7 +1014,8 @@ def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeo
     """Run one project command in the sandbox. `cmd` is an argv list, never a shell line; `kind` is one of KINDS.
     `env` holds the site's own variables on top of the default-deny env. `ro` and `rw` name extra trees to bind
     (a toolchain, a cache dir, an output dir); `cwd_rw=False` binds the working dir read-only. `network` is "none"
-    (a private network namespace) or "user" (refused for now: see NO_NETWORK). `repo` is the project's main checkout,
+    (a private network namespace) or "user": for setup, this computer's network behind the rule of setup_guard; for deps,
+    refused (see NO_NETWORK). `repo` is the project's main checkout,
     which a worktree `cwd` must be registered in (see build_bwrap). Blocking: call it from a
     thread. The result carries the exit code (None when moshpit killed it or refused to start it), both streams, and
     which limit was hit: "timeout", "output", or "unavailable" (no sandbox here: nothing ran)."""
@@ -999,18 +1026,23 @@ def run_project_command(cmd: Sequence[str], *, kind: str, cwd: Path | str, timeo
         raise ValueError(f"unknown network mode: {network}")
     if network == "user" and kind not in NETWORK_KINDS:
         raise ValueError(f"a {kind} command never gets a network: only {', '.join(NETWORK_KINDS)} do")
-    if network == "user":  # no sandboxed network exists yet: refused before anything is probed or spawned
+    if network == "user" and kind != "setup":  # refused before anything is probed or spawned
         return RunResult(None, limit="unavailable", reason=NO_NETWORK)
     ok, why = available()
     if not ok:
         return RunResult(None, limit="unavailable", reason=why)
+    if network == "user":
+        if refused := setup_guard.refusal():
+            return RunResult(None, limit="unavailable", reason=refused)
+        inner, base = _guarded(inner)
+        ro = [*ro, base]
     host_env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
     fds: list[int] = []  # the bind fds: bwrap gets them, and moshpit closes its own once the run is over
     try:
         try:
             plain = build_bwrap(inner, cwd=Path(cwd), kind=kind, env=env,
                                 data_dir=Path(data_dir) if data_dir else None, hide=hide, ro=ro, rw=rw,
-                                cwd_rw=cwd_rw, fds=fds, repo=repo)
+                                cwd_rw=cwd_rw, fds=fds, repo=repo, own_network=network == "none")
         except SecretsUnknown as e:
             return RunResult(None, limit="unavailable", reason=e.message)
         except BindRefused as e:  # nothing ran: the caller reports it like any other refusal to start
