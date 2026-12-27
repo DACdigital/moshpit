@@ -84,6 +84,7 @@ export default function OrderView() {
       {stale && <div className="note reload" role="status"><b>Somebody else moved a task.</b> {stale} while this page was open.
         The list is loaded again and your move was not made.</div>}
       {err != null && <ErrorBox error={err} what="The task was not moved." />}
+      {q.data && q.error != null && <ErrorBox error={q.error} what="The list could not be loaded again." />}
       <Guard loading={q.loading && !q.data} error={q.data ? null : q.error} what="the order">
         {tasks.length === 0
           ? <Empty icon="list" title="No open tasks">When the planner has written the plan, its tasks show up here in the order they will start.</Empty>

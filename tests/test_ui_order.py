@@ -214,3 +214,12 @@ def test_a_place_out_of_range_means_the_nearest_end_and_the_same_place_moves_not
     ask = page.get_by_role("dialog", name="Move to place")
     ask.wait_for(state="detached")
     shows(page, "runbook", "add", "page", "index", "hint")
+
+
+def test_a_read_that_fails_after_a_move_is_said(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    page.route("**/roadmap/order", lambda route: route.abort())  # the page's reads, not its moves
+    click(page, f"Move {tid(f, 'page')} up")
+    page.get_by_role("alert").get_by_text("The list could not be loaded again.").wait_for()
