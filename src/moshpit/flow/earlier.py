@@ -1,6 +1,7 @@
 """The merge check's runs of the acceptance tests of items already on main (acceptance.earlier_items), and whose fault
 a scenario that does not pass is: the branch's when main passes it, nobody's branch when main fails it too or it could
-not run. Main is run only after a failure, once for each main commit, item and command."""
+not run. Main is run only after a failure; a main that passed is kept for its commit, item and command, a red one is
+run again, so that a retry can find it green."""
 
 import threading
 import time
@@ -55,9 +56,10 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git,
                         out["on_main"].append(item)
                         before = {s["id"]: s["outcome"] for s in m["scenarios"]} | {"": "pass" if m["ok"] else "fail"}
                         with _kept_guard:
-                            if len(_on_main) >= MAX_KEPT:
+                            if m["ok"] and len(_on_main) >= MAX_KEPT:
                                 _on_main.pop(next(iter(_on_main)))
-                            _on_main[key] = before
+                            if m["ok"]:
+                                _on_main[key] = before
                 failed = [s | {"title": titles[s["id"]]} for s in a["scenarios"] if s["outcome"] != "pass"]
                 if before is None:  # main could not be run: whose fault it is stays unknown
                     out["not_run"].append({"item": item, "scenarios": failed})

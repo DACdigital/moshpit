@@ -3,7 +3,12 @@ fails it too or it could not run. R-0 is built and tested on main, R-1 is being 
 
 import pytest
 
+from moshpit import audit, gitsafe
+from moshpit.flow import earlier, retry
+from moshpit.sync import sync_project
+from moshpit.template import write_template
 from tests.command_store import set_command
+from tests.conftest import run_git
 from tests.flow_env import builder, commit_in
 from tests.test_acceptance import to_scenario_gate, waive
 from tests.test_acceptance_earlier import BREAKS, KEEPS, R0_TESTS, merge_r1, two_items  # noqa: F401 - the fixture
@@ -65,8 +70,7 @@ def test_what_could_not_run_refuses_without_blaming_anyone(two_items):  # noqa: 
 
 def test_the_run_on_main_is_done_once_for_each_main_and_the_time_is_recorded(two_items):  # noqa: F811
     f = two_items
-    red_on_main(f)
-    merge_r1(f, RED_MAIN + "# R-1\n")
+    merge_r1(f, BREAKS)
     f.post("/tasks/T-1/merge-request")
     assert runs(f, "on_main") == [["R-0"], []]
     assert all(set(seconds) == {"R-0"} and seconds["R-0"] > 0 for seconds in runs(f, "seconds"))
@@ -147,3 +151,52 @@ def test_a_pytest_project_runs_the_earlier_items_too(two_items, code, status):  
     r = f.post("/tasks/T-1/merge-request")
     assert r.status_code == status, r.text
     assert status == 201 or "R-0 S1" in r.json()["error"]["message"]
+
+
+# the acceptance command of a small repository: what the file `mode` says, on the commit that is checked out
+RUNS = """#!/bin/sh
+read mode < mode
+[ "$mode" = sleep ] && sleep 60
+case $mode in fail) kid='<failure message="wrong"/>';; *) kid='';; esac
+echo "<testsuite><testcase name=\'test_s1\'>$kid</testcase></testsuite>" > "$1"
+[ "$mode" = ok ]
+"""
+
+
+@pytest.mark.parametrize("branch,main,lists", [
+    ("fail", "ok", {"broke": ["S1"]}),
+    ("fail", "fail", {"red": ["S1"]}),
+    ("sleep", "ok", {"not_run": ["S1"]}),
+    ("fail", "sleep", {"not_run": ["S1"]}),
+    ("exit", "ok", {"broke": []}),
+    ("exit", "exit", {"red": []}),
+    ("ok", "fail", {}),
+], ids=["broken by the branch", "red on main too", "the branch run hits the limit", "the main run hits the limit",
+        "the command fails on the branch", "the command fails on main too", "passes"])
+def test_whose_fault_a_run_that_does_not_pass_is(repo, tmp_path, branch, main, lists):
+    commit_in(repo, {"mode": main + "\n", "run.sh": RUNS}, "main")
+    base = run_git(repo, "rev-parse", "HEAD")
+    commit_in(repo, {"mode": branch + "\n", "branch": ""}, "the branch")
+    head = run_git(repo, "rev-parse", "HEAD")
+    spec = {"item": "R-0", "pid": "demo", "scenarios": [{"id": "S1"}], "command": ["sh", "run.sh", "{results}"]}
+    got = earlier.run({"repo_path": str(repo)}, [spec], repo, tmp_path / "data",
+                      lambda *args, cwd=None: gitsafe.run(str(repo), *args, cwd=cwd), alone=head, main=base,
+                      task_id="T-1", timeout=3, limit=60)
+    assert {k: [s["id"] for e in got[k] for s in e["scenarios"]] for k in ("broke", "red", "not_run") if got[k]} == lists
+
+
+@pytest.mark.parametrize("between,again", [
+    ([], "R-0 S1"),
+    ([("review retried", "moshpit")], None),
+    ([("changed task status", "human")], None),
+], ids=["three in a row", "the review was retried", "a person acted"])
+def test_three_checks_that_broke_the_same_scenario(conn, repo, between, again):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    broke = {"broke": [{"item": "R-0", "scenarios": [{"id": "S1"}]}]}
+    for n in range(3):
+        if n == 2:
+            for action, actor in between:
+                audit.record(conn, "demo", action, "task", "T-1", {}, actor_type=actor)
+        audit.record(conn, "demo", "merge check failed", "task", "T-1", broke, actor_type="moshpit")
+    assert retry.broke_earlier(conn, "demo", "T-1") == again
