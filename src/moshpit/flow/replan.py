@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 
 from moshpit.flow import advisor, po
 from moshpit.gates import approvals
-from moshpit.gates.errors import GateError
 
 START_LIMIT_S = 300  # a `started replan` row counts as live for 5 minutes: a start that dies silently must not block for good
 
@@ -96,10 +95,7 @@ def newest_id(found: list[dict]) -> str:
 def _replaced(conn: sqlite3.Connection, pid: str, aid: str, asked: list[str]) -> bool:
     """A newer answer that differs stands for one of the decisions a replan was asked for."""
     project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
-    try:
-        a = approvals.get(conn, pid, aid)
-    except GateError:
-        return False
+    a = approvals.get(conn, pid, aid)
     return [x["decision"] for x in answers(conn, project, a)] != asked
 
 
