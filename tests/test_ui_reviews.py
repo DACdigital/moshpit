@@ -133,9 +133,20 @@ def test_the_agent_page_leads_to_its_reviews(page, server):
 
 def test_a_refused_start_says_why_and_shows_the_running_review(page, server):
     url, path = server
+    add(path, "running")  # somebody else's review
+    stale = [True]  # the list as it was before that one began, until the click
+
+    def listed(route):
+        if route.request.method == "POST":
+            stale[0] = False
+        if route.request.method == "GET" and stale[0]:
+            route.fulfill(json={"items": []})
+        else:
+            route.continue_()
+
+    page.route("**/appraisals", listed)
     page.goto(f"{url}/reviews")
     page.locator("text=No review yet").wait_for()
-    add(path, "running")  # somebody else started one after this page was read
     page.get_by_role("button", name="Start review").click()
     page.get_by_role("alert").filter(has_text="a review is running: of the whole crew").wait_for()
     page.get_by_role("button", name="A review is running: the whole crew").wait_for()
