@@ -235,10 +235,12 @@ function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction
   const nav = useNavigate()
   const run = useAction()
   const [asks, setAsks] = useState('')  // the planner was not started: the page that lists what it asks
+  const [note, setNote] = useState('')  // what is wanted of more work: the planner does not start without it
+  const more = act.do === 'plan_more'
   const go = async () => {
     onSaid(''); setAsks('')
     const done = await run.run(async () => {
-      if (act.do === 'plan') await api.planningStart(pid).catch((e) => { setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
+      if (act.do === 'plan' || more) await api.planningStart(pid, more ? note.trim() : undefined).catch((e) => { setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
       if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
       if (act.do === 'dispatch') {
         const r = await api.dispatch(pid)
@@ -252,11 +254,21 @@ function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction
       }
       return true
     })
-    if (done) onDone()
+    if (done) { setNote(''); onDone() }
   }
+  const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim())} onClick={go}>{act.primary}<Icon name="chevron" /></button>
   return (
     <>
-      <button className="btn btn-go btn-big" disabled={run.busy} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+      {!more && button}
+      {more && (  // one block under the card's text: alone, the button would widen the icon's column
+        <div style={{ gridColumn: '1 / -1' }}>
+          <div className="field">
+            <label htmlFor="plan-more">What do you want planned?</label>
+            <textarea id="plan-more" rows={3} maxLength={8000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="For example: add CSV export to the report page" />
+          </div>
+          {button}
+        </div>
+      )}
       {run.error && <div style={{ gridColumn: '1 / -1' }}><ErrorBox error={run.error} /></div>}
       {asks && <p style={{ gridColumn: '1 / -1' }}><Link to={screenPath(pid, asks)}>See what it asks</Link></p>}
     </>
