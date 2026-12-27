@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { type Done, type TryIt } from '../api'
 import { ErrorBox, useAction } from '../ui'
+import { Exact } from './Commands'
 import { copy } from './Discovery'
 
 const NEWEST = 3
@@ -34,7 +35,7 @@ function Try({ command, address, folder }: TryIt) {
       <h2>Try it</h2>
       <p className="how">Run it in <span className="mono">{folder}</span></p>
       <div className="try">
-        <code>{command}</code>
+        <code>{command.split('\n').map((line, i) => <Fragment key={i}>{i > 0 && '\n'}<Exact text={line} /></Fragment>)}</code>
         <button className="btn btn-line btn-sm" onClick={() => run.run(async () => { await copy(command); setCopied(true) })}>{copied ? 'Copied' : 'Copy'}</button>
       </div>
       {address && <p className="how">Then open <a href={address} target="_blank" rel="noreferrer">{address}</a></p>}

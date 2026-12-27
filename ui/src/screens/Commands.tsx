@@ -11,7 +11,7 @@ const SHOWN = /^(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}\p{P}\p{S}]$/u
 
 /** Repository text exactly as it is: each character outside printable ASCII carries its code point, and nothing is
  *  reordered. */
-function Exact({ text }: { text: string }) {
+export function Exact({ text }: { text: string }) {
   const parts: ReactNode[] = text.split(ODD).map((part, i) => i % 2
     ? <Fragment key={i}>{SHOWN.test(part) && part}<mark>[U+{part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]</mark></Fragment>
     : part)
