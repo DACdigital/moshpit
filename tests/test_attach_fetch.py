@@ -647,3 +647,9 @@ def test_a_narrowed_clone_that_tracks_nothing_downloads_nothing(pair):
     new = _git(origin, "rev-parse", "HEAD")
     fetched_state(clone)
     assert subprocess.run(["git", "-C", str(clone), "cat-file", "-e", new], capture_output=True).returncode != 0
+
+
+def test_a_call_with_the_persons_env_still_carries_the_shared_git_settings(tmp_path):
+    env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    r = gitsafe.run_as_person(["config", "--get", "core.hooksPath"], env, tmp_path, timeout=30, max_output=1000)
+    assert r.stdout == "/dev/null\n"
