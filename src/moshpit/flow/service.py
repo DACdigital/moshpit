@@ -201,6 +201,9 @@ def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
                 f"the current {main}: {_failed_earlier(m)}. Their tests are in {folders} and you must not change them; "
                 "change your work so that they pass again. If the behaviour is meant to change, ask the lead. If main "
                 f"changed, merge it into your branch first (`git merge {main}`; never fetch or pull, do not rebase).")
+    if m["reason"] == "acceptance_fail" and m.get("earlier"):  # the builder gets the whole list at once
+        return (merge_check_message({k: v for k, v in m.items() if k != "earlier"}, main) + " Also: "
+                + merge_check_message(m | {"reason": "earlier_fail"}, main))
     if m["reason"] == "acceptance_fail":
         bad = _failed_scenarios(m)
         if _not_all_checked(m):
@@ -3073,7 +3076,8 @@ class FlowService:
             raise GateError(409, "ACCEPTANCE_PENDING", f"task {tid}: {wait}")
         merge.refuse_credentials(p["repo_path"], main_sha, head_sha, t)
         found = hygiene.scan(p["repo_path"], main_sha, head_sha, hygiene.attribution_rule_on(p),
-                             guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t))
+                             guard_acceptance=acceptance.settings(p)["on"] and acceptance.is_builder(t),
+                             own_tests=acceptance.own_tests(p, t))
         seen = merge_guard.preview(p["repo_path"], main_sha, head_sha)
         own = merge_guard.moshpit_paths(seen.changes, p["worktree_dir"])
         if own:  # the builder can fix it now; the merge itself checks again
@@ -3102,7 +3106,8 @@ class FlowService:
             open_gate = self._gate_of_commit(c, pid, tid, head_sha)  # the other request may have just raised it
             if open_gate:
                 return {"outcome": "pending", "approval": open_gate}
-            run = checks.merge_commands(c, p, t, acc_spec, acceptance.earlier_items(c, p, t, main_sha))
+            earlier = acceptance.earlier_items(c, p, t, main_sha, acc_spec)
+            run = checks.merge_commands(c, p, t, acc_spec, earlier)
             merged = checks.merged_with_main(p, t, **run, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha)  # the pinned commits
             tested = merged["ok"] or merged["reason"] in ("tests_fail", "acceptance_fail", "acceptance_missing",

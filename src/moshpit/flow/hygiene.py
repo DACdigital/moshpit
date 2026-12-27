@@ -101,11 +101,13 @@ def attribution_rule_on(project: dict) -> bool:
     return userconfig.no_ai_attribution()
 
 
-def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acceptance: bool = False) -> dict:
+def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acceptance: bool = False,
+         own_tests: str | None = None) -> dict:
     """{blockers: [str], dependency_files: [str]} for the commits and files of branch that base lacks.
     attribution: also block AI attribution in commit messages (see attribution_rule_on).
     guard_acceptance: block a branch that touches .moshpit/scenarios/ or tests/acceptance/; only the
-    po-agent and the test-agent may, so the caller sets it for every other role."""
+    po-agent and the test-agent may, so the caller sets it for every other role.
+    own_tests: for a test-agent task, the one folder of those it may change ("" for none)."""
     blockers: list[str] = []
     for block in _git(repo, "log", "--format=%h%x00%B%x01", f"{base}..{branch}").split("\x01"):
         if "\x00" not in block:
@@ -119,6 +121,10 @@ def scan(repo: str, base: str, branch: str, attribution: bool = False, guard_acc
     if guard_acceptance:
         from moshpit.flow.acceptance import protected_files  # imported late: acceptance imports the flow
         blockers += [f"acceptance file changed by a builder: {f}" for f in protected_files(repo, base, branch)]
+    elif own_tests is not None:
+        from moshpit.flow.acceptance import protected_files
+        blockers += [f"acceptance file of another item changed: {f}" for f in protected_files(repo, base, branch)
+                     if not own_tests or not f.startswith(own_tests)]
     blockers += [f"seat credential file committed: {f}" for f in files if f.rsplit("/", 1)[-1] == ".credentials.json"]
     # git's own "binary" mark must not stop the credential check, so the diff is read as text; the home path check
     # stays with text files (a binary often carries the path of the tool that made it).

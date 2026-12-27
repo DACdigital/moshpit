@@ -763,10 +763,18 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
     return spec | {"extra": extra, "tests": tests}
 
 
-def earlier_items(conn, project: dict, task: dict, main_sha: str) -> list[dict]:
-    """The specs (as `should_run` gives them) of the other items whose acceptance tests are on main: the merge check of
-    every code and test task runs them too, so later work cannot break them unseen. An item counts when its scenarios
-    are approved, code of it was merged and `main_sha` holds its tests."""
+def own_tests(project: dict, task: dict) -> str | None:
+    """The one folder of acceptance tests a test-agent task may change ("" when it has no item), else None."""
+    if not settings(project)["on"] or task.get("role_id") != "test-agent":
+        return None
+    return f"tests/acceptance/{task['item_id']}/" if task.get("item_id") else ""
+
+
+def earlier_items(conn, project: dict, task: dict, main_sha: str, own: dict | None = None) -> list[dict]:
+    """The specs (as `should_run` gives them) of the items whose acceptance tests are on main: the merge check of every
+    code and test task runs them too, so later work cannot break them unseen. An item counts when its scenarios are
+    approved, code of it was merged and `main_sha` holds its tests. `own`: what `should_run` gave for the task; its
+    item is not run a second time."""
     st = settings(project)
     if not st["on"] or not (is_builder(task) or is_test_task(conn, project, task)):
         return []
@@ -777,7 +785,7 @@ def earlier_items(conn, project: dict, task: dict, main_sha: str) -> list[dict]:
                           " t.status = 'done' AND COALESCE(t.role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent'))"
                           " ORDER BY s.item_id", (pid,)).fetchall():
         item = r["item_id"]
-        if item == task.get("item_id"):
+        if own and item == own["item"]:
             continue
         s = get_set(conn, pid, item)
         folder = f"{main_sha}:tests/acceptance/{item}"

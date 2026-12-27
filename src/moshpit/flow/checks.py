@@ -173,7 +173,10 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
     with `acceptance_spec` (see acceptance.should_run) and `data_dir`, the item's acceptance tests run too
     when the tests pass; a failing scenario gives reason "acceptance_fail" and `scenarios` in the result.
     `earlier` (see acceptance.earlier_items) then runs the tests of the items already on main: a scenario that does not
-    pass gives reason "earlier_fail" and `earlier`, [{item, scenarios}] with those scenarios and their titles.
+    pass gives reason "earlier_fail" and `earlier`, [{item, scenarios}] with those scenarios and their titles (with
+    reason "acceptance_fail" when the task's own item fails too). They run on main plus this branch only, since that is
+    what the merge makes: not with the item's other tasks or the unmerged tests, which could hide a break. Each runs
+    main's copy of its tests in a tree without anything an earlier command left.
     with `mobile_spec` (see mobilecheck.plan) the mobile check runs after the tests; findings give reason
     "mobile_fail" and `findings`. Warnings (not configured, no browser) come back in `warnings` and do not fail."""
     repo = project["repo_path"]
@@ -198,6 +201,7 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
             git("merge", "--abort", cwd=wt)
             return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+        alone = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # main with this branch, before anything else joins
         tests = (acceptance_spec or {}).get("tests")  # the reviewed, unmerged branch of the test task
         extras = [branch_sha(repo, b) for b in (acceptance_spec or {}).get("extra") or []]  # finished tasks of the item
         for extra in extras + ([tests["commit"]] if tests else []):
@@ -232,22 +236,30 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
         extra = {"warnings": warnings} if warnings else {}
         if mobile_ran:
             extra["mobile_checked"] = True  # someone then decides: this pass is not a final approval (human_only)
-        own = None
+        own, failed = None, None
         if acceptance_spec and data_dir:
             own = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                  timeout=timeout)
-            if not own["ok"]:
-                return {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"],
-                        "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
+            if not own["ok"]:  # the earlier items run too: the builder gets one full list
+                failed = {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"],
+                          "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
         broken, broken_log = [], ""
         for spec in (earlier or []) if data_dir else []:
-            a = acceptance.run(project, spec, wt, data_dir, task_id=task["id"], commit=merged, timeout=timeout)
+            folder = f"tests/acceptance/{spec['item']}"
+            for args in (("reset", "-q", "--hard", alone), ("clean", "-qfd"), ("clean", "-qfdx", "--", "tests"),
+                         ("rm", "-rqf", "--ignore-unmatch", "--", folder), ("checkout", main, "--", folder)):
+                r = git(*args, cwd=wt)
+                if r.returncode != 0:
+                    return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+            a = acceptance.run(project, spec, wt, data_dir, task_id=task["id"], commit=alone, timeout=timeout)
             if not a["ok"]:
                 titles = {s["id"]: s.get("title", "") for s in spec["scenarios"]}
                 bad = [s | {"title": titles[s["id"]]} for s in a["scenarios"] if s["outcome"] != "pass"]
                 # every scenario passed and the command failed all the same: no scenario to name, and no pass either
                 broken.append({"item": spec["item"], "scenarios": bad})
                 broken_log += a["log_tail"]
+        if failed:
+            return failed | ({"earlier": broken} if broken else {})
         if broken:
             return {"ok": False, "reason": "earlier_fail", "earlier": broken, "log_tail": broken_log[-LOG_TAIL:], **extra}
         if own:
