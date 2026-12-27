@@ -153,6 +153,49 @@ def test_a_person_who_stops_a_stuck_review_can_start_another(build, queued):  # 
     assert settled(f, start(f)["id"])["state"] == "done"
 
 
+def test_a_person_can_start_a_review_after_a_kill(build):  # noqa: F811
+    f = build
+    work(f)
+    add_writer(f)
+    writer(f, report())
+    f.c.portal.call(f.c.app.state.flow.get_mgr().kill_all)
+    assert settled(f, start(f)["id"])["state"] == "done"
+
+
+def test_a_review_read_while_its_queued_writer_starts_is_still_running(build):  # noqa: F811
+    f = build
+    work(f)
+    add_writer(f)
+    said = writer(f, report())
+    sql(f, "UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")
+    aid = start(f)["id"]
+    mgr = f.c.app.state.flow.get_mgr()
+    real, go, asked = mgr.adapter.check, asyncio.Event(), []
+
+    async def slow_check(seat):
+        asked.append(seat)
+        await go.wait()
+        return await real(seat)
+
+    mgr.auth_check, mgr.adapter.check = True, slow_check  # the queued run has left the queue and has no row yet
+    sql(f, "UPDATE project SET max_parallel_agents = 4 WHERE id = 'demo'")
+    drain = f.c.portal.start_task_soon(mgr.wake_queue)
+    f.until(lambda: asked, "the queued writer is starting")
+    assert read(f, aid)["state"] == "running"
+    f.c.portal.call(go.set)
+    drain.result()
+    assert settled(f, aid)["state"] == "done" and said[1] == "The review is stored."
+
+
+def test_a_report_is_taken_only_from_the_run_of_the_review(build):  # noqa: F811
+    f = build
+    with f.c.app.state.flow.conn() as c:
+        appraisal_store.add(c, "demo", "crew", "all", None, 1, "running", "test", {})  # no run is bound to it
+        c.commit()
+        with pytest.raises(ValueError, match="no review is waiting"):
+            appraisal_store.take_report(c, "demo", "A-99.1", report())
+
+
 def test_a_review_of_one_agent_counts_and_shows_only_that_agent(build):  # noqa: F811
     f = build
     work(f)
