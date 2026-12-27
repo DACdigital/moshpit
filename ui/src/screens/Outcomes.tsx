@@ -1,5 +1,5 @@
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, type AcceptanceItem, type ScenarioView } from '../api'
+import { api, type AcceptanceItem, type ScenarioView, type TaskEvidence } from '../api'
 import { useAsync } from '../hooks'
 import { Icon } from '../lib/avatar'
 import { useProject } from '../Shell'
@@ -62,11 +62,31 @@ function TaskOutcome({ pid, tid, tick }: { pid: string; tid: string; tick: numbe
         {d && (
           <>
             {d.done_summary && <div className="card"><div className="t">What changed</div><p className="detail">{d.done_summary}</p></div>}
+            {d.evidence && <EvidenceCard e={d.evidence} />}
             <ItemBody pid={pid} it={d} />
           </>
         )}
       </Guard>
     </>
+  )
+}
+
+function EvidenceCard({ e }: { e: TaskEvidence }) {
+  return (
+    <section className="card" aria-label="What the builder ran">
+      <div className="t">What the builder ran</div>
+      <p className="detail">The builder's own report, compared with the run log. moshpit does not check that a scenario tests the goal.</p>
+      {e.no_runtime_change !== undefined && <p className="detail">No runtime change: {e.no_runtime_change}</p>}
+      {(e.scenarios ?? []).map((s, i) => (
+        <article key={i} className="ran">
+          <p><b>{s.title || s.command}</b> <span className="detail">says: {s.result || 'no result'}</span></p>
+          {s.marks.map((m) => <span key={m} className="verdict open">{m}</span>)}
+          {s.command && <pre>{s.command}</pre>}
+          {s.output && <pre>{s.output}</pre>}
+        </article>
+      ))}
+      {e.no_pictures && <p className="detail">No pictures yet.</p>}
+    </section>
   )
 }
 
