@@ -465,7 +465,8 @@ def test_a_decision_that_cannot_be_found_is_told_with_the_answer_of_the_question
     assert "Port 8080" in notices(f)[0] and rows(f, "could not tell the lead") == []
 
 
-@pytest.mark.parametrize("in_the_way", ["nothing", "a turn", "a paused seat", "a message still queued"])
+@pytest.mark.parametrize("in_the_way", ["nothing", "a turn", "a paused seat", "a message still queued",
+                                        "a paused run", "a switch"])
 def test_a_run_takes_a_message_now_only_with_nothing_in_the_way(env, in_the_way):  # noqa: F811
     env.sdk.behavior = hang_behavior() if in_the_way == "a turn" else done_behavior
 
@@ -477,6 +478,10 @@ def test_a_run_takes_a_message_now_only_with_nothing_in_the_way(env, in_the_way)
         if in_the_way == "a message still queued":
             await env.mgr.send_message("demo", run_id, "x", "chat-1")
             env.mgr.seats["default"]["paused_until"] = None
+        if in_the_way == "a paused run":
+            env.mgr.live[("demo", run_id)].paused = True
+        if in_the_way == "a switch":
+            env.mgr.switching["demo"] = run_id
         assert env.mgr.takes_now("demo", run_id) is (in_the_way == "nothing")
         await env.mgr.stop_all()
 
@@ -527,7 +532,7 @@ def replace_as_an_older_moshpit_did(f, answer):
     old = f.until(lambda: f.get("/decisions").json()["items"], "the decision")[0]
     with f.c.app.state.flow.conn() as c:
         project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
-        new = po.add(c, project, old["question"], answer, by="human", replaces=old["id"])
+        new = po.add(c, project, old["question"], answer, by="human", approval_id=old["approval_id"], replaces=old["id"])
         audit.record(c, "demo", "overrode decision", "decision", old["id"], {"new": new["id"], "note": ""})
         c.commit()
 
@@ -653,3 +658,14 @@ def test_the_agent_of_a_gate_without_a_run_is_not_told_its_own_decision(build):
     f.c.portal.call(partial(asyncio.sleep, 0))
     f.until(lambda: [t for _, t in f.script.calls if "Which colour?" in t], "told")
     assert not [t for _, t in f.script.calls if "Which size?" in t]
+
+
+def test_a_look_for_one_project_leaves_the_others_notices(build):
+    f = build
+    answered(f, answer="Port 8080")  # supervised: due, nobody to tell
+    settled(f)
+    autonomous(f)
+    before = lead_runs(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers, "another")
+    settled(f)
+    assert lead_runs(f) == before and rows(f, TOLD) == []
