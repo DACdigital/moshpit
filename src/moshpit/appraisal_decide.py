@@ -7,6 +7,7 @@ moshpit page can send. A text change is added to the present text and still wait
 import hashlib
 import json
 import sqlite3
+from typing import cast
 
 from moshpit import audit, db, prompt_edit
 from moshpit.appraisal_report import KINDS, TEXT_KINDS
@@ -51,8 +52,7 @@ def _role_gate(c: sqlite3.Connection, bus: EventBus, pid: str, p: sqlite3.Row, a
                         "proposal, or start a new review.")
     got = approvals.raise_gate(c, bus, pid, "role", f"{p['appraisal_id']}: change the text of {kind} {oid}",
                                payload={"appraisal": p["appraisal_id"]}, prompt=change, defer=events)
-    assert got.approval  # only the risky gate can be set to deny
-    return got.approval["id"]
+    return cast(dict, got.approval)["id"]  # there is one: only the risky gate can be set to deny
 
 
 def _task_mix(c: sqlite3.Connection, pid: str, agent: str, answer: str) -> None:
