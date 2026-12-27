@@ -10,7 +10,7 @@ import pytest
 from moshpit import audit
 from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
-from moshpit.lead import SILENT_GAVE_UP
+from moshpit.lead import CRASHED_GAVE_UP, SILENT_GAVE_UP
 from moshpit.runs.manager import RunError
 from tests.flow_env import _lead_script
 from tests.test_autopilot_crew import decide, reminded, silent, slow_analyst, step, then, tries_stored  # noqa: F401
@@ -56,10 +56,10 @@ def lead_escalates(f, aid):
         approvals.escalate(c, flow.bus, "demo", aid, decider_id=agent(f, "lead"), note="A person must say")
 
 
-def lead_gives_up(f):
-    """The lead's run is over and moshpit gave up on the lead: it went silent too often."""
+def lead_gives_up(f, reason="silent"):
+    """The lead's run is over and moshpit gave up on the lead: it went silent or failed too often."""
     with f.c.app.state.flow.conn() as c:  # stored first: moshpit stores it as soon as the run is over
-        audit.record(c, "demo", "gave up restarting lead", "run", lead(f).run_id, {"reason": "silent", "restarts": 3},
+        audit.record(c, "demo", "gave up restarting lead", "run", lead(f).run_id, {"reason": reason, "restarts": 3},
                      actor_type="moshpit", actor_id="moshpit")
         c.commit()
     end_lead(f)
@@ -223,6 +223,13 @@ def test_a_lead_moshpit_gave_up_on_is_not_reminded_until_a_person_starts_it(quie
     assert len(reminded(f, "lead")) == 1 and card(f) != shown
 
 
+@pytest.mark.parametrize("reason, said", [("silent", SILENT_GAVE_UP), ("crashed", CRASHED_GAVE_UP)])
+def test_the_card_says_the_lead_stopped_while_only_its_verdict_is_missing(quiet_lead, reason, said):
+    f = quiet_lead
+    lead_gives_up(f, reason)
+    assert card(f) == ("The lead stopped. Start the lead.", said)
+
+
 def test_the_silent_give_up_is_not_the_card_while_the_crew_owes_its_part(quiet_lead):
     f = quiet_lead
     lead_gives_up(f)
@@ -230,6 +237,45 @@ def test_the_silent_give_up_is_not_the_card_while_the_crew_owes_its_part(quiet_l
     with flow.conn() as c:
         discovery.set_state(c, flow.project(c, "demo"), flow.bus, stage="working")
     assert card(f)[1] != SILENT_GAVE_UP
+
+
+def test_the_verdict_is_not_asked_of_a_lead_moshpit_gave_up_on(quiet_lead):
+    f = quiet_lead
+    lead_gives_up(f)
+    flow = f.c.app.state.flow
+    write(f, "UPDATE discovery SET lead_silent = 0")
+    f.c.portal.call(flow._ask_for_verdict, "demo", "Give your verdict.")
+    assert f.c.app.state.runs.lead_runs("demo") == [] and silent_mark(f) == 1
+    said = f.sql("SELECT action FROM audit_event WHERE action IN ('lead did not answer', 'verdict not asked')")
+    assert [r["action"] for r in said] == ["verdict not asked"]
+
+
+def test_what_is_missing_says_that_the_lead_stopped_not_that_it_did_not_answer(quiet_lead):
+    f = quiet_lead
+    write(f, "UPDATE discovery SET lead_silent = 1")
+    lead_gives_up(f)
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        missing = autopilot.discovery_gate(flow, c, "demo")
+    assert "the lead stopped and was not started again" in missing and "did not answer" not in missing
+
+
+def test_a_proposal_the_given_up_lead_was_not_told_of_is_told_after_a_persons_start(quiet_lead):
+    f = quiet_lead
+    lead_gives_up(f)
+    flow = f.c.app.state.flow
+    text = "Apply proposal P-9."
+
+    async def tell():
+        flow._later(flow._tell_lead_proposal, "demo", "P-9", text)
+
+    f.c.portal.call(tell)
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_tell_lead_proposal'"), "the step is kept")
+    assert f.c.app.state.runs.lead_runs("demo") == []
+    f.ok(f.post("/lead"))
+    f.until(lambda: not f.sql("SELECT 1 FROM held_step WHERE step = '_tell_lead_proposal'"), "the step ran")
+    nothing_on_its_way(f)
+    assert sum(t.count(text) for r, t in f.script.calls if r == "lead") == 1
 
 
 @pytest.mark.parametrize("asker", ["lead", "analyst", "analyst, escalated by the lead"])
@@ -435,3 +481,40 @@ def test_an_error_nobody_expected_reaches_the_page_and_the_give_up(owing):
         step(f)
     assert len(gave_up(f)) == 1 and tries_stored(f) == 3
     assert f"the {role} could not be reminded: an unexpected error (RuntimeError)" in gave_up(f)[0]
+
+
+@pytest.mark.parametrize("who", ["a person", "nobody"])
+def test_a_start_that_has_to_wait_ends_the_give_up_and_the_kept_proposal_reaches_the_lead_once(quiet_lead, who):
+    f = quiet_lead
+    lead_gives_up(f)
+    flow, mgr = f.c.app.state.flow, f.c.app.state.runs
+    text = "Apply proposal P-9."
+
+    async def tell():
+        flow._later(flow._tell_lead_proposal, "demo", "P-9", text)
+
+    f.c.portal.call(tell)
+    kept = "SELECT 1 FROM held_step WHERE step = '_tell_lead_proposal'"
+    f.until(lambda: f.sql(kept), "the step is kept")
+    write(f, "UPDATE project SET max_parallel_agents = 0 WHERE id = 'demo'")  # no free slot
+    assert f.get("").json()["stopped"] == SILENT_GAVE_UP
+    if who == "a person":
+        f.ok(f.post("/lead"))
+    else:
+        f.c.portal.call(mgr.start_lead, "demo")  # such as a restart or an approval: nobody asked
+    assert mgr.lead_coming("demo") and mgr.lead_runs("demo") == []
+    assert f.get("").json()["stopped"] != SILENT_GAVE_UP and f.sql(kept)  # a lead is coming
+    flow.max_tries = 2  # an ask of the lead that only waits would use the step up
+    f.c.portal.call(flow._replay_held)  # another replay while the start still waits
+    assert f.sql(kept)
+
+    async def free_a_slot():
+        with flow.conn() as c:
+            c.execute("UPDATE project SET max_parallel_agents = 4 WHERE id = 'demo'")
+            c.commit()
+        await mgr._drain()
+
+    f.c.portal.call(free_a_slot)
+    f.until(lambda: mgr.lead_runs("demo") and not f.sql(kept), "the lead is up and was told")
+    nothing_on_its_way(f)
+    assert sum(t.count(text) for r, t in f.script.calls if r == "lead") == 1

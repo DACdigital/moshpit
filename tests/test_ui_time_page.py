@@ -9,7 +9,7 @@ import pytest
 
 from moshpit import db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
-from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_demo import DEMO_ID, add_events, seed_demo
 from tests.ui_routes import close_page
 from tests.ui_server import serve
 
@@ -29,6 +29,7 @@ def seed_runs(path):
         c.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, exit_reason, started_at, ended_at,"
                   " created_at) VALUES (?, ?, ?, ?, 'build', 'finished', 'completed', ?, ?, ?)",
                   (DEMO_ID, rid, rid, agent, start.isoformat(), end.isoformat(), start.isoformat()))
+        add_events(c, rid, start, end)
     c.commit()
     c.close()
 
@@ -121,6 +122,20 @@ def test_the_agent_dialog_shows_its_time(browser, base_url, size):  # noqa: F811
         assert box.locator("dt:text-is('First-review approvals') + dd").text_content() == "n/a (0 tasks)"
         box.get_by_label("Time period").select_option("24h")
         box.locator("dt:text-is('Agent hours') + dd:text-is('1 h 0 min')").wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        ctx.close()
+
+
+def test_on_a_phone_the_rows_of_the_summary_tables_end_at_the_same_place(browser, base_url):  # noqa: F811
+    ctx = browser.new_context(viewport=SIZES["phone"])
+    page = ctx.new_page()
+    try:
+        page.goto(f"{base_url}#/p/{DEMO_ID}/time")
+        page.wait_for_selector("table[aria-label='By activity']")
+        ends = [round(page.locator(f"table[aria-label='{name}'] thead tr").bounding_box()["width"])
+                for name in ("By activity", "By kind of work")]
+        assert ends[0] == ends[1], ends
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         ctx.close()
