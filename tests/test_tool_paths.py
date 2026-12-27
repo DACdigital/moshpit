@@ -149,16 +149,16 @@ def test_uv_and_uvx_are_listed_as_single_files(home, monkeypatch):
     ("tools/node-lts", "plain"),
     ("tools/v20.1-old", "plain"),
     ("work/2024", "plain"),  # a plain number is not a version
-    (".local", "plain"),     # holds other things too: only the two folders of node
+    (".local", "plain"),     # holds other things too: only node itself and its modules
     ("", "none"),            # the install folder would be the home
 ])
 def test_what_of_a_node_install_is_listed(home, monkeypatch, folder, listed):
     prefix = home / folder
     on_path(monkeypatch, node_install(prefix))
-    whole = [prefix, prefix / "bin", prefix / "lib", prefix / "lib" / "node_modules"]
+    whole = [prefix, prefix / "bin", prefix / "bin" / "node", prefix / "lib", prefix / "lib" / "node_modules"]
     got = [p for p in sandbox.toolchain_ro() if p in whole]
     assert got == {"version": [prefix / "bin", prefix / "lib"],
-                   "plain": [prefix / "bin", prefix / "lib" / "node_modules"], "none": []}[listed]
+                   "plain": [prefix / "bin" / "node", prefix / "lib" / "node_modules"], "none": []}[listed]
 
 
 @pytest.mark.parametrize("linked", ["lib", "lib/node_modules"])
@@ -171,6 +171,29 @@ def test_a_plain_node_folder_with_a_linked_library_lists_nothing(home, monkeypat
     (prefix / linked).symlink_to(home / "Documents")
     on_path(monkeypatch, prefix / "bin")
     assert not [p for p in sandbox.toolchain_ro() if p.is_relative_to(prefix)]
+
+
+@pytest.mark.parametrize("planted", [None, "a link", "a file", "an earlier start"])
+def test_the_npm_links_of_a_run_are_made_only_in_its_own_folder(home, tmp_path, planted):
+    node = str(tool(home / "node" / "bin" / "node", "x"))
+    modules, own, elsewhere = str(home / "node" / "lib" / "node_modules"), tmp_path / "own", tmp_path / "elsewhere"
+    own.mkdir()
+    elsewhere.mkdir()
+
+    def path():
+        return sandbox.run_path(str(home / "node" / "bin"), [node, modules], [], own=str(own))[0].split(":")
+    if planted == "a link":
+        (own / "node-bin").symlink_to(elsewhere)
+    elif planted == "a file":
+        (own / "node-bin").write_text("x")
+    elif planted:
+        path()
+    got = path()
+    made = str(own / "node-bin") in got
+    assert made == (planted in (None, "an earlier start")) and not list(elsewhere.iterdir()), got
+    assert str(home / "node" / "bin") in got
+    if made:
+        assert os.readlink(own / "node-bin" / "npx") == f"{modules}/npm/bin/npx-cli.js"
 
 
 def test_a_node_in_a_plain_folder_without_npm_lists_nothing(home, monkeypatch):

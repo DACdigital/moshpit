@@ -111,6 +111,30 @@ def own_node(place) -> Path:
     return prefix / "bin"
 
 
+@pytest.mark.parametrize("on_the_path", ["the install folder", "links"])
+def test_a_node_in_a_shared_folder_runs_without_opening_the_rest_of_it(place, monkeypatch, on_the_path):
+    prefix = place.home / "shared"
+    modules = prefix / "lib" / "node_modules"
+    shutil.copytree(Path(shutil.which("npm")).resolve().parents[1], modules / "npm", symlinks=True)
+    (prefix / "bin").mkdir()
+    shutil.copy(Path(shutil.which("node")).resolve(), prefix / "bin" / "node")
+    for name in ("npm", "npx"):
+        (prefix / "bin" / name).symlink_to(f"../lib/node_modules/npm/bin/{name}-cli.js")
+    script, = place.plant("home/shared/bin/deploy.sh")
+    bindir = prefix / "bin"
+    if on_the_path == "links":
+        bindir = place.home / "links"
+        bindir.mkdir()
+        (bindir / "node").symlink_to(prefix / "bin" / "node")
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    said = place.run("for t in node npm npx; do $t --version >/dev/null && echo \"ran-$t\"; done",
+                     f"cat {prefix}/bin/dep''loy.sh 2>&1; true")
+    for name in ("node", "npm", "npx"):
+        assert f"ran-{name}" in said, said
+    listed = sandbox.run_read_paths(str(place.wt), [], [])
+    assert PLANTED not in said and not any(script.is_relative_to(p) for p in listed), listed
+
+
 def test_a_build_role_commits_and_runs_the_usual_tools(place, monkeypatch):
     node = own_node(place)
     monkeypatch.setenv("PATH", f"{node}:{os.environ['PATH']}")
