@@ -91,15 +91,21 @@ def test_no_functionality_has_move_buttons_and_one_without_tasks_says_so(browser
         page.close()
 
 
-def test_a_blocked_task_of_the_list_has_the_red_edge_of_its_box(open_at):
+@pytest.mark.parametrize("task, style, token", [
+    ("List page", "solid", "--acid"),                # works now
+    ("Sort by customer", "solid", "--cyan"),         # being built
+    ("Send by mail", "dashed", "--paused"),          # waiting
+    ("Reopen on a new mail", "solid", "--danger"),   # blocked
+    ("Take button", "double", "--amber"),            # built, not checked
+])
+def test_a_task_of_the_list_has_the_edge_of_its_state(open_at, task, style, token):
     page = open_at(390)
-    edge = page.locator(".tl-item", has_text="Reopen on a new mail").evaluate(
-        "(e) => { const s = getComputedStyle(e); return [s.borderLeftStyle, parseFloat(s.borderLeftWidth) > 0, s.borderLeftColor,"
-        " getComputedStyle(document.documentElement).getPropertyValue('--danger').trim()] }")
-    assert edge[:2] == ["solid", True]
-    red = page.evaluate("(c) => { const e = document.body.appendChild(document.createElement('i')); e.style.color = c;"
-                        " return getComputedStyle(e).color }", edge[3])
-    assert edge[2] == red
+    edge = page.locator(".tl-item", has_text=task).evaluate(
+        "(e) => { const s = getComputedStyle(e); return [s.borderLeftStyle, parseFloat(s.borderLeftWidth) > 0,"
+        " s.borderLeftColor] }")
+    colour = page.evaluate("(t) => { const e = document.body.appendChild(document.createElement('i'));"
+                           " e.style.color = `var(${t})`; return getComputedStyle(e).color }", token)
+    assert edge == [style, True, colour]
 
 
 def test_the_list_says_why_a_functionality_cannot_move(browser, tmp_path, open_at):  # noqa: F811
