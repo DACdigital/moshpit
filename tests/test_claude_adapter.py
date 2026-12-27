@@ -975,8 +975,11 @@ def _read_guard_rows(tmp_path):
 
 
 def test_the_bash_hook_tells_the_agent_the_reason_the_read_guard_refused(tmp_path):
-    from moshpit.workers import claude as c
+    from moshpit.workers import claude as c, readonly
     rows = _read_guard_rows(tmp_path)
+    every_reason = {c.OUTSIDE_DENY, readonly.TOO_MANY_PATHS, readonly.PATH_UNCHECKABLE, c.CONTROL_CHAR_DENY,
+                    c.NEEDS_PARSER_DENY, c.COMMAND_TOO_LONG_DENY}
+    assert set(rows.values()) == every_reason, "a reason constant with no row"
     hook = _build_hook(tmp_path, "build", deny_read=("/elsewhere",))
     for cmd, reason in rows.items():
         out = _decide(hook, cmd)["hookSpecificOutput"]

@@ -267,8 +267,8 @@ def _run_group(argv: Sequence[str], *, cwd, env: Mapping[str, str] | None, timeo
 
 # bubblewrap -----------------------------------------------------------------------------------------------------
 
-# Same allow list as the forge work's privacy.BASE_ENV / privacy.PROJECT_ENV, and the same refusal of credential-looking
-# names: a name on neither list is never passed, whatever the process env holds.
+# BASE_ENV is the same allow list as privacy.BASE_ENV, with the same refusal of credential-looking names. A project
+# command also gets PROJECT_ENV. A name on neither list is never passed, whatever the process env holds.
 BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TERM")
 PROJECT_ENV = ("VIRTUAL_ENV", "UV_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
 _SECRET_NAME = re.compile(r"^(SSH_AUTH_SOCK$|GIT_|GH_|GITHUB_|GITLAB_|AWS_|GOOGLE_|AZURE_|MOSHPIT_FORGE_)|(_TOKEN|_KEY)$",
