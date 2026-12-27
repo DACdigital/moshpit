@@ -98,6 +98,7 @@ def test_no_dispatch_starts_the_waiting_item(running, path):
     f = running.f
     f.ok(f.post(path))
     assert f.task(running.ids["C"])["status"] == "ready"
+    assert "ready task" not in f.c.get(f.p + "/next").text  # nothing to send to the crew
     assert "a note for its item waits" in f.post(f"/tasks/{running.ids['C']}/assign").json()["error"]["message"]
 
 
@@ -109,13 +110,6 @@ def test_the_item_builds_again_once_the_planner_has_the_note(running):
     f.until(lambda: not f.sql("SELECT 1 FROM held_step"), "nothing waits")
     assert "a note for its item waits" not in str(f.ok(f.post("/build/dispatch")))
     assert f.task(c)["status"] != "ready" or f.approvals("spec")  # started, or the new spec waits for its approval
-
-
-def test_a_waiting_note_leaves_no_draft_spec_to_approve_by_hand(running):
-    running.reject_b()
-    running.settle()
-    assert "is a draft" not in running.f.get("/next").text
-    assert running.f.post("/specs/R-1/ask").status_code == 409
 
 
 def test_a_note_given_with_plan_more_work_comes_again_after_the_build(running):

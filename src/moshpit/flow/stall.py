@@ -124,7 +124,7 @@ def planner_has_specs(c: sqlite3.Connection, pid: str, mgr=None) -> str | None:
 def draft_specs(c: sqlite3.Connection, pid: str) -> list[dict]:
     """Draft specs that block tasks and that nothing asks a person to approve: [{item, title, blocked}]. Blocked tasks are
     the item's own tasks that wait for the spec and the tasks of items that wait for the item."""
-    asked = noted_items(c, pid, waiting=True)  # the planner gets these when the build ends
+    asked: set[str] = set()
     for a in c.execute("SELECT task_id, payload FROM approval WHERE project_id = ? AND gate = 'spec' AND status = 'open'", (pid,)):
         try:
             item = (json.loads(a["payload"] or "{}")).get("item_id")
