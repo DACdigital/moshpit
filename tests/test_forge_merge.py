@@ -209,6 +209,28 @@ def test_checks_that_cannot_be_read_whole_are_an_error(part, answer):
 # ---------------------------------------------------------------- the merge call
 
 
+def test_the_commit_a_branch_is_at():
+    gh = Gh(main={"ref": "refs/heads/main", "object": {"sha": SHA}})
+    assert on(gh).branch_head("main") == SHA
+
+
+@pytest.mark.parametrize("answer", [{}, [], {"ref": "refs/heads/main"}, {"ref": "refs/heads/main", "object": {"sha": "x"}},
+                                    {"ref": "refs/heads/main-2", "object": {"sha": SHA}}])
+def test_half_an_answer_about_a_branch_is_an_error(answer):
+    with pytest.raises(forge.ForgeError):
+        on(Gh(main=answer)).branch_head("main")
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired(["gh"], 1), FileNotFoundError("gh")], ids=["slow", "no gh"])
+def test_a_call_without_an_answer_is_a_forge_error_without_a_status(error):
+    def gh(argv, **kw):
+        raise error
+
+    with pytest.raises(forge.ForgeError) as e:
+        on(gh).merge(7, SHA)
+    assert e.value.status is None
+
+
 def test_the_merge_names_one_commit_and_is_a_merge_commit():
     gh = Gh(merge={"merged": True, "sha": MERGED})
     assert on(gh).merge(7, SHA) == MERGED
