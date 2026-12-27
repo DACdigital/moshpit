@@ -10,8 +10,12 @@ from moshpit import appraisal_report
 FIGURES = {"role_id": "backend-dev", "tasks_done": 6}
 
 
+ROLES = {"A-05": "backend-dev", "A-06": "backend-dev", "A-07": "qa"}
+
+
 def entry(eid, agent="A-05", good=False, at=1, text="x", task="T-1"):
-    return {"id": eid, "good": good, "agent_id": agent, "task_id": task, "at": at, "text": text, "link": f"/l/{eid}"}
+    return {"id": eid, "good": good, "agent_id": agent, "role_id": ROLES.get(agent), "task_id": task, "at": at,
+            "text": text, "link": f"/l/{eid}"}
 
 
 def numbers(agents=("A-05", "A-06", "A-07"), roles=("backend-dev", "backend-dev", "qa")):
@@ -66,12 +70,13 @@ def test_a_review_of_one_agent_holds_its_evidence_and_the_figures_of_its_role_on
 
 
 def handed_crew():
-    return block([entry("m1"), entry("m2"), entry("m3", "A-06"), entry("g1", good=True), entry("g2", good=True),
-                  entry("g3", "A-06", True)])
+    return block([entry("m1"), entry("m2"), entry("m3", "A-06"), entry("m4", "A-06"), entry("q1", "A-07"),
+                  entry("s1", None), entry("g1", good=True), entry("g2", good=True), entry("g3", "A-06", True)])
 
 
 PROPOSAL = {"kind": "agent_text", "text": "Run the tests.\nThen report.", "reason": "Checks failed.",
             "target": "test_fail_rate"}
+STORED = {**PROPOSAL, "line": None}  # `text` is lines to add; `line` is the room for one line that it replaces
 PROBLEM = {"agent": "A-05", "title": "Failing checks", "text": "Two checks failed.", "evidence": ["m1", "m2"],
            "proposal": PROPOSAL}
 GREAT = {"agent": "A-05", "title": "Clean first pass", "why": "Small changes.", "evidence": ["g1", "g2"]}
@@ -84,7 +89,7 @@ def test_a_well_formed_report_comes_back_and_a_json_string_of_it_too():
     for sent in (REPORT, json.dumps(REPORT)):
         got = appraisal_report.check_report(sent, handed_crew())
         assert got["summary"] == "A steady week." and got["mvp"] == REPORT["mvp"]
-        assert got["problems"] == [PROBLEM] and got["great"] == [{**GREAT, "proposal": None}]
+        assert got["problems"] == [{**PROBLEM, "proposal": STORED}] and got["great"] == [{**GREAT, "proposal": None}]
     quiet = {"summary": "Nothing to say.", "problems": [], "great": [], "mvp": {"none": "Nobody stands out."}}
     assert appraisal_report.check_report(quiet, handed_crew()) == quiet
     nothing = {**PROBLEM, "proposal": {"kind": "none", "reason": "Once only."}}
@@ -135,7 +140,63 @@ REFUSED = {
     "one reason": (changed(("mvp", "reasons"), REASONS[:1]), "2 to 3"),
     "reason without evidence": (changed(("mvp", "reasons", 0, "evidence"), []), "at least 1"),
     "reason from another's work": (changed(("mvp", "reasons", 0, "evidence"), ["g3"]), "g3"),
+    "problem from another's work": (changed(("problems", 0, "evidence"), ["m3", "m4"]), "m3, m4"),
+    "problem partly another's": (changed(("problems", 0, "evidence"), ["m1", "m3"]), "m3"),
+    "problem from nobody's work": (changed(("problems", 0, "evidence"), ["m1", "s1"]), "s1"),
+    "great from another's work": (changed(("great", 0, "evidence"), ["g1", "g3"]), "g3"),
+    "text kind replacing a line": (changed(("problems", 0, "proposal", "line"), "Be brief."), "add"),
+    "long reason for a text": (changed(("problems", 0, "proposal", "reason"), "a" * 201), "1 to 200"),
+    "key in the new lines": (changed(("problems", 0, "proposal", "text"), "Use https://bot:fake@example.test/x"),
+                             "login"),
+    "key in the reason": (changed(("problems", 0, "proposal", "reason"), "See https://bot:fake@example.test/x"),
+                          "login"),
+    "agent on a problem's proposal": (changed(("problems", 0, "proposal", "agent"), "A-06"), "unknown key agent"),
+    "great proposal for nobody": (changed(("great", 0, "proposal"), PROPOSAL), "another agent"),
+    "great proposal for the praised": (changed(("great", 0, "proposal"), {**PROPOSAL, "agent": "A-05"}),
+                                       "another agent"),
+    "great proposal for an outsider": (changed(("great", 0, "proposal"), {**PROPOSAL, "agent": "A-99"}),
+                                       "another agent"),
 }
+
+
+def role_problem(*cited, agent="A-05"):
+    return changed(("problems", 0), {**PROBLEM, "agent": agent, "evidence": list(cited),
+                                     "proposal": {**PROPOSAL, "kind": "role_text"}})
+
+
+def test_a_role_text_may_rest_on_the_same_mistake_of_two_agents_of_the_role():
+    got = appraisal_report.check_report(role_problem("m1", "m3"), handed_crew())
+    assert got["problems"][0]["evidence"] == ["m1", "m3"]
+
+
+@pytest.mark.parametrize("cited, word", [(("m3", "m4"), "one of that agent"), (("m1", "q1"), "q1"),
+                                         (("m1", "s1"), "s1"), (("m1", "g3"), "g3")],
+                         ids=["none-of-its-own", "another-role", "nobody", "good-work"])
+def test_a_role_text_still_needs_the_agent_and_its_role(cited, word):
+    with pytest.raises(ValueError, match=word):
+        appraisal_report.check_report(role_problem(*cited), handed_crew())
+
+
+def test_a_great_thing_may_propose_the_same_to_another_agent():
+    sent = {**PROPOSAL, "agent": "A-06"}
+    got = appraisal_report.check_report(changed(("great", 0, "proposal"), sent), handed_crew())
+    assert got["great"][0]["proposal"] == {**STORED, "agent": "A-06"}
+    none = {"kind": "none", "reason": "Nothing to give on."}
+    got = appraisal_report.check_report(changed(("great", 0, "proposal"), none), handed_crew())
+    assert got["great"][0]["proposal"] == none
+
+
+def test_a_review_of_one_agent_has_nobody_to_give_a_great_thing_to():
+    handed = block([entry("m1"), entry("m2"), entry("g1", good=True), entry("g2", good=True)], "A-05")
+    one = {k: v for k, v in changed(("great", 0, "proposal"), {**PROPOSAL, "agent": "A-06"}).items() if k != "mvp"}
+    with pytest.raises(ValueError, match="another agent"):
+        appraisal_report.check_report(one, handed)
+
+
+def test_a_reason_for_a_model_is_not_bound_by_the_limit_of_a_commit():
+    model = {"kind": "model", "text": "opus", "reason": "a" * 250, "target": "stuck"}
+    got = appraisal_report.check_report(changed(("problems", 0, "proposal"), model), handed_crew())
+    assert got["problems"][0]["proposal"] == model
 
 
 @pytest.mark.parametrize("sent, word", REFUSED.values(), ids=REFUSED)
