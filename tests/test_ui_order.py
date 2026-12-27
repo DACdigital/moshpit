@@ -149,7 +149,7 @@ def test_the_page_fits_a_phone_and_the_two_views_are_linked(site, page):
         assert box["height"] >= 44 and box["width"] >= 34, box
     page.get_by_role("link", name="Timeline").click()
     page.get_by_role("heading", name="Proof").wait_for()
-    page.get_by_role("link", name="Order").click()
+    page.get_by_role("link", name="Order", exact=True).click()
     shows(page, "runbook", "add", "hint", "page", "index")
 
 

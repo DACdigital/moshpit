@@ -459,7 +459,8 @@ All endpoints are under `/v1`. Errors use `{"error": {"code", "message", "detail
 | `GET /projects/{id}/next` | The next human action and the phase bar |
 | `GET /projects/{id}/approvals`, `POST .../approvals/{aid}/decide` | Open gates; approve, reject, answer or withdraw (a gate raised by mistake; refused where it cannot be undone cleanly) |
 | `GET /projects/{id}/roadmap`, `GET .../specs/{item}` | Roadmap with status; one spec |
-| `GET /projects/{id}/roadmap/view`, `PUT .../roadmap/order` | The roadmap as the PO reads it (Now, Next, Later); the PO moves a phase or an item. See below |
+| `GET /projects/{id}/roadmap/view` | What the Roadmap page shows: phases, functionalities, tasks, criteria and waits |
+| `PUT /projects/{id}/roadmap/order` | Move a phase, or a functionality inside its phase. See below |
 | `POST /projects/{id}/planning/start` | Start the planner (with a note, a replan) |
 | `POST /projects/{id}/build/dispatch` | Start ready tasks |
 | `GET /projects/{id}/build/dispatcher` | Dispatcher state, the next task and why the others wait |
@@ -539,11 +540,11 @@ Rules to paste into every worker brief: [docs/worker-brief-template.md](docs/wor
 
 ### Reordering the roadmap
 
-`PUT /projects/{id}/roadmap/order` moves a phase, or an item inside its phase. Each move is recorded as a `reorder` decision with the PO's reason.
+`PUT /projects/{id}/roadmap/order` moves a phase, or an item inside its phase. Each move is recorded as a `reorder` decision with the PO's reason. The Roadmap page offers it only for a functionality without tasks (Move up and Move down; an empty reason is sent as "No reason given"). The order of the tasks is changed in Order.
 
 - **One commit.** `roadmap.yaml` and `decisions.md` change in one git commit. If any step fails, the files, the git history and the database are put back as they were. The audit row is written last; if it fails, the move still stands.
 - **One move at a time per project.** The same move sent twice is refused the second time (409 `NO_CHANGE`) and records no second decision.
-- **Dependencies.** A move that goes against an `after` dependency is allowed. The response has `warnings`, and the screen shows them.
+- **Dependencies.** A move that goes against an `after` dependency is allowed. The response has `warnings`, and the screen shows them after its own moves.
 - **`roadmap.yaml` comments are not kept.** The file is read and written as plain YAML, so comments and hand formatting are lost on a move. Keys that moshpit does not know are kept. The planner writes no comments.
 - **Not in agent prompts.** `reorder` decisions are left out of task prompts, the lead digest and the advisor prompt.
 - **"Human only" means HTTP only.** Nothing checks who calls the route; it is not an MCP tool, and that is the whole boundary. `POST /roadmap/item/{item}/done` is the same. Authentication for human-only routes is a follow-up.

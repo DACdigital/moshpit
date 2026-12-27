@@ -1,5 +1,9 @@
 /* The Tasks level of the roadmap timeline. */
 .tasks-level { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.tl-order { margin: 0; }
+.tl-order a { display: inline-flex; min-height: 44px; align-items: center; color: inherit; }
+.tl-move { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.tl-move .reason { align-self: stretch; }
 .tl-collapse { align-self: flex-start; min-height: 44px; }
 
 .s-works-now { border-color: var(--acid); }

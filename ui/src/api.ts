@@ -203,6 +203,8 @@ export type RoadmapView = {
   acceptance_on?: boolean; phases: RoadmapPhase[]; draft?: RoadmapDraft | null; draft_structured?: RoadmapDraftStructured | null
 }
 
+export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
+
 export interface OrderRow {
   id: string; title: string; place: number; functionality: string; milestone: string
   lane: RoadmapPhase['lane'] | ''; state: 'being built' | 'review' | 'stuck' | 'ready' | 'waiting'; why: string; running: boolean
@@ -318,6 +320,7 @@ export const api = {
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
+  reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   taskOrder: (pid: string) => get<OrderList>(`${P(pid)}/roadmap/order`),
   moveTask: (pid: string, b: TaskMove) => post<{ order: string[]; version: number; moved: string[] }>(`${P(pid)}/roadmap/order/move`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),

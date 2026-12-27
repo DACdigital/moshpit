@@ -41,11 +41,11 @@ def url(tmp_path_factory):
 def open_at(browser, url):  # noqa: F811
     pages = []
 
-    def go(width, to=url):
+    def go(width, to=url, first="Answer a ticket"):
         page = browser.new_page(viewport={"width": width, "height": 800})
         pages.append(page)
         page.goto(to)
-        page.get_by_role("heading", name="Answer a ticket").wait_for()
+        page.get_by_role("heading", name=first).wait_for()
         return page
 
     yield go
@@ -90,7 +90,7 @@ def test_a_functionality_with_tasks_has_no_move_buttons(open_at):
 def test_a_functionality_without_tasks_is_moved_with_an_optional_reason(browser, tmp_path, open_at, width):  # noqa: F811
     rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], []), ("Export", ["Do it"], [], []), ("Import", ["Do it"], [], [])]
     with site(tmp_path, [("Later work", rows)]) as address:
-        page = open_at(width, address)
+        page = open_at(width, address, "Export")
         assert page.get_by_role("button", name="Move Has a task up").count() == 0
         assert page.get_by_role("button", name="Move Import down").is_disabled()
         for name, reason in (("Import", ""), ("Export", "Users ask for it")):

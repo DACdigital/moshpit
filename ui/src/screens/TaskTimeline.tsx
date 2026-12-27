@@ -1,24 +1,29 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import type { RoadmapPhase, RoadmapView } from '../api'
+import { api, type RoadmapPhase, type RoadmapView } from '../api'
 import { layout, type TaskRow, type TaskState } from '../lib/tasksLayout.js'
+import { Icon } from '../lib/avatar'
+import '../roadmap.css'
 import '../timeline.css'
+import { ErrorBox } from '../ui'
 
 const LANE: Record<RoadmapPhase['lane'], string> = { now: 'Now', next: 'Next', later: 'Later', done: 'Done' }
 const cls = (state: TaskState) => `s-${state.replace(/[^a-z]+/g, '-')}`
 
 type Shared = {
-  pid: string; view: RoadmapView; rows: TaskRow[]; shown: Set<string>; toggle: (phase: string) => void
+  pid: string; view: RoadmapView; rows: TaskRow[]; shown: Set<string>; toggle: (phase: string) => void; moved: Moved
 }
+type Moved = (message: string) => void
 
 /** The Tasks level of the roadmap: each functionality with its tasks under the steps they build. */
-export default function TaskTimeline({ pid, view }: { pid: string; view: RoadmapView }) {
+export default function TaskTimeline({ pid, view, moved }: { pid: string; view: RoadmapView; moved: Moved }) {
   const [shown, setShown] = useState<Set<string>>(new Set()) // done milestones whose functionalities are open
   const laid = useMemo(() => layout(view), [view])
   const toggle = (id: string) => setShown((s) => { const next = new Set(s); if (!next.delete(id)) next.add(id); return next })
   return (
     <div className="tasks-level">
-      <TaskList pid={pid} view={view} rows={laid.rows} shown={shown} toggle={toggle} />
+      <p className="tl-order"><Link to={`/p/${pid}/roadmap/order`}>Change what comes next in Order</Link></p>
+      <TaskList pid={pid} view={view} rows={laid.rows} shown={shown} toggle={toggle} moved={moved} />
     </div>
   )
 }
@@ -28,6 +33,45 @@ function Collapse({ p, open, toggle }: { p: RoadmapPhase; open: boolean; toggle:
     <button type="button" className="btn btn-line tl-collapse" aria-expanded={open} onClick={() => toggle(p.id)}>
       {open ? 'Hide' : 'Show'} {p.items.length} {p.items.length === 1 ? 'functionality' : 'functionalities'}
     </button>
+  )
+}
+
+/** A functionality without tasks has no place in the task order, so it moves here, inside its milestone. */
+function Mover({ pid, p, id, title, moved }: { pid: string; p: RoadmapPhase; id: string; title: string; moved: Moved }) {
+  const [to, setTo] = useState<number | null>(null)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<unknown>(null)
+  const at = p.items.findIndex((i) => i.id === id) + 1
+  const ask = (position: number) => { setTo(position); setReason(''); setErr(null); moved('') }
+  const save = async () => {
+    if (to === null) return
+    setBusy(true); setErr(null)
+    try {
+      const r = await api.reorderRoadmap(pid, { kind: 'item', id, position: to, reason: reason.trim() || 'No reason given' })
+      setTo(null)
+      moved([`Recorded as ${r.decision}.`, ...(r.warnings ?? []).map((w) => `Note: ${w}`)].join(' '))
+    } catch (e) { setErr(e) } finally { setBusy(false) }
+  }
+  return (
+    <div className="roadmap tl-move">
+      <span className="mover">
+        <button type="button" className="btn btn-line btn-sm mv up" disabled={at <= 1} onClick={() => ask(at - 1)} aria-label={`Move ${title} up`}><Icon name="chevron" /></button>
+        <button type="button" className="btn btn-line btn-sm mv down" disabled={at >= p.items.length} onClick={() => ask(at + 1)} aria-label={`Move ${title} down`}><Icon name="chevron" /></button>
+      </span>
+      {to !== null && (
+        <form className="reason" onSubmit={(e) => { e.preventDefault(); save() }}>
+          <label>Why move {title}? (optional)
+            <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={2000} />
+          </label>
+          {err ? <ErrorBox error={err} what="Not moved." /> : null}
+          <div className="row">
+            <button type="submit" className="btn btn-go btn-sm" disabled={busy}>Record and move</button>
+            <button type="button" className="btn btn-line btn-sm" onClick={() => setTo(null)}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </div>
   )
 }
 
@@ -48,7 +92,7 @@ function reasons(view: RoadmapView, id: string): string[] {
 
 const taskPath = (pid: string, id: string) => `/p/${pid}/outcomes?task=${encodeURIComponent(id)}`
 
-function TaskList({ pid, view, rows, shown, toggle }: Shared) {
+function TaskList({ pid, view, rows, shown, toggle, moved }: Shared) {
   return (
     <div className="tl-list">
       {view.phases.map((p) => {
@@ -63,6 +107,7 @@ function TaskList({ pid, view, rows, shown, toggle }: Shared) {
                 <h3>{r.title}</h3>
                 {reasons(view, r.id).map((w) => <p key={w} className="why">{w}</p>)}
                 {r.steps.length === 0 && <p className="why">No tasks yet</p>}
+                {r.steps.length === 0 && <Mover pid={pid} p={p} id={r.id} title={r.title} moved={moved} />}
                 {r.steps.map((s) => (
                   <div key={s.n ?? 'loose'}>
                     <h4>{s.n === null ? 'Not linked to a step' : `${s.n}. ${s.name ?? s.text}`}</h4>
