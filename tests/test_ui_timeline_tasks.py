@@ -205,3 +205,49 @@ def test_the_rows_list_what_has_no_tasks_with_its_move_buttons(browser, tmp_path
         section.get_by_role("button", name="Record and move").click()
         page.get_by_role("status").filter(has_text="Recorded as").wait_for()
         page.close()
+
+
+LONG = "Answer a ticket from one page with files and templates, and see what happened to it before"
+
+# A milestone's words are whole: none is cut off by its bar or by the edge of the box.
+CUT = """() => {
+  const edge = document.querySelector('.tl-box').getBoundingClientRect().right
+  return [...document.querySelectorAll('.tl-mbar b, .tl-mbar small, .tl-mile:not(.tl-sizer) div, .tl-wrap.phone .tl-name')]
+    .filter((e) => {
+      const r = e.getBoundingClientRect()
+      const bar = e.closest('.tl-mbar')?.getBoundingClientRect()
+      return e.scrollWidth > e.clientWidth + 1 || (bar ? r.bottom > bar.bottom + 1 : r.right > edge + 1)
+    }).map((e) => e.textContent)
+}"""
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_long_milestone_name_is_never_cut(browser, tmp_path, open_at, width):  # noqa: F811
+    one = [("Has one task", ["Do it"], [("Its task", "q", 1, 0)], [])]
+    with site(tmp_path, [(LONG, one)]) as address:
+        page = open_at(width, address)
+        page.get_by_role("button", name="Rows", exact=True).click()
+        box(page, "Its task").wait_for()
+        page.get_by_text("0 of 1 tasks done").first.wait_for()
+        assert page.evaluate(CUT) == []
+        assert page.evaluate("() => { const t = document.querySelector('.tl-task').getBoundingClientRect();"
+                             " return [...document.querySelectorAll('.tl-mbar, .tl-mile:not(.tl-sizer) div')]"
+                             ".every((e) => e.getBoundingClientRect().bottom <= t.top) }")
+        page.close()
+
+
+def test_pinned_names_follow_a_narrower_screen(open_at):
+    page = open_at(390)
+    page.get_by_role("button", name="Rows", exact=True).click()
+    box(page, "Save a draft").wait_for()
+    page.set_viewport_size({"width": 320, "height": 800})
+    page.wait_for_function("() => { const b = document.querySelector('.tl-box');"
+                           " return getComputedStyle(document.querySelector('.tl-wrap')).getPropertyValue('--view') === b.clientWidth + 'px' }")
+
+
+def test_a_row_without_tasks_says_so(browser, tmp_path, open_at):  # noqa: F811
+    rows = [("Has a task", ["Do it"], [("Its task", "q", 1, 0)], []), ("Export", ["Do it"], [], [])]
+    with site(tmp_path, [("Later work", rows)]) as address:
+        page = open_at(1280, address)
+        page.locator(".tl-names .tl-name", has_text="Export").get_by_text("no tasks yet").wait_for()
+        page.close()
