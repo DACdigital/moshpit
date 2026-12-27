@@ -281,3 +281,23 @@ def test_a_definition_on_main_registers_from_a_feature_branch(client, old, tmp_p
         assert r.status_code == 201 and r.json()["main_branch"] == "main", r.text
     else:
         assert main(["init", str(old), "--db", str(tmp_path / "cli.db")]) == 0
+
+
+def test_an_uncommitted_definition_is_refused_also_when_the_main_branch_holds_one(client, old):
+    run_git(old, "branch", "-m", "master", "main")
+    run_git(old, "branch", "feature/x")
+    write_template(old, "Todo", "todo", main_branch="main")
+    run_git(old, "checkout", "-q", "feature/x")
+    write_template(old, "Other", "other", commit=False, main_branch="main")
+    r = register(client, old)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "COMMIT_FAILED", r.text
+    assert client.get("/v1/projects").json()["items"] == []
+
+
+def test_a_definition_with_another_id_than_the_typed_name_registers_under_its_own(client, old):
+    write_template(old, "Shop", "shop", main_branch="master")
+    r = client.post("/v1/projects", json={"name": "My Shop", "repo_path": str(old),
+                                          "sources": [{"kind": "text", "ref": "idea", "text": "sell things"}]})
+    assert r.status_code == 201, r.text
+    assert r.json()["id"] == "shop" and len(r.json()["sources"]["added"]) == 1 and not r.json()["sources"]["failed"]
+    assert "name = shop-po" in (old / ".git" / "config").read_text()
