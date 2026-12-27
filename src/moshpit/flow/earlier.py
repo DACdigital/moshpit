@@ -24,52 +24,70 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git,
     out: dict = {"broke": [], "red": [], "not_run": [], "on_main": [], "seconds": {}, "log_tail": ""}
     deadline = time.monotonic() + limit
 
-    def at(commit: str, spec: dict) -> dict:
-        """The run of one item on `commit` in a tree without anything an earlier command changed or left. When the time
-        is used up, the runner stops it at once (no exit code)."""
-        for args in (("reset", "-q", "--hard", commit), ("clean", "-qffd"), ("clean", "-qffdx", "--", "tests")):
+    def at(commit: str, spec: dict, *, bare: bool = False) -> dict:
+        """The run of one item on `commit` in a tree without anything an earlier command changed or left. Ignored files
+        outside tests/ stay, as installed packages are such files, unless `bare`. When the time is used up, the runner
+        stops it at once (no exit code)."""
+        ignored = () if bare else ("--", "tests")
+        for args in (("reset", "-q", "--hard", commit), ("clean", "-qffd"), ("clean", "-qffdx", *ignored)):
             r = git(*args, cwd=tree)
             if r.returncode != 0:
                 raise _Tree(r.stdout + r.stderr)
         return acceptance.run(project, spec, tree, data_dir, task_id=task_id, commit=commit,
                               timeout=max(0, int(min(timeout, deadline - time.monotonic()))))
 
+    def key(spec: dict) -> tuple:
+        return (str(project["repo_path"]), main, spec["item"], tuple(spec["command"]), tuple(spec.get("viewports") or ()))
+
+    def scored(m: dict) -> dict:
+        return {s["id"]: s["outcome"] for s in m["scenarios"]} | {"": "pass" if m["ok"] else "fail"}
+
+    failing = []  # (spec, its run on the branch, what main said or None)
     try:
         for spec in specs:
             item, began = spec["item"], time.monotonic()
-            titles = {s["id"]: s.get("title", "") for s in spec["scenarios"]}
             a = at(alone, spec)
             if a["exit_code"] is None:  # the time limit or no sandbox: nothing is known about the branch
                 out["not_run"].append({"item": item, "scenarios": [
-                    {"id": i, "title": t, "outcome": "not-run", "message": "the time limit or the sandbox stopped it"}
-                    for i, t in titles.items()]})
+                    {"id": s["id"], "title": s.get("title", ""), "outcome": "not-run",
+                     "message": "the time limit or the sandbox stopped it"} for s in spec["scenarios"]]})
             elif not a["ok"]:
-                key = (str(project["repo_path"]), main, item, tuple(spec["command"]), tuple(spec.get("viewports") or ()))
                 with _kept_guard:
-                    before = _on_main.get(key)
+                    before, m = _on_main.get(key(spec)), None
                 if before is None:
                     m = at(main, spec)
                     if m["exit_code"] is not None:
                         out["on_main"].append(item)
-                        before = {s["id"]: s["outcome"] for s in m["scenarios"]} | {"": "pass" if m["ok"] else "fail"}
-                        with _kept_guard:
-                            if m["ok"] and len(_on_main) >= MAX_KEPT:
-                                _on_main.pop(next(iter(_on_main)))
-                            if m["ok"]:
-                                _on_main[key] = before
-                failed = [s | {"title": titles[s["id"]]} for s in a["scenarios"] if s["outcome"] != "pass"]
-                if before is None:  # main could not be run: whose fault it is stays unknown
-                    out["not_run"].append({"item": item, "scenarios": failed})
-                else:
-                    broke = [s for s in failed if before.get(s["id"]) == "pass"]
-                    red = [s for s in failed if before.get(s["id"]) != "pass"]
-                    # every scenario passed and the command failed all the same: no scenario to name, no pass either
-                    if broke or not failed and before[""] == "pass":
-                        out["broke"].append({"item": item, "scenarios": broke})
-                    if red or not failed and before[""] != "pass":
-                        out["red"].append({"item": item, "scenarios": red})
+                        before = scored(m)
+                failing.append((spec, a, before, m))
                 out["log_tail"] += a["log_tail"]
             out["seconds"][item] = round(time.monotonic() - began, 1) or 0.1
+        # After all of the above: a bare run takes the installed files away. Red only when also red without what the
+        # branch's run left in ignored files, so a pass in either run is a pass of main.
+        for spec, a, before, m in failing:
+            item, began = spec["item"], time.monotonic()
+            if m is not None and before is not None and not m["ok"]:
+                clean = at(main, spec, bare=True)
+                before = None if clean["exit_code"] is None else before | {
+                    k: v for k, v in scored(clean).items() if v == "pass"}
+                out["seconds"][item] = round(out["seconds"][item] + time.monotonic() - began, 1)
+            if m is not None and before is not None and before[""] == "pass":
+                with _kept_guard:
+                    if len(_on_main) >= MAX_KEPT:
+                        _on_main.pop(next(iter(_on_main)))
+                    _on_main[key(spec)] = before
+            titles = {s["id"]: s.get("title", "") for s in spec["scenarios"]}
+            failed = [s | {"title": titles[s["id"]]} for s in a["scenarios"] if s["outcome"] != "pass"]
+            if before is None:  # main could not be run: whose fault it is stays unknown
+                out["not_run"].append({"item": item, "scenarios": failed})
+                continue
+            broke = [s for s in failed if before.get(s["id"]) == "pass"]
+            red = [s for s in failed if before.get(s["id"]) != "pass"]
+            # every scenario passed and the command failed all the same: no scenario to name, no pass either
+            if broke or not failed and before[""] == "pass":
+                out["broke"].append({"item": item, "scenarios": broke})
+            if red or not failed and before[""] != "pass":
+                out["red"].append({"item": item, "scenarios": red})
     except _Tree as e:
         return {"error": str(e)}
     return out

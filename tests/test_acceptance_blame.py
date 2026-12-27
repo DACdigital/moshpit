@@ -277,13 +277,16 @@ def test_a_tree_that_git_cannot_give_back_is_an_error_not_a_pass(repo, tmp_path)
     assert set(got) == {"error"} and got["error"]
 
 
-def judged(repo, tmp_path, main, head, command):
-    """What earlier.run says of one item on `head` against `main`."""
-    spec = {"item": "R-0", "pid": "demo", "scenarios": [{"id": "S1"}], "command": command}
+def judged(repo, tmp_path, main, head, command, *also, timeout=10, **spec):
+    """What earlier.run says of R-0, run by `command`, and of an item R-n for each command in `also`."""
+    specs = [{"item": f"R-{n}", "pid": "demo", "scenarios": [{"id": "S1"}], "command": c} | spec
+             for n, c in enumerate((command, *also))]
     run_git(repo, "checkout", "-q", head)
-    got = earlier.run({"repo_path": str(repo)}, [spec], repo, tmp_path / "data",
+    got = earlier.run({"repo_path": str(repo)}, specs, repo, tmp_path / "data",
                       lambda *args, cwd=None: gitsafe.run(str(repo), *args, cwd=cwd), alone=head, main=main,
-                      task_id="T-1", timeout=10, limit=60)
+                      task_id="T-1", timeout=timeout, limit=60)
+    if also:
+        return {e["item"]: k for k in ("broke", "red", "not_run") for e in got[k]}
     return [k for k in ("broke", "red", "not_run") if got[k]]
 
 
@@ -296,8 +299,10 @@ def commits(repo, main_files, branch_files):
 
 def test_a_kept_run_of_main_counts_for_that_main_and_command_only(repo, tmp_path):
     command = ["sh", "run.sh", "{results}"]
-    main, head = commits(repo, {"mode": "ok\n", "run.sh": RUNS, "other.sh": "exit 1\n"}, {"mode": "fail\n"})
+    wide = RUNS.replace("read mode < mode\n", 'read mode < mode\n[ "$MOSHPIT_VIEWPORTS" = tablet ] && mode=fail\n')
+    main, head = commits(repo, {"mode": "ok\n", "run.sh": wide, "other.sh": "exit 1\n"}, {"mode": "fail\n"})
     assert judged(repo, tmp_path, main, head, command) == ["broke"]
+    assert judged(repo, tmp_path, main, head, command, viewports=["tablet"]) == ["red"]
     assert judged(repo, tmp_path, main, head, ["sh", "other.sh", "{results}"]) == ["red"]  # main fails that one
     run_git(repo, "checkout", "-q", "-B", "later", main)
     later, newer = commits(repo, {"mode": "fail\n"}, {"branch": ""})
@@ -345,3 +350,22 @@ def test_breaking_an_earlier_scenario_is_counted_when_the_own_item_fails_too(two
     f.ok(f.post("/tasks/T-1/assign"), 201)
     f.wait_task("T-1", "stuck")
     assert len(f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-1' AND action = 'merge check failed'")) == 3
+
+
+NEEDS_DEPS = "[ -f deps ] || exit 1\n" + RUNS.replace("#!/bin/sh\n", "")
+
+
+def test_a_red_item_does_not_take_the_installed_files_from_the_next(repo, tmp_path):
+    other = NEEDS_DEPS.replace("read mode < mode", "mode=ok")  # passes wherever `deps` is
+    main, head = commits(repo, {"mode": "fail\n", "run.sh": NEEDS_DEPS, "two.sh": other, ".gitignore": "deps\n"},
+                         {"branch": ""})
+    (repo / "deps").write_text("installed\n")
+    assert judged(repo, tmp_path, main, head, ["sh", "run.sh", "{results}"], ["sh", "two.sh", "{results}"]) == {
+        "R-0": "red"}
+
+
+def test_a_second_run_of_main_that_hits_the_limit_is_not_red(repo, tmp_path):
+    waits = "[ -f deps ] || sleep 60\n" + RUNS.replace("#!/bin/sh\n", "")
+    main, head = commits(repo, {"mode": "fail\n", "run.sh": waits, ".gitignore": "deps\n"}, {"branch": ""})
+    (repo / "deps").write_text("installed\n")
+    assert judged(repo, tmp_path, main, head, ["sh", "run.sh", "{results}"], timeout=3) == ["not_run"]

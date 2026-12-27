@@ -201,17 +201,19 @@ def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     if m["reason"] == "earlier_not_run":
         return ("acceptance scenarios of earlier items could not run, and what did not run has not passed: "
                 f"{_failed_earlier(m, 'not_run')}. They are not the fault of this branch. Ask for the merge again.")
+    others = "".join(f" {said}: {_failed_earlier(m, k)}." for k, said in (
+        ("red", f"Already red on {main}, not yours to fix"), ("not_run", "Could not run")) if m.get(k))
     if m["reason"] == "earlier_fail":
         folders = ", ".join(f"tests/acceptance/{e['item']}/" for e in m["broke"])
-        rest = "".join(f" {said}: {_failed_earlier(m, k)}." for k, said in (
-            ("red", f"Already red on {main}, not yours to fix"), ("not_run", "Could not run")) if m.get(k))
         return (f"acceptance scenarios of items that are already on {main} do not pass when the branch is merged with "
                 f"the current {main}: {_failed_earlier(m)}. Their tests are in {folders} and you must not change them; "
                 "change your work so that they pass again. If the behaviour is meant to change, ask the lead. If main "
-                f"changed, merge it into your branch first (`git merge {main}`; never fetch or pull, do not rebase)." + rest)
-    if m["reason"] == "acceptance_fail" and m.get("broke"):  # the builder gets the whole list at once
-        return (merge_check_message({k: v for k, v in m.items() if k != "broke"}, main) + " Also: "
-                + merge_check_message(m | {"reason": "earlier_fail"}, main))
+                f"changed, merge it into your branch first (`git merge {main}`; never fetch or pull, do not rebase)." + others)
+    if m["reason"] == "acceptance_fail" and any(m.get(k) for k in ("broke", "red", "not_run")):
+        own = merge_check_message({k: v for k, v in m.items() if k not in ("broke", "red", "not_run")}, main)
+        if m.get("broke"):  # the builder gets the whole list at once
+            return f'{own} Also: {merge_check_message(m | {"reason": "earlier_fail"}, main)}'
+        return own + others
     if m["reason"] == "acceptance_fail":
         bad = _failed_scenarios(m)
         if _not_all_checked(m):
@@ -3153,7 +3155,7 @@ class FlowService:
                            "scenario is not merged around." if p["autonomy"] == "autonomous" else "A person decides.")
                     raise GateError(409, code, f"task {tid}: {said} {who}")  # no send-back, no tests asked for again
                 text = f"task {tid}: {said}\n" + merged.get("log_tail", "")[-800:]
-                if merged["reason"] == "earlier_fail" and (again := retry.broke_earlier(c, pid, tid)):
+                if not last and merged.get("broke") and (again := retry.broke_earlier(c, pid, tid)):
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"{retry.CHECKS_CAP} merge checks broke {again} "
                                            f"of an earlier item. Do not try again: ask a person. The last one: {said}",
                                            stops="merge_request")
@@ -3165,7 +3167,7 @@ class FlowService:
                                            tests=tests["task"])
                 if last and not fault and merged["reason"] != "conflict":  # the tests are never fitted to the code
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, "its check on the merged code failed: "
-                                           f"{_failed_earlier(merged) if merged['reason'] == 'earlier_fail' else _failed_scenarios(merged) or merged['reason']}. If the code is wrong, add a "
+                                           f"{_failed_scenarios(merged) or merged['reason']}. If the code is wrong, add a "
                                            "code task to the item: it is checked with these tests, and they are "
                                            "asked for again when it is merged", stops="tests_red", tests=tid)
                 if last:
