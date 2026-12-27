@@ -31,7 +31,8 @@ export default function Runs() {
                   const state = r.state || r.status
                   return (
                     <tr key={r.id}>
-                      <td><Link to={`/p/${pid}/runs/${encodeURIComponent(r.id)}`}><code>{r.id}</code></Link></td>
+                      <td><Link to={`/p/${pid}/runs/${encodeURIComponent(r.id)}`}><code>{r.id}</code></Link>
+                        {r.task_id && <div><Link to={`/p/${pid}/outcomes?task=${encodeURIComponent(r.task_id)}`}>{r.task_id}</Link></div>}</td>
                       <td><div className="row">{ag && <Avatar spec={specFor(role, ag)} size={28} />}<span>{ag?.stage_name ?? r.agent_id}</span>{role && <RoleTag role={role} />}</div></td>
                       <td><span className={`pill ${state === 'running' ? 'cyan' : state === 'failed' ? 'bad' : state === 'queued' || state === 'stale' ? 'warn' : ''}`}>{state}{r.position ? ` #${r.position}` : ''}</span>{r.silent && <div className="muted" style={{ fontSize: 12 }}>{r.silent}</div>}</td>
                       <td>{r.mode ?? ''}</td>
