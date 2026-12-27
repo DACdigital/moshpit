@@ -112,7 +112,7 @@ def _add(c: sqlite3.Connection, project: sqlite3.Row, actor_id: str) -> str:
     loaded = [f".moshpit/agents/{aid}.md"]
     agent = agent_from_text(f"{aid}.md", _committed(repo, "agents", f"{aid}.md"))
     if not has_role:
-        add_role_row(c, pid,role_from_text(ROLE_FILE, _committed(repo, "roles", ROLE_FILE)), db.now())
+        add_role_row(c, pid, role_from_text(ROLE_FILE, _committed(repo, "roles", ROLE_FILE)), db.now())
         loaded.append(f".moshpit/roles/{ROLE_FILE}")
     if c.execute("SELECT 1 FROM agent WHERE project_id = ? AND stage_name = ? AND id != ?",
                  (pid, agent.stage_name, aid)).fetchone():

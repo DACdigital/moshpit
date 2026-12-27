@@ -4,6 +4,7 @@ import pytest
 
 from moshpit import appraisal_crew
 from moshpit.gates.errors import GateError
+from moshpit.loader import LoadError, agent_from_text
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.template import git
@@ -184,6 +185,27 @@ def test_a_writer_in_the_files_whose_stage_name_is_taken_asks_for_a_sync(build):
         ensure(f)
     assert e.value.code == "DEFINITION_NOT_SYNCED" and "Sync the project" in e.value.message
     assert live(f, "SELECT id FROM agent WHERE role_id = 'appraiser'") is None
+
+
+def test_files_that_do_not_load_add_no_writer(build):  # noqa: F811
+    f = build
+    (f.repo / ".moshpit" / "project.yaml").write_text("id: [\n")
+    refused(f, "INVALID_DEFINITION")
+
+
+def test_a_project_that_was_never_synced_to_a_commit_stays_so(build):  # noqa: F811
+    f = build
+    sql(f, "UPDATE project SET synced_commit = NULL")
+    ensure(f)
+    assert live(f, "SELECT synced_commit FROM project") is None
+
+
+@pytest.mark.parametrize("name, text", [("A-30.md", "---\nid: A-30\nrole: appraiser\n---\n"),
+                                        ("A-30.md", "---\nid: A-31\nstage_name: S\nrole: appraiser\n---\n")],
+                         ids=["a field is missing", "another id than the file name"])
+def test_an_agent_text_that_does_not_load_is_refused(name, text):
+    with pytest.raises(LoadError):
+        agent_from_text(name, text)
 
 
 def test_a_writer_retired_in_the_files_only_is_not_replaced(build):  # noqa: F811
