@@ -247,3 +247,37 @@ def test_a_commit_refused_during_a_merge_leaves_nothing_staged(client, old):
     assert r.status_code == 409 and r.json()["error"]["code"] == "COMMIT_FAILED", r.text
     assert run_git(old, "diff", "--cached", "--name-only") == "side.txt"
     assert (old / ".moshpit" / "project.yaml").exists()
+
+
+def _on_a_feature_branch(repo, on_main):
+    """A committed definition on the checked out feature/x; `on_main` says whether main holds it too."""
+    run_git(repo, "branch", "-m", "master", "main")
+    if on_main:
+        write_template(repo, "Todo", "todo", main_branch="main")
+    run_git(repo, "checkout", "-q", "-b", "feature/x")
+    if not on_main:
+        write_template(repo, "Todo", "todo", main_branch="main")
+
+
+def test_a_definition_that_is_not_on_the_main_branch_is_refused(client, old, tmp_path, capsys):
+    _on_a_feature_branch(old, on_main=False)
+    config = (old / ".git" / "config").read_bytes()
+    said = (".moshpit/project.yaml is not committed on main, the main branch; "
+            "commit it there, for example by merging this branch into main, then try again")
+    r = register(client, old)
+    assert r.status_code == 409 and r.json()["error"]["message"] == said, r.text
+    capsys.readouterr()
+    assert main(["init", str(old), "--db", str(tmp_path / "cli.db")]) == 1
+    assert capsys.readouterr().err == f"error: {said}\n"
+    assert client.get("/v1/projects").json()["items"] == []
+    assert (old / ".git" / "config").read_bytes() == config
+
+
+@pytest.mark.parametrize("caller", ["api", "init"])
+def test_a_definition_on_main_registers_from_a_feature_branch(client, old, tmp_path, caller):
+    _on_a_feature_branch(old, on_main=True)
+    if caller == "api":
+        r = register(client, old)
+        assert r.status_code == 201 and r.json()["main_branch"] == "main", r.text
+    else:
+        assert main(["init", str(old), "--db", str(tmp_path / "cli.db")]) == 0
