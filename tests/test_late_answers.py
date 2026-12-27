@@ -8,6 +8,7 @@ from claude_agent_sdk import ResultMessage
 
 from moshpit import audit, stops
 from moshpit.flow import po
+from moshpit.gates import approvals
 from moshpit.marks import PERSON_MARK
 from tests.decide_failures import refuse_commit_of
 from tests.fakes import init_msg, rate_limit_msg, result_msg
@@ -646,6 +647,35 @@ def test_a_lead_that_is_ending_does_not_count_as_told(build):
     try:
         replace_answer(f, "medium")
         f.until(lambda: rows(f, DUE), "kept for the next lead")
+
+
+def test_a_replacement_from_an_outside_agent_is_not_marked_as_the_persons(build):
+    f = build
+    answered(f, answer="Port 8080")
+    did = f.until(lambda: f.get("/decisions").json()["items"], "the decision")[0]["id"]
+    with audit.outside("desk"), f.c.app.state.flow.conn() as c:
+        f.c.app.state.flow.override_decision(c, "demo", did, "Port 9090")
+    lead_up(f)
+    told_once(f)
+    assert "Port 9090" in notices(f)[0] and PERSON_MARK not in notices(f)[0]
+
+
+def test_in_discovery_the_answer_for_an_ending_asker_is_kept_for_the_lead(flow):
+    f = flow
+
+    async def asks(client, text, tools):
+        if not getattr(client, "asked", False):
+            client.asked = True
+            await tools.ask_batch(ASKED)
+
+    f.script.on["analyst"] = asks
+    f.ok(f.post("/discovery/messages", {"text": "Start.", "to": "analyst"}), 202)
+    q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+    lv = f.c.app.state.runs.live[("demo", q["run_id"])]
+    lv.exit_reason = "stopped"  # what a stop sets first; the run is still there
+    try:
+        f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+        f.until(lambda: rows(f, DUE), "kept for the lead")
     finally:
         lv.exit_reason = None
 
@@ -710,3 +740,46 @@ def test_the_same_answer_typed_again_keeps_the_line(build):
     replace_answer(f, " port 8080")
     settled(f)
     assert line(f, 0) == "The lead was told. The lead has changed nothing so far." and line(f, 1) is None
+
+
+def test_replacing_a_decision_of_another_gate_tells_the_lead_nothing(build):
+    f = build
+    lead_up(f)
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        raised = approvals.raise_gate(c, flow.bus, "demo", "proposal", "a change", payload={})
+        po.add(c, project, "Signing the gate: notes", "small steps", by="human", approval_id=raised.approval["id"])
+        c.commit()
+    replace_answer(f, "large steps")
+    settled(f)
+    assert rows(f, DUE) == []
+
+
+def test_a_planner_that_asked_hears_a_replaced_answer_itself(build):
+    f = build
+
+    async def asks(client, text, tools):
+        if not getattr(client, "asked", False):
+            client.asked = True
+            await tools.ask_batch(ASKED)
+
+    f.script.on["planner"] = asks
+    f.ok(f.post("/planning/start"), 201)
+    q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+    f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+    replace_answer(f, "Port 9090")
+    settled(f)
+    assert rows(f, DUE) == []
+
+
+def test_a_persons_replaced_answer_to_a_single_question_names_the_answer_before(build):
+    f = build
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    aid = f.c.app.state.flow.ask_po("demo", "A-01", "A-01.9", None, "lead", "Which size?", "", [], "small", False,
+                                    "legal")["approval"]["id"]
+    f.ok(f.decide(aid, "answer", answer="large"))
+    replace_answer(f, "medium")
+    lead_up(f)
+    f.until(lambda: notices_of_replaced(f), "the lead is told")
+    assert "The answer before: large" in notices_of_replaced(f)[0]
