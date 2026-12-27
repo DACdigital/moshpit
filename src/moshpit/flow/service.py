@@ -3155,7 +3155,7 @@ class FlowService:
                            "scenario is not merged around." if p["autonomy"] == "autonomous" else "A person decides.")
                     raise GateError(409, code, f"task {tid}: {said} {who}")  # no send-back, no tests asked for again
                 text = f"task {tid}: {said}\n" + merged.get("log_tail", "")[-800:]
-                if not last and merged.get("broke") and (again := retry.broke_earlier(c, pid, tid)):
+                if merged.get("broke") and (again := retry.broke_earlier(c, pid, tid)):
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, f"{retry.CHECKS_CAP} merge checks broke {again} "
                                            f"of an earlier item. Do not try again: ask a person. The last one: {said}",
                                            stops="merge_request")
