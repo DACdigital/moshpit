@@ -2281,13 +2281,15 @@ class FlowService:
             with self.conn() as c:
                 command, wt = commands.get(c, pid, "test") or [], tasks.get(c, pid, tid).get("worktree_path")
                 first = buildstart.merge_first(self.project(c, pid)["main_branch"])
-            rebase = buildstart.missing_in_branch(results, command, wt)  # main's command needs a file this branch lacks
-            restarted = await self._send_back(pid, tid, ("The test command needs a file this branch does not have: "
-                                                         f"{first}, then run the tests again.\n" if rebase else "")
+            blocked = buildstart.cannot_start(results, command, wt)  # the program, not a file of the branch
+            rebase = not blocked and buildstart.missing_in_branch(results, command, wt)  # main's command needs a file this branch lacks
+            restarted = await self._send_back(pid, tid, (f"{blocked}.\n" if blocked else "")
+                                              + ("The test command needs a file this branch does not have: "
+                                                 f"{first}, then run the tests again.\n" if rebase else "")
                                               + "tests failed:\n" + "\n".join(
                 f"[{r['kind']}] {r['outcome']}\n{r['log_tail']}" for r in results if r["outcome"] != "pass"),
                                               stuck_note=f"{first}: the test command needs a file the branch lacks"
-                                              if rebase else None)
+                                              if rebase else blocked)
         return {"passed": passed, "results": results, "next": restarted}
 
     async def _send_back(self, pid: str, tid: str, text: str, stuck_note: str | None = None) -> str:
