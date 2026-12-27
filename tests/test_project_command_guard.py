@@ -36,7 +36,9 @@ RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "run_project", "moshpit.sandb
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
                            # the agent CLI's own `--version` and `auth status`, on the host as the run itself starts it
-                           ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group")}
+                           ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group"),
+                           # not the host: it runs inside the sandbox of a setup command, which takes its place
+                           ("setup_guard.py", "main", "os.execvp")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
 DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "nt", "_posixsubprocess", "ctypes",
