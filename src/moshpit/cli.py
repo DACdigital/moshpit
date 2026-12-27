@@ -47,12 +47,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _env_poll_s() -> float:
     """Seat meter poll interval: MOSHPIT_METER_POLL_S, default 300."""
+    import math
     import os
     try:
         v = float(os.environ.get("MOSHPIT_METER_POLL_S", "300"))
     except ValueError:
         return 300.0
-    return v if v > 0 else 300.0
+    return v if math.isfinite(v) and v > 0 else 300.0
 
 
 def _left(wrote: bool) -> None:

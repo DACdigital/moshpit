@@ -91,9 +91,11 @@ export default function Shell() {
   const last = (() => { try { return localStorage.getItem('moshpit-last') || undefined } catch { return undefined } })()
   const navPid = pid || last || overview?.projects[0]?.id
   const [tick, setTick] = useState(0)
-  const [failedFor, setFailedFor] = useState<string>() // the error itself stays one render longer than its project
-  useEffect(() => { setFailedFor(undefined) }, [pid]) // coming back to a project that failed is a first load again
-  const detail = useAsync(() => (pid ? api.project(pid).catch((e) => { setFailedFor(pid); throw e }) : Promise.resolve(null)), [pid], tick)
+  // A new object for each visit: coming back to a project that failed is a first load again, and a failure that
+  // arrives after its visit was left counts for nothing. The error itself stays one render longer than its project.
+  const visit = useMemo(() => ({ pid }), [pid])
+  const [failed, setFailed] = useState<object>()
+  const detail = useAsync(() => (pid ? api.project(pid).catch((e) => { setFailed(visit); throw e }) : Promise.resolve(null)), [pid], tick)
   useProjectEvents(pid, useCallback(() => { setTick((t) => t + 1); refresh() }, [refresh]))
   useEffect(() => { if (pid) try { localStorage.setItem('moshpit-last', pid) } catch { /* ignore */ } }, [pid])
 
@@ -104,7 +106,7 @@ export default function Shell() {
   const fonts = useCardFonts()
   const home = useMatch('/p/:pid')
   const approvals = useMatch('/p/:pid/approvals')
-  const arrived = !pid || ((fonts || !!home || !!approvals) && !overviewLoading && (detail.data?.id === pid || failedFor === pid))
+  const arrived = !pid || ((fonts || !!home || !!approvals) && !overviewLoading && (detail.data?.id === pid || failed === visit))
   const [shownFor, setShownFor] = useState<string>()
   const held = !arrived && shownFor !== pid
   useEffect(() => { if (arrived) setShownFor(pid) }, [arrived, pid])

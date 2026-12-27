@@ -5,18 +5,20 @@ import copy
 import json
 import re
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
 import yaml
 
-from moshpit import commands, sandbox
+from moshpit import commands, sandbox, stops
 from moshpit.flow import acceptance, checks, mobilecheck, next_action
 from moshpit.gates.errors import GateError
 from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import accept, set_command
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
+from tests.test_approvals import set_rules
 from tests.test_acceptance import RUNNER, S1, S2, approve_all, merge_tests_by_hand, scenario_gates, writes_tests
 from tests.test_policy_settings import UI
 
@@ -481,8 +483,13 @@ for a in sys.argv[1:]:
 """
 
 
-@pytest.mark.parametrize("offered,way_out", [(False, "accept"), (True, "accept"), (False, "switch off"), (False, "pytest")],
-                         ids=["none named", "named and not accepted", "acceptance switched off", "a pytest test command"])
+HOLDS = ("paused", "task stopped", "killed", "paused during the check")
+
+
+@pytest.mark.parametrize("offered,way_out", [(False, "accept"), (True, "accept"), (False, "switch off"), (False, "pytest"),
+                                             *[(False, h) for h in HOLDS]],
+                         ids=["none named", "named and not accepted", "acceptance switched off", "a pytest test command",
+                              *HOLDS])
 def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(build_api, monkeypatch, offered, way_out):
     """The accepted test command is not pytest, and no acceptance command is named or nobody accepted it yet: nothing
     gets stuck, the home page says it once, and accepting a command lets the waiting tasks go on."""
@@ -551,7 +558,7 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
             f.ok(f.post("/sync"))
             f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
             return
-        if way_out == "pytest":
+        if way_out == "pytest" or way_out in HOLDS:
             line = "tools/pytest tests/unit"
             y = f.repo / ".moshpit" / "project.yaml"
             y.write_text(y.read_text().replace("test_command: python3 check.py", f"test_command: {line}"))
@@ -564,6 +571,71 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
                 return len(f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-1' AND action = 'ran tests'"))
 
             before = test_runs()
+
+            def asked():
+                return {a["task_id"] for a in f.approvals("merge")} & {"T-1", "T-2"}
+
+            def adopt():
+                f.ok(f.post("/commands/adopt", {"name": "test", "sha256": offer["sha256"]}, headers=UI))
+
+            def work(change):
+                with flow.conn() as c:
+                    for tid in ("T-1", "T-2"):
+                        change(c, "demo", tid)
+                    c.commit()
+
+            def in_the_next_check(step):
+                inner, done = sandbox.run_project_command, []
+
+                def run(cmd, *, kind, **kw):
+                    if kind == "test" and not done:
+                        done.append(True)
+                        step()
+                    return inner(cmd, kind=kind, **kw)
+                monkeypatch.setattr(sandbox, "run_project_command", run)
+
+            if way_out == "paused during the check":
+                in_the_next_check(lambda: flow.dispatcher.pause("demo", "human", "hold on"))
+                adopt()
+                f.until(lambda: not flow.background, "what the accept started to end")
+                assert "T-1" not in asked()
+                f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+                f.until(lambda: asked() == {"T-1", "T-2"}, "both merge gates")
+                return
+            if way_out in HOLDS:
+                if way_out == "paused":
+                    f.ok(f.post("/build/dispatcher/pause", {"reason": "hold on"}))
+                elif way_out == "task stopped":
+                    work(stops.stop_work)
+                else:
+                    f.ok(f.c.post("/v1/stop-all"))
+                adopt()
+                f.ok(f.post("/sync"))
+                f.until(lambda: not flow.background, "what the accept and the sync started to end")
+                assert test_runs() == before and not asked()
+                if way_out == "paused":  # T-2 is sent back to its builder while the project is paused
+                    def runs_of_t2():
+                        return len(f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-2' AND action = 'ran tests'"))
+
+                    checked = runs_of_t2()
+                    f.ok(f.post("/tasks/T-2/transition", {"to": "building"}))
+                    f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+                    f.until(lambda: asked() == {"T-1"} and not flow.background, "the merge gate of T-1 alone")
+                    assert f.task("T-2")["status"] == "building" and runs_of_t2() == checked
+                    assert not f.sql("SELECT 1 FROM held_step WHERE step = '_ask_again'")
+                    return
+                elif way_out == "task stopped":
+                    work(stops.lift_work)
+                    go, ended = threading.Event(), []
+                    in_the_next_check(lambda: (go.wait(60), ended.append(True)))
+                    f.c.portal.call(flow._replay_held)  # returns while a check it started still runs
+                    assert not ended
+                    go.set()
+                else:
+                    f.post("/lead")  # the person starts the lead: the stop is lifted
+                f.until(lambda: asked() == {"T-1", "T-2"}, "both merge gates")
+                assert test_runs() > before
+                return
             flow.checking[("demo", "T-1")] = "tests"  # a check of T-1 is running: it gets no second one
             f.ok(f.post("/commands/adopt", {"name": "test", "sha256": offer["sha256"]}, headers=UI))
             f.until(lambda: "T-2" in {a["task_id"] for a in f.approvals("merge")} and not flow.background,
@@ -581,6 +653,48 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
         [offered] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "acceptance"]
         f.ok(f.post("/commands/adopt", {"name": "acceptance", "sha256": offered["sha256"]}, headers=UI))
         f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
+
+
+@pytest.mark.parametrize("main_moves", [False, True], ids=["main stays", "main moves first"])
+@pytest.mark.parametrize("who", ["the resume", "a person"])
+def test_a_pause_during_the_merge_check_keeps_an_automatic_merge_back(f, ran, monkeypatch, who, main_moves):
+    operator_accepts(f, ACCEPTED)
+    tid = ready_to_merge(f)
+    flow, inner = f.c.app.state.flow, sandbox.run_project_command
+    with flow.conn() as c:
+        set_rules(c, "demo", ("merge", "auto", None, None))
+    paused = []
+
+    def pause_in_the_check(cmd, *, kind, **kw):
+        if kind == "merge_check" and not paused:
+            paused.append(flow.dispatcher.pause("demo", "human", "hold on"))
+        return inner(cmd, kind=kind, **kw)
+    monkeypatch.setattr(sandbox, "run_project_command", pause_in_the_check)
+    if main_moves:  # main gets a commit after the request read it, so the request reads it once more
+        real, moved = acceptance.should_run, []
+
+        def move_main(*a):
+            if not moved:
+                moved.append(commit_in(f.repo, {"notes.txt": "new"}, "notes"))
+            return real(*a)
+        monkeypatch.setattr(acceptance, "should_run", move_main)
+
+    with pytest.raises(GateError) as refusal:
+        f.c.portal.call(flow._auto_merge_request, "demo", tid)
+    assert refusal.value.code == stops.HELD and paused
+    assert f.task(tid)["status"] == "review" and not [a for a in f.approvals("merge") if a["task_id"] == tid]
+
+    checks_run = [kind for kind, _ in ran].count("merge_check")
+    with pytest.raises(GateError):
+        f.c.portal.call(flow._auto_merge_request, "demo", tid)  # still paused: not even the merge check runs
+    assert [kind for kind, _ in ran].count("merge_check") == checks_run
+
+    if who == "a person":  # their own request is not held
+        f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)
+    else:
+        f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+        f.c.portal.call(flow._auto_merge_request, "demo", tid)
+    f.wait_task(tid, "done")
 
 
 def test_the_card_names_a_shell_line_as_the_person_wrote_it():
