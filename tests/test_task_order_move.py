@@ -1,8 +1,12 @@
 """A person moves a task in the one order: a task never comes to stand above one it waits for."""
 
 import json
+import threading
 
 import pytest
+
+from moshpit import db
+from moshpit.flow import order_move
 
 # "add" waits for "runbook" (its item does), "hint" waits for "add" (its phase does), "page" and "index" share a file.
 PLAN = {"milestones": [
@@ -64,15 +68,16 @@ def test_a_move_changes_the_places_and_is_recorded(planned):
 def test_a_move_made_from_an_older_order_is_refused_and_says_who_moved(planned):
     assert move(planned, "page", "runbook").status_code == 200
     error = refused(move(planned, "hint", None), "ORDER_CHANGED")
-    assert tid(planned, "page") in error["message"] and planned.c.app.state.actor in error["message"]
+    said = f"{planned.c.app.state.actor} moved {tid(planned, 'page')} to place 1 "
+    assert error["message"].startswith(said), error["message"]
     assert titles(planned) == ["page", "runbook", "add", "hint", "index"]
 
 
 def test_a_task_cannot_go_above_one_it_waits_for_unless_both_move(planned):
     error = refused(move(planned, "add", "runbook"), "WAITS_FOR")
-    assert error["details"] == [tid(planned, "runbook")] and titles(planned) == START
-    assert move(planned, "hint", "page").status_code == 409  # already there
-    assert move(planned, "hint", "runbook", both=True).status_code == 409  # all three are already at the top
+    assert error["details"] == [f"needs:{tid(planned, 'runbook')}"] and titles(planned) == START
+    refused(move(planned, "hint", "page"), "NO_CHANGE")  # already there
+    refused(move(planned, "hint", "runbook", both=True), "NO_CHANGE")  # all three are already at the top
     assert move(planned, "page", "runbook").status_code == 200
     r = move(planned, "hint", "page", version=1, both=True)
     assert r.status_code == 200, r.text
@@ -81,14 +86,14 @@ def test_a_task_cannot_go_above_one_it_waits_for_unless_both_move(planned):
 
 def test_a_task_cannot_go_below_one_that_waits_for_it_unless_both_move(planned):
     error = refused(move(planned, "runbook", None), "WAITS_FOR")
-    assert error["details"] == [tid(planned, "add"), tid(planned, "hint")] and titles(planned) == START
+    assert error["details"] == [f"needed_by:{tid(planned, t)}" for t in ("add", "hint")] and titles(planned) == START
     r = move(planned, "runbook", None, both=True)
     assert r.status_code == 200, r.text
     assert titles(planned) == ["page", "index", "runbook", "add", "hint"]
 
 
 def test_a_task_that_shares_a_file_waits_for_the_earlier_one(planned):
-    assert refused(move(planned, "index", "page"), "WAITS_FOR")["details"] == [tid(planned, "page")]
+    assert refused(move(planned, "index", "page"), "WAITS_FOR")["details"] == [f"needs:{tid(planned, 'page')}"]
 
 
 def test_waits_inside_a_loop_do_not_hold_a_move(planned):
@@ -122,3 +127,45 @@ def test_a_move_gives_no_place_to_a_task_below_it_that_has_none(planned):
         c.commit()
     assert move(planned, "page", "runbook").status_code == 200
     assert planned.sql("SELECT place FROM task WHERE title = 'index'") == [{"place": None}]
+
+
+def test_a_refusal_says_which_way_each_wait_goes(planned):
+    with planned.c.app.state.flow.conn() as c:  # an order that already puts two tasks above what they wait for
+        for place, title in enumerate(("hint", "add", "page", "runbook", "index"), 1):
+            c.execute("UPDATE task SET place = ? WHERE title = ?", (place, title))
+        c.commit()
+    error = refused(move(planned, "add", "runbook"), "WAITS_FOR")
+    add, hint, runbook = (tid(planned, t) for t in ("add", "hint", "runbook"))
+    assert error["details"] == [f"needs:{runbook}", f"needed_by:{hint}"]
+    assert error["message"] == f"{add} waits for {runbook}; {hint} waits for {add}: move them together"
+
+
+def test_a_move_of_a_task_that_does_not_exist_is_refused(planned):
+    body = {"task": "T-99", "before": None, "version": 0}
+    refused(planned.c.post("/v1/projects/demo/roadmap/order/move", json=body), "NOT_FOUND")
+
+
+def test_a_move_waits_for_the_write_lock_before_it_reads_the_order(planned):
+    with planned.c.app.state.flow.conn() as c:
+        path = c.execute("PRAGMA database_list").fetchone()["file"]
+        ids = tid(planned, "page"), tid(planned, "runbook")
+    other, mine = db.connect(path), db.connect(path)
+    waiting, got = threading.Event(), []
+    mine.set_trace_callback(lambda sql: sql.startswith(("BEGIN IMMEDIATE", "UPDATE")) and waiting.set())
+
+    def run():
+        try:
+            order_move.move(mine, "demo", *ids, version=0, both=False, reason="", actor_id="ola")
+        except Exception as e:
+            got.append(getattr(e, "code", repr(e)))
+
+    db.begin_write(other)  # somebody else's move, not committed yet
+    other.execute("UPDATE project SET order_version = 1 WHERE id = 'demo'")
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert waiting.wait(10)
+    other.commit()
+    thread.join(10)
+    other.close()
+    mine.close()
+    assert got == ["ORDER_CHANGED"]

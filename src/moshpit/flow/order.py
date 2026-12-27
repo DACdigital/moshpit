@@ -58,4 +58,4 @@ def number_all(c: sqlite3.Connection) -> None:
         keys = _item_keys(c, pid)
         rows = c.execute(f"SELECT id, item_id FROM task WHERE project_id = ? AND {OPEN} ORDER BY rowid", (pid,))
         number(c, pid, [r["id"] for r in sorted((r for r in rows if r["item_id"] in keys),
-                                                 key=lambda r: keys[r["item_id"]])])
+                                                key=lambda r: keys[r["item_id"]])])
