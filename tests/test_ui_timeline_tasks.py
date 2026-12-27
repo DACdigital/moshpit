@@ -12,11 +12,8 @@ DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 if not (DIST / "index.html").exists():
     pytest.skip("ui/dist is not built (cd ui && npm run build)", allow_module_level=True)
 
-from tests.tasks_seed import seed, stress  # noqa: E402
-
-
 from moshpit import db  # noqa: E402
-from tests.tasks_seed import seed  # noqa: E402
+from tests.tasks_seed import seed, stress  # noqa: E402
 from tests.test_ui_time import browser  # noqa: E402,F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo  # noqa: E402
 from tests.ui_server import serve  # noqa: E402
