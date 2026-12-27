@@ -2,11 +2,15 @@
 brief and the architecture, and it is refused when the text is another one now."""
 
 import asyncio
+import re
 import sqlite3
 
+from moshpit.digest import READ_LIMIT
 from moshpit.flow import discovery
+from moshpit.gates import approvals
 from moshpit.gates.autonomy import set_autonomy
 from moshpit.gates.errors import GateError
+from tests.test_brief_amend_source import watch_the_lock
 from tests.test_flow import flow  # noqa: F401
 from tests.waiting import until
 
@@ -162,3 +166,62 @@ def test_the_control_api_signs_with_the_fingerprint_of_what_it_returned(flow):
     m.ok("decide", **call, seen=again["seen"])
 
     assert status(flow, aid) == "approved"
+
+
+def test_documents_that_cannot_be_read_are_not_signed(flow):
+    aid = open_gate(flow)
+    seen = shown(flow)
+    (flow.repo / ".moshpit/discovery/brief.md").write_bytes(b"\xff\xfe not text")
+
+    r = approve(flow, aid, seen=seen)
+
+    assert r.status_code == 422 and r.json()["error"]["code"] == "DOCS_UNREADABLE"
+    assert status(flow, aid) == "open"
+
+
+def test_a_persons_edit_cannot_land_between_the_check_and_the_signature(flow, monkeypatch):
+    looked = watch_the_lock(monkeypatch, "update_section")
+
+    edit(flow, "goal", "One search.")
+
+    assert looked == ["locked"]  # the edit holds the lock the signature takes too
+
+
+def test_a_lead_that_read_only_parts_of_a_long_gate_has_not_read_it(flow):
+    said = {}
+    aid = open_gate(flow, ready=True, autonomy="autonomous")
+    for key in ("goal", "scope", "requirements", "users", "acceptance"):
+        edit(flow, key, f"{key} " + "long " * 3000)
+
+    async def lead(client, text, tools):
+        if "Sign?" not in text:
+            return
+        first = await tools.approval_read(aid)
+        whole = READ_LIMIT + int(re.search(r"\((\d+) more characters", first)[1])
+        await tools.approval_read(aid, offset=whole - 100)  # the end alone: the middle was never read
+        try:
+            await tools.decide(aid, "approve", "all checks pass")
+        except GateError as e:
+            said["partly"] = e.code
+        for offset in range(READ_LIMIT, whole, READ_LIMIT):
+            await tools.approval_read(aid, offset=offset)
+        await tools.decide(aid, "approve", "all checks pass")
+        said["whole"] = True
+
+    flow.script.on["lead"] = lead
+    flow.c.portal.call(flow.c.app.state.runs.start_lead, "demo", "Sign?")
+    until(lambda: "whole" in said, "the lead's calls", observe=lambda: said)
+
+    assert said["partly"] == "NOT_READ" and status(flow, aid) == "approved"
+
+
+def test_only_the_discovery_gate_comes_with_the_documents(flow):
+    from tests.test_control_mcp import Mcp
+
+    service = flow.c.app.state.flow
+    with service.conn() as c:
+        other = approvals.raise_gate(c, service.bus, "demo", "risky", "Run it?", role="backend-dev").approval["id"]
+
+    got = Mcp(flow).ok("get_approval", project_id="demo", approval_id=other)
+
+    assert "seen" not in got and "documents" not in got
