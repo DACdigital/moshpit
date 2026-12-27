@@ -101,6 +101,7 @@ BAD = {
     "gates": {"gates": {"merge": {"mode": "auto"}}},
     "hidden": {"purpose": "safe\u202etext"},
     "control": {"purpose": "a\x07"},
+    "control-in-a-list": {"tools": {"allow": ["Read"], "deny": [*ROLE["tools"]["deny"], "Read(a\x07)"]}},
     "secret": {"prompt": f"use {KEY}"},
     "empty": {"prompt": " "},
     "marker": {"purpose": "a --- b"},

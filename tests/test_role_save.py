@@ -94,6 +94,16 @@ def test_a_commit_that_does_not_hold_the_approved_text_is_refused(api):  # noqa:
     assert synced(api) == old and "scribe" not in [r[0] for r in state(api)[0]]
 
 
+def test_a_text_that_git_stores_as_the_old_one_is_refused(api):  # noqa: F811
+    apply(api, propose(api, prompt="Write $Id$ notes."))
+    (api.repo / ".git" / "info" / "attributes").write_text("*.md ident\n")  # git stores $Id: ...$ as $Id$ again
+    p, before, text = propose(api, prompt="Write $Id: here $ notes."), state(api), (api.repo / FILE).read_text()
+    with pytest.raises(GateError, match="git saw no change"):
+        apply(api, p)
+    # not the status: git calls a file behind this attribute modified although its difference is empty
+    assert state(api)[:2] == before[:2] and (api.repo / FILE).read_text() == text
+
+
 def test_a_save_leaves_the_synced_commit_when_the_role_file_was_changed_by_hand(api):  # noqa: F811
     apply(api, propose(api))
     old, f = synced(api), api.repo / FILE
