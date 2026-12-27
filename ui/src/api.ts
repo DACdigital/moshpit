@@ -66,7 +66,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; restart_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
   do?: 'plan' | 'plan_more' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
   also?: { do: 'plan'; primary: string }  // a second button
 }
@@ -313,6 +313,7 @@ export const api = {
   waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
+  restartTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/restart`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
   taskOrder: (pid: string) => get<OrderList>(`${P(pid)}/roadmap/order`),

@@ -388,6 +388,7 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
             for t in open_tasks]
 
     from moshpit.flow import retry  # lazy: the flow imports this module
+    from moshpit.gates.engine import load_policy
     aside = []
     for t in conn.execute("SELECT id, title, status_before_stuck FROM task WHERE project_id = ? AND status = 'stuck'"
                           " ORDER BY rowid", (project_id,)).fetchall():
@@ -413,7 +414,10 @@ def build_digest(conn: sqlite3.Connection, project_id: str, data_dir: Path | Non
         "SELECT id, agent_id, status, exit_reason FROM run WHERE project_id = ? AND status IN ('failed','interrupted')"
         " ORDER BY rowid DESC LIMIT 5", (project_id,)).fetchall()
     out += ["", "## Stuck"]
-    out += [f"- task {t['id']} is stuck: {t['title']}" for t in stuck_tasks]
+    autonomous = load_policy(conn, project_id)[1] == "autonomous"
+    out += [f"- task {t['id']} is stuck: {t['title']}"
+            + (" (nothing asks about it: moshpit_task_restart starts it again)"
+               if autonomous and retry.lead_may_restart(conn, project_id, t["id"]) else "") for t in stuck_tasks]
     out += [f"- agent {a['id']} ({a['stage_name']}) is {a['status']}" + (f": {a['step']}" if a["step"] else "")
             for a in stuck_agents]
     out += [f"- run {r['id']} {r['status']} ({r['exit_reason'] or 'no reason'})" for r in bad_runs]

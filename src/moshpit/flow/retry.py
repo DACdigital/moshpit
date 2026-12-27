@@ -17,6 +17,7 @@ PERSON_VIA = "acceptance tests"  # the test task went back too often: only a per
 RED_VIA = "tests on merged code"  # the acceptance tests fail on the merged code: they wait for a new code task
 WAITS = "waits for the test command"  # the audit action of `stuck_for_no_command`
 NO_COMMAND = ("NO_TEST_COMMAND", "COMMAND_NOT_ACCEPTED")
+RESTARTED = "task restarted"  # audit action
 LEAD_CAP = 2  # lead retries per task since a person last acted on it
 CHECKS_CAP = 3  # merge checks of a code task that fail with the same acceptance tests, at which it stops
 TESTS_CAP = 3  # times the test task goes back; the next one is a person's call
@@ -54,6 +55,23 @@ def tests_red(c: sqlite3.Connection, pid: str, tid: str) -> bool:
     """The test task is stuck because its tests fail on the merged code."""
     row = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
     return bool(row) and row["status"] == "stuck" and stuck_via(c, pid, tid) == RED_VIA
+
+
+def restartable(c: sqlite3.Connection, pid: str, tid: str) -> bool:
+    """The task is stuck and nothing else takes it on: no approval is open for it, it has no review to retry and no
+    person's stop set it aside (that run is resumed)."""
+    row = c.execute("SELECT status FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
+    if not row or row["status"] != "stuck" or review_step_stuck(c, pid, tid) or stuck_via(c, pid, tid) == stops.VIA:
+        return False
+    return not c.execute("SELECT 1 FROM approval WHERE project_id = ? AND task_id = ? AND status = 'open'",
+                         (pid, tid)).fetchone()
+
+
+def lead_may_restart(c: sqlite3.Connection, pid: str, tid: str) -> bool:
+    """A `restartable` task the lead may start again in an autonomous project: not one with a credential in a commit,
+    and at most LEAD_CAP times since a person acted on it."""
+    return (restartable(c, pid, tid) and stuck_via(c, pid, tid) != "credential"
+            and sum(r["action"] == RESTARTED and r["actor_type"] == "agent" for r in _since_a_person(c, pid, tid)) < LEAD_CAP)
 
 
 def stuck_for_no_command(c: sqlite3.Connection, pid: str, tid: str) -> bool:
