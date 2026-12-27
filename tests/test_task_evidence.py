@@ -14,9 +14,10 @@ NOT_RUN = {"title": "large numbers", "command": "", "result": "not_run", "note":
 
 @pytest.mark.parametrize("raw", [
     None, "", "I tested it", {}, [], {"scenarios": []}, {"scenarios": "all good"}, {"scenarios": [{}]},
+    {"scenarios": ["tests pass"]},
     {"scenarios": [{"title": " ", "command": ""}]}, {"no_runtime_change": ""}, {"no_runtime_change": True},
 ], ids=["none", "empty", "words", "no-keys", "list", "no-scenario", "not-a-list", "empty-scenario",
-        "blank-scenario", "no-reason", "reason-not-text"])
+        "entry-is-words", "blank-scenario", "no-reason", "reason-not-text"])
 def test_evidence_without_a_scenario_or_a_reason_is_no_report(raw):
     assert evidence.report(raw) is None
 
@@ -83,6 +84,10 @@ def test_a_logged_command_carries_its_output_and_no_mark():
         "text-edited", "edit-failed", "outside-the-work-folder", "ran-again"])
 def test_the_marks_come_from_the_log(events, marks):
     assert marked(events, RAN)["marks"] == marks
+
+
+def test_without_a_known_work_folder_a_full_path_is_not_counted():
+    assert marked(call("python3 check.py") + wrote("/work/add.py"), RAN, root="")["marks"] == []
 
 
 def test_a_scenario_that_did_not_run_or_failed_says_so():
