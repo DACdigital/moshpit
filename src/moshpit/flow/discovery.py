@@ -262,7 +262,7 @@ def get_doc(conn: sqlite3.Connection, project: dict, doc: str) -> dict:
 
 def print_of(texts: dict[str, str]) -> dict[str, str]:
     """The fingerprint of what a reader of the documents saw: one hash for each section that has text."""
-    return {k: hashlib.sha256(v.encode()).hexdigest()[:16] for k, v in texts.items() if v}
+    return {k: hashlib.sha256(v.encode()).hexdigest() for k, v in texts.items() if v}
 
 
 def fingerprint(repo: Path | str) -> dict[str, str]:
