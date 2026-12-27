@@ -239,7 +239,7 @@ class FlowService:
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
         self._feas_lost: set[tuple[str, int]] = set()  # asks the architect was too busy for
-        self._late_sends: dict[tuple[str, str, str], int] = {}  # by project, approval and lead run
+        self._late_sends: dict[tuple[str, str, str], int] = {}  # by project, message ref and lead run
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
@@ -3990,20 +3990,46 @@ class FlowService:
         """A person's answer to a list question that differs from what the asker went on with, or has a note. A planner
         that asked is left out: it gets the answer and plans again. So is a Discovery role that is still at work."""
         pl = a["payload"]
-        if not pl.get("number") or a["decider_kind"] != "human" or role == "planner":
-            return False
-        mgr = self.get_mgr()
-        if p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE \
-                and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]):
+        if not pl.get("number") or a["decider_kind"] != "human" or self._asker_acts(p, a, role):
             return False
         return bool(a["decision_note"]) or _plain(po.answer_text(a["answer"])) != _plain(str(pl.get("suggested_answer") or ""))
+
+    def _asker_acts(self, p: dict, a: dict, role: str | None) -> bool:
+        """The asker gets the answer and acts on it: a planner plans again, a Discovery role still at work writes on."""
+        mgr = self.get_mgr()
+        return role == "planner" or (p["current_phase"] == "discovery" and role in discovery.DOC_OF_ROLE
+                                     and (p["id"], a["run_id"]) in mgr.live and not mgr.going(p["id"], a["run_id"]))
+
+    def _late_replaced(self, c, p: dict, old: dict, new: dict) -> str | None:
+        """Keep the notice that a person replaced an answer; its approval when there is one to tell. No commit."""
+        row = c.execute("SELECT gate FROM approval WHERE project_id = ? AND id = ?",
+                        (p["id"], old["approval_id"] or "")).fetchone()
+        if not row or row["gate"] not in ("question", "stuck") \
+                or not new["note"] and _plain(new["answer"]) == _plain(old["answer"]):
+            return None
+        a = approvals.get(c, p["id"], old["approval_id"])
+        role = approvals._agent_role(c, p["id"], a["agent_id"])
+        if self._asker_acts(p, a, role) or role == "lead" and (p["id"], a["run_id"]) in self.get_mgr().live:
+            return None
+        # True when the crew went on with the old answer, not with the suggestion of a list question.
+        heard = a["decider_kind"] != "human" or not a["payload"].get("number") or c.execute(
+            "SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action = ?",
+            (p["id"], a["id"], LATE_TOLD)).fetchone()
+        audit.record(c, p["id"], LATE_DUE, "approval", a["id"], {
+            "decision": new["id"], "replaced": True,
+            **({"before": _cut_answer(old["answer"], old["id"])} if heard else {})},
+            actor_type="moshpit", actor_id="moshpit")
+        return a["id"]
 
     async def tell_lead_late_answers(self, pid: str | None = None) -> None:
         """The late answers no lead has taken yet: at a server start, and for a project whose lead came up."""
         with self.conn() as c:
-            due = c.execute("SELECT project_id, object_id FROM audit_event d WHERE action = ? AND NOT EXISTS (SELECT 1"
-                            " FROM audit_event t WHERE t.project_id = d.project_id AND t.object_id = d.object_id AND"
-                            " t.action IN (?, ?))", (LATE_DUE, LATE_TOLD, LATE_MOOT)).fetchall()
+            due = c.execute("SELECT project_id, object_id FROM audit_event d WHERE action = ? AND id = (SELECT MAX(id)"
+                            " FROM audit_event m WHERE m.project_id = d.project_id AND m.object_id = d.object_id AND"
+                            " m.action = d.action) AND NOT EXISTS (SELECT 1 FROM audit_event t WHERE t.project_id ="
+                            " d.project_id AND t.object_id = d.object_id AND t.action IN (?, ?) AND"
+                            " json_extract(t.detail, '$.decision') IS json_extract(d.detail, '$.decision'))",
+                            (LATE_DUE, LATE_TOLD, LATE_MOOT)).fetchall()
         for row in due:
             if pid in (None, row["project_id"]):  # not awaited; a stop's refusal keeps the step
                 self._later(self._tell_lead_late, row["project_id"], row["object_id"])
@@ -4013,12 +4039,13 @@ class FlowService:
 
     def messages_delivered(self, pid: str, refs: list[str]) -> None:
         """A worker answered the messages with these refs: a late answer among them is told now."""
-        told = [r.removeprefix(LATE_REF) for r in refs if r.startswith(LATE_REF)]
+        told = [r.removeprefix(LATE_REF).rsplit(":", 1) for r in refs if r.startswith(LATE_REF)]
         if not told:
             return
         with self.conn() as c:
-            for approval_id in told:
-                audit.record(c, pid, LATE_TOLD, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
+            for approval_id, did in told:
+                audit.record(c, pid, LATE_TOLD, "approval", approval_id, {"decision": did or None},
+                             actor_type="moshpit", actor_id="moshpit")
             c.commit()
 
     async def _tell_lead_late(self, pid: str, approval_id: str) -> None:
@@ -4027,15 +4054,17 @@ class FlowService:
         leaves it to the next one. Only an autonomous project starts a lead for it. A stop's refusal goes through, so
         the step is kept and run later.
         Two looks cannot both send: a send makes the lead busy before it waits for anything."""
-        key, ref, mgr = (pid, approval_id), LATE_REF + approval_id, self.get_mgr()
+        mgr = self.get_mgr()
         try:
-            text = self._late_now(pid, approval_id)
-            if text is None:
+            now = self._late_now(pid, approval_id)
+            if now is None:
                 return
+            due, text = now
+            ref = f"{LATE_REF}{approval_id}:{due or ''}"
             if live := mgr.lead_runs(pid):
                 rid = next((r for _, r in live if mgr.takes_now(pid, r)), None)
-                if rid and (sent := self._late_sends.get((*key, rid), 0)) < LATE_TRIES:  # else a turn end asks again
-                    self._late_sends[(*key, rid)] = sent + 1
+                if rid and (sent := self._late_sends.get((pid, ref, rid), 0)) < LATE_TRIES:  # else a turn end asks again
+                    self._late_sends[(pid, ref, rid)] = sent + 1
                     await mgr.send_message(pid, rid, text, ref, person=None)  # marked where it is built
                 return
             with self.conn() as c:
@@ -4055,34 +4084,42 @@ class FlowService:
                                  actor_type="moshpit", actor_id="moshpit")
                     c.commit()
 
-    def _late_now(self, pid: str, approval_id: str) -> str | None:
-        """The notice as it is true now, with the newest answer. None: told already, or nothing is left to tell."""
+    def _late_now(self, pid: str, approval_id: str) -> tuple[str | None, str] | None:
+        """(the decision it is due for, the notice as it is true now, with the newest answer). None: told already, or
+        nothing is left to tell."""
         with self.conn() as c:
-            if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action IN (?, ?)",
-                         (pid, approval_id, LATE_TOLD, LATE_MOOT)).fetchone():
+            row = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND action"
+                                       " = ? ORDER BY id DESC LIMIT 1", (pid, approval_id, LATE_DUE)).fetchone()["detail"])
+            due = row["decision"]
+            if c.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND object_id = ? AND action IN (?, ?) AND"
+                         " json_extract(detail, '$.decision') IS ?",
+                         (pid, approval_id, LATE_TOLD, LATE_MOOT, due)).fetchone():
                 return None
             a = approvals.get(c, pid, approval_id)
-            did = json.loads(c.execute("SELECT detail FROM audit_event WHERE project_id = ? AND object_id = ? AND"
-                                       " action = ?", (pid, approval_id, LATE_DUE)).fetchone()["detail"])["decision"]
             repo = self.project(c, pid)["repo_path"]
-            answer, note, d = po.answer_text(a["answer"]), a["decision_note"], po.newest(repo, did)
+            answer, note, d = po.answer_text(a["answer"]), a["decision_note"], po.newest(repo, due)
             theirs = from_person  # the gate's words are the person's; an entry read from the project's file is not marked
-            if d and d["id"] != did:  # replaced since: else the question's own words are exact
-                answer, note, did, theirs = d["answer"], d["note"], d["id"], unmark
-            if not note and _plain(answer) == _plain(str(a["payload"].get("suggested_answer") or "")):
-                audit.record(c, pid, LATE_MOOT, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
+            replaced = bool(row.get("replaced") or d and d["replaces"])
+            if replaced or d and d["id"] != due:
+                theirs = unmark
+                answer, note = (d["answer"], d["note"]) if d else (
+                    f"(moshpit cannot read the new answer, see the decision {due} in .moshpit/decisions.md)", "")
+            if "before" not in row and not note and _plain(answer) == _plain(str(a["payload"].get("suggested_answer") or "")):
+                audit.record(c, pid, LATE_MOOT, "approval", approval_id, {"decision": due},
+                             actor_type="moshpit", actor_id="moshpit")
                 c.commit()
                 return None
-            replaced = bool(d and d["replaces"])
-        return self._late_text(a, did, answer, note, theirs, replaced)
+        return due, self._late_text(a, d["id"] if d else due, answer, note, theirs, replaced, row.get("before"))
 
     @staticmethod
-    def _late_text(a: dict, did: str | None, answer: str, note: str, theirs: Callable[[str], str],
-                   replaced: bool) -> str:
+    def _late_text(a: dict, did: str | None, answer: str, note: str, theirs: Callable[[str], str], replaced: bool,
+                   before: str | None) -> str:
         pl = a["payload"]
-        lines = [f"A person's answer differs from the suggestion the {pl.get('asked_by') or 'agent'} went on with "
-                 f"({a['id']}).",
-                 f"Question: {unmark(_cut_answer(pl['question'], did))}",
+        who = pl.get("asked_by") or "agent"
+        lines = [f"A person replaced an answer the {who} went on with ({a['id']})." if before is not None else
+                 f"A person's answer differs from the suggestion the {who} went on with ({a['id']}).",
+                 f"Question: {unmark(_cut_answer(pl.get('question') or a['title'], did))}",
+                 f"The answer before: {unmark(before)}" if before is not None else
                  f"Suggestion it went on with: {unmark(pl.get('suggested_answer') or '(none)')}",
                  f"The person's answer: {theirs(_cut_answer(answer, did))}"]
         if note:
@@ -4116,8 +4153,11 @@ class FlowService:
                               (pid, old["approval_id"] or "")).fetchone():  # only a person comes here
             self._person_answer_lifts(c, p, asked["agent_id"], self.actor,
                                       answer.strip() != old["answer"] or bool(note.strip()))
+        late = self._late_replaced(c, p, old, d)
         c.commit()
         publish(self.bus, pid, "inbox", event="override", decision=d["id"])
+        if late:
+            self._later(self._tell_lead_late, pid, late)
         row = c.execute("SELECT run_id, payload FROM approval WHERE project_id = ? AND id = ?", (pid, old["approval_id"] or "")).fetchone()
         if row:
             for rid in dict.fromkeys([row["run_id"], *json.loads(row["payload"] or "{}").get("folded_runs", [])]):

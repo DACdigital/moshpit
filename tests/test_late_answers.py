@@ -478,3 +478,79 @@ def test_a_run_takes_a_message_now_only_with_nothing_in_the_way(env, in_the_way)
         await env.mgr.stop_all()
 
     run(go())
+
+
+# ---- an answer that a person replaced reaches the next lead ----
+
+
+def told(f, n):
+    """The n-th notice was taken by a lead, and another look sends nothing more."""
+    f.until(lambda: len(rows(f, TOLD)) == n, "lead told")
+    settled(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    settled(f)
+    assert len(notices_of_replaced(f) + notices(f)) == n and len(rows(f, TOLD)) == n
+
+
+def notices_of_replaced(f):
+    return [t for role, t in f.script.calls if role == "lead" and "A person replaced an answer" in t]
+
+
+def leads_answer_given(f):
+    """A list question that the lead answered, with no lead up after it."""
+    autonomous(f)
+    q = start(f, batch=ASKED)[0]
+    lead = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'")[0]["id"]
+    f.c.portal.call(partial(f.c.app.state.gate_client.answer, q["id"], "Port 8080", "taken", lead, project_id="demo"))
+    f.until(lambda: rows(f, "recorded decision"), "the lead answered")
+    settled(f)
+    return q
+
+
+def test_a_leads_answer_that_a_person_replaced_is_told_to_the_next_lead(build):
+    f = build
+    q = leads_answer_given(f)
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))  # starts no lead by itself
+    replace_answer(f, "Port 9090")
+    settled(f)
+    assert rows(f, TOLD) == []
+    lead_up(f)
+    told(f, 1)
+    text = notices_of_replaced(f)[0]
+    assert all(part in text for part in (q["id"], "Which port?", "The answer before: Port 8080", "Port 9090",
+                                         "ask the person with moshpit_ask_po"))
+    assert "moshpit_brief_amend" not in text
+
+
+def test_an_answer_replaced_after_the_lead_was_told_is_told_again(build):
+    f = build
+    lead_up(f)
+    answered(f, answer="Port 8080")
+    told(f, 1)
+    replace_answer(f, "80")  # back to the suggestion: the crew went on with 8080 since
+    told(f, 2)
+    assert "The answer before: Port 8080" in notices_of_replaced(f)[0]
+
+
+def test_an_answer_replaced_by_the_same_words_tells_the_lead_nothing(build):
+    f = build
+    lead_up(f)
+    answered(f, answer="Port 8080")
+    told(f, 1)
+    replace_answer(f, " port  8080")
+    settled(f)
+    assert len(rows(f, DUE)) == 1
+
+
+def test_a_replaced_answer_that_cannot_be_read_is_not_told_as_the_old_one(build):
+    f = build
+    release = busy_lead(f)
+    answered(f, answer="Port 8080")
+    settled(f)
+    replace_answer(f, "Port 9090")
+    settled(f)
+    rewrite_decisions(f, lambda text: b"")
+    release.set()
+    told(f, 1)
+    text = notices(f)[0] if notices(f) else notices_of_replaced(f)[0]
+    assert "moshpit cannot read the new answer" in text and "8080" not in text
