@@ -74,13 +74,13 @@ def _cut_note(states: list[str]) -> str:
     return ", ".join(parts)
 
 
-def _faults(ms: list[dict]) -> dict[tuple, str]:
+def _faults(ms: list[dict], kept: set[str]) -> dict[tuple, str]:
     """Every single reason why a plan with these waits and files would be refused or would never run, so that a fault
     that is there already can be told from a new one."""
     out: dict[tuple, str] = {}
     for iid in sorted(plan.waits_in_a_loop(ms)):  # an item its own milestone waits for is one of these
         out["loop", iid] = f"{iid} would wait for itself"
-    for a, _, b, _, paths in plan.file_clashes(ms):
+    for a, _, b, _, paths in plan.file_clashes(ms, kept):
         out["files", frozenset((a, b)), tuple(paths)] = (f"{a} and {b} would both own {', '.join(paths)} with neither "
                                                          "waiting for the other")
     return out
@@ -92,9 +92,9 @@ def _as_plan(conn: sqlite3.Connection, pid: str, road: list[dict], order: dict[s
     planner writes them anew."""
     after = {i["id"]: i["after"] for m in road for i in m["items"]}
     tasks: dict[str, list[dict]] = {}
-    for t in conn.execute("SELECT item_id, title, owns FROM task WHERE project_id = ? AND status != 'cancelled'"
+    for t in conn.execute("SELECT item_id, title, owns, status FROM task WHERE project_id = ? AND status != 'cancelled'"
                           " ORDER BY rowid", (pid,)):
-        tasks.setdefault(t["item_id"], []).append({"title": t["title"], "owns": json.loads(t["owns"] or "[]")})
+        tasks.setdefault(t["item_id"], []).append({"title": t["title"], "status": t["status"], "owns": json.loads(t["owns"] or "[]")})
     return [{"id": m["id"], "after": m["after"],
              "items": [{"id": i, "after": [x for x in after[i] if x not in cut],
                         "tasks": [] if i in changed else tasks.get(i, [])} for i in order[m["id"]]]} for m in road]
@@ -175,8 +175,9 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
             if i["id"] not in cut | changed and (gone := [x for x in i["after"] if x in cut]):
                 _bad(f"{i['id']} waits for {', '.join(gone)}: cut or change it too")
     total = len(items) - len(cut) + sum(c["kind"] == "new" for c in changes)
-    if changes and not 1 <= total <= plan.MAX_ITEMS:
-        _bad(f"the roadmap keeps 1 to {plan.MAX_ITEMS} items")
+    open_ = total - sum(mid in closed for mid, _ in items.values())  # finished milestones do not count
+    if changes and (not total or open_ > plan.MAX_ITEMS):
+        _bad(f"the roadmap needs 1 to {plan.MAX_ITEMS} items (finished milestones do not count)")
 
     if moves:
         start = {m["id"]: [i["id"] for i in m["items"]] for m in road}
@@ -187,8 +188,9 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
             place = order[mid].index(iid) + 1
             line["note"] = (f"from {old} to {mid}, place {place}" if mid != old else
                             f"from place {was} to place {place}" if place != was else f"place {place}")
-        had = _faults(_as_plan(conn, pid, road, start, set(), changed))
-        if new := [why for key, why in _faults(_as_plan(conn, pid, road, order, cut, changed)).items() if key not in had]:
+        kept = {i for i, (mid, _) in items.items() if mid in closed}  # as a plan write sees finished milestones
+        had = _faults(_as_plan(conn, pid, road, start, set(), changed), kept)
+        if new := [why for key, why in _faults(_as_plan(conn, pid, road, order, cut, changed), kept).items() if key not in had]:
             _bad(f"after these moves: {'; '.join(new[:3])}")
 
     rank = {"new": 0, "changed": 1, "moved": 2, "cut": 3}
