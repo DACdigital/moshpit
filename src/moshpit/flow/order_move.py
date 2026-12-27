@@ -9,8 +9,9 @@ from moshpit.flow import order, plan
 from moshpit.gates.errors import GateError
 
 
-def _needs(c: sqlite3.Connection, pid: str, ids: list[str]) -> dict[str, set[str]]:
-    """task id -> the open tasks it waits for, directly or through others. A wait inside a loop does not count."""
+def waits(c: sqlite3.Connection, pid: str, ids: list[str]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """(direct, reach): task id -> the open tasks it waits for itself, and also through others. A task that is in its
+    own reach is in a loop of waits."""
     rows = {r["id"]: dict(r) for r in c.execute("SELECT id, item_id, owns FROM task WHERE project_id = ?", (pid,))}
     by_item: dict[str, list[str]] = {}
     for tid in ids:
@@ -27,6 +28,12 @@ def _needs(c: sqlite3.Connection, pid: str, ids: list[str]) -> dict[str, set[str
                 seen.add(other)
                 todo.extend(direct[other])
         reach[tid] = seen
+    return direct, reach
+
+
+def _needs(c: sqlite3.Connection, pid: str, ids: list[str]) -> dict[str, set[str]]:
+    """What a move has to respect: a wait inside a loop does not count."""
+    reach = waits(c, pid, ids)[1]
     return {tid: {u for u in reach[tid] if tid not in reach[u]} for tid in ids}
 
 
