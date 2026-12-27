@@ -21,11 +21,13 @@ def commit(repo, files):
     run_git(repo, "commit", "-q", "-m", "work")
 
 
-def first_messages(tmp_path, repo, monkeypatch):
+def first_messages(tmp_path, repo, monkeypatch, then=()):
     """role -> the first message of its run, for a project registered from `repo` and one chat message."""
     client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
     with client:
         f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        if then:
+            run_git(repo, *then)
         f.ok(f.post("/discovery/messages", {"text": "Hello."}), 202)
         f.until(lambda: {role for role, _ in f.script.calls} >= {"analyst", "architect"}, "both first messages")
     return dict(reversed(f.script.calls))
@@ -62,3 +64,11 @@ def test_a_long_inventory_gives_its_first_part_and_says_that_there_is_more(tmp_p
 
     assert "000.py (1)" in said["analyst"] and "199.py (1)" not in said["analyst"]
     assert "Only the first part of the inventory is shown" in said["analyst"]
+
+
+def test_a_repository_that_cannot_be_listed_still_starts_discovery(tmp_path, repo, monkeypatch):
+    commit(repo, TODO)
+
+    said = first_messages(tmp_path, repo, monkeypatch, then=("checkout", "-q", "--orphan", "other"))  # no commit
+
+    assert all("already has code" not in text for text in said.values())
