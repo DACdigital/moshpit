@@ -185,11 +185,21 @@ def test_what_became_of_a_message_is_said_under_it(open_page, server):
     assert message(page, "Done with").locator(".delivery").count() == 0
 
 
-def test_ctrl_enter_sends_once_and_clears_the_box(open_page):
+def test_two_clicks_on_send_make_one_message(open_page):
+    page, posts = open_page(ready="Talk to the lead")
+    box(page).fill("How far are we?")
+
+    page.get_by_role("button", name="Send").evaluate(TWO_CLICKS)
+    message(page, "How far are we?").wait_for()
+    page.wait_for_timeout(500)
+
+    assert posts == [("send", {"text": "How far are we?"})]
+
+
+def test_ctrl_enter_sends_and_clears_the_box(open_page):
     page, posts = open_page(ready="Talk to the lead")
     box(page).fill("  How far are we?  ")
 
-    box(page).press("Control+Enter")
     box(page).press("Control+Enter")
     message(page, "How far are we?").wait_for()
     page.wait_for_timeout(500)
