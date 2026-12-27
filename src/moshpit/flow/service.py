@@ -1875,7 +1875,8 @@ class FlowService:
             return
         if forge_flow.gets_pr(c, project):  # never taken back: the settings can change while the task is built
             c.execute("UPDATE task SET merges_on_github = 1 WHERE project_id = ? AND id = ?", (project["id"], tid))
-        if task["forge_state"] == "pr_ready":  # rework of a ready pull request
+        # rework; at pr_open a "ready" call can still be running, so draft_again looks again after it
+        if task["pr_number"] and task["forge_state"] in ("pr_open", "pr_ready"):
             self._later(self.draft_again, project["id"], tid)
 
     async def draft_again(self, pid: str, tid: str) -> None:

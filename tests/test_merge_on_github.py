@@ -48,6 +48,7 @@ NOT_REWORK = {
     "still at the gate": lambda p: p.sql("UPDATE task SET status = 'review'"),
     "never readied": lambda p: p.sql("UPDATE task SET forge_state = 'pr_open'"),
     "no pull request": lambda p: p.sql("UPDATE task SET pr_number = NULL"),
+    "not approved for the forge": lambda p: configure(p.data, "p", p.key, forge={**FORGE, "approved": None}),
     **{k: OFF[k] for k in ("supervised", "push switched off", "gitlab")},
 }
 
@@ -192,3 +193,29 @@ def test_only_a_build_start_records_how_a_task_merges(app):  # noqa: F811
         app.flow.builder_starts(c, app.flow.project(c, "demo"), tid)  # the task is in review: a reviewer's start
         c.commit()
     assert recorded(app, tid) == 0
+
+
+@needs_sandbox
+def test_rework_that_starts_while_the_ready_call_runs_is_taken_back_after_it(app):  # noqa: F811
+    app.flow.merge_on_github = True
+    tid = build_one(app.f)[0]
+    app.f.until(lambda: app.state(tid) == "pr_ready", "ready")
+    app.idle()
+
+    def write(sql):
+        with app.flow.conn() as c:
+            c.execute(sql)
+            c.commit()
+
+    def start():
+        with app.flow.conn() as c:
+            app.flow.builder_starts(c, app.flow.project(c, "demo"), tid)
+            c.commit()
+    write("UPDATE task SET status = 'building', forge_state = 'pr_open'")  # the call has not stored its end yet
+    lock = app.flow._push_locks["demo"]
+    app.f.c.portal.call(lock.acquire)  # the ready call holds it
+    app.f.c.portal.call(start)
+    write("UPDATE task SET forge_state = 'pr_ready'")
+    app.f.c.portal.call(lock.release)
+    app.idle()
+    assert undone(app.gh) == 1 and app.state(tid) == "pr_open"
