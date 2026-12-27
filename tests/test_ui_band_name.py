@@ -1,0 +1,119 @@
+"""The role band name in the Discovery chat must be readable on the chat panel in both themes.
+
+The band sits next to the role chip on the dark chat panel, not on a light card: --card-text-2 is dark
+ink in the jacket theme, so a band that keeps the card colour vanishes into the denim. The band takes the
+row colour instead. Skipped when playwright, a browser or ui/dist is missing."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from moshpit import db
+from moshpit.events import append_run_event
+from tests.ui_demo import DEMO_ID, seed_demo
+from tests.ui_server import serve
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+THEMES = ("jacket", "neon")
+MIN_RATIO = 4.5  # WCAG AA for normal text; 13px semibold is not large text
+
+
+@pytest.fixture(scope="module")
+def base_url(tmp_path_factory):
+    """The demo project served once, with one analyst message so the chat shows a role tag and its band name."""
+    if not (DIST / "index.html").exists():
+        pytest.skip("ui/dist is not built (cd ui && npm run build)")
+    from moshpit.api import create_app
+
+    tmp = tmp_path_factory.mktemp("band")
+    seed_demo(tmp / "m.db", tmp / "repo")
+    conn = db.connect(tmp / "m.db")
+    try:
+        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
+                             (DEMO_ID,)).fetchone()["id"]
+        now = db.now()
+        conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, started_at, created_at)"
+                     " VALUES (?,?,?,?,'plan',?,?)", (DEMO_ID, "R-band", db.new_uid(), agent, now, now))
+        conn.commit()
+        app = create_app(tmp / "m.db", ui_dist=DIST)
+        append_run_event(conn, app.state.bus, DEMO_ID, "R-band", "assistant",
+                         {"text": "What should the checkout page do first?"})
+    finally:
+        conn.close()
+    with serve(app) as base:
+        yield base
+
+
+@pytest.fixture(scope="module")
+def browser():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except Exception:
+            chrome = shutil.which("google-chrome") or shutil.which("chromium")
+            if not chrome:
+                pytest.skip("no browser for playwright")
+            try:
+                b = p.chromium.launch(executable_path=chrome)
+            except Exception as e:
+                pytest.skip(f"cannot start a browser: {e}")
+        yield b
+        b.close()
+
+
+# The band's colour and the background actually painted behind it: the chat panel is semi-transparent,
+# so the ancestor backgrounds are composited over each other, images ignored.
+BAND = """() => {
+  const band = document.querySelector('.msg .who .band');
+  if (!band) return null;
+  const layers = [];
+  for (let node = band; node; node = node.parentElement) {
+    const m = getComputedStyle(node).backgroundColor.match(/rgba?\\(([^)]+)\\)/);
+    if (!m) continue;
+    const parts = m[1].split(',').map(parseFloat);
+    const alpha = parts.length > 3 ? parts[3] : 1;
+    if (alpha > 0) { layers.push([...parts.slice(0, 3), alpha]); if (alpha === 1) break; }
+  }
+  let [r, g, b] = layers.length ? layers[layers.length - 1].slice(0, 3) : [255, 255, 255];
+  for (let i = layers.length - 2; i >= 0; i--) {
+    const [lr, lg, lb, la] = layers[i];
+    r = lr * la + r * (1 - la); g = lg * la + g * (1 - la); b = lb * la + b * (1 - la);
+  }
+  const rgb = (s) => s.match(/[\\d.]+/g).slice(0, 3).map(Number);
+  return { text: band.textContent.trim(), color: rgb(getComputedStyle(band).color),
+           bg: [Math.round(r), Math.round(g), Math.round(b)] };
+}"""
+
+
+def _channel(c):
+    c /= 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def contrast(fg, bg):
+    def lum(rgb):
+        r, g, b = (_channel(c) for c in rgb)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    hi, lo = sorted((lum(fg), lum(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_band_name_is_readable_on_the_chat_panel(browser, base_url, theme):
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.add_init_script(f"localStorage.setItem('bs-theme', '{theme}')")
+    try:
+        page = ctx.new_page()
+        page.goto(f"{base_url}/#/p/{DEMO_ID}/discovery")
+        page.wait_for_selector("main.content *")
+        page.wait_for_function("!document.querySelector('main.content .spin')")
+        page.wait_for_selector(".msg .who .band")
+        band = page.evaluate(BAND)
+        assert band and band["text"], f"no band name in the chat: {band}"
+        ratio = contrast(band["color"], band["bg"])
+        assert ratio >= MIN_RATIO, f"{theme}: band {band['text']!r} is {ratio:.2f}:1 (text {band['color']} on {band['bg']})"
+    finally:
+        ctx.close()
