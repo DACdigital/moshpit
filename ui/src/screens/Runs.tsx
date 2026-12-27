@@ -50,6 +50,7 @@ export default function Runs() {
                 })}
               </tbody>
             </table>
+            {items.some((r) => r.state === 'running') && <p className="muted" style={{ fontSize: 12.5, margin: '8px 10px' }}>A working run shows its figures so far. Output tokens may be low until the turn ends.</p>}
           </div>
         )}
       </Guard>

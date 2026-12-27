@@ -160,3 +160,15 @@ def test_a_finished_run_adds_up_its_turns_and_shows_no_number_it_was_not_told(se
         finally:
             close_page(page)
             ctx.close()
+
+
+@WIDTHS
+def test_the_run_list_says_that_a_working_run_shows_figures_so_far(server, browser, viewport):  # noqa: F811
+    base, _ = server
+    page = browser.new_page(viewport=viewport)
+    try:
+        page.goto(f"{base}/#/p/{DEMO_ID}/runs")
+        page.get_by_text("A working run shows its figures so far", exact=False).wait_for()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        close_page(page)
