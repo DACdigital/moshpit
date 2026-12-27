@@ -52,6 +52,8 @@ class RunSpec:
     # When set, the seat's claude.ai connectors load; the adapter allows only these read tools and
     # denies every other connector tool and every other MCP server. None: full MCP isolation.
     connectors: tuple | None = None
+    # The only tools the run has: built-in tools are not loaded and every other call is denied. None: no such limit.
+    only_tools: tuple[str, ...] | None = None
     # Paths the run must not read: moshpit itself, its data, other projects (runs/manager.deny_read).
     # The read tools are held to the workdir and `scratch` anyway; this also covers Bash through the CLI sandbox.
     deny_read: tuple[str, ...] = ()
@@ -106,6 +108,7 @@ class AuthStatus:
     ok: bool
     method: str | None = None
     detail: str = ""
+    sign_in: str = ""  # the shell command that signs this seat in: for the server's terminal, it names paths
 
 
 @dataclass
@@ -139,6 +142,7 @@ class WorkerAdapter(Protocol):
     async def interrupt(self, handle: RunHandle) -> None: ...
     async def stop(self, handle: RunHandle, reason: str = "stopped") -> None: ...
     def events(self, handle: RunHandle) -> AsyncIterator[WorkerEvent]: ...
+    async def held(self, *folders: str) -> bool: ...
 
 
 class GateClient(Protocol):

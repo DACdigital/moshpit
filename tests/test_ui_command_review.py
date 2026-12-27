@@ -2,11 +2,15 @@
 
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
+import os
 from pathlib import Path
 
 import pytest
 
 from moshpit import commands, db
+from moshpit.flow import testline
+from tests.command_store import accept as accept_all
+from tests.conftest import run_git
 from tests.command_store import offer_setting, set_setting
 from tests.test_ui_mobile import browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
@@ -315,7 +319,7 @@ def test_a_removal_that_is_refused_is_said(server, open_home):
     page.route("**/commands/remove", lambda route: (change(server[1]), route.continue_()))  # removed in another window
     card.get_by_role("button", name="Remove test").click()
     card.get_by_role("button", name="Yes, remove test").click()
-    page.get_by_role("alert").filter(has_text="Not removed. no accepted command has this name").wait_for()
+    page.get_by_role("alert").filter(has_text="Not saved. no accepted command has this name").wait_for()
 
 
 def test_a_change_made_in_another_window_shows_at_once(server, open_home):
@@ -364,7 +368,7 @@ def test_the_button_to_the_commands_is_off_until_the_list_has_loaded(server, ope
     assert review.count() == 1
 
 
-@pytest.mark.parametrize("width", [360, 1280])
+@pytest.mark.parametrize("width", [360, 1041, 1280])
 def test_the_waiting_card_leads_to_the_command(server, open_home, width):
     change(server[1], propose=[("setup", "uv run " + "x" * 300)])
     page, review = open_home(width)
@@ -379,6 +383,8 @@ def test_the_waiting_card_leads_to_the_command(server, open_home, width):
           "the focus on the commands", pump=pump(page))
     box = review.bounding_box()
     assert 0 < box["y"] < 400  # its heading is in view too
+    bar = page.locator("header.top").bounding_box()
+    assert page.locator(".cmds").first.bounding_box()["y"] >= bar["y"] + bar["height"]  # not under the top bar
     if width < 480:
         assert go.bounding_box()["height"] >= 44
 
@@ -575,3 +581,109 @@ def test_kept_hosts_say_nobody_accepted_them(server, open_home):
     kept = page.get_by_role("group", name="Accepted setting allowed hosts")
     kept.wait_for()
     assert "Agent shell commands have no network." in kept.inner_text() and "Nobody accepted it yet" in kept.inner_text()
+
+
+SENTENCE = "Builders then run exactly this command without asking you"
+
+
+def synced(path, text):
+    """The repository offers this test command, as after a sync: the proposal and its entry."""
+    change(path, propose=[("test", text)])
+    conn = db.connect(path)
+    commands.note_repo(conn, DEMO_ID, "test", text, ".moshpit/project.yaml", None)
+    conn.commit()
+    conn.close()
+
+
+def shot(page, name, tmp_path):
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.screenshot(path=str(Path(os.environ.get("SHOTS", tmp_path)) / f"{name}.png"), full_page=True)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_yes_that_lets_builders_run_the_test_command_says_so(server, open_home, width, tmp_path):
+    synced(server[1], "python3 -m unittest")
+    page, card = open_home(width)
+    test = card.get_by_role("group", name="Proposed command test")
+    test.wait_for()
+    assert SENTENCE in test.inner_text()
+    shot(page, f"card-{width}", tmp_path)
+    test.get_by_role("button", name="Adopt test").click()
+    accepted = page.get_by_role("group", name="Accepted command test")
+    accepted.get_by_text("Builders run it without asking you").wait_for()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_an_older_accept_offers_the_same_in_a_quiet_line(server, open_home, width, tmp_path):
+    synced(server[1], "python3 -m unittest")
+    conn = db.connect(server[1])
+    accept_all(conn, DEMO_ID)  # as before the sentence: no mark
+    conn.close()
+    page, review = open_home(width)
+    accepted = page.get_by_role("group", name="Accepted command test")
+    offer = accepted.get_by_role("button", name="Run it without asking")
+    offer.wait_for()
+    assert review.count() == 0 and SENTENCE not in accepted.inner_text()  # nothing waits for the person
+    shot(page, f"line-{width}", tmp_path)
+    offer.click()
+    assert SENTENCE in accepted.inner_text() and accepted.locator(".cmd-line").inner_text() == "python3 -m unittest"
+    shot(page, f"line-open-{width}", tmp_path)
+    accepted.get_by_role("button", name="Yes, run it without asking").click()
+    accepted.get_by_text("Builders run it without asking you").wait_for()
+
+
+def test_a_command_that_needs_a_shell_promises_nothing(server, open_home):
+    synced(server[1], "make a && make b")
+    _, card = open_home()
+    test = card.get_by_role("group", name="Proposed command test")
+    test.wait_for()
+    assert SENTENCE not in test.inner_text()
+
+
+def test_keep_asking_does_not_come_back_at_the_next_visit(server, open_home):
+    synced(server[1], "python3 -m pytest")
+    conn = db.connect(server[1])
+    accept_all(conn, DEMO_ID)
+    conn.close()
+    page, _ = open_home()
+    accepted = page.get_by_role("group", name="Accepted command test")
+    accepted.get_by_role("button", name="Run it without asking").click()
+    accepted.get_by_role("button", name="Keep asking").click()
+    accepted.get_by_role("button", name="Run it without asking").wait_for(state="detached")
+    page.reload()
+    accepted.get_by_role("button", name="Remove test").wait_for()
+    assert accepted.get_by_role("button", name="Run it without asking").count() == 0
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_one_click_takes_the_yes_back(server, open_home, width, tmp_path):
+    synced(server[1], "python3 -m unittest")
+    conn = db.connect(server[1])
+    accept_all(conn, DEMO_ID, unasked=True)
+    conn.close()
+    page, _ = open_home(width)
+    accepted = page.get_by_role("group", name="Accepted command test")
+    back = accepted.get_by_role("button", name="Ask each time")
+    back.wait_for()
+    shot(page, f"ask-each-time-{width}", tmp_path)
+    back.click()
+    accepted.get_by_role("button", name="Run it without asking").wait_for()
+    assert back.count() == 0 and stored(server[1], "test") == ["python3", "-m", "unittest"]
+
+
+def test_the_architects_command_can_be_retyped_and_is_committed(server, open_home):
+    base, path, app = server
+    change(path)
+    conn = db.connect(path)
+    repo = Path(conn.execute("SELECT repo_path FROM project WHERE id = ?", (DEMO_ID,)).fetchone()[0])
+    testline.name_it(conn, DEMO_ID, "A-01", "python3 -m pytest")
+    conn.close()
+    page, card = open_home()
+    field = card.get_by_label("Or type the test command yourself")
+    assert field.input_value() == "python3 -m pytest"
+    field.fill("  ")
+    assert card.get_by_role("button", name="Adopt test").is_disabled()
+    field.fill("python3 -m unittest")
+    card.get_by_role("button", name="Adopt test").click()
+    until(lambda: stored(path, "test") == ["python3", "-m", "unittest"], "the typed command in force", pump=pump(page))
+    assert 'test_command: "python3 -m unittest"' in run_git(repo, "show", "main:.moshpit/project.yaml")

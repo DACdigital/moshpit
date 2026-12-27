@@ -14,7 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
 from moshpit import audit, db, handoff, stops
 from moshpit.digest import approval_message, build_digest
@@ -25,6 +25,7 @@ from moshpit.loader import DEFAULT_ANSWER_TIMEOUT_MIN, load_definition
 from moshpit.privacy import agent_error
 from moshpit.runs.manager import RunError, RunManager
 from moshpit.safe_read import read_text_safe
+from moshpit.servergap import server_gap
 
 DAY_S = 24 * 3600
 RETRY_CODES = ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE")
@@ -79,11 +80,12 @@ def give_up_line(conn: sqlite3.Connection, project_id: str, mgr: RunManager | No
 class LeadAgent:
     def __init__(self, get_mgr: Callable[[], RunManager], db_path: Path | str, bus: EventBus, *,
                  auto_start: bool = False, daily_s: float = DAY_S, tick_s: float = 60.0,
-                 poll_s: float = 0.5, clock: Callable[[], float] = time.time, max_tries: int = 600):
+                 poll_s: float = 0.5, clock: Callable[[], float] = time.time, max_tries: int = 600,
+                 sleep: Callable[[float], Awaitable] = asyncio.sleep):
         """auto_start: start the lead run on demand when an approval goes to the lead. Off in tests."""
         self.get_mgr, self.db_path, self.bus = get_mgr, Path(db_path), bus
         self.auto_start, self.daily_s, self.tick_s, self.poll_s = auto_start, daily_s, tick_s, poll_s
-        self.clock, self.max_tries = clock, max_tries
+        self.clock, self.max_tries, self._sleep = clock, max_tries, sleep
         self._pending: dict[str, list[str]] = defaultdict(list)
         self._senders: dict[str, asyncio.Task] = {}
         self._tasks: list[asyncio.Task] = []
@@ -95,6 +97,8 @@ class LeadAgent:
         self._backoff: dict[str, float] = {}  # no handoff before this time after a failed start
         self._handoffs: dict[str, list[float]] = defaultdict(list)
         self._timeout_audited: dict[str, set[str]] = defaultdict(set)  # answer-timeout fallbacks audited per project
+        self._last_tick: float | None = None  # when the ticker last went round
+        self._awake_since = 0.0  # the end of the last gap: the lead's waits count from here, not from before it
         self._told_all: dict[str, float] = {}  # per project: when the lead was last told of all that waits
         self._quiet_since: dict[str, float] = {}  # the lead's idle time counts from here
         self._held: set[str] = set()  # projects a stop or pause held at the last look
@@ -179,7 +183,10 @@ class LeadAgent:
             if manual:
                 mgr.lift_for_live_lead(project_id)
             return live[0][1], False
-        run = await mgr.start_lead(project_id, manual=manual)
+        if waiting := [e["run_id"] for e in mgr.queued(project_id) if e["agent_id"] in mgr.lead_agents(project_id)]:
+            return waiting[0], False
+        with contextlib.nullcontext() if manual or stops.asked() else stops.by_moshpit():
+            run = await mgr.start_lead(project_id, manual=manual)
         return run["id"], True
 
     async def _ensure_unasked(self, project_id: str) -> tuple[str, bool] | None:
@@ -521,7 +528,7 @@ class LeadAgent:
 
     def _quiet_long_enough(self, project_id: str) -> bool:
         step = min(REMIND_AFTER_S, self._answer_timeout_min(project_id) * 10)
-        return self.clock() - self._quiet_since.get(project_id, 0) >= step
+        return self.clock() - max(self._quiet_since.get(project_id, 0), self._awake_since) >= step
 
     async def remind(self) -> list[str]:
         """Tell an idle lead again, in one message, of what it has not decided: at most REMINDERS times each. A project
@@ -567,7 +574,7 @@ class LeadAgent:
             return True
         if self._holds(project_id):
             return False
-        since = max(raised_at, self._told_all.get(project_id, 0))
+        since = max(raised_at, self._told_all.get(project_id, 0), self._awake_since)
         waited = (self.clock() - since) / 60 / self._answer_timeout_min(project_id)
         if waited >= (LONGEST_WAIT if self.get_mgr().lead_runs(project_id) else 1):
             return True  # with no lead: one timeout from the last time a start was asked for
@@ -594,7 +601,7 @@ class LeadAgent:
             minutes = self._answer_timeout_min(project_id)
             reason = f"the lead did not answer in {minutes} min"
             for approval_id, raised_at in waiting:
-                if self.clock() - raised_at < minutes * 60 or not self._may_give_up(project_id, approval_id, raised_at):
+                if self.clock() - max(raised_at, self._awake_since) < minutes * 60 or not self._may_give_up(project_id, approval_id, raised_at):
                     continue  # the lead may still answer
                 if self._escalate_one(project_id, approval_id, reason):
                     done.append(approval_id)
@@ -709,9 +716,19 @@ class LeadAgent:
 
     # daily handoff ---------------------------------------------------------------------------
 
+    def ticked(self) -> None:
+        """One round of the ticker. When clearly more than a tick has passed since the last one, the server did not run
+        (the computer slept): the lead had no time to decide, so its time starts again now."""
+        now = self.clock()
+        if self._last_tick is not None and server_gap(self._last_tick, now, self.tick_s):
+            self._awake_since = now
+        self._last_tick = now
+
     async def _ticker(self) -> None:
         while True:
-            await asyncio.sleep(self.tick_s)
+            self._last_tick = self.clock()  # only the sleep is measured: a slow round is not a gap
+            await self._sleep(self.tick_s)
+            self.ticked()  # first: nothing below judges a wait by time the server did not run
             with contextlib.suppress(Exception):
                 await self.remind()
             with contextlib.suppress(Exception):

@@ -34,9 +34,11 @@ NAME_GETTERS = {"attrgetter", "methodcaller"}  # `operator.attrgetter('system')(
 # checks what each one starts.
 EXCEPTIONS = {
     "workers/claude.py": ({"asyncio.create_subprocess_exec"},
-                          "`claude auth status`: the CLI from shutil.which and a fixed argv, before any agent runs"),
+                          "`claude auth status`: the CLI of the runs and a fixed argv, before any agent runs"),
     "gitsafe.py": ({"subprocess"}, "pinned git calls"),
     "netguard.py": ({"ctypes"}, "getifaddrs of the C library, to read this machine's addresses; it starts nothing"),
+    "setup_guard.py": ({"ctypes", "os.execvp"}, "kernel calls Python lacks; then, inside the sandbox, the setup "
+                                                "command takes its place"),
     "workers/runspace.py": ({"ctypes"}, "pidfd_open and pidfd_send_signal, which uv's Python lacks; it starts nothing"),
     "upload_pack_wrapper.py": ({"subprocess"}, "git starts it for the import: it runs the sandbox command moshpit built"),
     "flow/gitio.py": ({"subprocess"}, "git on the main repo"),
@@ -103,7 +105,7 @@ def violations(source: str, rel: str) -> list[str]:
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute):
             on_os = isinstance(n.value, ast.Name) and n.value.id in os_names
-            if on_os and (OS_START.match(n.attr) or n.attr == "__dict__"):
+            if on_os and (OS_START.match(n.attr) or n.attr == "__dict__") and ast.unparse(n) not in allowed:
                 bad.append(f"{rel}:{n.lineno} os.{n.attr}")
             elif n.attr in OS_ATTRS or n.attr in NAME_GETTERS:
                 bad.append(f"{rel}:{n.lineno} .{n.attr} reached through another object")  # shutil.os.system
@@ -152,6 +154,12 @@ def test_the_exceptions_are_real_and_still_needed():
         calls = {ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
         assert {m for m in mods if "." not in m} <= imported, f"{rel} no longer imports {mods}: drop the exception"
         assert {m for m in mods if "." in m} <= calls, f"{rel} no longer calls {mods}: drop the exception"
+
+
+def test_a_listed_start_allows_only_itself():
+    assert violations("import os\nos.execvp('a', [])\n", "setup_guard.py") == []
+    assert violations("import os\nos.system('a')\n", "setup_guard.py")
+    assert violations("import os\nos.execvp('a', [])\n", "netguard.py")
 
 
 def test_the_import_linter_contract_lists_the_same_exceptions():

@@ -80,16 +80,27 @@ def test_the_token_is_read_at_use_and_not_kept_in_the_config(env):
     assert TOKEN not in repr(m) and TOKEN not in str(m.reason)
 
 
+def test_no_checks_is_off_unless_a_person_signed_it(env):
+    env.write()
+    assert env.mode().config.no_checks is False
+    env.write(forge=good(no_checks={"by": "Owner", "at": "2026-12-27"}))
+    m = env.mode()
+    assert (m.on, m.config.no_checks) == (True, True)
+
+
 @pytest.mark.parametrize("forge,needle", [
     (good(kind="bitbucket"), "kind"),
     (good(host="gitlab.com"), "host"),
     (good(token="GH_TOKEN"), "token name"),
     (good(token="nofile"), "missing"),
-    (good(token_env="MOSHPIT_FORGE_ACME", token=None), "token name"),
+    (good(token_env="MOSHPIT_FORGE_ACME", token=None), "forge.token is missing"),
     (good(approved={"by": "", "at": "2026-12-18"}), "approved.by"),
     (good(approved={"by": "Owner", "at": "yesterday"}), "approved.at"),
     (good(approved={"by": "Owner"}), "approved.at"),
     (good(approved="yes"), "approved"),
+    (good(no_checks=True), "no_checks must be a mapping"),
+    (good(no_checks={"by": " ", "at": "2026-12-27"}), "no_checks.by"),
+    (good(no_checks={"by": "Owner"}), "no_checks.at"),
     ("on", "mapping"),
 ])
 def test_invalid_sections_are_off_with_a_reason(env, forge, needle):

@@ -149,9 +149,11 @@ def test_an_outside_file_committed_after_the_gate_is_listed_on_the_new_gate(buil
     tid, _ = _reviewed(f, "nit")
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     commit_in(f.task(tid)["worktree_path"], {"late.py": "Y = 2\n"})
+    f.c.app.state.flow.auto_merge_request = True  # the new commit is checked first, then its gate opens
     f.decide(a["id"])
     new = f.until(lambda: [g for g in _merge_gates(f) if g["id"] != a["id"]], "the reopened gate")[0]
     assert new["payload"]["outside_owns"] == ["extra.py", "late.py"]
+    assert new["payload"]["since_review"]["files"] == ["late.py"]
     assert "2 file(s) outside its owns" in new["title"]
     assert not (f.repo / "late.py").exists() and not (f.repo / "extra.py").exists()
 

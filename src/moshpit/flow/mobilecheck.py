@@ -386,8 +386,9 @@ def _free_port() -> int:
 
 
 def _wait_for(url: str, proc: subprocess.Popen, seconds: int) -> bool:
-    end = time.time() + seconds
-    while time.time() < end and proc.poll() is None:
+    """The seconds count awake computer time only (time.monotonic): a sleep of the computer does not end the wait early."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and proc.poll() is None:
         try:
             urllib.request.urlopen(url, timeout=2).close()
             return True
