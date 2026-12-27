@@ -14,7 +14,7 @@ type Tab = 'brief' | 'architecture' | 'estimate' | 'challenge' | 'verdict'
 const TABS: [Tab, string][] = [['brief', 'Brief'], ['architecture', 'Architecture'], ['estimate', 'Estimate'], ['challenge', 'Challenge'], ['verdict', 'Verdict']]
 
 /** Copy with a fallback: navigator.clipboard is missing when the app is served over plain HTTP. */
-async function copy(text: string) {
+export async function copy(text: string) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text).then(() => true)
   const box = document.body.appendChild(document.createElement('textarea'))
   box.value = text

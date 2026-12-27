@@ -4,8 +4,9 @@ import shlex
 import sqlite3
 
 from moshpit import commands
-from moshpit.flow import po
+from moshpit.flow import mobilecheck, po
 
+PORT = 8000  # in the command a person copies; moshpit itself serves on 8765
 SIGNING_NOTE = "Signing the {} gate: notes and picks"  # moshpit's own entry for a note given at a signature
 PHASES = ("discovery", "design")
 
@@ -18,7 +19,7 @@ def summary(conn: sqlite3.Connection, project: dict) -> dict | None:
     if not rows or any(r["status"] != "done" for r in rows):
         return None
     return {"tasks": [{k: r[k] for k in ("id", "title", "pr_number", "pr_url")} for r in rows],
-            "decisions": _decisions(project["repo_path"]), "signed": _signed(conn, pid), "try_it": _try_it(conn, pid)}
+            "decisions": _decisions(project["repo_path"]), "signed": _signed(conn, pid), "try_it": _try_it(conn, project)}
 
 
 def _decisions(repo: str) -> list[dict]:
@@ -36,13 +37,15 @@ def _signed(conn: sqlite3.Connection, pid: str) -> list[str]:
     return [p.capitalize() for p in PHASES if by.get(p) == "lead"]
 
 
-def _try_it(conn: sqlite3.Connection, pid: str) -> str | None:
-    """The start command a person accepted, only when it runs as it is: a value for a placeholder would be a guess."""
-    argv = commands.get(conn, pid, "mobile_start")
+def _try_it(conn: sqlite3.Connection, project: dict) -> dict | None:
+    """The start command a person accepted, to copy: moshpit starts nothing here. {port} gets PORT; a command with
+    anything else to fill in is not shown."""
+    argv = commands.get(conn, project["id"], "mobile_start")
     if not argv:
         return None
     try:
-        commands.substitute(argv, {})
+        filled = commands.substitute(argv, {"port": str(PORT)})
     except commands.CommandError:
         return None
-    return shlex.join(argv)
+    return {"command": shlex.join(filled), "address": mobilecheck.address(project, PORT) if filled != argv else None,
+            "folder": project["repo_path"]}

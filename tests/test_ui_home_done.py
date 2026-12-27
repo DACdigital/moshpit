@@ -1,0 +1,121 @@
+"""The home page of a project whose work is all done: what was built, what the lead decided, how to try it. A real
+server and browser. Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+import json
+
+import pytest
+
+from moshpit.flow import po
+from tests.command_store import set_command
+from tests.test_stuck_review import _task
+from tests.test_ui_resume import DESKTOP, PHONE, browser  # noqa: F401  (browser is a fixture)
+from tests.test_ui_start_planning import base, move, open_home, served  # noqa: F401  (fixtures)
+from tests.ui_routes import close_page
+
+LONG = ("Which file encoding and amount format: UTF-8 with or without a byte order mark, a dot as the decimal"
+        " separator and no thousands separator at all?")
+ANSWER = "Read the file as UTF-8 and accept a byte order mark. " * 6 + "The end."
+VIEWS = pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
+
+
+def finish(e, decisions=0, titles=("Read the CSV file",)):
+    for title in titles:
+        tid = _task(e.conn, "done")
+        e.conn.execute("UPDATE task SET title = ? WHERE id = ?", (title, tid))
+    project = dict(e.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+    for n in range(1, decisions + 1):
+        po.add(e.conn, project, LONG if n == decisions else f"Question number {n}?",
+               ANSWER if n == decisions else f"Answer {n}.", by="lead (autonomous)")
+    e.conn.commit()
+
+
+def lead_signed(e):
+    for n, phase in enumerate(("discovery", "design")):
+        e.conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, payload, configured_mode, mode, status,"
+                       " decider_kind, created_at) VALUES ('demo', ?, ?, 'phase', 'Sign', ?, 'lead', 'lead', 'approved',"
+                       " 'lead', '2026-01-01T00:00:00Z')", (f"AP-9{n}", f"u-9{n}", json.dumps({"phase_id": phase})))
+    e.conn.commit()
+
+
+def fits(page):
+    return page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+@VIEWS
+def test_what_was_built_and_the_newest_three_decisions(browser, served, viewport):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e, decisions=5, titles=("Read the CSV file", "Report input errors"))
+    e.conn.execute("UPDATE task SET pr_number = 12, pr_url = 'https://github.com/o/r/pull/12' WHERE title LIKE 'Read%'")
+    e.conn.commit()
+    lead_signed(e)
+    page = open_home(browser, base, viewport)
+    move(page).get_by_role("heading", name="Built: 2 of 2 tasks are done").wait_for()
+    assert move(page).get_by_role("textbox").count() == 0  # the box opens on a press
+    built = page.get_by_role("region", name="What was built")
+    rows = built.get_by_role("listitem")
+    assert rows.nth(0).inner_text().split("\n") == ["Read the CSV file", "#12"]
+    assert built.get_by_role("link", name="#12").get_attribute("href") == "https://github.com/o/r/pull/12"
+    assert rows.nth(1).inner_text().split("\n") == ["Report input errors", "merged into main"]
+    lead = page.get_by_role("region", name="The lead decided 5 things for you")
+    lines = lead.get_by_role("button", expanded=False)
+    assert [t.split("\n")[0] for t in lines.all_inner_texts()] == ["D-5", "D-4", "D-3"]
+    assert lines.nth(0).bounding_box()["height"] < 60  # one line
+    assert not lead.get_by_text("The end.").is_visible() and lead.get_by_text("Lead also signed").count() == 0
+    assert lead.get_by_text("signed Discovery").count() == 0
+    lines.nth(0).click()
+    whole = lead.get_by_text("The end.")
+    whole.wait_for()
+    assert whole.inner_text() == ANSWER  # never cut
+    question = lead.get_by_role("button", expanded=True).get_by_text(LONG)
+    assert question.evaluate("q => q.scrollWidth <= q.clientWidth")  # the whole question too: no ellipsis
+    assert fits(page)
+    lead.get_by_role("button", name="Show all 5").click()
+    lead.get_by_text("The lead also signed Discovery and Design for you.").wait_for()
+    assert lead.get_by_role("button", name="D-").count() == 5
+    assert page.get_by_role("region", name="Try it").count() == 0  # no start command was accepted
+    assert page.get_by_role("button", name="Give feedback").count() == 0
+    assert fits(page)
+    close_page(page)
+
+
+def test_with_three_decisions_or_fewer_there_is_nothing_to_show_more_of(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e, decisions=1)
+    lead_signed(e)
+    page = open_home(browser, base)
+    lead = page.get_by_role("region", name="The lead decided 1 thing for you")
+    lead.get_by_text("The lead also signed Discovery and Design for you.").wait_for()
+    assert lead.get_by_role("button", name="Show all").count() == 0
+    close_page(page)
+
+
+def test_without_decisions_there_is_no_decisions_section(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    page = open_home(browser, base)
+    page.get_by_role("region", name="What was built").wait_for()
+    assert page.get_by_role("region", name="The lead decided").count() == 0
+    close_page(page)
+
+
+@VIEWS
+def test_try_it_copies_the_accepted_start_command(browser, served, viewport):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    repo = e.conn.execute("SELECT repo_path FROM project WHERE id = 'demo'").fetchone()[0]
+    with open(f"{repo}/.moshpit/project.yaml", "a") as f:
+        f.write('\nmobile_check:\n  url: "http://127.0.0.1:{port}/"\n')
+    set_command(e.conn, "mobile_start", "python3 serve.py " + "a-long-folder-name/" * 6 + "site --port {port}")
+    page = open_home(browser, base, viewport)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    box = page.get_by_role("region", name="Try it")
+    box.get_by_role("button", name="Copy").click()
+    box.get_by_role("button", name="Copied").wait_for()
+    assert page.evaluate("navigator.clipboard.readText()") == box.locator("code").inner_text()
+    assert box.locator("code").inner_text().startswith("python3 serve.py a-long-folder-name/")
+    assert box.locator("code").inner_text().endswith("--port 8000")
+    assert box.get_by_role("link", name="http://127.0.0.1:8000/").get_attribute("href") == "http://127.0.0.1:8000/"
+    box.get_by_text(f"Run it in {repo}").wait_for()
+    assert box.get_by_role("textbox").count() == 0
+    assert fits(page)
+    close_page(page)

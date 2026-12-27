@@ -13,6 +13,7 @@ import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenP
 import { CommandsCard, ToCommands } from './Commands'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
 import { FindingsList } from './Findings'
+import { Finished } from './Finished'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
 
@@ -153,21 +154,24 @@ export default function ProjectHome() {
       )}
       {nextLate && <Loading />}
       {nextQ.error && !next && !isMissing(nextQ.error) && <ErrorBox error={nextQ.error} what="Could not load your move." />}
+      <div className={next?.done ? 'finished' : undefined}>
       {act && (
         <section className={`card hi move ${quiet ? 'quiet' : ''}`} aria-label="Your move">
-          <div className="bulb"><Icon name={ICON[act.kind] || 'zap'} /></div>
+          {!next?.done && <div className="bulb"><Icon name={ICON[act.kind] || 'zap'} /></div>}
           <div>
             <div className="eyebrow"><Icon name="zap" />{next?.waiting_on === 'agents' ? 'The band is playing' : 'Your move'}</div>
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.do && <MoveButton key={act.do} pid={pid} act={act} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
+          {act.do && <MoveButton key={act.do} folded={!!next?.done} pid={pid} act={act} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
           {!act.do && act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
           {act.also && <MoveButton key="also" pid={pid} act={{ ...act, ...act.also }} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
           <ToCommands detail={act.detail} listed={listed} />
           {said.pid === pid && said.text && <p role="status" style={{ gridColumn: '1 / -1' }}>{said.text}</p>}
         </section>
       )}
+      {next?.done && <Finished key={pid} done={next.done} />}
+      </div>
       {[...held].map(([key, h]) => h.line && (
         <p key={key} className="note" role="note">{h.line} <Link to={`/p/${pid}/${h.screen}`}>{h.name}</Link></p>
       ))}
@@ -235,14 +239,15 @@ export default function ProjectHome() {
 // What was typed for more work, by project: it outlives the card, which comes and goes with what the crew does.
 const drafts = new Map<string, string>()
 
-/** The card's button when it does the thing itself. */
-function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string, left?: number) => void }) {
+/** The card's button when it does the thing itself. `folded`: the box for more work opens on the first press. */
+function MoveButton({ pid, act, onDone, onSaid, folded }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string, left?: number) => void; folded?: boolean }) {
   const nav = useNavigate()
   const run = useAction()
   const [asks, setAsks] = useState('')  // the planner was not started: the page that lists what it asks
   const [note, setNote] = useState(() => drafts.get(pid) ?? '')  // what is wanted of more work: the planner does not start without it
   const write = (text: string) => { drafts.set(pid, text); setNote(text) }
   const more = act.do === 'plan_more'
+  const [opened, setOpened] = useState(() => !!drafts.get(pid))  // what was typed is never folded away
   const go = async () => {
     onSaid(''); setAsks('')
     const done = await run.run(async () => {
@@ -263,6 +268,7 @@ function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction
     if (done) { write(''); onDone() }
   }
   const button = <button className="btn btn-go btn-big" disabled={run.busy || (more && !note.trim())} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+  if (more && folded && !opened) return <button className="btn btn-go btn-big" style={{ justifySelf: 'start' }} onClick={() => setOpened(true)}>{act.primary}</button>
   return (
     <>
       {!more && button}

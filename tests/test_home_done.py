@@ -104,14 +104,42 @@ def test_the_phases_the_lead_signed_are_named(conn, pid, signed, expected):
     assert next_action.compute(conn, pid)["done"]["signed"] == expected
 
 
-@pytest.mark.parametrize("line,shown", [
-    ("python3 expenses.py 'my data.csv'", "python3 expenses.py 'my data.csv'"),
-    ("npm run dev -- --port {port}", None),  # the port would be a guess
-])
-def test_try_it_is_the_accepted_start_command_as_it_is(conn, pid, line, shown):
+def mobile_url(repo, url):
+    f = repo / ".moshpit" / "project.yaml"
+    f.write_text(f.read_text() + f"\nmobile_check:\n  url: {json.dumps(url)}\n")
+
+
+def try_it(conn, pid, line):
     task(conn, "A task")
     set_command(conn, "mobile_start", line)
-    assert next_action.compute(conn, pid)["done"]["try_it"] == shown
+    return next_action.compute(conn, pid)["done"]["try_it"]
+
+
+def test_try_it_gives_the_accepted_command_with_a_port_its_address_and_the_folder(conn, pid, repo):
+    mobile_url(repo, "http://127.0.0.1:{port}/app")
+    assert try_it(conn, pid, "npm run dev -- --port {port}") == {
+        "command": "npm run dev -- --port 8000", "address": "http://127.0.0.1:8000/app", "folder": str(repo)}
+
+
+def test_a_command_without_a_port_has_no_address(conn, pid, repo):
+    mobile_url(repo, "http://127.0.0.1:{port}/")
+    assert try_it(conn, pid, "python3 expenses.py 'my data.csv'") == {
+        "command": "python3 expenses.py 'my data.csv'", "address": None, "folder": str(repo)}
+
+
+@pytest.mark.parametrize("url", ["http://example.com:{port}/", "javascript://localhost:{port}/%0aalert(1)",
+                                 "http://127.0.0.1:3000/", ""])
+def test_an_address_that_is_not_this_computer_on_that_port_is_left_out(conn, pid, repo, url):
+    mobile_url(repo, url)
+    assert try_it(conn, pid, "serve {port}")["address"] is None
+
+
+def test_a_command_with_something_else_to_fill_in_is_not_shown(conn, pid):
+    task(conn, "A task")
+    set_command(conn, "mobile_start", "serve {port}")
+    conn.execute("UPDATE project_command SET argv = ? WHERE name = 'mobile_start'", ('["serve", "{item}"]',))
+    conn.commit()
+    assert next_action.compute(conn, pid)["done"]["try_it"] is None
 
 
 def test_the_test_command_is_never_offered_to_try_it(conn, pid):
