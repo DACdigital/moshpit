@@ -67,7 +67,7 @@ def test_a_note_written_on_a_page_is_in_the_list(browser, served, viewport):  # 
     dialog(page).get_by_role("link", name="All notes (1)").click()
     assert texts(page) == ["The list jumps when I scroll"]
     row = page.get_by_role("region", name="Open notes").get_by_role("listitem")
-    assert "Demo, Roadmap page" in row.inner_text()
+    row.get_by_text("Demo, Roadmap page").wait_for()
     close_page(page)
 
 
@@ -129,6 +129,28 @@ def test_the_list_of_a_project_shows_its_notes_first(browser, served):  # noqa: 
     close_page(page)
 
 
+def test_a_list_that_cannot_be_read_says_so_and_counts_nothing(browser, served):  # noqa: F811
+    base, _e, _app = served
+    page = browser.new_page(viewport=DESKTOP)
+    page.route("**/v1/notes", lambda r: r.abort())
+    page.goto(f"{base}/#/p/demo/notes")
+    page.get_by_text("Cannot reach the moshpit backend").first.wait_for()
+    assert page.get_by_text("No notes yet").count() == 0
+    add_note(page)
+    dialog(page).get_by_role("link", name="All notes", exact=True).wait_for()
+    close_page(page)
+
+
+def test_the_menu_has_one_notes_entry(browser, served):  # noqa: F811
+    base, _e, _app = served
+    page = open_at(browser, base, "/p/demo")
+    menu = page.get_by_role("navigation", name="Project demo")
+    menu.get_by_role("link", name="Notes").first.click()
+    page.get_by_role("heading", name="Notes").wait_for()
+    assert menu.get_by_role("link", name="Notes").count() == 1
+    close_page(page)
+
+
 def test_give_feedback_on_the_finished_page_opens_the_note_dialog(browser, served):  # noqa: F811
     base, e, _app = served
     finish(e)
@@ -148,6 +170,6 @@ def test_on_a_phone_the_button_leaves_the_end_of_a_page_free(browser, served):  
     page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
     fab = page.get_by_role("button", name="Add note").bounding_box()
     lowest = page.evaluate("Math.max(...[...document.querySelectorAll('.content *')]"
-                           ".filter((el) => el.offsetParent).map((el) => el.getBoundingClientRect().bottom))")
+                           ".filter((el) => el.checkVisibility()).map((el) => el.getBoundingClientRect().bottom))")
     assert lowest <= fab["y"]
     close_page(page)

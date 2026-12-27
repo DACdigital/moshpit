@@ -299,11 +299,15 @@ export type Finding = {
   state: 'active' | 'not merged' | 'stale' | 'not checked' | 'dropped'; reason: string | null; dropped_by: string | null
 }
 
+export interface FeedbackNote { id: string; project_id: string; project: string; text: string; page: string; author: string; created_at: string }
+
 export const api = {
   findings: (pid: string, ids: string[] = []) => get<{ on: boolean; findings: Finding[]; total: number }>(`${P(pid)}/findings?${ids.map((id) => `id=${encodeURIComponent(id)}`).join('&')}`),
   dropFinding: (pid: string, id: string, reason: string) => post<{ id: string }>(`${P(pid)}/findings/${id}/drop`, { reason }),
   health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
   overview: () => get<Overview>('/v1/overview'),
+  notes: () => get<{ items: FeedbackNote[] }>('/v1/notes'),
+  writeNote: (pid: string, text: string, page: string) => post<FeedbackNote>(`${P(pid)}/notes`, { text, page }),
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
   project: (pid: string) => get<ProjectDetail>(P(pid)),
   createProject: (b: CreateProjectBody) => post<ProjectDetail>('/v1/projects', b),
