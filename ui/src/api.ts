@@ -71,11 +71,14 @@ export interface NextAction {
   also?: { do: 'plan'; primary: string }  // a second button
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
+export type Unchecked = { text: string; crew: boolean }
+
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
   pr_note?: string | null  // supervised, and autonomous mode would open pull requests
+  unchecked?: Unchecked[]  // merges without an acceptance check
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {
