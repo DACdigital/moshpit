@@ -66,7 +66,7 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean; retry_item?: string
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -195,7 +195,7 @@ export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: nu
 
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
-  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null; warning?: string | null
+  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null; warning?: string | null; merge_waits?: boolean
   totals: { pass: number; fail: number; not_run: number }; scenarios?: ScenarioView[]
 }
 export interface SpecReviewItem {
@@ -288,6 +288,7 @@ export const api = {
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
+  waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
@@ -313,8 +314,8 @@ export const api = {
       }),
   commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
   /** `sha256` is of the proposal text shown to the operator: any other is refused. */
-  adoptCommand: (pid: string, name: string, sha256: string, unasked = false) =>
-    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked }),
+  adoptCommand: (pid: string, name: string, sha256: string, unasked = false, line?: string) =>
+    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked, line }),
   keepAsking: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/asking`, { line }),
   askEachTime: (pid: string) => post<{ name: string }>(`${P(pid)}/commands/ask-each-time`),
   allowUnasked: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/unasked`, { line }),

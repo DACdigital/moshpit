@@ -46,14 +46,19 @@ function summary(a: Approval): string {
   if (a.gate === 'phase' && Array.isArray(p.incomplete) && p.incomplete.length) return `Open sections: ${p.incomplete.join(', ')}`
   if (a.gate === 'merge') {
     const parts = [
-      p.reopened && !p.same_commit ? 'The branch has a new commit since the last approval; checks and review did not run on it.' : '',
-      p.reopened && p.same_commit ? 'The last approval does not count for this merge.' : '',
+      p.since_review?.unknown ? `What changed since the review could not be worked out. Read the branch ${whereToRead(p)}` : '',
+      p.since_review?.solved?.length ? `A conflict with main was solved by hand: ${p.since_review.solved.join(', ')}.` : '',
+      p.since_review?.files ? `Changed since the review: ${p.since_review.files.join(', ')}. No reviewer read these changes.` : '',
+      p.reopened ? 'The last approval does not count for this merge.' : '',
       Array.isArray(p.config_changed) && p.config_changed.length
         ? `This change edits files that decide what the agents are told and may run, or that can start programs on your computer: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
       deps.length
         ? `This change edits dependency files: ${deps.join(', ')}. Read them ${whereToRead(p)}` : '',
       Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
+      p.tests_with ? `Checked with the acceptance tests of ${p.tests_with.task}, which were not on main yet.` : '',
+      Array.isArray(p.tests_outside) && p.tests_outside.length ? `The tests also change files outside tests/acceptance, which this merge does not bring: ${plainNames(p.tests_outside).join(', ')}` : '',
+      Array.isArray(p.test_setup) && p.test_setup.length ? `Changes files that steer the test run: ${plainNames(p.test_setup).join(', ')}` : '',
     ].filter(Boolean)
     if (parts.length) return parts.join(' ')
   }
@@ -110,7 +115,8 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {prompt && <PromptChange a={a} d={d} />}
-        {a.gate === 'merge' && a.payload?.config_diff && <SetupChange p={a.payload} />}
+        {a.gate === 'merge' && a.payload?.config_diff && <ShownChange p={a.payload} diff={a.payload.config_diff} cut={a.payload.config_cut} hidden={a.payload.config_hidden} />}
+        {a.gate === 'merge' && a.payload?.since_review?.diff && <ShownChange p={a.payload} title="Changes since the review" {...a.payload.since_review} />}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
         {!open && (
           <div className="row wrap">
@@ -201,14 +207,13 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   )
 }
 
-/** The changed lines of the project setup, as plain text: an agent wrote them. */
-function SetupChange({ p }: { p: any }) {
-  const cut: string[] = Array.isArray(p.config_cut) ? p.config_cut : []
-  const hidden: string[] = Array.isArray(p.config_hidden) ? p.config_hidden : []
+/** Changed lines of the project setup, or since the review, as plain text: an agent wrote them. */
+function ShownChange({ p, title, diff, cut = [], hidden = [] }: { p: any; title?: string; diff: string; cut?: string[]; hidden?: string[] }) {
   const where = whereToRead(p)
   return (
     <div className="promptchange">
-      <Diff text={String(p.config_diff)} />
+      {title && <p className="detail">{title}</p>}
+      <Diff text={String(diff)} />
       {cut.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Not all changed lines are shown: the change is too long for this card. Not shown in full: {cut.join(', ')}. Read the rest {where}</div>}
       {hidden.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Some lines are not shown because they can hold a key, a password, a login or a home folder. A line that is not shown can be a command. Files: {hidden.join(', ')}. Read these lines {where}</div>}
     </div>

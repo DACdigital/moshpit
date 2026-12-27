@@ -537,6 +537,47 @@ def test_the_automatic_merge_request_waits_for_the_key(build_api, monkeypatch):
     assert asked == [None]
 
 
+@pytest.mark.parametrize("breaks", ["before the checks", "during the checks"])
+def test_a_merge_request_that_runs_the_checks_first_waits_for_the_key_at_each_step(build_api, monkeypatch, breaks):
+    client, _ = build_api()
+    with client:
+        flow = client.app.state.flow
+        data = client.app.state.runs.data_dir
+        steps, waited = [], []
+
+        def step(name):
+            steps.append((name, flow.get_mgr().keys_problem()))
+
+        def request(c, pid, tid):
+            step("request")
+            if len(steps) == 1:
+                if breaks == "before the checks":
+                    write(data, "other: {push: oops}\n")
+                raise GateError(409, "CHECKS_REQUIRED", "the tests have not run on this commit")
+
+        async def checks_run(pid, tid, auto=False):
+            step("checks")
+            if breaks == "during the checks":
+                write(data, "other: {push: oops}\n")
+            return {"passed": True}
+
+        async def sleep(seconds):
+            waited.append(seconds)
+            write(data, "other: {push: {}}\n")
+
+        async def no_run_left(pid, tid):
+            return False
+
+        flow.get_mgr()._sleep = sleep
+        monkeypatch.setattr(flow, "request_merge", request)
+        monkeypatch.setattr(flow, "_unchecked", lambda c, pid, tid: True)
+        monkeypatch.setattr(flow, "run_checks", checks_run)
+        monkeypatch.setattr(flow, "_run_left", no_run_left)
+        client.portal.call(flow._auto_merge_request, "demo", "T-1")
+
+    assert steps == [("request", None), ("checks", None), ("request", None)] and len(waited) == 1
+
+
 def test_a_background_dispatch_pass_queues_what_it_cannot_start_yet(ready3):  # noqa: F811
     f = ready3
     mgr = f.c.app.state.runs
