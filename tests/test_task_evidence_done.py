@@ -27,6 +27,9 @@ def switch_on(f):
     run_git(f.repo, "commit", "-q", "-am", "ask builders for evidence")
 
 
+ASK = object()  # in a turn of `build`: ask the PO a blocking question
+
+
 def build(f, turns, files=None, before=()):
     """One task. Each entry of `turns` is what the builder sends as evidence in that call; the calls of one list
     happen in the same turn. `before` are messages the builder's model sends before its first call."""
@@ -49,7 +52,10 @@ def build(f, turns, files=None, before=()):
                 yield m
         if turns:
             for sent in turns.pop(0):
-                replies.append(await tools.done("implemented", [], None, sent))
+                if sent is ASK:
+                    await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal")
+                else:
+                    replies.append(await tools.done("implemented", [], None, sent))
         yield text_msg("turn over")
         yield result_msg()
 
@@ -176,3 +182,78 @@ def test_a_diff_that_cannot_be_read_refuses_nobody(flow):
     flow.ok(flow.post("/build/dispatch"))
     assert flow.until(lambda: replies, "answer")[0].startswith("ok.")
     assert flow.sql("SELECT 1 FROM run_event WHERE payload LIKE '%evidence_diff_not_read%'")
+
+
+def test_one_refusal_and_an_ended_turn_get_the_usual_reminder_and_no_gate(flow):
+    switch_on(flow)
+    flow.c.app.state.runs.idle_nudge = True  # the test server starts with nudges off
+    tid, _, _, prompts = build(flow, [[None], [{"scenarios": [NOT_RUN]}]])
+    flow.until(lambda: flow.task(tid)["status"] == "review", "review")
+    assert "without calling moshpit_done" in prompts[1] and flow.approvals("stuck") == []
+
+
+def test_an_ended_turn_does_not_count_as_a_refusal(flow):
+    switch_on(flow)
+    flow.c.app.state.runs.idle_nudge = True  # the test server starts with nudges off
+    tid, replies, _, _ = build(flow, [[], [None, None, {"scenarios": [NOT_RUN]}]])
+    flow.until(lambda: flow.task(tid)["status"] == "review", "review")
+    assert "End your turn" not in replies[1] and flow.approvals("stuck") == []
+
+
+def test_the_gate_waits_while_the_po_owes_the_run_an_answer(flow):
+    switch_on(flow)
+    build(flow, [[ASK, None, None, None]])
+    flow.until(lambda: flow.sql("SELECT 1 FROM agent WHERE step LIKE 'waiting for the PO%'"), "the turn ended")
+    assert flow.approvals("stuck") == []
+    flow.ok(flow.decide(flow.approvals("question")[0]["id"], "answer", answer="red"))
+    flow.until(lambda: flow.approvals("stuck"), "the gate, after the answer")
+
+
+def test_the_tool_names_the_three_results(flow):
+    switch_on(flow)
+    named = []
+
+    async def backend(client, text, tools):
+        if text.startswith("Task"):
+            schema = next(t for t in build_tools(tools, role_id="backend-dev") if t.name == "moshpit_done").input_schema
+            form = schema["properties"]["evidence"]["anyOf"][0]
+            named.append(form["properties"]["scenarios"]["items"]["properties"]["result"].get("enum"))
+
+    flow.script.on["backend-dev"] = backend
+    tid = flow.plan_and_approve_specs()[0]
+    flow.until(lambda: flow.task(tid)["status"] == "ready", "ready")
+    flow.ok(flow.post("/build/dispatch"))
+    assert flow.until(lambda: named, "the builder started")[0] == ["pass", "fail", "not_run"]
+
+
+def test_only_a_builder_on_a_task_is_asked(build_api):
+    client, f = build_api()  # with checks and the reviewer, who runs on the builder's task
+    offered = {}
+    with client:
+        switch_on(f)
+
+        async def behavior(client_, text):
+            tools = tools_of(client_)
+            done = next(t for t in build_tools(tools) if t.name == "moshpit_done")
+            offered[role_of(client_)] = "evidence" in done.input_schema["properties"]
+            if role_of(client_) == "reviewer":
+                yield init_msg()
+                await tools.review_report("approve", "ok", [])
+                yield result_msg()
+                return
+            async for m in f.script.behavior(client_, text):
+                yield m
+
+        async def backend(client_, text, tools):
+            if text.startswith("Task"):
+                commit_in(client_.options.cwd, {"add.py": GOOD_ADD})
+                await tools.done("implemented", [], None, {"scenarios": [NOT_RUN]})
+
+        f.script.on["backend-dev"] = backend
+        f.sdk.behavior = behavior
+        tid = f.plan_and_approve_specs()[0]
+        f.until(lambda: f.task(tid)["status"] == "ready", "ready")
+        f.ok(f.post("/build/dispatch"))
+        f.until(lambda: "reviewer" in offered, "the reviewer started", 60)
+    assert {role: offered[role] for role in ("planner", "backend-dev", "reviewer")} == {
+        "planner": False, "backend-dev": True, "reviewer": False}
