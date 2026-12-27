@@ -232,3 +232,11 @@ def test_a_delivery_while_the_planner_is_starting_does_not_drop_the_hold(running
 def test_a_blank_plan_more_work_note_holds_nothing(running):
     running.f.ok(running.f.post("/planning/start", {"note": "  \n "}), 201)
     assert not running.f.sql("SELECT 1 FROM held_step")
+
+
+def test_the_dispatcher_panel_says_a_note_holds_the_task_and_does_not_pick_it(running):
+    running.reject_b()
+    seen = running.f.get("/build/dispatcher").json()
+    assert next(w["reason"] for w in seen["waiting"] if w["task_id"] == running.ids["C"]) == \
+        "a note for its item waits for the planner"
+    assert (seen["next"] or {}).get("task_id") != running.ids["C"]

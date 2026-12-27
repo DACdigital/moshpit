@@ -1774,8 +1774,6 @@ class FlowService:
             held = plan.task_hold(c, pid, t)
             if held:  # a later milestone waits for a review gate item
                 raise GateError(409, "TASK_HELD", f"task {tid} waits for {', '.join(held)} to be done")
-            if t["item_id"] in stall.noted_items(c, pid):  # built now, it would be built without the note
-                raise GateError(409, "NOTE_WAITS", f"task {tid}: a note for its item waits for the planner")
             agent_id = agent_id or self.pick_agent(c, pid, t["role_id"] or DEFAULT_ROLE)
         try:
             return await self.get_mgr().start_run(pid, agent_id, tid, actor_id=self.actor)
