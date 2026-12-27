@@ -59,6 +59,7 @@ class _Run:
     actor: dict[str, str]
     auto_review: bool
     timeout: int
+    ask: Callable[[], None]  # raises forge.Stopped while a stop holds
 
 
 def step(conn: sqlite3.Connection, project: dict, tid: str, *, bus: EventBus, memory: Memory, take_main: Callable[[], dict | None],
@@ -79,7 +80,7 @@ def step(conn: sqlite3.Connection, project: dict, tid: str, *, bus: EventBus, me
         host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
                                        mode.config.data_dir)
         run = _Run(conn, bus, project, tid, host, memory, take_main,
-                   {"actor_type": actor_type, "actor_id": actor_id}, auto_review, timeout)
+                   {"actor_type": actor_type, "actor_id": actor_id}, auto_review, timeout, ask)
         task = tasks.get(conn, pid, tid)
         if task["forge_state"] == "merging" and (out := _ask_first(run, task)):
             return out
@@ -220,6 +221,7 @@ def _release(run: _Run, claim: dict, why: str, words: str = "") -> None:
 def _take_back(run: _Run, claim: dict, merge_commit: str) -> Step:
     """GitHub has the merge. The task is done once the project's main has it too."""
     conn, project, pid, tid = run.conn, run.project, run.project["id"], run.tid
+    run.ask()  # the merge call is out: a stop now leaves the claim, and a later step finishes
     took = run.take_main()
     if took and took["outcome"] == "held":
         return Step("held", "stopped")

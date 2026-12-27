@@ -231,6 +231,19 @@ def test_a_stop_while_the_merge_call_runs_leaves_the_claim_for_later(m):
     m.before["merge"] = stop
     assert m.step(later=120) == github_merge.Step("held", "stopped")
     assert dict(m.row()) == {"status": "review", "forge_state": "merging"} and len(m.merge_calls()) == 1
+    sql(m, "DELETE FROM stop_work")
+    assert m.step().outcome == "done" and len(m.merge_calls()) == 1
+
+
+def test_a_project_stop_that_the_way_back_sees_holds_the_step(m):
+    m.step()
+    m.merge_answer, m.merges_anyway = "gh: Bad gateway (HTTP 502)", True
+    m.step(later=120)
+    with m.app.flow.conn() as c:
+        got = github_merge.step(c, m.app.flow.project(c, "demo"), m.tid, bus=m.app.flow.bus, memory=github_merge.Memory(),
+                                runner=m, actor_type="human", actor_id="owner", auto_review=True,
+                                take_main=lambda: {"outcome": "held"})
+    assert got == github_merge.Step("held", "stopped") and m.row()["forge_state"] == "merging"
 
 
 def test_a_task_sent_back_while_the_merge_call_runs_is_not_done(m):
