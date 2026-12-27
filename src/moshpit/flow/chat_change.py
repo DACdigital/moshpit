@@ -1,0 +1,187 @@
+"""The change list of a chat card: what the lead asks to change in the roadmap and the brief. moshpit checks every id
+against the database and makes the card's lines from its own data, so a card cannot show another thing than what is
+there. The same check is meant to run again when a person accepts. No caller yet."""
+
+import difflib
+import sqlite3
+from pathlib import Path
+from typing import NoReturn
+
+from moshpit.flow import discovery, plan
+from moshpit.gates.errors import GateError
+from moshpit.privacy import scrub_paths
+from moshpit.safe_read import ReadError
+
+MAX_CHANGES = 30
+MAX_TITLE = 200
+MAX_WHAT = 500
+FIELDS = {"new": {"milestone", "title", "what", "after"}, "changed": {"item", "what"},
+          "moved": {"item", "milestone", "place"}, "cut": {"item"}}
+OPTIONAL = {"new": {"after"}, "moved": {"milestone"}}
+RUNNING = ("building", "review")
+
+
+def _bad(message: str) -> NoReturn:
+    raise GateError(422, "BAD_CHANGE", message)
+
+
+def _text(change: dict, key: str, limit: int) -> str:
+    value = change[key]
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        _bad(f"{change['kind']}: {key} must be a text of 1 to {limit} characters")
+    return scrub_paths(value.strip())
+
+
+def _shape(change: object) -> dict:
+    """One change with exactly the fields of its kind, the texts cleaned. Ids are checked against the roadmap later."""
+    if not isinstance(change, dict) or change.get("kind") not in tuple(FIELDS):
+        _bad(f"each change is an object with a kind: {', '.join(FIELDS)}")
+    kind = change["kind"]
+    given, fields = set(change) - {"kind"}, FIELDS[kind]
+    if given - fields or fields - OPTIONAL.get(kind, set()) - given:
+        _bad(f"{kind} takes {', '.join(sorted(fields))}")
+    out = dict(change)
+    for key in {"item", "milestone"} & given:
+        if not isinstance(change[key], str):
+            _bad(f"{kind}: {key} must be an id")
+    if "title" in fields:
+        out["title"] = " ".join(_text(change, "title", MAX_TITLE).split())
+    if "what" in fields:
+        out["what"] = _text(change, "what", MAX_WHAT)
+    if kind == "new":
+        out["after"] = change.get("after", [])
+        if not isinstance(out["after"], list) or not all(isinstance(x, str) for x in out["after"]):
+            _bad("new: after must be a list of item ids")
+    if kind == "moved" and type(change["place"]) is not int:
+        _bad("moved: place must be a number, 1 for the first")
+    return out
+
+
+def _count(n: int, what: str) -> str:
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
+def _cut_note(states: list[str]) -> str:
+    done = states.count("done")
+    open_ = len(states) - done - states.count("cancelled")
+    if not done and "stuck" not in states:
+        return "no work was started"
+    parts = [f"{_count(open_, 'open task')} {'is' if open_ == 1 else 'are'} cancelled"] if open_ else []
+    if done:
+        parts.append(f"{_count(done, 'done task')} {'stays' if done == 1 else 'stay'} in the code")
+    return ", ".join(parts)
+
+
+def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
+    """The card's lines by milestone, what stays untouched, and the work that goes on."""
+    road = plan.get_roadmap(conn, pid)["milestones"]
+    names = {m["id"]: m["name"] for m in road}
+    items = {i["id"]: (m["id"], i) for m in road for i in m["items"]}
+    closed = {m["id"] for m in road
+              if m["items"] and all(plan.item_done(conn, pid, i["id"]) for i in m["items"])}
+    order = {m["id"]: [i["id"] for i in m["items"]] for m in road}  # as the roadmap will stand, step by step
+    lines: dict[str, list[dict]] = {m: [] for m in order}
+    named: set[str] = set()
+    cut: set[str] = set()
+    changed: set[str] = set()
+
+    def open_milestone(mid: str) -> str:
+        if mid not in order:
+            _bad(f"there is no milestone {mid}")
+        if mid in closed:
+            raise GateError(409, "MILESTONE_CLOSED", f"milestone {mid} is finished: no card changes it")
+        return mid
+
+    # cuts first, then moves in the order given: the places of the moves count in what is left
+    for c in sorted(changes, key=lambda c: ("cut", "changed", "moved", "new").index(c["kind"])):
+        kind = c["kind"]
+        if kind == "new":
+            mid = open_milestone(c["milestone"])
+            if unknown := [x for x in c["after"] if x not in items or x in cut]:
+                _bad(f"new: after names {', '.join(unknown)}, which is not an item that stays")
+            lines[mid].append({"kind": kind, "item": None, "title": c["title"], "note": c["what"], "after": c["after"]})
+            continue
+        iid = c["item"]
+        if iid not in items:
+            _bad(f"there is no item {iid}")
+        if iid in named:
+            _bad(f"{iid} is named twice")
+        named.add(iid)
+        old, item = items[iid]
+        open_milestone(old)
+        states = [t["status"] for t in item["tasks"]]
+        if kind != "moved" and any(s in RUNNING for s in states):
+            raise GateError(409, "TASK_ACTIVE", f"item {iid} has work being built or reviewed: it cannot be changed or "
+                            "cut now")
+        mid = old
+        if kind == "cut":
+            if plan.item_done(conn, pid, iid):
+                raise GateError(409, "ITEM_DONE", f"item {iid} is done: it cannot be cut")
+            order[old].remove(iid)
+            cut.add(iid)
+            note = _cut_note(states)
+        elif kind == "changed":
+            changed.add(iid)
+            note = c["what"]
+        else:
+            mid = open_milestone(c.get("milestone", old))
+            was = [i["id"] for i in next(m for m in road if m["id"] == old)["items"]].index(iid) + 1
+            now = order[old].index(iid) + 1
+            order[old].remove(iid)
+            if not 1 <= c["place"] <= len(order[mid]) + 1:
+                _bad(f"moved: milestone {mid} has places 1 to {len(order[mid]) + 1}")
+            if mid == old and c["place"] == now:
+                _bad(f"moved: {iid} is at place {now} already")
+            order[mid].insert(c["place"] - 1, iid)
+            note = (f"from place {was} to place {c['place']}" if mid == old
+                    else f"from {old} to {mid}, place {c['place']}")
+        lines[mid].append({"kind": kind, "item": iid, "title": item["title"], "note": note})
+
+    for m in road:
+        for waiter, after in [(m["id"], m["after"]), *((i["id"], i["after"]) for i in m["items"])]:
+            if waiter not in cut | changed and (gone := [x for x in after if x in cut]):
+                _bad(f"{waiter} waits for {', '.join(gone)}: cut or change it too")
+    total = len(items) - len(cut) + sum(c["kind"] == "new" for c in changes)
+    if changes and not 1 <= total <= plan.MAX_ITEMS:
+        _bad(f"the roadmap keeps 1 to {plan.MAX_ITEMS} items")
+
+    rank = {"new": 0, "changed": 1, "moved": 2, "cut": 3}
+    shown = [{"id": mid, "name": names[mid], "lines": sorted(ls, key=lambda ln: rank[ln["kind"]])}
+             for mid, ls in lines.items() if ls]
+    touched = {m["id"] for m in shown} | {items[i][0] for i in named}
+    running = [t["id"] for _, item in items.values() for t in item["tasks"] if t["status"] in RUNNING]
+    return {"milestones": shown, "running": running,
+            "untouched": {"milestones": len(road) - len(touched), "items": len(items) - len(named)}}
+
+
+def _brief(project: dict, brief: dict) -> list[dict]:
+    """The new section texts next to the signed ones, with the lines that go and come."""
+    out, repo = [], Path(project["repo_path"])
+    for section, text in brief.items():
+        if section not in discovery.DOC_OF:
+            _bad(f"there is no section {section}; use one of {', '.join(discovery.DOC_OF)}")
+        if not isinstance(text, str) or not text.strip() or len(text) > discovery.MAX_SECTION_CHARS:
+            _bad(f"{section}: give a text of 1 to {discovery.MAX_SECTION_CHARS} characters")
+        doc = discovery.DOC_OF[section]
+        try:
+            was = discovery.read_sections(repo, doc).get(section, "")
+        except (OSError, ReadError, UnicodeDecodeError):
+            raise GateError(422, "DISCOVERY_FILE_UNREADABLE", f"{doc}.md cannot be read") from None
+        new = "\n".join(scrub_paths(text.strip()).splitlines())
+        diff = difflib.ndiff(*([ln.strip() for ln in t.splitlines() if ln.strip()] for t in (was, new)))
+        lines = [{"kind": "new" if d[0] == "+" else "out", "text": d[2:]} for d in diff if d[0] in "+-"]
+        if not lines:
+            _bad(f"{section}: the text does not change")
+        out.append({"section": section, "title": discovery.DOCS[doc][section][0], "was": was, "text": new,
+                    "lines": lines})
+    return out
+
+
+def card(conn: sqlite3.Connection, project: dict, changes: object, brief: object) -> dict:
+    """Check a change list and new brief texts and turn them into the content of a card."""
+    if not isinstance(changes, list) or not isinstance(brief, dict) or not (changes or brief):
+        _bad("give a list of changes, new brief texts ({section: text}), or both")
+    if len(changes) > MAX_CHANGES:
+        _bad(f"a card holds at most {MAX_CHANGES} changes; put the rest in a later one")
+    checked = [_shape(c) for c in changes]
+    return {"changes": checked, **_roadmap(conn, project["id"], checked), "brief": _brief(project, brief)}
