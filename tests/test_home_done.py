@@ -1,0 +1,120 @@
+"""The next-step answer of a project whose Build work is all done: what was built, what the lead decided and the
+command to try it."""
+
+import json
+
+import pytest
+
+from moshpit.events import EventBus
+from moshpit.flow import next_action, po
+from moshpit.gates import approvals, tasks
+from moshpit.sync import sync_project
+from moshpit.template import write_template
+from tests.command_store import set_command
+
+
+@pytest.fixture
+def pid(conn, repo):
+    write_template(repo, "Demo", "demo")
+    sync_project(conn, repo)
+    conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
+    set_command(conn, "test", "true")  # without one the card asks for it
+    conn.commit()
+    return "demo"
+
+
+def task(conn, title, status="done", pr=None):
+    tid = tasks.create_task(conn, "demo", title, actor_id="t")
+    conn.execute("UPDATE task SET status = ?, pr_number = ?, pr_url = ? WHERE id = ?",
+                 (status, pr, f"https://github.com/o/r/pull/{pr}" if pr else None, tid))
+    conn.commit()
+    return tid
+
+
+def decide(conn, repo, question, answer="yes", by="lead (autonomous)", **kw):
+    d = po.add(conn, {"id": "demo", "repo_path": str(repo)}, question, answer, by=by, **kw)
+    conn.commit()
+    return d["id"]
+
+
+def lead_signed(conn, phase, by="lead"):
+    n = conn.execute("SELECT COUNT(*) FROM approval").fetchone()[0] + 1
+    conn.execute("INSERT INTO approval (project_id, id, uid, gate, title, payload, configured_mode, mode, status,"
+                 " decider_kind, created_at) VALUES ('demo', ?, ?, 'phase', 'Sign', ?, 'lead', 'lead', 'approved', ?, ?)",
+                 (f"AP-{n}", f"u-{n}", json.dumps({"phase_id": phase}), by, "2026-01-01T00:00:00+00:00"))
+    conn.commit()
+
+
+def test_all_done_says_what_was_built(conn, pid):
+    one = task(conn, "Read the CSV file", pr=12)
+    two = task(conn, "Sum per category")
+    task(conn, "Dropped idea", status="cancelled")
+    out = next_action.compute(conn, pid)
+    act = out["action"]
+    assert (act["kind"], act["title"], act["detail"], act["do"]) == ("idle", "Built: 2 of 2 tasks are done", "", "plan_more")
+    assert out["done"]["tasks"] == [
+        {"id": one, "title": "Read the CSV file", "pr_number": 12, "pr_url": "https://github.com/o/r/pull/12"},
+        {"id": two, "title": "Sum per category", "pr_number": None, "pr_url": None}]
+    assert out["done"] | {"tasks": 0} == {"tasks": 0, "decisions": [], "signed": [], "try_it": None}
+
+
+def test_one_task_is_counted_in_the_singular(conn, pid):
+    task(conn, "Read the CSV file")
+    assert next_action.compute(conn, pid)["action"]["title"] == "Built: 1 of 1 task is done"
+
+
+@pytest.mark.parametrize("statuses", [[], ["cancelled"], ["done", "backlog"], ["done", "ready"]])
+def test_without_done_work_or_with_open_work_there_is_no_summary(conn, pid, statuses):
+    for s in statuses:
+        task(conn, "A task", status=s)
+    out = next_action.compute(conn, pid)
+    assert out.get("done") is None and not out["action"]["title"].startswith("Built")
+
+
+def test_an_open_question_comes_before_the_summary(conn, pid):
+    task(conn, "A task")
+    approvals.raise_gate(conn, EventBus(), pid, "question", "Which one?", payload={"question": "Which one?"})
+    conn.commit()
+    out = next_action.compute(conn, pid)
+    assert out.get("done") is None and out["action"]["kind"] == "answer"
+
+
+def test_only_what_the_lead_answered_and_still_holds_is_listed_newest_first(conn, pid, repo):
+    task(conn, "A task")
+    old = decide(conn, repo, "Old?")
+    decide(conn, repo, "Mine?", by="human")
+    decide(conn, repo, "Signing the design gate: notes and picks", asked_by="moshpit")
+    replaced = decide(conn, repo, "Replaced?")
+    decide(conn, repo, "Replaced?", by="human", replaces=replaced)
+    new = decide(conn, repo, "New?", answer="Read the file as UTF-8.")
+    got = next_action.compute(conn, pid)["done"]["decisions"]
+    assert got == [{"id": new, "question": "New?", "answer": "Read the file as UTF-8."},
+                   {"id": old, "question": "Old?", "answer": "yes"}]
+
+
+@pytest.mark.parametrize("signed,expected", [
+    ([("discovery", "lead"), ("design", "lead")], ["Discovery", "Design"]),
+    ([("discovery", "human"), ("design", "lead")], ["Design"]),
+    ([("discovery", "lead"), ("discovery", "human")], []),  # the newest signature counts
+])
+def test_the_phases_the_lead_signed_are_named(conn, pid, signed, expected):
+    task(conn, "A task")
+    for phase, by in signed:
+        lead_signed(conn, phase, by)
+    assert next_action.compute(conn, pid)["done"]["signed"] == expected
+
+
+@pytest.mark.parametrize("line,shown", [
+    ("python3 expenses.py 'my data.csv'", "python3 expenses.py 'my data.csv'"),
+    ("npm run dev -- --port {port}", None),  # the port would be a guess
+])
+def test_try_it_is_the_accepted_start_command_as_it_is(conn, pid, line, shown):
+    task(conn, "A task")
+    set_command(conn, "mobile_start", line)
+    assert next_action.compute(conn, pid)["done"]["try_it"] == shown
+
+
+def test_the_test_command_is_never_offered_to_try_it(conn, pid):
+    task(conn, "A task")
+    set_command(conn, "test", "pytest -q")
+    assert next_action.compute(conn, pid)["done"]["try_it"] is None
