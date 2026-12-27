@@ -2,6 +2,7 @@
 moshpit_done, and nothing may carry that text into a run with more."""
 
 import asyncio
+import json
 
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
@@ -61,7 +62,8 @@ def test_the_run_can_use_nothing_but_done(build, widened):
         hook = o.hooks["PreToolUse"][0].hooks[0]
         seen["options"] = (o.tools, o.allowed_tools, sorted(o.mcp_servers), o.strict_mcp_config, o.setting_sources,
                            o.skills, o.plugins, o.verbatim_prompts)
-        seen["memory"] = o.env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+        seen["memory"] = (o.env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"),
+                          json.loads(o.settings)["env"].get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"))
         seen["system"] = o.system_prompt["append"]
         for name, tool_input in [*REFUSED, (DONE, {})]:
             said = await hook({"tool_name": name, "tool_input": tool_input}, None, None)
@@ -70,7 +72,7 @@ def test_the_run_can_use_nothing_but_done(build, widened):
 
     ended(f, start(f, script))
     assert seen["options"] == ([], [DONE], ["moshpit"], True, [], None, [], True)
-    assert seen["memory"] == "1"
+    assert seen["memory"] == ("1", "1")
     assert "moshpit_done" in seen["system"] and "business analyst" not in seen["system"]  # no role or project text
     assert {name: seen[name] for name, _ in REFUSED} == {name: ("deny", PermissionResultDeny) for name, _ in REFUSED}
     assert seen[DONE] == (None, PermissionResultAllow)
