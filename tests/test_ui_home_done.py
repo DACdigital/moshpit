@@ -7,6 +7,7 @@ import pytest
 
 from moshpit import commands
 from moshpit.flow import po
+from moshpit.gates import tasks
 from tests.command_store import set_command
 from tests.test_stuck_review import _task
 from tests.test_ui_resume import DESKTOP, PHONE, browser  # noqa: F401  (browser is a fixture)
@@ -70,6 +71,8 @@ def test_what_was_built_and_the_newest_three_decisions(browser, served, viewport
     question = lead.get_by_role("button", expanded=True).get_by_text(LONG)
     assert question.evaluate("q => q.scrollWidth <= q.clientWidth")  # the whole question too: no ellipsis
     assert fits(page)
+    lead.get_by_role("button", expanded=True).click()  # a second press closes it
+    whole.wait_for(state="hidden")
     lead.get_by_role("button", name="Show all 5").click()
     lead.get_by_text("The lead also signed Discovery and Design for you.").wait_for()
     assert lead.get_by_role("button", name="D-").count() == 5
@@ -170,6 +173,7 @@ def test_a_finding_stays_outside_the_closed_line(browser, served):  # noqa: F811
     page = open_home(browser, base)
     page.locator("summary", has_text="Crew and settings").wait_for()
     page.get_by_role("region", name="Finding F-1").wait_for()
+    assert page.locator('[aria-label="Finding F-1"]').count() == 1  # not a second list behind the line
     close_page(page)
 
 
@@ -189,6 +193,70 @@ def test_a_paused_dispatcher_stays_outside_the_closed_line(browser, served):  # 
     close_page(page)
 
 
+def test_a_failed_commands_request_keeps_the_crew_and_settings(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    page = browser.new_page(viewport=DESKTOP)
+    page.route("**/commands", lambda route: route.fulfill(status=500, body="no"))
+    page.goto(f"{base}/#/p/demo")
+    page.get_by_role("alert").filter(has_text="Could not load the commands to review.").wait_for()
+    page.locator("summary", has_text="Crew and settings").click()
+    for name in ("Dispatcher", "Advisor"):
+        page.get_by_role("region", name=name).wait_for()
+    page.locator(".crewgrid").wait_for()
+    close_page(page)
+
+
+def test_a_refused_copy_is_said(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    set_command(e.conn, "mobile_start", "npm run dev")
+    page = open_home(browser, base)
+    box = page.get_by_role("region", name="Try it")
+    box.wait_for()
+    page.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(new Error('The copy was refused.')) }")
+    box.get_by_role("button", name="Copy").click()
+    box.get_by_role("alert").filter(has_text="The copy was refused.").wait_for()
+    assert box.get_by_role("button", name="Copy").is_visible()  # not "Copied"
+    close_page(page)
+
+
+def test_a_character_that_does_not_show_is_marked_in_the_command(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    set_command(e.conn, "mobile_start", "open 'a\u202egnp.exe'")
+    set_command(e.conn, "setup", "npm ci")
+    page = open_home(browser, base)
+    code = page.get_by_role("region", name="Try it").locator("code")
+    code.wait_for()
+    assert code.inner_text() == "npm ci\nopen 'a[U+202E]gnp.exe'"  # still two lines
+    close_page(page)
+
+
+def test_the_closed_line_is_closed_again_on_another_project(browser, served):  # noqa: F811
+    base, e, _app = served  # noqa: F811
+    finish(e)
+    e.conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at, current_phase)"
+                   " SELECT 'other', 'u-other', 'Other', repo_path || '-other', created_at, 'build'"
+                   " FROM project WHERE id = 'demo'")
+    tid = tasks.create_task(e.conn, "other", "Another thing", actor_id="t")
+    e.conn.execute("UPDATE task SET status = 'done' WHERE project_id = 'other' AND id = ?", (tid,))
+    set_command(e.conn, "test", "true", pid="other")  # commits
+    page = open_home(browser, base)
+    page.goto(f"{base}/#/p/other")
+    line = page.locator("summary", has_text="Crew and settings")
+    line.wait_for()
+    page.goto(f"{base}/#/p/demo")
+    page.get_by_role("region", name="What was built").get_by_text("Read the CSV file").wait_for()
+    line.click()
+    page.locator(".crewgrid").wait_for()
+    page.goto(f"{base}/#/p/other")
+    page.get_by_role("region", name="What was built").get_by_text("Another thing").wait_for()
+    line.wait_for()
+    assert page.locator("details.fold").get_attribute("open") is None
+    close_page(page)
+
+
 def test_while_work_is_open_the_crew_is_on_the_page_as_before(browser, served):  # noqa: F811
     base, e, _app = served  # noqa: F811
     finish(e)
@@ -197,6 +265,20 @@ def test_while_work_is_open_the_crew_is_on_the_page_as_before(browser, served): 
     for part in parts(page):
         part.wait_for()
     assert not page.locator("summary", has_text="Crew and settings").is_visible()
+    close_page(page)
+
+
+def test_while_work_is_open_a_paused_dispatcher_keeps_its_place(browser, served):  # noqa: F811
+    base, e, app = served  # noqa: F811
+    finish(e)
+    _task(e.conn, "stuck")
+    app.state.flow.dispatcher.pause("demo", "operator", "lunch")
+    page = open_home(browser, base)
+    card = page.get_by_role("region", name="Dispatcher")
+    card.get_by_text("Paused by operator: lunch").wait_for()
+    advisor = page.get_by_role("region", name="Advisor")
+    advisor.wait_for()
+    assert card.bounding_box()["y"] < advisor.bounding_box()["y"]
     close_page(page)
 
 
