@@ -14,12 +14,10 @@ from tests.ui_demo import DEMO_ID
 from tests.ui_routes import close_page
 
 
-def change(tmp_path, section, text):
-    """Another writer changes a section, as an agent does while the gate is open."""
-    conn = db.connect(tmp_path / "m.db")
-    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (DEMO_ID,)).fetchone())
-    discovery.update_section(conn, None, project, section, text, None, actor_type="human", actor_id="t")
-    conn.close()
+def change(page, base_url, section, text):
+    """Another writer changes a section while the gate is open. Through the server, so the page hears of it."""
+    url = f"{base_url}/v1/projects/{DEMO_ID}/discovery/sections/{section}"
+    assert page.request.put(url, data={"text": text}).ok
 
 
 def add_estimate(tmp_path):
@@ -69,7 +67,7 @@ def test_read_and_sign_on_a_phone(browser, base_url, tmp_path):  # noqa: F811
         approve = page.get_by_role("button", name="Approve")
         approve.wait_for()
 
-        change(tmp_path, "scope", "Card payments too.")
+        change(page, base_url, "scope", "Card payments too.")
         page.get_by_text("Card payments too.").wait_for()  # the page loads the new text by itself
         approve.click()
         page.get_by_text("The text changed since you opened it. Read it again.").wait_for()
@@ -86,7 +84,7 @@ def test_a_changed_tab_is_opened_again_before_the_next_try(browser, base_url, tm
     page = open_and_raise(browser, base_url)
     try:
         show(page, "Architecture", "Brief")
-        change(tmp_path, "risks", "A new risk.")
+        change(page, base_url, "risks", "A new risk.")
         page.get_by_role("button", name="Approve").click()
         page.get_by_text("The text changed since you opened it. Read it again.").wait_for()
         assert page.get_by_role("button", name="Open Architecture first").is_disabled()
