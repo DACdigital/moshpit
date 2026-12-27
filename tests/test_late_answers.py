@@ -647,6 +647,8 @@ def test_a_lead_that_is_ending_does_not_count_as_told(build):
     try:
         replace_answer(f, "medium")
         f.until(lambda: rows(f, DUE), "kept for the next lead")
+    finally:
+        lv.exit_reason = None
 
 
 def test_a_replacement_from_an_outside_agent_is_not_marked_as_the_persons(build):
