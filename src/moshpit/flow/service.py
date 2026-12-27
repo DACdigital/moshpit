@@ -35,7 +35,7 @@ from moshpit.gates import approvals, tasks
 from moshpit.gates.engine import load_policy
 from moshpit.gates.errors import GateError, StepFailed
 from moshpit.integrations import config as integrations_config, forge, review_post, task_push
-from moshpit.runs.manager import RunError, done_only_runs
+from moshpit.runs.manager import RunError
 from moshpit.workers import connectors
 from moshpit.safe_read import ReadError, read_text_safe
 
@@ -751,8 +751,7 @@ class FlowService:
             " AND (a.role_id IN ('analyst', 'architect') OR (r.id IS NULL AND e.kind = 'system'))"
             " ORDER BY e.rowid", (pid,)).fetchall()
         held |= self._held_refs()
-        notes = done_only_runs(c, pid)  # they use the analyst's seat and are no part of the chat
-        events = [(r, json.loads(r["payload"])) for r in rows if r["run_id"] not in notes]
+        events = [(r, json.loads(r["payload"])) for r in rows]
         taken = {ref for _, d in events if d.get("event") == "chat_delivered" for ref in d["chat"]}
         resent: dict[str, set[str]] = {}  # chat item id -> the roles a later "send again" carried it to
         for _, d in events:
