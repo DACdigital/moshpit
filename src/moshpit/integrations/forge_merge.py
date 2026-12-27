@@ -1,0 +1,133 @@
+"""What moshpit reads on GitHub before it merges a pull request, and the merge call itself.
+
+Every call raises forge.ForgeError when the answer is not whole or not understood: the caller never gets a shorter
+list, or a guessed value, in its place."""
+
+import json
+import re
+from dataclasses import dataclass
+
+from moshpit.integrations import forge
+
+# Outcomes of one check. Anything not listed below is "unknown".
+_STATUS = {"success": "ok", "pending": "running", "failure": "failed", "error": "failed"}
+_RESULT = {"success": "ok", "skipped": "ok", "neutral": "ok", "failure": "failed", "cancelled": "failed",
+           "timed_out": "failed", "action_required": "failed", "startup_failure": "failed"}
+_NOT_DONE = {"queued", "in_progress", "waiting", "requested", "pending"}
+
+
+@dataclass(frozen=True)
+class Pull:
+    state: str  # "open" or "closed"
+    draft: bool
+    merged: bool
+    base: str
+    head: str
+    merge_commit: str | None  # set only when merged
+
+
+@dataclass(frozen=True)
+class Review:
+    id: int
+    commit: str | None
+    state: str
+    body: str
+
+
+@dataclass(frozen=True)
+class Checks:
+    entries: list[tuple[str, str]]  # (name, "ok" | "running" | "failed" | "unknown"): statuses and check runs
+    suites_running: bool | None  # a check suite with runs is not done; None: the token may not read suites
+
+
+def _need(ok: bool, what: str) -> None:
+    if not ok:
+        raise forge.ForgeError(f"GitHub's answer about {what} is not complete")
+
+
+def _sha(value) -> bool:
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) is not None
+
+
+def _number(n) -> int:
+    if type(n) is not int or n <= 0:
+        raise forge.ForgeError("no pull request number")
+    return n
+
+
+def _commit(sha) -> str:
+    if not _sha(sha):
+        raise forge.ForgeError("no full commit id")
+    return sha
+
+
+class GitHubMerge(forge.GitHubPulls):
+    def _pages(self, endpoint: str) -> list:
+        pages = self._gh("api", f"repos/{self.repo}/{endpoint}?per_page=100", "--paginate", "--slurp")
+        _need(isinstance(pages, list) and bool(pages), "a list")
+        return pages
+
+    def _all(self, endpoint: str, key: str) -> list[dict]:
+        """Every item of a list that says how long it is."""
+        items, total = [], 0
+        for page in self._pages(endpoint):
+            _need(isinstance(page, dict) and isinstance(page.get(key), list)
+                  and type(page.get("total_count")) is int, "a list")
+            items += page[key]
+            total = max(total, page["total_count"])
+        _need(len(items) >= total and all(isinstance(x, dict) for x in items), "a list")
+        return items
+
+    def pull(self, number: int) -> Pull:
+        got = self._gh("api", f"repos/{self.repo}/pulls/{_number(number)}")
+        what = "the pull request"
+        _need(isinstance(got, dict) and isinstance(got.get("head"), dict) and isinstance(got.get("base"), dict), what)
+        state, draft, merged = got.get("state"), got.get("draft"), got.get("merged")
+        head, base = got["head"].get("sha"), got["base"].get("ref")
+        _need(state in ("open", "closed") and type(draft) is bool and type(merged) is bool, what)
+        _need(_sha(head) and isinstance(base, str) and bool(base), what)
+        commit = got.get("merge_commit_sha") if merged else None  # before the merge it names a trial commit
+        _need(not merged or _sha(commit), what)
+        return Pull(state, draft, merged, base, head, commit)
+
+    def reviews(self, number: int) -> list[Review]:
+        out = []
+        for page in self._pages(f"pulls/{_number(number)}/reviews"):
+            _need(isinstance(page, list), "the reviews")
+            for r in page:
+                _need(isinstance(r, dict) and type(r.get("id")) is int and isinstance(r.get("state"), str),
+                      "the reviews")
+                out.append(Review(r["id"], r.get("commit_id"), r["state"], r.get("body") or ""))
+        return out
+
+    def checks(self, sha: str) -> Checks:
+        at = f"commits/{_commit(sha)}"
+        entries = []
+        for s in self._all(f"{at}/status", "statuses"):
+            _need(isinstance(s.get("context"), str) and isinstance(s.get("state"), str), "a status")
+            entries.append((s["context"], _STATUS.get(s["state"], "unknown")))
+        for r in self._all(f"{at}/check-runs", "check_runs"):
+            _need(isinstance(r.get("name"), str) and isinstance(r.get("status"), str), "a check")
+            if r["status"] == "completed":
+                outcome = _RESULT.get(r.get("conclusion") or "", "unknown")
+            else:
+                outcome = "running" if r["status"] in _NOT_DONE else "unknown"
+            entries.append((r["name"], outcome))
+        return Checks(entries, self._suites_running(at))
+
+    def _suites_running(self, at: str) -> bool | None:
+        try:
+            suites = self._all(f"{at}/check-suites", "check_suites")
+        except forge.ForgeError as e:
+            if e.status in (403, 404) and "rate limit" not in str(e).lower():  # a limit passes; wait for it
+                return None
+            raise
+        _need(all(type(s.get("latest_check_runs_count")) is int for s in suites), "a check suite")
+        return any(s["latest_check_runs_count"] > 0 and s.get("status") != "completed" for s in suites)
+
+    def merge(self, number: int, sha: str) -> str:
+        """Merge the pull request as a merge commit, only while its head is `sha`. Returns the merge commit."""
+        got = self._gh("api", f"repos/{self.repo}/pulls/{_number(number)}/merge", "--method", "PUT", "--input", "-",
+                       stdin=json.dumps({"sha": _commit(sha), "merge_method": "merge"}))
+        _need(isinstance(got, dict) and got.get("merged") is True and _sha(got.get("sha")), "the merge")
+        return got["sha"]
