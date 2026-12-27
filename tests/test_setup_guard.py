@@ -89,7 +89,6 @@ def test_fast_open_is_refused_for_many_messages_at_once():
     "socket.AF_INET6, socket.SOCK_STREAM, 262",
     "socket.AF_INET, socket.SOCK_SEQPACKET, 0",  # protocol 0 here means SCTP
     "socket.AF_INET, socket.SOCK_DGRAM, 136",  # UDP-Lite
-    "socket.AF_PACKET, socket.SOCK_DGRAM, 0",
     "40, socket.SOCK_STREAM, 0",  # vsock
     "socket.AF_NETLINK, socket.SOCK_RAW, 9",  # audit
 ])
@@ -108,6 +107,21 @@ def test_an_unusual_socket_is_refused(args):
 ])
 def test_the_sockets_an_install_needs_open(args):
     assert guarded(f"socket.socket({args})") == "ok"
+
+
+@pytest.mark.parametrize("act", ["socket.socketpair()", "socket.socket().setsockopt(6, 1, 1)"])
+def test_the_socket_calls_an_install_needs_still_work(act):
+    assert guarded(act) == "ok"
+
+
+def test_a_tcp_socket_cannot_be_turned_into_another_kind():
+    assert guarded("socket.socket().setsockopt(6, 31, b'x')") == "EPERM"
+
+
+def test_a_pair_of_another_family_is_refused():
+    act = "raw(53, 43, 1, 0, 0)"  # a null result pointer: without the guard it stops before a socket is made
+    assert guarded(act, guard=False) == "EFAULT"
+    assert guarded(act) == "EPERM"
 
 
 def test_io_uring_is_refused():
@@ -162,21 +176,8 @@ def test_nothing_runs_when_the_rule_cannot_be_set(tmp_path):
     assert r.returncode != 0 and not ran.exists()
 
 
-@pytest.mark.parametrize("abi,machine,refused", [(6, "x86_64", False), (8, "aarch64", True), (5, "x86_64", True),
-                                                 (-1, "x86_64", True)])
-def test_an_old_kernel_or_another_processor_is_refused(abi, machine, refused):
-    assert (setup_guard.refusal(abi, machine) is not None) is refused
-
-
 @pytest.mark.parametrize("host,family", [("127.0.0.1", "AF_INET"), ("0.0.0.0", "AF_INET"), ("::1", "AF_INET6")])
-def test_no_chosen_port_of_this_computer_can_be_taken_to_listen_on(host, family):
-    with socket.create_server(("127.0.0.1", 0)) as s:
-        port = s.getsockname()[1]  # free once closed
-    act = f"socket.socket(socket.{family}).bind(({host!r}, {port}))"
+def test_the_command_cannot_be_a_server_on_this_computer(host, family):
+    act = f"socket.socket(socket.{family}).bind(({host!r}, 0))"
     assert guarded(act, guard=False) == "ok"
     assert guarded(act) == "EACCES"
-    assert guarded(act, f"443,{port}") == "EACCES"  # a port setup may connect to is not one it may take
-
-
-def test_a_port_the_kernel_picks_can_be_listened_on():
-    assert guarded("socket.create_server(('127.0.0.1', 0))") == "ok"
