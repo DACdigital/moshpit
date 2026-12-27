@@ -32,7 +32,7 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git,
         for args in (("reset", "-q", "--hard", commit), ("clean", "-qffd"), ("clean", "-qffdx", *ignored)):
             r = git(*args, cwd=tree)
             if r.returncode != 0:
-                raise _Tree(r.stdout + r.stderr)
+                raise _Tree
         return acceptance.run(project, spec, tree, data_dir, task_id=task_id, commit=commit,
                               timeout=max(0, int(min(timeout, deadline - time.monotonic()))))
 
@@ -88,8 +88,8 @@ def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git,
                 out["broke"].append({"item": item, "scenarios": broke})
             if red or not failed and before[""] != "pass":
                 out["red"].append({"item": item, "scenarios": red})
-    except _Tree as e:
-        return {"error": str(e)}
+    except _Tree:
+        return {"error": "git could not put the check's tree back to the commit under test"}
     return out
 
 
