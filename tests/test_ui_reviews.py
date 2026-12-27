@@ -145,8 +145,13 @@ def test_a_refused_start_says_why_and_shows_the_running_review(page, server):
             route.continue_()
 
     page.route("**/appraisals", listed)
+    page.route("**/events*", lambda route: route.abort())  # no event makes the page read again
+    read = []
+    page.on("response", lambda r: read.append(r) if r.url.endswith("/appraisals") else None)
     page.goto(f"{url}/reviews")
     page.locator("text=No review yet").wait_for()
+    while len(read) < 2:  # the page reads once more shortly after it opens
+        page.wait_for_event("response")
     page.get_by_role("button", name="Start review").click()
     page.get_by_role("alert").filter(has_text="a review is running: of the whole crew").wait_for()
     page.get_by_role("button", name="A review is running: the whole crew").wait_for()
