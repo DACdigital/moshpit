@@ -5,12 +5,13 @@ import asyncio
 import json
 
 import pytest
-from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ResultMessage
 from mcp.types import CallToolRequestParams
 
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.workers.mcp import build_server, build_tools, tool_names
+from tests.fakes import init_msg, text_msg, tool_msg, tool_result_msg
 from tests.test_appraisal_writer import OTHER_TOOLS
 from tests.test_worker_mcp import Recorder
 
@@ -146,6 +147,61 @@ def test_it_is_not_the_analyst_of_discovery(build):
     with flow(f).conn() as c:  # what the run said is not part of the chat
         items = flow(f).chat(c, "demo")["items"]
     assert [i for i in items if i["run_id"] == run_id] == []
+
+
+def held(f, marker):
+    """The tables that hold `marker` in any row."""
+    with flow(f).conn() as c:
+        tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return [t for t in tables for row in c.execute(f'SELECT * FROM "{t}"') if marker in str(tuple(row))]
+
+
+@pytest.mark.parametrize("ending", ["a turn that ends well", "a turn that fails", "a worker that crashes"])
+def test_nothing_the_model_quotes_is_kept(build, caplog, ending):
+    f = build
+    quote = "QUOTED-SESSION-LINE"
+
+    async def behaviour(client, text):
+        yield init_msg()
+        yield text_msg(f"it said {quote}")
+        for n, name in enumerate(("Bash", f"Tool-{quote}", DONE)):
+            yield tool_msg(name, {"command": quote, "summary": quote}, id=f"t{n}")
+            yield tool_result_msg(id=f"t{n}", content=f"refused {quote}", is_error=True)
+        if ending == "a worker that crashes":
+            raise RuntimeError(f"broke on {quote}")
+        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, num_turns=1, session_id="s",
+                            is_error=ending == "a turn that fails", result=quote, total_cost_usd=0.1,
+                            usage={"input_tokens": 1, "output_tokens": 1})
+
+    with flow(f).conn() as c:
+        agent = flow(f).pick_agent(c, "demo", "analyst")
+    f.sdk.behavior = behaviour
+
+    async def go():
+        return await flow(f).get_mgr().start_phase_run("demo", agent, TEXT, done_only=True)
+
+    run_id = f.c.portal.call(go)["id"]
+    f.until(lambda: not flow(f).get_mgr().pending("demo", run_id), "the run ended")
+    assert held(f, quote) == [] and quote not in caplog.text
+
+
+def test_a_note_with_a_key_is_not_kept_and_a_clean_one_is(build):
+    f = build
+    key = "AKIA" + "ABCDEFGHIJKLMNOP"  # an invented key shape
+    said = []
+
+    async def script(client, text, run_tools):
+        note = said.pop()
+        await run_tools.done(note, [])
+
+    for note in (f"the key is {key}", "A-CLEAN-NOTE"):
+        said.append(note)
+        ended(f, start(f, script))
+    assert held(f, key) == []
+    with flow(f).conn() as c:
+        done = [json.loads(r[0]) for r in c.execute(
+            "SELECT payload FROM run_event WHERE kind = 'system' AND json_extract(payload, '$.event') = 'done'")]
+    assert [(d.get("summary"), d.get("refused")) for d in done[-2:]] == [(None, True), ("A-CLEAN-NOTE", None)]
 
 
 def test_the_text_is_not_kept_by_moshpit(build):
