@@ -110,14 +110,13 @@ def _has_main(repo: Path) -> bool:
 
 
 def check_committed(repo: Path, main_branch: str) -> None:
-    """Raise unless the main branch holds .moshpit/project.yaml. CommitFailed when the checked out commit lacks it too:
-    a commit that failed leaves it so."""
-    if _holds(repo, f"refs/heads/{main_branch}", ".moshpit/project.yaml"):
-        return
+    """Raise unless the checked out commit and the main branch both hold .moshpit/project.yaml. CommitFailed when the
+    checked out commit lacks it: a commit that failed leaves it so."""
     if not _in_head(repo, ".moshpit/project.yaml"):
         raise CommitFailed(_waiting_gitignore(repo))
-    raise TemplateError(f".moshpit/project.yaml is not committed on {main_branch}, the main branch; commit it there, "
-                        f"for example by merging this branch into {main_branch}, then try again")
+    if not _holds(repo, f"refs/heads/{main_branch}", ".moshpit/project.yaml"):
+        raise TemplateError(f".moshpit/project.yaml is not committed on {main_branch}, the main branch; commit it "
+                            f"there, for example by merging this branch into {main_branch}, then try again")
 
 
 def _in_head(repo: Path, path: str) -> bool:
