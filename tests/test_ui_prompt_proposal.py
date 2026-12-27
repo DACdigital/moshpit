@@ -152,6 +152,7 @@ def test_gates_screen_text(site, page):  # noqa: F811
 
     page.goto(f"{site.url}/#/p/demo/gates")
     row = page.locator("tr", has_text="New role")
-    expect(row).to_contain_text("Automatic also applies the lead's prompt changes for other agents, with nobody looking first.")
+    expect(row).to_contain_text("Automatic also applies the lead's prompt changes for other agents, and new and changed "
+                                "roles that get no more tools or budget, with nobody looking first.")
     expect(page.get_by_text("nobody looking first")).to_have_count(1)  # on this gate only
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

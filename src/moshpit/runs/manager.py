@@ -4192,5 +4192,10 @@ class _Tools:
             raise PermissionError("only the lead agent's own session can do this")
 
     async def propose_role(self, role: dict) -> str:
-        d = await self.m._ask_gate(self.lv, "role", {"role": role})
-        return "approved" if d.allow else f"rejected: {d.message or 'no reason given'}"
+        self._lead_only()
+        lv = self.lv
+        a = await asyncio.to_thread(self._flow().propose_role, lv.project_id, lv.agent_id, lv.run_id, role)  # git
+        if a["status"] == "approved":
+            return f"{a['id']}: saved. An agent can be created with this role now."
+        return (f"{a['id']} waits for the {a['mode']}. Nothing has changed yet. Go on with your work; the decision comes "
+                "as a message.")
