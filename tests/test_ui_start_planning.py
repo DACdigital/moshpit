@@ -12,6 +12,7 @@ import pytest
 from tests.command_store import set_command
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
+from tests.test_stuck_review import _task
 from tests.test_ui_resume import DESKTOP, DIST, PHONE, browser  # noqa: F401  (browser is a fixture)
 from tests.ui_routes import close_page, pump
 from tests.waiting import until
@@ -72,12 +73,73 @@ def test_start_planning_starts_the_planner_from_the_home_page(browser, base, vie
     held = []
     page.route("**/planning/start", held.append)
     button = move(page).get_by_role("button", name="Start planning")
+    button.wait_for()
+    assert move(page).get_by_role("textbox").count() == 0  # the first plan is made from the brief: nothing to ask
     button.click()
     until(lambda: held, "the start was asked", pump=pump(page))
     assert button.is_disabled()
     held[0].continue_()
     move(page).get_by_text("1 agent is on it").wait_for()
     assert button.count() == 0
+    close_page(page)
+
+
+ASKED = "What do you want planned?"
+
+
+@pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_plan_more_work_asks_what_is_wanted_and_gives_it_to_the_planner(browser, served, viewport):  # noqa: F811
+    base, e, _app = served
+    _task(e.conn, "done")  # a finished plan: home says "All quiet"
+    e.conn.commit()
+    prompts = []
+
+    async def planner(client, text):
+        prompts.append(text)
+        yield init_msg()
+        await asyncio.Event().wait()
+
+    e.sdk.behavior = planner
+    page = open_home(browser, base, viewport)
+    box = move(page).get_by_role("textbox", name=ASKED)
+    button = move(page).get_by_role("button", name="Plan more work")
+    box.wait_for()
+    title = move(page).get_by_role("heading").bounding_box()
+    assert title["x"] - move(page).bounding_box()["x"] < 120  # the button does not widen the icon's column
+    assert button.is_disabled()
+    box.fill("   ")
+    assert button.is_disabled()
+    box.fill("Add CSV export to the report page")
+    button.click()
+    until(lambda: prompts, "the planner got its prompt", pump=pump(page))
+    assert "Add CSV export to the report page" in prompts[0]
+    move(page).get_by_text("1 agent is on it").wait_for()
+    close_page(page)
+
+
+def test_a_refused_plan_of_more_work_keeps_what_was_typed(browser, base):  # noqa: F811
+    page = open_home(browser, base)
+    page.route("**/planning/start", lambda r: r.fulfill(
+        status=409, content_type="application/json",
+        body=json.dumps({"error": {"code": "NO_PLANNER", "message": "no planner can start now"}})))
+    next_with(page, "plan_more")
+    box = move(page).get_by_role("textbox", name=ASKED)
+    box.fill("Add CSV export")
+    move(page).get_by_role("button", name="Do it").click()
+    move(page).get_by_text("no planner can start now").wait_for()
+    assert box.input_value() == "Add CSV export"
+    close_page(page)
+
+
+def test_the_box_takes_no_more_than_the_server_does_and_is_empty_after_a_start(browser, base):  # noqa: F811
+    page = open_home(browser, base)
+    page.route("**/planning/start", lambda r: r.fulfill(status=201, json={}))
+    next_with(page, "plan_more")  # the card stays, so the box is still there after the start
+    box = move(page).get_by_role("textbox", name=ASKED)
+    box.fill("x" * 8001)
+    assert len(box.input_value()) == 8000
+    move(page).get_by_role("button", name="Do it").click()
+    until(lambda: box.input_value() == "", "the box was emptied", pump=pump(page))
     close_page(page)
 
 
