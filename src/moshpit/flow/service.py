@@ -236,7 +236,7 @@ class FlowService:
         self.stall_passes = 0  # how many stalled passes ran: server start and the end of the last live run
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
-        self.merge_on_github = False  # MOSH-390: not finished, so off
+        self.merge_on_github = False  # merging by the pull request is not finished, so off
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict, str], forge.Forge | None] = self._default_forge_for
         self.pr_runner = forge.default_runner  # runs `gh` and `glab`; tests inject a fake
