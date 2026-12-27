@@ -435,13 +435,16 @@ def _held(repo: Path, rel: str) -> bytes | None:
 
 
 def _commit_version(repo: Path, version: int, message: str, old: dict[str, bytes | None],
-                    wrote: dict[str, bytes | None]) -> str | None:
+                    wrote: dict[str, bytes | None], listing: str | None = None) -> str | None:
     """Commit the version folder. When that fails, each file in `wrote` comes back as `old` holds it (a new one is
-    removed); a file somebody changed since it was written is left as it is."""
+    removed); a file somebody changed since it was written is left as it is. When that file is `listing`, all are
+    left: the list may still name them."""
     with REPO_LOCK:
         try:
             return commit_paths(repo, [f".moshpit/design/v{version}"], message)
         except Exception:
+            if listing and _held(repo, listing) != wrote[listing]:
+                raise
             for rel, data in wrote.items():
                 if _held(repo, rel) == data:
                     restore_file(repo, rel, old[rel])  # never raises
@@ -501,7 +504,7 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
         raise unsafe from None
     conn.commit()
     wrote = {page: html.encode(), listing: data, **{rel: _held(repo, rel) for rel in pictures}}
-    commit = _commit_version(repo, version, f"Design v{version}: {screen}", old, wrote)
+    commit = _commit_version(repo, version, f"Design v{version}: {screen}", old, wrote, listing)
     audit.record(conn, pid, "wrote mockup", "design", f"v{version}/{screen}",
                  {"rendered": warning is None, "commit": commit}, actor_type=actor_type, actor_id=actor_id)
     conn.commit()
