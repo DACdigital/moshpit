@@ -793,6 +793,8 @@ class RunManager:
                 task = self._make_worktree(c, project, task, actor_id)
             before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
+            if self.flow is not None:
+                self.flow.builder_starts(c, project, task_id)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
             c.execute("UPDATE agent SET task_id = ? WHERE project_id = ? AND id = ?", (task_id, project_id, agent_id))
             if task["status"] != "review" or role["id"] != "reviewer":  # a review leaves the task with its builder, who gets it back
