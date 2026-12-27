@@ -1,4 +1,4 @@
-"""The routes of the reviews of the crew: a person starts one, lists them and reads one.
+"""The routes of the reviews of the crew: a person starts one, lists them, reads one and decides its proposals.
 
 moshpit counts first. With too few done tasks no run starts. One review runs in a project at a time: there is one
 writer, and a crew review and an agent's review would read the same work.
@@ -10,10 +10,12 @@ import sqlite3
 from typing import Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from moshpit import appraisal_crew, appraisal_numbers, appraisal_report, appraisal_store, appraisal_writer, audit, db
-from moshpit import run_time, stops, time_api
+from moshpit import appraisal_crew, appraisal_decide, appraisal_numbers, appraisal_report, appraisal_store
+from moshpit import appraisal_writer, audit, db, run_time, stops, time_api
+from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunManager
 
@@ -36,6 +38,11 @@ Conn = Depends(_conn)
 class Start(BaseModel):
     subject: str  # "crew" or an agent id
     period: Literal["7d", "30d", "since", "all"]
+
+
+class Decide(BaseModel):
+    action: Literal["accept", "reject"]
+    text: str | None = None  # the person's change of the proposed text
 
 
 def _settle(c: sqlite3.Connection, mgr: RunManager, pid: str) -> None:
@@ -71,7 +78,9 @@ def _since(c: sqlite3.Connection, pid: str, subject: str, period: str, now: int)
 
 def _refuse_second(c: sqlite3.Connection, pid: str) -> None:
     if rows := appraisal_store.running(c, pid):
-        raise GateError(409, "REVIEW_RUNNING", f"review {rows[0]['id']} is being written; wait for it")
+        row = rows[0]
+        who = "the whole crew" if row["subject"] == "crew" else f"agent {row['subject']}"
+        raise GateError(409, "REVIEW_RUNNING", f"a review is running: of {who} ({row['id']}); wait for it or stop its run")
 
 
 @router.post("", status_code=201, dependencies=[Depends(stops.person_request)])  # a person starts the writer
@@ -96,7 +105,8 @@ async def start(pid: str, body: Start, request: Request, c: sqlite3.Connection =
     _refuse_second(c, pid)
     entries = [{**e, "text": appraisal_report.excerpt(e["text"])} for e in handed.evidence.values()]
     aid = appraisal_store.add(c, *row, "running", actor, numbers,
-                              {"entries": entries, "agents": sorted(handed.agents)})
+                              {"entries": entries, "agents": sorted(handed.agents),
+                               **appraisal_decide.at_start(c, pid, handed.agents)})
     audit.record(c, pid, "asked for a review", "appraisal", aid, {"subject": body.subject, "period": body.period},
                  actor_id=actor)
     c.commit()
@@ -149,6 +159,18 @@ async def one(pid: str, aid: str, request: Request, c: sqlite3.Connection = Conn
     if found := appraisal_store.get(c, pid, aid):
         return found
     raise GateError(404, "REVIEW_NOT_FOUND", f"review '{aid}' not found")
+
+
+@router.post("/{aid}/proposals/{section}/{item}", response_model=None)
+def decide(pid: str, aid: str, section: Literal["problems", "great"], item: int, body: Decide, request: Request,
+           c: sqlite3.Connection = Conn) -> dict | JSONResponse:
+    """A person's click in the view. No MCP tool reaches it, and a request from anything but the moshpit page is
+    refused."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    state = request.app.state
+    appraisal_decide.decide(c, state.bus, pid, aid, section, item, body.action == "accept", body.text, state.actor)
+    return appraisal_store.get(c, pid, aid) or {}
 
 
 def install(app: FastAPI) -> None:
