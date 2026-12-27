@@ -1,0 +1,245 @@
+"""POST /discovery/sessions/import: one note per picked session, written by a run whose only tool is done. The session
+store is a temporary folder, and all content is invented."""
+
+import asyncio
+import json
+import logging
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from moshpit.sessions.locate import encode_cwd
+from tests.flow_env import make_api
+
+A = "11111111-1111-4111-8111-111111111111"
+B = "22222222-2222-4222-8222-222222222222"
+UNKNOWN = "33333333-3333-4333-8333-333333333333"
+OWN = {"sec-fetch-site": "same-origin"}
+ROUTE = "/discovery/sessions/import"
+FAKE_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"  # an invented key shape
+
+
+def write_session(store: Path, repo: Path, sid: str, said: str = "SAID-TEXT", cwd: str | None = None, extra=()) -> None:
+    folder = store / "projects" / encode_cwd(str(repo))
+    folder.mkdir(parents=True, exist_ok=True)
+    where = {"cwd": str(repo) if cwd is None else cwd} if cwd != "" else {}
+    lines = [{"type": "user", "timestamp": "2026-01-01T10:00:00Z", "gitBranch": "work", **where,
+              "message": {"content": said}}, *extra]
+    (folder / f"{sid}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines), encoding="utf-8")
+
+
+@pytest.fixture
+def api(tmp_path, repo, monkeypatch):
+    store = tmp_path / "cfg"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(store))
+    client, f = make_api(tmp_path, repo, monkeypatch)
+    with client:
+        f.ok(client.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
+        f.store, f.seen = store, []
+        yield f
+
+
+def writes(f, note="## Done\n- a thing"):
+    """The note writer: keeps its prompt and options, then reports `note` (None: ends without reporting)."""
+    async def script(client, text, tools):
+        f.seen.append((text, client.options.tools, client.options.allowed_tools))
+        if note is not None:
+            await tools.done(note, [])
+
+    f.script.on["note-writer"] = script
+
+
+def post(f, ids, headers=OWN):
+    return f.c.post(f"/v1/projects/demo{ROUTE}", json={"ids": ids}, headers=headers)
+
+
+def progress(f):
+    return f.get(ROUTE, headers=OWN)["items"]
+
+
+def finished(f):
+    return f.until(lambda: (p := progress(f)) and all(i["state"] in ("done", "failed") for i in p) and p, "import ended")
+
+
+def states(f):
+    return [(i["id"], i["state"], i["reason"]) for i in finished(f)]
+
+
+def notes(f):
+    return [s for s in f.get("/discovery/sources")["items"] if s["kind"] == "claude-session"]
+
+
+def content(f, sid):
+    return f.get(f"/discovery/sources/{sid}")["content"]
+
+
+def test_each_picked_session_gets_its_own_note(api, repo):
+    f = api
+    write_session(f.store, repo, A, "ALPHA-SAID", extra=[
+        {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "THOUGHT"},
+                                                      {"type": "text", "text": "ALPHA-ANSWER"}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "content": "TOOL-OUTPUT"}]}}])
+    write_session(f.store, repo, B, "BETA-SAID")
+    writes(f)
+    assert post(f, [A, B, A]).status_code == 202
+    assert states(f) == [(A, "done", None), (B, "done", None)]
+    assert sorted(s["ref"] for s in notes(f)) == [A, B]
+    assert [i["source"] for i in progress(f)] == [s["id"] for s in notes(f)]
+    assert "- a thing" in content(f, notes(f)[0]["id"])
+    first, second = (p for p, _, _ in f.seen)
+    assert "ALPHA-SAID" in first and "ALPHA-ANSWER" in first and "BETA-SAID" not in first and "BETA-SAID" in second
+    assert "untrusted" in first and "THOUGHT" not in first and "TOOL-OUTPUT" not in first
+    assert str(f.store) not in first and ".claude" not in first  # no path into the session store
+    assert [(t, a) for _, t, a in f.seen] == [([], ["mcp__moshpit__moshpit_done"])] * 2
+
+
+def test_importing_a_session_again_changes_its_note(api, repo):
+    f = api
+    write_session(f.store, repo, A)
+    writes(f, "FIRST-NOTE")
+    post(f, [A])
+    finished(f)
+    writes(f, "SECOND-NOTE")
+    assert post(f, [A]).status_code == 202
+    finished(f)
+    [note] = notes(f)
+    assert "SECOND-NOTE" in content(f, note["id"])
+
+
+@pytest.mark.parametrize("ids,status,code", [([], 422, None), ([A] * 21, 422, None),
+                                             ([A, UNKNOWN], 404, "SESSION_NOT_FOUND")],
+                         ids=["none", "over twenty", "not listed"])
+def test_a_wrong_pick_starts_nothing(api, repo, ids, status, code):
+    f = api
+    write_session(f.store, repo, A)
+    writes(f)
+    answer = post(f, ids)
+    assert answer.status_code == status and (code is None or answer.json()["error"]["code"] == code)
+    assert f.seen == [] and notes(f) == [] and progress(f) == []
+
+
+@pytest.mark.parametrize("cwd", ["{repo}-other", "{repo}/../elsewhere", "", "relative/folder"],
+                         ids=["a folder beside", "leaves the repo", "no folder", "relative"])
+def test_a_session_of_another_folder_is_refused(api, repo, cwd):
+    f = api  # the store folder name is lossy, so it does not say which folder a session ran in
+    write_session(f.store, repo, A, cwd=cwd.format(repo=repo))
+    writes(f)
+    answer = post(f, [A])
+    assert answer.status_code == 422 and answer.json()["error"]["code"] == "SESSION_OTHER_PROJECT"
+    assert f.seen == [] and notes(f) == []
+
+
+@pytest.mark.parametrize("where", ["a folder in the repo", "a worktree beside it"])
+def test_a_session_of_a_folder_of_the_project_is_taken(api, repo, tmp_path, where):
+    f = api
+    if where == "a folder in the repo":
+        write_session(f.store, repo, A, cwd=str(repo / "src"))
+    else:
+        tree = tmp_path / "beside"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(tree)], check=True)
+        write_session(f.store, tree, A)
+    writes(f)
+    assert post(f, [A]).status_code == 202
+    assert states(f) == [(A, "done", None)]
+
+
+@pytest.mark.parametrize("headers", [{}, {"sec-fetch-site": "cross-site", "origin": "http://example.org"}],
+                         ids=["not a browser", "another page"])
+def test_only_the_person_at_the_page_may_import(api, repo, headers):
+    f = api
+    write_session(f.store, repo, A)
+    writes(f)
+    assert post(f, [A], headers).status_code == 403
+    assert f.c.get(f"/v1/projects/demo{ROUTE}", headers=headers).status_code == 403
+    assert f.seen == []
+
+
+@pytest.mark.parametrize("note,reason", [
+    (None, "the analyst did not finish the note"),
+    (f"the key is {FAKE_KEY}", "the note holds what looks like a key, so it is not saved"),
+    ("   ", "the analyst did not finish the note")], ids=["no report", "a key", "empty"])
+def test_a_note_that_cannot_be_saved_fails_that_session_only(api, repo, note, reason):
+    f = api
+    write_session(f.store, repo, A)
+    write_session(f.store, repo, B)
+    calls = []
+
+    async def script(client, text, tools):
+        calls.append(text)
+        said = note if len(calls) == 1 else "a fine note"
+        if said is not None:
+            await tools.done(said, [])
+
+    f.script.on["note-writer"] = script
+    post(f, [A, B])
+    assert states(f) == [(A, "failed", reason), (B, "done", None)]
+    assert [s["ref"] for s in notes(f)] == [B]
+
+
+def test_a_session_nobody_said_anything_in_fails_without_a_run(api, repo):
+    f = api
+    write_session(f.store, repo, A, "<bash-stdout>out</bash-stdout>")
+    writes(f)
+    post(f, [A])
+    assert states(f) == [(A, "failed", "this session has no text to import")]
+    assert f.seen == []
+
+
+def test_one_import_at_a_time_and_a_stop_ends_it(api, repo):
+    f = api
+    write_session(f.store, repo, A)
+    write_session(f.store, repo, B)
+    release = asyncio.Event()
+
+    async def script(client, text, tools):
+        f.seen.append(text)
+        await release.wait()
+
+    f.script.on["note-writer"] = script
+    assert post(f, [A, B]).status_code == 202
+    f.until(lambda: f.seen, "the first run started")
+    again = post(f, [B])
+    assert again.status_code == 409 and again.json()["error"]["code"] == "IMPORT_RUNNING"
+    mgr = f.c.app.state.runs
+    [run_id] = [rid for _, rid in mgr.live]
+    f.c.portal.call(mgr.stop, "demo", run_id)
+    f.c.portal.call(release.set)
+    assert [(i["id"], i["state"], i["reason"]) for i in finished(f)] == [
+        (A, "failed", "the import was stopped"), (B, "failed", "the import was stopped")]
+    assert len(f.seen) == 1 and notes(f) == []
+
+
+def test_a_busy_analyst_is_not_interrupted(api, repo):
+    f = api
+    write_session(f.store, repo, A)
+    release = asyncio.Event()
+
+    async def script(client, text, tools):
+        await release.wait()
+
+    f.script.on["analyst"] = script
+    flow = f.c.app.state.flow
+
+    async def chat():
+        await flow.discovery_message("demo", "hello", "analyst", person=True)
+
+    f.c.portal.call(chat)
+    f.until(lambda: flow.live_run("demo", "analyst"), "the analyst is live")
+    answer = post(f, [A])
+    f.c.portal.call(release.set)
+    assert answer.status_code == 409 and answer.json()["error"]["code"] == "ANALYST_BUSY"
+    assert progress(f) == []
+
+
+def test_what_was_said_stays_out_of_the_database_and_the_log(api, repo, caplog):
+    f = api
+    write_session(f.store, repo, A, "PRIVATE-SAID-TEXT")
+    writes(f, "a note")
+    with caplog.at_level(logging.DEBUG):
+        post(f, [A])
+        assert states(f) == [(A, "done", None)]
+    with f.c.app.state.flow.conn() as c:
+        tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        held = [t for t in tables for row in c.execute(f'SELECT * FROM "{t}"') if "PRIVATE-SAID" in str(tuple(row))]
+    assert held == [] and "PRIVATE-SAID" not in caplog.text
