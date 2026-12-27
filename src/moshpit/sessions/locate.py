@@ -111,6 +111,18 @@ def list_sessions(repo: Path, store: Path | None = None, now: float | None = Non
     return [info for info, _ in out]
 
 
+def session_files(repo: Path, store: Path, sid: str) -> list[Path]:
+    """The files of one listed session id under the store folders of `repo` and its worktrees."""
+    found = []
+    for folder in dict.fromkeys(encode_cwd(cwd) for cwd in (*repo_cwds(repo), str(_resolved(repo)))):
+        try:
+            if f"{sid}.jsonl" in plain_files_under(store, [folder]):
+                found.append(store / folder / f"{sid}.jsonl")
+        except ReadError:
+            continue
+    return found
+
+
 def _session_info(path: Path, rel: str, when: float) -> tuple[SessionInfo, float] | None:
     """One session file as (SessionInfo, its mtime), or None when it is skipped: a stem that is not a UUID,
     or a file `open_safe` refuses (a link, not regular, over the cap, gone since the listing)."""

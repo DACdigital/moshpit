@@ -55,7 +55,7 @@ def post(f, ids, headers=OWN):
 
 
 def progress(f):
-    return f.get(ROUTE, headers=OWN)["items"]
+    return f.get(ROUTE, headers=OWN).json()["items"]
 
 
 def finished(f):
@@ -67,11 +67,11 @@ def states(f):
 
 
 def notes(f):
-    return [s for s in f.get("/discovery/sources")["items"] if s["kind"] == "claude-session"]
+    return [s for s in f.get("/discovery/sources").json()["items"] if s["kind"] == "claude-session"]
 
 
 def content(f, sid):
-    return f.get(f"/discovery/sources/{sid}")["content"]
+    return f.get(f"/discovery/sources/{sid}").json()["content"]
 
 
 def test_each_picked_session_gets_its_own_note(api, repo):

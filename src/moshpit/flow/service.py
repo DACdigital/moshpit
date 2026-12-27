@@ -224,6 +224,8 @@ class FlowService:
         self.background: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None  # the loop of the server, known from its first step on
         self._sending: set[str] = set()  # chat refs whose background delivery still runs
+        self.imports: dict[str, list] = {}  # per project, the sessions of the last import (flow/session_import.py)
+        self.importing: set[str] = set()  # the projects whose import still runs
         self._merge_lock = threading.Lock()  # makes the check-and-set of self.checking atomic
         self.advisor_auto = True  # start the advisor on triggers (task, test and review events)
         self.watch_debounce_s = 0.5
