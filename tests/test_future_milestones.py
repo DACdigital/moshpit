@@ -170,6 +170,12 @@ def test_a_milestone_kept_for_later_waits_for_nothing_yet(planned):
     change(planned, plan_hold, mid, after=[])
 
 
+def test_the_planners_empty_milestone_can_still_be_held(planned):
+    write(planned, {"milestones": [*BASE["milestones"], {"id": "M7", "name": "Sketch", "items": []}]})
+    change(planned, plan_hold, "M7", after=["R-1"])
+    assert milestones(planned)["M7"]["after"] == ["R-1"]
+
+
 def test_a_failed_file_write_keeps_nothing(planned):
     repo = Path(planned[1]["repo_path"])
     (repo / ".moshpit/roadmap.yaml").write_text("milestones: [")
