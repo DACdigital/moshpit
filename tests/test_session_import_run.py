@@ -301,7 +301,7 @@ def test_a_turn_that_fails_says_the_session_may_be_too_long(api, repo):
 
 @pytest.mark.parametrize("entry", ["written by hand", "a folder used again", "now another repo's worktree",
                                    "a pointer that does not say gitdir", "a pointer too big to read",
-                                   "written by hand, the folder gone"])
+                                   "a pointer with a NUL", "written by hand, the folder gone"])
 def test_a_folder_the_repo_only_lists_as_a_worktree_is_not_the_project(api, repo, tmp_path, entry):
     f = api
     other = tmp_path / "beside"
@@ -317,6 +317,8 @@ def test_a_folder_the_repo_only_lists_as_a_worktree_is_not_the_project(api, repo
         subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(other)], check=True)
         if entry == "a pointer that does not say gitdir":
             (other / ".git").write_text(f"{repo}/.git/worktrees/beside\n")
+        elif entry == "a pointer with a NUL":
+            (other / ".git").write_text(f"gitdir: {repo}/.git/worktrees/be\0side\n")
         elif entry == "a pointer too big to read":
             with (other / ".git").open("a") as pointer:
                 pointer.write("\n" * 70_000)
