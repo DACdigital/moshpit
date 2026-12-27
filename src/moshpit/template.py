@@ -12,7 +12,7 @@ from moshpit import branchname
 from moshpit.gitsafe import check_add, host_env, no_programs
 from moshpit.privacy import NO_PROGRAMS, git_env, git_identity_args
 from moshpit.project_types import as_list
-from moshpit.safe_read import read_text_safe, write_new_under
+from moshpit.safe_read import ReadError, read_bytes_under, read_text_safe, write_new_under
 
 
 log = logging.getLogger(__name__)
@@ -24,7 +24,17 @@ class TemplateError(Exception):
 
 class CommitFailed(Exception):
     """`git add` or `git commit` failed after the files were written. Not a TemplateError: the API keeps its
-    answer for it. The text holds no path and no git output."""
+    answer for it. The text holds no path and no git output. `gitignore` as in `not_committed`."""
+
+    def __init__(self, gitignore: bool):
+        super().__init__(not_committed(gitignore))
+        self.gitignore = gitignore
+
+
+def not_committed(gitignore: bool) -> str:
+    """What a CommitFailed says. `gitignore`: moshpit's own .gitignore waits for the commit too, so it is named."""
+    what, them = (".moshpit/ and .gitignore were", "them") if gitignore else (".moshpit/ was", "it")
+    return f"{what} written but not committed; commit {them} yourself, or remove .moshpit/ and run init again"
 
 
 class NoBranch(TemplateError):
@@ -54,25 +64,94 @@ def head_commit(repo: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+DETACHED = "no branch is checked out (detached HEAD); check out a branch, then try again"
 NO_BRANCH = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
 _BRANCH_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
 
 
 def init_branch(repo: Path) -> str:
     """The branch `init` records as the main branch: main when it exists, else the branch HEAD is on.
-    Raises TemplateError (before anything is written) for an unborn or detached HEAD or a name moshpit refuses."""
+    Raises TemplateError (before anything is written) for a detached or unborn HEAD, another branch than an existing
+    main, or a name moshpit refuses. The definition is committed on the checked out branch, so it has to be that one."""
     if not (repo / ".git").exists():
         raise TemplateError(f"{repo} is not a git repository")
-    if head_commit(repo) is None:
-        raise NoBranch(NO_BRANCH)
-    if git(repo, "show-ref", "--verify", "--quiet", "refs/heads/main", check=False).returncode == 0:
-        return "main"
-    r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
-    name = r.stdout.strip() if r.returncode == 0 else ""
+    name = _checked_out(repo)
     if not name:
+        raise NoBranch(DETACHED)
+    if _has_main(repo):
+        if name != "main":
+            raise NoBranch(f"main is the main branch of this repository, but {name} is checked out; "
+                           "check out main, then try again")
+        return name
+    if head_commit(repo) is None:
         raise NoBranch(NO_BRANCH)
     check_branch_name(repo, name)
     return name
+
+
+def register_branch(repo: Path) -> str:
+    """`init_branch` for the API and MCP, which also take a repository with no commit yet: there it is the branch HEAD
+    names, and the definition becomes its first commit."""
+    if head_commit(repo) is not None or _has_main(repo):
+        return init_branch(repo)
+    name = _checked_out(repo)
+    check_branch_name(repo, name)
+    return name
+
+
+def _checked_out(repo: Path) -> str:
+    """The branch HEAD names, empty for a detached HEAD."""
+    r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _has_main(repo: Path) -> bool:
+    return git(repo, "show-ref", "--verify", "--quiet", "refs/heads/main", check=False).returncode == 0
+
+
+def check_committed(repo: Path, main_branch: str) -> None:
+    """Raise unless the checked out commit and the main branch both hold .moshpit/project.yaml. CommitFailed when the
+    checked out commit lacks it: a commit that failed leaves it so."""
+    if not _in_head(repo, ".moshpit/project.yaml"):
+        raise CommitFailed(_waiting_gitignore(repo))
+    if not _holds(repo, f"refs/heads/{main_branch}", ".moshpit/project.yaml"):
+        raise TemplateError(f".moshpit/project.yaml is not committed on {main_branch}, the main branch; commit it "
+                            f"there, for example by merging this branch into {main_branch}, then try again")
+
+
+def _in_head(repo: Path, path: str) -> bool:
+    return _holds(repo, "HEAD", path)
+
+
+def _holds(repo: Path, commit: str, path: str) -> bool:
+    return bool(git(repo, "ls-tree", "--name-only", commit, "--", path, check=False).stdout.strip())
+
+
+def check_not_removed(repo: Path) -> None:
+    """Raise TemplateError when the last commit holds a `.moshpit/` that the folder lacks: a new one would replace it."""
+    if _in_head(repo, ".moshpit"):
+        raise TemplateError(".moshpit/ is in the last commit but not in the folder; restore it with "
+                            "`git checkout HEAD -- .moshpit`, or commit its removal, then try again")
+
+
+def _default_gitignore(repo: Path) -> bool:
+    """Write the default .gitignore where the repository has none. True when the file is moshpit's to commit: written
+    now, or left uncommitted by a commit that failed. One in the last commit is the person's, also when the folder
+    lacks it, and one that is there with another text stays as it is, a link too."""
+    if not _in_head(repo, ".gitignore"):
+        with contextlib.suppress(FileExistsError):
+            write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
+    return _waiting_gitignore(repo)
+
+
+def _waiting_gitignore(repo: Path) -> bool:
+    """True when the folder holds moshpit's own .gitignore and the last commit holds none."""
+    if _in_head(repo, ".gitignore"):
+        return False
+    try:
+        return read_bytes_under(repo, (), ".gitignore") == GITIGNORE.encode()
+    except ReadError:  # a link or a folder
+        return False
 
 
 def check_branch_name(repo: Path, name: str) -> None:
@@ -216,21 +295,21 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
     target = repo / ".moshpit"
     if target.exists() or target.is_symlink():  # a link that leads nowhere does not "exist"
         raise TemplateError(f"{target} already exists")
+    check_not_removed(repo)
     pid = project_id or slugify(name)
     src = resources.files("moshpit").joinpath("template", "default")
     _copy(src, target, {"__PROJECT_ID__": pid, "__PROJECT_NAME__": json.dumps(name), "__MAIN_BRANCH__": main_branch})
     if types or share is not None or max_agents is not None:
         _set_options(target / "project.yaml", types, share, max_agents)
     # D-30: build output never reaches a commit (an agent committed .pyc files)
-    with contextlib.suppress(FileExistsError):  # one that is there stays as it is, a link too
-        write_new_under(repo, (), ".gitignore", GITIGNORE.encode())
+    ours = [".moshpit", ".gitignore"] if _default_gitignore(repo) else [".moshpit"]
     if commit:
         try:
-            check_add(repo, host_env(repo), [".moshpit", ".gitignore"])
-            git(repo, "add", ".moshpit", ".gitignore")
+            check_add(repo, host_env(repo), [".moshpit", ".gitignore"])  # .gitignore also when it is not added
+            git(repo, "add", *ours)
             msg = "Add moshpit project definition"
-            git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", ".moshpit", ".gitignore")
+            git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", *ours)
         except subprocess.CalledProcessError:
-            raise CommitFailed(".moshpit/ was written but not committed; commit it yourself, "
-                               "or remove .moshpit/ and run init again") from None
+            git(repo, "reset", "-q", "--", *ours, check=False)  # the files stay, nothing of them stays staged
+            raise CommitFailed(".gitignore" in ours) from None
     return pid
