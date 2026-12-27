@@ -618,6 +618,11 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
     own = {i for i, m in items.items() if m == target} if kind == "milestone" else {target}
     _check_after(after, set(items), own, f"{kind} {target}")
     db.begin_write(conn)  # the database write lock first, then REPO_LOCK (lock order)
+    if after and kind == "milestone" and conn.execute(
+            "SELECT 1 FROM milestone WHERE project_id = ? AND id = ? AND goal IS NOT NULL AND NOT EXISTS"
+            " (SELECT 1 FROM roadmap_item WHERE project_id = ? AND milestone_id = ?)", (pid, target, pid, target)).fetchone():
+        # no plan may change it, so a hold on an item that a later plan cuts would refuse that plan for good
+        raise GateError(409, "MILESTONE_KEPT", f"{target} is kept for later; set what it waits for once it is planned")
     if guard:  # read under the write lock: a state that changes after this point waits for our commit
         guard(conn, {target} if kind == "item" else
               {r["id"] for r in conn.execute("SELECT id FROM roadmap_item WHERE project_id = ? AND milestone_id = ?", (pid, target))})
