@@ -67,6 +67,8 @@ export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'd
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
   kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
+  do?: 'plan' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
+  also?: { do: 'plan'; primary: string }  // a second button
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
@@ -147,6 +149,7 @@ export interface TimeStats {
   })[]
   previous: { crew: TimeFigures } | null
 }
+export interface TaskTimes { state: 'merged' | 'open' | 'end_unknown' | 'no_data'; started: string | null; merged: string | null; parts: Record<string, number> | null }
 export interface Task { id: string; title: string; status: string; agent_id?: string | null; role_id?: string | null; phase_id: string }
 
 export interface Approval {
@@ -212,7 +215,7 @@ export interface AdvisorState {
 export interface AdvisorReport { read: Record<string, string>; checklist: Record<string, string>; summary: string; proposals: number; at: string; agent_id: string }
 export interface AuditEvent { id: number; ts: string; actor_type: string; actor_id: string; action: string; object_type: string; object_id: string; detail: Record<string, any> }
 
-export interface RunSummary { id: string; agent_id: string; status: string; state?: string; silent?: string | null; mode?: string; context_used?: number | null; context_tokens?: number | null; context_window?: number | null; context_label?: string | null; context_age_s?: number | null; started_at?: string; ended_at?: string | null; position?: number; exit_reason?: string | null; calls?: number; tokens_in?: number; tokens_out?: number; avg_context?: number; max_context?: number; tokens_per_s?: number | null }
+export interface RunSummary { task_id?: string | null; id: string; agent_id: string; status: string; state?: string; silent?: string | null; mode?: string; context_used?: number | null; context_tokens?: number | null; context_window?: number | null; context_label?: string | null; context_age_s?: number | null; started_at?: string; ended_at?: string | null; position?: number; exit_reason?: string | null; calls?: number; tokens_in?: number; tokens_out?: number; avg_context?: number; max_context?: number; tokens_per_s?: number | null }
 export interface RunEvent { seq: number; ts: string; kind: string; payload: Record<string, any>; run_id?: string; project_id?: string }
 export interface RunDetail extends RunSummary { events: RunEvent[]; cost_estimate_usd_micro?: number; context_peak?: number | null; context_peak_tokens?: number | null; context_peak_label?: string | null }
 
@@ -330,6 +333,7 @@ export const api = {
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
   time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
+  taskTime: (pid: string, tid: string) => get<TaskTimes>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/time`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
   usageRoles: (pid: string, since?: string) => get<RoleUsage>(`${P(pid)}/usage/roles${q({ since })}`),
@@ -371,7 +375,9 @@ export const api = {
   designApprove: (pid: string, version?: number) => post<unknown>(`${P(pid)}/design/approve`, { version }),
 
   planningStart: (pid: string) => post<unknown>(`${P(pid)}/planning/start`),
-  dispatch: (pid: string) => post<unknown>(`${P(pid)}/build/dispatch`),
+  dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string; reason: string }[] }>(`${P(pid)}/build/dispatch`),
+  syncProject: (pid: string) => post<unknown>(`${P(pid)}/sync`),
+  askForSpec: (pid: string, item: string) => post<{ outcome: 'pending' | 'approved' | 'denied' }>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),
   dispatcher: (pid: string) => get<Dispatcher>(`${P(pid)}/build/dispatcher`),
   dispatcherPass: (pid: string) => post<{ started: unknown[] }>(`${P(pid)}/build/dispatcher/pass`),
   dispatcherPause: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/pause`, { reason }),
