@@ -345,12 +345,16 @@ def compute(conn: sqlite3.Connection, project_id: str, mgr=None) -> dict:
                            "runs", "Look")
             return act("start_design", "Start the design", "The designer's last run saved no screen." if versions
                        else "The designer makes the first mockups.", "design", "Start")
-        setup = buildstart.setup_text(conn, pid) or (acceptance.command_wait(conn, p) if phase == "build" else None)
+        setup = buildstart.setup_text(conn, pid)
+        unrun = acceptance.command_wait(conn, p) if not setup and phase == "build" else None
+        setup = setup or unrun
         # a stuck task already carries the same words
         if setup and not stuck_or_stalled:
             # a command that waits for its acceptance is named in the words, and the page shows it
             a, w = act("setup", "Build cannot check its work yet", setup, "home", "Sync the project",
                        do=None if commands.WHERE in setup else "sync")
+            if unrun:  # a person who cannot give the command may let the item merge without its check
+                a["waive_item"] = acceptance.items_to_check(conn, pid)[0]
             if not busy and not auto and not planned():  # the planner needs no test command
                 a["also"] = {"do": "plan", "primary": "Start planning"}
             return a, w

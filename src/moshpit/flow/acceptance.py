@@ -185,15 +185,22 @@ def waiting_tasks(conn, pid: str) -> list[str]:
     return out
 
 
+def items_to_check(conn, pid: str) -> list[str]:
+    """The items whose approved acceptance tests still have code to check. First those with a task in review."""
+    rows = conn.execute("SELECT item_id FROM scenario_set WHERE project_id = ? AND status = 'approved'"
+                        " AND test_task_id IS NOT NULL ORDER BY item_id", (pid,)).fetchall()
+    open_by_item = {r["item_id"]: conn.execute(OPEN_BUILDER, (pid, r["item_id"])).fetchall() for r in rows}
+    return sorted((i for i, tasks in open_by_item.items() if tasks),
+                  key=lambda i: all(t["status"] != "review" for t in open_by_item[i]))
+
+
 def command_wait(conn, project: dict) -> str | None:
     """What is missing before the acceptance tests that wait for a run can run, else None (also when the test command
     itself is missing: that has a card of its own)."""
     pid = project["id"]
     if not settings(project)["on"]:
         return None
-    items = conn.execute("SELECT item_id FROM scenario_set WHERE project_id = ? AND status = 'approved'"
-                         " AND test_task_id IS NOT NULL", (pid,)).fetchall()
-    if not any(conn.execute(OPEN_BUILDER, (pid, r["item_id"])).fetchone() for r in items):
+    if not items_to_check(conn, pid):
         return None
     test = commands.get(conn, pid, "test")
     if test is None or commands.get(conn, pid, "acceptance") is not None:
