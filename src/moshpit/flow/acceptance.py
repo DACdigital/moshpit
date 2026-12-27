@@ -44,7 +44,7 @@ from urllib.parse import quote
 import yaml
 
 from moshpit import audit, commands, db, gitsafe, sandbox, stops
-from moshpit.flow import hygiene, retry, reviewed, unittest_runner
+from moshpit.flow import hygiene, order, retry, reviewed, unittest_runner
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
@@ -486,6 +486,7 @@ def create_test_task(conn, bus, project: dict, item: str, actor_id: str = "moshp
                            note="scenarios approved", via="acceptance")
     out = tasks.apply_transition(conn, pid, tid, "ready", actor_type="moshpit", actor_id=actor_id,
                                  note="scenarios approved", via="gate")
+    order.place_first(conn, pid, tid)
     _save(conn, pid, item, test_task_id=tid)
     conn.commit()
     tasks.publish_task(bus, pid, out)
