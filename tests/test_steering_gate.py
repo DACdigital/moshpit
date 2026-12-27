@@ -85,15 +85,6 @@ def test_which_files_steer_the_test_run(path, steers):
 def test_an_old_setup_file_brought_back_through_a_second_merge_base_is_named(two_items, monkeypatch):  # noqa: F811
     f = two_items
     loose, strict = "# loose\n", "# strict\n"
-    commit_in(f.repo, {"conftest.py": loose}, "the old setup")
-    f.git("checkout", "-qb", "sibling")
-    f.git("checkout", "-q", "main")
-    commit_in(f.repo, {"conftest.py": strict}, "the setup as it is now")
-    f.git("checkout", "-q", "sibling")
-    with monkeypatch.context() as m:  # newer than main's commit: git then compares with this merge base
-        m.setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00")
-        commit_in(f.repo, {"notes.py": ""}, "sibling work")
-    f.git("checkout", "-q", "main")
     prompts = []
 
     async def brings_it_back(client, text, tools):
@@ -111,6 +102,15 @@ def test_an_old_setup_file_brought_back_through_a_second_merge_base_is_named(two
 
     f.script.on["backend-dev"], f.script.on["reviewer"] = brings_it_back, reads
     f.ok(f.decide(to_scenario_gate(f)["id"]))
+    commit_in(f.repo, {"conftest.py": loose}, "the old setup")
+    f.git("checkout", "-qb", "sibling")
+    f.git("checkout", "-q", "main")
+    commit_in(f.repo, {"conftest.py": strict}, "the setup as it is now")
+    f.git("checkout", "-q", "sibling")
+    with monkeypatch.context() as m:  # newer than main's commit: git then compares with this merge base
+        m.setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00")
+        commit_in(f.repo, {"notes.py": ""}, "sibling work")
+    f.git("checkout", "-q", "main")
     f.ok(f.post("/tasks/T-2/assign"), 201)  # the tests of R-1, which the merge check of its code task takes in
     f.wait_task("T-2", "review")
     f.until(lambda: f.get("/tasks/T-2/checks").json()["reviews"], "review of T-2")

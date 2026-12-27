@@ -2836,7 +2836,7 @@ class FlowService:
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha,
                                            json.loads(t["owns"]) if isinstance(t.get("owns"), str) else t.get("owns") or [])
             last = acceptance.is_test_task(c, p, t)
-            setup = self._steers_tests(p, t, main_sha, head_sha)
+            setup = self._steers_tests(p, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
             built = task_evidence.view(c, p, t)
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
@@ -3077,11 +3077,14 @@ class FlowService:
         return approvals.get(c, pid, row["id"]) if row else None
 
     @staticmethod
-    def _steers_tests(p: dict, t: dict, main_sha: str, head_sha: str) -> list[str]:
-        """acceptance.steers_tests for a builder task of a project with the acceptance flow, else []."""
-        if not acceptance.settings(p)["on"] or not acceptance.is_builder(t):
+    def _steers_tests(p: dict, main_sha: str, head_sha: str, seen: merge_guard.Preview | None = None) -> list[str]:
+        """acceptance.steers_tests in a project with the acceptance flow, else []. For every task: a test task can
+        change such a file too. `seen`: the merge preview of the two commits, when the caller has it."""
+        if not acceptance.settings(p)["on"]:
             return []
-        return acceptance.steers_tests(p["repo_path"], main_sha, head_sha)
+        seen = seen or merge_guard.preview(p["repo_path"], main_sha, head_sha)
+        return acceptance.steers_tests(p["repo_path"], main_sha, head_sha,
+                                       tuple(c.path.decode(errors="replace") for c in seen.changes))
 
     def _gate_of_commit(self, c, pid: str, tid: str, commit: str) -> dict | None:
         """The task's open merge gate when it is for this commit."""
@@ -3223,7 +3226,7 @@ class FlowService:
                     payload["tests_outside"] = beside
             if t["item_id"] and (lines := acceptance.unchecked(c, p, t["item_id"])):
                 payload["unchecked"] = lines
-            setup = self._steers_tests(p, t, main_sha, head_sha)
+            setup = self._steers_tests(p, main_sha, head_sha, seen)
             if setup:  # named, not blocked
                 payload["test_setup"] = setup
             outside = hygiene.outside_owns(p["repo_path"], main_sha, head_sha, hygiene.task_owns(t))
@@ -3759,7 +3762,8 @@ class FlowService:
                 return None
         payload: dict[str, Any] = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reopened": True,
                                    "same_commit": True, "lead_may": lead_may, "note": f"{why}."}
-        payload |= merge_guard.config_changes(repo, main_sha, merge_guard.preview(repo, main_sha, head_sha)).payload()
+        seen = merge_guard.preview(repo, main_sha, head_sha)
+        payload |= merge_guard.config_changes(repo, main_sha, seen).payload()
         if rules:
             payload["gates_changed"] = rules
             payload["note"] += f" This change edits gate rules: {', '.join(rules)}"
@@ -3775,7 +3779,7 @@ class FlowService:
             payload["tests_with"] = tests
             if beside := acceptance.outside_tests(repo, main_sha, tests["commit"]):
                 payload["tests_outside"] = beside
-        if setup := self._steers_tests(p, t, main_sha, head_sha):
+        if setup := self._steers_tests(p, main_sha, head_sha, seen):
             payload["test_setup"] = setup
         payload |= task_evidence.card(c, p, t)
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
