@@ -10,7 +10,9 @@ import re
 import sqlite3
 from datetime import UTC, datetime
 
-from moshpit.flow import advisor
+from moshpit.flow import advisor, po
+from moshpit.gates import approvals
+from moshpit.gates.errors import GateError
 
 START_LIMIT_S = 300  # a `started replan` row counts as live for 5 minutes: a start that dies silently must not block for good
 
@@ -58,6 +60,56 @@ def asks(conn: sqlite3.Connection, pid: str, did: str) -> int:
                         " json_extract(detail, '$.decision') = ?", (pid, ASKED, did)).fetchone()[0]
 
 
+def answers(conn: sqlite3.Connection, project: dict, a: dict) -> list[dict]:
+    """The answers of the gate `a` as they stand, from the database: one per question that has a decision. Each is
+    {"decision", "question", "answer", "note", "person", "repeated", "source"}. An equal answer without a note changes
+    nothing, so `decision` is the last one that differed. `source`: a person gave it, and it differs from what the crew
+    worked with until then. `repeated`: a person said again what stood."""
+    rows = conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'recorded decision'"
+                        " AND json_extract(detail, '$.approval') = ? ORDER BY id", (project["id"], a["id"])).fetchall()
+    first = {json.loads(r["detail"]).get("pair", n): r["object_id"] for n, r in enumerate(rows)}
+    out = []
+    for n, (question, answer) in enumerate(po.answer_pairs(a)):
+        if n not in first:
+            continue
+        now = {"id": first[n], "answer": answer, "note": a["decision_note"],
+               "person": a["decider_kind"] == "human" and a["status"] == "answered"}
+        before = str(a["payload"].get("suggested_answer") or a["payload"].get("recommendation") or "")
+        repeated = False
+        for step in po.chain(conn, project, first[n]):
+            if po.plain(step["answer"]) == po.plain(now["answer"]) and not step["note"]:
+                repeated = repeated or step["person"]
+                continue
+            before, now = now["answer"], step
+        out.append({"decision": now["id"], "question": question, "answer": now["answer"], "note": now["note"],
+                    "person": now["person"], "repeated": repeated,
+                    "source": now["person"] and bool(now["note"] or po.plain(now["answer"]) != po.plain(before))})
+    return out
+
+
+def newest_id(found: list[dict]) -> str:
+    return max((x["decision"] for x in found), key=lambda d: int(d[2:]))
+
+
+def _replaced(conn: sqlite3.Connection, pid: str, aid: str, asked: list[str]) -> bool:
+    """A newer answer that differs stands for one of the decisions a replan was asked for."""
+    project = dict(conn.execute("SELECT * FROM project WHERE id = ?", (pid,)).fetchone())
+    try:
+        a = approvals.get(conn, pid, aid)
+    except GateError:
+        return False
+    return [x["decision"] for x in answers(conn, project, a)] != asked
+
+
+def answer_hold(conn: sqlite3.Connection, pid: str, item_id: str | None) -> str | None:
+    """Why no task of this item starts: a replan for a person's answer has no new plan yet."""
+    for x in for_answers(conn, pid):
+        if item_id in x["items"]:
+            return f"its item is being replanned for {x['approval']}" + (
+                ": the planner ended without a plan" if x["state"] == ENDED else "")
+    return None
+
+
 def for_answers(conn: sqlite3.Connection, pid: str) -> list[dict]:
     """The replans for a person's answer that have no new plan yet: {"approval", "decision", "note", "items", "state"}.
     AT_WORK while the note waits for a planner or its planner runs, ENDED when that planner wrote no plan. An ENDED one
@@ -81,8 +133,7 @@ def for_answers(conn: sqlite3.Connection, pid: str) -> list[dict]:
                 continue
             if given and given["status"] != "running":
                 state = ENDED
-        if state == ENDED and conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'overrode decision'"
-                                           " AND object_id = ?", (pid, d["decision"])).fetchone():
+        if state == ENDED and _replaced(conn, pid, r["object_id"], d["decisions"]):
             continue  # the note is out of date; the lead can replan for the newer answer
         out[d["decision"]] = {"approval": r["object_id"], "decision": d["decision"], "note": d["note"], "items": d["items"],
                               "state": state, "again": asks(conn, pid, d["decision"]) > 1}

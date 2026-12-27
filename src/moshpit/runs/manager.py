@@ -784,10 +784,12 @@ class RunManager:
                     role["id"] == "reviewer" and task["status"] == "review"):
                 raise RunError(409, "ROLE_MISMATCH", f"task {task['id']} is for {task['role_id']}, not {role['id']}")
             if task["status"] == "ready":
-                from moshpit.flow import plan as _plan
+                from moshpit.flow import plan as _plan, replan as _replan
                 held = _plan.task_hold(c, project_id, task)
                 if held:
                     raise RunError(409, "TASK_HELD", f"task {task['id']} waits for {', '.join(held)}")
+                if why := _replan.answer_hold(c, project_id, task.get("item_id")):
+                    raise RunError(409, "TASK_HELD", f"task {task['id']} waits: {why}")
             self._check_free(project_id, agent_id)
             if any(k[0] == project_id and v.task_id == task_id for k, v in self.live.items()) or \
                     any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
