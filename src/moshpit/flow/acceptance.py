@@ -774,6 +774,17 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
     return spec | {"extra": extra, "tests": tests}
 
 
+def not_run_line(conn, project: dict, item: str | None, ran: list[dict]) -> dict | None:
+    """The line of the merge card for the task's own item when it has approved tests and none ran (another code task of
+    it is unfinished, say): not run, which is not passed."""
+    if not item or not settings(project)["on"] or any(r["item"] == item for r in ran):
+        return None
+    s = get_set(conn, project["id"], item)
+    if not s or s["status"] != "approved" or not s["scenarios"] or not s["test_task_id"]:
+        return None
+    return {"item": item, "passed": 0, "total": len(s["scenarios"]), "not_run": True}
+
+
 def own_tests(project: dict, task: dict) -> str | None:
     """The one folder of acceptance tests a test-agent task may change ("" when it has no item), else None."""
     if not settings(project)["on"] or task.get("role_id") != "test-agent":

@@ -4085,6 +4085,11 @@ class FlowService:
             payload = {"branch": t["branch"], "head": head_sha, "main_head": main_sha, "reviewed": reviewed.approved(c, pid, tid),
                        "merged_with_main": "tests pass",
                        "results": {k: v["outcome"] for k, v in checks.latest(c, pid, tid).items()}}
+            ran = merged.get("acceptance", [])
+            if line := acceptance.not_run_line(c, p, t["item_id"], ran):
+                ran = ran + [line]
+            if ran:
+                payload["acceptance"] = ran
             if merged.get("warnings"):  # not configured, or no browser: shown, not blocking
                 payload["warnings"] = merged["warnings"]
                 audit.record(c, pid, "merge check warning", "task", tid, {"warnings": merged["warnings"]},

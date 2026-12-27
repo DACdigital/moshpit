@@ -308,6 +308,12 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 return failed | lists | extra
         if failed:
             return failed | extra
+        lines = [{"item": acceptance_spec["item"], "passed": sum(s["outcome"] == "pass" for s in own["scenarios"]),
+                 "total": len(own["scenarios"]), "own": True}] if own and acceptance_spec else []
+        if data_dir:  # reached only when every earlier item passed
+            lines += [{"item": e["item"], "passed": len(e["scenarios"]), "total": len(e["scenarios"])} for e in earlier or []]
+        if lines:
+            extra["acceptance"] = lines
         if own:
             return {"ok": True, "reason": "acceptance_pass", "scenarios": own["scenarios"], "log_tail": text[-LOG_TAIL:],
                     **extra}

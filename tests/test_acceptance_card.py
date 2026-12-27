@@ -14,7 +14,7 @@ def card_of(f, r):
 def test_the_card_counts_the_scenarios_of_the_own_and_each_earlier_item(two_items):  # noqa: F811
     f = two_items
     p = card_of(f, merge_r1(f, KEEPS))
-    assert p["project_tests"] == "pass"
+    assert p["merged_with_main"] == "tests pass"
     assert p["acceptance"] == [{"item": "R-1", "passed": 2, "total": 2, "own": True},
                                {"item": "R-0", "passed": 1, "total": 1}]
 
