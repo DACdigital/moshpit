@@ -173,7 +173,7 @@ def test_a_plain_node_folder_with_a_linked_library_lists_nothing(home, monkeypat
     assert not [p for p in sandbox.toolchain_ro() if p.is_relative_to(prefix)]
 
 
-@pytest.mark.parametrize("planted", [None, "a link", "a file", "an earlier start"])
+@pytest.mark.parametrize("planted", [None, "a link", "a file", "an earlier start", "no modules open"])
 def test_the_npm_links_of_a_run_are_made_only_in_its_own_folder(home, tmp_path, planted):
     node = str(tool(home / "node" / "bin" / "node", "x"))
     modules, own, elsewhere = str(home / "node" / "lib" / "node_modules"), tmp_path / "own", tmp_path / "elsewhere"
@@ -181,12 +181,13 @@ def test_the_npm_links_of_a_run_are_made_only_in_its_own_folder(home, tmp_path, 
     elsewhere.mkdir()
 
     def path():
-        return sandbox.run_path(str(home / "node" / "bin"), [node, modules], [], own=str(own))[0].split(":")
+        listed = [node] if planted == "no modules open" else [node, modules]
+        return sandbox.run_path(str(home / "node" / "bin"), listed, [], own=str(own))[0].split(":")
     if planted == "a link":
         (own / "node-bin").symlink_to(elsewhere)
     elif planted == "a file":
         (own / "node-bin").write_text("x")
-    elif planted:
+    elif planted == "an earlier start":
         path()
     got = path()
     made = str(own / "node-bin") in got
