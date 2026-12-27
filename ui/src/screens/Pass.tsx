@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
+import { UncheckedNotes } from '../lib/unchecked'
 import { Diff, ErrorBox, NoteDialog, Time, useAction } from '../ui'
 
 /** Gate kinds in band words, with the plain term always shown. */
@@ -46,14 +47,19 @@ function summary(a: Approval): string {
   if (a.gate === 'phase' && Array.isArray(p.incomplete) && p.incomplete.length) return `Open sections: ${p.incomplete.join(', ')}`
   if (a.gate === 'merge') {
     const parts = [
-      p.reopened && !p.same_commit ? 'The branch has a new commit since the last approval; checks and review did not run on it.' : '',
-      p.reopened && p.same_commit ? 'The last approval does not count for this merge.' : '',
+      p.since_review?.unknown ? `What changed since the review could not be worked out. Read the branch ${whereToRead(p)}` : '',
+      p.since_review?.solved?.length ? `A conflict with main was solved by hand: ${p.since_review.solved.join(', ')}.` : '',
+      p.since_review?.files ? `Changed since the review: ${p.since_review.files.join(', ')}. No reviewer read these changes.` : '',
+      p.reopened ? 'The last approval does not count for this merge.' : '',
       Array.isArray(p.config_changed) && p.config_changed.length
         ? `This change edits files that decide what the agents are told and may run, or that can start programs on your computer: ${p.config_changed.join(', ')}. A person must read them before the merge, whatever the approval mode.` : '',
       deps.length
         ? `This change edits dependency files: ${deps.join(', ')}. Read them ${whereToRead(p)}` : '',
       Array.isArray(p.gates_changed) && p.gates_changed.length ? `This change edits gate rules: ${p.gates_changed.join(', ')}` : '',
       Array.isArray(p.outside_owns) && p.outside_owns.length ? `Changes files outside its owns: ${p.outside_owns.join(', ')}` : '',
+      p.tests_with ? `Checked with the acceptance tests of ${p.tests_with.task}, which were not on main yet.` : '',
+      Array.isArray(p.tests_outside) && p.tests_outside.length ? `The tests also change files outside tests/acceptance, which this merge does not bring: ${plainNames(p.tests_outside).join(', ')}` : '',
+      Array.isArray(p.test_setup) && p.test_setup.length ? `Changes files that steer the test run: ${plainNames(p.test_setup).join(', ')}` : '',
     ].filter(Boolean)
     if (parts.length) return parts.join(' ')
   }
@@ -70,15 +76,22 @@ export function answerText(v: unknown): string {
 export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void; readOnly?: boolean }) {
   const prompt = a.gate === 'role' ? a.payload?.prompt : undefined  // a proposed prompt text, not a new role
   const gate = GATE_INFO[a.gate] || { fun: a.gate, plain: a.gate, cls: 'g-pass', icon: 'ticket' }
-  const info = prompt ? { ...gate, fun: 'New lyrics', plain: 'Prompt change' } : gate
+  const newRole = a.gate === 'role' ? a.payload?.new_role : undefined  // a role the lead proposed, as a file
+  const info = prompt ? { ...gate, fun: 'New lyrics', plain: 'Prompt change' } : newRole?.base ? { ...gate, plain: 'Role change' } : gate
   const agent = d?.agents.find((x) => x.id === a.agent_id)
   const role = d?.roles.find((r) => r.id === (agent?.role_id || a.payload?.role))
   const act = useAction()
   const [dlg, setDlg] = useState<null | 'reject' | 'reverse' | 'withdraw'>(null)
   const [answer, setAnswer] = useState('')
+  // A card whose call went through takes no second one while the list reloads. The reload brings a new `a`, and
+  // with it the card is usable again, also when nothing changed (a merge that has to be retried once more).
+  const [sentFor, setSentFor] = useState<Approval | null>(null)
+  const busy = act.busy || sentFor === a
+  const latest = useRef(a)  // the list may reload while a call runs: what is marked is the newest `a`
+  latest.current = a
   const open = a.status === 'open'
   const opts: string[] = Array.isArray(a.payload?.options) ? a.payload.options.map(String) : []
-  const go = async (fn: () => Promise<unknown>) => { await act.run(fn); onDone() }
+  const go = async (fn: () => Promise<unknown>) => { await act.run(async () => { await fn(); setSentFor(latest.current) }); onDone() }
   // From the approval itself, so it shows after a reload, in another tab and for another person.
   const notices = open || !a.decision_warning ? [] : [a.decision_warning]
   const waitingLead = open && a.mode !== 'human'
@@ -101,10 +114,16 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         </div>
         <div className="t">{a.title}</div>
         {summary(a) && <p className="detail">{summary(a)}</p>}
+        {a.gate === 'merge' && a.task_id && a.payload?.evidence && (
+          <p className="detail">Builder's report: {String(a.payload.evidence)}. <Link to={`/p/${pid}/outcomes?task=${encodeURIComponent(a.task_id)}`}>Read the report</Link></p>
+        )}
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {prompt && <PromptChange a={a} d={d} />}
-        {a.gate === 'merge' && a.payload?.config_diff && <SetupChange p={a.payload} />}
+        {a.gate === 'merge' && <UncheckedNotes pid={pid} lines={a.payload?.unchecked} />}
+        {newRole && <RoleChange a={a} d={d} />}
+        {a.gate === 'merge' && a.payload?.config_diff && <ShownChange p={a.payload} diff={a.payload.config_diff} cut={a.payload.config_cut} hidden={a.payload.config_hidden} />}
+        {a.gate === 'merge' && a.payload?.since_review?.diff && <ShownChange p={a.payload} title="Changes since the review" {...a.payload.since_review} />}
         {a.gate === 'spec' && a.payload?.kind === 'scenarios' && <ScenarioList a={a} pid={pid} />}
         {!open && (
           <div className="row wrap">
@@ -120,10 +139,10 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
               </Link>
             )}
             {!readOnly && a.merge_retry && a.task_id && (
-              <button className="btn btn-go" disabled={act.busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
+              <button className="btn btn-go" disabled={busy} onClick={() => go(() => api.mergeTask(pid, a.task_id!))}><Icon name="disc" />Retry merge</button>
             )}
-            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && (
-              <button className="btn btn-no btn-sm" onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
+            {!readOnly && (a.status === 'approved' || a.status === 'rejected') && a.gate !== 'stuck' && a.decider_kind !== 'human' && !(prompt && a.status === 'rejected') && !(newRole && a.status === 'approved') && (
+              <button className="btn btn-no btn-sm" disabled={busy} onClick={() => setDlg('reverse')}><Icon name="undo" />Reverse</button>
             )}
           </div>
         )}
@@ -137,10 +156,10 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
             )}
             <div className="acts">
               {a.gate === 'stuck'
-                ? <button className="btn btn-go" disabled={act.busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
-                : <button className="btn btn-go" disabled={act.busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
-              <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
-              <button className="btn btn-no" disabled={act.busy} onClick={() => setDlg('withdraw')} title="Raised by mistake: close it with no other effect"><Icon name="undo" />Withdraw</button>
+                ? <button className="btn btn-go" disabled={busy || !answer.trim()} onClick={() => go(() => api.decide(pid, a.id, 'answer', undefined, answer.trim()))}><Icon name="send" />Answer</button>
+                : <button className="btn btn-go" disabled={busy || (remember && !covers.trim())} onClick={() => go(() => api.decide(pid, a.id, 'approve', undefined, undefined, remember ? covers.trim() : undefined))}><Icon name="check" />Approve</button>}
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('reject')}><Icon name="x" />Reject</button>
+              <button className="btn btn-no" disabled={busy} onClick={() => setDlg('withdraw')} title="Raised by mistake: close it with no other effect"><Icon name="undo" />Withdraw</button>
             </div>
             {canRemember && (
               <div className="remember">
@@ -153,7 +172,7 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         {waitingLead && !readOnly && (
           <div className="acts">
             <span className="detail" style={{ margin: 0 }}>The lead agent is deciding.</span>
-            <button className="btn btn-no btn-sm" disabled={act.busy} onClick={() => go(() => api.takeOver(pid, a.id))} title="Take the decision away from the lead agent"><Icon name="user" />Take over</button>
+            <button className="btn btn-no btn-sm" disabled={busy} onClick={() => go(() => api.takeOver(pid, a.id))} title="Take the decision away from the lead agent"><Icon name="user" />Take over</button>
           </div>
         )}
         {act.error && <ErrorBox error={act.error} />}
@@ -195,14 +214,28 @@ function PromptChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   )
 }
 
-/** The changed lines of the project setup, as plain text: an agent wrote them. */
-function SetupChange({ p }: { p: any }) {
-  const cut: string[] = Array.isArray(p.config_cut) ? p.config_cut : []
-  const hidden: string[] = Array.isArray(p.config_hidden) ? p.config_hidden : []
+/** A proposed role: who proposed it, why only a person may approve it, and all of the file. */
+function RoleChange({ a, d }: { a: Approval; d: ProjectDetail | null }) {
+  const p = a.payload.new_role
+  const by = d?.agents.find((x) => x.id === a.agent_id)
+  const why: string[] = p.why_person
+  return (
+    <div className="promptchange">
+      <p className="detail">Proposed by {by ? `${by.stage_name} (${by.id})` : a.agent_id}. Approve saves .moshpit/roles/{p.id}.md in the project repo.</p>
+      {why.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Only you can approve this: {why.join('; ')}.</div>}
+      {p.base && <p className="detail">A run that is live now keeps the old rights until its next session. The settings are written anew, so comments in them are lost.</p>}
+      <Diff text={p.diff} />
+    </div>
+  )
+}
+
+/** Changed lines of the project setup, or since the review, as plain text: an agent wrote them. */
+function ShownChange({ p, title, diff, cut = [], hidden = [] }: { p: any; title?: string; diff: string; cut?: string[]; hidden?: string[] }) {
   const where = whereToRead(p)
   return (
     <div className="promptchange">
-      <Diff text={String(p.config_diff)} />
+      {title && <p className="detail">{title}</p>}
+      <Diff text={String(diff)} />
       {cut.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Not all changed lines are shown: the change is too long for this card. Not shown in full: {cut.join(', ')}. Read the rest {where}</div>}
       {hidden.length > 0 && <div className="note warn-note" style={{ marginBottom: 8 }}>Some lines are not shown because they can hold a key, a password, a login or a home folder. A line that is not shown can be a command. Files: {hidden.join(', ')}. Read these lines {where}</div>}
     </div>

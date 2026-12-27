@@ -4,6 +4,7 @@ import { api, errText, type Approval, type ProjectDetail } from '../api'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useAsync } from '../hooks'
 import { useProject } from '../Shell'
+import { waitLine } from '../lib/waits'
 import { Empty, ErrorBox, Guard, NoteDialog, PageHead, Time, useAction } from '../ui'
 
 /** True when the approval carries a non-empty questions list (the AskUserQuestion shape): `questions` is an array
@@ -27,6 +28,12 @@ function toggle(answer: string, o: string): string {
   return answer ? `${answer}, ${o}` : o
 }
 
+/** The server took the answer but could not save its decision: the card leaves the list, so the screen says it. */
+function lost(reply: Approval): string | undefined {
+  const why = reply.effects?.decision_error
+  return why ? String(why) : undefined
+}
+
 function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   const agent = d?.agents.find((x) => x.id === a.agent_id)
   const role = d?.roles.find((r) => r.id === (agent?.role_id || a.payload?.asked_by))
@@ -41,7 +48,7 @@ function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 }
 
 /** `onDone` runs after every Answer or Reject, whether it worked or not, so a card decided elsewhere leaves the list.
- *  `failed` is the error text of a refused call. */
+ *  `failed` is the error text of a refused call, or why the decision was not saved. */
 function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: (failed?: string) => void }) {
   const p = a.payload || {}
   const suggested = String(p.suggested_answer ?? p.recommendation ?? '')
@@ -52,9 +59,9 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
   const busy = act.busy || sent
   const [answer, setAnswer] = useState('')
   const [dlg, setDlg] = useState(false)
-  const go = async (fn: () => Promise<unknown>) => {
+  const go = async (fn: () => Promise<Approval>) => {
     const out: { err?: string } = {}
-    await act.run(async () => { try { await fn(); setSent(true) } catch (e) { out.err = errText(e); throw e } })
+    await act.run(async () => { try { out.err = lost(await fn()); setSent(true) } catch (e) { out.err = errText(e); throw e } })
     onDone(out.err)
   }
   return (
@@ -65,6 +72,7 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
         <div className="t">{p.number ? <span className="plain">{label} </span> : null}{String(p.question)}</div>
         {p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
         {p.why && <p className="detail">Why it matters: {String(p.why)}</p>}
+        {waitLine(a, d) && <p className="detail">{waitLine(a, d)}</p>}
         {suggested && <p className="detail">Suggested answer: <b>{suggested}</b></p>}
         {opts.length > 0 && (
           <div className="row wrap">{opts.map((o) => <button key={o} className={`btn btn-sm ${answer === o ? 'btn-go' : 'btn-no'}`} aria-pressed={answer === o} onClick={() => setAnswer(o)}>{o}</button>)}</div>
@@ -96,9 +104,9 @@ function QuestionListRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail 
   const busy = act.busy || sent
   const [answers, setAnswers] = useState<string[]>(() => qs.map(() => ''))
   const [dlg, setDlg] = useState(false)
-  const go = async (fn: () => Promise<unknown>) => {
+  const go = async (fn: () => Promise<Approval>) => {
     const out: { err?: string } = {}
-    await act.run(async () => { try { await fn(); setSent(true) } catch (e) { out.err = errText(e); throw e } })
+    await act.run(async () => { try { out.err = lost(await fn()); setSent(true) } catch (e) { out.err = errText(e); throw e } })
     onDone(out.err)
   }
   const ready = qs.length > 0 && qs.every((_, i) => (answers[i] ?? '').trim() !== '')
@@ -110,6 +118,7 @@ function QuestionListRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail 
       <div className="body" style={{ overflowWrap: 'anywhere' }}>
         <div className="top2"><Who a={a} d={d} /><span className="age"><Time ts={a.created_at} /></span></div>
         {p.human_reason && <p className="detail">Needs you because: {String(p.human_reason)}</p>}
+        {waitLine(a, d) && <p className="detail">{waitLine(a, d)}</p>}
         {qs.map((q, i) => (
           <div key={`${i}:${q.text}`} className="stack" style={{ marginBottom: 10 }}>
             <div className="t">{q.text}</div>

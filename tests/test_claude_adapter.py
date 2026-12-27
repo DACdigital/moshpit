@@ -1067,7 +1067,7 @@ def test_a_login_check_that_is_given_up_leaves_no_process_behind(tmp_path, monke
     fake.parent.mkdir()
     fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\n{last}\n")
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(claude_adapter, "resolve_cli", lambda: str(fake))
 
     async def go():
         check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))
@@ -1092,7 +1092,7 @@ def test_a_login_check_given_up_while_claude_is_still_starting_leaves_nothing(tm
     fake.parent.mkdir()
     fake.write_text(f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\n{last}\n")
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(claude_adapter, "resolve_cli", lambda: str(fake))
     collect = threading.Event()
     connect = asyncio.BaseEventLoop.connect_read_pipe
     waitpid = asyncio.ThreadedChildWatcher._do_waitpid
@@ -1142,7 +1142,7 @@ def test_a_login_check_given_up_does_not_wait_for_ever_for_a_child_that_left_its
     fake.parent.mkdir()
     fake.write_text(f"#!/bin/sh\nsetsid sleep 600 &\necho $! > '{pids}.part'\nmv '{pids}.part' '{pids}'\nwait\n")
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(claude_adapter, "resolve_cli", lambda: str(fake))
     monkeypatch.setattr(claude_adapter, "STOP_GRACE_S", 0.2)
 
     async def go():
@@ -1165,7 +1165,7 @@ def test_a_login_check_given_up_while_a_start_that_fails_is_under_way_is_still_g
     fake.parent.mkdir()
     fake.write_text("#!/no/such/shell\n")
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(claude_adapter, "resolve_cli", lambda: str(fake))
 
     async def go():
         check = asyncio.create_task(ClaudeAdapter(FakeSDK()).check(None))

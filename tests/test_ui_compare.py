@@ -12,7 +12,9 @@ import pytest
 
 from moshpit import db
 from tests.ui_demo import DEMO_ID, add_events, seed_demo
+from tests.ui_routes import close_page, pump, wait_for_frame
 from tests.ui_server import serve
+from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -303,7 +305,7 @@ def test_the_time_figures_are_extra_columns(browser, base_url):
         page.wait_for_selector("table.cmp tbody td:text-is('50 min')")
         assert cells(0) == ["n/a"] * 5
         assert cells(1) == ["50 min", "0 s", "n/a (0 tasks)", "n/a (0 tasks)", "0 / 0"]
-        assert page.get_by_text("Median task time counts every agent who worked on a task; Done counts the assigned agent.").is_visible()
+        assert page.get_by_text("Done counts the tasks assigned to each agent; Median task time counts the done tasks each agent worked on.").is_visible()
     finally:
         ctx.close()
 
@@ -311,16 +313,31 @@ def test_the_time_figures_are_extra_columns(browser, base_url):
 def test_a_failed_time_request_is_shown_and_can_be_tried_again(browser, base_url):
     ctx = browser.new_context(viewport=PHONE)
     page = ctx.new_page()
+    failed = []
+
+    def fails_until_a_click(route):
+        # not until the test takes the route away: a reload on a live event could then succeed and take the button
+        # with it, before it is pressed
+        if route.request.frame.evaluate("window.pressed === true"):
+            route.continue_()
+        else:
+            failed.append(1)
+            route.fulfill(status=500, json={"detail": "boom"})
+
     try:
-        page.route("**/time?*", lambda route: route.fulfill(status=500, json={"detail": "boom"}))
+        page.add_init_script("document.addEventListener('click', () => { window.pressed = true }, true)")
+        page.route("**/time?*", fails_until_a_click)
         page.goto(f"{base_url}#/p/{DEMO_ID}/compare")
         alert = page.get_by_role("alert")
         alert.get_by_text("Could not load the time figures.").wait_for()
-        page.unroute("**/time?*")
+        # the screen loads once more by itself right after it opens: after that one, only the button loads again
+        until(lambda: len(failed) == 2, "the second load by itself", pump=pump(page))
+        wait_for_frame(page)  # the header that lands late pushes the button down
         page.get_by_role("button", name="Try again").click()
         alert.wait_for(state="detached")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
+        close_page(page)
         ctx.close()
 
 
@@ -364,4 +381,5 @@ def test_a_table_wider_than_the_window_scrolls_inside_itself(browser, base_url, 
         assert seen["scrolled"] > 0 or width == 1440, seen  # with the name wrapped it fits a 1440 px window
         assert abs(seen["left"]) <= 1 and seen["share"] <= 0.6 and seen["past"] <= 1, seen
     finally:
+        close_page(page)  # a reload's handler can still be reading its response
         ctx.close()

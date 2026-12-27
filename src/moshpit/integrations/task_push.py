@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from moshpit import audit, db, gitsafe, mirror, mirror_import, mirror_remote, push_scan, sandbox, stops
+from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.push import HOST_NOT_CONFIRMED, LFS_PROJECT, NEEDS_MIRROR, branch_allowed
 
@@ -75,11 +76,13 @@ def _autonomous(conn: sqlite3.Connection, pid: str) -> bool:
     return row is not None and row["autonomy"] == "autonomous"
 
 
-def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch: str) -> _Settings | None:
+def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch: str, *,
+              if_autonomous: bool = False) -> _Settings | None:
     """What integrations.yaml and the project's mode say about this push now; None when it is off. On by default with no
-    server set is off too: `_missing` tells the person."""
+    server set is off too: `_missing` tells the person. `if_autonomous`: what they would say in autonomous mode; only for
+    a text, no push asks that."""
     cfg = config.section(data_dir, pid, "push") or {}
-    auto = _autonomous(conn, pid)
+    auto = if_autonomous or _autonomous(conn, pid)
     flag, entries = cfg.get("task_branches"), cfg.get("branches")
     if flag is None:
         flag = bool(auto and cfg.get("remote") and cfg.get("key"))
@@ -143,7 +146,7 @@ _MIRROR = {
 def _mirror_stop(e: mirror.MirrorUnavailable) -> _Stop:
     if isinstance(e, mirror_remote.RemoteFailed):
         return _Stop("failed", "REMOTE_FAILED", _failed("the call to the server failed", e))
-    return _Stop(*_MIRROR.get(e.category, ("refused", "MIRROR_UNAVAILABLE", mirror.MESSAGES[e.category])))
+    return _Stop(*_MIRROR.get(e.category, ("refused", "MIRROR_UNAVAILABLE", e.message)))
 
 
 def _failed(what: str, e: mirror_remote.RemoteFailed) -> str:
@@ -302,6 +305,16 @@ def _refusal(check: Callable[[], object]) -> str:
     return ""
 
 
+def _has_git_remote(conn: sqlite3.Connection, pid: str) -> bool:
+    """True also when the project's repo cannot be read: the setup is then named, not hidden."""
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()["repo_path"]
+    try:
+        r = gitsafe.run(repo, "remote")
+    except (OSError, ValueError, GateError):
+        return True
+    return r.returncode != 0 or bool(r.stdout.strip())
+
+
 def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     """What an autonomous project still needs before a task branch can be pushed. Empty in another mode, and when the
     person switched the push off. Raises ConfigError. No network call and no wait for a lock: the project
@@ -312,6 +325,8 @@ def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     if cfg.get("task_branches") is False:
         return []
     _check_keys(cfg, pid)
+    if cfg.get("task_branches") is None and not cfg.get("remote") and not _has_git_remote(conn, pid):
+        return []  # work that stays on this computer: there is nothing to push to, and nobody asked for it
     out, remote = [], str(cfg.get("remote") or "")
     no_remote = _refusal(lambda: mirror_remote.remote_host(remote))
     if no_remote:
@@ -333,10 +348,11 @@ def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     return out
 
 
-def is_on(conn: sqlite3.Connection, pid: str) -> bool:
-    """The project is in autonomous mode and its settings let task branches out."""
+def is_on(conn: sqlite3.Connection, pid: str, *, if_autonomous: bool = False) -> bool:
+    """The project is in autonomous mode and its settings let task branches out. `if_autonomous`: as in `_settings`."""
     try:
-        return _autonomous(conn, pid) and _settings(conn, config.data_dir_of(conn), pid, "task/any") is not None
+        return (if_autonomous or _autonomous(conn, pid)) and _settings(
+            conn, config.data_dir_of(conn), pid, "task/any", if_autonomous=if_autonomous) is not None
     except (_Stop, config.ConfigError):
         return False
 

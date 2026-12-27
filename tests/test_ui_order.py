@@ -1,0 +1,239 @@
+"""The order page: one order for all open tasks; a person moves a task and cannot put it above one it waits for.
+
+Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
+
+from pathlib import Path
+
+import pytest
+
+DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+# Before the imports: with no built UI the whole file skips, on a source that does not have these pages too.
+if not (DIST / "index.html").exists():
+    pytest.skip("ui/dist is not built (cd ui && npm run build)", allow_module_level=True)
+
+from moshpit import db  # noqa: E402
+from moshpit.flow import order_move  # noqa: E402
+from tests.test_task_order_move import planned, tid, titles  # noqa: E402,F401  (planned is a fixture)
+from tests.test_ui_next_actor import browser  # noqa: E402,F401  (the browser fixture)
+from tests.ui_server import serve  # noqa: E402
+
+
+@pytest.fixture
+def site(planned):  # noqa: F811
+    """(flow, db path, open(width) -> the order page)."""
+    from moshpit.api import create_app
+
+    with planned.c.app.state.flow.conn() as c:
+        path = c.execute("PRAGMA database_list").fetchone()["file"]
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        yield planned, path, f"{base}/#/p/demo/roadmap/order"
+
+
+@pytest.fixture
+def page(browser):  # noqa: F811
+    p = browser.new_page()
+    yield p
+    p.close()
+
+
+def rows(page):
+    return page.locator("ol.order > li")
+
+
+def shows(page, *names):
+    """Waits until the rows stand in this order."""
+    page.wait_for_function("(want) => JSON.stringify([...document.querySelectorAll('ol.order .o-title')]"
+                           ".map((e) => e.textContent)) === JSON.stringify(want)", arg=list(names))
+
+
+def click(page, name):
+    page.get_by_role("button", name=name, exact=True).click()
+
+
+def test_the_rows_say_why_a_task_cannot_start(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    add = rows(page).nth(1)
+    add.get_by_text(f"waits for {tid(f, 'runbook')}").wait_for()
+    add.get_by_text("waiting", exact=True).wait_for()
+
+
+def test_an_arrow_moves_a_task_and_the_order_stays_after_a_reload(site, page):
+    f, _, url = site
+    page.goto(url)
+    click(page, f"Move {tid(f, 'page')} up")
+    shows(page, "runbook", "add", "page", "hint", "index")
+    page.get_by_role("status").get_by_text(f"{tid(f, 'page')} is now at place 3.").wait_for()
+    page.reload()
+    shows(page, "runbook", "add", "page", "hint", "index")
+    assert titles(f) == ["runbook", "add", "page", "hint", "index"]
+
+
+def test_a_move_above_what_it_waits_for_asks_to_move_both(site, page):
+    f, _, url = site
+    page.goto(url)
+    click(page, f"Move {tid(f, 'add')} up")
+    ask = page.get_by_role("alertdialog", name="Move both")
+    ask.get_by_text(f"{tid(f, 'add')} cannot stand above {tid(f, 'runbook')}, which it waits for.").wait_for()
+    click(page, "Cancel")
+    ask.wait_for(state="detached")
+    assert titles(f) == ["runbook", "add", "hint", "page", "index"]
+
+    click(page, f"Place 2 of {tid(f, 'add')}: move to another place")
+    page.get_by_role("spinbutton").fill("5")
+    click(page, "Move")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.get_by_text("Move both down, to places 4 and 5?").wait_for()
+    assert page.get_by_role("spinbutton").bounding_box()["width"] <= 100
+    ask.get_by_label("Why (optional)").fill("later is fine")
+    click(page, "Move both")
+    shows(page, "runbook", "page", "index", "add", "hint")
+    assert "later is fine" in f.sql("SELECT detail FROM audit_event WHERE action = 'moved task'")[0]["detail"]
+
+
+def test_move_to_a_place_by_tapping_its_number(site, page):
+    f, _, url = site
+    page.goto(url)
+    click(page, f"Place 4 of {tid(f, 'page')}: move to another place")
+    page.get_by_role("spinbutton").fill("1")
+    click(page, "Move")
+    shows(page, "page", "runbook", "add", "hint", "index")
+
+
+def test_a_move_after_somebody_elses_move_is_not_made(site, page):
+    f, path, url = site
+    held, seen, hold = [], [], [True]
+
+    def read(route):  # the first read passes; the page reads again soon after, which would show the move too early
+        if seen and hold[0]:
+            held.append(route)
+        else:
+            seen.append(route)
+            route.continue_()
+
+    page.route("**/roadmap/order", read)
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    conn = db.connect(path)  # not through the server: the page hears nothing of it
+    order_move.move(conn, "demo", tid(f, "page"), tid(f, "runbook"), version=0, both=False, reason="", actor_id="ola")
+    conn.close()
+    click(page, f"Move {tid(f, 'page')} up")
+    note = page.get_by_role("status")
+    note.get_by_text("Somebody else moved a task.").wait_for()
+    note.get_by_text(f"ola moved {tid(f, 'page')} to place 1 while this page was open.").wait_for()
+    hold[0] = False
+    for route in held:
+        route.continue_()
+    shows(page, "page", "runbook", "add", "hint", "index")
+
+
+def test_no_open_tasks_says_so(site, page):
+    f, path, url = site
+    conn = db.connect(path)
+    conn.execute("UPDATE task SET status = 'done'")
+    conn.commit()
+    conn.close()
+    page.goto(url)
+    page.get_by_text("No open tasks").wait_for()
+
+
+def test_the_page_fits_a_phone_and_the_two_views_are_linked(site, page):
+    _, _, url = site
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+    for button in page.locator("ol.order button").all():
+        box = button.bounding_box()
+        assert box["height"] >= 44 and box["width"] >= 34, box
+    page.get_by_role("link", name="Timeline").click()
+    page.get_by_role("heading", name="Proof").wait_for()
+    page.get_by_role("link", name="Order").click()
+    shows(page, "runbook", "add", "hint", "page", "index")
+
+
+def test_the_buttons_stay_off_until_the_moved_list_is_there(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    held = []
+    page.route("**/roadmap/order", lambda route: held.append(route))  # the page's reads, not its moves
+    up = page.get_by_role("button", name=f"Move {tid(f, 'page')} up", exact=True)
+    up.click()
+    page.get_by_role("status").get_by_text("is now at place 3.").wait_for()
+    assert up.is_disabled()  # the rows still show the old order: a second press would name the old version
+    for route in held:  # a read that arrives meanwhile is appended and released too
+        route.continue_()
+    page.unroute("**/roadmap/order")
+    up.click()
+    shows(page, "runbook", "page", "add", "hint", "index")
+    assert not page.get_by_text("Somebody else moved a task.").count()
+
+
+def test_move_both_names_who_waits_when_the_order_already_contradicts_a_wait(site, page):
+    f, path, url = site
+    conn = db.connect(path)
+    for place, title in enumerate(("add", "page", "runbook", "hint", "index"), 1):
+        conn.execute("UPDATE task SET place = ? WHERE title = ?", (place, title))
+    conn.commit()
+    conn.close()
+    page.goto(url)
+    click(page, f"Place 1 of {tid(f, 'add')}: move to another place")
+    page.get_by_role("spinbutton").fill("2")
+    click(page, "Move")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.get_by_text(f"{tid(f, 'add')} cannot stand above {tid(f, 'runbook')}, which it waits for.").wait_for()
+    ask.get_by_text(f"{tid(f, 'runbook')} goes first.").wait_for()
+    assert not ask.get_by_text("cannot stand below").count()
+
+
+def test_a_task_can_be_dragged_onto_another(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    rows(page).nth(3).drag_to(rows(page).nth(1))
+    shows(page, "runbook", "page", "add", "hint", "index")
+
+
+@pytest.mark.parametrize("leave", ["Cancel", "Escape"])
+def test_the_focus_goes_back_to_the_button_that_asked(site, page, leave):
+    f, _, url = site
+    page.goto(url)
+    for opener in (f"Move {tid(f, 'add')} up", f"Place 2 of {tid(f, 'add')}: move to another place"):
+        click(page, opener)
+        if opener.startswith("Move"):
+            page.get_by_role("alertdialog", name="Move both").wait_for()
+        else:
+            page.get_by_role("dialog", name="Move to place").wait_for()
+        click(page, "Cancel") if leave == "Cancel" else page.keyboard.press("Escape")
+        page.wait_for_function("(name) => document.activeElement?.getAttribute('aria-label') === name", arg=opener)
+
+
+def test_a_place_out_of_range_means_the_nearest_end_and_the_same_place_moves_nothing(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    assert page.get_by_role("button", name=f"Move {tid(f, 'runbook')} up", exact=True).is_disabled()
+    assert page.get_by_role("button", name=f"Move {tid(f, 'index')} down", exact=True).is_disabled()
+    click(page, f"Place 4 of {tid(f, 'page')}: move to another place")
+    page.get_by_role("spinbutton").fill("4")
+    click(page, "Move")
+    page.get_by_role("dialog").wait_for(state="detached")
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'moved task'")
+    click(page, f"Place 3 of {tid(f, 'hint')}: move to another place")
+    page.get_by_role("spinbutton").fill("99")
+    page.locator("form.o-ask").evaluate("(form) => { form.noValidate = true }")  # as a browser without the check
+    click(page, "Move")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.wait_for(state="detached")
+    shows(page, "runbook", "add", "page", "index", "hint")
+
+
+def test_a_read_that_fails_after_a_move_is_said(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    page.route("**/roadmap/order", lambda route: route.abort())  # the page's reads, not its moves
+    click(page, f"Move {tid(f, 'page')} up")
+    page.get_by_role("alert").get_by_text("The list could not be loaded again.").wait_for()

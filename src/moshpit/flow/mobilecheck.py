@@ -386,8 +386,9 @@ def _free_port() -> int:
 
 
 def _wait_for(url: str, proc: subprocess.Popen, seconds: int) -> bool:
-    end = time.time() + seconds
-    while time.time() < end and proc.poll() is None:
+    """The seconds count awake computer time only (time.monotonic): a sleep of the computer does not end the wait early."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and proc.poll() is None:
         try:
             urllib.request.urlopen(url, timeout=2).close()
             return True
@@ -412,13 +413,14 @@ def _urls(cfg: dict, port: int) -> tuple[str, list[str]]:
 
 
 def _stop(proc: subprocess.Popen) -> None:
-    """SIGTERM the process group, wait up to STOP_GRACE_S, then SIGKILL the group and reap the child."""
+    """SIGTERM the process group, wait up to STOP_GRACE_S, then SIGKILL the group and reap the child. The grace counts
+    awake computer time only (time.monotonic): a sleep of the computer does not end it early."""
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except OSError:
         pass
-    end = time.time() + STOP_GRACE_S
-    while time.time() < end:
+    end = time.monotonic() + STOP_GRACE_S
+    while time.monotonic() < end:
         proc.poll()  # reaps the shell, so the group probe below sees only live members
         try:
             os.killpg(proc.pid, 0)

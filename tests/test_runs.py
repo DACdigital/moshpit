@@ -604,14 +604,13 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
     assert part != long_q and long_q not in text
 
 
-def test_lead_decide_and_propose_role(env):
+def test_lead_decides_an_approval(env):
     out = {}
 
     async def behavior(client, text):
         yield init_msg()
         t = tools_of(client)
         out["decide"] = await t.decide("AP-3", "approve", "tests pass")
-        out["role"] = await t.propose_role({"id": "devops"})
         try:
             await t.decide("AP-3", "maybe", "x")
         except ValueError as e:
@@ -619,7 +618,6 @@ def test_lead_decide_and_propose_role(env):
         yield result_msg()
 
     env.sdk.behavior = behavior
-    env.gate.decisions = {"role": Decision(False, "not now")}
     tid = env.task()
 
     async def go():
@@ -628,8 +626,6 @@ def test_lead_decide_and_propose_role(env):
 
     run(go())
     assert env.gate.decided == [("AP-3", "approve", "tests pass", "A-01")]
-    assert out["role"] == "rejected: not now"
-    assert env.gate.calls[0][0] == "role" and env.gate.calls[0][2] == {"role": {"id": "devops"}}
 
 
 # concurrency queue ------------------------------------------------------------------------------
@@ -703,7 +699,7 @@ def test_queue_when_seat_utilization_high_then_drain_on_reset(env):
     run(go())
     assert env.mgr.utilization("default") == 0.3
     # a wake-up was scheduled for the reset
-    assert any(s >= 100 for s in env.sleeps), env.sleeps
+    assert sum(env.sleeps) >= 100, env.sleeps
 
 
 def test_utilization_from_rate_limit_events_queues_new_runs(env):
@@ -767,7 +763,7 @@ def test_rejected_pauses_all_runs_on_the_seat_and_resumes(env):
     assert env.run("A-05.1")["exit_reason"] == "completed"
     # wait until reset (3600 s from now) plus backoff, and a jitter per run
     waits = [s for s in env.sleeps if s > 0]
-    assert any(s >= 3600 for s in waits)
+    assert sum(waits) >= 3600
     rl = [e for e in env.events("A-05.1", "rate_limit")]
     assert [e.get("status") for e in rl][-2:] == ["paused", "resumed"]
     assert env.mgr.seats["default"]["paused_until"] is None
@@ -846,7 +842,7 @@ def test_backoff_grows_with_repeated_rejections(env):
 
     run(go())
     # reset wait 10 s + backoff 30 * 2**2 = 120 s times the jitter (0.5 in tests: lower bound)
-    assert any(abs(s - 70) < 1e-6 for s in env.sleeps), env.sleeps
+    assert abs(sum(env.sleeps) - 70) < 1e-6, env.sleeps
 
 
 # context meter and handoff ------------------------------------------------------------------------
@@ -1260,7 +1256,7 @@ def test_the_seat_pauses_at_pause_at_and_resumes_after_the_reset(env):
 
     run(go())
     assert seen == ["warning", "paused", "resumed"]
-    assert any(s >= 600 for s in env.sleeps)  # waited for the window to reset
+    assert sum(env.sleeps) >= 600  # waited for the window to reset
     assert env.mgr.seats["default"]["paused_until"] is None
 
 
@@ -1719,6 +1715,9 @@ def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
         def _take_over(self, *a):  # a launch of a task run asks for it
             pass
 
+        def builder_starts(self, *a):  # a start of a task run tells it
+            pass
+
         def on_run_end(self):
             self.ends += 1
 
@@ -1743,6 +1742,9 @@ def test_both_run_end_hooks_run_when_an_earlier_end_step_raises(env):
         reviews, ends = 0, 0
 
         def _take_over(self, *a):
+            pass
+
+        def builder_starts(self, *a):
             pass
 
         def on_review_run_ended(self, pid, tid, run_id, reason):

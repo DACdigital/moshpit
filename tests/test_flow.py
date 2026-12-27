@@ -18,6 +18,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
                                    refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
+from tests.raised_gates import approve_review
 from tests.waiting import until
 
 
@@ -135,7 +136,7 @@ def test_discovery_chat_runs_both_agents_and_keeps_history(flow):
     firsts = {role: t for role, t in flow.script.calls}
     assert "Build a doc search." in firsts["analyst"] and "Build a doc search." in firsts["architect"]
     assert "Question bank for project type 'generic'" in firsts["analyst"] and "goal and request" in firsts["analyst"]
-    assert "existing systems" in firsts["architect"] and "goal and request" not in firsts["architect"]
+    assert "existing systems" in firsts["architect"] and "What exactly was asked for" not in firsts["architect"]  # the analyst's question
     # a message to one agent only goes to that agent's live run
     r2 = flow.ok(flow.post("/discovery/messages", {"text": "Developers.", "to": "analyst"}), 202)
     assert r2["started"] == [] and r2["run_ids"] == {"analyst": r["run_ids"]["analyst"]}
@@ -505,9 +506,11 @@ def test_the_designer_is_told_what_to_save_for_a_product_without_screens(design_
     f.ok(f.post("/design/start"), 201)
     f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     prompt = next(t for role, t in f.script.calls if role == "designer")
-    for part in ("no user interface", "terminal transcript", "the command, its output and its error cases", "<pre>",
-                 "pre-wrap", "overflow-wrap: anywhere", "&lt;", "one phone screen"):
+    for part in ("no user interface", "save ONE page in total", "not one page per command", "terminal transcript",
+                 "all commands or calls, their normal output and their error texts", "the calls and the answers", "<pre>",
+                 "pre-wrap", "overflow-wrap: anywhere", "&lt;", "main cases first"):
         assert part in prompt, part
+    assert "one page per command or interaction" not in prompt
     res = f.ok(f.post("/design/approve"), 201)  # a transcript page goes through the gate like a screen
     f.ok(f.decide(res["approval"]["id"]))
     assert f.phase()["build"] == "active"
@@ -1451,6 +1454,7 @@ def test_merge_request_refuses_attribution(build_flow, tmp_path, monkeypatch):
     wt = f.task(tid)["worktree_path"]
     commit_in(wt, {"extra.txt": "x\n"}, "Add extra\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approve_review(f, tid)
     r = f.post(f"/tasks/{tid}/merge-request")
     assert r.status_code == 409 and r.json()["error"]["code"] == "MERGE_HYGIENE"
     assert "AI attribution" in r.json()["error"]["message"]
@@ -1473,6 +1477,7 @@ def test_attribution_is_not_checked_by_default(build_flow):
     wt = f.task(tid)["worktree_path"]
     commit_in(wt, {"extra.txt": "x\n"}, "Add extra\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approve_review(f, tid)
     assert f.post(f"/tasks/{tid}/merge-request").status_code != 409
 
 
@@ -1676,6 +1681,26 @@ def test_an_approving_review_requests_the_merge_by_itself(build_flow):
     gate = f.until(lambda: next((a for a in f.approvals("merge") if a["task_id"] == tid), None), "merge gate")
     assert gate["status"] == "open" and gate["payload"]["merged_with_main"] == "tests pass"
     assert f.task(tid)["status"] == "review" and not (f.repo / "add.py").exists()   # nothing merged without the human
+
+
+def test_an_approving_review_in_a_paused_project_asks_for_the_merge_after_the_resume(build_flow):
+    f = build_flow
+    flow = f.c.app.state.flow
+    flow.auto_merge_request = True
+
+    async def reviewer(client, text, tools):
+        flow.dispatcher.pause("demo", "human", "hold on")  # the person pauses while the reviewer works
+        await tools.review_report("approve", "ok", [])
+
+    def gates():
+        return [a["task_id"] for a in f.approvals("merge")]
+
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_auto_merge_request'"), "the kept merge request")
+    assert gates() == []
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+    f.until(lambda: gates() == [tid], "the merge gate")
 
 
 def test_an_approved_task_that_clashes_with_main_goes_back_to_the_builder(manual):

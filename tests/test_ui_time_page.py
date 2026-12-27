@@ -10,6 +10,7 @@ import pytest
 from moshpit import db
 from tests.test_ui_compare import DIST, browser  # noqa: F401 - the browser fixture
 from tests.ui_demo import DEMO_ID, add_events, seed_demo
+from tests.ui_routes import close_page
 from tests.ui_server import serve
 
 NOTE = ("A task counts in the period it was marked done, with all its agent time, for every agent who worked on it, so "
@@ -84,6 +85,29 @@ def test_the_time_screen_shows_the_crew_its_agents_and_the_change(browser, base_
         ctx.close()
 
 
+@pytest.mark.parametrize(("running", "note"), [
+    (1, "1 run has not ended yet, so it is not counted."),
+    (2, "2 runs have not ended yet, so they are not counted."),
+])
+def test_the_note_says_that_runs_have_not_ended(browser, base_url, running, note):  # noqa: F811
+    """A run that has not ended may wait for a message, and the crew pages call its agent idle: the note must not
+    call the run running."""
+    def answer(route):
+        response = route.fetch()
+        route.fulfill(response=response, json=response.json() | {"running": running})
+
+    ctx = browser.new_context(viewport=SIZES["phone"])
+    page = ctx.new_page()
+    try:
+        page.route("**/time?*", answer)
+        page.goto(f"{base_url}#/p/{DEMO_ID}/time")
+        page.wait_for_selector("table[aria-label='By activity']")
+        assert page.locator("main .note").all_text_contents() == [note]
+    finally:
+        close_page(page)  # a poll's handler can still be reading its response when the test ends
+        ctx.close()
+
+
 @pytest.mark.parametrize("size", list(SIZES))
 def test_the_agent_dialog_shows_its_time(browser, base_url, size):  # noqa: F811
     ctx = browser.new_context(viewport=SIZES[size])
@@ -93,7 +117,7 @@ def test_the_agent_dialog_shows_its_time(browser, base_url, size):  # noqa: F811
         page.get_by_role("button", name="Garage Gus").click()
         box = page.get_by_role("dialog").locator("section[aria-label='Time']")
         box.locator("dt:text-is('Agent hours') + dd:text-is('3 h 0 min')").wait_for()
-        assert box.get_by_text("Tasks done and median time per task count every agent who worked on a task.").is_visible()
+        assert box.get_by_text("Tasks done and median time per task count the tasks this agent worked on that were marked done in the period.").is_visible()
         assert box.locator("dt:text-is('Tokens in') + dd").text_content() == "n/a"
         assert box.locator("dt:text-is('First-review approvals') + dd").text_content() == "n/a (0 tasks)"
         box.get_by_label("Time period").select_option("24h")

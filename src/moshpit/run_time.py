@@ -107,7 +107,7 @@ def _paused_by_limit(end: int, events: list) -> list:
     return out + ([(since, end, LIMIT, "wait_limit")] if since is not None else [])
 
 
-def _flatten(start: int, end: int, intervals: list) -> list[tuple[int, int, str]]:
+def flatten(start: int, end: int, intervals: list) -> list[tuple[int, int, str]]:
     intervals = sorted((max(a, start), min(b, end), rank, kind) for a, b, rank, kind in intervals if a < end and b > start)
     points = sorted({start, end, *(i[0] for i in intervals), *(i[1] for i in intervals)})
     active: list[tuple[int, int, str]] = []  # (rank, end, kind)
@@ -159,7 +159,7 @@ def split(started_at: str, ended_at: str, events: Iterable[tuple[str, str, dict]
         intervals = [(x2, y2, rank, kind) for x, y, rank, kind in intervals
                      for x2, y2 in (((x, y),) if rank in _RECORDED else _without(x, y, a, b))]
         intervals += [(x, y, QUIET, "unknown") for x, y, _, _ in over]
-    segments = _flatten(start, end, intervals)
+    segments = flatten(start, end, intervals)
     for a, b in slept:
         segments = [(x2, y2, kind) for x, y, kind in segments for x2, y2 in _without(x, y, a, b)]
     return segments

@@ -47,12 +47,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _env_poll_s() -> float:
     """Seat meter poll interval: MOSHPIT_METER_POLL_S, default 300."""
+    import math
     import os
     try:
         v = float(os.environ.get("MOSHPIT_METER_POLL_S", "300"))
     except ValueError:
         return 300.0
-    return v if v > 0 else 300.0
+    return v if math.isfinite(v) and v > 0 else 300.0
 
 
 def _left(wrote: bool) -> None:
@@ -128,7 +129,7 @@ def _trust_host(pid: str, db_path: Path) -> int:
     except config.ConfigError:
         return _no(f"{config.FILE} cannot be read")
     except mirror.MirrorUnavailable as e:
-        return _no(mirror.MESSAGES[e.category])
+        return _no(e.message)
     except sqlite3.Error:  # its text can name the file
         return _no("the moshpit database cannot be read or written")
     except KeyboardInterrupt:  # Ctrl-C outside a prompt, before or after the write: no traceback
@@ -220,7 +221,7 @@ def _mirror(pid: str, db_path: Path, confirm: str | None) -> int:
             return _no("the forge's main branch could not be fetched, nothing was set. Check the network, the deploy "
                        f"key, that the forge has the branch, and that {_ALIAS_NOTE}; {trust} if the host key is not "
                        "confirmed or has changed")
-        return _no(mirror.MESSAGES[e.category])
+        return _no(e.message)
     except mirror.MirrorUnavailable as e:
         hint = f": run `moshpit mirror setup {pid}`" if e.category == "not_waiting" else ""
         return _no(f"{mirror.MESSAGES[e.category]}{hint}")
@@ -242,11 +243,23 @@ def main(argv: list[str] | None = None) -> int:
             return _trust_host(args.project_id, path)
         return _mirror(args.project_id, path, args.sha if args.mirror_cmd == "confirm-main" else None)
     if args.cmd == "serve":
+        import os
+
         import uvicorn
 
-        from moshpit.api import create_app
+        from moshpit.api import create_app, default_ui_dist
+        from moshpit.sandbox import SETUP_PORTS
 
-        uvicorn.run(create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True), host=HOST, port=args.port)
+        if args.port in SETUP_PORTS:  # setup commands may connect there: moshpit must not listen on it
+            print(f"error: moshpit cannot serve on port {args.port}: setup commands can reach it", file=sys.stderr)
+            return 1
+
+        app = create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True)
+        if not ((dist := default_ui_dist()) / "index.html").is_file():  # the same look as create_app's: no page is served
+            how = ("MOSHPIT_UI_DIST names this folder: put a built UI there or unset it" if os.environ.get("MOSHPIT_UI_DIST")
+                   else "The UI is not built: in the moshpit folder run (cd ui && npm install && npm run build)")
+            print(f"No web pages: {dist} has no index.html. {how}, then start moshpit again.", file=sys.stderr)
+        uvicorn.run(app, host=HOST, port=args.port)
         return 0
     repo = args.repo.expanduser().resolve()
     path = args.db or db.default_db_path()

@@ -120,11 +120,20 @@ class WorktreeManager:
 
     def create(self, task_id: str) -> Worktree:
         path = self._new_path(task_id)
-        if self.setup and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
+        if self.setup and (refused := sandbox.setup_refusal()):  # known now: nothing written
             raise WorktreeError(f"setup command did not run: {refused}")
         branch, start = self._new_start(task_id)
         _git(self.repo, "worktree", "add", "-b", branch, str(path), start)
-        self.run_setup(path)
+        try:
+            self.run_setup(path)
+        except BaseException as e:  # else the next try finds the folder and never gets to setup
+            try:
+                self.remove(task_id, force=True, delete_branch=True)
+            except WorktreeError:
+                if isinstance(e, WorktreeError):  # moshpit's own message: say what is left behind
+                    raise WorktreeError(f"{e}\nand the task folder and its branch {branch} could not be removed") from e
+                raise e
+            raise
         return Worktree(path, branch, _git(self.repo, "rev-parse", "HEAD", cwd=path))
 
     def _new_path(self, task_id: str) -> Path:
@@ -351,7 +360,8 @@ class WorktreeManager:
         if r.limit:
             raise WorktreeError(f"setup command stopped: {r.reason}")
         if r.returncode != 0:
-            raise WorktreeError(f"setup command failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
+            said = r.stderr.strip() or r.stdout.strip()
+            raise WorktreeError(f"setup command failed ({r.returncode}; {sandbox.SETUP_LIMITS}): {said}")
 
     def list(self) -> list[Worktree]:
         """Worktrees under the project's worktree dir (the main checkout is not listed)."""

@@ -6,6 +6,7 @@ through scripts/test.sh. What a user sees is the report lines and the exit code.
 
 import dataclasses
 import os
+import re
 import shutil
 import signal
 import stat
@@ -191,6 +192,75 @@ def test_the_parts_take_each_guard_once_and_one_survivor_makes_its_part_red(repo
     assert not lines_of(first[1], "SURVIVED"), first[1]
     assert second[0] == 1 and [ln.split()[2] for ln in lines_of(second[1], "SURVIVED")] == ["src/calc.py:8"], second[1]
     assert not lines_of(second[1], "caught"), second[1]
+
+
+SKIPPED = '\n\n@pytest.mark.skip(reason="not here")\ndef test_later():\n    pass\n'
+
+
+def settled(out):
+    """The progress lines as (what was settled, tests run), their form checked."""
+    found = [ln for ln in out.splitlines() if ln.startswith("settled: ")]
+    rows = [re.fullmatch(r"settled: (.+), \d+ s, (\d+) tests", ln) for ln in found]
+    assert all(rows), found
+    return [(m[1], int(m[2])) for m in rows]
+
+
+def test_each_guard_gets_one_line_with_its_tests_as_soon_as_it_is_settled(repo, capsys):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV + SKIPPED})
+
+    code, out = check(repo, capsys)
+
+    # caught: the first test fails. survived: the changed tests, then the file; a skipped test did not run
+    assert code == 1 and settled(out) == [("caught src/calc.py:2", 1), ("SURVIVED src/calc.py:8", 4)], out
+    lines = out.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith("settled: "):  # right after the report line of the same guard
+            word, where = ln.split(",")[0].removeprefix("settled: ").rsplit(" ", 1)
+            assert lines[i - 1].startswith(f"guard-mutation: {word} {where} "), out
+    assert lines[-1].startswith("guard-mutation: FAIL ")
+
+
+@pytest.mark.parametrize("extra, word", [(("--max-mutants", "1"), "not checked (cap of 1 mutants)"),
+                                         (("--max-seconds", "0"), "not checked (time cap)")], ids=["cap", "time"])
+def test_a_guard_that_was_not_run_gets_a_line_with_no_tests(repo, capsys, extra, word):
+    commit(repo, {"src/calc.py": TWO_GUARDS, "tests/test_calc.py": TEST_DIV})
+
+    _, out = check(repo, capsys, *extra)
+
+    assert settled(out)[-1] == (f"{word} src/calc.py:8", 0), out
+
+
+# hangs, after saying so, only while the guard is gone: the unchanged copy runs this test too, earlier
+HANGS_WITHOUT_THE_GUARD = (
+    "import os\nimport threading\nfrom pathlib import Path\n\nimport loop\n\n\n"
+    "def test_negative():\n    if 'raise' not in Path(loop.__file__).read_text():\n"
+    "        Path({pid!r}).write_text(str(os.getpid()))\n        threading.Event().wait()\n"
+)
+
+
+def test_a_killed_run_has_already_written_the_guards_it_settled(repo, tmp_path):
+    pid = tmp_path / "pid"
+    test_calc = "import pytest\nfrom calc import div\n\n\ndef test_zero():\n    with pytest.raises(ValueError):\n        div(1, 0)\n"
+    commit(repo, {"src/calc.py": ONE_GUARD, "tests/test_calc.py": test_calc,
+                  "src/loop.py": COUNT_DOWN, "tests/test_loop.py": HANGS_WITHOUT_THE_GUARD.format(pid=str(pid))})
+    log = tmp_path / "log"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    with log.open("wb") as out:  # a file, as in CI: not flushed means not written
+        tool = subprocess.Popen(
+            [sys.executable, "-m", "tools.guard_mutation", "--repo", str(repo), "--base", "main"], env=env,
+            cwd=REAL_TEST_SH.parent.parent, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        until(lambda: pid.exists() and pid.read_text(), "the run without the second guard has started")
+
+        tool.kill()
+        tool.wait(timeout=30)
+
+        assert [what for what, _ in settled(log.read_text())] == ["caught src/calc.py:2"], log.read_text()
+    finally:
+        if tool.poll() is None:
+            tool.kill()
+        if pid.exists() and pid.read_text() and alive(int(pid.read_text())):
+            os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
 @pytest.mark.parametrize("value", ["0/2", "3/2", "1", "a/b", "1/0"])
@@ -464,7 +534,7 @@ def test_a_guard_added_to_a_moved_file_is_the_only_one_reported(tmp_path, capsys
     code, out = check(r, capsys)
 
     assert code == 1, out
-    (named,) = [ln for ln in out.splitlines() if " src/sums.py:" in ln]
+    (named,) = [ln for ln in out.splitlines() if ln.startswith("guard-mutation: ") and " src/sums.py:" in ln]
     assert " src/sums.py:8 " in named, out
 
 

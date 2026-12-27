@@ -36,7 +36,9 @@ RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "run_project", "moshpit.sandb
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
                            # the agent CLI's own `--version` and `auth status`, on the host as the run itself starts it
-                           ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group")}
+                           ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group"),
+                           # not the host: it runs inside the sandbox of a setup command, which takes its place
+                           ("setup_guard.py", "main", "os.execvp")}
 OS_START = re.compile(r"(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
 DYNAMIC = {"__import__", "importlib.import_module"}
 DANGEROUS_MODULES = {"subprocess", "os", "pty", "multiprocessing", "asyncio", "posix", "nt", "_posixsubprocess", "ctypes",
@@ -318,11 +320,16 @@ def test_the_guard_lets_the_allowed_ones_through():
     assert violations(own, "flow/acceptance.py") == []  # a function of the file itself, not the runner's
 
 
-def test_only_run_beside_leaves_a_sandbox_in_the_network_it_was_started_in():
+def test_only_run_beside_and_a_setup_command_leave_a_sandbox_in_the_network_it_was_started_in():
     found = []
     for p in sorted(SRC.rglob("*.py")):
         tree = ast.parse(p.read_text())
         parents = _parents(tree)
         found += [(p.relative_to(SRC).as_posix(), _enclosing(n, parents)) for n in ast.walk(tree)
                   if isinstance(n, ast.keyword) and n.arg == "own_network"]
-    assert set(found) == {(RUNNER, "run_beside"), (RUNNER, "build_bwrap")}  # build_bwrap only hands it on
+    # build_bwrap only hands it on; run_project_command does it for network="user", which it refuses but for setup
+    assert set(found) == {(RUNNER, "run_beside"), (RUNNER, "build_bwrap"), (RUNNER, "run_project_command")}
+    tree = ast.parse((SRC / RUNNER).read_text())
+    run = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "run_project_command")
+    assert [ast.unparse(n.value) for n in ast.walk(run)
+            if isinstance(n, ast.keyword) and n.arg == "own_network"] == ["network == 'none'"]

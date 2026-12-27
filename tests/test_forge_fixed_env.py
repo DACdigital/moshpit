@@ -147,7 +147,7 @@ def test_no_token_means_no_host_and_one_note(conn, proj, tmp_path, data_dir):
     for _ in range(3):
         assert review_post.host_for(conn, proj, data_dir) is None
     rows = notes(conn)
-    assert len(rows) == 1 and rows[0]["reason"] == "review posting is off: no forge token configured"
+    assert len(rows) == 1 and rows[0]["reason"] == review_post.NOTE_OFF
 
 
 def test_the_token_of_the_project_makes_a_host_that_uses_it_and_removes_the_note(conn, proj, tmp_path, data_dir):

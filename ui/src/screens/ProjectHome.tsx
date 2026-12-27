@@ -1,14 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { api, isMissing, type AdvisorReport, type Next } from '../api'
+import { ApiError, api, isMissing, type AdvisorReport, type Next, type NextAction } from '../api'
 import { useAsync, useCardFonts } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
 import { useProject } from '../Shell'
+import { waitLine } from '../lib/waits'
+import { UncheckedNotes } from '../lib/unchecked'
+import { WaiveAcceptance } from '../lib/waive'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
 import { CommandsCard, ToCommands } from './Commands'
 import { CrewCard, CrewLink, crewSorted } from './CrewCard'
+import { FindingsList } from './Findings'
 import { PassCard } from './Pass'
 import { isOpenQuestion } from './Questions'
 
@@ -90,8 +94,15 @@ export default function ProjectHome() {
   const fonts = useCardFonts()
   const [anyway, setAnyway] = useState<string>()  // the project whose passes the person asked for at once
   const [listed, setListed] = useState(false)  // the command cards below are on the page
+  // what the card's button did. `left`: how many more cards it is read under, as the card it was on can be gone
+  const [said, setSaid] = useState({ pid: '', text: '', card: '', left: 0 })
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
   const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
+  const inbox = useAsync(() => api.inbox(pid!), [pid], tick)
+  const drawn = nextQ.data ? `${nextQ.data.action.kind} ${nextQ.data.action.title}` : ''
+  useEffect(() => {
+    setSaid((s) => !s.text || !drawn || s.card === drawn ? s : s.left ? { ...s, card: drawn, left: s.left - 1 } : { ...s, text: '' })
+  }, [drawn])
   if (!pid) return <Navigate to="/" replace />
 
   // /next may not exist yet: use the overview card as a fallback.
@@ -103,15 +114,21 @@ export default function ProjectHome() {
   if (!detail) return <Loading />
   const asks = (appr.data?.items ?? []).filter(isOpenQuestion)  // answered in Open questions, one list
   const passes = (appr.data?.items ?? []).filter((a) => a.merge_retry || (a.status === 'open' && a.mode === 'human' && !isOpenQuestion(a)))
+  // one line for each way the work goes while questions wait, with the screen where they are answered
+  const held = new Map([
+    ...(inbox.data?.questions ?? []).map((a) => ({ line: waitLine(a, detail), screen: 'inbox', name: 'Inbox' })),
+    ...asks.map((a) => ({ line: waitLine(a, detail), screen: 'questions', name: 'Open questions' })),
+  ].map((h) => [`${h.screen} ${h.line}`, h]))
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
   const target = act?.screen  // a card shown on this screen has no button to it
   // Not `nextQ.loading`: it is true again on each reload after a failure, which would take the passes away.
   const nextLate = !nextQ.data && !nextQ.error
-  // The header and the next-step block grow with these two answers, and a card's text changes height with its web fonts:
+  const inboxLate = !inbox.data && !inbox.error  // it brings the lines on whether the work waits for an answer
+  // The header and the blocks above grow with these answers, and a card's text changes height with its web fonts:
   // a button shown before them would move under a click. Only the passes wait.
-  const frameLate = anyway !== pid && (nextLate || overviewLoading || !fonts)
+  const frameLate = anyway !== pid && (nextLate || inboxLate || overviewLoading || !fonts)
 
   return (
     <>
@@ -126,6 +143,8 @@ export default function ProjectHome() {
       <div style={{ height: 14 }} />
 
       {detail.lfs_note && <div className="note" role="note" style={{ marginBottom: 14 }}>{detail.lfs_note}</div>}
+      {next?.pr_note && !detail.lfs_note && <div className="note" role="note" style={{ marginBottom: 14 }}>{next.pr_note}</div>}
+      <UncheckedNotes pid={pid!} lines={next?.unchecked} />
       {detail.remote_token && (
         <section className="card" aria-label="Token in a remote address" style={{ marginBottom: 14 }}>
           <div className="eyebrow"><Icon name="alert" />A git remote address seems to hold a token or password</div>
@@ -142,12 +161,21 @@ export default function ProjectHome() {
             <h2>{act.title}</h2>
             {act.detail && <p>{act.detail}</p>}
           </div>
-          {act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.do && <MoveButton key={act.do} pid={pid} act={act} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
+          {!act.do && act.kind !== 'human_done' && target && act.primary && <button className="btn btn-go btn-big" onClick={() => nav(screenPath(pid, target))}>{act.primary}<Icon name="chevron" /></button>}
+          {act.also && <MoveButton key="also" pid={pid} act={{ ...act, ...act.also }} onDone={nextQ.reload} onSaid={(text, left = 1) => setSaid({ pid, text, card: drawn, left })} />}
           <ToCommands detail={act.detail} listed={listed} />
+          {said.pid === pid && said.text && <p role="status" style={{ gridColumn: '1 / -1' }}>{said.text}</p>}
         </section>
       )}
+      {[...held].map(([key, h]) => h.line && (
+        <p key={key} className="note" role="note">{h.line} <Link to={`/p/${pid}/${h.screen}`}>{h.name}</Link></p>
+      ))}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
+      {act?.kind === 'stuck' && act.replan && <Replan key={pid} pid={pid!} act={act} onDone={nextQ.reload} />}
+      {act?.retry_item && <RetryScenarios pid={pid!} item={act.retry_item} onDone={nextQ.reload} />}
+      {act?.waive_item && <WaiveAcceptance key={act.waive_item} pid={pid!} item={act.waive_item} onDone={nextQ.reload} />}
       {next?.stalled && next.stalled.length > 0 && (
         <section className="card" aria-label="Stalled" style={{ marginTop: 14 }}>
           <div className="eyebrow"><Icon name="alert" />Stalled: no change for over 15 min, no agent working</div>
@@ -194,6 +222,8 @@ export default function ProjectHome() {
       <div className="crewgrid">{crewSorted(detail).map((a) => <CrewCard key={a.id} a={a} d={detail} />)}</div>
       {detail.agents.length === 0 && <Empty icon="users" title="No crew yet">Agents appear here with a stage name and their job label. Sync the project to load the default crew.</Empty>}
 
+      <FindingsList pid={pid} />
+
       <DispatchCard pid={pid} tick={tick} />
 
       <AdvisorCard pid={pid} tick={tick} />
@@ -201,6 +231,39 @@ export default function ProjectHome() {
   )
 }
 
+
+/** The card's button when it does the thing itself. */
+function MoveButton({ pid, act, onDone, onSaid }: { pid: string; act: NextAction; onDone: () => void; onSaid: (text: string, left?: number) => void }) {
+  const nav = useNavigate()
+  const run = useAction()
+  const [asks, setAsks] = useState('')  // the planner was not started: the page that lists what it asks
+  const go = async () => {
+    onSaid(''); setAsks('')
+    const done = await run.run(async () => {
+      if (act.do === 'plan') await api.planningStart(pid).catch((e) => { setAsks((e instanceof ApiError && { PLANNER_ASKS_PO: 'inbox', PLANNER_ASKS: 'approvals' }[e.code]) || ''); throw e })
+      if (act.do === 'sync') { await api.syncProject(pid); onSaid('The project was synced.') }
+      if (act.do === 'dispatch') {
+        const r = await api.dispatch(pid)
+        if (!r.started.length && r.waiting.length) onSaid(`No task started. ${r.waiting.map((w) => `${w.task_id}: ${w.reason}`).join('; ')}`, 0)
+      }
+      if (act.do === 'spec_gate') {
+        const { outcome } = await api.askForSpec(pid, act.item!)
+        if (outcome === 'approved') onSaid(`The project's rule approved the spec of ${act.item} without a reader.`)
+        else if (outcome === 'denied') onSaid(`The project's rule denies spec approvals, so none was opened for ${act.item}. Change the rule under Gates, then ask again.`)
+        else nav(screenPath(pid, 'spec-review'))
+      }
+      return true
+    })
+    if (done) onDone()
+  }
+  return (
+    <>
+      <button className="btn btn-go btn-big" disabled={run.busy} onClick={go}>{act.primary}<Icon name="chevron" /></button>
+      {run.error && <div style={{ gridColumn: '1 / -1' }}><ErrorBox error={run.error} /></div>}
+      {asks && <p style={{ gridColumn: '1 / -1' }}><Link to={screenPath(pid, asks)}>See what it asks</Link></p>}
+    </>
+  )
+}
 
 /** A task whose review step failed goes through the step again. The server refuses anything else and says why. */
 function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone: () => void }) {
@@ -215,6 +278,24 @@ function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone:
     <section className="card" aria-label={`Retry the review of ${task}`} style={{ marginTop: 14 }}>
       {err && <p className="detail">{err}</p>}
       <button className="btn btn-go" disabled={busy} onClick={go}>Retry review<Icon name="refresh" /></button>
+    </section>
+  )
+}
+
+function RetryScenarios({ pid, item, onDone }: { pid: string; item: string; onDone: () => void }) {
+  const run = useAction()
+  return (
+    <section className="card" aria-label={`Write the scenarios of ${item}`} style={{ marginTop: 14 }}>
+      {run.error && <ErrorBox error={run.error} />}
+      <button className="btn btn-go" disabled={run.busy} onClick={() => run.run(async () => { await api.retryScenarios(pid, item); onDone() })}>Try again<Icon name="refresh" /></button>
+    </section>
+  )
+}
+
+function Replan({ pid, act, onDone }: { pid: string; act: NextAction; onDone: () => void }) {
+  return (
+    <section className="card" aria-label="Start planning again" style={{ marginTop: 14 }}>
+      <MoveButton pid={pid} act={{ ...act, do: 'plan', primary: 'Start planning' }} onDone={onDone} onSaid={() => {}} />
     </section>
   )
 }

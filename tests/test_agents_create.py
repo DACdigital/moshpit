@@ -1,4 +1,6 @@
+import sqlite3
 import subprocess
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -87,3 +89,101 @@ def test_validation_limits(client, project):
     assert r.status_code == 422
     r = client.post(url(), json={"role": role, "stage_name": "   "})
     assert r.status_code == 422
+
+
+def commit_hook(repo, script):
+    """Plant a pre-commit hook: every commit of the repo runs `script` and then fails for real."""
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(f"#!/bin/sh\n{script}\nexit 1\n")
+    hook.chmod(0o755)
+    return hook
+
+
+def names(client):
+    return [a["stage_name"] for a in client.get(url()).json()["items"]]
+
+
+def status(repo):
+    return subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "-uall", ".moshpit/agents"],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def add(client, project, name="Night Owl"):
+    return client.post(url(), json={"role": project["roles"][0]["id"], "stage_name": name})
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_failed_commit_leaves_no_agent_and_the_same_name_works_again(client, project, repo):
+    before, hook = names(client), commit_hook(repo, "")
+
+    r = add(client, project)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "GIT_FAILED", r.text
+    assert names(client) == before
+    assert not (repo / ".moshpit" / "agents" / "A-17.md").exists() and status(repo) == ""
+
+    hook.unlink()
+    again = add(client, project)
+    assert again.status_code == 201 and again.json()["id"] == "A-17", again.text
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_a_file_somebody_else_wrote_meanwhile_stays_and_so_does_its_agent(client, project, repo):
+    commit_hook(repo, "sed -i 's/^stage_name: .*/stage_name: Somebody Else/' .moshpit/agents/A-17.md")
+
+    r = add(client, project)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "GIT_FAILED", r.text
+    assert "stage_name: Somebody Else" in (repo / ".moshpit" / "agents" / "A-17.md").read_text()
+    assert "Somebody Else" in names(client) and "Night Owl" not in names(client)
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_the_first_error_is_told_when_the_files_cannot_be_read_again(client, project, repo, caplog):
+    commit_hook(repo, "echo 'not an agent' > .moshpit/agents/A-17.md")
+
+    r = add(client, project)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "GIT_FAILED", r.text
+    assert "agent A-17 was not committed and could not be taken back" in caplog.text
+
+
+WORK = {
+    "task": "INSERT INTO task (project_id, id, uid, phase_id, title, branch, agent_id, created_by, created_at)"
+            " VALUES ('demo', 'T-9', 'u-9', 'build', 't', 'b', 'A-17', 'x', 'now')",
+    "run": "INSERT INTO run (project_id, id, uid, agent_id, mode, started_at, created_at)"
+           " VALUES ('demo', 'R-9', 'u-9', 'A-17', 'plan', 'now', 'now')",
+}
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+@pytest.mark.parametrize("kind", WORK)
+def test_an_agent_that_already_has_work_is_kept(client, project, repo, tmp_path, caplog, kind):
+    # a dispatch between the sync and the commit: the hook puts its row in
+    script = tmp_path / "dispatch.py"
+    script.write_text(f"import sqlite3\nc = sqlite3.connect({str(tmp_path / 'db' / 'api.db')!r})\n"
+                      f"c.execute({WORK[kind]!r})\nc.commit()\n")
+    commit_hook(repo, f"'{sys.executable}' '{script}'")
+
+    r = add(client, project)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "GIT_FAILED", r.text
+    assert "Night Owl" in names(client) and (repo / ".moshpit" / "agents" / "A-17.md").exists()
+    assert "agent A-17 was not committed but already has work: it is kept" in caplog.text
+
+
+def test_a_failed_first_sync_leaves_no_file(client, project, repo, tmp_path):
+    database = sqlite3.connect(tmp_path / "db" / "api.db")
+    database.execute("CREATE TRIGGER no_new BEFORE INSERT ON agent WHEN NEW.id = 'A-17' "
+                     "BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+    database.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="refused by the test"):
+        add(client, project)
+    assert not (repo / ".moshpit" / "agents" / "A-17.md").exists()
+
+    database.execute("DROP TRIGGER no_new")
+    database.commit()
+    database.close()
+    assert add(client, project).status_code == 201

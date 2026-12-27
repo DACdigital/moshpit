@@ -39,7 +39,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from moshpit import gitsafe, netguard, neutral
+from moshpit import gitsafe, netguard, neutral, setup_guard
 from moshpit import sandbox as project_sandbox
 from moshpit.db import default_db_path, now
 from moshpit.gates.engine import match_action
@@ -86,6 +86,7 @@ GATED_TOOLS = EDIT_TOOLS + READ_TOOLS
 # Off in every run: they change which folder is the workdir, of the run or of an agent it starts.
 WORKTREE_TOOLS = ("EnterWorktree", "ExitWorktree", "Workflow")
 ISOLATION_REFUSED = "A subagent works in your own project folder: start it without isolation."
+ONLY_REFUSED = "This run has no such tool."
 READ_ONLY_DENY = (*EDIT_TOOLS, "EnterPlanMode", "ExitPlanMode")  # roles with mode "plan": read and use moshpit tools
 # Bash runs in the CLI sandbox (bubblewrap on Linux). Package registries stay reachable so builds can install
 # dependencies.
@@ -195,6 +196,11 @@ async def cli_version_line(cli_path: str, env: Mapping[str, str], timeout: float
 _KEY_IN_USE = {"loggedIn": True, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}
 KEY_NOT_USED = ("No run starts in API key mode: the CLI did not say it uses this key. Update it (`uv sync`, `claude "
                 "update`), remove a login in its own config, or retry if it did not answer in time.")
+
+
+NO_CLI = "the claude CLI was not found or could not be started"
+# For the page, which shows no path; the command itself is in `AuthStatus.sign_in`.
+NOT_SIGNED_IN = "not signed in. The terminal of the moshpit server shows the command to sign in; then try again"
 
 
 def _uid() -> int:
@@ -341,13 +347,18 @@ def _probe_clean_shell(shell: str) -> None:
                            "/bin/bash is an unchanged GNU bash")
 
 
-def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
-    """The shell for CLAUDE_CODE_SHELL of a read-only role: a fresh staged copy of clean_shell.sh, checked and probed,
-    or this raises. It lives beside the folder `stage_wrapper` was given for it (the server: ~/.moshpit), not in it,
-    because the sandbox denies that folder to a run."""
+def _beside_data(name: str) -> Path:
+    """<data dir>-<name>, beside the folder `stage_wrapper` was given for it (the server: ~/.moshpit), not in it, because
+    the sandbox denies that folder to a run."""
     wrapper = Path(cli_wrapper())
     data = Path((_staged or {}).get("shell_beside") or wrapper.parent.parent).resolve()
-    d = data.parent / f"{data.name}-shell"
+    return data.parent / f"{data.name}-{name}"
+
+
+def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
+    """The shell for CLAUDE_CODE_SHELL of a read-only role: a fresh staged copy of clean_shell.sh, checked and probed,
+    or this raises. It lives beside the data dir (`_beside_data`)."""
+    d = _beside_data("shell")
     try:
         staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
         shell = staged["path"]
@@ -548,16 +559,18 @@ REMOVED_REFUSAL = ("The Bash sandbox switch is no longer supported: unset its va
 
 
 def _nested_refusal(why: str) -> str:
-    """The action first: a run's error is cut at 200 characters."""
-    return ("Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. No run "
-            f"starts: agent commands need it and this system refuses it ({why})")
+    """The reason first: a run's error is cut at 200 characters."""
+    return (f"{why[:80] or 'no reason was given'}. Allow bubblewrap to make a sandbox inside a sandbox (README, Linux sandbox), then restart moshpit. "
+            "No run starts: agent commands need it and this system refuses it")
 
 
 def sandbox_status() -> dict:
     """Can agent Bash and project commands run in the sandbox on this machine? Checked at start and shown on home,
     so a missing tool is seen before the first run fails, not after. `notes` are non-blocking."""
     refused = project_sandbox.network_refusal()
-    notes = [f"{refused}: setup commands and package installs do not run"] if refused else []
+    notes = [f"{refused}: package installs do not run"] if refused else []
+    if why := setup_guard.refusal():
+        notes.append(why)
     try:
         gitsafe.require_git()
     except gitsafe.GitTooOld as e:
@@ -886,18 +899,20 @@ class ClaudeAdapter:
                             interrupt=True, usage_cost=True, rate_limit_events=True, seats=True)
 
     async def check(self, seat: Seat | None) -> AuthStatus:
-        """`claude auth status` with the seat's config dir. Never reads the token."""
-        exe = shutil.which("claude")
-        if not exe:
-            return AuthStatus(False, None, "claude CLI not found")
+        """`auth status` of the CLI that the runs use, with the seat's config dir. Never reads the token."""
+        forget_cli()  # an update can have replaced it, and the run that follows starts the one found here
+        try:
+            exe = resolve_cli()
+        except RuntimeError:
+            return AuthStatus(False, None, NO_CLI)
         env = clean_env(os.environ, seat)
         try:
             here = neutral.folder()
         except neutral.Refused as e:
             return AuthStatus(False, None, e.reason)
-        # its own group, so its children can be ended with it; abspath: a relative PATH entry too
+        # its own group, so its children can be ended with it
         start = asyncio.ensure_future(asyncio.create_subprocess_exec(
-            os.path.abspath(exe), "auth", "status", env=env, cwd=here,
+            exe, "auth", "status", env=env, cwd=here,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True))
         try:
             proc = await asyncio.shield(start)
@@ -905,11 +920,21 @@ class ClaudeAdapter:
         except asyncio.CancelledError:  # the caller gave up: nothing in the group may stay, also after claude ended
             await _end_group(start)
             raise
+        except OSError:  # its text names the path
+            return AuthStatus(False, None, NO_CLI)
         try:
             data = json.loads(out)
-        except json.JSONDecodeError:
-            return AuthStatus(False, None, (err or out).decode()[:200])
-        return AuthStatus(bool(data.get("loggedIn")), data.get("authMethod"), data.get("subscriptionType") or "")
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            said = (err or out).decode(errors="replace").strip()[:200]
+            return AuthStatus(False, None, said or "the claude CLI did not say whether you are signed in")
+        if not data.get("loggedIn"):
+            folder = env.get("CLAUDE_CONFIG_DIR")
+            # the person's terminal can have another folder set: always set or unset it
+            setting = f"CLAUDE_CONFIG_DIR={shlex.quote(folder)}" if folder else "env -u CLAUDE_CONFIG_DIR"
+            return AuthStatus(False, data.get("authMethod"), NOT_SIGNED_IN, f"{setting} {shlex.quote(exe)} auth login")
+        return AuthStatus(True, data.get("authMethod"), data.get("subscriptionType") or "")
 
     async def usage(self, seat: Seat | None, timeout_s: float = 30.0) -> dict | None:
         """Seat windows without spending tokens: start a bare session and send the CLI's
@@ -951,6 +976,9 @@ class ClaudeAdapter:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": ISOLATION_REFUSED}}
             tool = (hook_input or {}).get("tool_name")
+            if spec.only_tools is not None and tool not in spec.only_tools:  # the CLI allows some reads by itself
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": ONLY_REFUSED}}
             if tool == "WebFetch":  # it runs outside the sandbox, so its host is checked here
                 url = str(((hook_input or {}).get("tool_input") or {}).get("url") or "")
                 if why := await netguard.url_refusal(url):
@@ -1036,6 +1064,9 @@ class ClaudeAdapter:
             # joined into one text. Commands typed in a message are plain text too.
             verbatim_prompts=True,
         )
+        if spec.only_tools is not None:  # not even loaded: the denials in the hook and callback are the second layer
+            kw.update(tools=[], allowed_tools=list(spec.only_tools), strict_mcp_config=True,
+                      mcp_servers={k: v for k, v in servers.items() if k == "moshpit"})
         sandbox, settings = sandbox_settings(spec.deny_read, spec.sandbox_hosts)
         if spec.scratch and len(os.fsencode(spec.scratch)) > self.max_scratch_bytes:
             raise SandboxUnavailable("the path of the run's temporary folder is too long for the Bash sandbox: it is "
@@ -1070,7 +1101,8 @@ class ClaudeAdapter:
         if socat := shutil.which("socat", path=path):  # it also runs inside the sandbox, for the network
             readable.append(os.path.realpath(socat))
         run_env["PATH"], names = project_sandbox.run_path(
-            run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo)
+            run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo,
+            str(_beside_data("node")))
         readable += names
         sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
                                  "denyRead": ["/", *beside, *spec.closed_roots]}
@@ -1120,7 +1152,8 @@ class ClaudeAdapter:
         if _read_only(spec):
             pinned.update({"CLAUDE_CODE_SHELL": run_env["CLAUDE_CODE_SHELL"], "CLAUDE_CODE_SHELL_PREFIX": "",
                            "CLAUDE_ENV_FILE": "", "MOSHPIT_CLEAN_SHELL": ""})  # only the clean shell sets the marker
-        kw["settings"] = json.dumps({**json.loads(settings or "{}"), "env": pinned})
+        unsigned = {} if spec.ai_attribution else {"attribution": {"commit": "", "pr": "", "sessionUrl": False}}
+        kw["settings"] = json.dumps({**json.loads(settings or "{}"), **unsigned, "env": pinned})
         if resume:
             kw["resume"] = resume
         else:
@@ -1380,6 +1413,8 @@ class ClaudeAdapter:
     # permission callback ---------------------------------------------------------------------
 
     async def _can_use_tool(self, sess: _Session, tool: str, tool_input: dict):
+        if sess.spec.only_tools is not None and tool not in sess.spec.only_tools:  # not even a person may add one
+            return PermissionResultDeny(message=ONLY_REFUSED)
         # Before any rule or question: no role, rule or person may open this computer to a run.
         if tool == netguard.NETWORK_TOOL and (why := await netguard.refusal(str(tool_input.get("host") or ""))):
             return PermissionResultDeny(message=why)

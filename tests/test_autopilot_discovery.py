@@ -123,6 +123,8 @@ def test_a_person_who_signed_first_leaves_one_gate(ready):
 
 @pytest.mark.parametrize("off", ["supervised", "switch off"])
 def test_nothing_changes_without_the_flow(flow, monkeypatch, off):
+    if off == "switch off":
+        monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
     talk(flow)
     if off == "supervised":
         switch_on(monkeypatch)
@@ -295,7 +297,7 @@ def test_moshpit_leaves_the_step_alone(ready, monkeypatch, when):
 
 
 @pytest.mark.parametrize("silent", [False, True])
-def test_the_lead_at_work_on_a_verdict_is_waited_for_unless_it_gave_no_answer(flow, monkeypatch, silent):
+def test_the_lead_at_work_on_a_verdict_is_waited_for(flow, monkeypatch, silent):
     release = threading.Event()
 
     async def held(client, text, tools):
@@ -308,11 +310,11 @@ def test_the_lead_at_work_on_a_verdict_is_waited_for_unless_it_gave_no_answer(fl
                and not mgr.role_busy("demo", "architect"), "only the lead")
     autonomous(flow)
     switch_on(monkeypatch)
-    if silent:  # the asks are used up: whatever the lead does now, the verdict is not coming from them
+    if silent:  # the asks are used up, but the turn may still bring the verdict
         write(flow, "UPDATE discovery SET lead_silent = 1")
     try:
-        assert ("did not answer" if silent else "the lead is working") in step(flow)
-        assert len(gave_up(flow)) == silent
+        assert "the lead is working" in step(flow)
+        assert gave_up(flow) == []
     finally:
         release.set()
 
@@ -348,7 +350,6 @@ def turn_down(f, how):
         f.ok(f.decide(aid, "reject", note="Too wide"))
     elif how == "lead":
         engine = f.c.app.state.runs.gate
-        engine.flow = f.c.app.state.flow
         lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
         f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
     else:
@@ -595,7 +596,6 @@ def test_a_person_who_goes_on_releases_the_turn_they_cut(ready, role, way, relea
         f.ok(f.decide(f.approvals("phase")[0]["id"], "reject", note="Too wide"))
     elif way == "lead reject":
         engine = f.c.app.state.runs.gate
-        engine.flow = f.c.app.state.flow
         lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
         aid = f.approvals("phase")[0]["id"]
         f.c.portal.call(partial(engine.decide, aid, "reject", "Too wide", lead, project_id="demo"))
@@ -631,7 +631,6 @@ def test_the_lead_rejects_what_the_crew_can_repair(ready):
 
     f.script.on.update({name: keep(name) for name in turns})
     engine = f.c.app.state.runs.gate
-    engine.flow = f.c.app.state.flow
     lead = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     reason = "task_size failed: T3 is 60 h, split it."
     f.c.portal.call(partial(engine.decide, f.approvals("phase")[0]["id"], "reject", reason, lead, project_id="demo"))

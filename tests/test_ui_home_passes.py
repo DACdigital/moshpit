@@ -8,7 +8,9 @@ import re
 import pytest
 
 from moshpit import db
-from tests.test_ui_card_buttons import HOLD_FONT_LIMIT, SIZES, TITLE_FONT, wide_fallback
+from moshpit.events import EventBus
+from moshpit.gates import approvals
+from tests.test_ui_card_buttons import DISPLAY_FONT, HOLD_FONT_LIMIT, SIZES, TITLE_FONT, wide_fallback
 from tests.test_ui_merge_result import served  # noqa: F401  (fixture)
 from tests.test_ui_sign_checks import browser  # noqa: F401  (fixture)
 from tests.ui_demo import DEMO_ID
@@ -17,7 +19,8 @@ from tests.ui_routes import close_page
 PROJECT = rf"/v1/projects/{DEMO_ID}"
 # name: (the request, what the page draws from its answer)
 ABOVE = {"next": (rf"{PROJECT}/next$", 'section[aria-label="Your move"]'),
-         "overview": (r"/v1/overview$", ".sandbox-warn")}
+         "overview": (r"/v1/overview$", ".sandbox-warn"),
+         "inbox": (rf"{PROJECT}/inbox$", 'p.note[role="note"]')}
 ELSEWHERE = {"meter": r"/v1/usage/meter$", "commands": rf"{PROJECT}/commands$",
              "dispatcher": rf"{PROJECT}/build/dispatcher$", "advisor": rf"{PROJECT}/advisor$"}
 LATE = {name: re.compile(found[0]) for name, found in ABOVE.items()} | {n: re.compile(p) for n, p in ELSEWHERE.items()}
@@ -36,6 +39,16 @@ def _answer(name, route):
         route.fulfill(json={"seats": [{"seat": "default", "stale": True, "age_s": 4000}]})
     else:
         route.continue_()
+
+
+def _ask(tmp_path):
+    """An open business question: the page says above the passes whether the work waits for it."""
+    conn = db.connect(tmp_path / "db" / "m.db")
+    try:
+        approvals.raise_gate(conn, EventBus(), DEMO_ID, "question", "PO: colour?",
+                             payload={"question": "Which colour?", "blocking": False, "recommendation": "Blue"})
+    finally:
+        conn.close()
 
 
 def _drawn(page):
@@ -85,6 +98,7 @@ def _place(page):
 @pytest.mark.parametrize("last", ABOVE)
 def test_a_button_of_a_pass_does_not_move_when_late_data_arrives(browser, served, tmp_path, last, size):  # noqa: F811
     url, _ = served
+    _ask(tmp_path)
     page = browser.new_page(viewport=SIZES[size])
     try:
         held, released = _open_holding(page, url, LATE)
@@ -295,5 +309,50 @@ def test_a_pass_waits_for_its_title_font_and_the_rest_of_home_does_not(browser, 
         _drawn(page)
         seen.append(_place(page))
         assert [place for place in seen if place not in (None, seen[-1])] == []
+    finally:
+        close_page(page)
+
+
+def _open_with_heading_font_held(browser, url, size, font):
+    """Home with every answer in and the font of its headings held in `font`."""
+    page = browser.new_page(viewport=SIZES[size])
+    page.add_init_script(HOLD_FONT_LIMIT)
+    page.route(DISPLAY_FONT, font.append)
+    with page.expect_response("**/approvals?*") as listed, page.expect_response("**/v1/overview") as overview:
+        page.goto(f"{url}/#/p/{DEMO_ID}")
+    listed.value.finished()
+    overview.value.finished()
+    page.locator(ABOVE["next"][1]).wait_for()
+    page.get_by_role("heading", name="Backstage passes waiting").wait_for()  # drawn with the passes, or with their wait
+    # The card's own faces are in: what still holds the passes back is the heading font and nothing else.
+    page.wait_for_function("""['400 16px Barlow', '700 16px Barlow', '600 14px "Barlow Condensed"',
+        '700 14px "Barlow Condensed"'].every(face => document.fonts.check(face))""")
+    _drawn(page)
+    assert font, "the page did not ask for the font of the headings"
+    return page
+
+
+@pytest.mark.parametrize("size", ["laptop", "desktop"])  # where the late font moves what stands above the passes
+def test_a_pass_waits_for_the_heading_font(browser, served, size):  # noqa: F811
+    url, _ = served
+    font = []
+    page = _open_with_heading_font_held(browser, url, size, font)
+    try:
+        assert _place(page) is None  # a card shown now would move when the headings change their font
+        for route in font:
+            route.continue_()
+        _approve(page).wait_for()
+    finally:
+        close_page(page)
+
+
+def test_a_heading_font_that_never_answers_holds_the_passes_only_to_the_limit(browser, served):  # noqa: F811
+    url, _ = served
+    page = _open_with_heading_font_held(browser, url, "desktop", [])
+    try:
+        page.get_by_role("button", name="Show approvals now").wait_for()
+        assert _place(page) is None
+        page.evaluate("window.fontLimit.forEach(run => run())")
+        _approve(page).wait_for()
     finally:
         close_page(page)

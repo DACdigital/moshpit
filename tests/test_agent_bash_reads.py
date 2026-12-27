@@ -111,6 +111,55 @@ def own_node(place) -> Path:
     return prefix / "bin"
 
 
+def shared_node(place, on_the_path: str) -> tuple[Path, Path]:
+    """Node and npm of this machine in a folder that holds other things too: that folder, and the PATH entry."""
+    prefix = place.home / "shared"
+    modules = prefix / "lib" / "node_modules"
+    shutil.copytree(Path(shutil.which("npm")).resolve().parents[1], modules / "npm", symlinks=True)
+    (prefix / "bin").mkdir()
+    shutil.copy(Path(shutil.which("node")).resolve(), prefix / "bin" / "node")
+    for name in ("npm", "npx"):
+        (prefix / "bin" / name).symlink_to(f"../lib/node_modules/npm/bin/{name}-cli.js")
+    bindir = prefix / "bin"
+    if on_the_path == "links":
+        bindir = place.home / "links"
+        bindir.mkdir()
+        (bindir / "node").symlink_to(prefix / "bin" / "node")
+    return prefix, bindir
+
+
+@pytest.mark.parametrize("on_the_path", ["the install folder", "links"])
+def test_a_node_in_a_shared_folder_runs_without_opening_the_rest_of_it(place, monkeypatch, on_the_path):
+    prefix, bindir = shared_node(place, on_the_path)
+    script, = place.plant("home/shared/bin/deploy.sh")
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    links = f"{place.top}/data-node/*"
+    said = place.run(f"for d in {links}; do (echo x > $d/bwrap) 2>/dev/null && echo WROTE; done; "
+                     f"rm -f {links}/npx 2>/dev/null; true",
+                     "for t in node npm npx; do $t --version >/dev/null && echo \"ran-$t\"; command -v $t; done",
+                     f"cat {prefix}/bin/dep''loy.sh 2>&1; true")
+    made, = (place.top / "data-node").iterdir()
+    for name in ("node", "npm", "npx"):
+        found = f"{prefix}/bin/node" if name == "node" else f"{made}/{name}"
+        assert f"ran-{name}" in said and found in said, said  # this folder's node, not one of the system
+    assert "WROTE" not in said and sorted(p.name for p in made.iterdir()) == ["npm", "npx"]
+    listed = sandbox.run_read_paths(str(place.wt), [], [])
+    assert PLANTED not in said and not any(script.is_relative_to(p) for p in listed), listed
+
+
+@pytest.mark.parametrize("layout", ["a version folder", "the install folder", "links"])
+def test_no_path_entry_of_a_run_is_in_a_folder_it_can_write(place, monkeypatch, layout):
+    if layout == "a version folder":
+        bindir = node_install(place.home / ".nvm" / "versions" / "node" / "v20.1.0")
+    else:
+        prefix, bindir = shared_node(place, layout)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    options = ClaudeAdapter(FakeSDK()).build_options(claude._Session(place.spec(), "s"))
+    writable = [Path(p) for p in (*options.sandbox["filesystem"]["allowWrite"], str(place.wt))]
+    entries = [Path(os.path.realpath(d)) for d in options.env["PATH"].split(":") if d.startswith("/")]
+    assert entries and not [d for d in entries for w in writable if d.is_relative_to(w)], options.env["PATH"]
+
+
 def test_a_build_role_commits_and_runs_the_usual_tools(place, monkeypatch):
     node = own_node(place)
     monkeypatch.setenv("PATH", f"{node}:{os.environ['PATH']}")

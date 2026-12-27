@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+from dataclasses import asdict
 from typing import BinaryIO, Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -11,10 +12,11 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, session_import, sources
+from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
-from moshpit.flow.mockup_server import MOCKUP_CSP
+from moshpit.flow.mockup_server import PAGE_CSP
 from moshpit.flow.service import FlowService
 from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates import tasks
@@ -157,6 +159,17 @@ def override_decision(pid: str, did: str, body: Override, request: Request, c: s
     return _flow(request).override_decision(c, pid, did, body.answer, body.note)
 
 
+@router.get("/discovery/sessions")
+def list_sessions(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """The person's Claude Code sessions of this project that can be imported: metadata only, never content.
+    Errors: FOREIGN_HOST, FOREIGN_ORIGIN (the request does not come from moshpit's own page)."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    p = _proj(request, c, pid)
+    return {"items": [asdict(s) for s in session_import.listed_sessions(c, p)]}
+
+
 @router.get("/discovery/sources")
 def list_sources(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Sources with status (pending, fetched, failed), who added them and when they were fetched."""
@@ -180,7 +193,7 @@ async def add_source(pid: str, body: NewSource, request: Request):
     info = flow.add_source(pid, body.kind, body.ref, body.note, body.text if body.kind == "text" else None)
     out = {"source": info, "fetch": None}
     if info["status"] == "pending" and body.fetch:
-        out["fetch"] = await flow.fetch_sources(pid)
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -191,7 +204,9 @@ async def add_links(pid: str, body: PastedLinks, request: Request):
     in the project are skipped. One fetcher run reads them all."""
     flow = _flow(request)
     out = flow.add_links(pid, body.text, body.note)
-    out["fetch"] = await flow.fetch_sources(pid) if out["added"] and body.fetch else None
+    out["fetch"] = None
+    if out["added"] and body.fetch:
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -328,7 +343,7 @@ def design_file(pid: str, version: int, name: str, request: Request, c: sqlite3.
     content = design.read_asset(p, version, name)
     headers = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
     if name.endswith(".html"):  # mockups are untrusted: no network, no access to this origin
-        headers["Content-Security-Policy"] = MOCKUP_CSP
+        headers["Content-Security-Policy"] = PAGE_CSP
     return Response(content, media_type="text/html" if name.endswith(".html") else "image/png", headers=headers)
 
 
@@ -387,7 +402,11 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
-        return await flow.start_planning(pid, note=body.note if body else None)
+        run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
+        with flow.conn() as c:
+            autopilot.clear(c, pid, "planning")  # a person took the step again
+            c.commit()
+        return run
 
 
 @router.put("/roadmap/{kind}/{target}/after")
@@ -420,6 +439,13 @@ def get_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = C
     if not row:
         raise GateError(404, "SPEC_NOT_FOUND", f"no spec for item '{item_id}'")
     return dict(row)
+
+
+@router.post("/specs/{item_id}/ask", status_code=201, dependencies=PERSON)
+def ask_for_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """Put a draft spec that blocks tasks, with no approval open for it, on the Spec review page."""
+    _proj(request, c, pid)
+    return plan.ask_for_draft(c, _flow(request).bus, pid, item_id, request.app.state.actor, request.app.state.runs)
 
 
 @router.post("/build/dispatch", dependencies=PERSON)
@@ -544,14 +570,15 @@ def acceptance_item(pid: str, item: str, request: Request, c: sqlite3.Connection
 
 @router.get("/acceptance/tasks/{tid}")
 def acceptance_task(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, ...item view},
-    where each scenario shows only runs made for this task (not-run when there is none)."""
-    _proj(request, c, pid)
+    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, evidence, ...item
+    view}, where each scenario shows only runs made for this task (not-run when there is none). `evidence` is what the
+    builder said it ran, checked against the run log, or null."""
+    project = _proj(request, c, pid)
     t = tasks.get(c, pid, tid)
     view = acceptance.item_view(c, request.app.state.runs.data_dir, pid, t["item_id"], tid) if t["item_id"] else {
         "item_id": None, "status": "none", "scenarios": [], "uncovered": [], "totals": {"pass": 0, "fail": 0, "not_run": 0}}
     return {"task": {k: t[k] for k in ("id", "title", "status", "role_id", "item_id")},
-            "done_summary": acceptance.done_summary(c, pid, tid), **view}
+            "done_summary": acceptance.done_summary(c, pid, tid), "evidence": task_evidence.view(c, project, t), **view}
 
 
 class Waive(BaseModel):
@@ -562,7 +589,9 @@ class Waive(BaseModel):
 def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqlite3.Connection = Conn):
     """The PO waives the acceptance check of an item, with a note (required). Sets the set to `waived`, records a PO
     decision "Acceptance waived for <item>: <note>" and lets the builder tasks waiting for the tests go on.
-    Returns {item_id, status: "waived", decision}."""
+    Returns {item_id, status: "waived", decision}. Only from moshpit's own UI: a person."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
     _proj(request, c, pid)
     return _flow(request).waive_acceptance(c, pid, item, body.note)
 

@@ -1,5 +1,5 @@
 """In autonomous mode a merge gate that is raised again for the same commit, because it showed wrong facts, goes to the
-lead: a person would stop an unattended run. A new commit, and what only a person may approve, still go to a person."""
+lead: a person would stop an unattended run. So does a gate for a new commit. What only a person may approve still goes to a person."""
 
 import contextlib
 import functools
@@ -73,14 +73,10 @@ def test_wrong_facts_on_the_same_commit_go_to_the_lead_who_can_merge(build_flow)
     f.wait_task(tid, "done")
 
 
-@pytest.mark.parametrize("autonomy, late_commit", [("supervised", False), ("autonomous", True)])
-def test_a_person_still_decides(build_flow, autonomy, late_commit):
+def test_in_supervised_mode_a_person_still_decides(build_flow):
     f = build_flow
-    tid, a = _gate(f, autonomy)
-    if late_commit:
-        commit_in(f.task(tid)["worktree_path"], {"late.py": "Y = 2\n"})
-    else:
-        _owns(f, tid, "other.py")
+    tid, a = _gate(f, "supervised")
+    _owns(f, tid, "other.py")
     f.decide(a["id"])
     assert _reopened(f, a)["mode"] == "human"
 
@@ -94,26 +90,32 @@ def test_in_supervised_mode_a_lead_rule_does_not_get_a_gate_raised_again(build_f
     assert _reopened(f, a)["mode"] == "human"
 
 
-def test_after_a_new_commit_a_gate_raised_again_stays_with_a_person(build_flow):
+def test_after_a_new_commit_the_lead_gets_the_gate_with_the_changes(build_flow):
     f = build_flow
     tid, a = _gate(f)
-    commit_in(f.task(tid)["worktree_path"], {"late.py": "Y = 2\n"})  # no checks and no review ran on it
+    f.c.app.state.flow.auto_merge_request = True  # as in the app; build_flow turns it off
+    commit_in(f.task(tid)["worktree_path"], {"late.py": "Y = 2\n"})
     f.decide(a["id"])
-    second = _reopened(f, a)
+    new = _reopened(f, a)
+    assert new["mode"] == "lead" and new["payload"]["since_review"]["files"] == ["late.py"]
     _owns(f, tid, "other.py")
-    f.decide(second["id"])
-    assert _reopened(f, a, second)["mode"] == "human"
+    _lead_approves(f, new)
+    again = _reopened(f, a, new)  # raised again for the same commit: it shows them too
+    assert again["payload"]["same_commit"] is True and again["payload"]["since_review"]["files"] == ["late.py"]
 
 
-def test_after_a_mobile_check_a_gate_raised_again_stays_with_a_person(build_flow, fake):  # noqa: F811
+@pytest.mark.parametrize("autonomy, mode", [("supervised", "human"), ("autonomous", "lead")])
+def test_after_a_mobile_check_a_gate_raised_again_is_the_leads_only_in_an_autonomous_project(build_flow, fake, autonomy,  # noqa: F811
+                                                                                             mode):
     f = build_flow
     settings(f, **CONFIG)
-    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": "autonomous"}))
+    f.ok(f.c.put(f.p + "/autonomy", json={"autonomy": autonomy}))
     tid = to_review(f, "frontend-dev")
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     _owns(f, tid, "other.py")
     f.decide(a["id"])
-    assert _reopened(f, a)["mode"] == "human"
+    new = _reopened(f, a)
+    assert new["mode"] == mode and new["payload"].get("mobile_checked", False) is (mode == "lead")
 
 
 def test_a_switch_to_supervised_takes_an_open_gate_raised_again_back(build_flow):
