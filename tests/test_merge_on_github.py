@@ -182,3 +182,13 @@ def test_switched_off_a_task_with_a_pull_request_merges_here_as_before(app):  # 
     assert recorded(app, tid) == 0
     app.f.ok(app.f.decide(gate_id))
     app.f.until(lambda: app.f.task(tid)["status"] == "done", "merged")
+
+
+@needs_sandbox
+def test_only_a_build_start_records_how_a_task_merges(app):  # noqa: F811
+    tid, _ = approved_at_the_gate(app, on=True)
+    with app.flow.conn() as c:
+        c.execute("UPDATE task SET merges_on_github = 0")
+        app.flow.builder_starts(c, app.flow.project(c, "demo"), tid)  # the task is in review: a reviewer's start
+        c.commit()
+    assert recorded(app, tid) == 0
