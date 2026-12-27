@@ -1,5 +1,6 @@
 """The standing chat with the lead, part 2: a message reaches the lead and gets its answer."""
 
+import asyncio
 import re
 import threading
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from moshpit.runs.manager import RunError
 from moshpit.workers.base import AuthStatus
 from tests.fakes import FakeClient
 from tests.flow_env import make_api
+from tests.run_env import Env
 from tests.waiting import hold_open
 
 ASKED = re.compile(r"^Message (\w+):$", re.MULTILINE)
@@ -506,3 +508,41 @@ def test_a_queued_lead_stopped_while_it_starts_gives_the_message_back(api, monke
     release.set()
 
     api.until(lambda: given_back(api, mid))
+
+
+def test_with_no_message_waiting_no_lead_is_started(api, tmp_path):
+    mgr = Refusing(tmp_path, live=False)
+    mgr.queued = lambda pid: []
+
+    api.c.portal.call(chat_delivery.deliver, delivery_with(api, tmp_path, mgr), "demo")
+
+    assert mgr.started == 0
+
+
+def test_a_reminder_that_fails_for_another_reason_than_a_busy_lead_is_not_swallowed(api, database, tmp_path):
+    stopped_lead(database)
+    mid = say(api, "one")
+    settled(api)
+    given_to(database, "A-01.7", mid)
+    mgr = Refusing(tmp_path, code="NO_SUCH_THING")
+
+    with pytest.raises(RunError):
+        api.c.portal.call(chat_delivery.follow_up, delivery_with(api, tmp_path, mgr), "demo", "A-01.7", [mid])
+
+
+def test_a_run_manager_with_no_flow_drops_a_queued_lead_without_a_word_about_the_chat(tmp_path, repo, monkeypatch,
+                                                                                    caplog):
+    env = Env(tmp_path, repo, monkeypatch)
+    env.mgr.global_cap = 0  # the lead waits for a place, so the stop takes it out of the queue
+
+    async def start_and_stop() -> None:
+        run_id = (await env.mgr.start_lead("demo", prompt="lead it"))["id"]
+        await env.mgr.stop("demo", run_id)
+        await env.mgr.stop_all()
+
+    try:
+        asyncio.run(start_and_stop())
+    finally:
+        env.close()
+
+    assert "chat hook" not in caplog.text
