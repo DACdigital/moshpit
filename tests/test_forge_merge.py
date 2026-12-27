@@ -157,11 +157,15 @@ def test_a_suite_that_ended_well_adds_nothing(conclusion):
     assert on(checks(runs=[run()], suites=[suite("completed", 0, conclusion)])).checks(SHA).entries == [("test", "ok")]
 
 
+def test_a_suite_without_runs_that_has_not_ended_adds_nothing():
+    assert on(checks(suites=[suite("queued", 0)])).checks(SHA).entries == []
+
+
 def test_a_failed_suite_with_runs_is_told_by_its_runs():
     assert on(checks(runs=[run()], suites=[suite("completed", 1, "failure")])).checks(SHA).entries == [("test", "ok")]
 
 
-@pytest.mark.parametrize("app", [None, {}, {"slug": 7}])
+@pytest.mark.parametrize("app", [None, "ci", {}, {"slug": 7}])
 def test_a_suite_without_an_app_name_still_counts(app):
     broken = {**suite("completed", 0, "startup_failure"), "app": app}
     assert on(checks(suites=[broken])).checks(SHA).entries == [("check suite", "failed")]
