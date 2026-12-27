@@ -450,9 +450,12 @@ def test_a_linked_folder_of_the_tracking_refs_is_not_written_through(pair, link,
     assert _git(clone, "for-each-ref", "--format=%(refname)", "refs/heads") == "refs/heads/main"
 
 
+@pytest.mark.parametrize("tagged", [False, True])  # a tag named like the branch makes git's short names longer
 @pytest.mark.parametrize("why", ["the refspec maps elsewhere", "the branch is gone from the remote"])
-def test_numbers_are_not_called_fresh_when_the_upstream_was_not_fetched(pair, why):
+def test_numbers_are_not_called_fresh_when_the_upstream_was_not_fetched(pair, why, tagged):
     origin, clone = pair
+    if tagged:
+        _git(clone, "tag", "main")
     if "refspec" in why:
         _git(clone, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/up/*")
         _git(clone, "update-ref", "refs/remotes/up/main", "HEAD")
@@ -465,6 +468,55 @@ def test_numbers_are_not_called_fresh_when_the_upstream_was_not_fetched(pair, wh
     assert state["fetch_problem"] == "the current branch's upstream was not fetched"
     assert state["last_fetch"] is None
     assert "refs/remotes/origin/new" not in _refs(clone)
+
+
+def test_the_upstreams_remote_is_fetched_when_a_tag_is_named_like_the_branch(pair, tmp_path):
+    origin, clone = pair
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", f"file://{origin}", str(other)], check=True)
+    _git(clone, "remote", "add", "up", f"file://{other}")
+    _git(clone, "fetch", "-q", "up")
+    _git(clone, "branch", "--set-upstream-to=up/main")
+    _git(clone, "tag", "main")
+    _commit(other, "two")
+    state = fetched_state(clone)
+    assert (state["fetch_problem"], state["branch"], state["upstream"], state["behind"]) == (None, "main", "up/main", 1)
+
+
+def test_an_upstream_that_is_a_link_is_not_called_fresh(pair):
+    origin, clone = pair
+    _git(clone, "symbolic-ref", "refs/remotes/origin/main", "refs/remotes/origin/gone")
+    _commit(origin, "two")
+    state = fetched_state(clone)
+    assert state["fetch_problem"] == "1 remote branch could not be updated here" and state["last_fetch"] is None
+
+
+def test_a_project_named_with_two_dots_after_a_link_is_the_one_the_system_finds(pair, tmp_path):
+    _, clone = pair
+    (tmp_path / "deep" / "sub").mkdir(parents=True)
+    clone.rename(tmp_path / "deep" / "clone")
+    (tmp_path / "lnk").symlink_to(tmp_path / "deep" / "sub")
+    assert fetched_state(tmp_path / "lnk" / ".." / "clone")["fetch_problem"] is None
+
+
+def _slow_ssh(clone, tmp_path, monkeypatch, origin):
+    _through_ssh(clone, tmp_path, monkeypatch, f"#!/bin/sh\n{_UNSET}sleep 4\nexec git upload-pack {origin}\n")
+
+
+def test_listing_the_remote_and_fetching_share_one_time_limit(pair, tmp_path, monkeypatch):
+    origin, clone = pair
+    _git(clone, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")  # lists first
+    _commit(origin, "two")
+    _slow_ssh(clone, tmp_path, monkeypatch, origin)
+    assert fetched_state(clone, timeout=6)["fetch_problem"] == "the fetch took more than 6 seconds"
+
+
+def test_fetching_and_updating_share_one_time_limit(pair, tmp_path, monkeypatch):
+    origin, clone = pair
+    _commit(origin, "two")
+    _slow_ssh(clone, tmp_path, monkeypatch, origin)
+    _counting_git(tmp_path, monkeypatch, 'case "$*" in *update-ref*) sleep 4;; esac\n')
+    assert fetched_state(clone, timeout=6)["fetch_problem"].endswith("could not be updated here")
 
 
 def test_a_single_branch_clone_gets_only_what_it_tracks(pair, tmp_path):
