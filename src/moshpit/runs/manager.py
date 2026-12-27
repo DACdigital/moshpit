@@ -107,7 +107,7 @@ PO_IDLE_PROMPT = ("You ended your turn without saved scenarios. Call moshpit_sce
 PLAN_IDLE_PROMPT = ("You got a message after you saved the plan. If it changes the plan, send the whole plan with "
                     "moshpit_plan_write now (fix what it refused, if it did). If not, say so and stop.")
 NO_EVIDENCE = "no evidence after 3 tries"
-EVIDENCE_TRIES = 3  # refused moshpit_done calls, counted with the turns that ended without one
+EVIDENCE_TRIES = 3  # refused moshpit_done calls before the stuck gate opens
 HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
@@ -511,8 +511,8 @@ class _Live:
     context_fraction: float = 0.0
     context_tokens: int | None = None  # context size at the last turn end
     waiting: int = 0  # open gate requests
-    idle_nudges: int = 0  # turns ended without moshpit_done, and refused moshpit_done calls
-    evidence_stuck: bool = False  # too many refusals: the stuck gate opens at the turn end
+    idle_nudges: int = 0  # turns ended without moshpit_done
+    refusals: int = 0  # moshpit_done calls refused for missing evidence, since the stuck gate last opened
     wrote_plan: bool = False  # the planner's plan is saved and nothing was sent since: its run ends at the turn end
     planned: bool = False  # it saved a plan once, so a turn without one must not leave it idle for good
     ending: bool = False  # that end has begun: the run takes no more messages
@@ -2683,8 +2683,8 @@ class RunManager:
             self._set_agent(live.project_id, live.agent_id, status="paused",
                             step="waiting for the PO: " + ", ".join(sorted(live.po_wait)))
             return
-        if live.evidence_stuck and not answer_due:
-            live.evidence_stuck = False
+        if live.refusals >= EVIDENCE_TRIES and not answer_due:
+            live.refusals = 0
             self._open_stuck(live, "Refused: " + NO_EVIDENCE, NO_EVIDENCE,
                              "Call moshpit_done with evidence; a scenario you could not run is not_run with the reason.")
             return
@@ -3984,7 +3984,7 @@ class _Tools:
     def task_evidence(self) -> bool:
         """Whether this run's moshpit_done needs a report of what ran."""
         lv = self.lv
-        if not lv.task_id or lv.lead or lv.role_id == "reviewer":
+        if not lv.task_id or lv.role_id == "reviewer":  # the lead never has a task: no plan gives it one
             return False
         with self.m._db() as c:
             project = c.execute("SELECT repo_path FROM project WHERE id = ?", (lv.project_id,)).fetchone()
@@ -4008,10 +4008,8 @@ class _Tools:
     def _refuse_evidence(self, why: str) -> str:
         """The tool's answer only: the task stays in building and the same run goes on."""
         lv = self.lv
-        if not lv.evidence_stuck:
-            lv.idle_nudges += 1
-            lv.evidence_stuck = lv.idle_nudges >= EVIDENCE_TRIES
-        then = ("End your turn now: moshpit asks whether the task may go on." if lv.evidence_stuck else
+        lv.refusals += 1
+        then = ("End your turn now: moshpit asks whether the task may go on." if lv.refusals >= EVIDENCE_TRIES else
                 "The task stays in building. Call moshpit_done again.")
         return f"Refused: {why} {then}"
 
@@ -4028,7 +4026,6 @@ class _Tools:
             changed = await self._branch_files() if said and "no_runtime_change" in said else None
             if why := task_evidence.missing(said, changed):
                 return self._refuse_evidence(why)
-            lv.evidence_stuck = False
         lv.done, lv.said = True, summary
         self.m.watch_done(lv)
         self.m._event(lv, None, "system", {"event": "done", "summary": summary, "commits": commits,

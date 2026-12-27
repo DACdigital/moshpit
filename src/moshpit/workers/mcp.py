@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from moshpit.flow.evidence import EXAMPLE as EVIDENCE_EXAMPLE
+from moshpit.flow.evidence import RESULTS
 from moshpit.flow.team_findings import EXAMPLE
 from moshpit.gates.routing import KINDS_TEXT
 from moshpit.privacy import agent_error
@@ -188,7 +189,8 @@ def build_tools(tools: RunTools, lead: bool = False, role_id: str | None = None)
                       'run is not_run with the reason in note. For a change to text files only: '
                       'evidence={"no_runtime_change": "why"}.')
         said = {"type": "string"}
-        scenario = {"type": "object", "properties": {"title": said, "command": said, "result": said, "note": said}}
+        result = {"type": "string", "enum": list(RESULTS)}
+        scenario = {"type": "object", "properties": {"title": said, "command": said, "result": result, "note": said}}
         form = {"type": "object", "properties": {"scenarios": {"type": "array", "items": scenario},
                                                  "no_runtime_change": said}}
         # the empty alternative: moshpit's own refusal says what is missing and counts it
