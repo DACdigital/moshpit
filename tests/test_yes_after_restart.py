@@ -54,7 +54,7 @@ def test_a_start_leaves_a_task_alone_that_waits_for_something_else(build_flow, m
         asked.append(tid)
 
     flow._auto_merge_request = ask
-    r.f.c.portal.call(flow._after_boot)
+    r.f.c.portal.call(flow._ask_left_merges)  # what a start calls
     r.f.until(lambda: asked == [r.tid], "it is asked for when nothing is in the way")
     with db.connect(r.f.c.app.state.db_path) as c:
         if why == "project stopped":
