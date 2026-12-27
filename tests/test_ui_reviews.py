@@ -129,3 +129,13 @@ def test_the_agent_page_leads_to_its_reviews(page, server):
     page.get_by_role("link", name="Reviews of this agent").click()
     page.get_by_label("Who").wait_for()
     assert page.get_by_label("Who").input_value().startswith("A-")
+
+
+def test_a_refused_start_says_why_and_shows_the_running_review(page, server):
+    url, path = server
+    page.goto(f"{url}/reviews")
+    page.locator("text=No review yet").wait_for()
+    add(path, "running")  # somebody else started one after this page was read
+    page.get_by_role("button", name="Start review").click()
+    page.get_by_role("alert").filter(has_text="a review is running: of the whole crew").wait_for()
+    page.get_by_role("button", name="A review is running: the whole crew").wait_for()
