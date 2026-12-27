@@ -78,7 +78,7 @@ def _ran_in(path: Path, folders: list[Path]) -> bool:
     (`a/b-c` and `a/b/c` share one), so it does not say this."""
     try:
         cwd = next((o["cwd"] for _, o in read_lines(path) if isinstance(o.get("cwd"), str)), None)
-        if cwd is None or not Path(cwd).is_absolute():
+        if cwd is None or not Path(cwd).is_absolute():  # a relative one would be read from moshpit's own folder
             return False
         real = Path(cwd).resolve()
     except (SessionReadError, OSError, RuntimeError, ValueError):

@@ -4,6 +4,7 @@ store is a temporary folder, and all content is invented."""
 import asyncio
 import json
 import logging
+import os
 import subprocess
 from pathlib import Path
 
@@ -120,11 +121,12 @@ def test_a_wrong_pick_starts_nothing(api, repo, ids, status, code):
     assert f.seen == [] and notes(f) == [] and progress(f) == []
 
 
-@pytest.mark.parametrize("cwd", ["{repo}-other", "{repo}/../elsewhere", "", "relative/folder"],
+@pytest.mark.parametrize("cwd", ["{repo}-other", "{repo}/../elsewhere", "", "{relative}"],
                          ids=["a folder beside", "leaves the repo", "no folder", "relative"])
 def test_a_session_of_another_folder_is_refused(api, repo, cwd):
     f = api  # the store folder name is lossy, so it does not say which folder a session ran in
-    write_session(f.store, repo, A, cwd=cwd.format(repo=repo))
+    # "relative" leads into the repo from where the server runs: a relative folder says nothing about the session
+    write_session(f.store, repo, A, cwd=cwd.format(repo=repo, relative=os.path.relpath(repo)))
     writes(f)
     answer = post(f, [A])
     assert answer.status_code == 422 and answer.json()["error"]["code"] == "SESSION_OTHER_PROJECT"
