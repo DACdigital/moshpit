@@ -154,11 +154,31 @@ def test_a_host_call_needs_a_real_output_cap(bad, mirror, tmp_path):
 
 
 def test_a_timeout_kills_the_whole_process_group(mirror, tmp_path, monkeypatch):
+    """At the timeout the whole process group is killed: the helper the script started dies with the group that
+    started it. Only an attempt whose helper started before the kill proves that: on a loaded machine the kill can
+    land first and the script never wrote its pid, so the attempt exercised nothing. The test waits for an attempt
+    that exercised the promise -- the call timed out and the helper is registered -- and then waits for the helper
+    to be gone. Each call keeps its short timeout; the wait is for the attempt, not a longer limit."""
     pidfile = tmp_path / "child.pid"
     body = f"sleep 120 & echo $! > '{pidfile}'; wait"
-    with pytest.raises(gitsafe.RunnerTimeout):
-        _remote(mirror, tmp_path, monkeypatch, body, timeout=0.5)
-    pid = int(pidfile.read_text())
+
+    def attempt() -> int | None:
+        """One timed call: the helper's pid when the call timed out and its script wrote the pid before the kill;
+        None when the attempt exercised nothing -- the call did not time out, or the kill landed before the write
+        and the pidfile is missing or holds no pid. The file is unlinked first, so a pid in it is this attempt's."""
+        pidfile.unlink(missing_ok=True)
+        try:
+            _remote(mirror, tmp_path, monkeypatch, body, timeout=0.5)
+        except gitsafe.RunnerTimeout:
+            pass
+        else:
+            return None
+        try:
+            return int(pidfile.read_text())
+        except (OSError, ValueError):
+            return None
+
+    pid = until(attempt, "an attempt that timed out and registered its helper before the kill")
 
     def gone() -> bool:
         try:

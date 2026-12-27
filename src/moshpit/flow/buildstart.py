@@ -3,6 +3,7 @@
 import os
 import re
 import shlex
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -82,6 +83,18 @@ def _command_level(r: dict, word: str, worktree: Path | str | None) -> bool:
     if r.get("exit_code") in (1, 127) and _command_itself_missing(log, word, worktree):
         return True
     return bool(COMMAND_MISSING.search(log))
+
+
+def cannot_start(results: list[dict], command: list[str], worktree: Path | str | None = None) -> str | None:
+    """A sentence when every failed run is the test program itself not starting, though this computer has it on the
+    PATH: the sandbox does not show it, and merging main would not help."""
+    word = _first_word(command)
+    failed = [r for r in results if r["outcome"] != "pass"]
+    if "/" not in word and shutil.which(word) and failed and all(
+            r.get("exit_code") in (1, 127) and _command_itself_missing(r.get("log_tail", ""), word, worktree)
+            for r in failed):
+        return f"{word} cannot start in the sandbox"
+    return None
 
 
 def missing_in_branch(results: list[dict], command: list[str], worktree: Path | str | None = None) -> bool:
