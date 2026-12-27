@@ -11,11 +11,11 @@ T = run_time.seconds(at(0))
 DAY = 86400
 
 
-def done(c, tid, agent, when, owns=("a.py",), item=None):
+def done(c, tid, agent, when, owns=("a.py",)):
     """A task of `agent`, marked done `when` seconds after the start."""
     task(c, tid)
-    c.db.execute("UPDATE task SET agent_id = ?, owns = ?, item_id = ? WHERE id = ?",
-                 (agent, json.dumps(list(owns)), item, tid))
+    c.db.execute("UPDATE task SET agent_id = ?, owns = ? WHERE id = ?",
+                 (agent, json.dumps(list(owns)), tid))
     add(c, "audit_event", uid=f"done-{tid}", ts=at(when), actor_type="moshpit", actor_id="moshpit",
         action="changed task status", object_type="task", object_id=tid, detail='{"to": "done"}', created_at=at(when))
 
@@ -44,8 +44,14 @@ def test_an_agents_figures_are_those_of_the_period_and_the_period_before_stands_
     done(client, "T-2", "A-05", DAY + 500)
     review(client, "v2", "T-2", "changes", DAY + 100)
     review(client, "v3", "T-2", "approve", DAY + 400)
+    done(client, "T-6", "A-05", DAY + 600)  # no recorded time: not a task of 0 seconds
+    run(client, "A-05.0", "A-05", 10, 50, "T-1")  # the period before
     run(client, "A-05.1", "A-05", DAY, DAY + 60, "T-2")
+    for kind, start, end in (("thinking", DAY, DAY + 40), ("wait_person", DAY + 40, DAY + 60)):  # waiting is not work
+        add(client, "run_time", run_id="A-05.1", started=T + start, ended=T + end, kind=kind)
     run(client, "A-07.1", "A-07", DAY + 70, DAY + 900, "T-2", "plan")
+    add(client, "usage_record", uid="u0", run_id="A-05.0", ts=at(10), model="m", tokens_in=100, tokens_out=1,
+        created_at=at(10))
     add(client, "usage_record", uid="u1", run_id="A-05.1", ts=at(DAY), model="m", tokens_in=7, tokens_out=3,
         created_at=at(DAY))
     check(client, "r1", "T-2", "fail", DAY + 10)
@@ -55,19 +61,24 @@ def test_an_agents_figures_are_those_of_the_period_and_the_period_before_stands_
     stuck(client, "AP-2", "A-05", DAY + 50, question="which one?")
     stuck(client, "AP-3", "A-05", 50)  # the period before
     out = numbers(client)
+    role = client.db.execute("SELECT role_id FROM agent WHERE id = 'A-05'").fetchone()["role_id"]
     assert out["now"]["agents"]["A-05"] == {
-        "role_id": out["now"]["agents"]["A-05"]["role_id"], "tasks_done": 1, "median_task_seconds": 60,
+        "role_id": role, "tasks_done": 2, "median_task_seconds": 40,
         "reviewed_tasks": 1, "review_rounds": 2, "first_pass": 0, "test_runs": 2, "test_fail_rate": 0.5,
         "stuck": 1, "tokens_in": 7, "tokens_out": 3}
     assert sorted(out["now"]["agents"]) == ["A-05", "A-07"]  # agents with nothing in the period are left out
-    before = out["before"]["agents"]["A-05"]
-    assert (before["tasks_done"], before["first_pass"], before["stuck"], before["test_fail_rate"]) == (1, 1, 1, None)
+    assert out["before"] == {
+        "agents": {"A-05": {
+            "role_id": role, "tasks_done": 1, "median_task_seconds": 40, "reviewed_tasks": 1, "review_rounds": 1,
+            "first_pass": 1, "test_runs": 0, "test_fail_rate": None, "stuck": 1, "tokens_in": 100, "tokens_out": 1}},
+        "roles": {role: {"1": None, "2-3": None, "4+": None}}}
 
 
 def test_the_whole_history_has_no_period_before(client):  # noqa: F811
     done(client, "T-1", "A-05", 100)
     out = numbers(client, since=None)
     assert out["before"] is None and out["now"]["agents"]["A-05"]["tasks_done"] == 1
+    assert out["now"]["agents"]["A-05"]["median_task_seconds"] is None  # no recorded time at all
 
 
 def test_agents_of_a_role_are_compared_per_task_size_only_with_three_tasks_each(client):  # noqa: F811
@@ -84,10 +95,11 @@ def test_agents_of_a_role_are_compared_per_task_size_only_with_three_tasks_each(
 
 
 def test_the_evidence_lists_mistakes_and_good_work_with_ids_and_links(client):  # noqa: F811
-    done(client, "T-1", "A-05", DAY + 500, item="F 1")
+    done(client, "T-1", "A-05", DAY + 500)
     review(client, "v1", "T-1", "changes", DAY + 100, run_id="A-07.1", findings=[
-        {"severity": "major", "file": "a.py", "line": 3, "text": "no check"},
-        {"severity": "nit", "file": "a.py", "line": 4, "text": "a name"}])
+        {"severity": "blocking", "file": "a.py", "line": 3, "text": "no check"},
+        {"severity": "nit", "file": "a.py", "line": 4, "text": "a name"},
+        {"severity": "advisory", "file": "a.py", "line": 5, "text": "maybe"}])
     review(client, "v2", "T-1", "changes", DAY + 200, summary="still no check")
     review(client, "v6", "T-1", "approve", DAY + 450)  # not the first review: no first pass
     check(client, "r1", "T-1", "fail", DAY + 300)
@@ -105,17 +117,21 @@ def test_the_evidence_lists_mistakes_and_good_work_with_ids_and_links(client):  
     task(client, "T-5")  # no builder: nothing to name
     review(client, "v5", "T-5", "changes", DAY + 590, summary="whose?")
     check(client, "r5", "T-5", "fail", DAY + 595)
+    task(client, "T&6", "building")  # an id that must be escaped in a link
+    client.db.execute("UPDATE task SET agent_id = 'A-05' WHERE id = 'T&6'")
+    check(client, "r6", "T&6", "fail", DAY + 598)
     found = appraisal_numbers.evidence(client.db, "demo", T + DAY, T + 2 * DAY)
     assert [(e["id"], e["good"], e["link"]) for e in found] == [
         ("finding:v1:0", False, "/p/demo/runs/A-07.1"),
-        ("finding:v2:0", False, "/p/demo/outcomes/F%201"),
-        ("test:r1", False, "/p/demo/outcomes/F%201"),
+        ("finding:v2:0", False, "/p/demo/outcomes?task=T-1"),
+        ("test:r1", False, "/p/demo/outcomes?task=T-1"),
         ("stuck:AP-1", False, "/p/demo/approvals"),
-        ("first_pass:T-2", True, "/p/demo/runs"),
-        ("green:T-2", True, "/p/demo/runs"),
+        ("first_pass:T-2", True, "/p/demo/outcomes?task=T-2"),
+        ("test:r6", False, "/p/demo/outcomes?task=T%266"),
+        ("green:T-2", True, "/p/demo/outcomes?task=T-2"),
     ]
     assert {(e["agent_id"], e["task_id"]) for e in found if e["id"] != "stuck:AP-1"} == {
-        ("A-05", "T-1"), ("A-05", "T-2")}
+        ("A-05", "T-1"), ("A-05", "T-2"), ("A-05", "T&6")}
     assert found[0]["text"] == "a.py:3: no check" and found[1]["text"] == "still no check"
 
 
