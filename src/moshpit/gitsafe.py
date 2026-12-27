@@ -18,6 +18,9 @@ The hardened runner, `run_mirror`, `run_remote` and `run_agent`, is the one ever
 - `agent` is the only mode that touches a repo an agent can write, and it runs inside the project-command sandbox;
   `fetch_import`, the one fetch, keeps that rule: its upload side runs in the same sandbox;
 - git older than 2.43 is refused.
+
+`run_as_person` is neither: only the fetch of an existing project uses it, with the person's own access and its own
+options.
 """
 
 import contextlib
@@ -1288,6 +1291,20 @@ def _spawn(argv: list[str], env: dict[str, str], cwd: Path, input: str | bytes |
     if r.returncode is None:
         raise RunnerError("git did not finish")
     return subprocess.CompletedProcess(argv, r.returncode, r.stdout, r.stderr)
+
+
+# What the fetch of an existing project takes over from the person's global and system git config: their access and
+# their object checks. A key counts when it starts with one of these.
+PERSONS_KEYS = ("credential.", "url.", "http.", "core.sshcommand", "ssh.variant", "fetch.fsckobjects",
+                "transfer.fsckobjects")
+
+
+def run_as_person(args: Sequence[str], env: Mapping[str, str], cwd: Path, *, timeout: float, max_output: int,
+                  input: bytes | None = None, encoding: str = "utf-8") -> subprocess.CompletedProcess:
+    """`git <args>` on the host for the fetch of an existing project, with NO_PROGRAMS. Unlike the calls above, `env` is
+    the caller's: the fetch uses the person's own access. Raises RunnerTimeout, OutputTooLarge or RunnerError."""
+    _limits(timeout, max_output)
+    return _spawn(["git", *NO_PROGRAMS, *args], dict(env), cwd, input, timeout, max_output, encoding=encoding)
 
 
 def run_mirror(mirror: Path | str, *args: str, refs: Sequence[str] = (), paths: Sequence[str] = (),
