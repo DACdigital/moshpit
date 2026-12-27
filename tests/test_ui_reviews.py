@@ -409,5 +409,35 @@ def test_every_button_of_a_proposal_can_be_read(page, server):
     button(page, "Change").click()
     page.locator("pre.diff").wait_for()
     for name in ("Accept", "Cancel", "Reject"):
-        colour, back = button(page, name).evaluate("e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]")
-        assert back == "rgba(0, 0, 0, 0)" or name == "Accept", (name, colour, back)  # an outline or the go button
+        ratio = button(page, name).evaluate("""e => {
+          const light = (c) => c.match(/[\\d.]+/g).slice(0, 3).map(v => v / 255)
+            .map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+          let under = e
+          while (getComputedStyle(under).backgroundColor === 'rgba(0, 0, 0, 0)') under = under.parentElement
+          const [a, b] = [light(getComputedStyle(e).color), light(getComputedStyle(under).backgroundColor)]
+          return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+        }""")
+        assert ratio >= 4.5, (name, ratio)
+
+
+def test_the_buttons_wait_while_a_decision_is_on_its_way(page, server):
+    url, path = server
+    aid = propose(path)
+    held, reads = [], []
+    page.route("**/proposals/**", held.append)
+    page.goto(f"{url}/reviews/{aid}")
+    button(page, "Change").click()
+    page.locator("pre.diff").wait_for()
+    with page.expect_request("**/proposals/**"):
+        button(page, "Accept").click()
+    for name in ("Accept", "Cancel", "Reject"):
+        assert button(page, name).is_disabled(), name
+    page.route(f"**/appraisals/{aid}", reads.append)  # the review as it is after the decision is still to come
+    with page.expect_request(f"**/appraisals/{aid}"):
+        held[0].continue_()
+    page.wait_for_timeout(100)  # for the page to take the answer to the decision
+    assert button(page, "Accept").is_disabled() and button(page, "Reject").is_disabled()
+    for route in reads:
+        route.continue_()
+    page.get_by_role("link", name="gate AP-").wait_for()
