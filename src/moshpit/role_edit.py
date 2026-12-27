@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from moshpit import models, prompt_edit
+from moshpit import models, prompt_edit, safe_yaml
 from moshpit.flow.gitio import REPO_LOCK, GitReadError, head_blob
 from moshpit.gates.errors import GateError
 from moshpit.integrations.config import ConfigError
@@ -51,7 +51,7 @@ def _parse(text: str) -> RoleDef:
     if not text.startswith("---"):
         raise ValueError("no front matter")
     parts = text.split("---", 2)
-    meta = yaml.safe_load(parts[1])
+    meta = safe_yaml.read(parts[1])
     return RoleDef(**meta, prompt=parts[2].strip())
 
 
@@ -152,7 +152,7 @@ def _current(conn: sqlite3.Connection, pid: str, oid: str, text: str | None) -> 
     the difference does not show."""
     try:
         file = None if text is None else _parse(text)
-    except (IndexError, TypeError, ValueError, yaml.YAMLError):
+    except (IndexError, TypeError, ValueError):
         raise GateError(409, "ROLE_UNREADABLE", f"{_rel(oid)} is damaged. Repair it in the project repo.") from None
     row = conn.execute("SELECT * FROM role WHERE project_id = ? AND id = ?", (pid, oid)).fetchone()
     seen = None if file is None else file.model_copy(update=dict(eval_command=None, prompt=prompt_edit._lines(file.prompt)))
