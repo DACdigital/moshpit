@@ -115,12 +115,12 @@ def test_list_sessions_finds_the_sessions_of_a_task_folder(repo, tmp_path):
     assert [(s.id, s.cwd_rel) for s in found] == [(ID_A, "<worktree:T-1>")]
 
 
-def test_repo_cwds_keeps_a_worktree_path_that_is_a_symlink_loop(repo, tmp_path):
+def test_repo_cwds_leaves_out_a_worktree_path_that_is_a_symlink_loop(repo, tmp_path):
     wt = tmp_path / "wt-loop"
     run_git(repo, "worktree", "add", "-b", "wt-loop", str(wt), "main")
     shutil.rmtree(wt)        # git keeps the worktree metadata; the path itself becomes the loop below
     os.symlink(str(wt), wt)  # a self-referencing symlink: resolve() raises RuntimeError naming this path
-    assert repo_cwds(repo) == [str(repo), str(wt)]  # the unresolved path is kept, the listing survives
+    assert repo_cwds(repo) == [str(repo)]  # nothing there says it is a worktree, and the listing survives
 
 
 # --- list_sessions: the store and its folders

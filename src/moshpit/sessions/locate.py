@@ -11,7 +11,7 @@ from pathlib import Path
 
 from moshpit import gitsafe
 from moshpit.gates.errors import GateError
-from moshpit.safe_read import ReadError, open_safe, plain_files_under
+from moshpit.safe_read import ReadError, open_safe, plain_files_under, read_text_safe
 from moshpit.sessions import SESSION_MAX_BYTES
 
 HEAD_BYTES = 64 * 1024  # the front of a session file the metadata is read from
@@ -49,17 +49,33 @@ def _resolved(path: Path) -> Path:
 
 
 def repo_cwds(repo: Path, task_folders: Sequence[str] = ()) -> list[str]:
-    """The repo path, every worktree path git lists for it, then `task_folders` (a folder with its own `.git` is not a
-    worktree, so the caller takes them from the task table): repo first, no duplicates. Duplicates are decided by
-    resolved path, so a symlinked repo path is not listed again as its real worktree."""
+    """The repo path, every worktree path git lists for it that is one of this repo (`_is_worktree`), then
+    `task_folders` (a folder with its own `.git` is not a worktree, so the caller takes them from the task table): repo
+    first, no duplicates. Duplicates are decided by resolved path, so a symlinked repo path is not listed again as its
+    real worktree."""
     cwds = [str(repo)]
     seen = {_resolved(repo)}
-    for p in (*_worktree_paths(repo), *task_folders):
+    for p in (*(p for p in _worktree_paths(repo) if _is_worktree(repo, Path(p))), *task_folders):
         real = _resolved(Path(p))
         if real not in seen:
             seen.add(real)
             cwds.append(p)
     return cwds
+
+
+def _is_worktree(repo: Path, folder: Path) -> bool:
+    """The list of `git worktree list` is a record inside the repo, which can be written by hand or be out of date, so
+    the folder has to say the same: its `.git` is a plain file that names a folder directly under
+    `<repo>/.git/worktrees`. A removed folder counts only inside the repo, where no other project can be."""
+    root = _resolved(repo)
+    if not os.path.lexists(folder):
+        return _resolved(folder).is_relative_to(root)
+    try:
+        said = read_text_safe(folder / ".git", max_bytes=HEAD_BYTES)
+    except ReadError:  # none, a folder, a link or unreadable
+        return False
+    named = said.strip().removeprefix("gitdir: ")
+    return said.startswith("gitdir: ") and _resolved(folder / named).parent == root / ".git" / "worktrees"
 
 
 def _worktree_paths(repo: Path) -> list[str]:

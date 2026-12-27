@@ -3,8 +3,9 @@ per session, kept as a source. The store is the one of the server account: its C
 is read only, through moshpit.sessions.
 
 A session is untrusted text. It goes into the prompt of a run of the analyst's seat whose only tool is moshpit_done,
-and the summary of that call is the note. The text is not kept: not in a file, the database or the log. Progress is
-in memory, so a restart forgets it."""
+and the summary of that call is the note. moshpit does not keep the text: not in a file, the database or the log. The
+Claude CLI does keep its own session file of the note run, with the whole prompt, under projects/ in the config folder
+of the seat, which agents cannot read. Progress is in memory, so a restart forgets it."""
 
 import asyncio
 import json
@@ -34,6 +35,7 @@ MAX_IDS = 20
 BUSY = "finish or stop the analyst first"
 STOPPED = "the import was stopped"
 NO_NOTE = "the analyst did not finish the note"
+TURN_FAILED = "the note run failed: the session may be too long for one run"
 HOLDS_KEY = "the note holds what looks like a key, so it is not saved"
 NOT_STARTED = "the analyst did not start"
 UNREADABLE = "cannot read this session file"
@@ -190,12 +192,17 @@ async def _one(flow: "FlowService", project: dict, item: Picked) -> str | None:
         row = c.execute("SELECT status FROM run WHERE project_id = ? AND id = ?", (pid, run_id)).fetchone()
         done = c.execute("SELECT payload FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'system'"
                          " AND json_extract(payload, '$.event') = 'done'", (pid, run_id)).fetchone()
+        failed = c.execute("SELECT 1 FROM run_event WHERE project_id = ? AND run_id = ? AND kind = 'turn_end'"
+                           " AND json_extract(payload, '$.is_error')", (pid, run_id)).fetchone()
     if row is None or row["status"] == "interrupted":  # a person stopped it, or it left the queue
         _fail(flow, pid, item, STOPPED)
         return STOPPED
-    note = scrub_paths(str(json.loads(done["payload"]).get("summary") or "")) if done else ""
-    if not note.strip():
-        _fail(flow, pid, item, NO_NOTE)
+    report = json.loads(done["payload"]) if done else {}
+    note = scrub_paths(str(report.get("summary") or ""))
+    if report.get("refused"):  # the run manager did not store a note with a key
+        _fail(flow, pid, item, HOLDS_KEY)
+    elif not note.strip():
+        _fail(flow, pid, item, TURN_FAILED if failed else NO_NOTE)
     elif secret_line(f"{item.title}\n{note}"):  # the note is committed: the push check would stop on it, or worse
         _fail(flow, pid, item, HOLDS_KEY)
     else:
