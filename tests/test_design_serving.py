@@ -6,10 +6,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from moshpit.api import create_app
-from moshpit.flow.mockup_server import MOCKUP_CSP
 from moshpit.flow.render import MAX_HTML_BYTES, MAX_PNG_BYTES
 
 URL = "/v1/projects/demo/design"
+PAGE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
 NOT_FOUND = {"code": "FILE_NOT_FOUND", "message": "no such file", "details": []}
 SECRET = b"VICTIMSECRET"
 
@@ -39,7 +39,7 @@ def outside(tmp_path):
     return f
 
 
-@pytest.mark.parametrize("name,media,csp", [("a.html", "text/html; charset=utf-8", MOCKUP_CSP),
+@pytest.mark.parametrize("name,media,csp", [("a.html", "text/html; charset=utf-8", PAGE_CSP),
                                             ("a.phone.png", "image/png", None)])
 def test_a_design_file_is_served_with_its_headers(client, folder, name, media, csp):
     (folder / name).write_bytes(b"\x89BYTES\x00")
