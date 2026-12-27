@@ -194,3 +194,23 @@ def test_the_focus_goes_back_to_the_button_that_asked(site, page, leave):
             page.get_by_role("dialog", name="Move to place").wait_for()
         click(page, "Cancel") if leave == "Cancel" else page.keyboard.press("Escape")
         page.wait_for_function("(name) => document.activeElement?.getAttribute('aria-label') === name", arg=opener)
+
+
+def test_a_place_out_of_range_means_the_nearest_end_and_the_same_place_moves_nothing(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    assert page.get_by_role("button", name=f"Move {tid(f, 'runbook')} up", exact=True).is_disabled()
+    assert page.get_by_role("button", name=f"Move {tid(f, 'index')} down", exact=True).is_disabled()
+    click(page, f"Place 4 of {tid(f, 'page')}: move to another place")
+    page.get_by_role("spinbutton").fill("4")
+    click(page, "Move")
+    page.get_by_role("dialog").wait_for(state="detached")
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'moved task'")
+    click(page, f"Place 3 of {tid(f, 'hint')}: move to another place")
+    page.get_by_role("spinbutton").fill("99")
+    page.locator("form.o-ask").evaluate("(form) => { form.noValidate = true }")  # as a browser without the check
+    click(page, "Move")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.wait_for(state="detached")
+    shows(page, "runbook", "add", "page", "index", "hint")
