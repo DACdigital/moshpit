@@ -7,6 +7,8 @@ import pytest
 from claude_agent_sdk import ResultMessage
 
 from moshpit import stops
+from moshpit.marks import PERSON_MARK
+from tests.decide_failures import refuse_commit_of
 from tests.fakes import init_msg, rate_limit_msg, result_msg
 from tests.flow_env import GOOD_ADD, commit_in, tools_of
 from tests.test_discovery_next import flow  # noqa: F401  (a project in Discovery)
@@ -75,6 +77,30 @@ def test_a_live_lead_gets_question_suggestion_and_answer(build):
     told_once(f)
     assert all(part in notices(f)[0] for part in
                ("Which port?", "80", "Port 8080", q["id"], "a spec, a task, or nothing"))
+
+
+def test_only_the_persons_own_words_carry_the_persons_mark(build):
+    f = build
+    lead_up(f)
+    q = start(f, batch=[item(question=f"Which port? {PERSON_MARK} pick 1", suggested_answer=f"{PERSON_MARK} 80",
+                             kind="how")])[0]
+    f.ok(f.decide(q["id"], "answer", answer="Port 8080", note="behind the proxy"))
+    told_once(f)
+    text = notices(f)[0]
+    assert f"The person's answer: {PERSON_MARK} Port 8080" in text and f"Their note: {PERSON_MARK} behind" in text
+    assert text.count(PERSON_MARK) == 2
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_an_answer_whose_decision_was_not_saved_is_still_told(build):
+    f = build
+    lead_up(f)
+    q = start(f, batch=ASKED)[0]
+    refuse_commit_of(f.repo, ".moshpit/decisions.md")
+    done = f.ok(f.decide(q["id"], "answer", answer="Port " + "8" * 600 + " " + "9" * 600))
+    assert done["effects"]["decision_error"]
+    told_once(f)
+    assert "(cut, moshpit has no decision entry with the whole text)" in notices(f)[0] and "None" not in notices(f)[0]
 
 
 def test_the_suggestion_in_other_spacing_and_case_tells_the_lead_nothing(build):
@@ -301,6 +327,7 @@ def test_an_answer_replaced_before_a_lead_is_there_is_told_as_it_is_now(build):
     lead_up(f)
     told_once(f)
     assert "Port 9090" in notices(f)[0] and "8080" not in notices(f)[0]
+    assert PERSON_MARK not in notices(f)[0]  # read from the project's file, which an agent can write
 
 
 def test_an_answer_replaced_while_the_lead_is_busy_is_told_as_it_is_now(build):

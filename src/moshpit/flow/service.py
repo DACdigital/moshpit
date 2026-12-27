@@ -28,7 +28,7 @@ from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
 from moshpit.worktree import review_key
-from moshpit.marks import unmark
+from moshpit.marks import from_person, unmark
 from moshpit.privacy import agent_text, error_block, expand_home, neutral_actor, scrub_paths, short_reason, safe_text
 from moshpit.digest import cut_words, lead_prompt
 from moshpit.gates import approvals, tasks
@@ -110,12 +110,13 @@ def _plain(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def _cut_answer(text: str, did: str, how: str = "in .moshpit/decisions.md") -> str:
+def _cut_answer(text: str, did: str | None, how: str = "in .moshpit/decisions.md") -> str:
     """A decision's text on one line for a message; a long one is cut, and the cut says where the whole is."""
     line = " ".join((text or "").split()).rstrip(".")
     if len(line) <= ANSWER_LIMIT:
         return line
-    return f"{line[:ANSWER_LIMIT].rsplit(' ', 1)[0]} (cut, read the decision {did} {how})"
+    where = f"read the decision {did} {how}" if did else "moshpit has no decision entry with the whole text"
+    return f"{line[:ANSWER_LIMIT].rsplit(' ', 1)[0]} (cut, {where})"
 
 
 def _context_text(f: Path, fallback: str) -> str:
@@ -4029,7 +4030,7 @@ class FlowService:
                 rid = next((r for _, r in live if mgr.takes_now(pid, r)), None)
                 if rid and (sent := self._late_sends.get((*key, rid), 0)) < LATE_TRIES:  # else a turn end asks again
                     self._late_sends[(*key, rid)] = sent + 1
-                    await mgr.send_message(pid, rid, text, ref)
+                    await mgr.send_message(pid, rid, text, ref, person=None)  # marked where it is built
                 return
             with self.conn() as c:
                 autonomous = self.project(c, pid)["autonomy"] == "autonomous"
@@ -4059,24 +4060,25 @@ class FlowService:
                                        " action = ?", (pid, approval_id, LATE_DUE)).fetchone()["detail"])["decision"]
             repo = self.project(c, pid)["repo_path"]
             answer, note, d = po.answer_text(a["answer"]), a["decision_note"], po.newest(repo, did)
+            theirs = from_person  # the gate's words are the person's; an entry read from the project's file is not marked
             if d and d["id"] != did:  # replaced since: else the question's own words are exact
-                answer, note, did = d["answer"], d["note"], d["id"]
+                answer, note, did, theirs = d["answer"], d["note"], d["id"], unmark
             if not note and _plain(answer) == _plain(str(a["payload"].get("suggested_answer") or "")):
                 audit.record(c, pid, LATE_MOOT, "approval", approval_id, {}, actor_type="moshpit", actor_id="moshpit")
                 c.commit()
                 return None
-        return self._late_text(a, did, answer, note)
+        return self._late_text(a, did, answer, note, theirs)
 
     @staticmethod
-    def _late_text(a: dict, did: str, answer: str, note: str) -> str:
+    def _late_text(a: dict, did: str | None, answer: str, note: str, theirs: Callable[[str], str]) -> str:
         pl = a["payload"]
         lines = [f"A person's answer differs from the suggestion the {pl.get('asked_by') or 'agent'} went on with "
                  f"({a['id']}).",
-                 f"Question: {_cut_answer(pl['question'], did)}",
-                 f"Suggestion it went on with: {pl.get('suggested_answer') or '(none)'}",
-                 f"The person's answer: {_cut_answer(answer, did)}"]
+                 f"Question: {unmark(_cut_answer(pl['question'], did))}",
+                 f"Suggestion it went on with: {unmark(pl.get('suggested_answer') or '(none)')}",
+                 f"The person's answer: {theirs(_cut_answer(answer, did))}"]
         if note:
-            lines.append(f"Their note: {_cut_answer(note, did)}")
+            lines.append(f"Their note: {theirs(_cut_answer(note, did))}")
         lines.append("Decide what has to change: a spec, a task, or nothing. moshpit changes nothing by itself.")
         return scrub_paths("\n".join(lines))
 
