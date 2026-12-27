@@ -9,7 +9,7 @@ from pathlib import Path
 from moshpit import audit, commands, db
 from moshpit.db import dumps, new_uid, now
 from moshpit.flow.gitio import REPO_LOCK, branch_sha, git
-from moshpit.loader import (Definition, LoadError, ProjectDef, RoleDef, load_definition, project_from_text,
+from moshpit.loader import (AgentDef, Definition, LoadError, ProjectDef, RoleDef, load_definition, project_from_text,
                             role_from_text)
 from moshpit.project_types import dump_stored
 from moshpit.safe_read import ReadError, read_text_safe
@@ -242,7 +242,7 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
         add_role_row(conn, pid, r, ts)
 
 
-def add_role_row(conn, pid: str, r: RoleDef, ts: str) -> None:
+def add_role_row(conn: sqlite3.Connection, pid: str, r: RoleDef, ts: str) -> None:
     conn.execute(
         "INSERT INTO role (project_id, id, uid, name, label, band_name, status, created_by,"
         " avatar_family, worker, model, purpose, mode, tools, mcp_servers, budget, rule_sets,"
@@ -380,16 +380,25 @@ def _sync_agents(conn, d: Definition, ts: str) -> None:
     conn.execute(f"DELETE FROM agent WHERE project_id = ? AND id NOT IN ({','.join('?' * len(keep))})",
                  (pid, *keep))
     for a in d.agents.values():
-        conn.execute(
-            "INSERT INTO agent (project_id, id, uid, role_id, stage_name, def_status, created_by, setup,"
-            " avatar, prompt_additions, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(project_id, id) DO UPDATE SET role_id=excluded.role_id,"
-            " stage_name=excluded.stage_name, def_status=excluded.def_status,"
-            " created_by=excluded.created_by, setup=excluded.setup, avatar=excluded.avatar,"
-            " prompt_additions=excluded.prompt_additions",
-            (pid, a.id, new_uid(), a.role, a.stage_name, a.status, a.created_by,
-             dumps(a.setup.model_dump(exclude_none=True)), dumps(a.avatar), a.prompt_additions, ts),
-        )
-    n = max((int(a[2:]) for a in d.agents), default=0)
+        upsert_agent(conn, pid, a, ts)
+    count_agent_ids(conn, pid, list(d.agents))
+
+
+def upsert_agent(conn: sqlite3.Connection, pid: str, a: AgentDef, ts: str) -> None:
+    conn.execute(
+        "INSERT INTO agent (project_id, id, uid, role_id, stage_name, def_status, created_by, setup,"
+        " avatar, prompt_additions, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(project_id, id) DO UPDATE SET role_id=excluded.role_id,"
+        " stage_name=excluded.stage_name, def_status=excluded.def_status,"
+        " created_by=excluded.created_by, setup=excluded.setup, avatar=excluded.avatar,"
+        " prompt_additions=excluded.prompt_additions",
+        (pid, a.id, new_uid(), a.role, a.stage_name, a.status, a.created_by,
+         dumps(a.setup.model_dump(exclude_none=True)), dumps(a.avatar), a.prompt_additions, ts),
+    )
+
+
+def count_agent_ids(conn: sqlite3.Connection, pid: str, ids: list[str]) -> None:
+    """The counter never gives out an id that an agent file has."""
+    n = max((int(a[2:]) for a in ids), default=0)
     conn.execute("INSERT INTO counter (project_id, name, value) VALUES (?, 'agent', ?) "
                  "ON CONFLICT(project_id, name) DO UPDATE SET value = MAX(value, excluded.value)", (pid, n))

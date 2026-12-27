@@ -27,7 +27,7 @@ function FindingCard({ f, pid, onDone }: { f: Finding; pid: string; onDone: () =
   const act = useAction()
   const drop = async () => { if (await act.run(() => api.dropFinding(pid, f.id, reason.trim())) !== undefined) { setAsking(false); onDone() } }
   return (
-    <section className="card" aria-label={`Finding ${f.id}`}>
+    <section className="card" aria-label={`Finding ${f.id}`} style={{ overflowWrap: 'anywhere' }}>
       <div className="row wrap">
         <b>{f.id}</b><span className={`pill ${PILL[f.state]}`}>{f.state}</span>
         <span className="plain">{f.task_id}, <Time ts={f.created_at} /></span>
@@ -36,7 +36,7 @@ function FindingCard({ f, pid, onDone }: { f: Finding; pid: string; onDone: () =
       </div>
       <p style={{ margin: '8px 0 4px' }}>{f.fact}</p>
       <div style={{ fontSize: 13 }}><span className="plain">How it was checked</span> {f.checked}</div>
-      <div style={{ fontSize: 13, overflowWrap: 'anywhere' }}><span className="plain">Files</span> {f.files.join(', ')}</div>
+      <div style={{ fontSize: 13 }}><span className="plain">Files</span> {f.files.join(', ')}</div>
       {f.state === 'dropped' && <div className="note" style={{ marginTop: 8 }}>Dropped by {f.dropped_by}: {f.reason}</div>}
       {asking && (
         <div className="row wrap" style={{ marginTop: 8 }}>
@@ -57,7 +57,7 @@ export function ShownFindings({ pid, events }: { pid: string; events: RunEvent[]
   const q = useAsync(() => (key ? api.findings(pid, key.split(',')) : Promise.resolve(null)), [pid, key])
   if (!ids.length) return null
   return (
-    <section className="card" aria-label="Findings shown to this builder">
+    <section className="card" aria-label="Findings shown to this builder" style={{ overflowWrap: 'anywhere' }}>
       <div className="lbl" style={{ marginBottom: 6 }}>Findings shown to this builder</div>
       {q.error != null && <ErrorBox error={q.error} what="Could not load their text." />}
       {ids.map((id) => {
