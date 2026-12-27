@@ -393,7 +393,8 @@ def unchecked(conn, project: dict, item: str | None = None) -> list[dict]:
                 found[why] = [item]
     else:
         for r in conn.execute("SELECT item_id FROM scenario_set WHERE project_id = ? ORDER BY item_id", (pid,)).fetchall():
-            why = _never_checked(get_set(conn, pid, r["item_id"]))
+            row = get_set(conn, pid, r["item_id"])
+            why = _never_checked(row) if row else None
             if why and conn.execute(OPEN_BUILDER, (pid, r["item_id"])).fetchone():
                 found.setdefault(why, []).append(r["item_id"])
     if has_roles(conn, pid, "po-agent"):  # an older project: its skipped items are not news
