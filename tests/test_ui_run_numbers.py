@@ -12,6 +12,7 @@ import pytest
 
 from moshpit import db
 from moshpit.events import append_run_event
+from moshpit.runs.manager import RunManager
 from tests.test_ui_mobile import PHONE, browser  # noqa: F401  (the browser fixture)
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import close_page, wait_for_frame
@@ -178,5 +179,17 @@ def test_the_run_list_says_that_a_working_run_shows_figures_so_far(server, brows
             conn.close()
         add("R-live", "system", {"event": "note"})  # any event makes the page read the list again
         page.get_by_text("A working run shows its figures so far").wait_for(state="detached")
+    finally:
+        close_page(page)
+
+
+@pytest.mark.parametrize("state", ["waiting", "paused"])
+def test_the_run_list_says_it_too_for_a_working_run_that_waits_or_is_paused(server, browser, monkeypatch, state):  # noqa: F811
+    base, _ = server
+    monkeypatch.setattr(RunManager, "run_state", lambda self, pid, run_id: state)
+    page = browser.new_page(viewport=PHONE)
+    try:
+        page.goto(f"{base}/#/p/{DEMO_ID}/runs")
+        page.get_by_text("A working run shows its figures so far", exact=False).wait_for()
     finally:
         close_page(page)
