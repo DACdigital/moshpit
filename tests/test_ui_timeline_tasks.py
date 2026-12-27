@@ -284,3 +284,10 @@ def test_a_task_of_the_list_is_tall_enough_to_tap_on_a_phone(open_at):
     page = open_at(390)
     heights = page.locator(".tl-item").evaluate_all("(es) => es.map((e) => e.getBoundingClientRect().height)")
     assert heights and min(heights) >= 44
+
+
+def test_the_layout_buttons_are_tall_enough_to_tap_on_a_phone(open_at):
+    page = open_at(390)
+    buttons = page.get_by_role("group", name="Layout").get_by_role("button")
+    heights = buttons.evaluate_all("(es) => es.map((e) => e.getBoundingClientRect().height)")
+    assert len(heights) == 2 and min(heights) >= 44
