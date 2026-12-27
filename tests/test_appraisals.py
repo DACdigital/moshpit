@@ -148,10 +148,22 @@ def test_a_review_of_one_agent_counts_and_shows_only_that_agent(build):  # noqa:
 
 def test_an_agent_with_too_few_tasks_is_not_reviewed_on_the_crews(build):  # noqa: F811
     f = build
+    sql(f, "UPDATE agent SET role_id = 'backend-dev' WHERE id = 'A-06'")  # a second agent of the role
     work(f)
     work(f, tasks=1, agent="A-06", failed=0)
     said = writer(f)
     assert start(f, "A-06")["state"] == "too_few" and said == []
+
+
+def test_a_review_that_is_done_stays_done(build):  # noqa: F811
+    f = build
+    work(f)
+    writer(f, report())
+    aid = settled(f, start(f)["id"])["id"]
+    with f.c.app.state.flow.conn() as c:
+        appraisal_store.end(c, "demo", aid, "failed")  # a late end of its run
+        c.commit()
+    assert read(f, aid)["state"] == "done"
 
 
 @pytest.mark.parametrize("subject, period, status", [("A-99", "all", 404), ("crew", "24h", 422)],
