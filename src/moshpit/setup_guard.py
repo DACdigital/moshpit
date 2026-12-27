@@ -1,5 +1,6 @@
 """The kernel rule for a setup command, which shares this computer's network: TCP only to the listed ports, on any
-address, and no abstract unix socket from outside. It is what keeps setup away from moshpit's own server.
+address, listening only on a port the kernel picks, and no abstract unix socket from outside. It is what keeps setup
+away from moshpit's own server.
 
 Run as `python -I -c <this file> <port,port> command...` inside the sandbox: the rule is set on this process, then the
 command takes its place. Standard library only, so that nothing of moshpit is bound into the sandbox."""
@@ -70,10 +71,11 @@ def restrict(ports: list[int]) -> None:
         raise OSError(why)
     if _libc.prctl(38, 1, 0, 0, 0):  # no new privileges: the kernel asks for it first
         raise OSError(ctypes.get_errno(), "no_new_privs")
-    attr = struct.pack("QQQ", 0, 2, 1)  # no file rules; TCP connect; abstract unix sockets
+    attr = struct.pack("QQQ", 0, 3, 1)  # no file rules; TCP bind and connect; abstract unix sockets
     ruleset = _call(CREATE_RULESET, attr, len(attr), 0)
     for port in ports:
         _call(ADD_RULE, ruleset, 2, struct.pack("QQ", 2, port), 0)
+    _call(ADD_RULE, ruleset, 2, struct.pack("QQ", 1, 0), 0)  # listen only on a port the kernel picks
     _call(RESTRICT_SELF, ruleset, 0)
     os.close(ruleset)
     code = _filter()
