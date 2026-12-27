@@ -182,6 +182,7 @@ def test_a_paused_dispatcher_stays_outside_the_closed_line(browser, served):  # 
     card = page.get_by_role("region", name="Dispatcher")
     card.get_by_text("Paused by operator: lunch").wait_for()
     assert card.count() == 1 and not page.locator('[aria-label="Advisor"]').is_visible()
+    assert page.locator('[aria-label="Dispatcher"]').count() == 1  # not a second one behind the line
     card.get_by_role("textbox").fill("back")
     card.get_by_role("button", name="Resume").click()
     card.wait_for(state="hidden")  # nothing needs the person: it goes behind the line with the rest
