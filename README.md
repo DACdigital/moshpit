@@ -159,7 +159,7 @@ Before you start you need a GitHub repository with a `main` branch that has at l
 
 5. **Add the project.** `uv run moshpit init /path/to/clone`, or "New project" in the UI with the clone's path (do not let it create a new folder). The clone must be under your home folder (or a folder listed in `fs.roots`). Both write `.moshpit/`, commit it on the repo's current branch, and register the project in the same database, `~/.moshpit/moshpit.db`.
 
-6. **Test command.** The architect names one during Discovery. Adopt it under "Commands to review" on the project home page: that commits the one `test_command` line to `.moshpit/project.yaml` and accepts it. Or add the line yourself and commit it, press "Sync the project" on the card on the project home page (it shows in Build), then accept it under "Commands to review": a line in the repo is only a proposal. Build waits without an accepted command: a card says "Set test_command in project.yaml".
+6. **Test command.** The architect names one during Discovery. Adopt it under "Commands to review" on the project home page: that commits the one `test_command` line to `.moshpit/project.yaml` and accepts it. To use your own line, type it under "Or type the test command yourself" there, then adopt. If the architect named none, add the line to `.moshpit/project.yaml`, commit it, press "Sync the project" on the card on the project home page (it shows in Build), then accept it under "Commands to review". Build waits without an accepted command: a card says "Set test_command in project.yaml".
 
 7. **Deploy key.** Make a key without a passphrase and add it to the GitHub repo with write access (the repo's Settings, Deploy keys):
 
