@@ -139,7 +139,7 @@ class _Check:
         ids = list(dict.fromkeys(ids))
         found = [self.handed.evidence.get(i) for i in ids]
         own = [e for e in found if e is not None and e["agent_id"] == owner]
-        roles = {e["role_id"] for e in own} if of_role else set()
+        roles = {e["role_id"] for e in own} - {None} if of_role else set()
         bad = [i[:60] for i, e in zip(ids, found, strict=True) if e is None or e["good"] != good
                or (e["agent_id"] != owner and e["role_id"] not in roles)]
         what = "good work" if good else "mistakes"
