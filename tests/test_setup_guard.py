@@ -169,9 +169,10 @@ def test_the_exit_code_is_the_commands_own(command, code):
     assert r.returncode == code
 
 
-def test_nothing_runs_when_the_rule_cannot_be_set(tmp_path):
+@pytest.mark.parametrize("ports", ["no-port", "70000"])  # not a number; a number the kernel refuses
+def test_nothing_runs_when_the_rule_cannot_be_set(tmp_path, ports):
     ran = tmp_path / "ran"
-    r = subprocess.run([sys.executable, "-I", "-c", Path(setup_guard.__file__).read_text(), "no-port", "touch", str(ran)],
+    r = subprocess.run([sys.executable, "-I", "-c", Path(setup_guard.__file__).read_text(), ports, "touch", str(ran)],
                        capture_output=True, text=True, timeout=30)
     assert r.returncode != 0 and not ran.exists()
 
