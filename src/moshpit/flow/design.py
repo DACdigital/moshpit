@@ -342,6 +342,56 @@ def check_html(html: str) -> None:
         raise _refuse("the markup cannot be parsed") from None
 
 
+# links between screens: information only, so a dead one never refuses a save ---------------------
+
+MAX_DEAD_LINKS = 20
+MAX_LINK_NAME = 80
+
+
+class _Links(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("a", "area"):
+            self.hrefs += [value for name, value in attrs if name == "href" and value]
+
+
+def _dead_targets(html: str, screens: list[dict]) -> list[str]:
+    """What this page links to that is no screen of the version, by name, sorted, each once."""
+    parser = _Links()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:  # agent-written: a page the parser cannot read has no links to report
+        return []
+    files = {s["file"] for s in screens}
+    dead = set()
+    for href in parser.hrefs:
+        url = _bare(href)
+        if _SCHEME_START.match(url):
+            continue
+        path = unquote(re.split(r"[?#]", url, maxsplit=1)[0]).replace("\\", "/").removeprefix("./")
+        if path and path not in files and not path.endswith(".png"):  # a picture of the folder is served too
+            dead.add(path.removesuffix(".html")[:MAX_LINK_NAME])
+    return sorted(dead)
+
+
+def _dead_links(repo: str, version: int, screens: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for s in screens:
+        try:
+            raw = read_bytes_under(repo, vparts(version), s["file"], max_bytes=render.MAX_HTML_BYTES)
+            html = raw.decode("utf-8")
+        except (ReadError, UnicodeDecodeError):
+            continue
+        out += [{"from": s["id"], "to": to} for to in _dead_targets(html, screens)]
+        if len(out) >= MAX_DEAD_LINKS:
+            break
+    return out[:MAX_DEAD_LINKS]
+
+
 def gated(conn: sqlite3.Connection, pid: str, version: int) -> bool:
     """The version has an open or approved gate."""
     return bool(conn.execute(
@@ -429,7 +479,11 @@ def write_mockup(conn: sqlite3.Connection, bus, project: dict, screen: str, html
                  {"rendered": warning is None, "commit": commit}, actor_type=actor_type, actor_id=actor_id)
     conn.commit()
     publish(bus, pid, "design", event="screen", version=version, screen=screen, rendered=warning is None)
-    return {"version": version, "screen": screen, "rendered": warning is None, "warning": warning}
+    rendered = warning is None
+    if dead := _dead_targets(html, screens)[:MAX_DEAD_LINKS]:
+        links = f"links to screens not saved yet: {', '.join(dead)}"
+        warning = f"{warning}; {links}" if warning else links
+    return {"version": version, "screen": screen, "rendered": rendered, "warning": warning}
 
 
 def rerender(conn, bus, project: dict, version: int, *, actor_id: str) -> dict:
@@ -631,7 +685,11 @@ def get_design(conn, project: dict) -> dict:
                          "phone_png_url": f"/v1/projects/{pid}/design/v{v}/{s['phone_png']}",
                          "html_url": f"/v1/projects/{pid}/design/v{v}/{s['file']}"} for s in read_screens(repo, v)],
             "comments_open": sum(1 for c in comments if c["status"] == "open"), "comments_total": len(comments)})
-    return {"current": current_version(conn, pid), "accepted": accepted_version(conn, pid), "versions": versions}
+    current = current_version(conn, pid)
+    for item in versions:  # the current version only: the page reloads often, and only this one can still change
+        if item["version"] == current:
+            item["dead_links"] = _dead_links(repo, item["version"], read_screens(repo, item["version"]))
+    return {"current": current, "accepted": accepted_version(conn, pid), "versions": versions}
 
 
 def read_asset(project: dict, version: int, name: str) -> bytes:
