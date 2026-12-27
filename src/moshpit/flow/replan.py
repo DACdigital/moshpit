@@ -60,7 +60,8 @@ def asks(conn: sqlite3.Connection, pid: str, did: str) -> int:
 
 def for_answers(conn: sqlite3.Connection, pid: str) -> list[dict]:
     """The replans for a person's answer that have no new plan yet: {"approval", "decision", "note", "items", "state"}.
-    AT_WORK while the note waits for a planner or its planner runs, ENDED when that planner wrote no plan."""
+    AT_WORK while the note waits for a planner or its planner runs, ENDED when that planner wrote no plan. An ENDED one
+    is left out once a newer answer replaced its decision. `again`: this is the second replan for the answer."""
     out: dict[str, dict] = {}
     for r in conn.execute("SELECT id, object_id, detail FROM audit_event WHERE project_id = ? AND action = ? ORDER BY id",
                           (pid, ASKED)).fetchall():
@@ -80,8 +81,11 @@ def for_answers(conn: sqlite3.Connection, pid: str) -> list[dict]:
                 continue
             if given and given["status"] != "running":
                 state = ENDED
+        if state == ENDED and conn.execute("SELECT 1 FROM audit_event WHERE project_id = ? AND action = 'overrode decision'"
+                                           " AND object_id = ?", (pid, d["decision"])).fetchone():
+            continue  # the note is out of date; the lead can replan for the newer answer
         out[d["decision"]] = {"approval": r["object_id"], "decision": d["decision"], "note": d["note"], "items": d["items"],
-                              "state": state}
+                              "state": state, "again": asks(conn, pid, d["decision"]) > 1}
     return list(out.values())
 
 

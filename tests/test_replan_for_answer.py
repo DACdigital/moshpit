@@ -410,3 +410,41 @@ def test_a_person_sees_the_answer_the_plan_does_not_follow_and_can_start_the_pla
     f.until(lambda: len(replans(f)) == 3, "the person's planner knows the answer that is still open")
     planner_over(f)
     f.until(lambda: not card(f).get("replan"), "the card is gone")
+
+
+# ---- the card while the second planner works, and after a newer answer ----
+
+
+def two_failed(f):
+    """The id of an answer whose replan ran once and wrote no plan."""
+    plan(f)
+    failing_planner(f)
+    aid = answer(f)
+    replan(f, aid)
+    given(f, 1)
+    return aid
+
+
+def test_while_the_second_planner_works_the_card_says_so(build):
+    f = build
+    aid = two_failed(f)
+    release = holding_planner(f)
+    replan(f, aid)
+    f.until(lambda: card(f)["title"] == "A planner is changing the plan after your answer", "the card says it")
+    now = card(f)
+    assert now["kind"] == "wait" and aid in now["detail"] and not now.get("replan")
+    release.set()
+    given(f, 2)
+    f.until(lambda: "your answer" not in card(f)["title"], "the card is gone")
+
+
+def test_a_newer_answer_ends_the_card_and_frees_the_items(build):
+    f = build
+    building = busy_builders(f)
+    two_failed(f)
+    assert card(f).get("replan") and "List bookings" not in dispatch(f)[0]
+    override(f, "text, with a header line")
+    settled(f)
+    assert not card(f).get("replan")
+    assert "List bookings" in dispatch(f)[0]
+    building.set()
