@@ -18,7 +18,7 @@ _kept_guard = threading.Lock()
 def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git, *, alone: str, main: str,
         task_id: str, timeout: int, limit: float) -> dict:
     """Run `specs` in `tree` on `alone` (main with the branch) and, where one fails, on `main`. `git(*args, cwd=)` is
-    the check's own git. Returns {broke, red, not_run, on_main, seconds, log_tail}, or {error} when git cannot give
+    the check's own git. Returns the keys broke, red, not_run, on_main, seconds and log_tail, or only error when git cannot give
     the tree back. `broke`, `red` and `not_run` are [{item, scenarios}] of the scenarios that did not pass: main passes
     them, main does not pass them either, they could not run at all."""
     out: dict = {"broke": [], "red": [], "not_run": [], "on_main": [], "seconds": {}, "log_tail": ""}
