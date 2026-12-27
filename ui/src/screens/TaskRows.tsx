@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Link } from 'react-router-dom'
 import type { OrderList, RoadmapView } from '../api'
 import { arrows, type layout, type Placed, type TaskBox, type TaskRow } from '../lib/tasksLayout.js'
@@ -55,7 +55,9 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
     document.fonts.ready.then(measure)
   })
 
-  const mileHeight = phone ? milestones.length * 18 + 4 + 28 : BOX + 2 * PAD
+  // A milestone's words wrap, so its bar (rows) or its pinned lines (phone) take the height the text needs.
+  const barH = Math.max(BOX, ...milestones.map((m) => (heights[`mile ${m.id}`] ?? 0) + 4))
+  const mileHeight = phone ? (heights.miles ?? milestones.length * 18) + 4 + 28 : barH + 2 * PAD
   let y = HEAD + mileHeight
   const pos: Record<string, Placed> = {}
   const bands = open.map((r, i) => {
@@ -104,6 +106,18 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
     scrolled()
   }, [heights, phone, width])
 
+  // The pinned names are as wide as the box, also after a resize or a turned phone.
+  const onResize = useRef(scrolled)
+  onResize.current = scrolled
+  const [, setBoxWidth] = useState(0)
+  useEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const watch = new ResizeObserver(() => { onResize.current(); setBoxWidth(el.clientWidth) })
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [])
+
   const lines = [HEAD, ...bands.map((b) => b.top)]
   return (
     <div ref={root} className={`tl-wrap${phone ? ' phone' : ''}`} style={{ '--w': `${w}px` } as CSSProperties}>
@@ -113,7 +127,7 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
           <div className="tl-name mile" style={{ top: HEAD, height: mileHeight }}><span>Milestones</span></div>
           {bands.map((b) => (
             <div key={b.row.id} className="tl-name" style={{ top: b.top, height: b.bottom - b.top }}>
-              <span data-measure={`name ${b.row.id}`}>{b.row.title}</span>
+              <span data-measure={`name ${b.row.id}`}>{b.row.title}{b.row.boxes.length === 0 && <small>no tasks yet</small>}</span>
             </div>
           ))}
         </div>
@@ -143,9 +157,9 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
           {cols > now + 1 && <span className="tl-head" style={{ left: x(now + 1) }}>Coming, in order</span>}
           {milestones.map((m) => (
             <div key={m.id} className={`tl-mbar ${cls(m.state)}`}
-              style={{ left: x(m.from), width: (m.to - m.from) * step + w, top: phone ? HEAD + mileHeight - 20 : HEAD + PAD, height: phone ? 14 : BOX }}>
+              style={{ left: x(m.from), width: (m.to - m.from) * step + w, top: phone ? HEAD + mileHeight - 20 : HEAD + PAD, height: phone ? 14 : barH }}>
               {!phone && (
-                <span style={{ '--from': `${x(m.from)}px` } as CSSProperties}><b>{m.id} {m.name}</b><small>{m.sub}</small></span>
+                <span data-measure={`mile ${m.id}`}><b>{m.id} {m.name}</b><small>{m.sub}</small></span>
               )}
             </div>
           ))}
@@ -156,9 +170,18 @@ export function Rows({ view, rows, shown, phone, milestones, now, selected, sele
               ))}
             </div>
           )}
+          {phone && ( // room for every milestone's lines, so that scrolling does not move the rows
+            <div className="tl-mile tl-sizer" data-measure="miles" aria-hidden="true">
+              {milestones.map((m) => <div key={m.id}><b>{m.id} {m.name}</b> <span>{m.sub}</span></div>)}
+            </div>
+          )}
           {bands.map((b) => (
             <div key={b.row.id}>
-              {phone && <span className="tl-name" data-measure={`name ${b.row.id}`} style={{ top: b.top + 1 }}>{b.row.title}</span>}
+              {phone && (
+                <span className="tl-name" data-measure={`name ${b.row.id}`} style={{ top: b.top + 1 }}>
+                  {b.row.title}{b.row.boxes.length === 0 && <small> no tasks yet</small>}
+                </span>
+              )}
               {[...b.row.boxes].sort((p, q) => p.col - q.col || p.lane - q.lane).map((t) => (
                 <Box key={t.id} t={t} at={pos[t.id]} selected={t.id === selected} select={select} />
               ))}
