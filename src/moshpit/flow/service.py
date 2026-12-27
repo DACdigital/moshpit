@@ -3549,9 +3549,12 @@ class FlowService:
                 f"moshpit_plan_write: keep everything else as it is and change {item} only as the note asks. Send the whole "
                 f"plan (every milestone and item from .moshpit/roadmap.yaml), not only {item}: the plan replaces the "
                 f"roadmap, and an item left out is refused.")
-        if item in stall.running_items(c, pid):
-            self._keep_note(c, pid, text, item)
+        mine = not c.in_transaction  # an open one is the caller's, and its commit keeps the note
+        running = item in stall.running_items(c, pid)
+        self._keep_note(c, pid, text, item)
+        if mine:
             c.commit()  # at once: a dispatch that comes next must see that the item waits; no caller commits
+        if running:
             self._later(self.deliver_planner_notes, pid)
         else:
             self._later(self._to_planner, pid, text)
@@ -3570,31 +3573,51 @@ class FlowService:
 
     @staticmethod
     def _keep_note(c, pid: str, text: str, item: str) -> None:
-        """A note about an item with work running waits for it: the planner could not change the item now."""
+        """A note about an item. No further task of the item starts until a planner is done with it. With work of the
+        item running, the note waits for that to end: the planner could not change the item now."""
         if item in stall.running_items(c, pid):
             stops.keep(c, pid, ITEM_NOTE, [pid, text, item])
         else:
             stops.keep(c, pid, PLANNER_NOTE, [pid, text])
+            stops.keep(c, pid, ITEM_NOTE, [pid, text, item, "taken"])
 
-    def keep_for_running(self, pid: str, note: str | None, items: list[str] | None = None) -> list[str]:
-        """A note that went to a planner while an item it is about was being built: that part could not be written, so
-        the planner gets the note again when the build ends. Returns those items."""
-        if not (note and note.strip()):
-            return []
-        with self.conn() as c:
-            if items is None:
-                running = stall.running_items(c, pid)
-                items = [i for i in replan.named_items(c, pid, note) if i in running]
-            for item in items:
-                stops.keep(c, pid, ITEM_NOTE, [pid, (
-                    f"While {item} was being built, this note came, and {item} could not be changed then:\n\n"
-                    f"{note.strip()}\n\nThat build has ended. Apply what the note asks of {item}, if it asks anything "
-                    f"of it and .moshpit/specs/{item}.md does not say it yet; else change nothing. Send the whole plan "
-                    "with moshpit_plan_write."), item])
-            c.commit()
-        if items:
+    @contextlib.asynccontextmanager
+    async def noted(self, pid: str, note: str | None, items: list[str] | None = None):
+        """Around the start of a planner that is given `note`: hold the items it is about (`items`, else those it
+        names). One with work running cannot be changed by this planner, so it gets the note again when that work
+        ends. Yields those items. A start that fails holds nothing."""
+        async with self._notes_lock:  # no release between the hold and the planner being at work
+            running: list[str] = []
+            added: list[dict] = []
+            if note and note.strip():
+                with self.conn() as c:
+                    busy = stall.running_items(c, pid)
+                    for item in replan.named_items(c, pid, note) if items is None else items:
+                        args = [pid, (
+                            f"While {item} was being built, this note came, and {item} could not be changed then:\n\n"
+                            f"{note.strip()}\n\nThat build has ended. Apply what the note asks of {item}, if it asks "
+                            f"anything of it and .moshpit/specs/{item}.md does not say it yet; else change nothing. Send "
+                            "the whole plan with moshpit_plan_write."), item]
+                        if item in busy:
+                            running.append(item)
+                        else:
+                            args.append("taken")
+                        row = {"project_id": pid, "step": ITEM_NOTE, "args": db.dumps(args)}
+                        if not c.execute("SELECT 1 FROM held_step WHERE project_id = ? AND step = ? AND args = ?",
+                                         tuple(row.values())).fetchone():
+                            stops.keep(c, pid, ITEM_NOTE, args)
+                            added.append(row)
+                    c.commit()
+            try:
+                yield running
+            except BaseException:
+                with self.conn() as c:
+                    for row in added:
+                        stops.done(c, row)
+                    c.commit()
+                raise
+        if running:
             self._later(self.deliver_planner_notes, pid)  # the build may have ended meanwhile
-        return items
 
     def _release_item_notes(self, pid: str) -> None:
         """A note whose item has no work running goes to the planner's notes. Its item stays marked, so no further task
@@ -4515,7 +4538,6 @@ class FlowService:
             audit.record(c, pid, replan.STARTED, "approval", aid, {"note": note, "planner": planner}, actor_type="agent",
                          actor_id=agent_id)
             items = replan.named_items(c, pid, note)
-            busy_items = [i for i in items if i in stall.running_items(c, pid)]
             c.commit()
         text = "\n".join([
             f"Replan for project '{p['name']}' after proposal {aid} was accepted. You are the planner.",
@@ -4527,7 +4549,8 @@ class FlowService:
             f"milestone is closed: leave it out, it is kept as it is. {plan_scope.RESEND} "
             "Then call moshpit_done."])
         try:
-            run = await self._start(pid, "planner", text)
+            async with self.noted(pid, f"Proposal {aid} was accepted. The lead's note: {note}", items) as later:
+                run = await self._start(pid, "planner", text)
         except (Exception, asyncio.CancelledError):
             with self.conn() as c:  # the replan never began (a cancelled start too): nothing is blocked
                 audit.record(c, pid, replan.NOT_STARTED, "approval", aid, {}, actor_type="agent", actor_id=agent_id)
@@ -4537,7 +4560,6 @@ class FlowService:
             audit.record(c, pid, replan.ACTION, "approval", aid, {"run_id": run["id"], "agent_id": run["agent_id"],
                                                                  "items": items}, actor_type="agent", actor_id=agent_id)
             c.commit()
-        later = self.keep_for_running(pid, f"Proposal {aid} was accepted. The lead's note: {note}", busy_items)
         return f"ok. The planner ({run['agent_id']}, run {run['id']}) is replanning for {aid}." + (
             f" {', '.join(later)} is being built: the planner gets your note for it again when that build ends." if later
             else "")

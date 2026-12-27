@@ -426,8 +426,9 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
-        run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
-        flow.keep_for_running(pid, body.note if body else None)
+        note = body.note if body else None
+        async with flow.noted(pid, note):
+            run = await flow.start_planning(pid, note=note, to_open=True)
         with flow.conn() as c:
             autopilot.clear(c, pid, "planning")  # a person took the step again
             c.commit()

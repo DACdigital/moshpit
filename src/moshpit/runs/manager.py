@@ -28,7 +28,7 @@ from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
-from moshpit.flow import hygiene, retry, start_queue, team_findings
+from moshpit.flow import hygiene, retry, stall, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
@@ -788,6 +788,8 @@ class RunManager:
                 held = _plan.task_hold(c, project_id, task)
                 if held:
                     raise RunError(409, "TASK_HELD", f"task {task['id']} waits for {', '.join(held)}")
+                if task["item_id"] in stall.noted_items(c, project_id):
+                    raise RunError(409, "NOTE_WAITS", f"task {task['id']}: a note for its item waits for the planner")
             self._check_free(project_id, agent_id)
             if any(k[0] == project_id and v.task_id == task_id for k, v in self.live.items()) or \
                     any(e.project_id == project_id and e.task_id == task_id for e in self.queue) or \
