@@ -10,6 +10,7 @@ from moshpit import db, stops
 from moshpit.flow import chat_delivery, lead_chat
 from moshpit.marks import PERSON_MARK
 from moshpit.runs.manager import RunError
+from moshpit.workers.base import AuthStatus
 from tests.fakes import FakeClient
 from tests.flow_env import make_api
 from tests.waiting import hold_open
@@ -423,3 +424,85 @@ def test_a_message_the_lead_left_alone_twice_is_not_sent_to_the_next_lead(api):
     settled(api)
 
     assert lead.chat_texts() == [] and mine(api, mid)["no_answer"]
+
+
+def test_a_delivery_inside_a_persons_start_does_not_pass_the_persons_stop(api, database):
+    stopped_lead(database)
+    before = len(lead_runs(api))
+    mid = say(api, "How far are we?")
+    settled(api)
+
+    async def as_a_person() -> None:
+        with stops.by_person():
+            await api.c.app.state.flow.deliver_chat("demo")
+
+    api.c.portal.call(as_a_person)
+
+    assert len(lead_runs(api)) == before and mine(api, mid)["state"] == "saved"
+
+
+def queued_lead(f, say_text: str = "How far are we?") -> tuple[str, str]:
+    """A message claimed by a lead run that waits for a place."""
+    f.c.app.state.runs.global_cap = 0
+    mid = say(f, say_text)
+    settled(f)
+    sent = mine(f, mid)
+    assert sent["state"] == "with_lead"
+    return mid, sent["run_id"]
+
+
+def given_back(f, mid: str) -> bool:
+    return (mine(f, mid)["state"], mine(f, mid)["run_id"]) == ("saved", None)
+
+
+def test_a_stopped_queued_lead_gives_the_message_back(api):
+    mid, run = queued_lead(api)
+
+    api.ok(api.post(f"/runs/{run}/stop"), 202)
+
+    assert given_back(api, mid)
+
+
+def test_kill_the_amps_gives_back_what_a_queued_lead_had(api):
+    mid, _ = queued_lead(api)
+
+    api.ok(api.c.post("/v1/stop-all"), 200)
+
+    assert given_back(api, mid)
+
+
+def let_the_queued_lead_start(f, monkeypatch, check) -> None:
+    mgr = f.c.app.state.runs
+    monkeypatch.setattr(mgr.adapter, "check", check)
+    monkeypatch.setattr(mgr, "auth_check", True)
+    mgr.global_cap = 5
+    f.c.portal.start_task_soon(mgr.wake_queue)
+
+
+def test_a_queued_lead_that_cannot_start_gives_the_message_back(api, monkeypatch):
+    mid, _ = queued_lead(api)
+
+    async def signed_out(seat):
+        return AuthStatus(False, detail="signed out")
+
+    let_the_queued_lead_start(api, monkeypatch, signed_out)
+
+    api.until(lambda: given_back(api, mid))
+
+
+def test_a_queued_lead_stopped_while_it_starts_gives_the_message_back(api, monkeypatch):
+    mid, run = queued_lead(api)
+    started, release = threading.Event(), threading.Event()
+
+    async def slow(seat):
+        started.set()
+        await hold_open(release)
+        return AuthStatus(True)
+
+    let_the_queued_lead_start(api, monkeypatch, slow)
+    assert started.wait(30)
+
+    api.ok(api.post(f"/runs/{run}/stop"), 202)
+    release.set()
+
+    api.until(lambda: given_back(api, mid))
