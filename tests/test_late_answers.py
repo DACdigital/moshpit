@@ -66,7 +66,14 @@ def answered(f, **kw):
     return q
 
 
+def due(f):
+    """The answer was kept for the lead. It is written with the answer itself, so there is nothing to wait for: without
+    it, a test fails here at once instead of after a wait for a lead that will never be told."""
+    assert rows(f, DUE), "kept for the lead"
+
+
 def told_once(f):
+    due(f)
     f.until(lambda: rows(f, TOLD), "lead told")
     settled(f)
     f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)  # another look sends nothing more
@@ -216,6 +223,7 @@ def test_a_notice_that_could_not_be_given_goes_out_at_the_next_start(build):
                   " role_id = 'lead') BEGIN SELECT RAISE(ABORT, 'no'); END")
         c.commit()
     f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+    due(f)
     f.until(lambda: rows(f, "could not tell the lead"), "not delivered")
     assert rows(f, TOLD) == []
     with f.c.app.state.flow.conn() as c:
@@ -235,6 +243,7 @@ def test_a_look_at_a_stopped_project_keeps_the_notice_for_later(build):
     answered(f, answer="Port 8080")  # supervised: due, nobody to tell
     settled(f)
     autonomous(f)
+    due(f)
     assert f.c.post("/v1/stop-all").status_code == 200
     f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)  # as at a server start
     f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_tell_lead_late'"), "kept")
@@ -278,6 +287,7 @@ def test_the_next_run_of_the_asking_agent_gets_the_answer(build):
 
         second = f.until(second, "the second run")[0]
         f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+        due(f)
         f.until(lambda: [e for e in f.get(f"/runs/{second}").json()["events"]
                          if e["payload"].get("event") == "message_queued"
                          and e["payload"]["text"].startswith("New decision")], "the second run is told")
@@ -348,6 +358,7 @@ def test_an_answer_taken_back_to_the_suggestion_tells_the_lead_nothing(build):
     f = build
     answered(f, answer="Port 8080")
     replace_answer(f, "80")
+    due(f)
     lead_up(f)
     f.until(lambda: rows(f, MOOT), "closed")
     settled(f)
@@ -373,6 +384,7 @@ def test_a_lead_whose_turn_failed_gets_one_more_try_and_no_third(build):
     f.sdk.behavior = failing
     lead_up(f)
     answered(f, answer="Port 8080")
+    due(f)
     f.until(lambda: len(notices(f)) == 2, "a second try")
     settled(f)
     f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
@@ -684,7 +696,7 @@ def test_in_discovery_the_answer_for_an_ending_asker_is_kept_for_the_lead(flow):
     lv.exit_reason = "stopped"  # what a stop sets first; the run is still there
     try:
         f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
-        f.until(lambda: rows(f, DUE), "kept for the lead")
+        due(f)
     finally:
         lv.exit_reason = None
 
@@ -740,6 +752,8 @@ def test_a_lead_run_that_fails_to_start_is_written_down(build, monkeypatch):
     async def fails(pid, *a, **kw):
         return {"status": "failed"}  # such as an expired login
 
+    due(f)
+
     monkeypatch.setattr(f.c.app.state.runs, "start_lead", fails)
     autonomous(f)
     f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
@@ -756,6 +770,8 @@ def test_a_lead_that_is_still_starting_is_no_failure(build, monkeypatch):
     async def busy(pid, *a, **kw):
         tried.append(pid)
         raise RunError(409, "AGENT_BUSY", "the lead is starting")
+
+    due(f)
 
     monkeypatch.setattr(f.c.app.state.runs, "start_lead", busy)
     autonomous(f)
