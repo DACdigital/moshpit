@@ -13,11 +13,10 @@ import { Empty, Guard, PageHead } from '../ui'
  * functionality in one shared sequence. No calendar. The order of the open tasks is the Order view's. */
 export default function Roadmap() {
   const { pid, tick } = useProject()
-  const [rev, setRev] = useState(0)
   const [done, setDone] = useState('')
-  const q = useAsync(() => (pid ? api.roadmapView(pid) : Promise.resolve({ phases: [] })), [pid, rev], tick)
+  const q = useAsync(() => (pid ? api.roadmapView(pid) : Promise.resolve({ phases: [] })), [pid], tick)
   // Only for why a task cannot start: the timeline is shown without it too.
-  const order = useAsync(() => (pid ? api.taskOrder(pid) : Promise.resolve({ version: 0, tasks: [] })), [pid, rev], tick)
+  const order = useAsync(() => (pid ? api.taskOrder(pid) : Promise.resolve({ version: 0, tasks: [] })), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
   const phases = q.data?.phases ?? []
   const draft = q.data?.draft ?? null
@@ -35,7 +34,7 @@ export default function Roadmap() {
             : draft
             ? <Draft draft={draft} />
             : <Empty icon="list" title="No roadmap yet">When the planner has written the plan, its phases and their order show up here.</Empty>)
-          : <TaskTimeline key={pid} pid={pid} view={q.data!} order={order.data} moved={(m) => { setDone(m); if (m) setRev((n) => n + 1) }} />}
+          : <TaskTimeline key={pid} pid={pid} view={q.data!} order={order.data} moved={(m) => { setDone(m); if (m) { q.reload(); order.reload() } }} />}
       </Guard>
     </>
   )
