@@ -2161,8 +2161,6 @@ class RunManager:
                 live.shadow = False  # live: the agent row is this run's now
                 self._set_agent(live.project_id, live.agent_id, status="running", session_id=live.handle.session_id,
                                 ended_at=None)
-                if live.lead and (up := getattr(self.flow, "lead_is_up", None)):
-                    up(live.project_id)
             async for ev in self.adapter.events(live.handle):
                 live.began = True
                 await self._on_event_safe(live, ev)
