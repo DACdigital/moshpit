@@ -365,27 +365,55 @@ def _missing_writer(conn, pid: str) -> str | None:
     return "test-agent" if has_roles(conn, pid, "test-agent") else None
 
 
+# Why the code of an item with a scenario set merges without a check, for one item and for several.
+_NOT_CHECKED = {
+    "skipped": ("no agent had the po-agent role when it was planned",
+                "no agent had the po-agent role when they were planned"),
+    "no_criteria": ("the spec has no criteria", "their specs have no criteria"),
+    "no_tester": ("the project had no test-agent role when its scenarios were approved",
+                  "the project had no test-agent role when their scenarios were approved"),
+}
+
+
+def _never_checked(s: dict) -> str | None:
+    """The key of `_NOT_CHECKED` for a set that will get no acceptance check, else None."""
+    if s["status"] == "skipped":
+        return "skipped"
+    if s["status"] == "approved" and not s["test_task_id"]:
+        return "no_criteria" if s["no_criteria"] else "no_tester"
+    return None
+
+
 def unchecked(conn, project: dict, item: str | None = None) -> list[dict]:
     """The lines {text, crew} about merges without an acceptance check, for the project page or, with `item`, for the merge
-    card of a code task of that item. `crew`: the Crew page is where a person can change it."""
+    card of a code task of that item. An item with a scenario set is judged by that set, whatever the crew is now.
+    `crew`: adding an agent on the Crew page helps."""
     pid = project["id"]
     if not settings(project)["on"]:
         return []
     role = _missing_writer(conn, pid)
+    found: dict[str, list[str]] = {}
     if item:
-        s = get_set(conn, pid, item)
-        no_criteria = [item] if s and s["status"] == "approved" and s["no_criteria"] else []
-        # an item with a test task, or one a person waived, needs no word about who could write its tests
-        if s and (s["status"] not in ("skipped", "approved") or s["test_task_id"] or no_criteria):
+        if s := get_set(conn, pid, item):
             role = None
+            if why := _never_checked(s):
+                found[why] = [item]
     else:
-        rows = conn.execute("SELECT item_id FROM scenario_set WHERE project_id = ? AND status = 'approved' AND"
-                            " no_criteria = 1 ORDER BY item_id", (pid,)).fetchall()
-        no_criteria = [r["item_id"] for r in rows if conn.execute(OPEN_BUILDER, (pid, r["item_id"])).fetchone()]
-    out = [{"text": f"Acceptance is not checked: no agent has the {role} role.", "crew": True}] if role else []
-    if no_criteria:
-        why = "the spec has no criteria" if len(no_criteria) == 1 else "their specs have no criteria"
-        out.append({"text": f"No acceptance check for {', '.join(no_criteria)}: {why}.", "crew": False})
+        for r in conn.execute("SELECT item_id FROM scenario_set WHERE project_id = ? ORDER BY item_id", (pid,)).fetchall():
+            why = _never_checked(get_set(conn, pid, r["item_id"]))
+            if why and conn.execute(OPEN_BUILDER, (pid, r["item_id"])).fetchone():
+                found.setdefault(why, []).append(r["item_id"])
+    if has_roles(conn, pid, "po-agent"):  # an older project: its skipped items are not news
+        found.pop("skipped", None)
+    out = []
+    if role == "po-agent":
+        out.append({"text": "Acceptance is not checked: no agent has the po-agent role.", "crew": True})
+    elif role:  # the Crew page cannot pick a role the project does not have
+        out.append({"text": f"Acceptance is not checked: the project has no {role} role.", "crew": False})
+    for why, items in found.items():
+        one, several = _NOT_CHECKED[why]
+        out.append({"text": f"No acceptance check for {', '.join(items)}: {one if len(items) == 1 else several}.",
+                    "crew": False})
     return out
 
 
