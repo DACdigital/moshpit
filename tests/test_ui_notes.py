@@ -6,7 +6,8 @@ import pytest
 from tests.test_ui_home_done import finish
 from tests.test_ui_resume import DESKTOP, PHONE, browser  # noqa: F401  (browser is a fixture)
 from tests.test_ui_start_planning import move, served  # noqa: F401  (served is a fixture)
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
 
 VIEWS = pytest.mark.parametrize("viewport", [DESKTOP, PHONE], ids=["desktop", "phone"])
 
@@ -85,6 +86,37 @@ def test_a_note_that_cannot_be_saved_stays_in_the_dialog(browser, served, viewpo
     save(page)
     dialog(page).wait_for(state="detached")
     assert [r["text"] for r in e.conn.execute("SELECT text FROM feedback_note")] == ["Keep me"]
+    close_page(page)
+
+
+def test_one_press_saves_one_note(browser, served):  # noqa: F811
+    base, e, _app = served
+    page = open_at(browser, base, "/p/demo")
+    held = []
+    page.route("**/projects/demo/notes", held.append)
+    add_note(page)
+    box(page).fill("Only once")
+    save(page)
+    until(lambda: held, "the save was asked", pump=pump(page))
+    assert dialog(page).get_by_role("button", name="Save note").is_disabled() and box(page).is_disabled()
+    held[0].continue_()
+    dialog(page).wait_for(state="detached")
+    assert len(held) == 1
+    close_page(page)
+
+
+def test_without_a_project_there_is_no_note_button(browser, served):  # noqa: F811
+    base, _e, _app = served
+    page = browser.new_page(viewport=DESKTOP)
+
+    def no_projects(route):
+        reply = route.fetch()
+        route.fulfill(response=reply, json={**reply.json(), "projects": []})
+
+    page.route("**/v1/overview", no_projects)
+    page.goto(f"{base}/#/notes")
+    page.get_by_text("No notes yet").wait_for()
+    assert page.get_by_role("button", name="Add note").count() == 0
     close_page(page)
 
 
