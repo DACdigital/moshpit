@@ -239,10 +239,10 @@ def _sync_roles(conn, d: Definition, ts: str) -> None:
     pid = d.project.id
     conn.execute("DELETE FROM role WHERE project_id = ?", (pid,))
     for r in d.roles.values():
-        insert_role(conn, pid, r, ts)
+        add_role_row(conn, pid, r, ts)
 
 
-def insert_role(conn: sqlite3.Connection, pid: str, r: RoleDef, ts: str) -> None:
+def add_role_row(conn: sqlite3.Connection, pid: str, r: RoleDef, ts: str) -> None:
     conn.execute(
         "INSERT INTO role (project_id, id, uid, name, label, band_name, status, created_by,"
         " avatar_family, worker, model, purpose, mode, tools, mcp_servers, budget, rule_sets,"

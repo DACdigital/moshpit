@@ -14,7 +14,7 @@ from moshpit.gates.errors import GateError
 from moshpit.loader import Definition, LoadError, agent_from_text, load_definition, role_from_text
 from moshpit.runs.manager import resolve_setup
 from moshpit.safe_read import ReadError, read_bytes_under, read_text_safe, unlink_under, write_new_under
-from moshpit.sync import count_agent_ids, insert_role, upsert_agent
+from moshpit.sync import add_role_row, count_agent_ids, upsert_agent
 
 NAME = "Liner Notes"
 ROLE_FILE = f"{appraisal_writer.ROLE}.md"
@@ -112,7 +112,7 @@ def _add(c: sqlite3.Connection, project: sqlite3.Row, actor_id: str) -> str:
     loaded = [f".moshpit/agents/{aid}.md"]
     agent = agent_from_text(f"{aid}.md", _committed(repo, "agents", f"{aid}.md"))
     if not has_role:
-        insert_role(c, pid, role_from_text(ROLE_FILE, _committed(repo, "roles", ROLE_FILE)), db.now())
+        add_role_row(c, pid,role_from_text(ROLE_FILE, _committed(repo, "roles", ROLE_FILE)), db.now())
         loaded.append(f".moshpit/roles/{ROLE_FILE}")
     if c.execute("SELECT 1 FROM agent WHERE project_id = ? AND stage_name = ? AND id != ?",
                  (pid, agent.stage_name, aid)).fetchone():
