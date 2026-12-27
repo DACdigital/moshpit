@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 45
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -212,7 +212,9 @@ def _add_columns(conn: sqlite3.Connection) -> None:
                                 ("run", "task_id", "TEXT"),  # v36
                                 ("task", "place", "INTEGER"),  # v38
                                 ("project", "order_version", "INTEGER NOT NULL DEFAULT 0"),  # v39
-                                ("task", "merges_on_github", "INTEGER NOT NULL DEFAULT 0")):  # v40
+                                ("task", "merges_on_github", "INTEGER NOT NULL DEFAULT 0"),  # v40
+                                ("milestone", "goal", "TEXT"),  # v45
+                                ("milestone", "features", "TEXT")):
         if column not in cols(table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             if column == "audited":  # rows written before the column existed were audited when they were posted

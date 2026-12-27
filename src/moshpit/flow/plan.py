@@ -33,7 +33,7 @@ def roadmap_text(doc: dict) -> str:
     return ROADMAP_HEADER + yaml.safe_dump(scrub_data(doc), sort_keys=False)
 
 
-def _save(repo: Path, rel: str, text: str, code: str) -> None:
+def save_file(repo: Path, rel: str, text: str, code: str) -> None:
     """Replace one repo file. No link below the repo is followed. The error holds no path: a refused link is a 409,
     a failure of the disk or the system a 500."""
     *parts, name = rel.split("/")
@@ -299,13 +299,17 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     _check_drops(conn, pid, plan)
     replaced = _check_replaces(conn, pid, plan)
     plan_scope.check_replaced(conn, pid, [old for old, _ in replaced], scope, closed)
+    later = {r["id"]: (r["goal"], r["features"]) for r in conn.execute(
+        "SELECT id, goal, features FROM milestone WHERE project_id = ? AND goal IS NOT NULL", (pid,))}
     doc: dict = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
     conn.execute("DELETE FROM roadmap_item WHERE project_id = ?", (pid,))
     new_tasks, specs_changed, previous, files = [], [], {}, {}
     for mi, m in enumerate(plan["milestones"]):
-        conn.execute("INSERT INTO milestone (project_id, id, name, position, after_items) VALUES (?,?,?,?,?)",
-                     (pid, m["id"], m["name"].strip(), mi, json.dumps(m["after"]) if m.get("after") else None))
+        goal, features = later.get(m["id"], (None, None))  # a person wrote these; a plan never does
+        conn.execute("INSERT INTO milestone (project_id, id, name, position, after_items, goal, features)"
+                     " VALUES (?,?,?,?,?,?,?)", (pid, m["id"], m["name"].strip(), mi,
+                                                json.dumps(m["after"]) if m.get("after") else None, goal, features))
         items = []
         for ii, it in enumerate(m.get("items") or []):
             spec_rel = f"specs/{it['id']}.md"
@@ -358,6 +362,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
                                        note="spec written", via="plan")
                 new_tasks.append((tid, it["id"], title, role))
         doc["milestones"].append({"id": m["id"], "name": m["name"].strip(),
+                                  **({"goal": goal, "features": json.loads(features)} if goal is not None else {}),
                                   **({"after": m["after"]} if m.get("after") else {}), "items": items})
     cancelled, cancelled_rows = [], []
     for old, by in dict.fromkeys(replaced):
@@ -373,7 +378,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
     files[".moshpit/roadmap.yaml"] = roadmap_text(doc)
     with restoring(repo, list(files)) as wrote:  # write and commit as one step; the database write lock is held
         for rel, text in files.items():
-            _save(repo, rel, text, "PLAN_NOT_SAVED")
+            save_file(repo, rel, text, "PLAN_NOT_SAVED")
             wrote[rel] = text.encode()
         commit = commit_paths(repo, [".moshpit/roadmap.yaml", ".moshpit/specs"], "Write roadmap and specs")
     audit.record(conn, pid, "wrote plan", "roadmap", "roadmap",
@@ -502,7 +507,8 @@ def get_roadmap(conn: sqlite3.Connection, pid: str) -> dict:
                           "after": json.loads(it["after_items"] or "[]"), "held_by": item_hold(conn, pid, it["id"]),
                           "human_done": bool(it["human_done"]), "mark": mark})
         done = items and all(i["status"] == "done" for i in items)
-        out.append({"id": m["id"], "name": m["name"], "after": json.loads(m["after_items"] or "[]"),
+        later = {"goal": m["goal"], "features": json.loads(m["features"])} if m["goal"] is not None else {}
+        out.append({"id": m["id"], "name": m["name"], "after": json.loads(m["after_items"] or "[]"), **later,
                     "status": "done" if done else
                     "active" if any(i["status"] != "backlog" for i in items) else "planned", "items": items})
     return {"milestones": out}
@@ -628,7 +634,7 @@ def set_after(conn: sqlite3.Connection, project: dict, kind: str, target: str, a
                     else:
                         node.pop("after", None)
             text = roadmap_text(doc)
-            _save(repo, ".moshpit/roadmap.yaml", text, "ROADMAP_WRITE_FAILED")
+            save_file(repo, ".moshpit/roadmap.yaml", text, "ROADMAP_WRITE_FAILED")
             wrote[".moshpit/roadmap.yaml"] = text.encode()
         commit = commit_paths(repo, [".moshpit/roadmap.yaml"],
                               f"Set {target} to wait for {', '.join(after) or 'nothing'}")

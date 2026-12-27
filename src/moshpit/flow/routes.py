@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, session_import, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, future, github_main, plan, session_import, sources
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
@@ -418,6 +418,22 @@ def set_after(pid: str, kind: Literal["milestone", "item"], target: str, body: S
     def guard(conn: sqlite3.Connection, items: set[str]) -> None:  # runs under the write lock, so no replan slips in
         flow.refuse_during_replan(conn, pid, f"set after of {kind} {target}", items)
     return plan.set_after(c, _proj(request, c, pid), kind, target, body.after, actor_id=request.app.state.actor, guard=guard)
+
+
+@router.post("/roadmap/future", status_code=201, dependencies=PERSON)
+def add_future(pid: str, body: future.Future, request: Request, c: sqlite3.Connection = Conn):
+    """Keep a milestone for later: a name, a goal and rough features. Not an MCP tool."""
+    return future.add(c, _flow(request).bus, _proj(request, c, pid), body, actor_id=request.app.state.actor)
+
+
+@router.put("/roadmap/future/{mid}", dependencies=PERSON)
+def edit_future(pid: str, mid: str, body: future.Future, request: Request, c: sqlite3.Connection = Conn):
+    return future.edit(c, _flow(request).bus, _proj(request, c, pid), mid, body, actor_id=request.app.state.actor)
+
+
+@router.delete("/roadmap/future/{mid}", dependencies=PERSON)
+def remove_future(pid: str, mid: str, request: Request, c: sqlite3.Connection = Conn):
+    return future.remove(c, _flow(request).bus, _proj(request, c, pid), mid, actor_id=request.app.state.actor)
 
 
 @router.post("/roadmap/item/{item}/done", status_code=201)

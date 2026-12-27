@@ -1,11 +1,13 @@
 """A future milestone is a name, a goal and rough features that a person keeps for later. It has no items and no tasks,
 and no plan adds any until a scope names it."""
 
+import contextlib
 from pathlib import Path
 
 import pytest
 import yaml
 
+from moshpit import db
 from moshpit.events import EventBus
 from moshpit.flow import future, plan
 from moshpit.flow.plan_scope import Scope
@@ -22,18 +24,19 @@ def planned(plan_db):  # noqa: F811
     return plan_db
 
 
-def add(db, **fields):
-    conn, project = db
+def add(world, **fields):
+    conn, project = world
     try:
-        return future.add(conn, EventBus(), project, **{**EXPORT, **fields}, actor_id="po")
+        return future.add(conn, EventBus(), project, future.Future(**{**EXPORT, **fields}), actor_id="po")
     finally:
         conn.rollback()
 
 
-def change(db, call, mid, **fields):
-    conn, project = db
+def change(world, call, mid, **fields):
+    conn, project = world
     try:
-        return call(conn, EventBus(), project, mid, **fields, actor_id="po")
+        body = [future.Future(**fields)] if fields else []
+        return call(conn, EventBus(), project, mid, *body, actor_id="po")
     finally:
         conn.rollback()
 
@@ -44,13 +47,13 @@ def refused(call, code):
     assert e.value.code == code, e.value.message
 
 
-def milestones(db):
-    conn, project = db
+def milestones(world):
+    conn, project = world
     return {m["id"]: m for m in plan.get_roadmap(conn, project["id"])["milestones"]}
 
 
-def file_of(db):
-    doc = yaml.safe_load(Path(db[1]["repo_path"], ".moshpit/roadmap.yaml").read_text())
+def file_of(world):
+    doc = yaml.safe_load(Path(world[1]["repo_path"], ".moshpit/roadmap.yaml").read_text())
     return {m["id"]: m for m in doc["milestones"]}
 
 
@@ -168,3 +171,16 @@ def test_the_page_refuses_a_bad_form(build_flow, bad):
     f.plan_and_approve_specs()
     assert f.post("/roadmap/future", {**BODY, **bad}).status_code == 422
     assert len(f.ok(f.get("/roadmap"))["milestones"]) == 1
+
+
+def test_an_older_database_gets_the_columns(tmp_path):
+    path = tmp_path / "old.db"
+    db.init_db(path)
+    with contextlib.closing(db.connect(path)) as c:
+        c.execute("ALTER TABLE milestone DROP COLUMN goal")
+        c.execute("ALTER TABLE milestone DROP COLUMN features")
+        c.execute("UPDATE schema_version SET version = 41")
+        c.commit()
+    db.init_db(path)
+    with contextlib.closing(db.connect(path)) as c:
+        assert {"goal", "features"} <= {r["name"] for r in c.execute("PRAGMA table_info(milestone)")}

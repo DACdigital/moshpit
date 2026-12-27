@@ -54,7 +54,7 @@ def env(tmp_path):
     db.init_db(path)
     c = db.connect(path)
     c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('mock', 'u', 'Mock', '/r', 't')")
-    c.execute("INSERT INTO milestone VALUES ('mock', 'M1', 'Core', 0, NULL)")
+    c.execute("INSERT INTO milestone (project_id, id, name, position) VALUES ('mock', 'M1', 'Core', 0)")
     for i, (iid, title) in enumerate([("R-1", "Add"), ("R-2", "Sub")]):
         c.execute("INSERT INTO roadmap_item VALUES ('mock', ?, 'M1', ?, ?, 'specs/x.md', NULL, 0)", (iid, title, i))
         c.execute("INSERT INTO spec (project_id, item_id, body, status) VALUES ('mock', ?, '1. works', 'draft')", (iid,))
