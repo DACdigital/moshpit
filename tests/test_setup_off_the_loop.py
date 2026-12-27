@@ -8,7 +8,7 @@ import pytest
 
 from moshpit import sandbox
 from moshpit.runs.manager import RunError
-from tests.command_store import set_command
+from tests.command_store import offer_setting, set_command
 from tests.run_env import Env
 from tests.waiting import until_async
 
@@ -108,5 +108,17 @@ def test_a_failed_setup_refuses_the_start_and_frees_the_task(env, monkeypatch):
             await env.mgr.start_run("demo", "A-05", tid)
         assert refused.value.code == "WORKTREE_FAILED" and tid not in env.mgr.active_task_ids("demo")
         assert not folder_of(env, tid)
+
+    asyncio.run(go())
+
+
+def test_a_setup_command_that_is_not_accepted_still_refuses_the_start(env):
+    offer_setting(env.conn, "setup", ["true"])
+
+    async def go():
+        tid = env.task()
+        with pytest.raises(RunError) as refused:
+            await env.mgr.start_run("demo", "A-05", tid)
+        assert refused.value.status == 409 and not folder_of(env, tid)
 
     asyncio.run(go())

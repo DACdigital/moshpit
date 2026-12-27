@@ -789,11 +789,13 @@ class RunManager:
                 raise RunError(409, *why)
             if seen and self._start_state(c, project_id, task_id) != seen[0]:  # after the stop rules: they say more
                 raise RunError(409, "TASK_CHANGED", f"task {task_id} changed while its start was prepared")
-            if not task["worktree_path"]:
+            if not task["worktree_path"] and self._has_setup(c, project_id):
                 seen = seen or [self._start_state(c, project_id, task_id)]
                 await self._make_folder(project, task, actor_id)
                 # it waited: every check again, against the state as it was before
                 return await self._start_run(project_id, agent_id, task_id, prompt, actor_id, manual, notes, seen)
+            if not task["worktree_path"]:  # no setup command: only git, done at once
+                task = self._make_worktree(c, project, task, actor_id)
             before = (task["status"], task["agent_id"], agent["task_id"])
             self._start_task(c, project_id, task, agent_id)
             run_id = f"{agent_id}.{db.next_id(c, project_id, 'run:' + agent_id)}"
@@ -1379,6 +1381,13 @@ class RunManager:
     def _check_free(self, pid: str, agent_id: str) -> None:
         if agent_id in self.busy_agents(pid):
             raise RunError(409, "AGENT_BUSY", f"agent '{agent_id}' already has an active or queued run")
+
+    @staticmethod
+    def _has_setup(c, pid: str) -> bool:
+        try:
+            return bool(commands.runnable(c, pid, "setup"))
+        except commands.CommandError:
+            return False  # `_make_worktree` refuses it, with the reason
 
     async def _make_folder(self, project: dict, task: dict, actor_id: str) -> None:
         """`_make_worktree` off the event loop: its setup command can take minutes. The task counts as launching for as
