@@ -248,6 +248,11 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
 
         from moshpit.api import create_app, default_ui_dist
+        from moshpit.sandbox import SETUP_PORTS
+
+        if args.port in SETUP_PORTS:  # setup commands may connect there: moshpit must not listen on it
+            print(f"error: moshpit cannot serve on port {args.port}: setup commands can reach it", file=sys.stderr)
+            return 1
 
         app = create_app(args.db, lead_auto=True, meter_poll_s=_env_poll_s(), dispatch_auto=True)
         if not ((dist := default_ui_dist()) / "index.html").is_file():  # the same look as create_app's: no page is served
