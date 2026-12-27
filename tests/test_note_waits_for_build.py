@@ -1,0 +1,155 @@
+"""A note for an item whose work is being built is not lost: it waits, and a planner gets it when the build ends."""
+
+import asyncio
+import threading
+
+import pytest
+
+from tests.flow_env import noop
+from tests.test_advisor import proposing
+from tests.test_flow import build_flow  # noqa: F401  (build_flow is a fixture)
+from tests.waiting import hold_open
+
+TITLES = ("A", "B", "C")
+ITEM = {"id": "R-1", "title": "Toy", "spec": "1. a works.\n2. b works.\n3. c works.",
+        "tasks": [{"title": t, "owns": [f"{t}.py"], "covers": str(n), "role": "backend-dev"}
+                  for n, t in enumerate(TITLES, 1)]}
+NEW_SPEC = "The note is applied.\n\n" + ITEM["spec"]
+NOTE = "NOTE-BLUE: say blue."
+
+
+def doc(spec=ITEM["spec"]):
+    return {"milestones": [{"id": "M1", "name": "Core", "items": [{**ITEM, "spec": spec}]}]}
+
+
+class Running:
+    """One item with three tasks: A is being built, B's spec gate is open, C is approved and ready."""
+
+    def __init__(self, f):
+        self.f, self.prompts, self.errors, release = f, [], [], threading.Event()
+        self.release = release
+
+        async def planner(client, text, tools):
+            self.prompts.append(text)
+            try:
+                await tools.plan_write(doc(NEW_SPEC if "NOTE-BLUE" in text else ITEM["spec"]))
+            except Exception as e:  # the agent sees the refusal as text
+                self.errors.append(str(e))
+
+        async def builder(client, text, tools):
+            await hold_open(release)
+
+        f.script.on.update({"planner": planner, "backend-dev": builder, "lead": noop})
+        f.ok(f.post("/agents", {"role": "backend-dev", "stage_name": "Second Dev"}), 201)  # one is free for C
+        f.ok(f.post("/planning/start"), 201)
+        f.until(lambda: len(f.approvals("spec")) == 3, "spec gates")
+        self.ids = {t["title"]: t["id"] for t in f.get("/tasks").json()["items"]}
+        self.gates = {a["task_id"]: a["id"] for a in f.approvals("spec")}
+        for title in ("A", "C"):
+            f.ok(f.decide(self.gates[self.ids[title]]))
+        f.ok(f.post(f"/tasks/{self.ids['A']}/assign"), 201)
+        f.until(lambda: f.task(self.ids["A"])["status"] == "building", "A builds")
+        f.until(lambda: not f.c.app.state.runs.role_busy("demo", "planner", or_idle=True), "first planner over")
+
+    def reject_b(self):
+        self.f.ok(self.f.decide(self.gates[self.ids["B"]], "reject", note=NOTE))
+
+    def end_build(self):
+        self.f.ok(self.f.post(f"/tasks/{self.ids['A']}/transition", {"to": "cancelled"}))
+
+    def told(self):
+        return [p for p in self.prompts if "NOTE-BLUE" in p]
+
+    def settle(self):
+        self.f.c.portal.call(asyncio.sleep, 0.3)
+
+    def applied(self):
+        return "The note is applied." in (self.f.repo / ".moshpit/specs/R-1.md").read_text()
+
+
+@pytest.fixture
+def running(build_flow):  # noqa: F811
+    r = Running(build_flow)
+    yield r
+    r.release.set()
+
+
+def test_a_rejected_spec_note_waits_for_the_build_and_is_then_applied(running):
+    running.reject_b()
+    running.settle()
+    running.f.c.portal.call(running.f.c.app.state.flow.drain_start_queue)
+    assert not running.told() and not running.errors  # no planner that could only be refused
+    running.end_build()
+    running.f.until(running.applied, "the note is applied")
+    assert len(running.told()) == 1 and not running.errors
+
+
+def test_a_waiting_note_starts_no_further_build_of_its_item(running):
+    running.reject_b()
+    f, c = running.f, running.ids["C"]
+    d = f.ok(f.post("/build/dispatch"))
+    assert c not in [s["task_id"] for s in d["started"]]
+    assert "a note for its item waits" in next(w["reason"] for w in d["waiting"] if w["task_id"] == c)
+
+
+@pytest.mark.parametrize("path", ["/build/dispatch", "/build/dispatcher/pass"], ids=["by hand", "dispatcher"])
+def test_no_dispatch_starts_the_waiting_item(running, path):
+    running.reject_b()
+    f = running.f
+    f.ok(f.post(path))
+    assert f.task(running.ids["C"])["status"] == "ready"
+    assert "a note for its item waits" in f.post(f"/tasks/{running.ids['C']}/assign").json()["error"]["message"]
+
+
+def test_the_item_builds_again_once_the_planner_has_the_note(running):
+    running.reject_b()
+    running.end_build()
+    f, c = running.f, running.ids["C"]
+    f.until(running.applied, "the note is applied")
+    f.until(lambda: not f.sql("SELECT 1 FROM held_step"), "nothing waits")
+    assert "a note for its item waits" not in str(f.ok(f.post("/build/dispatch")))
+    assert f.task(c)["status"] != "ready" or f.approvals("spec")  # started, or the new spec waits for its approval
+
+
+def test_a_waiting_note_leaves_no_draft_spec_to_approve_by_hand(running):
+    running.reject_b()
+    running.settle()
+    assert "is a draft" not in running.f.get("/next").text
+    assert running.f.post("/specs/R-1/ask").status_code == 409
+
+
+def test_a_note_given_with_plan_more_work_comes_again_after_the_build(running):
+    f = running.f
+    f.ok(f.post("/planning/start", {"note": "NOTE-BLUE: R-1 says blue."}), 201)
+    f.until(lambda: running.errors, "the planner is refused")
+    assert "TASK_ACTIVE" in running.errors[0] or "work running" in running.errors[0]
+    running.end_build()
+    f.until(running.applied, "the note is applied")
+    assert len(running.told()) == 2
+
+
+def test_a_note_that_names_no_item_is_taken_to_mean_the_running_one_too(running):
+    f = running.f
+    f.ok(f.post("/planning/start", {"note": "Nothing more for now."}), 201)
+    running.settle()
+    running.end_build()
+    running.settle()
+    assert len([p for p in running.prompts if "Nothing more for now." in p]) == 2
+
+
+def test_a_replan_note_about_a_running_item_reaches_the_planner_again_after_the_build(running):
+    f, said = running.f, []
+
+    async def lead(client, text, tools):
+        if "The PO accepted advisor proposal" in text:
+            aid = f.sql("SELECT id FROM approval WHERE gate = 'proposal'")[0]["id"]
+            said.append(await tools.replan(aid, "NOTE-BLUE: R-1 says blue."))
+            await tools.proposal_applied(aid, "done")
+    f.script.on.update({"advisor": proposing(1), "lead": lead})
+    f.ok(f.post("/advisor", {}), 201)
+    proposal = f.until(lambda: f.get("/inbox").json()["proposals"], "proposal")[0]
+    f.ok(f.decide(proposal["id"]))
+    f.until(lambda: said and running.errors, "the replan is refused")
+    assert "R-1 is being built" in said[0]
+    running.end_build()
+    f.until(running.applied, "the note is applied")
