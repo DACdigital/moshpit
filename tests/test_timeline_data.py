@@ -76,6 +76,12 @@ def test_items_held_by_a_loop_say_so(planned):
     assert {k: i["in_loop"] for k, i in items(planned).items()} == {"R-1": True, "R-2": True, "R-3": False}
 
 
+def test_a_loop_whose_items_are_done_blocks_nothing(planned):
+    sql(planned, "UPDATE roadmap_item SET after_items = '[\"R-2\"]' WHERE id = 'R-1'")
+    sql(planned, "UPDATE task SET status = 'done' WHERE item_id IN ('R-1', 'R-2')")
+    assert [items(planned)[i]["in_loop"] for i in ("R-1", "R-2")] == [False, False]
+
+
 def test_a_blocking_question_names_its_task(planned):
     tid = items(planned)["R-3"]["tasks"][0]["id"]
     sql(planned, "INSERT INTO approval (project_id, id, uid, gate, title, task_id, payload, configured_mode, mode,"
