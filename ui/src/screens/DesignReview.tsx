@@ -47,7 +47,7 @@ export default function DesignReview() {
       <PageHead title="Design review" sub="Album art: look at the mockups">
         {v && <>
           <button className="btn btn-line" disabled={act.busy || open.length === 0} onClick={() => setDlg('changes')} title="Send the open pins to the designer for the next version"><Icon name="rework" />Request changes{open.length ? ` (${open.length})` : ''}</button>
-          <button className="btn btn-go" disabled={act.busy} onClick={() => setDlg('approve')}><Icon name="check" />Approve v{v.version}</button>
+          <button className="btn btn-go" disabled={act.busy || v.screens.length === 0} onClick={() => setDlg('approve')} title={v.screens.length === 0 ? 'Nothing to approve: this version has no screens' : undefined}><Icon name="check" />Approve v{v.version}</button>
         </>}
       </PageHead>
       <Guard loading={q.loading && !q.data} error={q.error} what="the design">
@@ -73,7 +73,12 @@ export default function DesignReview() {
                 ? <Md className="muted" text={feas.notes} />
                 : <div className="muted" style={{ marginTop: 6 }}>When a new version is saved, the architect checks it against the architecture and leaves a note here.</div>}
             </div>
-            {v.screens.length === 0 ? <Empty icon="image" title="No screens in this version">Screenshots appear when the designer saves screens.</Empty> : (
+            {v.screens.length === 0 ? <Empty icon="image" title="No screens in this version"
+              action={v.version !== q.data?.current || !phaseIsDesign ? undefined : q.data.start_refused
+                ? <Link className="btn btn-line btn-big" to={`/p/${pid}/runs`}>Open Runs</Link>
+                : <button className="btn btn-go btn-big" disabled={act.busy} onClick={() => act.run(() => api.designStart(pid)).then(q.reload)}><Icon name="play" />Start the design</button>}>
+              Nothing to approve yet: screenshots appear when the designer saves screens.
+              {v.version === q.data?.current && phaseIsDesign && q.data.start_refused && <div style={{ marginTop: 6 }}>No new start now: {q.data.start_refused}.</div>}</Empty> : (
               <div className="shots">
                 {v.screens.map((s) => {
                   const key = s.id

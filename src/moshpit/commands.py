@@ -39,6 +39,7 @@ _BUILTINS = frozenset("! . : alias builtin case cd command eval exec exit export
 
 
 WHERE = "'Commands to review' on the project home page"  # the screen where the operator accepts a command
+ARCHITECT = "named by the architect"  # the reason of a test command no file holds yet (flow/testline.py)
 
 
 class CommandError(ValueError):
@@ -344,9 +345,92 @@ def accepted(conn: sqlite3.Connection, project_id: str) -> list[dict]:
                         " SELECT project_id, key, NULL, value, set_by, set_at FROM project_setting) c"
                         " LEFT JOIN repo_command r ON r.project_id = c.project_id AND r.name = c.name"
                         " WHERE c.project_id = ? ORDER BY c.value IS NOT NULL, c.name", (project_id,)).fetchall()
-    return [{"name": r["name"], "argv": r["argv"] and json.loads(r["argv"]),
+    line = _unasked_line(conn, project_id)
+    unasked = bool(line) and _allowed_unasked(conn, project_id)
+    test = {"unasked": unasked, "offer": None if unasked or _declined(conn, project_id) else line}
+    return [{**(test if r["name"] == "test" else {}), "name": r["name"], "argv": r["argv"] and json.loads(r["argv"]),
              "value": None if r["value"] is None else json.loads(r["value"]), "set_by": r["set_by"], "set_at": r["set_at"],
              "dropped": bool(r["gone"])} for r in rows]
+
+
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_.,:/@%+=-]+\Z")  # a shell reads such a word as it is written
+
+
+def plain_line(argv: list[str]) -> str | None:
+    """The line a shell reads as exactly these words, or None when there is none."""
+    plain = argv and "=" not in argv[0] and all(_PLAIN_WORD.match(a) for a in argv)
+    return " ".join(argv) if plain else None
+
+
+def _unasked_line(conn: sqlite3.Connection, project_id: str) -> str | None:
+    """The accepted test command as a line that could run without a card: the repository still says the same."""
+    line = plain_line(get(conn, project_id, "test") or [])
+    repo = conn.execute("SELECT text, code FROM repo_command WHERE project_id = ? AND name = 'test'",
+                        (project_id,)).fetchone()
+    return line if line and repo and not repo["code"] and repo["text"].strip() == line else None
+
+
+def _allowed_unasked(conn: sqlite3.Connection, project_id: str) -> bool:
+    """A person accepted this command knowing that builders run it without asking. The newest answer of a person
+    decides, and one that does not say yes (every accept before the sentence) means no."""
+    accept = conn.execute("SELECT actor_type, detail FROM audit_event WHERE project_id = ? AND object_id = 'test'"
+                          " AND action IN ('command.adopted', 'command.set', 'command.unasked',"
+                          " 'command.asking', 'command.ask_each_time') ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+    if not accept or accept["actor_type"] != "human":
+        return False
+    detail = json.loads(accept["detail"])
+    return detail.get("unasked") is True and detail.get("argv") == get(conn, project_id, "test")
+
+
+def runs_unasked(conn: sqlite3.Connection, project_id: str, command: str) -> bool:
+    """Whether an agent may run this shell command without a card. Only blanks, tabs and newlines are trimmed, which
+    a shell ignores too: any other character is part of a word."""
+    line = _unasked_line(conn, project_id)
+    return command.strip(" \t\n") == line and _allowed_unasked(conn, project_id)
+
+
+def _declined(conn: sqlite3.Connection, project_id: str) -> bool:
+    """A person was offered to let this command run unasked and said to keep asking: it is not offered again."""
+    last = conn.execute("SELECT action FROM audit_event WHERE project_id = ? AND object_id = 'test' AND action"
+                        " IN ('command.adopted', 'command.set', 'command.unasked', 'command.asking', 'command.ask_each_time')"
+                        " ORDER BY id DESC LIMIT 1",
+                        (project_id,)).fetchone()
+    return bool(last) and last["action"] == "command.asking"
+
+
+def keep_asking(conn: sqlite3.Connection, project_id: str, line: str, by: str) -> None:
+    """A person wants to go on being asked about this command: the offer goes away until the command is accepted anew."""
+    by = _actor(by)
+    _lock(conn)
+    if line != _unasked_line(conn, project_id):
+        raise CommandError("PROPOSAL_CHANGED", "the test command changed since it was shown",
+                           "reload the project commands and review it")
+    audit.record(conn, project_id, "command.asking", "command", "test",
+                 {"name": "test", "argv": get(conn, project_id, "test")}, actor_type="human", actor_id=by)
+
+
+def ask_each_time(conn: sqlite3.Connection, project_id: str, by: str) -> None:
+    """A person takes the yes back: the command stays accepted and builders are asked again, from their next call. It
+    only makes things stricter, so it needs no line to compare; the offer is shown again."""
+    by = _actor(by)
+    _lock(conn)
+    argv = get(conn, project_id, "test")
+    if argv is None:
+        raise CommandError("NOT_ACCEPTED", "no accepted command has this name", "reload the project commands")
+    audit.record(conn, project_id, "command.ask_each_time", "command", "test", {"name": "test", "argv": argv},
+                 actor_type="human", actor_id=by)
+
+
+def allow_unasked(conn: sqlite3.Connection, project_id: str, line: str, by: str) -> None:
+    """A person lets builders run the accepted test command without asking: `line` is the one they were shown."""
+    by = _actor(by)
+    _lock(conn)
+    if line != _unasked_line(conn, project_id):
+        raise CommandError("PROPOSAL_CHANGED", "the test command changed since it was shown",
+                           "reload the project commands and review it")
+    audit.record(conn, project_id, "command.unasked", "command", "test",
+                 {"name": "test", "argv": get(conn, project_id, "test"), "unasked": True}, actor_type="human",
+                 actor_id=by)
 
 
 def _label(name: str) -> str:
@@ -368,7 +452,10 @@ def waiting(conn: sqlite3.Connection, project_id: str, name: str) -> str | None:
         return None
     row = conn.execute("SELECT code, reason, source_file FROM repo_command WHERE project_id = ? AND name = ?",
                        (project_id, name)).fetchone()
-    if any(p["name"] == name for p in pending(conn, project_id)) or (row and row["code"] is None):
+    offer_ = next((p for p in pending(conn, project_id) if p["name"] == name), None)
+    if offer_ and offer_["reason"] == ARCHITECT:
+        return f"The {_label(name)} the architect named is not accepted yet. Accept it under {WHERE}."
+    if offer_ or (row and row["code"] is None):
         return f"The {_label(name)} from the repository is not accepted yet. Accept it under {WHERE}."
     if row:
         return (f"The {_label(name)} from the repository cannot be used: {row['reason']}. Change it in"
@@ -419,6 +506,8 @@ def pending(conn: sqlite3.Connection, project_id: str) -> list[dict]:
     rows = conn.execute("SELECT * FROM command_proposal WHERE project_id = ? AND state = 'pending' ORDER BY name",
                         (project_id,)).fetchall()
     return [{"name": r["name"], "text": r["text"], "sha256": r["sha256"],
+             **({"may_unask": True} if r["name"] == "test"
+                and plain_line(_adoptable(r["text"], r["argv"])) == r["text"].strip() else {}),
              **({"argv": None, "shell": False, "value": json.loads(r["text"]),
                  "current": setting(conn, project_id, r["name"])} if r["name"] in SETTINGS else
                 {"argv": _adoptable(r["text"], r["argv"]), "shell": r["argv"] is None, "value": None, "current": None}),
@@ -427,7 +516,8 @@ def pending(conn: sqlite3.Connection, project_id: str) -> list[dict]:
              "reason": r["reason"], "created_at": r["created_at"]} for r in rows]
 
 
-def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by: str) -> list[str] | str:
+def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by: str,
+          unasked: bool = False) -> list[str] | str:
     """Copy the pending proposal into the store, only if `sha256` is that proposal's. Returns the stored argv or value."""
     _check_known(name)
     by = _actor(by)
@@ -453,7 +543,8 @@ def adopt(conn: sqlite3.Connection, project_id: str, name: str, sha256: str, by:
                            "reload the project commands and review the new text")
     previous = _store(conn, project_id, name, argv, by)
     audit.record(conn, project_id, f"{kind(name)}.adopted", kind(name), name,
-                 {"name": name, "sha256": sha256, **_detail(name, argv), "previous": previous}, actor_type="human", actor_id=by)
+                 {"name": name, "sha256": sha256, **_detail(name, argv), "previous": previous,
+                  **({"unasked": True} if unasked and name == "test" else {})}, actor_type="human", actor_id=by)
     return argv
 
 

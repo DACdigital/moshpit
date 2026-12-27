@@ -1,7 +1,7 @@
 """List the guards a branch adds under src/ that no related test notices: tools/guard_mutation.py --base origin/main
 
 Run from the repo root: uv run python -m tools.guard_mutation [--base origin/main] [--repo .] [--pr N | --pr-body-file FILE]
-     [--max-mutants 10] [--max-seconds 600] [--count]
+     [--max-mutants 10] [--max-seconds 600] [--part K/N] [--pick]
 
 For each guard line the branch adds under src/ (committed, uncommitted or untracked), the guard is removed in a scratch
 copy and the related tests run. A guard no test fails without is listed and makes the check fail. Added lines are found
@@ -20,7 +20,10 @@ How a guard is removed: the `raise` or `assert` statement, or the body statement
 
 Which tests run, nearest first, stopping at the first failure: the test functions the branch adds or changes, then
 tests/test_<module>.py of the guard's file (and tests/test_<module>_*.py), then the other files tools/select_tests.py
-picks (tests that import the guard's file or name it). No test at all: the guard is reported as NO TEST. Every mutant
+picks (tests that import the guard's file or name it). Of those other files FAR_CAP run: first the ones that mention
+the guard's function or class most (for a private function, also the functions of its module that call it), then others
+up to the cap. When none mentions any, all of them run. When files were left out and no test failed, the guard is "not
+checked (files left out)", not surviving: a left-out file may be its test. No test at all: the guard is reported as NO TEST. Every mutant
 runs on its own through scripts/test.sh; the file is restored between mutants. A failed test counts only if it passes
 in the same run on the unchanged copy (same files, same order); if it does not, the guard is "cannot mutate". The
 changed tests run first for every guard, so they may only add a catch: any other end of theirs is left to the later
@@ -31,6 +34,10 @@ The scratch copy holds every tracked file and every untracked file git does not 
 is followed), plus a ui/dist link. It has no .venv and no .git. The tests run with the caller's virtualenv and
 PYTHONPATH=<copy>/src first, and nothing is installed. If a guard's module does not import from inside the copy, the
 guard is "cannot mutate: environment" (a skip, never a pass).
+
+Parts: CI runs the check as parallel jobs. --pick runs nothing and prints how many guards there are and which parts to
+start. --part K/N checks every Nth guard, from the Kth: the N parts together take each guard exactly once. The caps are
+per run, so per part.
 
 Caps: --max-mutants (env PREPUSH_MUTANT_MAX, default 10) and --max-seconds (env PREPUSH_MUTANT_SECONDS, default 600).
 Guards beyond a cap are listed as "not checked", and the run is INCOMPLETE, not a pass. SIGTERM, SIGINT and SIGHUP
@@ -69,6 +76,9 @@ NEWLINE = re.compile(r"\r\n|\r|\n")
 EXEMPT_PREFIX = "guard-mutation exempt: "
 TIMEOUT_MARK = "from pytest-timeout"  # in the message of a test that pytest-timeout cut off
 TIME_CAP = "not checked (time cap)"
+MAX_PARTS = 6  # parallel CI jobs
+GUARDS_PER_PART = 2  # fewer guards than this do not pay for another job's setup
+FAR_CAP = 12  # test files run for a guard besides the changed tests and the module's own files
 
 
 class ToolError(Exception):
@@ -251,11 +261,57 @@ def changed_tests(repo: Path, base: str) -> list[str]:
     return ids
 
 
-def stages(path: str, changed: list[str], related: list[str]) -> list[list[str]]:
-    """What to run for a guard of `path`, nearest first: the changed tests, the module's own files, the rest."""
+def names_near(source: str, line: int) -> set[str]:
+    """The names a test of the guard at `line` is likely to use: its function and class, and, while a function is
+    private, the functions of the module that use it."""
+    functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    names: set[str] = set()
+    inner: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    for node in ast.walk(ast.parse(source)):  # outer before inner
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        holds = node.lineno <= line <= (node.end_lineno or node.lineno)
+        if isinstance(node, ast.ClassDef):
+            if holds:
+                names.add(node.name)
+            continue
+        functions.append(node)
+        if holds:
+            inner = node
+    todo = [inner.name] if inner else []
+    while todo:
+        name = todo.pop()
+        if name in names:
+            continue
+        names.add(name)
+        if name.startswith("_"):
+            todo += [f.name for f in functions if any(
+                (isinstance(n, ast.Name) and n.id == name) or (isinstance(n, ast.Attribute) and n.attr == name)
+                for n in ast.walk(f))]
+    return {n for n in names if not n.startswith("__")}
+
+
+def narrow(files: list[str], names: set[str], read: Callable[[str], str]) -> list[str]:
+    """FAR_CAP of `files`: those that mention the most of `names`, then mention them most often, then the others in
+    their order. All of them when they are few, or when none mentions any."""
+    if len(files) <= FAR_CAP or not names:
+        return files
+    word = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b")
+    found = {f: word.findall(read(f)) for f in files}
+    ranked = sorted((f for f in files if found[f]), key=lambda f: (-len(set(found[f])), -len(found[f]), f))
+    return (ranked + [f for f in files if not found[f]])[:FAR_CAP] if ranked else files
+
+
+def stages(path: str, changed: list[str], related: list[str], names: set[str],
+           read: Callable[[str], str]) -> tuple[list[list[str]], str]:
+    """(what to run for a guard of `path`, nearest first: the changed tests, the module's own files, the rest; which
+    part of the rest runs when not all of it does)."""
     stem = Path(path).stem
     own = [f for f in related if Path(f).name == f"test_{stem}.py" or Path(f).name.startswith(f"test_{stem}_")]
-    return [group for group in (changed, own, [f for f in related if f not in own]) if group]
+    far = [f for f in related if f not in own]
+    near = narrow(far, names, read)
+    note = f"{len(near)} of the {len(far)} further test files" if len(near) < len(far) else ""
+    return [group for group in (changed, own, near) if group], note
 
 
 def read_body(args: argparse.Namespace) -> str:
@@ -406,6 +462,14 @@ def passed_tests(report: Path) -> set[str]:
         return set()
 
 
+def tests_run(report: Path) -> int:
+    """How many tests a junit report shows as run; 0 when there is none to read (a run that was cut off)."""
+    try:
+        return sum(case.find("skipped") is None for case in ET.parse(report).getroot().iter("testcase"))
+    except (OSError, ET.ParseError):
+        return 0
+
+
 def module_of(path: str) -> str:
     return Path(path).relative_to("src").parts[0].removesuffix(".py")
 
@@ -444,15 +508,34 @@ def collect(repo: Path, base: str, say: Callable[..., None]) -> tuple[list[Guard
     return guards, sources, incomplete
 
 
+def parts_for(count: int) -> int:
+    """How many parallel parts `count` guards are checked in; 0 for none."""
+    return min(MAX_PARTS, -(-count // GUARDS_PER_PART))
+
+
+def parse_part(value: str) -> tuple[int, int]:
+    k, _, n = value.partition("/")
+    if not (k.isdecimal() and n.isdecimal() and 1 <= int(k) <= int(n)):
+        raise ToolError("--part wants K/N with 1 <= K <= N")
+    return int(k), int(n)
+
+
 def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float,
-          now: Callable[[], float] = time.monotonic) -> int:  # noqa: TID251  the time cap is real elapsed time
+          now: Callable[[], float] = time.monotonic,  # noqa: TID251  the time cap is real elapsed time
+          part: tuple[int, int] = (1, 1)) -> int:
     deadline = now() + max_seconds
     remaining = lambda: deadline - now()  # noqa: E731
-    out: list[str] = []
+    started: float | None = None  # when the current guard was taken up; None outside the guard loop
+    ran = 0  # tests run without the current guard
+
+    def printable(line: str) -> str:
+        return line.encode("utf-8", errors="replace").decode("utf-8")  # a name that is not UTF-8 still prints
+
     def say(word: str, where: str, text: str = "", why: str = "") -> None:
         line = f"guard-mutation: {word} {where}" + (f" `{text}`" if text else "") + (f": {why}" if why else "")
-        out.append(line.encode("utf-8", errors="replace").decode("utf-8"))  # a name that is not UTF-8 still prints
-        print(out[-1])
+        print(printable(line))
+        if started is not None:  # flushed: in a run that is killed later, this is already written
+            print(printable(f"settled: {word} {where}, {now() - started:.0f} s, {ran} tests"), flush=True)
 
     print(f"guard-mutation: base {base}")
     guards, sources, incomplete = collect(repo, base, say)
@@ -460,6 +543,10 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
     if not guards and not incomplete:
         print("guard-mutation: PASS: no guard added under src/")
         return 0
+    k, n = part
+    if n > 1:
+        print(f"guard-mutation: part {k} of {n} of {len(guards)} guards")
+        guards = guards[k - 1::n]
 
     survivors = 0
     caught = 0
@@ -487,10 +574,12 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
             """What `group` says about the guard that `mutated` lacks: None when nothing failed, else (word, why).
             "caught" only when the failed test passes in the same run, in the same order, on the unchanged copy: a test
             can fail because of what an earlier one left behind."""
+            nonlocal ran
             target = scratch.root / path
             try:
                 target.write_bytes(mutated.encode("utf-8"))
                 code, node, message = scratch.tests(group, remaining())
+                ran += tests_run(scratch.root / "result.xml")
             finally:
                 target.write_bytes(sources[path])
             if code is None:
@@ -513,6 +602,7 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
 
         for guard in guards:
             assert scratch is not None
+            started, ran = now(), 0
             where = f"{guard.path}:{guard.line}"
             module = module_of(guard.path)
             if module not in environment:
@@ -535,11 +625,12 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                 continue
             if guard.path not in selected:
                 selected[guard.path] = select_tests.select(repo, [guard.path])
-            groups = stages(guard.path, changed, selected[guard.path])
+            original = sources[guard.path].decode("utf-8")
+            groups, left_out = stages(guard.path, changed, selected[guard.path], names_near(original, guard.line),
+                                      lambda f: (repo / f).read_text(encoding="utf-8", errors="replace"))
             if not groups:
                 survived(guard, "NO TEST", "no related test file")
                 continue
-            original = sources[guard.path].decode("utf-8")
             mutated = mutate(original, guard)
             if mutated is None:
                 say("cannot mutate", where, guard.text, "the removal does not parse")
@@ -554,7 +645,11 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
                     continue
                 verdict = found
                 break
-            if verdict is None:
+            if verdict is None and left_out and exemption(body, guard) is None:
+                say("not checked (files left out)", where, guard.text, f"no test fails among {left_out}; if an existing "
+                    "test covers it, name that test in the exemption line, else add a test in this pull request")
+                incomplete += 1
+            elif verdict is None:
                 survived(guard, "SURVIVED", "no related test fails without it")
             elif verdict[0] == "caught":
                 caught += 1
@@ -569,7 +664,8 @@ def check(repo: Path, base: str, body: str, max_mutants: int, max_seconds: float
               f"body: {EXEMPT_PREFIX}<file>: <guard text>: <reason>")
         return 1
     if incomplete:
-        print(f"guard-mutation: INCOMPLETE {detail}; the guards listed as not checked need a look by hand")
+        print(f"guard-mutation: INCOMPLETE {detail}; the guards listed as not checked need a look by hand. For files left "
+              f"out, the exemption line in the PR body is: {EXEMPT_PREFIX}<file>: <guard text>: <reason>")
         return 3
     print(f"guard-mutation: PASS {detail}")
     return 0
@@ -593,18 +689,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pr-body-file", help="read the pull request body from this file")
     ap.add_argument("--max-mutants", type=int)
     ap.add_argument("--max-seconds", type=float)
-    ap.add_argument("--count", action="store_true",
-                    help="only print how many guards (and unreadable files) there are, and run nothing")
+    ap.add_argument("--part", default="1/1", metavar="K/N", help="check part K of N parts of the guards")
+    ap.add_argument("--pick", action="store_true",
+                    help="run nothing; print count= (guards and unreadable files), of= and parts= for the CI jobs")
     args = ap.parse_args(argv)
     try:
-        if args.count:
+        if args.pick:
             guards, _, unsearched = collect(Path(args.repo).resolve(), args.base, lambda *_, **__: None)
-            print(len(guards) + unsearched)
+            count = len(guards) + unsearched
+            of = parts_for(count)
+            print(f"count={count}\nof={of}\nparts={list(range(1, of + 1))}")
             return 0
+        part = parse_part(args.part)
         max_mutants = args.max_mutants if args.max_mutants is not None else _int_env("PREPUSH_MUTANT_MAX", DEFAULT_MAX_MUTANTS)
         max_seconds = args.max_seconds if args.max_seconds is not None else _int_env("PREPUSH_MUTANT_SECONDS", DEFAULT_MAX_SECONDS)
         with stoppable():
-            return check(Path(args.repo).resolve(), args.base, read_body(args), max_mutants, max_seconds)
+            return check(Path(args.repo).resolve(), args.base, read_body(args), max_mutants, max_seconds, part=part)
     except ToolError as err:
         print(f"guard-mutation: {err}", file=sys.stderr)
         return 2

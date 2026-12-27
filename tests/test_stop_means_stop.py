@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from moshpit import db, stops
 from moshpit import lead as lead_module
 from moshpit.api import create_app
-from moshpit.flow import retry
+from moshpit.flow import discovery, retry
 from moshpit.flow import start_queue
 from moshpit.flow.service import FlowService
 from moshpit.gates import approvals
@@ -896,6 +896,8 @@ def test_a_verdict_ask_swallows_a_stop_and_no_other_refusal(env):  # noqa: F811
     async def go():
         flow = FlowService(env.db_path, env.bus, lambda: env.mgr, "human")
         retire_lead_agent(env)
+        project = dict(env.conn.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        discovery.set_state(env.conn, project, stage="verdict")  # a verdict is wanted, so the lead is asked
         with pytest.raises(GateError) as e:
             await flow._start_verdict("demo")
         return e.value.code

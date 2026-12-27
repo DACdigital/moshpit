@@ -3,12 +3,14 @@
 import logging
 import subprocess
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from moshpit.gates.errors import GateError
 from moshpit.gitsafe import check_add, host_env, no_programs
 from moshpit.privacy import DIFF_LIKE, PLAIN_DIFF, agent_text, cut_file_quotes, git_identity_args, safe_text, scrub_paths
-from moshpit.safe_read import FileMissing, ReadError, read_bytes_under, unlink_under, write_bytes_under
+from moshpit.safe_read import FileMissing, NotARegularFile, ReadError, read_bytes_under, unlink_under, write_bytes_under
 
 
 log = logging.getLogger(__name__)
@@ -211,3 +213,39 @@ def restore_file(repo: Path | str, rel: str, old: bytes | None) -> bool:
     except Exception:
         log.exception("could not put %s back", rel)
         return True
+
+
+@contextmanager
+def restoring(repo: Path | str, rels: list[str]) -> Iterator[dict[str, bytes]]:
+    """Write several repo files and commit them as one step under the repo lock. The block notes in the yielded dict
+    what it wrote. When it fails before its commit, a file that still holds that comes back as it was; one that somebody
+    changed since, or that cannot be read or put back, is logged by name. The first error stays the one raised.
+    A caller takes the database write lock before this, never inside the block (lock order)."""
+    with REPO_LOCK:
+        start = head(repo)
+        old: dict[str, bytes | None] = {}
+        wrote: dict[str, bytes] = {}
+        for rel in rels:
+            try:
+                old[rel] = snapshot(repo, rel)
+            except NotARegularFile:  # a link at the name: the write replaces it, and a link is never put back
+                old[rel] = None
+            except ReadError:  # no permission, or a linked folder above it (then the write refuses in its own words)
+                log.error("could not read %s; it cannot be put back after a failure", rel)
+        try:
+            yield wrote
+        except Exception:
+            for rel in old.keys() & wrote.keys():
+                try:
+                    now, before = snapshot(repo, rel), old[rel]
+                    if now != wrote[rel]:
+                        log.error("%s changed since it was written; it is left as it is", rel)
+                    elif head(repo) == start or head_blob(repo, rel) != now:  # else the commit worked
+                        parts, name = _split(rel)
+                        if before is None:
+                            unlink_under(repo, parts, name)
+                        else:
+                            write_bytes_under(repo, parts, name, before)
+                except Exception:
+                    log.exception("could not put %s back", rel)
+            raise

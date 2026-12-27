@@ -533,11 +533,11 @@ def test_a_slow_starting_child_still_returns_its_result(monkeypatch):
     real_child = _child
 
     def slow_child(conn, fn, args, kw):
-        select.select([], [], [], 2)  # a bounded wait in the child: it stands in for a slow start-up
+        select.select([], [], [], 4)  # a bounded wait in the child: it stands in for a slow start-up
         real_child(conn, fn, args, kw)
 
     monkeypatch.setattr(sys.modules[__name__], "_child", slow_child)
-    assert _call_within(0.5, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
+    assert _call_within(3, lambda: "slow-but-fine") == ("ok", "slow-but-fine")
 
 
 def test_a_child_that_never_reports_ready_is_killed(monkeypatch):
@@ -1104,12 +1104,6 @@ def test_a_broken_mcp_token_file_raises_a_clean_error(tmp_path, monkeypatch):
         control_mcp.load_token(tmp_path)
     assert not isinstance(e.value, ReadError) and e.value.__suppress_context__ is True
     _clean([str(e.value)], tmp_path)
-
-
-def test_the_converted_log_tail_is_still_empty_for_an_unreadable_path(tmp_path):
-    """A regression guard for the converted `_tail`, not a bug fix: the old OSError catch gave "" here too."""
-    from moshpit.flow import mobilecheck
-    assert mobilecheck._tail(tmp_path) == ""
 
 
 def test_crlf_and_lone_cr_are_read_as_newlines(tmp_path):

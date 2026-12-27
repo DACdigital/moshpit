@@ -1,8 +1,10 @@
 """Project flow: Discovery, Design, Build. Real app, fake SDK client, scripted agents. No live sessions."""
 
+from functools import partial
 import contextlib
 import json
 import os
+import secrets
 import signal
 import struct
 from pathlib import Path
@@ -16,6 +18,7 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
                                    refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
+from tests.raised_gates import approve_review
 from tests.waiting import until
 
 
@@ -133,7 +136,7 @@ def test_discovery_chat_runs_both_agents_and_keeps_history(flow):
     firsts = {role: t for role, t in flow.script.calls}
     assert "Build a doc search." in firsts["analyst"] and "Build a doc search." in firsts["architect"]
     assert "Question bank for project type 'generic'" in firsts["analyst"] and "goal and request" in firsts["analyst"]
-    assert "existing systems" in firsts["architect"] and "goal and request" not in firsts["architect"]
+    assert "existing systems" in firsts["architect"] and "What exactly was asked for" not in firsts["architect"]  # the analyst's question
     # a message to one agent only goes to that agent's live run
     r2 = flow.ok(flow.post("/discovery/messages", {"text": "Developers.", "to": "analyst"}), 202)
     assert r2["started"] == [] and r2["run_ids"] == {"analyst": r["run_ids"]["analyst"]}
@@ -280,9 +283,10 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_too
     """The leader exits on SIGTERM, but a helper in its group ignores it. After the render gives up, the
     helper must be gone: the group gets SIGKILL even when the leader already exited."""
     fake = tmp_path / "chrome"
+    seconds = f"31.77{secrets.randbelow(10**9):09d}"  # this run's own: helpers() searches the whole machine
     fake.write_text("#!/bin/sh\n"
                     "trap 'exit 0' TERM\n"
-                    "(trap '' TERM; exec sleep 31.77) &\n"
+                    f"(trap '' TERM; exec sleep {seconds}) &\n"
                     "while true; do sleep 0.1; done\n")
     fake.chmod(0o755)
     monkeypatch.setenv("MOSHPIT_CHROME", str(fake))
@@ -298,7 +302,7 @@ def test_render_kills_a_helper_that_ignores_term(tmp_path, monkeypatch, real_too
         found = []
         for d in Path("/proc").iterdir():
             try:
-                if d.name.isdigit() and b"sleep\x0031.77" in (d / "cmdline").read_bytes():
+                if d.name.isdigit() and f"sleep\0{seconds}\0".encode() in (d / "cmdline").read_bytes():
                     found.append(int(d.name))
             except OSError:
                 continue
@@ -502,9 +506,11 @@ def test_the_designer_is_told_what_to_save_for_a_product_without_screens(design_
     f.ok(f.post("/design/start"), 201)
     f.until(lambda: (v := f.get("/design").json()["versions"]) and v[0]["screens"], "v1")
     prompt = next(t for role, t in f.script.calls if role == "designer")
-    for part in ("no user interface", "terminal transcript", "the command, its output and its error cases", "<pre>",
-                 "pre-wrap", "overflow-wrap: anywhere", "&lt;", "one phone screen"):
+    for part in ("no user interface", "save ONE page in total", "not one page per command", "terminal transcript",
+                 "all commands or calls, their normal output and their error texts", "the calls and the answers", "<pre>",
+                 "pre-wrap", "overflow-wrap: anywhere", "&lt;", "main cases first"):
         assert part in prompt, part
+    assert "one page per command or interaction" not in prompt
     res = f.ok(f.post("/design/approve"), 201)  # a transcript page goes through the gate like a screen
     f.ok(f.decide(res["approval"]["id"]))
     assert f.phase()["build"] == "active"
@@ -799,14 +805,13 @@ def test_step7_8_a_committed_note_is_not_restored_when_the_audit_row_or_the_db_c
 
 
 def test_lead_decide_reports_an_unreadable_accepted_file_without_failing_the_decision(design_flow):
-    import asyncio
     f = design_flow
     with f.c.app.state.flow.conn() as c:
         c.execute("UPDATE project SET autonomy = 'autonomous' WHERE id = 'demo'")
         c.commit()
     a = _design_gate_with_unreadable_accepted(f)
     gate = f.c.app.state.gate_client
-    done = asyncio.run(gate.decide(a["id"], "approve", "Go with the blue header.", "A-01", project_id="demo"))
+    done = f.c.portal.call(partial(gate.decide, a["id"], "approve", "Go with the blue header.", "A-01", project_id="demo"))
     assert done["status"] == "approved"
     assert "accepted cannot be read" in done["effects"]["accepted_error"]
     assert done["effects"]["decision"]
@@ -1255,7 +1260,6 @@ def test_merge_gate_then_local_merge(build_flow):
 
 def test_lead_merge_decision_merges_too(build_flow):
     """In autonomous mode the lead approves merges; that must merge like a human approval."""
-    import asyncio
 
     from moshpit import db
 
@@ -1274,8 +1278,7 @@ def test_lead_merge_decision_merges_too(build_flow):
     conn.execute("UPDATE approval SET mode = 'lead' WHERE project_id = 'demo' AND id = ?", (aid,))
     conn.commit()
     conn.close()
-    a = asyncio.run(app.state.gate_client.decide(aid, "approve", "tests and review pass", "A-01",
-                                                 project_id="demo"))
+    a = f.c.portal.call(partial(app.state.gate_client.decide, aid, "approve", "tests and review pass", "A-01", project_id="demo"))
     assert a["decider_kind"] == "lead"
     assert a["effects"]["merge"]["outcome"] == "merged"
     assert f.task(tid)["status"] == "done"
@@ -1451,6 +1454,7 @@ def test_merge_request_refuses_attribution(build_flow, tmp_path, monkeypatch):
     wt = f.task(tid)["worktree_path"]
     commit_in(wt, {"extra.txt": "x\n"}, "Add extra\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approve_review(f, tid)
     r = f.post(f"/tasks/{tid}/merge-request")
     assert r.status_code == 409 and r.json()["error"]["code"] == "MERGE_HYGIENE"
     assert "AI attribution" in r.json()["error"]["message"]
@@ -1473,6 +1477,7 @@ def test_attribution_is_not_checked_by_default(build_flow):
     wt = f.task(tid)["worktree_path"]
     commit_in(wt, {"extra.txt": "x\n"}, "Add extra\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
     f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    approve_review(f, tid)
     assert f.post(f"/tasks/{tid}/merge-request").status_code != 409
 
 
@@ -1676,6 +1681,26 @@ def test_an_approving_review_requests_the_merge_by_itself(build_flow):
     gate = f.until(lambda: next((a for a in f.approvals("merge") if a["task_id"] == tid), None), "merge gate")
     assert gate["status"] == "open" and gate["payload"]["merged_with_main"] == "tests pass"
     assert f.task(tid)["status"] == "review" and not (f.repo / "add.py").exists()   # nothing merged without the human
+
+
+def test_an_approving_review_in_a_paused_project_asks_for_the_merge_after_the_resume(build_flow):
+    f = build_flow
+    flow = f.c.app.state.flow
+    flow.auto_merge_request = True
+
+    async def reviewer(client, text, tools):
+        flow.dispatcher.pause("demo", "human", "hold on")  # the person pauses while the reviewer works
+        await tools.review_report("approve", "ok", [])
+
+    def gates():
+        return [a["task_id"] for a in f.approvals("merge")]
+
+    f.script.on["reviewer"] = reviewer
+    tid = build_one(f)[0]
+    f.until(lambda: f.sql("SELECT 1 FROM held_step WHERE step = '_auto_merge_request'"), "the kept merge request")
+    assert gates() == []
+    f.ok(f.post("/build/dispatcher/resume", {"reason": "go on"}))
+    f.until(lambda: gates() == [tid], "the merge gate")
 
 
 def test_an_approved_task_that_clashes_with_main_goes_back_to_the_builder(manual):

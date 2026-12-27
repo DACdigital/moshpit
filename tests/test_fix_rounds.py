@@ -6,15 +6,18 @@ Real app, fake SDK client, scripted agents. No network.
 import asyncio
 import json
 import threading
+from functools import partial
 
 import pytest
 
 from moshpit import privacy
+from moshpit.flow import autopilot
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from tests.flow_env import ARCH, BRIEF, _analyst_script, _architect_script, make_api
+from tests.test_autopilot_discovery import estimate_file
 
 
 @pytest.fixture
@@ -78,7 +81,7 @@ def set_verdict_stage(f):
 
 
 def verdict(f, best=False, summary="Scope is too wide."):
-    return asyncio.run(f.c.app.state.flow.verdict_write("demo", "A-lead", best, summary, []))
+    return f.c.portal.call(f.c.app.state.flow.verdict_write, "demo", "A-lead", best, summary, [])
 
 
 def test_not_yet_opens_a_fix_round_and_the_lead_judges_again(flow):
@@ -103,14 +106,30 @@ def test_the_stage_line_names_the_fix_round_and_who_works(flow):
     assert disc(f)["next"]["text"] == "Fix round 1: Analyst and architect working"
 
 
-def test_the_third_not_yet_stops_and_waits_for_the_person(flow):
+def gave_up(f):
+    return [r["detail"] for r in f.sql("SELECT detail FROM audit_event WHERE action = 'autopilot gave up'")]
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch off", "switch on"])
+def test_the_third_not_yet_stops_and_waits_for_the_person(flow, monkeypatch, switch):
     f = flow
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", switch)
     start(f, lead_says(False, False, False), autonomous=True)
     f.until(lambda: len(lead_calls(f)) == 3 and disc(f)["stage"] == "ready", "three verdicts")
     assert len(rounds(f)) == 2 and not f.approvals("phase")
     assert disc(f)["next"]["text"] == "Waiting for you: Send back or Sign"
     action = f.get("/next").json()["action"]
     assert action["kind"] == "send_back" and "Scope is too wide." in action["detail"]
+    if switch:
+        mgr = f.c.app.state.runs
+        f.until(lambda: not any(mgr.role_busy("demo", r) for r in ("analyst", "architect", "lead")), "crew idle")
+        f.c.portal.call(autopilot.advance, f.c.app.state.flow, "demo")
+        assert "verdict is not yet: Scope is too wide" in gave_up(f)[0]
+        action = f.get("/next").json()["action"]
+        assert action["kind"] == "send_back" and "moshpit stopped and waits for you." in action["detail"]
+        assert "Scope is too wide." in action["detail"]
+        estimate_file(f).unlink()
+        assert "Also: there is no estimate." in f.get("/next").json()["action"]["detail"]
     f.ok(f.post("/discovery/send-back", {"note": "Cut it"}), 201)
     assert disc(f)["next"]["text"] == "Analyst and architect working"  # the count starts again
 
@@ -191,7 +210,7 @@ def test_the_lead_cannot_approve_a_gate_left_from_before_a_send_back(flow):
     engine = f.c.app.state.runs.gate
     lead_id = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     with pytest.raises(GateError) as e:
-        asyncio.run(engine.decide(gate["id"], "approve", "fine", lead_id, project_id="demo"))
+        f.c.portal.call(partial(engine.decide, gate["id"], "approve", "fine", lead_id, project_id="demo"))
     assert e.value.code == "HUMAN_ONLY"  # the send back marked the gate as an override
     assert f.phase()["discovery"] != "done" and f.approvals("phase")
     set_verdict_stage(f)
@@ -205,9 +224,8 @@ def test_a_rejection_by_the_lead_does_not_restart_the_round_count(flow):
     gate = f.until(lambda: f.approvals("phase"), "gate after the second verdict")[0]
     f.script.on.update({"analyst": _analyst_script, "architect": _architect_script})
     engine = f.c.app.state.runs.gate
-    engine.flow = f.c.app.state.flow  # as the app wires it: a lead decision has the same effects as a human one
     lead_id = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
-    asyncio.run(engine.decide(gate["id"], "reject", "Too wide", lead_id, project_id="demo"))
+    f.c.portal.call(partial(engine.decide, gate["id"], "reject", "Too wide", lead_id, project_id="demo"))
     assert disc(f)["stage"] == "working" and disc(f)["next"]["text"].startswith("Fix round 1:")
 
 
@@ -264,7 +282,7 @@ def test_the_lead_cannot_approve_an_unmarked_gate_without_a_ready_verdict(flow):
         c.commit()
     lead_id = f.sql("SELECT id FROM agent WHERE role_id = 'lead'")[0]["id"]
     with pytest.raises(GateError) as e:
-        asyncio.run(f.c.app.state.runs.gate.decide(gate["id"], "approve", "fine", lead_id, project_id="demo"))
+        f.c.portal.call(partial(f.c.app.state.runs.gate.decide, gate["id"], "approve", "fine", lead_id, project_id="demo"))
     assert e.value.code == "NOT_READY" and f.approvals("phase")
 
 
@@ -315,7 +333,7 @@ def test_a_refused_start_does_not_stop_the_note_to_the_other_role(flow, monkeypa
             while len(started) < 2:
                 await asyncio.sleep(0.01)
 
-    asyncio.run(judge())
+    f.c.portal.call(judge)
     assert "Fix round 1 of" in started[1]  # the architect got the note
     rows = f.sql("SELECT object_id, detail FROM audit_event WHERE action = 'fix note not delivered'")
     assert [r["object_id"] for r in rows] == ["analyst"]
@@ -337,6 +355,8 @@ def test_a_fix_note_that_cannot_be_delivered_waits_for_the_person(flow, monkeypa
     service.max_tries, service.poll_s = 10, 0.01
     start(f, lead_says(False))
     f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'fix note not delivered'")) == 2, "both rows")
+    by = f.sql("SELECT actor_type, actor_id FROM audit_event WHERE action = 'fix note not delivered'")[0]
+    assert by == {"actor_type": "moshpit", "actor_id": "moshpit"}
     detail = f.sql("SELECT detail FROM audit_event WHERE action = 'fix note not delivered'")[0]["detail"]
     assert json.loads(detail) == {"round": 1, "tries": 10}
     assert disc(f)["next"]["text"] == ("Fix round 1: Stuck: the analyst and architect did not get the note. "

@@ -55,7 +55,10 @@ def merge_commands(conn, project: dict, task: dict, acceptance_spec: dict | None
             raise GateError(409, "COMMAND_NOT_ACCEPTED", commands.unread(name))
         return argv
     if acceptance_spec:
-        acceptance_spec = {**acceptance_spec, "command": accepted("acceptance", acceptance_spec) or acceptance.DEFAULT_COMMAND}
+        command = accepted("acceptance", acceptance_spec) or acceptance.default_command(test)
+        if command is None:
+            raise GateError(409, "NO_ACCEPTANCE_COMMAND", acceptance.no_command(test))
+        acceptance_spec = {**acceptance_spec, "command": command}
     mobile = mobilecheck.plan(conn, project, task)
     if mobile and mobile["config"]:
         start = accepted("mobile_start", mobile)
@@ -81,6 +84,10 @@ def run_checks(conn, bus, project: dict, task: dict, data_dir: Path, *, timeout:
     pid = project["id"]
     wt = require_worktree(project, task, "the checks did not run")
     cmds = commands_for(conn, pid, task)
+    if acceptance.is_test_task(conn, project, task):  # no code yet: its merge check runs the tests
+        cmds = [c for c in cmds if c[0] != "tests"]
+    if not cmds:
+        return []
     repo = project["repo_path"]
     # The commit is resolved from the main repo before the run, and the run sees exactly it, in a scratch checkout.
     # Nothing asks git for HEAD afterwards inside a tree the agent can write.
@@ -110,9 +117,30 @@ def _remove_scratch(repo: Path | str, path: Path) -> None:
         log.warning("scratch checkout cleanup skipped: it is outside the repo")
 
 
+def store_result(conn, bus, project: dict, task: dict, data_dir: Path, *, kind: str, cmd: list[str], commit: str,
+                 outcome: str, exit_code: int | None, text: str) -> str:
+    """One row of test_result with its log and audit row. Returns the row's uid."""
+    pid = project["id"]
+    log = Path(data_dir) / "tests" / task["id"] / f"{db.now().replace(':', '')}-{kind}.log"
+    Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
+    try:
+        write_bytes_under(data_dir, ("tests", task["id"]), log.name, text.encode())
+    except ReadError:
+        raise GateError(409, "LOG_NOT_SAVED", "the check log could not be saved: there is a link or a file in place "
+                        "of its folder in the data folder") from None
+    uid = db.new_uid()
+    conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, exit_code,"
+                 " log_ref, ran_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                 (pid, uid, task["id"], kind, shlex.join(cmd), commit, outcome, exit_code, str(log), db.now()))
+    audit.record(conn, pid, f"ran {kind}", "task", task["id"], {"outcome": outcome, "commit": commit},
+                 actor_type="moshpit", actor_id="moshpit")
+    conn.commit()
+    publish(bus, pid, "tests", task_id=task["id"], check=kind, outcome=outcome)
+    return uid
+
+
 def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, cwd: Path, commit: str,
               timeout: int) -> list[dict]:
-    pid = project["id"]
     out = []
     for kind, cmd in cmds:
         r = sandbox.run_project_command(cmd, kind="test", cwd=cwd, timeout=timeout, data_dir=data_dir,
@@ -121,22 +149,9 @@ def _run_cmds(conn, bus, project: dict, task: dict, data_dir: Path, cmds: list, 
             outcome, code, text = "error", None, f"{r.reason}\n{r.output}"
         else:
             outcome, code, text = ("pass" if r.returncode == 0 else "fail"), r.returncode, r.output
-        log = Path(data_dir) / "tests" / task["id"] / f"{db.now().replace(':', '')}-{kind}.log"
-        Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the write
-        try:
-            write_bytes_under(data_dir, ("tests", task["id"]), log.name, text.encode())
-        except ReadError:
-            raise GateError(409, "LOG_NOT_SAVED", "the check log could not be saved: there is a link or a file in place "
-                            "of its folder in the data folder") from None
-        uid = db.new_uid()
-        conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, exit_code,"
-                     " log_ref, ran_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                     (pid, uid, task["id"], kind, shlex.join(cmd), commit, outcome, code, str(log), db.now()))
-        audit.record(conn, pid, f"ran {kind}", "task", task["id"], {"outcome": outcome, "commit": commit},
-                     actor_type="moshpit", actor_id="moshpit")
-        conn.commit()
+        uid = store_result(conn, bus, project, task, data_dir, kind=kind, cmd=cmd, commit=commit, outcome=outcome,
+                           exit_code=code, text=text)
         out.append({"uid": uid, "kind": kind, "outcome": outcome, "exit_code": code, "log_tail": text[-LOG_TAIL:]})
-        publish(bus, pid, "tests", task_id=task["id"], check=kind, outcome=outcome)
         if outcome != "pass":
             break  # no eval when the tests fail
     return out
@@ -176,14 +191,16 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
             files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
             git("merge", "--abort", cwd=wt)
             return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
-        for extra in (acceptance_spec or {}).get("extra") or []:  # finished tasks of the same item: one whole feature
-            extra = branch_sha(repo, extra)
+        tests = (acceptance_spec or {}).get("tests")  # the reviewed, unmerged branch of the test task
+        extras = [branch_sha(repo, b) for b in (acceptance_spec or {}).get("extra") or []]  # finished tasks of the item
+        for extra in extras + ([tests["commit"]] if tests else []):
             r = git("-c", "user.name=moshpit", "-c", "user.email=moshpit@localhost", "merge", "--no-ff", "--no-edit",
                     extra, cwd=wt)
             if r.returncode != 0:
                 files = git("diff", "--name-only", "--diff-filter=U", cwd=wt).stdout.split()
                 git("merge", "--abort", cwd=wt)
-                return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+                return {"ok": False, "reason": "conflict", "files": files, "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:],
+                        **({"tests_conflict": True} if tests and extra == tests["commit"] else {})}
         merged = git("rev-parse", "HEAD", cwd=wt).stdout.strip()  # now, before any project command runs in `wt`
         text = ""
         if test:
@@ -207,12 +224,12 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 warnings.append(m["message"])
         extra = {"warnings": warnings} if warnings else {}
         if mobile_ran:
-            extra["mobile_checked"] = True  # the gate then goes to the human: this pass is not a final approval
+            extra["mobile_checked"] = True  # someone then decides: this pass is not a final approval (human_only)
         if acceptance_spec and data_dir:
             a = acceptance.run(project, acceptance_spec, wt, data_dir, task_id=task["id"], commit=merged,
                                timeout=timeout)
             if not a["ok"]:
-                return {"ok": False, "reason": "acceptance_fail", "scenarios": a["scenarios"],
+                return {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"], "scenarios": a["scenarios"],
                         "log_tail": a["log_tail"][-LOG_TAIL:], **extra}
             return {"ok": True, "reason": "acceptance_pass", "scenarios": a["scenarios"], "log_tail": text[-LOG_TAIL:],
                     **extra}
@@ -264,15 +281,19 @@ def failed_runs(conn, pid: str, task_id: str) -> int:
                         " AND outcome != 'pass'", (pid, task_id)).fetchone()["n"]
 
 
-def passing(conn, project: dict, task: dict, head: str | None = None) -> tuple[bool, str]:
+def passing(conn, project: dict, task: dict, head: str | None = None, *, at_merge_check: bool = False
+            ) -> tuple[bool, str]:
     """True when the latest results pass on the branch's current commit and the eval (if any) passed too, each one from
-    the command that is accepted now. `head` is the commit to judge when the caller has pinned one."""
+    the command that is accepted now. `head` is the commit to judge when the caller has pinned one.
+    `at_merge_check`: the tests of this task are run by the merge check that follows, so none is asked for here."""
     pid = project["id"]
     res = latest(conn, pid, task["id"])
     try:
         need = commands_for(conn, pid, task)
     except GateError as e:
         return False, e.message
+    if at_merge_check:
+        need = [c for c in need if c[0] != "tests"]
     cur = head or (branch_sha(project["repo_path"], task["branch"]) if task.get("branch") else None)  # main repo's refs
     for kind, argv in need:
         r = res.get(kind)

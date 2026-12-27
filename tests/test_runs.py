@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from moshpit.flow.builder_prompt import update_hint
+from moshpit.flow.builder_prompt import BACKGROUND, update_hint
 from moshpit.runs import manager
 from moshpit.runs.manager import HANDOFF_PROMPT, RESUME_PROMPT, RunError
 from moshpit.workers.base import AuthStatus, Decision
@@ -127,6 +127,7 @@ def test_auth_failure_pauses_agent(env):
 
     run(go())
     assert env.run("A-05.1")["status"] == "failed" and env.agent("A-05")["status"] == "paused"
+    assert env.run("A-05.1")["task_id"] == tid  # a failed start is time on its task too
     assert env.events("A-05.1", "error")[0]["kind"] == "auth"
     assert not env.sdk.clients
 
@@ -448,7 +449,7 @@ def test_status_ask_handoff_validation_and_decide(env):
         yield init_msg()
         t = tools_of(client)
         results["status"] = await t.status("reading code")
-        results["ask"] = await t.ask("how big?", ["small", "big"], "small")
+        results["ask"] = await t.ask("how big?", ["small", "big"], "small", "legal")
         results["empty"] = None
         try:
             await t.handoff("   ")
@@ -485,6 +486,7 @@ def test_moshpit_ask_sends_its_kind_to_the_gate(env):
         yield init_msg()
         t = tools_of(client)
         results.append(await t.ask("how big?", [], None, "how"))
+        results.append(await t.ask("what colour?", [], None))  # handed back once
         results.append(await t.ask("what colour?", [], None))
         yield result_msg()
 
@@ -494,7 +496,7 @@ def test_moshpit_ask_sends_its_kind_to_the_gate(env):
 
     async def go():
         await env.mgr.start_run("demo", "A-05", tid)
-        await env.until(lambda: len(results) == 2)
+        await env.until(lambda: len(results) == 3)
 
     run(go())
     assert env.gate.calls[0][2]["kind"] == "how" and env.gate.calls[1][2]["kind"] is None
@@ -507,10 +509,10 @@ def test_ask_times_out_then_returns_the_answer(env):
     async def behavior(client, text):
         yield init_msg()
         t = tools_of(client)
-        results.append(await t.ask("why?", [], None))
+        results.append(await t.ask("why?", [], None, "legal"))
         env.gate.hold.set()
         await env.settle()  # the pending request takes its answer: loop turns, not time
-        results.append(await t.ask("why?", [], None))  # same question: same pending request
+        results.append(await t.ask("why?", [], None, "legal"))  # same question: same pending request
         yield result_msg()
 
     env.sdk.behavior = behavior
@@ -542,7 +544,7 @@ def test_a_late_answer_goes_to_the_agent_as_a_message(env):
 
     async def behavior(client, text):
         yield init_msg()
-        results.append(await tools_of(client).ask("which db?", [], None))
+        results.append(await tools_of(client).ask("which db?", [], None, "legal"))
         env.gate.hold.set()
         await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
@@ -577,7 +579,7 @@ def test_a_late_answer_with_a_long_question_cuts_the_question_at_a_word_and_keep
 
     async def behavior(client, text):
         yield init_msg()
-        results.append(await tools_of(client).ask(long_q, [], None))
+        results.append(await tools_of(client).ask(long_q, [], None, "legal"))
         env.gate.hold.set()
         await env.until(lambda: sent, what="the answer was sent as a message")  # the turn lives until it is sent
         yield result_msg()
@@ -697,7 +699,7 @@ def test_queue_when_seat_utilization_high_then_drain_on_reset(env):
     run(go())
     assert env.mgr.utilization("default") == 0.3
     # a wake-up was scheduled for the reset
-    assert any(s >= 100 for s in env.sleeps), env.sleeps
+    assert sum(env.sleeps) >= 100, env.sleeps
 
 
 def test_utilization_from_rate_limit_events_queues_new_runs(env):
@@ -761,7 +763,7 @@ def test_rejected_pauses_all_runs_on_the_seat_and_resumes(env):
     assert env.run("A-05.1")["exit_reason"] == "completed"
     # wait until reset (3600 s from now) plus backoff, and a jitter per run
     waits = [s for s in env.sleeps if s > 0]
-    assert any(s >= 3600 for s in waits)
+    assert sum(waits) >= 3600
     rl = [e for e in env.events("A-05.1", "rate_limit")]
     assert [e.get("status") for e in rl][-2:] == ["paused", "resumed"]
     assert env.mgr.seats["default"]["paused_until"] is None
@@ -840,7 +842,7 @@ def test_backoff_grows_with_repeated_rejections(env):
 
     run(go())
     # reset wait 10 s + backoff 30 * 2**2 = 120 s times the jitter (0.5 in tests: lower bound)
-    assert any(abs(s - 70) < 1e-6 for s in env.sleeps), env.sleeps
+    assert abs(sum(env.sleeps) - 70) < 1e-6, env.sleeps
 
 
 # context meter and handoff ------------------------------------------------------------------------
@@ -924,7 +926,7 @@ def test_context_meter_and_handoff_to_fresh_session(env):
     r1, r2 = env.run("A-05.1"), env.run("A-05.2")
     assert r1["exit_reason"] == "handoff" and r1["context_used"] == pytest.approx(0.82)
     assert r1["context_peak"] == pytest.approx(0.82)
-    first = f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\ntiny\n\n{update_hint('main')}"
+    first = f"Task {tid}: Add add()\n\nBranch: task/{tid}\n\n{BACKGROUND}\n\ntiny\n\n{update_hint('main')}"
     assert env.client(0).prompts == [first, HANDOFF_PROMPT]
     assert r2["handoff_from"] == "A-05.1" and r2["handoff_note_ref"].endswith("A-05.1.md")
     assert r2["session_id"] != r1["session_id"]
@@ -1254,7 +1256,7 @@ def test_the_seat_pauses_at_pause_at_and_resumes_after_the_reset(env):
 
     run(go())
     assert seen == ["warning", "paused", "resumed"]
-    assert any(s >= 600 for s in env.sleeps)  # waited for the window to reset
+    assert sum(env.sleeps) >= 600  # waited for the window to reset
     assert env.mgr.seats["default"]["paused_until"] is None
 
 
@@ -1618,7 +1620,7 @@ def test_redirect_keeps_the_session_and_sends_the_message(env):
     async def go():
         await start_hanging(env)()
         await env.until(lambda: env.mgr.live[("demo", "A-05.1")].turn_active)
-        res = await env.mgr.redirect("demo", "A-05.1", "do B instead")
+        res = await env.mgr.redirect("demo", "A-05.1", "do B instead", person=True)
         assert res == {"interrupted": True}
         await env.until(lambda: len(env.client().prompts) == 2)
         assert env.client().prompts[1] == "do B instead" and env.client().interrupted == 1

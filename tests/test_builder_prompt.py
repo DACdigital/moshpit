@@ -104,3 +104,7 @@ def test_scenarios_are_given_only_when_the_set_is_in_review_or_approved(env, sta
     tid = env.task(status="ready")
     scenarios(env, tid, status)
     assert ("the user adds them" in prompt(env, tid)) is shown
+
+
+def test_the_builder_is_told_that_background_commands_end_with_the_run(env):
+    assert "end with your run" in prompt(env, env.task(status="ready"))

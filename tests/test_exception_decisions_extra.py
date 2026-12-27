@@ -3,8 +3,9 @@
 Each test checks the text of the decisions.md entry. The audit row is checked where the actor matters.
 """
 
-import asyncio
+import json
 import sqlite3
+from functools import partial
 
 import pytest
 
@@ -16,10 +17,11 @@ from tests.test_exception_decisions import citing, entry, env, field, raise_gate
 OUTSIDE = {"branch": "feat/widget", "outside_owns": ["src/shared/util.py"]}
 
 
-def audit_actor(f, did: str) -> str:
-    rows = f.sql("SELECT actor_type FROM audit_event WHERE action = 'recorded decision' AND object_id = ?", did)
-    assert len(rows) == 1, rows
-    return rows[0]["actor_type"]
+def audit_approver(f, did: str) -> str:
+    """Who approved the entry moshpit wrote."""
+    rows = f.sql("SELECT actor_type, detail FROM audit_event WHERE action = 'recorded decision' AND object_id = ?", did)
+    assert len(rows) == 1 and rows[0]["actor_type"] == "moshpit", rows
+    return json.loads(rows[0]["detail"])["approved_by"]["kind"]
 
 
 def set_policy(f, *, autonomy="supervised", merge_mode=None):
@@ -37,7 +39,7 @@ def test_lead_path_is_written_as_the_lead_by_gate_policy(env):
     set_policy(f, autonomy="autonomous")
     a = raise_gate(f, "merge", "Merge feat/widget: list widgets", OUTSIDE)
     gate = f.c.app.state.gate_client
-    done = asyncio.run(gate.decide(a["id"], "approve", "small and safe", "A-01", project_id="demo"))
+    done = f.c.portal.call(partial(gate.decide, a["id"], "approve", "small and safe", "A-01", project_id="demo"))
     assert done["status"] == "approved" and done["decider_kind"] == "lead"
     did = done["effects"]["exception_decision"]
     assert did == "D-3"
@@ -46,7 +48,7 @@ def test_lead_path_is_written_as_the_lead_by_gate_policy(env):
     assert field(e, "Answered by").startswith("lead (autonomous), ")
     assert field(e, "Authority") == "lead mode by gate policy"
     assert field(e, "Approval") == a["id"]
-    assert audit_actor(f, did) == "agent"
+    assert audit_approver(f, did) == "lead"
 
 
 def test_policy_auto_does_not_approve_files_outside_owns_so_the_record_names_who_did(env):
@@ -60,7 +62,7 @@ def test_policy_auto_does_not_approve_files_outside_owns_so_the_record_names_who
     did = f.ok(f.decide(a["id"]))["effects"]["exception_decision"]
     e = entry(f, did)
     assert field(e, "Answered by").startswith("human, ") and field(e, "Authority") == "product owner"
-    assert audit_actor(f, did) == "human"
+    assert audit_approver(f, did) == "person"
 
 
 def decided_events(f, monkeypatch) -> list[tuple[int, str | None]]:
@@ -152,4 +154,4 @@ def test_a_hand_written_entry_citing_the_approval_does_not_block_the_real_one(en
     e = entry(f, "D-4")
     assert e[0] == f"### D-4: Exception (scope) at merge gate {a['id']}: Merge feat/widget: list widgets"
     assert field(e, "Authority") == "product owner"
-    assert audit_actor(f, "D-4") == "human"
+    assert audit_approver(f, "D-4") == "person"

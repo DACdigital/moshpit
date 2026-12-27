@@ -16,7 +16,7 @@ import logging
 import os
 import re
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -27,7 +27,6 @@ log = logging.getLogger("moshpit.models")
 
 PREFIX = "local:"
 OVERHEAD = 16_000  # Claude Code's own prompt and tools use this much of the context window
-CLAUDE_WINDOW = 400_000  # the window of the dogfood runs: every turn_end of those runs reports max_tokens 400000
 # Measured peak context per role, in tokens (docs/m5/context-use.md: peak as a share of the window). The study names
 # four peaks (0.22 to 0.24); the other roles averaged 0.09 to 0.22, so 0.22 is used as their upper bound. The
 # designer has no data. The study gives no better rule (no per-role peaks beyond those four), so the bound is kept.
@@ -43,6 +42,7 @@ class Endpoint:
     token_env: str | None = None
     context: int = 65_536
     max_output: int = 8_192
+    problem: str | None = None  # a wrong setting: this endpoint refuses its agents, the others work
 
 
 def parse(model: str | None) -> tuple[str, str] | None:
@@ -53,6 +53,21 @@ def parse(model: str | None) -> tuple[str, str] | None:
     return (name, rest) if name and rest else None
 
 
+def _number(e: dict, field: str, default: int, endpoint: str) -> int:
+    """One endpoint's `field`: a whole number above 0, or `default` when it is not set. Anything else is a ConfigError
+    naming the endpoint and the field, never the file path or the value: the text reaches API replies and the run log."""
+    value = e.get(field)
+    if value is None:
+        return default
+    try:
+        number = int(value)
+        if isinstance(value, bool) or number <= 0 or (isinstance(value, float) and number != value):
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise config.ConfigError(f"endpoint '{endpoint}': {field} must be a whole number above 0") from None
+    return number
+
+
 def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoint]:
     block = (config.section(data_dir, project_id, "models") or {}).get("endpoints")
     out = {}
@@ -61,8 +76,13 @@ def endpoints(data_dir: Path | str | None, project_id: str) -> dict[str, Endpoin
             if str(e.get("token_env") or "").startswith(FORGE_ENV_PREFIX):  # that value goes to the endpoint's URL
                 log.warning("endpoint '%s': token_env may not name a %s* variable; endpoint ignored", name, FORGE_ENV_PREFIX)
                 continue
-            out[str(name)] = Endpoint(str(name), str(e["url"]).rstrip("/"), e.get("token_env"),
-                                      int(e.get("context") or 65_536), int(e.get("max_output") or 8_192))
+            ep = Endpoint(str(name), str(e["url"]).rstrip("/"), e.get("token_env"))
+            try:
+                ep = replace(ep, context=_number(e, "context", ep.context, ep.name),
+                             max_output=_number(e, "max_output", ep.max_output, ep.name))
+            except config.ConfigError as err:
+                ep = replace(ep, problem=err.message)
+            out[ep.name] = ep
     return out
 
 
@@ -84,7 +104,7 @@ def check(model: str | None, role_id: str, eps: Mapping[str, Endpoint]) -> str |
     ep = eps.get(loc[0])
     if ep is None:
         return f"unknown model endpoint '{loc[0]}'"
-    return fit_error(role_id, ep)
+    return ep.problem or fit_error(role_id, ep)
 
 
 def local_env(ep: Endpoint, model: str, environ: Mapping[str, str] | None = None) -> tuple[dict[str, str], str | None]:

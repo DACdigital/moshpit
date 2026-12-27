@@ -623,8 +623,8 @@ def test_next_start_then_answer_then_sign_then_wait(flow):
     # two open analyst questions -> answer, with the count
     tasks = []  # hold the task references: an unreferenced task can be collected before it finishes (RUF006)
     async def asker(client, text, tools):
-        tasks.append(asyncio.create_task(tools.ask("Who decides?", [], None)))
-        tasks.append(asyncio.create_task(tools.ask("Which phase first?", ["A", "B"], "A")))
+        tasks.append(asyncio.create_task(tools.ask("Who decides?", [], None, "legal")))
+        tasks.append(asyncio.create_task(tools.ask("Which phase first?", ["A", "B"], "A", "legal")))
 
     f.script.on["analyst"] = asker
     f.script.on["architect"] = lambda *a: asyncio.sleep(0)
@@ -721,7 +721,7 @@ def test_question_bank_prompt_follows_the_project_type(tmp_path, repo, monkeypat
         f.until(lambda: len(f.script.calls) == 2, "both prompts")
         by = dict(f.script.calls)
         assert "frozen test set" in by["analyst"] and "labelled" in by["architect"] and "project type 'ai'" in by["analyst"]
-    types = discovery.project_types()
+    types = discovery.read_bank()
     assert [t["id"] for t in types] == ["generic", "ai", "llm", "integration", "mobile", "small"]
 
 
@@ -774,7 +774,7 @@ def test_answered_question_becomes_a_decision_and_reaches_the_other_role(flow):
     async def asker(client, text, tools):
         if text.startswith("FYI"):
             return
-        await tools.ask("Who signs off releases?", [], None)
+        await tools.ask("Who signs off releases?", [], None, "legal")
 
     release = threading.Event()
 

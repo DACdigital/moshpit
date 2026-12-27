@@ -9,6 +9,7 @@ import sqlite3
 import threading
 
 from moshpit import audit, db
+from moshpit.flow import pr_text
 from moshpit.integrations import config, forge, forge_config, task_push
 
 PR_FAILED = "pr_failed"
@@ -74,7 +75,7 @@ def _fresh(conn, project: dict, task: dict) -> dict:
 
 
 def ensure_pr(conn: sqlite3.Connection, project: dict, task: dict, *, runner=forge.default_runner,
-              criteria: list[str] | None = None) -> dict:
+              criteria: list[str] | None = None, about: str = "") -> dict:
     """Find or create the task's pull request (a draft when it is created) and store it on the task:
     pr_number, pr_url and forge_state 'pr_open', or forge_error 'pr_failed'. Never raises on a forge problem.
     Refuses (kind in_transaction) when the caller has a transaction open."""
@@ -83,7 +84,7 @@ def ensure_pr(conn: sqlite3.Connection, project: dict, task: dict, *, runner=for
     mode = _mode(conn, project)
     if not mode.on or mode.config is None:
         return _off(mode)
-    out = forge.open_pr(conn, project, task, mode.config, runner=runner, criteria=criteria)
+    out = forge.open_pr(conn, project, task, mode.config, runner=runner, criteria=criteria, about=about)
     if not out["ok"]:
         if out["kind"] != "in_transaction":
             _write(conn, project, task, {"forge_error": PR_FAILED}, _OPEN_FROM)
@@ -93,10 +94,11 @@ def ensure_pr(conn: sqlite3.Connection, project: dict, task: dict, *, runner=for
     return out
 
 
-def _wanted(conn: sqlite3.Connection, project: dict) -> forge_config.ForgeMode | None:
-    """The forge mode of a project whose pushed tasks get a pull request: autonomous mode, the push on, GitHub. Else None."""
+def _wanted(conn: sqlite3.Connection, project: dict, *, if_autonomous: bool = False) -> forge_config.ForgeMode | None:
+    """The forge mode of a project whose pushed tasks get a pull request: autonomous mode, the push on, GitHub. Else None.
+    `if_autonomous`: what it would be in autonomous mode, only for a text."""
     pid = project["id"]
-    if not task_push.is_on(conn, pid):
+    if not task_push.is_on(conn, pid, if_autonomous=if_autonomous):
         return None
     push = config.section(config.data_dir_of(conn), pid, "push") or {}
     if (forge_config.split_remote(str(push.get("remote") or "")) or ("",))[0] != "github.com":
@@ -107,12 +109,23 @@ def _wanted(conn: sqlite3.Connection, project: dict) -> forge_config.ForgeMode |
 def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, run_id: str, sha: str,
                     runner=forge.default_runner, stopping: threading.Event | None = None) -> dict | None:
     """Open the task's pull request once its commit `sha` is on the server. None when there is nothing to do: not wanted,
-    not set up (`waiting` says so), or the task has one, also one that a person closed. Asked again before each call: a
+    not set up (`waiting` says so), or the task has one, also one that a person closed. An open one says again what is in
+    it (`pr_text`); a failure of that is only in the audit log, and the next push tries again. Asked again before each call: a
     stop lets nothing more leave. A commit that adds nothing to main waits for the task's first one: GitHub refuses it."""
     mode, task = _wanted(conn, project), _fresh(conn, project, {"id": task_id})
-    if mode is None or not mode.on or task.get("pr_number"):
+    if mode is None or not mode.on or mode.config is None:
         return None
     if task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
+        return None
+
+    def ask() -> None:
+        if why := task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
+            raise forge.ForgeError(STOPPED + why)
+    server_main = task_push.server_main(conn, project["id"], task_id, sha)
+    if number := task.get("pr_number"):
+        if about := pr_text.part(conn, project, sha, server_main):
+            forge.change_text(conn, project, task, mode.config, int(number), about,
+                              lambda body: pr_text.replaced(body, about), runner=forge.asked_first(runner, ask))
         return None
     if task_push.adds_nothing(conn, project, task, sha, stopping):
         if _last(conn, project["id"], task_id).get("empty") == sha:
@@ -122,11 +135,8 @@ def open_after_push(conn: sqlite3.Connection, project: dict, task_id: str, *, ru
                      "reason": why, "empty": sha}, actor_type="moshpit", actor_id="moshpit")
         conn.commit()
         return {"ok": False, "kind": "empty", "reason": why}  # the page changes: the caller tells it
-
-    def ask() -> None:
-        if why := task_push.why_not(conn, project["id"], task_id, run_id, sha, stopping):
-            raise forge.ForgeError(STOPPED + why)
-    return ensure_pr(conn, project, task, runner=forge.asked_first(runner, ask))
+    return ensure_pr(conn, project, task, runner=forge.asked_first(runner, ask),
+                     about=pr_text.part(conn, project, sha, server_main))
 
 
 def ready_at_gate(conn: sqlite3.Connection, project: dict, task_id: str, *, runner=forge.default_runner) -> dict | None:
@@ -187,6 +197,19 @@ def _still_draft(conn: sqlite3.Connection, pid: str, task: dict, last: dict, pus
     return f"The pull request is still a draft: the commit at the merge gate is not on GitHub yet. {READY_AGAIN}"
 
 
+SUPERVISED_NOTE = "No pull requests in supervised mode. Switch to autonomous on the Gates page."
+
+
+def supervised_note(conn: sqlite3.Connection, project: dict) -> str | None:
+    """For the project page: a supervised project opens no pull request, though its push and forge sections
+    are complete and name GitHub. The key file, the host key and the push mirror are not looked at: in autonomous mode
+    `waiting` names what is missing."""
+    if project["autonomy"] != "supervised":
+        return None
+    mode = _wanted(conn, project, if_autonomous=True)
+    return SUPERVISED_NOTE if mode and mode.on else None
+
+
 def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
     """For the project page: the task work that is not on the server, and the pushed tasks with no pull request or with one
     that could not leave draft, each with the reason. An entry with no task id says what the setup misses."""
@@ -196,7 +219,9 @@ def waiting(conn: sqlite3.Connection, project: dict) -> list[dict]:
         return out
     if not mode.on:
         why = mode.reason
-        if mode.code in ("absent", "not_approved"):
+        if mode.code == "not_approved":
+            why = f"Missing: approved: {{by, at}} in the forge section of {config.FILE}."
+        elif mode.code == "absent":
             why = (f"Missing: a forge section in {config.FILE} with kind: github, host: github.com, the name of a token "
                    "file and approved: {by, at}.")
         return [*out, {"id": "", "title": "Pull requests are not opened yet", "text": why}]
