@@ -17,7 +17,7 @@ from moshpit.sync import sync_project
 from moshpit.template import write_template
 from tests.command_store import accept, set_command
 from tests.flow_env import GOOD_ADD, PLAN, builder, commit_in
-from tests.test_acceptance import RUNNER, S1, S2, approve_all, scenario_gates, writes_tests
+from tests.test_acceptance import RUNNER, S1, S2, approve_all, merge_tests_by_hand, scenario_gates, writes_tests
 from tests.test_policy_settings import UI
 
 WHERE = "'Commands to review' on the project home page"
@@ -97,8 +97,7 @@ def ready_to_merge(f):
         f.ok(f.post(f"/tasks/{tid}/assign"), 201)
         f.wait_task(tid, "review")
         f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"the review of {tid}")
-    gate = f.ok(f.post("/tasks/T-2/merge-request"), 201)["approval"]
-    assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["outcome"] == "merged"
+    merge_tests_by_hand(f)
     return "T-1"
 
 
@@ -195,11 +194,11 @@ def test_the_card_of_a_missing_worktree_gives_a_command_that_brings_the_task_bac
     line = re.search(r"run: git (worktree add -f \S+ \S+?)\. ", action["detail"])
     assert line, action["detail"]
     f.git(*line[1].split())
-    f.ok(f.post(f"/tasks/{tid}/retry-review"))
-    f.until(lambda: len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 2, "the review after the retry")
     before = [kind for kind, _ in ran].count("merge_check")
-    assert f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]["gate"] == "merge"
+    f.ok(f.post(f"/tasks/{tid}/retry-review"))
+    f.until(lambda: f.approvals("merge"), "the merge gate after the retry")
     assert [kind for kind, _ in ran].count("merge_check") == before + 1
+    assert len(f.get(f"/tasks/{tid}/checks").json()["reviews"]) == 1
 
 
 def test_an_open_merge_gate_stays_the_answer_when_the_worktree_goes(f, ran):
@@ -368,6 +367,7 @@ def test_no_runner_reads_a_command_from_the_repository_files():
              for name in command_reads(ast.parse(p.read_text(encoding="utf-8")))}
     assert found == {
         ("sync.py", "_as_committed"), ("sync.py", "_commands_of"),  # the offer to the operator
+        ("flow/testline.py", "_commit_line"),  # only so that an accept never writes over the file's own line
         ("db.py", "<module>"), ("db.py", "_add_columns"), ("db.py", "_old_commands"),  # migrations
         ("flow/acceptance.py", "settings"), ("flow/mobilecheck.py", "plan"),  # only whether there is one, see below
     }
@@ -404,7 +404,6 @@ def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):
     (["uv", "run", "pytest", "-q"], ["uv", "run", "pytest"]),
     (["uv", "run", "--frozen", "--extra", "test", "python", "-m", "pytest"],
      ["uv", "run", "--frozen", "--extra", "test", "python", "-m", "pytest"]),
-    (["python3", "-m", "unittest"], None),
     (["npm", "test"], None),
     (["make", "pytest"], None),
     (["echo", "pytest"], None),
@@ -414,7 +413,7 @@ def test_the_settings_of_a_check_do_not_carry_the_text(conn, repo):
     (["uv", "run", "--extra"], None),
     (["uv", "run", "--isolated", "pytest"], None),
 ], ids=["bare", "with arguments", "in a venv", "python -m", "a versioned python", "uv", "uv with options",
-        "unittest", "npm", "make", "echo", "a shell line", "a script", "uv and another program", "uv cut short",
+        "npm", "make", "echo", "a shell line", "a script", "uv and another program", "uv cut short",
         "uv with an unknown option"])
 def test_only_a_pytest_call_gives_the_acceptance_runner(argv, runner):
     want = None if runner is None else [*runner, "tests/acceptance/{item}", "-q", "--junitxml={results}"]
@@ -520,8 +519,6 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
         f.ok(f.decide(f.until(lambda: scenario_gates(f), "the scenarios gate")[0]["id"]))
         for tid in ("T-1", "T-2", "T-3"):
             f.ok(f.post(f"/tasks/{tid}/assign"), 201)
-        gate = f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == "T-3"], "the merge gate of the tests")[0]
-        f.ok(f.decide(gate["id"]))
 
         def refused_both():
             rows = f.sql("SELECT DISTINCT object_id FROM audit_event WHERE action = 'auto merge request failed'"
@@ -532,7 +529,7 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
         assert [f.task(t)["status"] for t in ("T-1", "T-2")] == ["review", "review"]
         out = f.get("/next").json()
         assert out["stalled"] == [] and out["action"]["kind"] == "setup"
-        said = "Accept it under" if offered else 'your test command "python3 check.py" is not a plain pytest command'
+        said = "Accept it under" if offered else 'your test command "python3 check.py" is not a plain pytest or unittest command'
         assert said in out["action"]["detail"]
 
         real = next_action._now
@@ -540,11 +537,17 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
         later = f.get("/next").json()
         assert later["stalled"] == [] and later["action"] == out["action"]
 
+        flow = f.c.app.state.flow
+        flow.auto_merge_request = False  # merges are asked by hand: nothing asks by itself
+        assert flow.release_command_waiting("demo") == []
+        flow.auto_merge_request = True
+
         if way_out == "switch off":
             y = f.repo / ".moshpit" / "project.yaml"
             y.write_text(y.read_text() + "acceptance: false\n")
             f.git("commit", "-qam", "no acceptance")
-            assert [t["id"] for t in f.get("/next").json()["stalled"]] == ["T-1", "T-2"]  # nothing to wait for now
+            # nothing to wait for now; the tests wait to be merged too
+            assert [t["id"] for t in f.get("/next").json()["stalled"]] == ["T-1", "T-2", "T-3"]
             f.ok(f.post("/sync"))
             f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
             return
@@ -557,7 +560,17 @@ def test_a_project_under_way_gets_one_card_and_its_tasks_wait_for_the_command(bu
             f.until(lambda: len(f.sql("SELECT 1 FROM audit_event WHERE action = 'auto merge request failed'"
                                       " AND detail LIKE '%NO_ACCEPTANCE%'")) == 4, "the sync's asking to end")
             [offer] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "test"]
+            def test_runs():
+                return len(f.sql("SELECT 1 FROM audit_event WHERE object_id = 'T-1' AND action = 'ran tests'"))
+
+            before = test_runs()
+            flow.checking[("demo", "T-1")] = "tests"  # a check of T-1 is running: it gets no second one
             f.ok(f.post("/commands/adopt", {"name": "test", "sha256": offer["sha256"]}, headers=UI))
+            f.until(lambda: "T-2" in {a["task_id"] for a in f.approvals("merge")} and not flow.background,
+                    "T-2's merge gate, and nothing more to do")
+            assert test_runs() == before and "T-1" not in {a["task_id"] for a in f.approvals("merge")}
+            del flow.checking[("demo", "T-1")]
+            assert "T-1" in flow.release_command_waiting("demo")
             f.until(lambda: {a["task_id"] for a in f.approvals("merge")} >= {"T-1", "T-2"}, "both merge gates")
             assert {f.task(t)["status"] for t in ("T-1", "T-2")} == {"review"}
             return
