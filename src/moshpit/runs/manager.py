@@ -484,6 +484,7 @@ class _Entry:
     manual: bool = False  # a person asked for this start: a stop does not refuse it
     kills: int = 0  # Kill the amps presses seen when the start was asked for: a later press refuses it
     refs: list[str] = field(default_factory=list)  # chat messages given to the worker, not answered yet
+    role_id: str | None = None  # the role the start was asked for
     dropped: bool = False  # moshpit no longer wants this run: it stops as soon as it is up
     stopped: bool = False  # a stop came while it was starting, before it was live: the start is refused
 
@@ -1212,6 +1213,8 @@ class RunManager:
                 raise RunError(409, "NO_SESSION", f"run '{run_id}' has no session to resume")
             agent_id = old["agent_id"]
             project, agent, task, role = self._load(c, project_id, agent_id, None)
+            if role["id"] == appraisal_writer.ROLE:  # one turn over untrusted text: a new review is a new run
+                raise RunError(409, "REVIEW_WRITER_RESUME", "the run of the review writer is not resumed")
             self._check_free(project_id, agent_id)
             n = db.next_id(c, project_id, "run:" + agent_id)
             said = self._to_lead(project["lead_role"] == role["id"], prompt, manual) if prompt else prompt
@@ -1424,7 +1427,7 @@ class RunManager:
         created = (row["created_at"], row["rowid"]) if row else ("", 0)
         return _Entry(pid, agent_id, run_id, prompt, lead=lead, task_created=created, kills=stops.decided(self._kills),
                       seq=self._seq, task_id=task["id"] if task else None, manual=stops.asked(),
-                      seat_key=seat_key)
+                      seat_key=seat_key, role_id=agent["role_id"])
 
     @staticmethod
     def _seat_key(c: sqlite3.Connection, agent: dict[str, Any]) -> str:
@@ -1832,6 +1835,9 @@ class RunManager:
     async def _launch_inner(self, e: _Entry) -> None:
         with self._db() as c:
             project, agent, task, role = self._load(c, e.project_id, e.agent_id, None)
+            if e.role_id == appraisal_writer.ROLE and role["id"] != e.role_id:
+                # its prompt holds what agents wrote: another role's tools must not come with it
+                raise RunError(409, "REVIEW_WRITER_ROLE_CHANGED", f"agent '{e.agent_id}' is no longer the review writer")
             e.seat_key = self._seat_key(c, agent)
             setup = resolve_setup(role, agent)
             writer = role["id"] == appraisal_writer.ROLE
