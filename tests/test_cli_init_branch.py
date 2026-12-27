@@ -9,7 +9,7 @@ from moshpit import db
 from moshpit.cli import main
 from tests.conftest import run_git
 
-REFUSAL = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
+REFUSAL = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"DETACHED = "no branch is checked out (detached HEAD); check out a branch, then try again"
 COMMIT = ("-c", "user.name=x", "-c", "user.email=x@example.com")
 
 
@@ -55,16 +55,6 @@ def test_repo_on_a_slash_branch_registers_with_it(tmp_path):
     assert _branch_row(dbp) == "release/v1"
 
 
-def test_main_wins_when_head_is_on_another_branch(tmp_path):
-    repo = _new_repo(tmp_path / "r", "main")
-    _commit(repo)
-    run_git(repo, "checkout", "-q", "-b", "master")
-    dbp = tmp_path / "c.db"
-    assert main(["init", str(repo), "--db", str(dbp)]) == 0
-    assert _branch_row(dbp) == "main"
-    assert 'main_branch: "main"' in (repo / ".moshpit" / "project.yaml").read_text()
-
-
 def test_repo_on_main_is_unchanged(repo, tmp_path):
     dbp = tmp_path / "c.db"
     assert main(["init", str(repo), "--db", str(dbp)]) == 0
@@ -78,7 +68,7 @@ def test_detached_head_is_refused_and_nothing_is_written(tmp_path, capsys):
     before, dbp = _log(repo), tmp_path / "c.db"
     assert main(["init", str(repo), "--db", str(dbp)]) == 2
     cap = capsys.readouterr()
-    assert cap.err.strip() == f"error: {REFUSAL}" and "wrote" not in cap.out
+    assert cap.err.strip() == f"error: {DETACHED}" and "wrote" not in cap.out
     assert not (repo / ".moshpit").exists() and not (repo / ".gitignore").exists() and not dbp.exists()
     assert _log(repo) == before
 

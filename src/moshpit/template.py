@@ -71,16 +71,19 @@ _BRANCH_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
 
 def init_branch(repo: Path) -> str:
     """The branch `init` records as the main branch: main when it exists, else the branch HEAD is on.
-    Raises TemplateError (before anything is written) for an unborn or detached HEAD or a name moshpit refuses."""
+    Raises TemplateError (before anything is written) for a detached or unborn HEAD, another branch than an existing
+    main, or a name moshpit refuses. The definition is committed on the checked out branch, so it has to be that one."""
     if not (repo / ".git").exists():
         raise TemplateError(f"{repo} is not a git repository")
-    if head_commit(repo) is None:
-        raise NoBranch(NO_BRANCH)
-    if git(repo, "show-ref", "--verify", "--quiet", "refs/heads/main", check=False).returncode == 0:
-        return "main"
-    r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
-    name = r.stdout.strip() if r.returncode == 0 else ""
+    name = _checked_out(repo)
     if not name:
+        raise NoBranch(DETACHED)
+    if _has_main(repo):
+        if name != "main":
+            raise NoBranch(f"main is the main branch of this repository, but {name} is checked out; "
+                           "check out main, then try again")
+        return name
+    if head_commit(repo) is None:
         raise NoBranch(NO_BRANCH)
     check_branch_name(repo, name)
     return name
@@ -88,16 +91,22 @@ def init_branch(repo: Path) -> str:
 
 def register_branch(repo: Path) -> str:
     """`init_branch` for the API and MCP, which also take a repository with no commit yet: there it is the branch HEAD
-    names, and the definition becomes its first commit. A detached HEAD is refused, also with a `main` branch: the
-    definition would be committed on no branch."""
-    r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
-    if r.returncode != 0:
-        raise NoBranch(DETACHED)
-    if head_commit(repo) is not None:
+    names, and the definition becomes its first commit."""
+    if head_commit(repo) is not None or _has_main(repo):
         return init_branch(repo)
-    name = r.stdout.strip()
+    name = _checked_out(repo)
     check_branch_name(repo, name)
     return name
+
+
+def _checked_out(repo: Path) -> str:
+    """The branch HEAD names, empty for a detached HEAD."""
+    r = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _has_main(repo: Path) -> bool:
+    return git(repo, "show-ref", "--verify", "--quiet", "refs/heads/main", check=False).returncode == 0
 
 
 def check_committed(repo: Path) -> None:
@@ -294,5 +303,6 @@ def write_template(repo: Path | str, name: str, project_id: str | None = None, c
             msg = "Add moshpit project definition"
             git(repo, *identity_args(repo), "commit", "-q", "-m", msg, "--", *ours)
         except subprocess.CalledProcessError:
+            git(repo, "reset", "-q", "--", *ours, check=False)  # the files stay, nothing of them stays staged
             raise CommitFailed(".gitignore" in ours) from None
     return pid
