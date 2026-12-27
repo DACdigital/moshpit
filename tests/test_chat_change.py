@@ -379,3 +379,25 @@ def test_an_old_clash_stays_the_same_one_when_a_move_turns_the_pair_around(conn,
     conn.execute("UPDATE task SET owns = '[\"R-2-0.py\"]' WHERE item_id = 'R-6'")
     conn.commit()
     assert card(moved("R-6", 1, milestone="M1"))["changes"]
+
+
+def _done(conn, *items):
+    for iid in items:
+        _status(conn, iid, "done")
+
+
+def test_the_items_of_finished_milestones_do_not_count_against_the_limit(conn, card):
+    for n in range(plan.MAX_ITEMS - 4):
+        conn.execute("INSERT INTO roadmap_item (project_id, id, milestone_id, title, position, spec_path)"
+                     " VALUES (?,?,'M3','x',?,'x')", ("demo", f"X-{n}", n + 2))
+    _done(conn, "R-1", "R-2")  # M1 is finished: 100 items are open
+    assert refused(card, new()).code == "BAD_CHANGE"
+    assert card(new(), cut())["changes"]
+
+
+def test_a_move_past_a_finished_milestone_ignores_its_done_tasks(conn, card):
+    """R-9 shares a file with R-1, and only the `after` of its milestone orders them. M1 is finished."""
+    conn.execute("UPDATE task SET owns = '[\"R-1-0.py\"]' WHERE item_id = 'R-9'")
+    _after(conn, "milestone", "M3", "R-1")
+    _done(conn, "R-1", "R-2")
+    assert card(moved("R-9", 1, milestone="M2"))["changes"]
