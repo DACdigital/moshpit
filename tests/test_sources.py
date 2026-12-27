@@ -288,7 +288,8 @@ def test_wizard_sources_are_fetched_before_discovery_and_injection_is_ignored(tm
         st = {s["id"]: s["status"] for s in d["sources"]}
         assert st == {"S-001": "fetched", "S-002": "failed", "S-003": "fetched"}
         with f.c.app.state.flow.conn() as c:  # typed in the wizard, sent after the fetch: the person's
-            assert f'- {PERSON_MARK} "A booking log for a rowing club."' in build_digest(c, "demo").splitlines()
+            said = f'- {PERSON_MARK} "A booking log for a rowing club." (at '
+            assert any(x.startswith(said) for x in build_digest(c, "demo").splitlines())
 
         # the fetcher ran first, with connectors, and stopped by itself
         roles = [r for r, _ in f.script.calls]

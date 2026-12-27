@@ -78,6 +78,41 @@ def test_no_sideways_scroll(browser, base_url, path, viewport):
         ctx.close()
 
 
+SEAM_BOX = """() => {
+    const top = document.querySelector('header.top')
+    const st = getComputedStyle(top, '::after')
+    if (st.display === 'none' || st.content === 'none') return { drawn: false }
+    let cb = null
+    for (let e = top; e && !cb; e = e.parentElement) {
+        const p = getComputedStyle(e)
+        if (p.position !== 'static') {
+            const b = e.getBoundingClientRect()
+            cb = { bottom: b.bottom - parseFloat(p.borderBottomWidth) }
+        }
+    }
+    if (!cb) cb = { bottom: innerHeight - scrollY }
+    const bottom = cb.bottom - parseFloat(st.bottom)
+    return { drawn: true, top: bottom - parseFloat(st.borderBottomWidth), bottom,
+             head: [top.getBoundingClientRect().top, top.getBoundingClientRect().bottom] }
+}"""
+
+
+@pytest.mark.parametrize("viewport", [PHONE, TABLET], ids=["phone", "tablet"])
+def test_seam_stays_with_the_header(browser, base_url, viewport):
+    """The header's dashed stitch is absolutely positioned; a static .top makes it resolve against the
+    initial containing block and draw mid-page when scrolled. It must stay inside the header."""
+    ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}", viewport)
+    try:
+        seam = page.evaluate(SEAM_BOX)
+        assert seam["drawn"], "the header seam is not drawn"
+        head_top, head_bottom = seam["head"]
+        assert seam["top"] >= head_top - 1 and seam["bottom"] <= head_bottom + 1, (
+            f"the seam draws outside the header: seam {seam['top']:.0f}..{seam['bottom']:.0f}px, "
+            f"header {head_top:.0f}..{head_bottom:.0f}px")
+    finally:
+        ctx.close()
+
+
 def test_approval_buttons_are_big_enough(browser, base_url):
     ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}/approvals", PHONE)
     try:
