@@ -219,3 +219,17 @@ def test_rework_that_starts_while_the_ready_call_runs_is_taken_back_after_it(app
     app.f.c.portal.call(lock.release)
     app.idle()
     assert undone(app.gh) == 1 and app.state(tid) == "pr_open"
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["switched on", "switched off"])
+def test_the_sign_is_recorded_before_the_call_that_opens_a_pull_request(p, on):  # noqa: F811
+    p.sql("UPDATE task SET merges_on_github = 0")
+    seen = []
+
+    def gh(argv, **kw):
+        if "POST" in argv:  # the create
+            seen.append(p.row()["merges_on_github"])
+        return p.gh(argv, **kw)
+
+    forge_flow.open_after_push(p.conn, p.project, "T-1", run_id="R-1", sha=p.sha, runner=gh, merges_on_github=on)
+    assert seen == [int(on)]
