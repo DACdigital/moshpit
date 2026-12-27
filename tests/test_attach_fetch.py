@@ -580,6 +580,11 @@ def test_updating_the_refs_one_by_one_has_one_time_limit(pair, tmp_path, monkeyp
     assert len(_refs(clone, "refs/remotes/origin")) < 10
 
 
+def test_with_no_time_left_the_person_is_told_that_the_time_ran_out(pair):
+    _, clone = pair
+    assert fetched_state(clone, timeout=0)["fetch_problem"] == "the fetch took more than 0 seconds"
+
+
 def test_once_the_time_is_up_no_further_ref_is_moved(pair, tmp_path, monkeypatch):
     origin, clone = pair
     for n in range(40):

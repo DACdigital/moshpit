@@ -70,7 +70,9 @@ class _Limit:
 def _run(args: list[str], env: Mapping[str, str], cwd: Path, limit: _Limit | None = None,
          data: bytes | None = None) -> str:
     """`git <args>`. `limit`: for a step under the fetch's time limit. Another step has the default time of its own."""
-    seconds = max(limit.left(), 0.001) if limit else TIMEOUT_S  # with nothing left the runner stops it at once
+    seconds = limit.left() if limit else TIMEOUT_S
+    if limit and seconds <= 0:  # no time left: nothing starts, and the person is told that the time ran out
+        raise limit.over()
     try:
         r = gitsafe.run_as_person(args, env, cwd, timeout=seconds, max_output=MAX_OUTPUT, input=data,
                                   encoding="latin-1")

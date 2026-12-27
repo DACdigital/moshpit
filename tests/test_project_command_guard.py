@@ -29,11 +29,15 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
 FIXED_PROGRAMS = {"git"}
 # The runner's own low-level starters: only the mobile check and render drivers may use one (the render driver runs
 # inside the sandbox, the mobile check driver starts two).
-RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
+RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group",
+                    # git with the caller's own options and env, and no allow list: as free as the starters above
+                    "moshpit.gitsafe.run_as_person"}
 RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "run_project", "moshpit.sandbox.run_beside"),
                            ("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("flow/mobilecheck.py", "drive", "moshpit.sandbox.run_host_group"),
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
+                           # the fetch of an existing project, with the person's own access
+                           ("flow/attach_fetch.py", "_run", "moshpit.gitsafe.run_as_person"),
                            ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
                            # the agent CLI's own `--version` and `auth status`, on the host as the run itself starts it
                            ("workers/claude.py", "cli_version_line", "moshpit.sandbox.run_host_group"),

@@ -18,6 +18,9 @@ The hardened runner, `run_mirror`, `run_remote` and `run_agent`, is the one ever
 - `agent` is the only mode that touches a repo an agent can write, and it runs inside the project-command sandbox;
   `fetch_import`, the one fetch, keeps that rule: its upload side runs in the same sandbox;
 - git older than 2.43 is refused.
+
+`run_as_person` is neither: only the fetch of an existing project uses it, with the person's own access and its own
+options.
 """
 
 import contextlib
