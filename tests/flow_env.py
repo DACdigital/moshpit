@@ -148,6 +148,9 @@ class Flow:
         return [a for a in items if gate in (None, a["gate"])]
 
     def decide(self, approval_id, outcome="approve", **kw):
+        if outcome == "approve" and "seen" not in kw:  # as the Discovery page: sign the text it shows
+            if self.get(f"/approvals/{approval_id}").json().get("payload", {}).get("phase_id") == "discovery":
+                kw["seen"] = self.get("/discovery").json()["fingerprint"]
         return self.post(f"/approvals/{approval_id}/decide", {"outcome": outcome, **kw})
 
     def task(self, tid):

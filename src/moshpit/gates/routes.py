@@ -22,6 +22,7 @@ class Decide(BaseModel):
     note: str | None = None
     answer: dict | str | list | None = None
     covers: str | None = None  # on approve, remember it as a decision covering matching gates
+    seen: dict[str, str] | None = None  # to sign Discovery: the fingerprint of the documents the person read
 
 
 def check_covers(outcome: str, covers: str | None) -> str | None:
@@ -110,7 +111,8 @@ def decide(pid: str, aid: str, body: Decide, request: Request, conn: sqlite3.Con
                 fx["decision_error"] = e.message  # already cleaned up, short, no path
 
     a = approvals.decide(conn, request.app.state.bus, pid, aid, body.outcome, decider_kind="human",
-                         decider_id=request.app.state.actor, note=body.note, answer=body.answer, effects=effects)
+                         decider_id=request.app.state.actor, note=body.note, answer=body.answer, effects=effects,
+                         seen=body.seen)
     mgr = getattr(request.app.state, "runs", None)
     stopped = None
     with contextlib.suppress(sqlite3.Error):  # the decision is made: a read that fails here must not say otherwise

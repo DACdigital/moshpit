@@ -809,9 +809,13 @@ class FlowService:
         st = discovery.state(c, p)
         mgr = self.get_mgr()
         lead = mgr.lead_runs(pid)
+        docs = {d: discovery.get_doc(c, p, d) for d in discovery.DOCS}
+        # of the text of this answer: the page sends it back when the person signs. The estimate's part is taken before
+        # the estimate is read below, so that a write between the two refuses the signature
+        seen = discovery.print_of({s["section"]: s["text"] for d in docs.values() for s in d["sections"]})
+        seen |= discovery.estimate_print(p["repo_path"])
         return {
-            "stage": st["stage"], "project_type": st["project_type"],
-            "brief": discovery.get_doc(c, p, "brief"), "architecture": discovery.get_doc(c, p, "architecture"),
+            "stage": st["stage"], "project_type": st["project_type"], **docs, "fingerprint": seen,
             "estimate": discovery.estimate_view(c, p), "challenge": discovery.read_challenge(p["repo_path"]),
             "verdict": st["verdict"], "next": self.discovery_next(c, pid), "signed": self.discovery_signed(c, pid),
             "material": discovery.list_material(p["repo_path"]),
@@ -1126,7 +1130,7 @@ class FlowService:
                     discovery.publish(self.bus, pid, "discovery", stage=discovery.state(c, self.project(c, pid))["stage"])
 
     def sign_discovery(self, c, pid: str) -> dict:
-        """Raise the phase gate 'Sign the brief and architecture'. Allowed once both documents have their required sections."""
+        """Raise the phase gate 'Sign the brief, architecture and estimate'. Allowed once both documents have their required sections."""
         p = self.project(c, pid)
         self.require_phase(p, "discovery")
         db.begin_write(c)  # a verdict and this gate cannot pass each other
