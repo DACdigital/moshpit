@@ -341,3 +341,35 @@ def test_a_brief_folder_that_cannot_be_opened_is_refused(card, repo):
     finally:
         folder.chmod(0o755)
     assert (e.status, e.code) == (422, "DISCOVERY_FILE_UNREADABLE") and str(repo) not in e.message
+
+
+@pytest.fixture(params=["shared files", "own item", "a loop"])
+def old_fault(request, conn, pid):
+    """Something the plan check refuses already, in items that the moves below leave alone."""
+    if request.param == "shared files":
+        conn.execute("UPDATE task SET owns = '[\"R-1-0.py\"]' WHERE item_id = 'R-2'")
+        conn.commit()
+    elif request.param == "own item":
+        _after(conn, "milestone", "M1", "R-1")
+    else:
+        _after(conn, "roadmap_item", "R-1", "R-2")
+        _after(conn, "roadmap_item", "R-2", "R-1")
+
+
+@pytest.mark.usefixtures("old_fault")
+@pytest.mark.parametrize("fault", ["own item", "a loop", "shared files"])
+def test_an_old_fault_does_not_let_a_new_one_through(conn, card, fault):
+    assert card(moved())["changes"]  # the old one alone does not block a move
+    if fault == "own item":
+        _after(conn, "milestone", "M3", "R-7")
+        move = moved("R-7", 1, milestone="M3")
+    elif fault == "a loop":
+        _after(conn, "milestone", "M3", "R-6")
+        _after(conn, "roadmap_item", "R-6", "R-7")
+        move = moved("R-7", 1, milestone="M3")
+    else:
+        _after(conn, "milestone", "M3", "R-6")
+        conn.execute("UPDATE task SET owns = '[\"R-6-0.py\"]' WHERE item_id = 'R-9'")
+        conn.commit()
+        move = moved("R-9", 1, milestone="M2")
+    assert refused(card, move).code == "BAD_CHANGE"
