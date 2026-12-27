@@ -170,6 +170,8 @@ def test_a_task_whose_build_started_goes_on_and_the_record_says_so(build, starte
 def test_in_supervised_mode_each_answer_of_the_person_stands(build, order):
     f = build
     planned(f, 2, autonomy="supervised")
+    # the reject starts a planner: a new writing would rightly hold the task that the approval released
+    f.script.on["planner"] = partial(_no_writing, [])
 
     for aid, decision in zip(open_gates(f), order, strict=True):
         f.ok(f.decide(aid, decision, note="Too wide"))
