@@ -139,15 +139,17 @@ export default function Shell() {
     return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
   }, [menu])
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
-  const [noting, setNoting] = useState(false)
-  const addNote = useCallback(() => setNoting(true), [])
-  const closeNote = useCallback(() => setNoting(false), [])  // stable: the dialog takes the focus again when it changes
+  const [noting, setNoting] = useState<{ pid?: string; page: string } | null>(null)  // where the dialog was opened
+  const place = useRef({ pid, page: loc.pathname })
+  place.current = { pid, page: loc.pathname }
+  const addNote = useCallback(() => setNoting(place.current), [])
+  const closeNote = useCallback(() => setNoting(null), [])  // stable: the dialog takes the focus again when it changes
   const [notesSaved, setNotesSaved] = useState(0)
   const notesChanged = useCallback(() => setNotesSaved((n) => n + 1), [])
   const notes = useAsync(api.notes, [], `${notesSaved} ${loc.pathname}`)  // counted again on every page
   const noteCount = notes.data?.items.filter((n) => !n.taken_at).length  // undefined: not read, so no number is shown
   const canNote = !!overview?.projects.length
-  const noteSaved = () => { setNoting(false); notesChanged(); setToast({ kind: 'ok', text: 'Note saved.' }) }
+  const noteSaved = () => { setNoting(null); notesChanged(); setToast({ kind: 'ok', text: 'Note saved.' }) }
   const ov = overview?.projects.find((p) => p.id === pid)
   const counted = pid
     ? [ov ?? { agents_running: detail.data?.agents.filter((a) => a.status === 'running').length ?? 0 }]
@@ -302,8 +304,8 @@ export default function Shell() {
         </div>
       </div>
       {canNote && <button className="fab" aria-label="Add note" onClick={addNote}><Icon name="pen" /></button>}
-        {noting && <NoteDialog pid={pid} page={loc.pathname} count={noteCount} onClose={closeNote} onSaved={noteSaved} />}
-        <nav className="tabbar" aria-label="Quick links">
+      {noting && <NoteDialog pid={noting.pid} page={noting.page} count={noteCount} onClose={closeNote} onSaved={noteSaved} />}
+      <nav className="tabbar" aria-label="Quick links">
         {([['', 'home', 'Home'], ['approvals', 'ticket', 'Passes'], ['inbox', 'mic', 'Inbox'], ['runs', 'activity', 'Runs']] as const).map(([to, icon, label]) => (
           <NavLink key={to} to={to ? `${base}/${to}` : base} end={!to}
             className={({ isActive }) => (navPid && (to ? isActive : loc.pathname === base) ? 'on' : '')}
