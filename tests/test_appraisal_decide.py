@@ -273,12 +273,17 @@ def remove_agent(f):
     f.ok(f.c.post(f"{f.p}/sync"))
 
 
+def retire_agent(f):
+    sql(f, "UPDATE agent SET def_status = 'retired' WHERE id = 'A-05'")
+
+
 @pytest.mark.parametrize("kind, change, code", [
     ("role_text", change_role, "ROLE_CHANGED"),
     ("agent_text", remove_agent, "AGENT_GONE"),
     ("role_text", remove_agent, "AGENT_GONE"),
     ("task_mix", remove_agent, "AGENT_GONE"),
-], ids=["another role", "gone, agent text", "gone, role text", "gone, task mix"])
+    ("task_mix", retire_agent, "AGENT_GONE"),
+], ids=["another role", "gone, agent text", "gone, role text", "gone, task mix", "retired, task mix"])
 def test_a_crew_that_changed_since_the_review_is_not_changed(build, kind, change, code):  # noqa: F811
     f = build
     aid = proposed(f, kind=kind)
