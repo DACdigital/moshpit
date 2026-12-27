@@ -759,12 +759,14 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
         if source not in BIND_SOURCES:
             raise BindRefused(f"{path}: {source} is not a known bind source")
         p = Path(path)
-        if _inside(p, closed):
-            if refuse or source == "ro":  # a tree the caller named: it asked for both, so nothing is started
-                raise BindRefused(f"{path}: a {source} bind source is inside a hidden path")
-            return False
+        # A tree the caller named: it asked for both, so nothing is started. PATH and toolchain folders in a hidden
+        # path are left out as any secret is.
+        if (refuse or source == "ro") and _inside(p, closed):
+            raise BindRefused(f"{path}: a {source} bind source is inside a hidden path")
         if not writable and _inside(p, ro_roots) and opened is None:
             return True
+        if source == "ro" and any(c.is_relative_to(p) for c in closed):  # it would be left out without a word
+            raise BindRefused(f"{path}: a {source} bind source holds a hidden path")
         fd = _open_nofollow(path) if opened is None else opened
         if fd is None:
             return False
@@ -807,6 +809,7 @@ def _build_bwrap(inner: Sequence[str], *, cwd: Path, kind: str, env: Mapping[str
             a.extend(["--symlink", os.readlink(ep), str(ep)])
         else:
             _bind_system(a, str(ep), str(ep))
+            roots.append(ep)  # bound: a hidden path inside it is masked below
     if kind == "setup" and not own_network:  # the resolver's text only: /run, where it often lives, stays hidden
         with tempfile.TemporaryFile() as text, contextlib.suppress(OSError):
             text.write(Path("/etc/resolv.conf").read_bytes())
@@ -1184,7 +1187,8 @@ def run_beside(app: Sequence[str], check: Sequence[str], launcher: Callable[[dic
 PAIR_LOG_BYTES = 16_384  # of what the two boxes print beside the replies: all that is ever held of it
 BROWSER_FOLDERS = (".cache/ms-playwright",)  # below HOME, in toolchain_ro: not for the app's box
 # moshpit's launcher of a long-lived pair. It starts two sandboxes and nothing else, and it touches no byte of them: the
-# second holds the pipes to moshpit itself, the app can write only to the log. When it ends, its process space ends.
+# second holds the pipes to moshpit itself. When it ends, its process space ends. The two boxes share one log pipe,
+# which the app can also read: the browser box must print nothing private there, and its log lines can go missing.
 _PAIR = """
 import json, subprocess, sys
 job = json.loads(sys.argv[1])
@@ -1256,6 +1260,7 @@ class Pair:
         self._logger = threading.Thread(target=self._keep_log, daemon=True)
         self._logger.start()
         os.set_blocking(self._proc.stdin.fileno(), False)  # type: ignore[union-attr]
+        os.set_blocking(self._proc.stdout.fileno(), False)  # type: ignore[union-attr]  # the box can read it back
         if self._first is None:
             self.close()
             raise BesideError("the sandboxes did not start")
@@ -1268,7 +1273,7 @@ class Pair:
 
     @property
     def log(self) -> bytes:
-        """The end of what the two boxes printed beside the replies. The project's code writes it."""
+        """The end of what the two boxes printed beside the replies. The project's code writes it, and can read it."""
         return bytes(self._tail)
 
     def _broken(self, why: str) -> BesideError:
@@ -1306,7 +1311,11 @@ class Pair:
         while (end := self._said.find(b"\n")) < 0 and len(self._said) <= max_bytes:
             if not self._ready(fd, select.POLLIN, deadline):
                 raise self._broken("no reply in time")
-            if not (chunk := os.read(fd, 65536)):
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            if not chunk:
                 raise self._broken("the sandboxes have ended")
             self._said += chunk
         if end < 0 or end > max_bytes:
@@ -1316,8 +1325,9 @@ class Pair:
         return line
 
     def close(self, *, wait: float = 10) -> bool:
-        """Kill everything in both boxes. True once it is seen to have ended; False when it has not after `wait`
-        seconds, and then close can be called again."""
+        """Kill everything in both boxes. True once it is seen to have ended; False when it has not, and then close
+        can be called again. `wait` bounds each of its two waits, not the call: the call can take about twice `wait`
+        and 2 more seconds."""
         if self.ended:
             return True
         deadline = time.monotonic() + wait
@@ -1328,7 +1338,8 @@ class Pair:
                 if time.monotonic() >= deadline:
                     return False
                 time.sleep(0.01)
-        _kill_group(self._proc.pid)
+        if self._proc.poll() is None:  # once reaped, its number may belong to another process
+            _kill_group(self._proc.pid)
         try:
             self._proc.wait(timeout=wait)
         except subprocess.TimeoutExpired:
@@ -1350,7 +1361,8 @@ def start_beside(app: Sequence[str], browser: Sequence[str], *, cwd: Path | str,
     """Start a project command and moshpit's browser in two sandboxes that stay until Pair.close, moshpit's end, or the
     end of the second one. They share only a private loopback. The app runs in `cwd` and never gets the browser folders
     of the toolchain. The browser runs in an empty folder of its own, and `cwd` and `repo` are hidden from it.
-    BesideError when they do not start."""
+    A tree of `app_ro` or `browser_ro` that is inside or holds a hidden path of its box is refused. BesideError when
+    they do not start."""
     app, browser = _argv(app), _argv(browser)
     if kind not in KINDS:
         raise ValueError(f"unknown project command kind: {kind}")
