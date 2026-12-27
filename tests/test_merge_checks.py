@@ -29,7 +29,8 @@ TABLE = {
     "not understood, one runs": (checks("running", "unknown"), False, LONG, "wait", "unreadable", ("c1-unknown",)),
     "an outcome nobody named": (checks("ok", "odd"), False, LONG, "wait", "unreadable", ("c1-odd",)),
     "no check": (checks(), False, LONG, "wait", "empty", ()),
-    "no check, set so": (checks(), True, QUIET, "go", "green", ()),
+    "no check, set so": (checks(), True, QUIET, "go", "no_checks", ()),
+    "no check, set so, suites not readable": (checks(suites=None), True, QUIET, "go", "no_checks", ()),
     "no check, set so, not long enough": (checks(), True, QUIET - 1, "wait", "settling", ()),
     "no check, set so, a suite still runs": (checks(suites=True), True, LONG, "wait", "running", ()),
     "set so, a check failed": (checks("failed"), True, LONG, "stop", "failed", ("c0-failed",)),
@@ -49,10 +50,12 @@ def test_green_has_to_last_two_minutes():
 
 def test_what_counts_as_unchanged():
     def seen(*entries, suites=False):
-        return merge_checks.snapshot(Checks(list(entries), suites))
+        return merge_checks.snapshot("a" * 40, Checks(list(entries), suites))
 
     a, b = ("lint", "ok"), ("test", "ok")
     assert seen(a, b) == seen(b, a)  # GitHub may give another order
     for other in (seen(a), seen(a, b, b), seen(a, ("test", "running")), seen(a, b, suites=True),
                   seen(a, b, suites=None)):
         assert other != seen(a, b)
+    new_commit = merge_checks.snapshot("b" * 40, Checks([a, b], False))
+    assert new_commit != seen(a, b)  # a new commit starts its own quiet time

@@ -11,13 +11,13 @@ QUIET_SECONDS = 120  # checks start one after another: green has to last this lo
 @dataclass(frozen=True)
 class Decision:
     verdict: str  # "go", "wait" or "stop"
-    why: str  # "green", "settling", "running", "empty", "unreadable" or "failed"
+    why: str  # "green", "no_checks", "settling", "running", "empty", "unreadable" or "failed"
     names: tuple[str, ...] = ()  # the checks that are the reason; they are GitHub's words
 
 
-def snapshot(checks: Checks) -> tuple:
-    """What has to stay the same for QUIET_SECONDS. The order GitHub gives does not count."""
-    return (tuple(sorted(checks.entries)), checks.suites_running)
+def snapshot(sha: str, checks: Checks) -> tuple:
+    """What has to stay the same for QUIET_SECONDS: the commit and its checks. The order GitHub gives does not count."""
+    return (sha, tuple(sorted(checks.entries)), checks.suites_running)
 
 
 def decide(checks: Checks | None, *, no_checks: bool, unchanged_for: float) -> Decision:
@@ -40,4 +40,4 @@ def decide(checks: Checks | None, *, no_checks: bool, unchanged_for: float) -> D
         return Decision("wait", "empty")
     if unchanged_for < QUIET_SECONDS:
         return Decision("wait", "settling")
-    return Decision("go", "green")
+    return Decision("go", "green" if checks.entries else "no_checks")
