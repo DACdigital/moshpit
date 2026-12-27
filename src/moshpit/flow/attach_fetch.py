@@ -55,10 +55,28 @@ def _lines(text: str) -> list[str]:
     return [line for line in text.split("\n") if line]
 
 
-def _run(argv: list[str], env: Mapping[str, str], cwd: Path, timeout: float = TIMEOUT_S) -> str:
-    r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=timeout, max_output=MAX_OUTPUT, encoding="latin-1")
+class _Limit:
+    """One time limit for the steps that wait for the remote and the one that moves the refs."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        self._end = time.monotonic() + seconds
+
+    def left(self) -> float:
+        return self._end - time.monotonic()
+
+    def over(self) -> _NoFetch:
+        return _NoFetch(f"the fetch took more than {self.seconds} seconds")
+
+
+def _run(argv: list[str], env: Mapping[str, str], cwd: Path, limit: _Limit | None = None) -> str:
+    """`limit`: for a step that waits for the remote. A local step has the default time of its own."""
+    limit_s = limit.left() if limit else TIMEOUT_S
+    if limit and limit_s <= 0:
+        raise limit.over()
+    r = sandbox.run_host_group(argv, cwd=cwd, env=env, timeout=limit_s, max_output=MAX_OUTPUT, encoding="latin-1")
     if r.limit == "timeout":
-        raise _NoFetch(f"the fetch took more than {timeout} seconds")
+        raise (limit or _Limit(TIMEOUT_S)).over()
     if r.returncode != 0:
         raise _NoFetch(_UNREACHED)
     return _text(r.stdout.encode("latin-1"))
@@ -122,14 +140,14 @@ def _tracking(repo: Path, name: str) -> dict[str, tuple[str, bool]]:
 
 
 def _refspecs(repo: Path, name: str, have: Mapping[str, tuple[str, bool]], in_scratch: list[str], url: str,
-              env: Mapping[str, str], timeout: float) -> list[str]:
+              env: Mapping[str, str], limit: _Limit) -> list[str]:
     """What to fetch. With the default refspec, every branch. With another one (a single-branch clone, say) the person
     limited the project on purpose: only the branches that have a tracking ref here, and are still on the remote. The
     project's value is only compared, never handed to git."""
     every = f"refs/heads/*:refs/remotes/{name}/*"
     if _lines(_value(repo, "config", "--get-all", f"remote.{name}.fetch")) in ([every], [f"+{every}"]):
         return [f"+{every}"]
-    listed = _run([*in_scratch, "ls-remote", "--heads", "--", url], env, Path("/"), timeout)
+    listed = _run([*in_scratch, "ls-remote", "--heads", "--", url], env, Path("/"), limit)
     offered = {line.partition("\t")[2] for line in _lines(listed)}
     prefix = f"refs/remotes/{name}/"
     return [f"+refs/heads/{ref.removeprefix(prefix)}:{ref}" for ref, (_, link) in have.items()
@@ -159,7 +177,7 @@ def _own_folder(objects: Path) -> Iterator[Path]:
 
 
 def _download(repo: Path, roots: Sequence[Path], name: str, url: str, have: Mapping[str, tuple[str, bool]],
-              timeout: float) -> dict[str, str]:
+              limit: _Limit) -> dict[str, str]:
     """Fetch the objects into the project and return ref -> commit of what the remote has. No ref of the project
     moves. The objects go to a folder of their own first, which is removed however the fetch ends."""
     env = _person_env(roots)
@@ -172,7 +190,7 @@ def _download(repo: Path, roots: Sequence[Path], name: str, url: str, have: Mapp
         _run(["git", *NO_PROGRAMS, "init", "-q", "--bare", "--template=", f"--object-format={kind}", str(scratch)],
              env, Path(tmp))
         in_scratch = ["git", f"--git-dir={scratch}", *NO_PROGRAMS, "-c", "fetch.unpackLimit=1"]  # always a pack
-        refspecs = _refspecs(repo, name, have, in_scratch, url, env, timeout)
+        refspecs = _refspecs(repo, name, have, in_scratch, url, env, limit)
         if not refspecs:
             return {}
         env["GIT_OBJECT_DIRECTORY"] = str(new_objects)
@@ -182,7 +200,7 @@ def _download(repo: Path, roots: Sequence[Path], name: str, url: str, have: Mapp
         packed = "".join(f"{sha} refs/have/{sha}\n" for sha in sorted({sha for sha, _ in have.values()}))
         write_new_under(scratch, (), "packed-refs", packed.encode())
         _run([*in_scratch, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--",
-              url, *refspecs], env, scratch, timeout)
+              url, *refspecs], env, scratch, limit)
         got = _run([*in_scratch, "for-each-ref", "--format=%(refname) %(objectname)", f"refs/remotes/{name}/"],
                    env, scratch)
         _keep_packs(objects, new_objects.name)
@@ -200,16 +218,15 @@ def _linked(git_dir: Path, ref: str) -> bool:
     return False
 
 
-def _update(repo: Path, changes: list[tuple[str, str, str]], timeout: float) -> int:
-    """Move each ref from its old commit to the new one, under one time limit for all. Returns how many did not move.
-    One transaction for all; it fails as a whole, so after a failure they go one by one."""
-    deadline = time.monotonic() + timeout
+def _update(repo: Path, changes: list[tuple[str, str, str]], limit: _Limit) -> int:
+    """Move each ref from its old commit to the new one, in what is left of the time limit. Returns how many did not
+    move. One transaction for all; it fails as a whole, so after a failure they go one by one."""
     env = gitsafe.host_env(repo)
     # --no-deref, and the old value: only this ref moves, and only if nobody else moved it meanwhile
     command = ["git", "-C", str(repo), *gitsafe.no_programs(repo), "update-ref", "--no-deref"]
 
     def moved(args: list[str], data: bytes | None = None) -> bool:
-        left = deadline - time.monotonic()
+        left = limit.left()
         return left > 0 and sandbox.run_host_group([*command, *args], cwd=Path("/"), env=env, timeout=left,
                                                    max_output=MAX_OUTPUT, input_data=data).returncode == 0
 
@@ -225,20 +242,22 @@ def _fetch(roots: Sequence[Path], timeout: float) -> None:
         raise _NoFetch("a shallow clone is not fetched")
     if _value(repo, "config", "--get", "extensions.partialclone"):
         raise _NoFetch("a partial clone is not fetched")
-    branch = _value(repo, "symbolic-ref", "--short", "-q", "HEAD")
+    # the full ref name: git's short form of a name that a tag shares is longer
+    branch = _value(repo, "symbolic-ref", "-q", "HEAD").removeprefix("refs/heads/")
     name, url = _remote(repo, branch)
     have = _tracking(repo, name)
-    got = _download(repo, roots, name, url, have, timeout)
+    limit = _Limit(timeout)
+    got = _download(repo, roots, name, url, have, limit)
     changes, refused = [], 0
     for ref, sha in got.items():
         old, link = have.get(ref, ("0" * len(sha), False))
-        if link or old == sha:  # a link (origin/HEAD) is never written: it could lead to a branch of the person
+        if old == sha:
             continue
-        if _linked(repo / ".git", ref):
+        if link or _linked(repo / ".git", ref):  # a link is never written: it could lead to a branch of the person
             refused += 1
         else:
             changes.append((ref, sha, old))
-    failed = refused + _update(repo, changes, timeout)
+    failed = refused + _update(repo, changes, limit)
     if failed:
         raise _NoFetch(f"{failed} remote {'branch' if failed == 1 else 'branches'} could not be updated here")
     upstream = _value(repo, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}") if branch else ""
@@ -248,7 +267,7 @@ def _fetch(roots: Sequence[Path], timeout: float) -> None:
 
 def fetched_state(repo: Path | str, timeout: float = TIMEOUT_S) -> dict[str, Any]:
     """`read_state` after a fetch. `fetch_problem` is None, or why the numbers can be old."""
-    named = Path(os.path.abspath(top(repo)[0]))
+    named = Path.cwd() / top(repo)[0]  # as given: cutting `..` as text could name another folder than `top` checked
     resolved = named.resolve()
     problem = None
     try:

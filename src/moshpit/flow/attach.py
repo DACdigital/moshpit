@@ -199,7 +199,7 @@ def inventory(repo: Path | str) -> list[str]:
     """The inventory of the last commit, in parts of at most PART_CHARS. The file list comes last, so that a
     repository too large for MAX_PARTS loses names of files and nothing else; the last line then says how many."""
     repo, commit = top(repo)
-    tree =_tree(repo, commit)
+    tree = _tree(repo, commit)
     lines_of = _line_counts(repo, commit)
     env: dict[str, set[str]] = {}
     manifests: list[str] = []
