@@ -7,6 +7,7 @@ the page says so. A message goes to every new lead run until it is answered or l
 
 import json
 import sqlite3
+from pathlib import Path
 
 from moshpit import audit, db
 
@@ -57,7 +58,7 @@ def older_from_person(conn: sqlite3.Connection, pid: str, shown: list[dict]) -> 
 
 # the state the lead answers from --------------------------------------------------------------
 
-def numbers(conn: sqlite3.Connection, data_dir, pid: str) -> dict:
+def numbers(conn: sqlite3.Connection, data_dir: Path, pid: str) -> dict:
     """The state of the project from moshpit's own database: the lead gets it with a message, and the page shows it
     under the answer."""
     from moshpit.flow import roadmap_view  # lazy: it imports the routes, which import this module
@@ -97,7 +98,7 @@ def waiting_projects(conn: sqlite3.Connection) -> list[str]:
                                        " AND state != 'answered' AND asks < ?", (ASKS,))]
 
 
-def answer(conn: sqlite3.Connection, data_dir, pid: str, message_id: str, text: str) -> None:
+def answer(conn: sqlite3.Connection, data_dir: Path, pid: str, message_id: str, text: str) -> None:
     """The lead's answer to one message of the person. Raises ValueError with what is wrong. The caller commits."""
     if not text.strip():
         raise ValueError("the answer is empty")

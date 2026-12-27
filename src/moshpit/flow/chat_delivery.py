@@ -2,12 +2,16 @@
 
 import asyncio
 import sqlite3
+from typing import TYPE_CHECKING
 
 from moshpit import stops
 from moshpit.digest import lead_prompt
 from moshpit.flow.lead_chat import ASKS, OPEN, numbers
 from moshpit.marks import from_person, unmark
 from moshpit.runs.manager import RunError
+
+if TYPE_CHECKING:
+    from moshpit.flow.service import FlowService
 
 BUSY_CODES = ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE", "AGENT_BUSY")
 HOW = ("The person wrote to you in the chat. Answer with moshpit_chat_answer(message_id, text): the chat shows only "
@@ -32,32 +36,32 @@ def _text(state: dict, messages: list[sqlite3.Row], intro: str = HOW) -> str:
 
 # delivery --------------------------------------------------------------------------------------
 
-def _undelivered(conn, pid: str, run_id: str | None) -> list[sqlite3.Row]:
+def _undelivered(conn: sqlite3.Connection, pid: str, run_id: str | None) -> list[sqlite3.Row]:
     """The open messages the run `run_id` does not have. None: no lead runs, so none of them is with one."""
     return conn.execute(f"SELECT id, text FROM chat_message WHERE {OPEN} AND (? IS NULL OR run_id IS NOT ?)"
                         " ORDER BY rowid", (pid, ASKS, run_id, run_id)).fetchall()
 
 
-def _claim(conn, ids: list[str], run_id: str) -> None:
+def _claim(conn: sqlite3.Connection, ids: list[str], run_id: str) -> None:
     conn.executemany("UPDATE chat_message SET state = 'with_lead', run_id = ?, asks = 0 WHERE id = ? AND state != 'answered'",
                      [(run_id, i) for i in ids])
     conn.commit()
 
 
-def _release(conn, mid: str) -> None:
+def _release(conn: sqlite3.Connection, mid: str) -> None:
     conn.execute("UPDATE chat_message SET state = 'saved', run_id = NULL WHERE id = ? AND state != 'answered'", (mid,))
     conn.commit()
 
 
-def _changed(flow, pid: str) -> None:
+def _changed(flow: "FlowService", pid: str) -> None:
     flow.bus.publish({"project_id": pid, "run_id": None, "kind": "chat"})
 
 
-def _lock(flow, pid: str) -> asyncio.Lock:
+def _lock(flow: "FlowService", pid: str) -> asyncio.Lock:
     return flow.chat_locks.setdefault(pid, asyncio.Lock())  # one delivery at a time: a message goes to one run once
 
 
-async def deliver(flow, pid: str) -> None:
+async def deliver(flow: "FlowService", pid: str) -> None:
     """Give the lead every open message it does not have. With no lead one is started, unless a stop or a pause holds
     the project: the message stays saved until a lead runs."""
     async with _lock(flow, pid):
@@ -65,7 +69,7 @@ async def deliver(flow, pid: str) -> None:
             await _deliver(flow, pid)
 
 
-async def _deliver(flow, pid: str) -> None:
+async def _deliver(flow: "FlowService", pid: str) -> None:
     mgr = flow.get_mgr()
     for _ in range(flow.max_tries):
         live = mgr.lead_runs(pid)
@@ -91,7 +95,7 @@ async def _deliver(flow, pid: str) -> None:
             await asyncio.sleep(flow.poll_s)
 
 
-async def _send_each(flow, pid: str, run: str, messages: list[sqlite3.Row], intro: str = HOW) -> None:
+async def _send_each(flow: "FlowService", pid: str, run: str, messages: list[sqlite3.Row], intro: str = HOW) -> None:
     mgr = flow.get_mgr()
     for m in messages:
         with flow.conn() as c:
@@ -107,7 +111,7 @@ async def _send_each(flow, pid: str, run: str, messages: list[sqlite3.Row], intr
             raise
 
 
-async def _start(flow, pid: str, messages: list[sqlite3.Row]) -> None:
+async def _start(flow: "FlowService", pid: str, messages: list[sqlite3.Row]) -> None:
     """A fresh lead whose first prompt is the digest and the messages."""
     mgr = flow.get_mgr()
     ids = [m["id"] for m in messages]
@@ -129,7 +133,7 @@ async def _start(flow, pid: str, messages: list[sqlite3.Row]) -> None:
                     _release(c, i)
 
 
-async def follow_up(flow, pid: str, run_id: str, remind: list[str]) -> None:
+async def follow_up(flow: "FlowService", pid: str, run_id: str, remind: list[str]) -> None:
     """After a turn of the lead: remind it of what it left unanswered, and give it what it does not have yet."""
     async with _lock(flow, pid):
         with flow.conn() as c:

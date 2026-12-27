@@ -4004,7 +4004,8 @@ class _Tools:
         with self.m._db() as c:
             lead_chat.answer(c, self.m.data_dir, self.lv.project_id, message_id, text)
             c.commit()
-        self.m.bus.publish({"project_id": self.lv.project_id, "run_id": None, "kind": "chat"})
+        if self.m.bus:
+            self.m.bus.publish({"project_id": self.lv.project_id, "run_id": None, "kind": "chat"})
         return "ok. The person sees your answer in the chat."
 
     async def approval_read(self, approval_id: str, offset: int = 0) -> str:
