@@ -5,6 +5,7 @@ import { useAsync } from '../hooks'
 import { ErrorBox, Loading, Modal, Time } from '../ui'
 import { AgentTime } from './AgentTime'
 import { PromptEditor } from './PromptEditor'
+import { WRITER } from './Reviews'
 
 const LIMITS: Record<string, string> = {
   max_turns: 'Max turns', usd_per_task: 'USD per task', gpu_hours_per_task: 'GPU hours per task',
@@ -83,7 +84,7 @@ export function AgentDetail({ pid, aid, name, onClose }: { pid: string; aid: str
         )}
         {error ? <ErrorBox error={error} what="Could not load this agent." /> : !data ? <Loading />
           : edit ? <PromptEditor key={edit} pid={pid} kind={edit} id={edit === 'role' ? data.role.id : aid} onDirty={onDirty} onSaved={reload} />
-            : <><Link to={`/p/${pid}/reviews?agent=${encodeURIComponent(aid)}`}>Reviews of this agent</Link><AgentTime pid={pid} aid={aid} /><Config a={data} onEdit={setEdit} /></>}
+            : <>{data.role.id !== WRITER && <Link to={`/p/${pid}/reviews?agent=${encodeURIComponent(aid)}`}>Reviews of this agent</Link>}<AgentTime pid={pid} aid={aid} /><Config a={data} onEdit={setEdit} /></>}
       </div>
     </Modal>
   )

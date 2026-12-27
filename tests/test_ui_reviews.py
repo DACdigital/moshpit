@@ -169,3 +169,72 @@ def test_the_review_writer_cannot_be_picked(page, server):
     options = page.get_by_label("Who").locator("option")
     options.nth(1).wait_for(state="attached")
     assert "Liner Notes" not in options.all_inner_texts()
+
+
+def make_writer(path):
+    c = db.connect(path)
+    role = dict(c.execute("SELECT * FROM role WHERE project_id = ? LIMIT 1", (DEMO_ID,)).fetchone())
+    role.update(id="appraiser", uid="writer", name="Review writer")
+    c.execute(f"INSERT INTO role ({','.join(role)}) VALUES ({','.join('?' * len(role))})", list(role.values()))
+    c.execute("UPDATE agent SET role_id = 'appraiser', stage_name = 'Liner Notes' WHERE project_id = ? AND id = 'A-05'",
+              (DEMO_ID,))
+    c.commit()
+    c.close()
+
+
+@pytest.mark.parametrize("agent", ["A-05", "A-99"], ids=["the review writer", "no such agent"])
+def test_a_link_to_nobody_to_review_starts_a_crew_review(page, server, agent):
+    url, path = server
+    make_writer(path)
+    page.goto(f"{url}/reviews?agent={agent}")
+    page.get_by_label("Who").locator("option").nth(1).wait_for(state="attached")
+    assert page.get_by_label("Who").input_value() == "crew"
+    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/appraisals")) as sent:
+        page.get_by_role("button", name="Start review").click()
+    assert sent.value.post_data_json["subject"] == "crew"
+
+
+def test_the_writers_dialog_has_no_link_to_reviews_of_it(page, server):
+    url, path = server
+    make_writer(path)
+    page.goto(f"{url}/crew")
+    page.locator(".card button.open", has_text="Liner Notes").click()
+    page.get_by_text("Extra instructions").first.wait_for()  # the dialog has its data
+    assert page.get_by_role("link", name="Reviews of this agent").count() == 0
+
+
+def test_no_review_starts_before_the_agents_are_known(page, server):
+    url, _ = server
+    page.route(f"**/v1/projects/{DEMO_ID}", lambda route: route.abort())
+    page.goto(f"{url}/reviews")
+    page.locator("text=No review yet").wait_for()
+    assert page.get_by_role("button", name="Start review").is_disabled()
+
+
+def test_the_start_error_is_gone_after_a_look_at_a_review(page, server):
+    url, path = server
+    add(path, "done", report=REPORT)
+    page.route("**/appraisals", lambda route: route.fulfill(
+        status=409, json={"error": {"code": "AGENT_BUSY", "message": "the writer is busy"}})
+        if route.request.method == "POST" else route.continue_())
+    page.goto(f"{url}/reviews")
+    page.get_by_role("button", name="Start review").click()
+    page.get_by_role("alert").filter(has_text="the writer is busy").wait_for()
+    page.locator("ul[aria-label='Reviews'] li a").first.click()
+    page.get_by_role("link", name="All reviews").click()
+    page.get_by_role("button", name="Start review").wait_for()
+    assert page.get_by_role("alert").count() == 0
+
+
+def test_the_reviewed_agent_is_marked_and_first_in_the_numbers(page, server):
+    url, path = server
+    aid = add(path, "done", "A-07", REPORT)
+    c = db.connect(path)
+    numbers = {"now": {"agents": {"A-05": FIGURES, "A-07": FIGURES}, "roles": {}}, "before": None}
+    c.execute("UPDATE appraisal SET numbers = ? WHERE id = ?", (json.dumps(numbers), aid))
+    c.commit()
+    c.close()
+    page.goto(f"{url}/reviews/{aid}")
+    rows = page.locator("table[aria-label='Numbers'] tbody tr")
+    rows.nth(1).wait_for()
+    assert "(reviewed)" in rows.nth(0).inner_text() and "(reviewed)" not in rows.nth(1).inner_text()

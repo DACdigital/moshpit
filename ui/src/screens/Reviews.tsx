@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type Mvp, type Review, type ReviewFigures, type ReviewItem, type ReviewListed, type ReviewPeriod } from '../api'
 import { useAsync } from '../hooks'
@@ -10,7 +10,7 @@ const periodName = (p: ReviewPeriod) => PERIODS.find(([v]) => v === p)?.[1] ?? p
 const STATE = { running: 'Being written', done: 'Done', too_few: 'Too few done tasks: nothing was written', failed: 'Failed' }
 const KIND = { role_text: 'Add to the role text', agent_text: 'Add to the extra instructions', model: 'Change the model', task_mix: 'Change the mix of tasks', none: 'No change' }
 const GATE = { waiting: 'waiting at gate', applied: 'applied by gate', refused: 'refused at gate', undone: 'undone, gate' }
-const WRITER = 'appraiser'
+export const WRITER = 'appraiser'
 
 type Name = (subject: string) => string
 const pct = (v: number) => `${Math.round(v * 100)}%`
@@ -100,9 +100,9 @@ function One({ pid, rid, name }: { pid: string; rid: string; name: Name }) {
               <table className="t" aria-label="Numbers">
                 <thead><tr><th>Agent</th>{NUMBERS.map(([k, label]) => <th key={k} className="num">{label}</th>)}</tr></thead>
                 <tbody>
-                  {Object.entries(d.numbers.now.agents).map(([aid, f]) => (
+                  {Object.entries(d.numbers.now.agents).sort(([a], [b]) => Number(b === d.subject) - Number(a === d.subject)).map(([aid, f]) => (
                     <tr key={aid}>
-                      <td><b>{name(aid)}</b></td>
+                      <td><b>{name(aid)}</b>{aid === d.subject && ' (reviewed)'}</td>
                       {NUMBERS.map(([k, , fmt]) => <td key={k} className="num">{figure(f, d.numbers.before?.agents[aid], k, fmt)}</td>)}
                     </tr>
                   ))}
@@ -136,13 +136,16 @@ export default function Reviews() {
   const [period, setPeriod] = useState<ReviewPeriod>('7d')
   const q = useAsync(() => api.reviews(pid!), [pid, rv], tick)
   const act = useAction()
+  useEffect(act.clear, [rv]) // eslint-disable-line react-hooks/exhaustive-deps -- a refusal is about the moment it was given
   if (!pid) return <Navigate to="/" replace />
   const agents = detail?.agents.filter((a) => a.role_id !== WRITER) ?? []
+  // a link can name what cannot be picked: the writer, or an agent that left. What the box shows is what is sent.
+  const who = agents.some((a) => a.id === subject) ? subject : 'crew'
   const name: Name = (s) => (s === 'crew' ? 'the whole crew' : detail?.agents.find((a) => a.id === s)?.stage_name ?? s)
   if (rv) return <One pid={pid} rid={rv} name={name} />
   const running = q.data?.items.find((v) => v.state === 'running')
   // a refused start reads the list again: somebody else's review may be the reason
-  const start = () => act.run(async () => { try { await api.startReview(pid, subject, period) } finally { q.reload() } })
+  const start = () => act.run(async () => { try { await api.startReview(pid, who, period) } finally { q.reload() } })
   return (
     <>
       <PageHead title="Reviews" sub="How the crew did" />
@@ -151,7 +154,7 @@ export default function Reviews() {
           <div className="row">
             <label className="row" style={{ gap: 8 }}>
               <span className="sub">Who</span>
-              <select value={subject} onChange={(e) => setSubject(e.target.value)} aria-label="Who" style={{ width: 'auto' }}>
+              <select value={who} onChange={(e) => setSubject(e.target.value)} aria-label="Who" style={{ width: 'auto' }}>
                 <option value="crew">Whole crew</option>
                 {agents.map((a) => <option key={a.id} value={a.id}>{a.stage_name}</option>)}
               </select>
@@ -162,7 +165,7 @@ export default function Reviews() {
                 {PERIODS.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
               </select>
             </label>
-            <button type="button" className="btn btn-go" disabled={!!running || act.busy || !q.data} onClick={start}>
+            <button type="button" className="btn btn-go" disabled={!!running || act.busy || !q.data || !detail} onClick={start}>
               {running ? `A review is running: ${name(running.subject)}` : 'Start review'}
             </button>
           </div>
