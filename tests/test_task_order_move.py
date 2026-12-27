@@ -7,6 +7,7 @@ import pytest
 
 from moshpit import db
 from moshpit.flow import order_move
+from moshpit.gates.errors import GateError
 
 # "add" waits for "runbook" (its item does), "hint" waits for "add" (its phase does), "page" and "index" share a file.
 PLAN = {"milestones": [
@@ -169,3 +170,14 @@ def test_a_move_waits_for_the_write_lock_before_it_reads_the_order(planned):
     other.close()
     mine.close()
     assert got == ["ORDER_CHANGED"]
+
+
+def test_a_refused_move_leaves_the_write_lock_free(planned):
+    with planned.c.app.state.flow.conn() as c:
+        path = c.execute("PRAGMA database_list").fetchone()["file"]
+    mine = db.connect(path)
+    with pytest.raises(GateError):
+        order_move.move(mine, "demo", tid(planned, "add"), tid(planned, "runbook"), version=0, both=False, reason="",
+                        actor_id="ola")
+    assert not mine.in_transaction
+    mine.close()
