@@ -580,3 +580,17 @@ def test_a_form_of_two_questions_gives_the_planner_both(build):
     release.set()
     answers = text.split("The lead's note")[0]
     assert all(part in answers for part in ("Which size?", "Answer: large", "Which colour?", "Answer: red"))
+
+
+def test_the_same_answer_with_a_note_is_a_new_one(build):
+    f = build
+    plan(f)
+    holding_planner(f).set()
+    aid = answer(f)
+    replan(f, aid)
+    f.until(lambda: replans(f), "the first replan")
+    planner_over(f)
+    override(f, "JSON", note="for the export too")
+    replan(f, aid)
+    f.until(lambda: len(replans(f)) == 2, "the second replan")
+    assert "for the export too" in replans(f)[1]
