@@ -2,6 +2,7 @@
 scope names. moshpit keeps the rest."""
 
 import copy
+from pathlib import Path
 
 import pytest
 
@@ -250,3 +251,99 @@ def test_a_replan_is_the_plan_writer_and_names_its_proposal(build):
         writer = flow.plan_writer(c, "demo")
     r.release()
     assert writer["proposal"] == r.aid and writer["agent_id"]
+
+
+def two_task_item(covers=("1", "2")):
+    """R-2 with two tasks, A on a.py and B on b.py."""
+    return {"id": "R-2", "title": "Title R-2", "spec": "1. a works.\n2. b works.",
+            "tasks": [{"title": "A", "owns": ["a.py"], "covers": covers[0]},
+                      {"title": "B", "owns": ["b.py"], "covers": covers[1]}]}
+
+
+def task_id(db, title):
+    return db[0].execute("SELECT id FROM task WHERE title = ?", (title,)).fetchone()[0]
+
+
+def set_task(db, title, **fields):
+    conn, _ = db
+    for name, value in fields.items():
+        conn.execute(f"UPDATE task SET {name} = ? WHERE title = ?", (value, title))
+    conn.commit()
+
+
+@pytest.fixture
+def running(plan_db):  # noqa: F811
+    """M1 is finished by a person's mark while its task is still open; in M2, task A of R-2 is being built."""
+    write(plan_db, roadmap(("M1", item("R-1", human_done=True)), ("M2", two_task_item(), item("R-3"))))
+    plan.mark_item_done(plan_db[0], "demo", "R-1", "measured", actor_id="po")
+    set_task(plan_db, "A", status="building")
+    set_task(plan_db, "B", status="ready")
+    return plan_db
+
+
+def replacing(db, title, iid="R-4"):
+    new = {"title": "Again", "owns": ["again.py"], "replaces": [task_id(db, title)]}
+    return item(iid, tasks=[new])
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["wide", "scoped"])
+@pytest.mark.parametrize("target, code", [("B", "TASK_ACTIVE"), ("Build R-1", "MILESTONE_CLOSED")],
+                         ids=["an item with running work", "a finished milestone"])
+def test_replaces_cannot_reach_what_the_plan_may_not_change(running, scoped, target, code):
+    scope = Scope(items=frozenset({"R-1", "R-2"}), new_in=frozenset({"M2"})) if scoped else None
+    new = replacing(running, target)
+    doc = only(("M2", new)) if scoped else roadmap(("M1", item("R-1", human_done=True)),
+                                                   ("M2", two_task_item(), item("R-3"), new))
+    refused(running, doc, code, scope)
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["wide", "scoped"])
+def test_a_running_item_sent_without_its_running_task_keeps_it(running, scoped):
+    scope = Scope(items=frozenset({"R-2"}), new_in=frozenset({"M2"})) if scoped else None
+    short = two_task_item()
+    short["tasks"] = [{**short["tasks"][1], "covers": "1-2"}]
+
+    def doc(**after):
+        new = item("R-4", owns="a.py", **after)
+        return only(("M2", short, new)) if scoped else roadmap(("M1", item("R-1", human_done=True)),
+                                                               ("M2", short, item("R-3"), new))
+    assert "R-2" in refused(running, doc(), "OWNERS_CLASH", scope)
+    write(running, doc(after=["R-2"]), scope)
+    yaml_text = Path(running[1]["repo_path"], ".moshpit/roadmap.yaml").read_text()
+    assert "title: A\n" in yaml_text
+
+
+def test_a_refused_change_to_running_work_says_how_to_send_it(running):
+    changed_spec = two_task_item()
+    changed_spec["spec"] = changed_spec["spec"].replace("\n2", " \n2")  # one trailing space
+    message = refused(running, only(("M2", changed_spec)), "TASK_ACTIVE", Scope(items=frozenset({"R-2"})))
+    assert ".moshpit/specs/R-2.md" in message and "do not leave it out" in message
+
+
+def test_the_planner_is_told_to_resend_a_running_item_unchanged(build_flow):
+    f = build_flow
+    f.c.portal.call(f.c.app.state.flow.start_planning, "demo")
+    f.until(lambda: "leave it out, it is kept" in str(f.script.calls), "the planner's prompt")
+    assert "do not leave it out" in str(f.script.calls)
+
+
+def test_the_replan_prompt_says_the_same(build):
+    r = begin(build)
+    build.until(lambda: "Replan for project" in str(build.script.calls), "the replan prompt")
+    calls = str(build.script.calls)
+    r.release()
+    assert "do not leave it out" in calls[calls.index("Replan for project"):]
+
+
+def test_two_kept_items_that_share_a_file_do_not_stop_a_plan(finished):
+    conn = finished[0]
+    conn.execute("""UPDATE task SET owns = '["R-2.py"]' WHERE item_id = 'R-3'""")
+    conn.commit()
+    write(finished, only(("M2", item("R-4"))), Scope(new_in=frozenset({"M2"})))
+
+
+def test_a_cancelled_task_of_a_kept_item_leaves_the_roadmap_file(finished):
+    set_status(finished, "R-3", "cancelled")
+    write(finished, only(("M2", item("R-4"))), Scope(new_in=frozenset({"M2"})))
+    yaml_text = Path(finished[1]["repo_path"], ".moshpit/roadmap.yaml").read_text()
+    assert "Build R-2" in yaml_text and "Build R-3" not in yaml_text
