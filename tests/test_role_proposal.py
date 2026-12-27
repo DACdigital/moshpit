@@ -11,7 +11,7 @@ from moshpit.workers.mcp import build_tools
 from tests.raised_gates import open_gate
 from tests.test_prompt_edit import api, refused  # noqa: F401
 from tests.test_prompt_proposal import as_agent, decide, denied, set_gate, status
-from tests.test_prompt_proposal_tool import answer, run_tools
+from tests.test_prompt_proposal_tool import run_tools
 from tests.test_role_edit import FILE, LEAD, ROLE, state
 from tests.waiting import until
 
@@ -30,7 +30,7 @@ def lead_tool(api):  # noqa: F811
     tool = {t.name: t for t in build_tools(run_tools(api.sdk.clients[-1]), True, "lead")}["moshpit_propose_role"]
 
     def call(**fields):
-        out = answer(tool, {"role": {**ROLE, **fields}})
+        out = api.portal.call(tool.handler, {"role": {**ROLE, **fields}})
         return out["content"][0]["text"], bool(out.get("is_error"))
     return call
 
@@ -52,8 +52,8 @@ def test_only_the_lead_has_the_tool(api):  # noqa: F811
     assert api.post("/v1/projects/demo/tasks", json={"title": "x"}).status_code == 201
     assert api.post("/v1/projects/demo/runs", json={"agent_id": "A-05", "task_id": "T-1"}).status_code == 201
     until(lambda: api.sdk.clients, "the worker client")
-    out = answer({t.name: t for t in build_tools(run_tools(api.sdk.clients[-1]), True, "lead")}["moshpit_propose_role"],
-                 {"role": ROLE})
+    tool = {t.name: t for t in build_tools(run_tools(api.sdk.clients[-1]), True, "lead")}["moshpit_propose_role"]
+    out = api.portal.call(tool.handler, {"role": ROLE})
     assert out["is_error"] and "lead" in out["content"][0]["text"]
 
 
