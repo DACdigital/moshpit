@@ -166,6 +166,7 @@ CREATE TABLE IF NOT EXISTS run (
   id TEXT NOT NULL,
   uid TEXT NOT NULL UNIQUE,
   agent_id TEXT NOT NULL,
+  task_id TEXT,  -- the task the run was started for (schema 36); NULL: a run without a task, or not known
   mode TEXT NOT NULL CHECK (mode IN ('plan','build')),
   status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','finished','failed','interrupted')),
   session_id TEXT,
@@ -586,4 +587,14 @@ CREATE TABLE IF NOT EXISTS team_finding (
   state_reason TEXT,
   merged_into TEXT,
   PRIMARY KEY (project_id, id)
+);
+
+-- Time statistics (schema 37): how each ended run split its time, as whole seconds since 1970. Only times and kinds.
+CREATE TABLE IF NOT EXISTS run_time (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  run_id TEXT NOT NULL,
+  started INTEGER NOT NULL,
+  ended INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  PRIMARY KEY (project_id, run_id, started)
 );

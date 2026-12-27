@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { api, isMissing, type AdvisorReport, type Next } from '../api'
-import { useAsync } from '../hooks'
+import { useAsync, useCardFonts } from '../hooks'
 import { Avatar, Icon } from '../lib/avatar'
 import { Md } from '../lib/md'
 import { useProject } from '../Shell'
+import { waitLine } from '../lib/waits'
+import { WaiveAcceptance } from '../lib/waive'
 import { PHASE_FUN, useStore } from '../store'
 import { Bar, Empty, ErrorBox, Guard, Loading, PageHead, PhaseBar, Time, screenPath, useAction } from '../ui'
 import { CommandsCard, ToCommands } from './Commands'
@@ -86,10 +88,13 @@ function AdvisorCard({ pid, tick }: { pid: string; tick: number }) {
 export default function ProjectHome() {
   const { pid, detail, detailError, tick } = useProject()
   const nav = useNavigate()
-  const { overview } = useStore()
+  const { overview, overviewLoading } = useStore()
+  const fonts = useCardFonts()
+  const [anyway, setAnyway] = useState<string>()  // the project whose passes the person asked for at once
   const [listed, setListed] = useState(false)  // the command cards below are on the page
   const nextQ = useAsync(() => api.next(pid!), [pid], tick)
   const appr = useAsync(() => api.waitingApprovals(pid!), [pid], tick)
+  const inbox = useAsync(() => api.inbox(pid!), [pid], tick)
   if (!pid) return <Navigate to="/" replace />
 
   // /next may not exist yet: use the overview card as a fallback.
@@ -101,10 +106,21 @@ export default function ProjectHome() {
   if (!detail) return <Loading />
   const asks = (appr.data?.items ?? []).filter(isOpenQuestion)  // answered in Open questions, one list
   const passes = (appr.data?.items ?? []).filter((a) => a.merge_retry || (a.status === 'open' && a.mode === 'human' && !isOpenQuestion(a)))
+  // one line for each way the work goes while questions wait, with the screen where they are answered
+  const held = new Map([
+    ...(inbox.data?.questions ?? []).map((a) => ({ line: waitLine(a, detail), screen: 'inbox', name: 'Inbox' })),
+    ...asks.map((a) => ({ line: waitLine(a, detail), screen: 'questions', name: 'Open questions' })),
+  ].map((h) => [`${h.screen} ${h.line}`, h]))
   const phases = next?.phases?.length ? next.phases : detail.phases.map((p) => ({ id: p.id, name: p.name, fun: PHASE_FUN[p.id], status: p.id === detail.current_phase ? 'active' : 'todo' }))
   const act = next?.action
   const quiet = act?.kind === 'wait' || act?.kind === 'idle'
   const target = act?.screen  // a card shown on this screen has no button to it
+  // Not `nextQ.loading`: it is true again on each reload after a failure, which would take the passes away.
+  const nextLate = !nextQ.data && !nextQ.error
+  const inboxLate = !inbox.data && !inbox.error  // it brings the lines on whether the work waits for an answer
+  // The header and the blocks above grow with these answers, and a card's text changes height with its web fonts:
+  // a button shown before them would move under a click. Only the passes wait.
+  const frameLate = anyway !== pid && (nextLate || inboxLate || overviewLoading || !fonts)
 
   return (
     <>
@@ -119,13 +135,14 @@ export default function ProjectHome() {
       <div style={{ height: 14 }} />
 
       {detail.lfs_note && <div className="note" role="note" style={{ marginBottom: 14 }}>{detail.lfs_note}</div>}
+      {next?.pr_note && !detail.lfs_note && <div className="note" role="note" style={{ marginBottom: 14 }}>{next.pr_note}</div>}
       {detail.remote_token && (
         <section className="card" aria-label="Token in a remote address" style={{ marginBottom: 14 }}>
           <div className="eyebrow"><Icon name="alert" />A git remote address seems to hold a token or password</div>
           <p className="detail">Agents of this project can read it. Look in <code>.git/config</code> for an address with a name or password before the <code>@</code>. Replace it with one without (for a remote: <code>git remote set-url</code>, with <code>--push</code> for a push address), use an SSH key or a credential helper, and revoke the token.</p>
         </section>
       )}
-      {nextQ.loading && !next && <Loading />}
+      {nextLate && <Loading />}
       {nextQ.error && !next && !isMissing(nextQ.error) && <ErrorBox error={nextQ.error} what="Could not load your move." />}
       {act && (
         <section className={`card hi move ${quiet ? 'quiet' : ''}`} aria-label="Your move">
@@ -139,8 +156,14 @@ export default function ProjectHome() {
           <ToCommands detail={act.detail} listed={listed} />
         </section>
       )}
+      {[...held].map(([key, h]) => h.line && (
+        <p key={key} className="note" role="note">{h.line} <Link to={`/p/${pid}/${h.screen}`}>{h.name}</Link></p>
+      ))}
       {act?.kind === 'human_done' && act.item && <MarkDone pid={pid!} item={act.item} onDone={nextQ.reload} />}
       {act?.kind === 'stuck' && act.retry_task && <RetryReview pid={pid!} task={act.retry_task} onDone={nextQ.reload} />}
+      {act?.kind === 'stuck' && act.replan && <Replan pid={pid!} onDone={nextQ.reload} />}
+      {act?.retry_item && <RetryScenarios pid={pid!} item={act.retry_item} onDone={nextQ.reload} />}
+      {act?.waive_item && <WaiveAcceptance key={act.waive_item} pid={pid!} item={act.waive_item} onDone={nextQ.reload} />}
       {next?.stalled && next.stalled.length > 0 && (
         <section className="card" aria-label="Stalled" style={{ marginTop: 14 }}>
           <div className="eyebrow"><Icon name="alert" />Stalled: no change for over 15 min, no agent working</div>
@@ -153,6 +176,7 @@ export default function ProjectHome() {
           <Link to={`/p/${pid}/audit`} className="btn btn-line btn-sm">Open the log<Icon name="chevron" /></Link>
         </section>
       )}
+      {next?.github_main && <GithubMain pid={pid!} main={next.github_main} onDone={nextQ.reload} />}
       {next?.not_pushed && next.not_pushed.length > 0 && (
         <section className="card" aria-label="Not pushed" style={{ marginTop: 14 }}>
           <div className="eyebrow"><Icon name="alert" />Task work that did not reach the server</div>
@@ -164,11 +188,21 @@ export default function ProjectHome() {
           </div>
         </section>
       )}
-      {!act && !nextQ.loading && (
+      {!act && !nextLate && (
         <Empty icon="disc" title="No next step yet" action={<Link to={`/p/${pid}/discovery`} className="btn btn-go">Open Discovery</Link>}>
           The next step for this project shows here as one big button once the backend can tell it. Start with Discovery.
         </Empty>
       )}
+
+      {(appr.error || passes.length > 0 || asks.length > 0) && <>
+        <h2 className="sec">Backstage passes waiting <small>{passes.length}</small></h2>
+        {frameLate && <p><button className="btn btn-line" onClick={() => setAnyway(pid)}>Show approvals now</button></p>}
+        <Guard loading={frameLate} error={appr.error} what="passes">
+          {asks.length > 0 && <p className="note"><Link to={`/p/${pid}/questions`}>{asks.length} agent {asks.length === 1 ? 'question waits' : 'questions wait'} for your answer in Open questions</Link></p>}
+          <div className="stack">{passes.slice(0, 4).map((a) => <PassCard key={a.id} a={a} d={detail} pid={pid} onDone={appr.reload} />)}
+            {passes.length > 4 && <Link to={`/p/${pid}/approvals`} className="btn btn-line">All {passes.length} passes</Link>}</div>
+        </Guard>
+      </>}
 
       <CommandsCard pid={pid} tick={tick} onListed={setListed} />
 
@@ -179,15 +213,6 @@ export default function ProjectHome() {
       <DispatchCard pid={pid} tick={tick} />
 
       <AdvisorCard pid={pid} tick={tick} />
-
-      <h2 className="sec">Backstage passes waiting <small>{passes.length}</small></h2>
-      <Guard loading={appr.loading} error={appr.error} what="passes">
-        {asks.length > 0 && <p className="note"><Link to={`/p/${pid}/questions`}>{asks.length} agent {asks.length === 1 ? 'question waits' : 'questions wait'} for your answer in Open questions</Link></p>}
-        {passes.length === 0
-          ? <div className="note">No passes waiting for you. When an agent needs a decision it shows up here and in Approvals.</div>
-          : <div className="stack">{passes.slice(0, 4).map((a) => <PassCard key={a.id} a={a} d={detail} pid={pid} onDone={appr.reload} />)}
-              {passes.length > 4 && <Link to={`/p/${pid}/approvals`} className="btn btn-line">All {passes.length} passes</Link>}</div>}
-      </Guard>
     </>
   )
 }
@@ -206,6 +231,63 @@ function RetryReview({ pid, task, onDone }: { pid: string; task: string; onDone:
     <section className="card" aria-label={`Retry the review of ${task}`} style={{ marginTop: 14 }}>
       {err && <p className="detail">{err}</p>}
       <button className="btn btn-go" disabled={busy} onClick={go}>Retry review<Icon name="refresh" /></button>
+    </section>
+  )
+}
+
+function RetryScenarios({ pid, item, onDone }: { pid: string; item: string; onDone: () => void }) {
+  const run = useAction()
+  return (
+    <section className="card" aria-label={`Write the scenarios of ${item}`} style={{ marginTop: 14 }}>
+      {run.error && <ErrorBox error={run.error} />}
+      <button className="btn btn-go" disabled={run.busy} onClick={() => run.run(async () => { await api.retryScenarios(pid, item); onDone() })}>Try again<Icon name="refresh" /></button>
+    </section>
+  )
+}
+
+function Replan({ pid, onDone }: { pid: string; onDone: () => void }) {
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setErr(null)
+    try { await api.planningStart(pid); onDone() } catch (e) { setErr(String((e as Error).message || e)) }
+    setBusy(false)
+  }
+  return (
+    <section className="card" aria-label="Start planning again" style={{ marginTop: 14 }}>
+      {err && <p className="detail">{err}</p>}
+      <button className="btn btn-go" disabled={busy} onClick={go}>Start planning<Icon name="map" /></button>
+    </section>
+  )
+}
+
+function notOnGithub({ ahead, looked }: NonNullable<Next['github_main']>): string {
+  if (ahead === null) return looked ? 'moshpit could not count the commits that are not on GitHub.' : "moshpit has not seen GitHub's main yet."
+  if (ahead === 0) return "The project's main has no commits that are not on GitHub."
+  return `The project's main has ${ahead} ${ahead === 1 ? 'commit that is' : 'commits that are'} not on GitHub.`
+}
+
+const HERE = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)  // the server takes the look only from there
+
+/** How far the project's main is ahead of GitHub's, and a look at GitHub's main now. */
+function GithubMain({ pid, main, onDone }: { pid: string; main: NonNullable<Next['github_main']>; onDone: () => void }) {
+  const [said, setSaid] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setSaid(null)
+    try {
+      const r = await api.lookAtGithub(pid)
+      setSaid(r.text || (r.outcome === 'taken' ? 'The project has what is new on GitHub.' : 'Nothing new on GitHub.'))
+      onDone()
+    } catch (e) { setSaid(String((e as Error).message || e)) }
+    setBusy(false)
+  }
+  return (
+    <section className="card" aria-label="GitHub's main" style={{ marginTop: 14 }}>
+      <p className="detail">{notOnGithub(main)}</p>
+      {said && <p className="detail" role="status">{said}</p>}
+      <button className="btn btn-line btn-sm" disabled={busy || !HERE} onClick={go}>Look at GitHub now<Icon name="refresh" /></button>
+      {!HERE && <p className="detail">Only on the computer that runs moshpit</p>}
     </section>
   )
 }

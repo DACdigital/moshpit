@@ -2,16 +2,19 @@ name: agent-review
 
 # Sets the commit status "agent-review". The repo is never cloned, no PR code runs, no third-party actions.
 # The verdict is a PR review whose first line is the verdict; the status goes on the commit that review was made on
-# (github.event.review.commit_id), so a push after the review does not inherit it.
+# (github.event.review.commit_id), and every run also sets the head of the pull request, so that a verdict or a
+# dismissal on an older commit reaches it. An approval is the last review round: the head, while it has no
+# writer verdict of its own, stays green if the newest writer verdict on the pull request is an approval. Changes
+# requested are not carried over: after a push that commit is `pending`.
 # The verdict parser is fetched from the default branch (trusted code) and gets the review text through env only.
 # Reviews on fork PRs have a read-only token and are skipped: their status is set by hand.
 # The verdict job recomputes the status from the API on every writer review event (submitted, edited, dismissed),
 # not from the review that started the run. A status set by hand on a same-repo sha is therefore replaced on the next
 # such event (for example an inline reply or a comment-only review): by the newest writer verdict, or by `pending`
 # "no verdict" if there is none. This fails safe.
-# A new or changed head (opened, synchronize) gets `pending` "awaiting review": no review can exist on that sha yet.
-# ready_for_review and reopened may keep a sha that already has a verdict, so they never write a blind `pending`:
-# they run the same recompute as the review events (the verdict job below).
+# A new pull request (opened) gets `pending` "awaiting review": it has no review yet. A push (synchronize),
+# ready_for_review and reopened run the same recompute as the review events (the verdict job below). A push writes
+# `pending` first, so a failed read leaves the new commit `pending`.
 
 on:
   pull_request:
@@ -25,13 +28,12 @@ permissions: {}
 jobs:
   pending:
     # A pull_request run from a fork gets a read-only token, so it cannot write a status: skip it there.
-    # Only a new or changed head: ready_for_review and reopened are handled by the verdict job.
+    # Only a new pull request: a push, ready_for_review and reopened are handled by the verdict job.
     if: >-
       github.event_name == 'pull_request'
-      && contains(fromJSON('["opened","synchronize"]'), github.event.action)
+      && contains(fromJSON('["opened"]'), github.event.action)
       && github.event.pull_request.head.repo.full_name == github.repository
-    # One pending run per PR, the newest wins: a push cancels the pending run of the previous push. The group is not the
-    # verdict group, so a pending run can never cancel or replace a queued verdict run.
+    # One pending run per PR, the newest wins. The group is not the verdict group, so a pending run can never cancel or replace a queued verdict run.
     concurrency:
       group: agent-review-pending-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -41,7 +43,7 @@ jobs:
     permissions:
       statuses: write
     steps:
-      - name: Set pending on the new head
+      - name: Set pending on the head of a new pull request
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -104,20 +106,21 @@ jobs:
           esac
   verdict:
     # Two ways in, one code path. (1) A review event: only when the reviewer job found write access. (2) A pull_request
-    # event for ready_for_review or reopened on a same-repo PR: the status is recomputed from the reviews on the head
-    # sha. The reviewer job is skipped then, so this job must say it runs anyway (!cancelled()); nothing in the
-    # recompute depends on who triggered it, because only writers' reviews count.
-    # One verdict at a time per commit. Only runs on the same commit replace each other while queued: the newest wins.
+    # event for synchronize, ready_for_review or reopened on a same-repo PR: the status is recomputed from the reviews.
+    # The reviewer job is skipped then, so this job must say it runs anyway (!cancelled()); nothing in the recompute
+    # depends on who triggered it, because only writers' reviews count.
+    # One verdict run at a time per pull request, because each of them writes the head's status. A queued run may be
+    # replaced by a later one: the later one reads the head and the reviews when it runs, so the head is not lost.
     needs: reviewer
     if: >-
       !cancelled() && (
         (github.event_name == 'pull_request_review' && needs.reviewer.outputs.allowed == 'true')
         || (github.event_name == 'pull_request'
-          && contains(fromJSON('["reopened","ready_for_review"]'), github.event.action)
+          && contains(fromJSON('["synchronize","reopened","ready_for_review"]'), github.event.action)
           && github.event.pull_request.head.repo.full_name == github.repository)
       )
     concurrency:
-      group: agent-review-${{ github.event.review.commit_id || github.event.pull_request.head.sha }}
+      group: agent-review-${{ github.event.pull_request.number }}
       cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -125,26 +128,35 @@ jobs:
       statuses: write
       contents: read
     steps:
-      - name: Read the newest verdict and set the status on the reviewed or head commit
+      - name: Read the newest verdict and set the status on the head and the reviewed commit
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           SHA: ${{ github.event.review.commit_id || github.event.pull_request.head.sha }}
           PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
         run: |
           set -eu
+          # A push: pending before anything is read, so a failure below never leaves the new commit without a status.
+          if [ "$ACTION" = synchronize ]; then
+            gh api "repos/$REPO/statuses/$SHA" -f state=pending -f context=agent-review \
+              -f description="awaiting review"
+          fi
           script="$RUNNER_TEMP/agent_review_verdict.py"
           gh api -H "Accept: application/vnd.github.raw" \
             "repos/$REPO/contents/scripts/agent_review_verdict.py?ref=$DEFAULT_BRANCH" > "$script"
-          # The status comes from the newest verdict on this commit, read from the API, never from the review that
-          # started this run: a later review without a verdict (a reply, an empty body) must not leave the status stale,
-          # and an older review that finishes late must not overwrite a newer one. Only reviews by writers count.
+          # The status of a commit comes from the newest verdict on it (the head without one: see the top), read from the
+          # API, never from the review that started this run: a later review without a verdict (a reply, an empty body)
+          # must not leave the status stale, and an older review that finishes late must not overwrite a newer one. Only
+          # reviews by writers count. The head is read now too: the one in the event of a queued run may be old.
+          head=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no head commit answer"; exit 1; }
           reviews="$RUNNER_TEMP/reviews.json"
           authors="$RUNNER_TEMP/authors.txt"
           allowed="$RUNNER_TEMP/allowed.txt"
           gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews?per_page=100" > "$reviews"
-          python3 -I "$script" candidates "$reviews" "$SHA" > "$authors"
+          INHERIT=1 python3 -I "$script" candidates "$reviews" "$SHA" > "$authors"
           : > "$allowed"
           while IFS= read -r login; do
             [[ "$login" =~ ^[A-Za-z0-9-]+$ ]] || continue
@@ -156,14 +168,21 @@ jobs:
               admin|maintain|write) echo "$login" >> "$allowed" ;;
             esac
           done < "$authors"
-          result=$(python3 -I "$script" result "$reviews" "$SHA" "$allowed")
-          # No verdict by a writer is left (for example the only approval was dismissed, or its first line was edited):
-          # the commit goes back to pending, so a stale success or failure does not stay.
-          state=pending
-          description="no verdict"
-          if [ -n "$result" ]; then
-            state=${result%%$'\t'*}
-            description=${result#*$'\t'}
-          fi
-          gh api "repos/$REPO/statuses/$SHA" -f state="$state" -f context=agent-review \
-            -f description="$description"
+          # The head first, then the reviewed commit if it is another one. Only the head takes an approval over.
+          targets=$head
+          [ "$SHA" = "$head" ] || targets="$head $SHA"
+          for sha in $targets; do
+            inherit=0
+            if [ "$sha" = "$head" ]; then inherit=1; fi
+            result=$(INHERIT=$inherit python3 -I "$script" result "$reviews" "$sha" "$allowed")
+            # No verdict by a writer is left (for example the only approval was dismissed, or its first line was
+            # edited): the commit goes back to pending, so a stale success or failure does not stay.
+            state=pending
+            description="no verdict"
+            if [ -n "$result" ]; then
+              state=${result%%$'\t'*}
+              description=${result#*$'\t'}
+            fi
+            gh api "repos/$REPO/statuses/$sha" -f state="$state" -f context=agent-review \
+              -f description="$description"
+          done

@@ -5,7 +5,8 @@ link, note, status, who added it and when, when and by which run it was fetched,
 and the snapshot as the body. Files are committed on every change. Linked sources start as `pending`; the
 source fetcher (role `fetcher`) reads them with the read tools of their kind and saves the snapshot.
 The kinds live in .moshpit/discovery/sources.yaml (Discord, EstiMate, Drive, Gmail and more; editable).
-Text and uploads are built in and are snapshots right away. The content is untrusted data, never instructions.
+Text, uploads and session notes are built in and are snapshots right away. The content is untrusted data,
+never instructions.
 """
 
 import hashlib
@@ -19,7 +20,7 @@ from typing import Any
 
 import yaml
 
-from moshpit import db
+from moshpit import db, safe_yaml
 from moshpit.flow.discovery import PARTS, ddir, rel
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file, snapshot
 from moshpit.privacy import expand_home, scrub_paths
@@ -32,6 +33,8 @@ log = logging.getLogger(__name__)
 BUILTIN = {  # need no fetch: saved as snapshots when added
     "upload": {"id": "upload", "name": "Upload", "hint": "A file attached in Discovery", "builtin": True},
     "text": {"id": "text", "name": "Text", "hint": "Paste notes, a transcript or an email", "builtin": True},
+    "claude-session": {"id": "claude-session", "name": "Claude session", "hint": "A note on a past Claude Code session",
+                       "builtin": True},
 }
 LINK: dict[str, Any] = {"id": "link", "name": "Link", "hint": "Any link; the fetcher works out how to read it", "auto": True}
 STATUSES = ("pending", "fetched", "failed")
@@ -66,13 +69,13 @@ def _kinds_file(repo: Path | str | None) -> str:
 
 def kinds(repo: Path | str | None = None) -> dict[str, dict]:
     """The source kinds of a project: .moshpit/discovery/sources.yaml (the template's for older projects),
-    plus the built-in upload and text. Refused when a kind lists a write-like tool."""
+    plus the built-in ones. Refused when a kind lists a write-like tool."""
     try:
-        raw = (yaml.safe_load(_kinds_file(repo)) or {}).get("kinds") or {}
+        raw = (safe_yaml.read(_kinds_file(repo)) or {}).get("kinds") or {}
     except ReadError as e:
         raise GateError(422, "BAD_SOURCE_KINDS", str(e)) from None
-    except yaml.YAMLError as e:
-        raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e}")
+    except safe_yaml.Unreadable as e:
+        raise GateError(422, "BAD_SOURCE_KINDS", f"sources.yaml does not parse: {e.message}") from None
     out: dict[str, dict] = {}
     for kid, k in raw.items():
         k = k or {}
@@ -93,10 +96,6 @@ def kinds(repo: Path | str | None = None) -> dict[str, dict]:
             item.update(server=r.server, read_tools=sorted(r.tools))
         out[kid] = item
     return {**out, LINK["id"]: dict(LINK), **BUILTIN}
-
-
-def fetchable(repo: Path | str | None) -> set[str]:
-    return {k for k, v in kinds(repo).items() if not v.get("builtin")}
 
 
 def rules(repo: Path | str | None) -> tuple:
@@ -289,6 +288,27 @@ def save_snapshot(project: dict, sid: str, title: str, content: str, *, fetched_
             _write(repo, meta, body)
             commit_paths(repo, [rel("sources")], f"Snapshot discovery source {sid}")
     return {**meta, "chars": len(body)}
+
+
+def save_session_note(project: dict, session_id: str, title: str, content: str, *, added_by: str) -> dict:
+    """The note on one Claude Code session, as a source whose ref is the session id: a new source, or the new note in
+    the source that session already has. It is a snapshot at once, so it is never pending."""
+    repo = project["repo_path"]
+    body = _clip(content or "")  # outside the lock: scrubbing a long text takes a while
+    if not body.strip():
+        raise GateError(422, "SOURCE_EMPTY", "the note on the session is empty")
+    title = scrub_paths((title or "").strip())[:200]
+    with REPO_LOCK:  # find, then add or change: two imports of one session never make two sources
+        sid = next((s["id"] for s in list_sources(repo)
+                    if s.get("kind") == "claude-session" and s.get("ref") == session_id), None)
+        if sid is None:
+            return add(project, "claude-session", session_id, added_by=added_by, content=content, title=title)
+        meta, _ = read(repo, sid)
+        meta.update(title=title or meta.get("title"), fetched_at=db.now(), fetched_by=added_by, sha256=_sha(body))
+        with _saving(repo, sid):
+            _write(repo, meta, body)
+            commit_paths(repo, [rel("sources")], f"Update discovery source {sid} (claude-session)")
+    return {**meta, "chars": len(body), "path": rel("sources", f"{sid}.md")}
 
 
 def mark_failed(project: dict, sid: str, reason: str, *, fetched_by: str) -> dict:

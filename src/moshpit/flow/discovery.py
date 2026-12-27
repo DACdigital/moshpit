@@ -133,19 +133,25 @@ def settings(repo: Path | str) -> DiscoveryDef:
         return DiscoveryDef()
 
 
+def _row(conn: sqlite3.Connection, project: dict) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM discovery WHERE project_id = ?", (project["id"],)).fetchone()
+
+
 def ensure_row(conn: sqlite3.Connection, project: dict) -> None:
-    # Read first: an INSERT, even an ignored one, opens a write transaction that holds the database lock until
-    # the connection commits or closes. GET requests call this.
-    if conn.execute("SELECT 1 FROM discovery WHERE project_id = ?", (project["id"],)).fetchone():
+    """For a writer only: an INSERT, even an ignored one, holds the database lock until commit or close."""
+    if _row(conn, project):
         return
     conn.execute("INSERT OR IGNORE INTO discovery (project_id, project_type, updated_at) VALUES (?,?,?)",
                  (project["id"], dump_stored(settings(project["repo_path"]).type), db.now()))
 
 
 def state(conn: sqlite3.Connection, project: dict) -> dict:
-    ensure_row(conn, project)
-    r = conn.execute("SELECT * FROM discovery WHERE project_id = ?", (project["id"],)).fetchone()
-    d = dict(r)
+    """Reads only. A project without a row (an older database) reads as one where Discovery has not started."""
+    r = _row(conn, project)
+    d = dict(r) if r else {
+        "project_id": project["id"], "stage": "not_started", "verdict": None, "updated_at": None,
+        "project_type": dump_stored(settings(project["repo_path"]).type), "ba_ready": 0, "architect_ready": 0,
+        "ba_challenged": 0, "architect_challenged": 0, "lead_silent": 0}
     d["project_type"] = parse_stored(d["project_type"])
     d["verdict"] = json.loads(d["verdict"]) if d["verdict"] else None
     for k in ("ba_ready", "architect_ready", "ba_challenged", "architect_challenged", "lead_silent"):
@@ -155,6 +161,7 @@ def state(conn: sqlite3.Connection, project: dict) -> dict:
 
 def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> None:
     ensure_row(conn, project)
+    shown = "stage" in fields or "lead_silent" in fields  # the page shows both
     if "stage" in fields or "verdict" in fields:  # a new stage or a verdict ends "the lead did not answer"
         fields.setdefault("lead_silent", False)
     if "verdict" in fields and fields["verdict"] is not None:
@@ -166,7 +173,7 @@ def set_state(conn: sqlite3.Connection, project: dict, bus=None, **fields) -> No
     cols = ", ".join(f"{k} = ?" for k in fields)
     conn.execute(f"UPDATE discovery SET {cols} WHERE project_id = ?", (*fields.values(), project["id"]))
     conn.commit()
-    if "stage" in fields or fields.get("lead_silent"):
+    if shown:
         publish(bus, project["id"], "discovery", stage=state(conn, project)["stage"])
 
 
@@ -283,7 +290,10 @@ def read_estimate(repo: Path | str) -> dict | None:
         text = read_text_safe(f)
     except ReadError as e:
         raise GateError(422, "ESTIMATE_UNREADABLE", str(e)) from None
-    data = yaml.safe_load(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise GateError(422, "ESTIMATE_UNREADABLE", "estimate.yaml is not valid YAML") from None
     return data if isinstance(data, dict) and isinstance(data.get("epics"), list) else None
 
 
@@ -722,29 +732,36 @@ def read_bank(repo: Path | str | None = None) -> list[dict]:
     return (yaml.safe_load(text) or {}).get("types", [])
 
 
-def project_types(repo: Path | str | None = None) -> list[dict]:
-    return [{"id": t["id"], "name": t["name"], "description": t["description"]} for t in read_bank(repo)]
-
-
-def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
-    """The question groups of one role for the project's types, as prompt text. Several types give the union:
-    a group of the same name is merged, and a question that two types share is asked once."""
+def _role_groups(repo: Path | str | None, ptypes: list[str] | str, role: str) -> tuple[list[dict], dict[str, list[str]]]:
+    """The project's types in its bank, and one role's question groups in them. Several types give the union:
+    a group of the same name is merged, and a question that two types share is in it once."""
     bank = read_bank(repo)
     ids = as_list(ptypes) if ptypes else list(DEFAULT_TYPES)
     found = [t for i in ids if (t := next((x for x in bank if x["id"] == i), None))]
     if not found:
         found = [t for t in bank if t["id"] == "generic"][:1]
-    if not found:
-        return ""
     groups: dict[str, list[str]] = {}
     for t in found:
         for g in t.get(role, []):
             seen = groups.setdefault(g["group"], [])
             seen.extend(q for q in g["questions"] if q not in seen)
+    return found, groups
+
+
+def group_names(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
+    """What one role covers, in the words of the project's bank; "" when the bank gives it no group."""
+    return ", ".join(" ".join(str(n).split())[:40] for n in _role_groups(repo, ptypes, role)[1])
+
+
+def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
+    """The question groups of one role for the project's types, as prompt text."""
+    found, groups = _role_groups(repo, ptypes, role)
+    if not found:
+        return ""
     if len(found) == 1:
         head = f"Question bank for project type '{found[0]['id']}' ({found[0]['name']}), your groups:"
     else:
         names = ", ".join(f"'{t['id']}'" for t in found)
         head = f"Question bank for project types {names} (the questions of every type, none twice), your groups:"
-    note = "Put the questions you need in one moshpit_ask_batch call. Do not write them in the chat."
+    note = "Put the questions you need in one moshpit_ask_batch call, each with its kind. Do not write them in the chat."
     return "\n".join([head, *(f"- {name}: " + " ".join(qs) for name, qs in groups.items()), note])

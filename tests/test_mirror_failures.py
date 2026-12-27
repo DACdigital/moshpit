@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from moshpit import gitsafe, mirror, mirror_remote
+from tests.open_files import nothing_new_left_open
 
 PID = "toy"
 MAIN = "main"
@@ -107,13 +108,12 @@ def test_the_bodys_own_error_passes_through(entry, data):
 def test_a_second_open_in_the_same_thread_is_refused_not_a_hang(entry, data, tmp_path):
     alias = tmp_path / "alias"
     alias.symlink_to(data)  # the same lock file by another spelling
-    open_files = len(os.listdir("/proc/self/fd"))
-    for again in (data, alias):
-        with mirror.locks(data, PID):
-            with pytest.raises(mirror.MirrorUnavailable) as e:
-                _enter(mirror.locks(again, PID) if entry == "locks" else mirror.opened(again, PID, MAIN))
-            _fixed(e.value, tmp_path, "nested")
-    assert len(os.listdir("/proc/self/fd")) == open_files  # a refused open closes what it opened
+    with nothing_new_left_open():  # a refused open closes what it opened
+        for again in (data, alias):
+            with mirror.locks(data, PID):
+                with pytest.raises(mirror.MirrorUnavailable) as e:
+                    _enter(mirror.locks(again, PID) if entry == "locks" else mirror.opened(again, PID, MAIN))
+                _fixed(e.value, tmp_path, "nested")
     with mirror.opened(data, PID, MAIN):  # nothing is left marked as open
         pass
 

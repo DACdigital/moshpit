@@ -4,8 +4,6 @@ Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and i
 
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -14,7 +12,7 @@ from moshpit import db
 from moshpit.events import EventBus, append_run_event
 from moshpit.gates import approvals, questions
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 LONG_NAME = "Wolfgang Amadeus Mozartsson-Featherstonehaugh"
@@ -35,8 +33,6 @@ HEADERS = [
 def base_url(tmp_path_factory):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     tmp = tmp_path_factory.mktemp("header")
@@ -57,16 +53,8 @@ def base_url(tmp_path_factory):
     approvals.raise_gate(conn, EventBus(), DEMO_ID, "question", "Which payment provider?", agent_id=agent,
                          payload={"question": "Which payment provider?", "role": "analyst"})
     conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    with serve(create_app(path, ui_dist=DIST)) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")

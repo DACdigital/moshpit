@@ -31,6 +31,10 @@ def _title(point: str, action: dict, action_str: str | None) -> str:
         return "Approve the spec (plan)"
     if point == "risky":
         title = f"Allow {action_str or 'a tool call'}"
+        if rule := action.get("asked_by"):  # it is the accepted test command: say why it is asked all the same
+            room = 200 - len(title) - len(" (asked by )")  # the rule is cut, never the command
+            if room > 3:
+                return f"{title} (asked by {rule if len(rule) <= room else rule[:room - 3] + '...'})"
         if action.get("tool") == NETWORK_TOOL and len(title) > 200:  # the end of a host name says who owns it
             return f"{title[:99]}...{title[-98:]}"
         return title[:200]
@@ -97,14 +101,17 @@ class EngineGate:
         return run
 
     async def decide(self, approval_id: str, decision: str, reason: str, decided_by: str, *,
-                     project_id: str) -> dict:
+                     project_id: str, inside_scope: bool | None = None,
+                     to_person: bool = False) -> dict:
         """The lead agent's decision (moshpit_decide). Only the lead's own session calls this."""
         def work() -> dict:
             conn = self._connect()
             fx: dict = {}
             try:
                 a = approvals.decide(conn, self.bus, project_id, approval_id, decision, decider_kind="lead",
-                                     decider_id=decided_by, note=reason, effects=self._effects(conn, fx))
+                                     decider_id=decided_by, note=reason, effects=self._effects(conn, fx),
+                                     inside_scope=inside_scope,
+                                     to_person=to_person)
                 return {**a, "effects": fx} if fx else a
             finally:
                 conn.close()

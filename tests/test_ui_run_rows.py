@@ -8,8 +8,6 @@ import datetime
 import json
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
@@ -17,6 +15,7 @@ import pytest
 from moshpit import db
 from tests.ui_demo import DEMO_ID, seed_demo
 from tests.ui_routes import wait_for_frame
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
@@ -79,37 +78,36 @@ def _seed_runs(conn, agent) -> None:
                {"id": "tu_9", "name": "bash", "input": {"command": "npm run deploy:prod"}}, 305)
 
 
+def _seed_unasked(conn, agent) -> None:
+    """A call that ran without a card, as the accepted test command."""
+    _add_run(conn, agent, "R-yes", 500, "running")
+    _add_event(conn, "R-yes", 1, "permission_request",
+               {"tool": "Bash", "input": {"command": "python3 -m unittest"}, "accepted_test": True}, 100)
+
+
 @pytest.fixture
 def run_server(tmp_path):
     """The app on a local port with the seeded runs. Demo data goes into tmp_path, a scratch directory."""
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     path = tmp_path / "m.db"
     seed_demo(path, tmp_path / "repo")
     app = create_app(path, ui_dist=DIST)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
-    conn = db.connect(path)
-    try:
-        agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
-                             (DEMO_ID,)).fetchone()["id"]
-        _seed_runs(conn, agent)
-        conn.commit()
-    finally:
-        conn.close()
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=5)
+    app.state.runs.stale_runs = lambda c, pid: {}  # the seeded runs stand for runs with a process behind them
+    with serve(app) as base:
+        # the runs go in after the app is built: the startup recovery marks leftover running runs interrupted
+        conn = db.connect(path)
+        try:
+            agent = conn.execute("SELECT id FROM agent WHERE project_id = ? AND role_id = 'analyst' LIMIT 1",
+                                 (DEMO_ID,)).fetchone()["id"]
+            _seed_runs(conn, agent)
+            _seed_unasked(conn, agent)
+            conn.commit()
+        finally:
+            conn.close()
+        yield base
 
 
 @pytest.fixture(scope="module")
@@ -595,5 +593,17 @@ def test_opened_rows_do_not_carry_over_to_another_run(run_server, browser):
         row = page.locator(TOOLROW, has_text="built cleanly")
         row.wait_for()
         assert row.get_attribute("aria-expanded") == "false", "the other run's row starts collapsed"
+    finally:
+        ctx.close()
+
+
+@pytest.mark.parametrize("viewport, mobile", [(DESKTOP, False), (PHONE, True)])
+def test_a_command_that_ran_without_a_card_says_why(run_server, browser, viewport, mobile, tmp_path):
+    ctx, page = open_run(browser, run_server, "R-yes", viewport, mobile=mobile)
+    try:
+        row = page.locator(f"{RUNLOG} .ev.permission_request")
+        assert "python3 -m unittest: ran without a card, it is the accepted test command" in row.inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.screenshot(path=str(tmp_path / "unasked.png"))
     finally:
         ctx.close()

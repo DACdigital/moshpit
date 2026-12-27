@@ -89,7 +89,7 @@ class FakeGlab:
                                                               "resolvable": True, "resolved": False}]})
             return {"id": f"d{self.n}", "notes": [{"id": 1000 + self.n}]}
         if p.endswith("/notes") and "/discussions/" not in p and method == "GET":
-            return "" if self.hide_notes_list else json.dumps(self.note_list)
+            return "[]" if self.hide_notes_list else json.dumps(self.note_list)
         if p.endswith("/notes") and "/discussions/" not in p:
             self.n += 1
             self.notes.append(body)
@@ -483,6 +483,16 @@ def test_http_status_of_the_shapes_glab_prints():
 def test_http_status_takes_the_leading_status_before_a_later_http_text():
     assert forge.http_status("glab: 502 Bad Gateway: upstream said (HTTP 400)") == 502
     assert forge.http_status("glab: 500 Server Error\n<html>HTTP 422</html>") == 500
+
+
+@pytest.mark.parametrize("body, expected", [
+    ('{"status": 100}', 100),  # the lower end of the range is a status
+    ('{"status": 599}', 599),  # the upper end is a status
+    ('{"status": 99}', None),  # below the range: not a status
+    ('{"status": 600}', None),  # above the range: not a status
+])
+def test_http_status_takes_a_numeric_json_status_only_inside_the_range(body, expected):
+    assert forge.http_status(body) == expected
 
 
 # a post that is on the merge request is never posted again ------------------------------------------------------

@@ -19,7 +19,13 @@ _RESERVED_REASONS = {
 }
 OWNER_RESERVED = frozenset(_RESERVED_REASONS)
 
-NOT_CLASSIFIED = "not classified"
+NOT_CLASSIFIED = "the agent did not say what kind of question this is"
+
+# what an agent is told each kind means; one text for the tool descriptions and the refusal
+KINDS_TEXT = ("how (a technical choice), what (what to build) or why (its purpose), which the lead can answer; or "
+              "outward (sending or publishing outside the project), budget_limits (a budget or a limit), goal_change "
+              "(changing the goal), security_exception (an exception to a security rule), legal (a legal matter) or "
+              "irreversible (a step that cannot be undone), which only the owner may decide")
 
 
 @dataclass(frozen=True)
@@ -65,6 +71,24 @@ SUPERVISED_REASON = "the project is supervised, so the human answers every quest
 LEAD_ASKED_REASON = "the lead asked it, so no agent seat can answer it"
 NO_LEAD_REASON = "no lead agent is available to answer it"
 RULE_REASON = "a gate rule keeps this question with the human"
+
+
+def settle_proposal(conn, project_id: str, decision, *, role: str | None, lead_role: str | None, autonomy: str):
+    """Who decides an advisor proposal. Returns (decision, human_reason). No gate rule changes it: a supervised
+    project asks the human, an autonomous one the lead first. Whether the lead may accept it is checked when it
+    decides (gates.proposals)."""
+    from moshpit.gates.engine import Decision
+
+    def to(mode: str) -> Decision:
+        return Decision("human", mode, decision.level, decision.reviewer_role)
+
+    if autonomy != "autonomous":
+        return to("human"), None
+    if role is not None and role == lead_role:
+        return to("human"), "the lead made it, so no agent seat can decide it"
+    row = conn.execute("SELECT 1 FROM agent WHERE project_id = ? AND role_id = ? AND def_status = 'active' LIMIT 1",
+                       (project_id, lead_role)).fetchone()
+    return (to("lead"), None) if row else (to("human"), NO_LEAD_REASON)
 
 
 def settle_prompt(decision, *, leads_own: bool, by_lead: bool, has_lead: bool):

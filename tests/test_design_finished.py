@@ -52,9 +52,20 @@ def turn_ended(f, run):
     f.c.portal.call(asyncio.sleep, 0)  # the loop is past the handler
 
 
+def run_over(f, run):
+    f.until(lambda: f.sql("SELECT 1 FROM run WHERE id = ? AND project_id = 'demo' AND ended_at IS NOT NULL", run),
+            "run over")
+
+
 def stop(f, run):
     f.ok(f.post(f"/runs/{run}/stop"), 202)
     f.until(lambda: designer(f) == "stopped", "designer stopped")
+
+
+@pytest.fixture
+def switched_off(monkeypatch):
+    """For a test that drives one designer run over several turns: with the autonomous flow on, moshpit stops it."""
+    monkeypatch.setattr("moshpit.flow.autopilot.AUTOPILOT", False)
 
 
 @pytest.mark.parametrize("ends", ["turn", "done"])
@@ -71,6 +82,7 @@ def test_a_finished_turn_with_a_screen_marks_the_version(flow, ends):
     assert markers(f) == [("v1", run)]
 
 
+@pytest.mark.usefixtures("switched_off")
 def test_a_second_turn_does_not_mark_the_version_again(flow):
     f = flow
     autonomous(f)
@@ -97,8 +109,7 @@ def test_a_turn_without_a_screen_marks_nothing(flow):
         pass
 
     f.script.on["designer"] = talks
-    start(f)
-    turn_over(f)
+    run_over(f, start(f))
     assert markers(f) == []
 
 
@@ -114,9 +125,9 @@ def test_a_turn_that_ends_in_an_error_marks_nothing(flow):
         yield result_msg(subtype="error_during_execution", is_error=True)
 
     f.sdk.behavior = fails
-    start(f)
+    run = start(f)
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE action = 'wrote mockup'"), "screen")
-    turn_over(f)
+    run_over(f, run)
     f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
     assert markers(f) == []
 
@@ -127,7 +138,7 @@ def test_a_turn_that_waits_for_the_po_marks_nothing(flow):
 
     async def asks(client, text, tools):
         await draws(client, text, tools)
-        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True)
+        await tools.ask_po("Which colour?", "c", ["red", "blue"], "red", True, "legal")
 
     f.script.on["designer"] = asks
     start(f)

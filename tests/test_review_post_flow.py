@@ -121,7 +121,7 @@ def test_post_lock_runs_one_user_at_a_time_and_is_dropped_when_the_last_leaves(b
         await asyncio.gather(*(user(n, ("p", "t1")) for n in range(3)), user(9, ("p", "t2")))
         await asyncio.gather(*late)
 
-    asyncio.run(go())
+    build_flow.c.portal.call(go)
     t1 = [e for e in events if e[1] == ("p", "t1")]
     assert [e[0] for e in t1] == ["in", "out"] * 4  # never two users inside at once, the late one included
     assert inside == [1, 1, 1, 1]

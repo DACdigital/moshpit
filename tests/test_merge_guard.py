@@ -8,14 +8,15 @@ import threading
 
 import pytest
 
-from moshpit import db
+from moshpit import audit, db
 from moshpit.flow import merge
 from moshpit.gates.errors import GateError
 from tests.command_store import set_command
 from tests.conftest import run_git
 from tests.flow_env import GOOD_ADD, builder
+from tests.raised_gates import open_gate
 from tests.test_flow import build_flow, build_one, flow, manual  # noqa: F401  (fixtures and helper)
-from tests.test_gates_changed import _raw_merge_gate
+from tests.test_merge_result import approved_one
 from tests.waiting import hold_open
 
 FILE, LINK, SUBMODULE = "100644", "120000", "160000"
@@ -73,7 +74,7 @@ def on_disk(repo):
 
 
 class Case:
-    """One task in review with passing tests and an approved gate for the commit on its branch."""
+    """One task in review with passing tests, an approving review and an approved gate for the commit on its branch."""
 
     def __init__(self, conn, repo, *, main=None, branch=None, main_later=None, worktree_dir=".worktrees"):
         self.conn, self.repo = conn, repo
@@ -94,6 +95,9 @@ class Case:
                      "'approved','human',?)", (db.new_uid(), json.dumps({"head": self.head}), now))
         conn.execute("INSERT INTO test_result (project_id, uid, task_id, kind, command, commit_sha, outcome, ran_at)"
                      " VALUES ('p',?,'T-1','tests','fake-test',?,'pass',?)", (db.new_uid(), self.head, now))
+        audit.record(conn, "p", "started review", "task", "T-1", {"run": "A-7.1", "commit": self.head}, actor_type="moshpit")
+        conn.execute("INSERT INTO review (project_id, uid, task_id, run_id, verdict, summary, findings, created_at)"
+                     " VALUES ('p',?,'T-1','A-7.1','approve','ok','[]',?)", (db.new_uid(), now))
         set_command(conn, "test", "fake-test", "p")
 
     def merge(self):
@@ -390,9 +394,11 @@ def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_f
 
     f.script.on["backend-dev"] = again
     f.until(live, "the review has a run")
-    a = _raw_merge_gate(f, tid)  # no head: approving it opens a gate for the branch as it is now
-    f.ok(f.decide(a["id"]))
-    m = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
+    f.c.app.state.flow.auto_review = False  # a person decides without a review: this one has not reported yet
+    f.ok(f.post(f"/tasks/{tid}/checks/run"))
+    a = open_gate(f.c.app, gate="merge", title="merge", task_id=tid, role=f.task(tid)["role_id"], payload={
+        "branch": f.task(tid)["branch"], "head": run_git(wt, "rev-parse", "HEAD"), "outside_owns": [".worktrees"]})
+    m = f.ok(f.decide(a["id"]))["effects"]["merge"]
     assert m["outcome"] == "failed" and m["code"] == "MERGE_HYGIENE", m
     f.until(lambda: f.sql("SELECT 1 FROM start_queue WHERE task_id = ?", tid), "the builder waits for the review to end")
     up.set()
@@ -404,8 +410,7 @@ def test_an_approved_merge_of_a_path_of_moshpit_goes_back_to_the_builder(build_f
 
 def test_the_person_moves_the_file_and_the_same_approval_merges(build_flow):
     f = build_flow
-    tid = build_one(f)[0]
-    f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["results"], "checks")
+    tid = approved_one(f)
     a = f.ok(f.post(f"/tasks/{tid}/merge-request"), 201)["approval"]
     (f.repo / "add.py").write_text("mine")
     m = f.ok(f.decide(a["id"]))["effects"]["merge"]
