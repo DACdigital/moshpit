@@ -57,7 +57,8 @@ def open_page(browser, base_url, path, viewport):
         page.goto(f"{base_url}/#{path}")
         page.wait_for_selector("main.content *")
         page.wait_for_function("!document.querySelector('main.content .spin')")
-        page.wait_for_timeout(400)
+        page.locator(".side .ver").wait_for(state="attached")  # the sidebar's data too: it can come after the page's
+        page.wait_for_function("document.fonts.status === 'loaded'")  # the fonts are in, so the measured layout is final
     except BaseException:  # a page left open keeps its connection to the server, and a server that cannot stop
         # fails whoever owns it: close the context, then let the original error (a slow goto, a failed wait) through
         with contextlib.suppress(Exception):
@@ -74,6 +75,41 @@ def test_no_sideways_scroll(browser, base_url, path, viewport):
         w = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
         # a phone widens its layout viewport to fit wide content, so innerWidth is no limit
         assert w[0] <= viewport["width"] and w[1] == viewport["width"], f"{path or '/'} scrolls sideways: {w}"
+    finally:
+        ctx.close()
+
+
+SEAM_BOX = """() => {
+    const top = document.querySelector('header.top')
+    const st = getComputedStyle(top, '::after')
+    if (st.display === 'none' || st.content === 'none') return { drawn: false }
+    let cb = null
+    for (let e = top; e && !cb; e = e.parentElement) {
+        const p = getComputedStyle(e)
+        if (p.position !== 'static') {
+            const b = e.getBoundingClientRect()
+            cb = { bottom: b.bottom - parseFloat(p.borderBottomWidth) }
+        }
+    }
+    if (!cb) cb = { bottom: innerHeight - scrollY }
+    const bottom = cb.bottom - parseFloat(st.bottom)
+    return { drawn: true, top: bottom - parseFloat(st.borderBottomWidth), bottom,
+             head: [top.getBoundingClientRect().top, top.getBoundingClientRect().bottom] }
+}"""
+
+
+@pytest.mark.parametrize("viewport", [PHONE, TABLET], ids=["phone", "tablet"])
+def test_seam_stays_with_the_header(browser, base_url, viewport):
+    """The header's dashed stitch is absolutely positioned; a static .top makes it resolve against the
+    initial containing block and draw mid-page when scrolled. It must stay inside the header."""
+    ctx, page = open_page(browser, base_url, f"/p/{DEMO_ID}", viewport)
+    try:
+        seam = page.evaluate(SEAM_BOX)
+        assert seam["drawn"], "the header seam is not drawn"
+        head_top, head_bottom = seam["head"]
+        assert seam["top"] >= head_top - 1 and seam["bottom"] <= head_bottom + 1, (
+            f"the seam draws outside the header: seam {seam['top']:.0f}..{seam['bottom']:.0f}px, "
+            f"header {head_top:.0f}..{head_bottom:.0f}px")
     finally:
         ctx.close()
 
@@ -109,7 +145,7 @@ def test_menu_and_bottom_bar_work_on_phone(browser, base_url):
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'hidden'")  # drawer is closed
         page.get_by_role("button", name="Menu").click()
         page.wait_for_function("getComputedStyle(document.getElementById('side')).visibility === 'visible'")
-        page.wait_for_timeout(250)  # the slide-in
+        page.wait_for_function("getComputedStyle(document.getElementById('side')).transform === 'none'")  # the slide-in is done
         audit = page.get_by_role("link", name="Audit")
         assert 0 <= audit.bounding_box()["x"] < 390
         audit.click()

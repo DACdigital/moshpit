@@ -28,7 +28,7 @@ from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
-from moshpit.flow import hygiene, retry, start_queue, team_findings
+from moshpit.flow import hygiene, lead_chat, retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
@@ -40,6 +40,7 @@ from moshpit.integrations.config import ConfigError
 from moshpit.privacy import agent_error, scrub_paths, short_reason
 from moshpit.runs import merge_commands, scratch, transcript, uvcache
 from moshpit.safe_read import ReadError, read_text_safe, write_bytes_under
+from moshpit.run_time import OPEN_CALL_S, SILENT_STOP_S
 from moshpit.servergap import server_gap
 from moshpit.template import give_identity
 from moshpit.worktree import WORKTREE_DIR_LINK, WorktreeError, WorktreeManager, review_key
@@ -113,9 +114,9 @@ HANDOFF_MAX_WORDS = 1500
 HTML_TEXT_MAX = 2_000_000  # bytes read by moshpit_html_text
 MAX_GUARD_DENY_ROWS = 50  # audit rows of denied shell commands per run; then one "more" row
 SILENT_SHOW_S = 900  # no worker event for this long while a turn is on: "no sign of life"
-SILENT_STOP_S = 1800  # ... and for this long: the run is stopped
-OPEN_CALL_S = 7200  # an open tool call keeps a run from counting as silent for this long (connector tools and
-# subagents have no time limit of their own); after it, only with SILENT_STOP_S of quiet
+# run_time.SILENT_STOP_S: ... and for this long: the run is stopped. run_time.OPEN_CALL_S: an open tool call keeps a run
+# from counting as silent for this long (connector tools and subagents have no time limit of their own); after it, only
+# with SILENT_STOP_S of quiet
 SEAT_CHECK_S = 120  # a seat login check with no answer: the start fails and gives its slot back
 STOPPED_NO_PROCESS = "stopped with no process behind it"  # agent step when a stop ends a run the manager does not hold
 RULES_FOOTER = (
@@ -173,7 +174,7 @@ def bash_hint(allow: list[str]) -> str:
 
 
 # Event kinds the worker emits, mapped to stored run event kinds.
-STORED_KIND = {"started": "system", "finished": "system", "assistant_text": "assistant"}
+STORED_KIND = {"started": "system", "finished": "system", "assistant_text": "assistant", "call_usage": "system"}
 
 log = logging.getLogger("moshpit.runs")
 
@@ -542,6 +543,7 @@ class _Live:
     gate_tasks: set[asyncio.Task] = field(default_factory=set)
     orphan_ids: set[str] = field(default_factory=set)  # queue kept for the next lead, until the exit hook is done
     outbox: list[dict] = field(default_factory=list)  # messages sent while a turn runs; sent at turn end, in order
+    turns: int = 0  # turns sent after the first prompt
     ready: asyncio.Event = field(default_factory=asyncio.Event)  # set when the session exists
     began: bool = False  # the worker sent its first event: a crash after that is a run's crash, not a failed start
     local: str | None = None  # endpoint name when the run uses a local model; not counted on the seat meter
@@ -927,7 +929,8 @@ class RunManager:
             self.bus.publish({"project_id": e.project_id, "run_id": None, "kind": "task", "task_id": e.task_id,
                               "status": "ready"})
 
-    async def start_lead(self, project_id: str, prompt: str | None = None, manual: bool = False) -> dict:
+    async def start_lead(self, project_id: str, prompt: str | None = None, manual: bool = False,
+                         on_run_id: Callable[[str], None] | None = None) -> dict:
         """Start the lead agent: a long-lived run without a task. Its first prompt is the project digest."""
         with self._db() as c:
             project = c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone()
@@ -949,6 +952,8 @@ class RunManager:
             text += "\n\nMessages sent to the earlier lead that it did not see:\n\n" + "\n\n".join(m["text"] for m in orphans)
         entry = self._entry(project_id, agent_id, run_id, text, None, True, agent)
         entry.manual = manual or entry.manual
+        if on_run_id:
+            on_run_id(run_id)
         try:
             return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
         except Exception:
@@ -1003,6 +1008,10 @@ class RunManager:
     def lead_runs(self, project_id: str | None = None) -> list[tuple[str, str]]:
         """(project id, run id) of live lead sessions, of one project or of all."""
         return [k for k, v in self.live.items() if v.lead and (project_id is None or k[0] == project_id)]
+
+    def lead_coming(self, pid: str) -> bool:
+        """A lead start is queued or on its way up: it has no run row yet."""
+        return any(e.lead and e.project_id == pid for e in [*self.queue, *self._starting.values()])
 
     def lead_agents(self, pid: str) -> set[str]:
         with self._db() as c:
@@ -1747,6 +1756,8 @@ class RunManager:
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
                     self._ready_again(nxt)
+                    if nxt.lead:
+                        self._chat_given_back(nxt.project_id, nxt.run_id)
                     continue
                 if getattr(e, "code", None) == stops.HELD:  # held since: it waits again
                     self.queue.append(nxt)
@@ -2016,16 +2027,19 @@ class RunManager:
         await live.ready.wait()
         if e.manual and live.handle and live.exit_reason is None and e.kills == self._kills:
             self._lift(e)  # only now: a start that failed to launch leaves the stop in place
+        elif e.lead and live.handle and live.exit_reason is None:
+            self._replay_held()  # what waited for a lead reaches it, whoever started it
 
     def _lift(self, e: _Entry) -> None:
-        """A person's run is up: what they stopped of it is not stopped any more. The lead's: the whole project."""
+        """A person's run is up: what they stopped of it is not stopped any more (the lead's: the whole project), and
+        what waited for it goes on."""
         if e.lead:
-            return self._lift_project(e.project_id)
-        with self._db() as c:
-            stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
-            c.commit()
-        if replay := getattr(self.flow, "replay_held", None):  # a step this work's stop refused goes now
-            replay()
+            self._lift_project(e.project_id)
+        else:
+            with self._db() as c:
+                stops.lift_work(c, e.project_id, e.task_id or e.agent_id)
+                c.commit()
+        self._replay_held()  # a step this work's stop refused goes now
 
     def _lift_project(self, pid: str) -> None:
         with self._db() as c:
@@ -2039,6 +2053,11 @@ class RunManager:
         """A person asked for the lead and it is up already: the stop left over from before goes."""
         if any((lv := self.live[k]).handle and lv.exit_reason is None for k in self.lead_runs(pid) if k in self.live):
             self._lift_project(pid)
+        self._replay_held()  # what waited for a lead goes to the one that is up
+
+    def _replay_held(self) -> None:
+        if replay := getattr(self.flow, "replay_held", None):
+            replay()
 
     def _fail_start(self, e: _Entry, kind: str, message: str) -> None:
         message = _short_reason(message)  # a caller's own text too (seat login detail): scrubbed once, used everywhere
@@ -2056,6 +2075,7 @@ class RunManager:
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
         if e.lead:
+            self._chat_given_back(e.project_id, e.run_id)
             self._lead_gone(e.project_id)
         self._publish_task(e.project_id, stuck)
         self._tell_lead_stuck(e.project_id, stuck, message)
@@ -2254,11 +2274,19 @@ class RunManager:
         last = self._clock()
         while True:
             await self._sleep(every_s)
-            if server_gap(last, self._clock(), every_s):  # the workers stood still too: nothing is silent for that time
+            if gap := server_gap(last, self._clock(), every_s):  # the workers stood still too: nothing is silent for that time
                 for live in list(self.live.values()):
                     self._restart_clock(live)
+                try:
+                    await asyncio.to_thread(self._record_gap, *gap)
+                except Exception:  # the watch must go on; the statistics then count that time as not known or as work
+                    log.exception("the time in which the server did not run could not be kept")
             await self.end_silent()
             last = self._clock()
+
+    def _record_gap(self, since: float, until: float) -> None:
+        with self._db() as c:
+            run_time_store.record_gap(c, since, until)
 
     async def end_silent(self) -> None:
         """Stop the live runs that had no sign of life for SILENT_STOP_S."""
@@ -2715,6 +2743,8 @@ class RunManager:
         if live.paused:
             live.cut = True
             return  # the turn was cut by the rate-limit pause; it continues after the reset
+        if live.lead and self.flow:
+            self.flow.on_lead_turn_end(live.project_id, live.run_id, live.turns, set(_refs(live.outbox)))
         if live.role_id == "architect" and self.flow:
             self.flow.on_architect_turn_end(live.project_id)
         if live.done:
@@ -2872,6 +2902,8 @@ class RunManager:
                     on_task(live.project_id, live.task_id, live.run_id)
                 except Exception:  # noqa: BLE001
                     log.exception("moshpit: the push hook for run %s failed", live.run_id)
+            if live.lead and not live.shadow and self.flow:
+                self._chat_given_back(live.project_id, live.run_id)
             on_end = getattr(self.flow, "on_run_end", None)  # a start refused as busy may go now
             if on_end:
                 try:
@@ -3018,6 +3050,15 @@ class RunManager:
                                                    "messages": [{"id": m["id"], "text": m["text"]} for m in left]})
             self._restarting.pop("lead-exit:" + run_id, None)
             self._lead_gone(live.project_id)
+
+    def _chat_given_back(self, pid: str, run_id: str) -> None:
+        """A lead run ended, or left the queue without running: its unanswered chat messages are with nobody now."""
+        if not self.flow:
+            return
+        try:
+            self.flow.on_lead_run_ended(pid, run_id)
+        except Exception:  # noqa: BLE001
+            log.exception("moshpit: the chat hook for lead run %s failed", run_id)
 
     def _lead_gone(self, pid: str, *, stopped: bool = False, dropped: bool = False) -> None:
         """Tell the hook that the project has no lead, live or queued, after a lead run ended or was dropped from
@@ -3268,6 +3309,7 @@ class RunManager:
 
     async def _send(self, live: _Live, text: str) -> None:
         live.turn_active, live.last_event = True, self._clock()
+        live.turns += 1
         live.wrote_plan = False  # the new turn may change the plan
         try:
             await self.adapter.send(live.run_handle, text)
@@ -3428,6 +3470,7 @@ class RunManager:
                     self._ready_again(q)
                     self._no_review(q)
                     if q.lead:
+                        self._chat_given_back(pid, run_id)
                         self._lead_gone(pid, stopped=True, dropped=True)
                 return
             if e := next((e for e in self._starting.values() if (e.project_id, e.run_id) == (pid, run_id)), None):
@@ -3530,6 +3573,8 @@ class RunManager:
         self.queue.clear()
         for e in queued:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
+            if e.lead:
+                self._chat_given_back(e.project_id, e.run_id)
         for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
             self._lead_gone(pid, stopped=True, dropped=True)
         stopped = []
@@ -3953,6 +3998,15 @@ class _Tools:
     async def replan(self, proposal_id: str, note: str) -> str:
         self._lead_only()
         return await self._flow().replan(self.lv.project_id, self.lv.agent_id, proposal_id, note)
+
+    async def chat_answer(self, message_id: str, text: str) -> str:
+        self._lead_only()
+        with self.m._db() as c:
+            lead_chat.answer(c, self.m.data_dir, self.lv.project_id, message_id, text)
+            c.commit()
+        if self.m.bus:
+            self.m.bus.publish({"project_id": self.lv.project_id, "run_id": None, "kind": "chat"})
+        return "ok. The person sees your answer in the chat."
 
     async def approval_read(self, approval_id: str, offset: int = 0) -> str:
         self._lead_only()

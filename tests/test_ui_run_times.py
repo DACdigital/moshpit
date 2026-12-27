@@ -540,8 +540,7 @@ def test_a_working_run_still_ticks_and_turns_amber(run_server, browser):
         assert "warn" in (now.get_attribute("class") or ""), "a working run over five minutes still warns"
         assert page.locator(f"{RUNLOG} .d.over").count() == 1, "its step row is amber too"
         text = now.text_content()
-        page.wait_for_timeout(2200)
-        assert now.text_content() != text, "the elapsed time still counts"
+        until(lambda: now.text_content() != text, "the elapsed time still counts", observe=lambda: now.text_content())
     finally:
         ctx.close()
 
@@ -641,8 +640,7 @@ def test_a_failed_refresh_shows_not_updating_until_the_next_good_one(run_server,
               observe=lambda: el.text_content())
         assert DUR.match(el.text_content() or ""), "the elapsed time is back"
         ticking = el.text_content()
-        page.wait_for_timeout(2200)
-        assert el.text_content() != ticking, "the timer runs again"
+        until(lambda: el.text_content() != ticking, "the timer runs again", observe=lambda: el.text_content())
     finally:
         close_page(page)
         ctx.close()

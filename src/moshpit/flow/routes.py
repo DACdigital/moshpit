@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, future, github_main, plan, session_import, sources
+from moshpit.flow import (acceptance, autopilot, design, discovery, future, github_main, lead_chat, plan,
+                          session_import, sources)
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
@@ -31,6 +32,10 @@ class ChatMessage(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     to: Literal["analyst", "architect", "both"] | None = None
     replaces: str | None = Field(None, max_length=200)  # the chat item this one is sent again for
+
+
+class LeadMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=lead_chat.MAX_TEXT, pattern=r"\S")  # not only blanks
 
 
 class NewSource(BaseModel):
@@ -285,6 +290,27 @@ def discovery_messages(pid: str, request: Request, c: sqlite3.Connection = Conn)
 async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
     return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces, person=True)
 
+
+# Chat with the lead -----------------------------------------------------------------------------
+
+@router.get("/chat/messages")
+def chat_messages(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """The newest messages of the chat between the person and the lead, oldest first."""
+    _proj(request, c, pid)
+    return {"items": lead_chat.newest(c, pid)}
+
+
+@router.post("/chat/messages", status_code=201)
+def post_chat_message(pid: str, body: LeadMessage, request: Request, c: sqlite3.Connection = Conn):
+    """Save what the person wrote to the lead, then give it to the lead in the background."""
+    _proj(request, c, pid)
+    message = lead_chat.send(c, pid, body.text, _flow(request).actor)
+    c.commit()
+    _flow(request).kick_chat(pid)
+    return message
+
+
+# Discovery checks -------------------------------------------------------------------------------
 
 @router.get("/discovery/checks")
 def discovery_checks(pid: str, request: Request, c: sqlite3.Connection = Conn):

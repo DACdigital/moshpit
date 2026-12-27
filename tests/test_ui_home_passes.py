@@ -14,7 +14,8 @@ from tests.test_ui_card_buttons import DISPLAY_FONT, HOLD_FONT_LIMIT, SIZES, TIT
 from tests.test_ui_merge_result import served  # noqa: F401  (fixture)
 from tests.test_ui_sign_checks import browser  # noqa: F401  (fixture)
 from tests.ui_demo import DEMO_ID
-from tests.ui_routes import close_page
+from tests.ui_routes import close_page, pump
+from tests.waiting import until
 
 PROJECT = rf"/v1/projects/{DEMO_ID}"
 # name: (the request, what the page draws from its answer)
@@ -206,12 +207,9 @@ def _next_fails_then_hangs(page):
     return seen
 
 
-def _wait_until(page, ready):
-    for _ in range(100):
-        if ready():
-            return
-        page.wait_for_timeout(100)
-    raise AssertionError("it did not happen")
+def _wait_until(page, ready, observe=None, what="the page asked again"):
+    # the page asks again from inside the browser: one pump per poll keeps the route handlers running (tests/waiting.py)
+    until(ready, what, pump=pump(page), observe=observe)
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -221,7 +219,7 @@ def test_the_passes_stay_while_a_next_step_that_failed_is_asked_again(browser, s
     try:
         seen = _next_fails_then_hangs(page)
         page.goto(f"{url}/#/p/{DEMO_ID}")
-        _wait_until(page, lambda: len(seen) > 1)  # the page asked again
+        _wait_until(page, lambda: len(seen) > 1, observe=lambda: len(seen))  # the page asked again
         _approve(page).wait_for()
         _drawn(page)
         assert page.get_by_role("button", name="Show approvals now").count() == 0
@@ -259,7 +257,7 @@ def test_a_half_written_note_stays_while_the_next_step_cannot_be_loaded(browser,
         done = page.request.post(f"{url}/v1/projects/{DEMO_ID}/approvals/{other['id']}/decide",
                                  data={"outcome": "withdraw"})
         assert done.ok, done.text()
-        _wait_until(page, lambda: len(seen) > asked)  # the event made the page ask again
+        _wait_until(page, lambda: len(seen) > asked, observe=lambda: len(seen))  # the event made the page ask again
         _drawn(page)
         assert note.count() == 1 and note.input_value() == "Half a note"
     finally:
@@ -275,7 +273,7 @@ def test_nothing_about_passes_shows_before_the_list_is_in(browser, served, size)
         page.route("**/approvals?waiting*", lambda r: r.continue_() if released else held.append(r))
         page.goto(f"{url}/#/p/{DEMO_ID}")
         page.locator('section[aria-label="Your move"]').wait_for()
-        _wait_until(page, lambda: held)
+        _wait_until(page, lambda: held, observe=lambda: len(held), what="the first request was held")
         _drawn(page)
         assert page.get_by_role("heading", name=re.compile("Backstage passes")).count() == 0
         released.append(True)
