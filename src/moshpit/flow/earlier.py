@@ -5,6 +5,7 @@ run again, so that a retry can find it green."""
 
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from moshpit.flow import acceptance
@@ -15,7 +16,7 @@ _on_main: dict[tuple, dict] = {}  # {(repo, main, item, command, viewports): {sc
 _kept_guard = threading.Lock()
 
 
-def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git, *, alone: str, main: str,
+def run(project: dict, specs: list[dict], tree: Path, data_dir: Path | str, git: Callable, *, alone: str, main: str,
         task_id: str, timeout: int, limit: float) -> dict:
     """Run `specs` in `tree` on `alone` (main with the branch) and, where one fails, on `main`. `git(*args, cwd=)` is
     the check's own git. Returns the keys broke, red, not_run, on_main, seconds and
