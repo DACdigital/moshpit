@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, chat_delivery, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, lead_chat, merge, merge_guard, mobilecheck, order, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -256,7 +256,7 @@ class FlowService:
         self.step_error: dict[str, str] = {}  # project -> why its last step failed, for the home card
         self._saving: list[str] = []  # the project of each screen being saved now: no design gate meanwhile
         self._po_sending: set[tuple[str, str]] = set()   # a rejected set on its way back to the po-agent
-        self.chat_locks: dict[str, asyncio.Lock] = {}  # lead_chat: one delivery at a time per project
+        self.chat_locks: dict[str, asyncio.Lock] = {}  # chat_delivery: one delivery at a time per project
         self._chat_turns: dict[tuple[str, str], int] = {}  # (project, lead run) -> the last turn counted
         self._po_notes: dict[tuple[str, str], str] = {}  # the PO's last reject note, kept for a restart
 
@@ -2512,7 +2512,7 @@ class FlowService:
         self._later(self.deliver_chat, pid)
 
     async def deliver_chat(self, pid: str) -> None:
-        await lead_chat.deliver(self, pid)
+        await chat_delivery.deliver(self, pid)
 
     async def _deliver_all_chats(self) -> None:
         with self.conn() as c:
@@ -2528,7 +2528,7 @@ class FlowService:
             remind = lead_chat.turn_ended(c, pid, run_id, queued)
             c.commit()
         self._chat_turns[(pid, run_id)] = turn
-        self._later(lead_chat.follow_up, self, pid, run_id, remind)
+        self._later(chat_delivery.follow_up, self, pid, run_id, remind)
 
     async def _after_resume(self) -> None:
         await self._replay_held()

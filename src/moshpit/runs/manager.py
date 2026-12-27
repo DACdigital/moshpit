@@ -28,7 +28,7 @@ from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
-from moshpit.flow import hygiene, retry, start_queue, team_findings
+from moshpit.flow import hygiene, lead_chat, retry, start_queue, team_findings
 from moshpit.flow.builder_prompt import builder_prompt, kept_note
 from moshpit.gates import tasks as gate_tasks
 from moshpit.gates import questions as questions_mod
@@ -928,7 +928,8 @@ class RunManager:
             self.bus.publish({"project_id": e.project_id, "run_id": None, "kind": "task", "task_id": e.task_id,
                               "status": "ready"})
 
-    async def start_lead(self, project_id: str, prompt: str | None = None, manual: bool = False) -> dict:
+    async def start_lead(self, project_id: str, prompt: str | None = None, manual: bool = False,
+                         on_run_id: Callable[[str], None] | None = None) -> dict:
         """Start the lead agent: a long-lived run without a task. Its first prompt is the project digest."""
         with self._db() as c:
             project = c.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone()
@@ -950,6 +951,8 @@ class RunManager:
             text += "\n\nMessages sent to the earlier lead that it did not see:\n\n" + "\n\n".join(m["text"] for m in orphans)
         entry = self._entry(project_id, agent_id, run_id, text, None, True, agent)
         entry.manual = manual or entry.manual
+        if on_run_id:
+            on_run_id(run_id)
         try:
             return await self._enqueue(entry, resolve_setup(role, agent)["mode"])
         except Exception:

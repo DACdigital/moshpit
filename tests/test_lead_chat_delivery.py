@@ -60,6 +60,11 @@ def mine(f, mid: str) -> dict:
     return next(m for m in read(f) if m["id"] == mid)
 
 
+def settled(f) -> None:
+    """Wait for the deliveries asked for so far: they take their turns one at a time."""
+    f.c.portal.call(f.c.app.state.flow.deliver_chat, "demo")
+
+
 def lead_runs(f) -> list[dict]:
     lead = next(a["id"] for a in f.get("/agents").json()["items"] if a["role_id"] == "lead")
     return [r for r in f.get("/runs").json()["items"] if r["agent_id"] == lead]
@@ -86,7 +91,7 @@ def test_a_message_starts_the_lead_which_gets_the_state_and_answers(api):
 
 
 def test_a_second_message_goes_to_the_lead_that_runs(api):
-    lead = Lead(api)
+    lead, before = Lead(api), len(lead_runs(api))
     first = say(api, "one")
     api.until(lambda: mine(api, first)["state"] == "answered")
 
@@ -94,7 +99,7 @@ def test_a_second_message_goes_to_the_lead_that_runs(api):
 
     api.until(lambda: mine(api, second)["state"] == "answered")
     assert mine(api, second)["run_id"] == mine(api, first)["run_id"]
-    assert len(lead_runs(api)) == 1 and len(lead.chat_texts()) == 2
+    assert len(lead_runs(api)) == before + 1 and len(lead.chat_texts()) == 2
 
 
 def test_a_copy_of_the_mark_inside_a_message_is_reworded(api):
@@ -119,7 +124,7 @@ def test_a_lead_that_does_not_answer_is_reminded_once_and_then_the_page_says_so(
 
 
 def test_a_message_never_starts_a_lead_the_person_stopped(api):
-    lead = Lead(api)
+    lead, before = Lead(api), len(lead_runs(api))
     first = say(api, "one")
     api.until(lambda: mine(api, first)["state"] == "answered")
     api.ok(api.post(f"/runs/{lead_runs(api)[0]['id']}/stop"), 202)
@@ -127,15 +132,15 @@ def test_a_message_never_starts_a_lead_the_person_stopped(api):
 
     second = say(api, "two")
 
-    api.until(lambda: api.c.get("/v1/projects/demo").status_code == 200)
-    third = say(api, "three")  # a later request: the delivery of the second has had its turn
+    third = say(api, "three")
+    settled(api)
     assert [mine(api, m)["state"] for m in (second, third)] == ["saved", "saved"]
-    assert len(lead_runs(api)) == 1
+    assert len(lead_runs(api)) == before + 1
 
     api.ok(api.post("/lead"), 201)  # Start the lead: what was saved reaches it
 
     api.until(lambda: [mine(api, m)["state"] for m in (second, third)] == ["answered", "answered"])
-    assert len(lead_runs(api)) == 2 and len(lead.chat_texts()) >= 3
+    assert len(lead_runs(api)) == before + 2 and len(lead.chat_texts()) >= 3
 
 
 def test_a_new_lead_gets_what_the_one_before_did_not_answer(api):
@@ -162,14 +167,13 @@ def test_what_was_not_answered_is_sent_after_a_restart(build_api, tmp_path, repo
     with client:
         busy = Lead(f, release=release)
         mid = say(f, "How far are we?")
-        f.until(lambda: len(busy.chat_texts()) == 1)
-        release.set()  # the turn may end as the server does
+        f.until(lambda: len(busy.chat_texts()) == 1)  # and the server ends in the middle of that turn
 
     client, f = make_api(tmp_path, repo, monkeypatch, existing_project=True)
     lead = Lead(f)
     with client:
-        f.until(lambda: mine(f, mid)["state"] == "answered" or mine(f, mid)["no_answer"])
-        assert mine(f, mid)["state"] == "answered" or lead.chat_texts()
+        f.until(lambda: mine(f, mid)["state"] == "answered")
+    assert f"{PERSON_MARK} How far are we?" in lead.chat_texts()[0]
 
 
 def test_the_lead_cannot_answer_what_is_not_an_open_message_of_the_person(api, database):
@@ -209,7 +213,7 @@ def test_the_lead_cannot_answer_what_is_not_an_open_message_of_the_person(api, d
     api.until(lambda: len(refused) == 6)
     assert [m["text"] for m in read(api)] == ["How far are we?", "done"]
     wanted = ["no chat message", "empty", "too long", "already answered", "no chat message", "no chat message"]
-    assert [w for w, said in zip(wanted, refused) if w in said] == wanted
+    assert [w for w, said in zip(wanted, refused, strict=True) if w in said] == wanted
 
 
 def test_only_the_lead_can_answer(api):
@@ -220,16 +224,17 @@ def test_only_the_lead_can_answer(api):
 
 
 def test_a_paused_dispatch_keeps_the_message_and_starts_no_lead(api, database):
-    lead = Lead(api)
-    api.ok(api.post("/dispatch/pause"))
+    lead, before = Lead(api), len(lead_runs(api))
+    api.ok(api.post("/build/dispatcher/pause", {"reason": "a break"}))
 
     mid = say(api, "How far are we?")
     other = say(api, "And M3?")
+    settled(api)
 
     assert [mine(api, m)["state"] for m in (mid, other)] == ["saved", "saved"]
-    assert lead_runs(api) == []
+    assert len(lead_runs(api)) == before
 
-    api.ok(api.post("/dispatch/resume"))
+    api.ok(api.post("/build/dispatcher/resume", {"reason": "go on"}))
 
     api.until(lambda: [mine(api, m)["state"] for m in (mid, other)] == ["answered", "answered"])
     assert len(lead.got) == 1  # one start holds both

@@ -5,24 +5,16 @@ States of a message of the person: `saved` (no lead has it), `with_lead` (run_id
 the turns of that run which ended with it and no answer: after 1 the lead is reminded, after ASKS it is left alone and
 the page says so. A message goes to every new lead run until it is answered or left alone."""
 
-import asyncio
 import json
 import sqlite3
 
-from moshpit import audit, db, stops
-from moshpit.marks import from_person, unmark
-from moshpit.runs.manager import RunError
+from moshpit import audit, db
 
 MAX_TEXT = 20_000
 PAGE_LIMIT = 200
 ASKS = 2  # turns without an answer: one reminder, then the page says there is none
-BUSY_CODES = ("TURN_RUNNING", "SEAT_PAUSED", "RUN_NOT_ACTIVE", "AGENT_BUSY")
 _COLUMNS = "id, who, text, created_at AS at, reply_to, state, run_id, asks, numbers"
-_OPEN = "project_id = ? AND who = 'person' AND state != 'answered' AND asks < ?"
-HOW = ("The person wrote to you in the chat. Answer with moshpit_chat_answer(message_id, text): the chat shows only "
-       "that, nothing else you write.")
-REMINDER = "You ended your turn without answering this chat message. Answer it now with moshpit_chat_answer."
-
+OPEN = "project_id = ? AND who = 'person' AND state != 'answered' AND asks < ?"
 
 def _message(row: sqlite3.Row) -> dict:
     out = dict(row)
@@ -84,135 +76,15 @@ def numbers(conn: sqlite3.Connection, data_dir, pid: str) -> dict:
     }
 
 
-def _state_block(n: dict) -> str:
-    tasks = ", ".join(f"{k} {v}" for k, v in n["tasks"].items()) or "none"
-    return "\n".join(["The state now, from moshpit's database:", f"- phase: {n['phase']}", f"- tasks: {tasks}",
-                      f"- scenarios passed: {n['scenarios']['pass']} of {n['scenarios']['total']}",
-                      f"- waiting for the person: {n['waiting_for_person']}",
-                      f"- stuck tasks: {', '.join(n['stuck']) or 'none'}"])
-
-
-def _text(state: dict, messages: list[sqlite3.Row], intro: str = HOW) -> str:
-    """What the lead reads. Only the person's words carry the person mark."""
-    parts = [intro, unmark(_state_block(state))]
-    parts += [f"Message {m['id']}:\n{from_person(m['text'])}" for m in messages]
-    return "\n\n".join(parts)
-
-
-# delivery --------------------------------------------------------------------------------------
-
-def _undelivered(conn, pid: str, run_id: str | None) -> list[sqlite3.Row]:
-    """The open messages the run `run_id` does not have. None: no lead runs, so none of them is with one."""
-    return conn.execute(f"SELECT id, text FROM chat_message WHERE {_OPEN} AND run_id IS NOT ? ORDER BY rowid",
-                        (pid, ASKS, run_id)).fetchall() if run_id else conn.execute(
-        f"SELECT id, text FROM chat_message WHERE {_OPEN} ORDER BY rowid", (pid, ASKS)).fetchall()
-
-
-def _claim(conn, ids: list[str], run_id: str) -> None:
-    conn.executemany("UPDATE chat_message SET state = 'with_lead', run_id = ?, asks = 0 WHERE id = ? AND state != 'answered'",
-                     [(run_id, i) for i in ids])
-    conn.commit()
-
-
-def _release(conn, mid: str) -> None:
-    conn.execute("UPDATE chat_message SET state = 'saved', run_id = NULL WHERE id = ? AND state != 'answered'", (mid,))
-    conn.commit()
-
-
-def _changed(flow, pid: str) -> None:
-    flow.bus.publish({"project_id": pid, "run_id": None, "kind": "chat"})
-
-
-def _lock(flow, pid: str) -> asyncio.Lock:
-    return flow.chat_locks.setdefault(pid, asyncio.Lock())  # one delivery at a time: a message goes to one run once
-
-
-async def deliver(flow, pid: str) -> None:
-    """Give the lead every open message it does not have. With no lead one is started, unless a stop or a pause holds
-    the project: the message stays saved until a lead runs."""
-    async with _lock(flow, pid):
-        with stops.by_moshpit():  # a message is not a person's start: it never lifts or passes a stop
-            await _deliver(flow, pid)
-
-
-async def _deliver(flow, pid: str) -> None:
-    mgr = flow.get_mgr()
-    for _ in range(flow.max_tries):
-        live = mgr.lead_runs(pid)
-        run = live[0][1] if live else None
-        with flow.conn() as c:
-            waiting = _undelivered(c, pid, run)
-        if not waiting:
-            return
-        try:
-            if run:
-                await _send_each(flow, pid, run, waiting)
-            elif any(e["agent_id"] in mgr.lead_agents(pid) for e in mgr.queued(pid)):
-                return  # a lead waits for a place: the end of its first turn brings the messages
-            else:
-                await _start(flow, pid, waiting)
-            _changed(flow, pid)
-            return
-        except RunError as e:
-            if e.code in stops.CODES:
-                return
-            if e.code not in BUSY_CODES:
-                raise
-            await asyncio.sleep(flow.poll_s)
-
-
-async def _send_each(flow, pid: str, run: str, messages: list[sqlite3.Row], intro: str = HOW) -> None:
-    mgr = flow.get_mgr()
-    for m in messages:
-        with flow.conn() as c:
-            text = _text(numbers(c, mgr.data_dir, pid), [m], intro)
-            if intro == HOW:
-                _claim(c, [m["id"]], run)
-        try:
-            await mgr.send_message(pid, run, text, ref=f"chat/{m['id']}", person=None)
-        except BaseException:
-            if intro == HOW:
-                with flow.conn() as c:
-                    _release(c, m["id"])
-            raise
-
-
-async def _start(flow, pid: str, messages: list[sqlite3.Row]) -> None:
-    """A fresh lead whose first prompt is the digest and the messages."""
-    from moshpit.digest import lead_prompt  # lazy: the digest imports this module
-
-    mgr = flow.get_mgr()
-    await flow._wait_for_keys()
-    with flow.conn() as c:
-        prompt = lead_prompt(c, pid, data_dir=mgr.data_dir) + "\n\n" + _text(numbers(c, mgr.data_dir, pid), messages)
-    run = await mgr.start_lead(pid, prompt)
-    if run["status"] != "failed":  # failed, such as an expired login: they stay saved
-        with flow.conn() as c:
-            _claim(c, [m["id"] for m in messages], run["id"])
-
+# turns of the lead ------------------------------------------------------------------------
 
 def turn_ended(conn: sqlite3.Connection, pid: str, run_id: str, queued: set[str]) -> list[str]:
     """A turn of the lead ended: count it for each message the run has had and not answered. `queued`: the refs still
     waiting to go out. Returns the ids to remind the lead of. The caller commits."""
-    rows = [r for r in conn.execute(f"SELECT id, asks FROM chat_message WHERE {_OPEN} AND run_id = ? ORDER BY rowid",
+    rows = [r for r in conn.execute(f"SELECT id, asks FROM chat_message WHERE {OPEN} AND run_id = ? ORDER BY rowid",
                                     (pid, ASKS, run_id)) if f"chat/{r['id']}" not in queued]
     conn.executemany("UPDATE chat_message SET asks = asks + 1 WHERE id = ?", [(r["id"],) for r in rows])
     return [r["id"] for r in rows if r["asks"] + 1 < ASKS]
-
-
-async def follow_up(flow, pid: str, run_id: str, remind: list[str]) -> None:
-    """After a turn of the lead: remind it of what it left unanswered, and give it what it does not have yet."""
-    async with _lock(flow, pid):
-        with flow.conn() as c:
-            rows = [r for r in c.execute(f"SELECT id, text FROM chat_message WHERE {_OPEN} AND run_id = ?",
-                                         (pid, ASKS, run_id)) if r["id"] in remind]
-        try:
-            await _send_each(flow, pid, run_id, rows, REMINDER)
-        except RunError as e:
-            if e.code not in BUSY_CODES:
-                raise  # ended or busy: a new lead gets them
-    _changed(flow, pid)
-    await deliver(flow, pid)
 
 
 def waiting_projects(conn: sqlite3.Connection) -> list[str]:
