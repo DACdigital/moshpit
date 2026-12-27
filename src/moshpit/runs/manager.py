@@ -173,7 +173,7 @@ def bash_hint(allow: list[str]) -> str:
 
 
 # Event kinds the worker emits, mapped to stored run event kinds.
-STORED_KIND = {"started": "system", "finished": "system", "assistant_text": "assistant"}
+STORED_KIND = {"started": "system", "finished": "system", "assistant_text": "assistant", "call_usage": "system"}
 
 log = logging.getLogger("moshpit.runs")
 

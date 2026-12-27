@@ -29,6 +29,11 @@ function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   )
 }
 
+/** A step after the decision failed. From the approval itself, so it shows after a reload and to another person. */
+function Warning({ a }: { a: Approval }) {
+  return a.status === 'open' || !a.decision_warning ? null : <div className="note warn-note" role="alert">{a.decision_warning}</div>
+}
+
 function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: () => void }) {
   const p = a.payload || {}
   const opts: string[] = Array.isArray(p.options) ? p.options.map(String) : []
@@ -63,6 +68,7 @@ function QuestionCard({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | n
             </span>
           </div>
         )}
+        <Warning a={a} />
         {open && (
           <>
             <div className="stack" style={{ marginBottom: 8 }}>
@@ -128,6 +134,7 @@ function ProposalCard({ a, d, pid, onDone, applied }: { a: Approval; d: ProjectD
             <span className="detail" style={{ margin: 0 }}>decided by {a.decider_kind === 'human' ? 'you' : a.decider_kind === 'lead' ? 'the lead agent' : a.decider_kind || 'moshpit'}{a.decision_note ? `. Why: ${a.decision_note}` : ''}</span>
           </div>
         )}
+        <Warning a={a} />
         {open && (
           <div className="acts">
             <button className="btn btn-go" disabled={busy} onClick={() => setDlg('approve')}><Icon name="check" />Approve</button>
@@ -219,7 +226,7 @@ export default function Inbox() {
         {decisions.length === 0
           ? <div className="note">Answers you give are written down here as D-1, D-2 and so on. You can replace an answer later.</div>
           : <div className="stack">{decisions.map((x) => <DecisionRow key={x.id} x={x} pid={pid} onDone={q.reload} />)}</div>}
-        <details style={{ marginTop: 8 }}>
+        <details style={{ marginTop: 8 }} open={doneAll.some((a) => a.decision_warning) || undefined}>
           <summary style={{ cursor: "pointer" }}><h2 className="sec" style={{ display: "inline-flex", margin: "24px 0 10px" }}>Decided <small>{doneAll.length}</small></h2></summary>
           {doneAll.length === 0
             ? <div className="note">Decided questions and proposals show here.</div>

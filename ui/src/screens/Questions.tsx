@@ -28,6 +28,12 @@ function toggle(answer: string, o: string): string {
   return answer ? `${answer}, ${o}` : o
 }
 
+/** The server took the answer but could not save its decision: the card leaves the list, so the screen says it. */
+function lost(reply: Approval): string | undefined {
+  const why = reply.effects?.decision_error
+  return why ? String(why) : undefined
+}
+
 function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
   const agent = d?.agents.find((x) => x.id === a.agent_id)
   const role = d?.roles.find((r) => r.id === (agent?.role_id || a.payload?.asked_by))
@@ -42,7 +48,7 @@ function Who({ a, d }: { a: Approval; d: ProjectDetail | null }) {
 }
 
 /** `onDone` runs after every Answer or Reject, whether it worked or not, so a card decided elsewhere leaves the list.
- *  `failed` is the error text of a refused call. */
+ *  `failed` is the error text of a refused call, or why the decision was not saved. */
 function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | null; pid: string; onDone: (failed?: string) => void }) {
   const p = a.payload || {}
   const suggested = String(p.suggested_answer ?? p.recommendation ?? '')
@@ -53,9 +59,9 @@ function QuestionRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail | nu
   const busy = act.busy || sent
   const [answer, setAnswer] = useState('')
   const [dlg, setDlg] = useState(false)
-  const go = async (fn: () => Promise<unknown>) => {
+  const go = async (fn: () => Promise<Approval>) => {
     const out: { err?: string } = {}
-    await act.run(async () => { try { await fn(); setSent(true) } catch (e) { out.err = errText(e); throw e } })
+    await act.run(async () => { try { out.err = lost(await fn()); setSent(true) } catch (e) { out.err = errText(e); throw e } })
     onDone(out.err)
   }
   return (
@@ -98,9 +104,9 @@ function QuestionListRow({ a, d, pid, onDone }: { a: Approval; d: ProjectDetail 
   const busy = act.busy || sent
   const [answers, setAnswers] = useState<string[]>(() => qs.map(() => ''))
   const [dlg, setDlg] = useState(false)
-  const go = async (fn: () => Promise<unknown>) => {
+  const go = async (fn: () => Promise<Approval>) => {
     const out: { err?: string } = {}
-    await act.run(async () => { try { await fn(); setSent(true) } catch (e) { out.err = errText(e); throw e } })
+    await act.run(async () => { try { out.err = lost(await fn()); setSent(true) } catch (e) { out.err = errText(e); throw e } })
     onDone(out.err)
   }
   const ready = qs.length > 0 && qs.every((_, i) => (answers[i] ?? '').trim() !== '')

@@ -101,6 +101,60 @@ def test_a_rejected_version_and_a_new_version_can_be_written(flow):
     assert screen(f, 2) == CHANGED
 
 
+def test_a_change_request_withdraws_the_card_of_the_old_version(flow):
+    """Both buttons of the design page send this request. A card left open would accept the old version while the
+    designer draws the next one, and would keep the next one from being raised."""
+    f = flow
+    old = raise_design_gate(f)
+    assert f.post("/design/request-changes", {}).json()["error"]["code"] == "NO_FEEDBACK"
+    assert [a["id"] for a in f.approvals("phase")] == [old]  # a refused request keeps the card
+    f.ok(f.post("/design/request-changes", {"note": "bigger"}), 201)
+    card = next(a for a in f.approvals("phase", status="withdrawn") if a["id"] == old)
+    assert card["decider_kind"] == "human" and "v2" in card["decision_note"], card
+    assert f.phase()["design"] == "active"
+    assert f.decide(old).json()["error"]["code"] == "APPROVAL_NOT_OPEN"
+    design_now = f.get("/design").json()
+    assert design_now["accepted"] is None and design_now["current"] == 2 and f.phase()["build"] == "pending"
+    new = f.until(lambda: f.post("/design/approve").json().get("approval"), "v2 gate")
+    f.ok(f.decide(new["id"]))
+    assert f.get("/design").json()["accepted"] == 2
+
+
+def test_a_change_request_whose_new_version_is_not_committed_keeps_the_card(flow):
+    """The current version is still the old one, so the person must still be able to decide on it."""
+    f = flow
+    old = raise_design_gate(f)
+    lock = f.repo / ".git" / "index.lock"  # as a git that was killed leaves it: no commit succeeds
+    lock.write_text("")
+    r = f.post("/design/request-changes", {"note": "bigger"})
+    lock.unlink()
+    assert r.status_code >= 400, r.text
+    assert [a["id"] for a in f.approvals("phase")] == [old]
+    assert f.get("/design").json()["current"] == 1 and f.phase()["design"] == "at_gate"
+    f.ok(f.decide(old))
+    assert f.get("/design").json()["accepted"] == 1
+
+
+def test_a_card_approved_while_the_screens_are_copied_starts_no_designer(flow, monkeypatch):
+    """Its screens would be refused in Build: the run would cost money and the change would be lost unsaid."""
+    f = flow
+    feasibility_asked(f)
+    old = raise_design_gate(f)
+    copy = service(f)._next_version
+
+    def approved_meanwhile(pid, **kw):  # held at the one point between the copy and the designer's start
+        new = copy(pid, **kw)
+        approve_as_agent(f, old)
+        return new
+
+    monkeypatch.setattr(service(f), "_next_version", approved_meanwhile)
+    before = len(f.sql("SELECT 1 FROM run"))
+    r = f.post("/design/request-changes", {"note": "bigger"})
+    assert r.json()["error"]["code"] == "WRONG_PHASE", r.text
+    assert len(f.sql("SELECT 1 FROM run")) == before and f.get("/design").json()["accepted"] == 1
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'requested design changes'")
+
+
 def test_a_gate_raised_while_a_screen_is_written_first_closes_the_version(flow):
     """Somebody else holds the write lock and raises the gate: the writer waits, then sees it."""
     f = flow
