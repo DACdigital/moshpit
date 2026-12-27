@@ -12,7 +12,7 @@ import pytest
 
 from moshpit import audit, commands
 from moshpit.events import EventBus
-from moshpit.flow import next_action
+from moshpit.flow import next_action, start_queue
 from moshpit.gates import approvals, questions, tasks
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
@@ -144,6 +144,12 @@ def _lead_gate(conn):
                  " '2026-01-01T00:00:00Z')")
 
 
+def _no_reviewer(c):
+    _task(c, "review")
+    c.execute("UPDATE agent SET def_status = 'retired' WHERE role_id = 'reviewer'")
+    start_queue.enqueue(c, "demo", c.execute("SELECT id FROM task").fetchone()["id"], "review", "reviewer", {})
+
+
 # kind -> how to reach it. "pin" kinds already had a button to another screen before the rule: the case pins it.
 CARD_CASES = {
     "start": (lambda c: _phase(c, "discovery"), "pin"),
@@ -158,6 +164,7 @@ CARD_CASES = {
     "idle": (lambda c: _task(c, "done"), "new"),
     "stuck": (lambda c: _task(c, "stuck"), "new"),
     "accept_command": (_waiting_setup, "new"),
+    "no_agent": (_no_reviewer, "new"),
     "setup": (lambda c: clear(c, "test"), "new"),
     "lead_waits": (lambda c: _lead_gate(c), "new"),
 }
@@ -302,7 +309,6 @@ def test_three_failed_test_runs_show_the_stuck_card(build_flow):
 
 
 def _enqueue(f, tid, kind, role, payload):
-    from moshpit.flow import start_queue
     with f.c.app.state.flow.conn() as c:
         start_queue.enqueue(c, "demo", tid, kind, role, payload)
         c.commit()

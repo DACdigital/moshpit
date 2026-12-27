@@ -66,13 +66,7 @@ def preview(repo: Path | str, main_sha: str, sha: str) -> Preview:
     """What merging commit `sha` into commit `main_sha` would do."""
     code, out = _read(repo, "merge-tree", "--write-tree", "--name-only", "-z", main_sha, sha, ok=(0, 1))  # 1: conflicts
     tree, *rest = out.split(b"\0")
-    _, diff = _read(repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", main_sha,
-                    tree.decode())
-    fields = diff.split(b"\0")
-    changes = []
-    for meta, path in zip(fields[::2], fields[1::2], strict=False):  # the list ends with an empty field
-        old, new, before, after = meta.lstrip(b":").split()[:4]
-        changes.append(Change(path, old, new, before + b" " + after))
+    changes = _changes(repo, main_sha, tree.decode())
     if code == 0:
         return Preview(changes, tree.decode(), False, [], "")
     end = rest.index(b"")  # the files in conflict, an empty field, then the messages
@@ -80,6 +74,17 @@ def preview(repo: Path | str, main_sha: str, sha: str) -> Preview:
     # A file git would move aside is listed as `name~<commit>`, which is not on disk: show the name.
     files = list(dict.fromkeys(f.split(f"~{main_sha}")[0].split(f"~{sha}")[0] for f in files))
     return Preview(changes, tree.decode(), True, files, _conflict_line(rest[end + 1:]))
+
+
+def _changes(repo: Path | str, before: str, after: str) -> list[Change]:
+    """The files that differ between two trees or commits."""
+    _, diff = _read(repo, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none", before, after)
+    fields = diff.split(b"\0")
+    changes = []
+    for meta, path in zip(fields[::2], fields[1::2], strict=False):  # the list ends with an empty field
+        old, new, was, now = meta.lstrip(b":").split()[:4]
+        changes.append(Change(path, old, new, was + b" " + now))
+    return changes
 
 
 def _conflict_line(fields: list[bytes]) -> str:
@@ -253,6 +258,30 @@ def config_changes(repo: Path | str, main_sha: str, seen: Preview, approved: fro
     config, others = ([c for c in found if c.path not in approved] for found in (config, others))
     raw = b"\0".join(b" ".join((c.old, c.new, c.content, c.path)) for c in config + others)
     return ConfigChange(_names(config + others), hashlib.sha256(raw).hexdigest(), *_diff(repo, main_sha, seen.tree, config + others))
+
+
+def since_review(repo: Path | str, main_sha: str, reviewed: str | None, head: str) -> dict:
+    """What the merge gate carries about the changes between the reviewed commit and `head`; {} when there are none. The
+    reviewed commit is first merged, in memory, with what the branch has of main: main's own changes are not in it, and a
+    conflict that was solved by hand is. What cannot be compared is said, never taken as no change."""
+    if reviewed == head:
+        return {}
+    try:
+        if not reviewed:
+            raise GateError(409, "MERGE_CHECK_ERROR", "the reviewed commit is not stored")
+        base = _read(repo, "merge-base", main_sha, head)[1].decode().strip()
+        merged = preview(repo, base, reviewed)
+        before = merged.tree
+        changes = _changes(repo, before, head)
+        diff, cut, hidden = _diff(repo, before, head, changes)
+    except GateError:
+        return {"since_review": {"unknown": True, "reviewed": reviewed}}
+    if not changes and not merged.conflict:
+        return {}
+    solved = display_keys(merged.files) if merged.conflict else []
+    # git can leave one side of a conflict in place, without marks: whoever took that side has decided it all the same
+    return {"since_review": {"files": list(dict.fromkeys(_names(changes) + solved)), "diff": diff, "cut": cut,
+                             "hidden": hidden, "solved": solved, "reviewed": reviewed}}
 
 
 def same_in(repo: Path | str, commit: str, changes: list[Change]) -> list[Change]:

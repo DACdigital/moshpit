@@ -181,40 +181,44 @@ def test_a_refused_merge_goes_through_once_the_checks_ran_again(f):
 
 
 @pytest.mark.parametrize("accepted", [True, False])
-def test_a_gate_reopened_for_a_new_commit_still_needs_accepted_commands(f, accepted):
-    """The checks did not run on that commit and the gate says so: merging is the person's call, but not without
-    accepted commands."""
+def test_a_new_commit_gets_its_gate_only_with_accepted_commands(f, accepted):
+    """The checks run on that commit first."""
     tid = checked(f)
-    f.ok(f.post(f"/tasks/{tid}/merge-request"))
-    wt = f.task(tid)["worktree_path"]
-    run_git(wt, "commit", "-q", "--allow-empty", "-m", "late")
-    assert f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]["code"] == "BRANCH_MOVED"
+    gate = f.ok(f.post(f"/tasks/{tid}/merge-request"))["approval"]
+    run_git(f.task(tid)["worktree_path"], "commit", "-q", "--allow-empty", "-m", "late")
     if not accepted:
         offer(f, "test", "make other")
-    out = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
+    assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["code"] == "BRANCH_MOVED"
     if accepted:
-        assert out["outcome"] == "merged" and f.task(tid)["status"] == "done"
+        new = f.until(lambda: f.approvals("merge"), "the gate of the new commit")[0]
+        assert f.ok(f.decide(new["id"]))["effects"]["merge"]["outcome"] == "merged" and f.task(tid)["status"] == "done"
     else:
-        assert out["code"] == "CHECKS_REQUIRED" and f"The test command {WAITS}" in out["message"]
-        assert f.task(tid)["status"] == "review"
+        f.wait_task(tid, "stuck")
+        assert f"The test command {WAITS}" in f.get("/next").json()["action"]["detail"] and not f.approvals("merge")
+    assert not f.sql("SELECT 1 FROM run r JOIN agent a ON a.id = r.agent_id WHERE a.role_id = 'reviewer'")  # reviews are off
 
 
 @pytest.mark.parametrize("late,merged", [("def add(a, b):\n    return 0\n", False), (GOOD_ADD + "# late\n", True)],
                          ids=["checks failed", "checks passed"])
-def test_a_reopened_gate_counts_the_checks_that_ran_on_its_commit(f, late, merged):
+def test_a_new_commit_gets_its_gate_only_with_green_checks(f, late, merged):
     tid = checked(f)
-    f.ok(f.post(f"/tasks/{tid}/merge-request"))
+    gate = f.ok(f.post(f"/tasks/{tid}/merge-request"))["approval"]
+    told = []
+
+    async def again(client, text, tools):
+        told.append(text)
+
+    f.script.on["agentic-engineer"] = again
     wt = Path(f.task(tid)["worktree_path"])
     (wt / "add.py").write_text(late)
     run_git(wt, "commit", "-qam", "late")
-    assert f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]["code"] == "BRANCH_MOVED"
-    assert f.ok(f.post(f"/tasks/{tid}/checks/run"))["passed"] is merged
-    out = f.ok(f.decide(f.approvals("merge")[0]["id"]))["effects"]["merge"]
+    assert f.ok(f.decide(gate["id"]))["effects"]["merge"]["code"] == "BRANCH_MOVED"
     if merged:
-        assert out["outcome"] == "merged" and f.task(tid)["status"] == "done"
+        new = f.until(lambda: f.approvals("merge"), "the gate of the new commit")[0]
+        assert f.ok(f.decide(new["id"]))["effects"]["merge"]["outcome"] == "merged" and f.task(tid)["status"] == "done"
     else:
-        assert out["code"] == "CHECKS_REQUIRED" and "the latest tests run did not pass" in out["message"]
-        assert f.task(tid)["status"] == "review"
+        f.until(lambda: told, "the builder has it again")
+        assert "tests failed" in told[0] and not f.approvals("merge") and f.task(tid)["status"] == "building"
 
 
 def test_the_merge_check_cannot_be_called_without_saying_which_test_runs():

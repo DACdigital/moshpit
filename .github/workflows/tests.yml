@@ -201,7 +201,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/report"
           read -ra files <<< "$FILES"
-          scripts/test.sh "${files[@]}" -rs -p no:cacheprovider -p tests.skip_report \
+          scripts/test.sh "${files[@]}" -rfEs --force-short-summary -p tests.failure_annotations -p no:cacheprovider -p tests.skip_report \
             --skip-report="$RUNNER_TEMP/report/skips.json" -p tests.ci_part --ci-part="$PART/$PARTS" \
             --ci-part-report="$RUNNER_TEMP/report/part.json"
       - name: Only the sandbox runner imports what starts a process (import-linter)
@@ -491,7 +491,7 @@ jobs:
         run: |
           start=$SECONDS
           status=0
-          scripts/test.sh -rs -p no:cacheprovider -p tests.skip_report --skip-report="$RUNNER_TEMP/report/skips.json" \
+          scripts/test.sh -rfEs --force-short-summary -p tests.failure_annotations -p no:cacheprovider -p tests.skip_report --skip-report="$RUNNER_TEMP/report/skips.json" \
             -p tests.ci_part --ci-part="$PART/$PARTS" --ci-part-report="$RUNNER_TEMP/report/part.json" || status=$?
           echo "git $LEG part $PART time: $((SECONDS - start)) s (exit $status)"
           exit "$status"
