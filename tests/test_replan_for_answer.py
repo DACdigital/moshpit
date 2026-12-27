@@ -594,3 +594,15 @@ def test_the_same_answer_with_a_note_is_a_new_one(build):
     replan(f, aid)
     f.until(lambda: len(replans(f)) == 2, "the second replan")
     assert "for the export too" in replans(f)[1]
+
+
+def test_an_item_still_waits_for_a_running_planner_when_a_newer_answer_comes(build):
+    f = build
+    plan(f)
+    release, building = holding_planner(f), busy_builders(f)
+    replan(f, answer(f))
+    f.until(lambda: replans(f), "the planner has it")
+    override(f, "XML")
+    assert "List bookings" not in dispatch(f)[0]
+    release.set()
+    building.set()
