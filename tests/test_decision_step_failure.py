@@ -7,6 +7,7 @@ import pytest
 from tests.decide_failures import (audit_of_decision_fails, check_left_clean, committed, recorded_rows,
                                    refuse_commit_of)
 from tests.raised_gates import open_gate
+from tests.test_ask_batch import build, start, told  # noqa: F401 (build is a fixture)
 from tests.test_exception_decisions import env  # noqa: F401 (env is a fixture)
 from tests.test_po import asker, start_build
 
@@ -34,9 +35,17 @@ def test_a_failed_decision_commit_is_reported_and_leaves_nothing_behind(env, cas
     f = env
     gate, outcome, kw, status = CASES[case]
     before = (f.repo / DECISIONS).read_bytes()
+    heard: list[str] = []
+
+    async def listen(client, text, tools):
+        heard.append(text)
+
+    f.script.on["lead"] = listen
     a = open_gate(f.c.app, **gate)
     refuse_commit_of(f.repo, DECISIONS)
     done = f.ok(f.decide(a["id"], outcome, **kw))
+    if case == "proposal-approved":  # an accepted proposal still goes to the lead
+        f.until(lambda: any(f"accepted advisor proposal {a['id']}" in t for t in heard), "lead told")
     assert done["status"] == status
     assert done["effects"]["decision_error"] == f"{status}, but {NOT_SAVED}"
     assert (f.repo / DECISIONS).read_bytes() == before
@@ -84,3 +93,12 @@ def test_the_asking_run_gets_the_answer_when_the_decision_is_not_saved(build_api
         f.wait_task(cancel, "review")
         text = next(c for c in f.sdk.clients if getattr(c, "answer_text", None)).answer_text
         assert "Yes, at once" in text and "None" not in text and "D-" not in text
+
+
+def test_the_asking_run_hears_of_a_rejected_batch_question_when_the_decision_is_not_saved(build):
+    f = build
+    q = min(start(f), key=lambda a: a["payload"]["number"])
+    refuse_commit_of(f.repo, DECISIONS)
+    done = f.ok(f.decide(q["id"], "reject", note="not needed"))
+    assert done["effects"]["decision_error"] == f"rejected, but {NOT_SAVED}"
+    f.until(lambda: any("Q-1" in t and "not needed" in t for t in told(f)), "rejection told")
