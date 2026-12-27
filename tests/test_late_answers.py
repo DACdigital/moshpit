@@ -646,5 +646,34 @@ def test_a_lead_that_is_ending_does_not_count_as_told(build):
     try:
         replace_answer(f, "medium")
         f.until(lambda: rows(f, DUE), "kept for the next lead")
+
+
+def test_a_replacement_from_an_outside_agent_is_not_marked_as_the_persons(build):
+    f = build
+    answered(f, answer="Port 8080")
+    did = f.until(lambda: f.get("/decisions").json()["items"], "the decision")[0]["id"]
+    with audit.outside("desk"), f.c.app.state.flow.conn() as c:
+        f.c.app.state.flow.override_decision(c, "demo", did, "Port 9090")
+    lead_up(f)
+    told_once(f)
+    assert "Port 9090" in notices(f)[0] and PERSON_MARK not in notices(f)[0]
+
+
+def test_in_discovery_the_answer_for_an_ending_asker_is_kept_for_the_lead(flow):
+    f = flow
+
+    async def asks(client, text, tools):
+        if not getattr(client, "asked", False):
+            client.asked = True
+            await tools.ask_batch(ASKED)
+
+    f.script.on["analyst"] = asks
+    f.ok(f.post("/discovery/messages", {"text": "Start.", "to": "analyst"}), 202)
+    q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+    lv = f.c.app.state.runs.live[("demo", q["run_id"])]
+    lv.exit_reason = "stopped"  # what a stop sets first; the run is still there
+    try:
+        f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+        f.until(lambda: rows(f, DUE), "kept for the lead")
     finally:
         lv.exit_reason = None
