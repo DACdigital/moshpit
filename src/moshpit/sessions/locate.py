@@ -75,7 +75,10 @@ def _is_worktree(repo: Path, folder: Path) -> bool:
     except ReadError:  # none, a folder, a link or unreadable
         return False
     named = said.strip().removeprefix("gitdir: ")
-    return said.startswith("gitdir: ") and _resolved(folder / named).parent == root / ".git" / "worktrees"
+    try:
+        return said.startswith("gitdir: ") and _resolved(folder / named).parent == root / ".git" / "worktrees"
+    except ValueError:  # a NUL: no such folder can exist
+        return False
 
 
 def _worktree_paths(repo: Path) -> list[str]:
