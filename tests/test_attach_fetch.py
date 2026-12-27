@@ -580,6 +580,18 @@ def test_updating_the_refs_one_by_one_has_one_time_limit(pair, tmp_path, monkeyp
     assert len(_refs(clone, "refs/remotes/origin")) < 10
 
 
+def test_once_the_time_is_up_no_further_ref_is_moved(pair, tmp_path, monkeypatch):
+    origin, clone = pair
+    for n in range(40):
+        _git(origin, "branch", f"new-{n}")
+    before = _refs(clone, "refs/remotes")
+    # the one transaction is stopped at the time limit, so nothing is left for the refs one by one
+    _counting_git(tmp_path, monkeypatch, 'case "$*" in *update-ref*--stdin*) sleep 30;; esac\n')
+    state = fetched_state(clone, timeout=8)
+    assert state["fetch_problem"] == "40 remote branches could not be updated here"
+    assert _refs(clone, "refs/remotes") == before
+
+
 # the real upload-pack, which stops after the start of the pack
 _STALLING = '''#!/usr/bin/env python3
 import os, subprocess, sys, threading, time

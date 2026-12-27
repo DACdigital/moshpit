@@ -244,6 +244,8 @@ PATTERNS = {
     "run_host_group": "from moshpit import sandbox\nsandbox.run_host_group(c, cwd='.', env={}, timeout=1, max_output=1)\n",
     "run_host_group from": "from moshpit.sandbox import run_host_group\nrun_host_group(c, cwd='.', env={}, timeout=1, max_output=1)\n",
     "run_host_group alias": "from moshpit import sandbox as s\ns.run_host_group(['sh'], cwd='.', env={}, timeout=1, max_output=1)\n",
+    "run_as_person": "from moshpit import gitsafe\ngitsafe.run_as_person(['x'], {}, cwd, timeout=1, max_output=1)\n",
+    "run_as_person from": "from moshpit.gitsafe import run_as_person\nrun_as_person(['x'], {}, cwd, timeout=1, max_output=1)\n",
     "_run_group relative": "from . import sandbox\nsandbox._run_group(['sh'], cwd='.', env=None, timeout=1, max_output=1)\n",
     "import_module": "import importlib\nimportlib.import_module('subprocess')\n",
     "__import__": "__import__('os').system(c)\n",
