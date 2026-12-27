@@ -64,6 +64,13 @@ def cut_words(text: str, limit: int, ref: str | None = None) -> str:
     return " ".join(kept) + " " + marker
 
 
+def cut_hard(text: str, limit: int) -> str:
+    """`cut_words`, and a cut through the word where that keeps a text whole: a key, minified JSON or a text with
+    no spaces must not pass the limit."""
+    out = cut_words(text, limit)
+    return out if len(out) <= limit + 20 else out[:limit] + " (cut)"
+
+
 def _line(text: str) -> str:
     """One line, whatever a title, note or answer holds: no field can start a new line or a "## " section."""
     return " ".join(text.split())
@@ -81,13 +88,14 @@ def _quoted_title(title: str) -> str:
 def _said(conn, pid: str) -> tuple[list[str], int]:
     """The messages to the Discovery agents, the first and the newest ones, and how many between are left out. Only a
     message from moshpit's own pages gets the mark: the control MCP posts them too."""
-    rows = [json.loads(r[0]) for r in conn.execute(
-        "SELECT payload FROM run_event WHERE project_id = ? AND kind = 'system' AND json_extract(payload, '$.event')"
+    rows = [{**json.loads(r[0]), "at": r[1]} for r in conn.execute(
+        "SELECT payload, ts FROM run_event WHERE project_id = ? AND kind = 'system' AND json_extract(payload, '$.event')"
         " = 'human_message' AND json_extract(payload, '$.attachment') IS NULL ORDER BY rowid", (pid,))]
     shown = rows[:1] + rows[1:][-4:]
     lines = []
     for n, m in enumerate(shown):
-        text = json.dumps(cut_words(unmark(m["text"]), NOTE_LIMIT if n == 0 else SAID_LIMIT), ensure_ascii=False)
+        text = json.dumps(cut_hard(unmark(m["text"]), NOTE_LIMIT if n == 0 else SAID_LIMIT), ensure_ascii=False)
+        text += f" (at {m['at']})"
         lines.append(_Own(f"- {PERSON_MARK} {text}") if m.get("person") else f"- (sender not confirmed) {text}")
     return lines, len(rows) - len(shown)
 
@@ -105,9 +113,9 @@ def _decided(conn, pid: str) -> tuple[list[str], int]:
     out = []
     for a in rows[:DECIDED_LIMIT]:
         words = a["note"] or (str(json.loads(a["answer"])) if a["answer"] else "")
-        said = f"; their words: {json.dumps(cut_words(unmark(_line(words)), SAID_LIMIT), ensure_ascii=False)}" if words else ""
+        said = f"; their words: {json.dumps(cut_hard(unmark(_line(words)), SAID_LIMIT), ensure_ascii=False)}" if words else ""
         out.append(_Own(f"- {PERSON_MARK} {a['id']} [{a['gate']}] {a['status']} by {unmark(_decider('human', a['by']))}, title "
-                        f"{unmark(_quoted_title(a['title']))}{said}"))
+                        f"{unmark(_quoted_title(a['title']))}{said} (at {a['at']})"))
     section = ["", "## Decided by the person (moshpit's record, newest first)", *out] if out else []
     return section, len(rows) - len(out)
 
@@ -118,7 +126,7 @@ def _chat(conn, pid: str) -> tuple[list[str], int]:
     shown = lead_chat.newest(conn, pid, CHAT_LIMIT)
     lines = []
     for m in shown:
-        text = json.dumps(cut_words(unmark(m["text"]), SAID_LIMIT), ensure_ascii=False)
+        text = f"{json.dumps(cut_hard(unmark(m['text']), SAID_LIMIT), ensure_ascii=False)} (at {m['at']})"
         lines.append(_Own(f"- {PERSON_MARK} {text}") if m["who"] == "person" else f"- you answered: {text}")
     return lines, lead_chat.older_from_person(conn, pid, shown)
 
@@ -170,10 +178,7 @@ def _design_context(conn, pid: str, payload: dict) -> str:
     from moshpit.flow import design  # lazy: the flow imports this module
 
     def quoted(value: str, limit: int = PAYLOAD_LIMIT) -> str:
-        out = cut_words(value, limit)
-        if len(out) > limit + 20:  # one huge word is kept whole by cut_words
-            out = out[:limit] + " (cut)"
-        return json.dumps(out, ensure_ascii=False)
+        return json.dumps(cut_hard(value, limit), ensure_ascii=False)
 
     def listed(items: list[str]) -> str:
         more = f" and {len(items) - DESIGN_LIST_LIMIT} more" if len(items) > DESIGN_LIST_LIMIT else ""

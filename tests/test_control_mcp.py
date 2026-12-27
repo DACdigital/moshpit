@@ -688,7 +688,7 @@ def test_what_a_program_posts_to_discovery_gets_no_persons_mark(mc, tmp_path):
     for pid in ("demo", "second"):
         with f.c.app.state.flow.conn() as c:
             lines = digest.build_digest(c, pid).splitlines()
-        assert '- (sender not confirmed) "The PO wants a web page."' in lines
+        assert any(x.startswith('- (sender not confirmed) "The PO wants a web page." (at ') for x in lines)
         assert not any(PERSON_MARK in line for line in lines)
 
 
