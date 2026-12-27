@@ -75,7 +75,7 @@ def test_a_move_reaches_a_queued_run(env):
 def test_places_order_only_the_tasks_of_one_project_and_never_pass_a_lead_or_a_resume(env):
     """The queue keeps its turns between projects: each project's own turns go to its tasks in their places."""
     env.conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('other', 'u-other', 'other', '.', 'now')")
-    for pid, tid, place in (("demo", "T-1", 2), ("demo", "T-2", 1), ("demo", "T-3", None), ("other", "T-1", 0)):
+    for pid, tid, place in (("demo", "T-1", 2), ("demo", "T-2", 1), ("demo", "T-3", None), ("demo", "T-4", 8), ("other", "T-1", 0)):
         env.conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, branch, created_by, created_at, place)"
                          " VALUES (?, ?, ?, 'build', 't', 'b', 't', 't', ?)", (pid, tid, f"{pid}-{tid}", place))
     env.conn.commit()
@@ -85,7 +85,7 @@ def test_places_order_only_the_tasks_of_one_project_and_never_pass_a_lead_or_a_r
 
     env.mgr.queue.extend([entry("unplaced", "demo", "T-3", "0"), entry("first", "demo", "T-1", "1"), entry("between", "other", "T-1", "2"),
                           entry("second", "demo", "T-2", "3"), entry("resume", "demo", "T-1", "9", resuming=True),
-                          entry("lead", "demo", None, "", lead=True), entry("no task", "demo", None, "")])
+                          entry("lead", "demo", "T-4", "", lead=True), entry("no task", "demo", None, "")])
     assert [e["run_id"] for e in env.mgr.queued()] == ["lead", "resume", "no task", "second", "first", "between", "unplaced"]
 
 

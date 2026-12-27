@@ -1655,9 +1655,9 @@ class RunManager:
                     0.0 if e.lead or e.resuming else fair, e.task_created, e.seq)
 
         out = sorted(self.queue, key=key)
-        turns: dict[str, list[int]] = {}  # project -> where its task runs stand, resuming ones left out
+        turns: dict[str, list[int]] = {}  # project -> where its task runs stand, lead and resuming runs left out
         for n, e in enumerate(out):
-            if e.task_id and not e.resuming:  # a lead run has no task
+            if e.task_id and not e.lead and not e.resuming:
                 turns.setdefault(e.project_id, []).append(n)
         for slots in turns.values():
             mine = sorted((out[n] for n in slots), key=lambda e: (
