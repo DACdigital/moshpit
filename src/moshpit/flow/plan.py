@@ -298,7 +298,7 @@ def write_plan(conn: sqlite3.Connection, bus, project: dict, plan: dict, *, agen
         raise GateError(409, "WRONG_PHASE", f"the project is in phase '{phase}', not 'build': the plan is not written")
     _check_drops(conn, pid, plan)
     replaced = _check_replaces(conn, pid, plan)
-    plan_scope.check_replaced(conn, pid, [old for old, _ in replaced], scope)
+    plan_scope.check_replaced(conn, pid, [old for old, _ in replaced], scope, closed)
     doc: dict = {"milestones": []}
     conn.execute("DELETE FROM milestone WHERE project_id = ?", (pid,))
     conn.execute("DELETE FROM roadmap_item WHERE project_id = ?", (pid,))

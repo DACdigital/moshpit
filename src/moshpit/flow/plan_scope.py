@@ -12,6 +12,8 @@ from moshpit.gates.errors import GateError
 from moshpit.privacy import scrub_paths
 
 RUNNING = ("building", "review")
+RESEND = ("Send an item with work being built or reviewed exactly as it is, its spec copied from "
+          ".moshpit/specs/<id>.md, and do not leave it out.")
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,13 @@ def _sent(plan: dict) -> list[dict] | None:
     return ms
 
 
+def _idle(iid: str, running: list[str]) -> None:
+    if running:
+        raise GateError(409, "TASK_ACTIVE", f"item {iid} has work running ({', '.join(running)}): it cannot be changed, "
+                        "cut or have a task replaced now. Send it exactly as it is, its spec copied from "
+                        f".moshpit/specs/{iid}.md, and do not leave it out; or ask the lead to stop the task first")
+
+
 def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *, item_done, norm
           ) -> tuple[dict, set[str], set[str]]:
     """Check the plan against what it may change and fill in the rest. Returns (the whole plan, the ids of the items
@@ -110,12 +119,10 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
     def may_add(mid: str) -> bool:
         return mid not in closed and (scope is None or mid in scope.new_in)
 
-    def idle(iid: str) -> None:
-        running = [t["title"] for t in by_item[iid][1]["tasks"] if t["status"] in RUNNING]
-        if running:
-            raise GateError(409, "TASK_ACTIVE", f"item {iid} has work running ({', '.join(running)}): it cannot be changed "
-                            "or cut now. Leave it as it is, or ask the lead to stop the task first")
+    def running(iid: str) -> list[str]:
+        return [t["title"] for t in by_item[iid][1]["tasks"] if t["status"] in RUNNING]
 
+    frozen: set[str] = set()  # sent unchanged while work runs: written from the database, not from what was sent
     for m in sent:
         mid, om = str(m.get("id")), by_m.get(str(m.get("id")))
         if om is None:
@@ -137,14 +144,16 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
                 if mid != omid and not may_add(mid):
                     refuse(mid, f"item {iid} moved to milestone {mid}")
                 if mid != omid or _differs(oit, it, norm, partial=False):
-                    idle(iid)
+                    _idle(iid, running(iid))
+                elif running(iid):
+                    frozen.add(iid)
             elif mid != omid or _differs(oit, it, norm, partial=True):
                 refuse(mid if mid in closed else omid, f"item {iid}")
     remove = _ids(plan.get("remove")) or set()  # a wrong shape is refused by the drop check
     for iid in sorted(remove & set(by_item)):
         if not may_change(iid):
             refuse(by_item[iid][0], f"plan.remove names {iid}")
-        idle(iid)
+        _idle(iid, running(iid))
 
     sent_items = {str(i.get("id")): (str(m.get("id")), i) for m in sent for i in m.get("items") or []}
     kept: set[str] = set()
@@ -154,8 +163,13 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
         return item
 
     if scope is None:  # the planner's order; a closed milestone as it was, at its old place when it was left out
-        out = [{**by_m[mid], "items": [keep(i) for i in by_m[mid]["items"]]} if (mid := str(m.get("id"))) in closed else m
-               for m in sent]
+        out = []
+        for m in sent:
+            if (mid := str(m.get("id"))) in closed:
+                out.append({**by_m[mid], "items": [keep(i) for i in by_m[mid]["items"]]})
+                continue
+            out.append({**m, "items": [keep(by_item[iid][1]) if (iid := str(i.get("id"))) in frozen else i
+                                       for i in m.get("items") or []]})
         for at, om in enumerate(old):
             if om["closed"] and om["id"] not in {str(m.get("id")) for m in out}:
                 out.insert(at, {**om, "items": [keep(i) for i in om["items"]]})
@@ -168,7 +182,7 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
             iid = oit["id"]
             if iid in remove:
                 continue
-            if iid in sent_items and may_change(iid):
+            if iid in sent_items and may_change(iid) and iid not in frozen:
                 if sent_items[iid][0] == om["id"]:
                     items.append(sent_items[iid][1])
             else:
@@ -181,12 +195,19 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
     return {**plan, "milestones": out}, kept, closed
 
 
-def check_replaced(conn: sqlite3.Connection, pid: str, replaced: list[str], scope: Scope | None) -> None:
-    """A replaced task is cancelled, so in a scoped plan it must belong to an item of the scope."""
-    if scope is None:
-        return
+def check_replaced(conn: sqlite3.Connection, pid: str, replaced: list[str], scope: Scope | None,
+                   closed: set[str]) -> None:
+    """A replaced task is cancelled, which changes its item: the same rules hold as for an item sent changed."""
     for tid in replaced:
-        row = conn.execute("SELECT item_id FROM task WHERE project_id = ? AND id = ?", (pid, tid)).fetchone()
-        if row["item_id"] not in scope.items:
+        row = conn.execute("SELECT t.item_id, r.milestone_id FROM task t LEFT JOIN roadmap_item r ON r.project_id ="
+                           " t.project_id AND r.id = t.item_id WHERE t.project_id = ? AND t.id = ?", (pid, tid)).fetchone()
+        iid = row["item_id"]
+        if row["milestone_id"] in closed:
+            raise GateError(409, "MILESTONE_CLOSED", f"{tid} is a task of the finished milestone {row['milestone_id']}: "
+                            "no new task replaces it")
+        if scope is not None and iid not in scope.items:
             raise GateError(409, "OUT_OF_SCOPE", f"{tid} is a task of an item outside what was accepted: no new task "
                             "replaces it")
+        _idle(iid, [r["title"] for r in conn.execute(
+            "SELECT title FROM task WHERE project_id = ? AND item_id = ? AND status IN (?,?) ORDER BY rowid",
+            (pid, iid, *RUNNING))])
