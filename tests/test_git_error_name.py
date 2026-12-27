@@ -13,3 +13,8 @@ def test_the_error_names_the_git_command(repo, settings):
         gitio.git(repo, *settings, "commit", "-q", "-m", "nothing is staged")
     assert e.value.message.startswith("git commit failed: ")
     assert gitio.clean_error(e.value, repo) == "git commit failed"
+
+
+def test_a_git_call_that_times_out_names_the_git_command(repo):
+    with pytest.raises(GateError, match="git commit timed out"):
+        gitio.git(repo, "-c", "user.name=a", "commit", timeout=0)
