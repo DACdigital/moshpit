@@ -228,7 +228,7 @@ def test_a_call_without_an_answer_is_a_forge_error_without_a_status(error):
 
     with pytest.raises(forge.ForgeError) as e:
         on(gh).merge(7, SHA)
-    assert e.value.status is None
+    assert e.value.status is None and f"did not answer: {type(error).__name__}" in str(e.value)
 
 
 def test_the_merge_names_one_commit_and_is_a_merge_commit():
