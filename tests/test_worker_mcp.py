@@ -31,7 +31,7 @@ class Recorder:
         self.calls.append(("handoff", note))
         return "saved"
 
-    async def done(self, summary, commits, findings=None):
+    async def done(self, summary, commits, findings=None, evidence=None):
         self.calls.append(("done", summary, commits))
         return "done"
 

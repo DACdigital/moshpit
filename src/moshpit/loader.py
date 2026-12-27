@@ -145,6 +145,7 @@ class ProjectDef(Strict):
     acceptance: bool = True
     acceptance_command: str | None = None
     acceptance_viewports: list[str] | None = None
+    task_evidence: bool | None = None  # builders report what they ran
     mobile_check: MobileCheck | None = None
     mobile: MobileSettings | None = None
     # Hosts that sandboxed agent Bash may reach. None: moshpit default (package registries and GitHub).
