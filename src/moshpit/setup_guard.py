@@ -28,8 +28,8 @@ def refusal(abi: int | None = None, machine: str | None = None) -> str | None:
     """Why no setup command can run on this computer, else None."""
     if abi is None:
         abi = _libc.syscall(ctypes.c_long(CREATE_RULESET), None, ctypes.c_long(0), ctypes.c_long(1))
-    if (machine or platform.machine()) != "x86_64":
-        return "setup with internet needs an x86_64 processor"
+    if sys.platform != "linux" or (machine or platform.machine()) != "x86_64":
+        return "setup with internet needs Linux on an x86_64 processor"
     if abi < 6:
         return ("setup with internet needs Linux kernel 6.12 or newer with Landlock on (Ubuntu 24.04: install "
                 "linux-generic-hwe-24.04 and restart the computer)")

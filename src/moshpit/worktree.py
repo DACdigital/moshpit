@@ -120,7 +120,7 @@ class WorktreeManager:
 
     def create(self, task_id: str) -> Worktree:
         path = self._new_path(task_id)
-        if self.setup and (refused := sandbox.network_refusal()):  # setup needs a registry: nothing written
+        if self.setup and (refused := sandbox.setup_refusal()):  # known now: nothing written
             raise WorktreeError(f"setup command did not run: {refused}")
         branch, start = self._new_start(task_id)
         _git(self.repo, "worktree", "add", "-b", branch, str(path), start)
@@ -351,7 +351,8 @@ class WorktreeManager:
         if r.limit:
             raise WorktreeError(f"setup command stopped: {r.reason}")
         if r.returncode != 0:
-            raise WorktreeError(f"setup command failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
+            said = r.stderr.strip() or r.stdout.strip()
+            raise WorktreeError(f"setup command failed ({r.returncode}; {sandbox.SETUP_LIMITS}): {said}")
 
     def list(self) -> list[Worktree]:
         """Worktrees under the project's worktree dir (the main checkout is not listed)."""

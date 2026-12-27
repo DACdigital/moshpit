@@ -14,20 +14,15 @@ from moshpit.workers import claude
 REASON = "sandboxed network not available yet"
 
 
-class _Seen(list):
-    armed = True
-
-
 @pytest.fixture
 def spawns(monkeypatch):
-    """Every bwrap or pasta start, recorded and refused; other processes (git) run as usual. `seen.armed = False`
-    lets the server's own start-up probe of the sandbox run (it is not a project command)."""
-    seen = _Seen()
+    """Every bwrap or pasta start, recorded and refused; other processes (git) run as usual."""
+    seen = []
     real = subprocess.Popen
 
     def popen(args, *a, **k):
         argv = [str(x) for x in ([args] if isinstance(args, (str, bytes)) else args)]
-        if seen.armed and any(os.path.basename(x) in ("bwrap", "pasta") for x in argv):
+        if any(os.path.basename(x) in ("bwrap", "pasta") for x in argv):
             seen.append(argv)
             raise AssertionError(f"spawned: {argv[:3]}")
         return real(args, *a, **k)
