@@ -273,19 +273,13 @@ def test_nothing_starts_a_lead_after_a_silent_give_up_and_a_persons_start_takes_
     assert more == 1 and len(prompts) == 1 and prompts[0].count(RISKY[1]) == 1
 
 
-def test_the_card_says_the_lead_stopped_while_an_approval_waits_for_it(env):  # noqa: F811
+@pytest.mark.parametrize("reason, said", [("silent", SILENT_GAVE_UP), ("crashed", CRASHED_GAVE_UP)])
+def test_the_card_says_the_lead_stopped_while_an_approval_waits_for_it(env, reason, said):  # noqa: F811
     set_autonomy(env.conn, env.bus, "demo", "autonomous", actor_id="t")
-
-    async def go():
-        lead = started(env)
-        await give_up(env, lead)
-        gate(env)
-        card = next_action.compute(env.conn, "demo", env.mgr)["action"]
-        await env.mgr.stop_all()
-        return card
-
-    card = asyncio.run(go())
-    assert (card["title"], card["detail"]) == ("The lead stopped. Start the lead.", SILENT_GAVE_UP)
+    gave_up(env, reason)
+    gate(env)
+    card = next_action.compute(env.conn, "demo", env.mgr)["action"]
+    assert (card["title"], card["detail"]) == ("The lead stopped. Start the lead.", said)
 
 
 def test_an_approval_held_by_a_silent_give_up_still_goes_to_the_person_after_the_timeout(env):  # noqa: F811

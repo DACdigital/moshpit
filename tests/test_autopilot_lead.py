@@ -10,7 +10,7 @@ import pytest
 from moshpit import audit
 from moshpit.flow import autopilot, discovery
 from moshpit.gates import approvals
-from moshpit.lead import SILENT_GAVE_UP
+from moshpit.lead import CRASHED_GAVE_UP, SILENT_GAVE_UP
 from moshpit.runs.manager import RunError
 from tests.flow_env import _lead_script
 from tests.test_autopilot_crew import decide, reminded, silent, slow_analyst, step, then, tries_stored  # noqa: F401
@@ -56,10 +56,10 @@ def lead_escalates(f, aid):
         approvals.escalate(c, flow.bus, "demo", aid, decider_id=agent(f, "lead"), note="A person must say")
 
 
-def lead_gives_up(f):
-    """The lead's run is over and moshpit gave up on the lead: it went silent too often."""
+def lead_gives_up(f, reason="silent"):
+    """The lead's run is over and moshpit gave up on the lead: it went silent or failed too often."""
     with f.c.app.state.flow.conn() as c:  # stored first: moshpit stores it as soon as the run is over
-        audit.record(c, "demo", "gave up restarting lead", "run", lead(f).run_id, {"reason": "silent", "restarts": 3},
+        audit.record(c, "demo", "gave up restarting lead", "run", lead(f).run_id, {"reason": reason, "restarts": 3},
                      actor_type="moshpit", actor_id="moshpit")
         c.commit()
     end_lead(f)
@@ -221,6 +221,13 @@ def test_a_lead_moshpit_gave_up_on_is_not_reminded_until_a_person_starts_it(quie
     nothing_on_its_way(f)
     step(f)
     assert len(reminded(f, "lead")) == 1 and card(f) != shown
+
+
+@pytest.mark.parametrize("reason, said", [("silent", SILENT_GAVE_UP), ("crashed", CRASHED_GAVE_UP)])
+def test_the_card_says_the_lead_stopped_while_only_its_verdict_is_missing(quiet_lead, reason, said):
+    f = quiet_lead
+    lead_gives_up(f, reason)
+    assert card(f) == ("The lead stopped. Start the lead.", said)
 
 
 def test_the_silent_give_up_is_not_the_card_while_the_crew_owes_its_part(quiet_lead):
