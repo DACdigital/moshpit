@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS rule_set (
 CREATE TABLE IF NOT EXISTS gate_rule (
   project_id TEXT NOT NULL REFERENCES project(id),
   uid TEXT NOT NULL UNIQUE,
-  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency')),
+  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency','scenario_change')),
   role_id TEXT,
   action_pattern TEXT,
   mode TEXT NOT NULL CHECK (mode IN ('human','lead','reviewer','auto','deny')),
@@ -213,7 +213,7 @@ CREATE TABLE IF NOT EXISTS approval (
   project_id TEXT NOT NULL REFERENCES project(id),
   id TEXT NOT NULL,
   uid TEXT NOT NULL UNIQUE,
-  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency')),
+  gate TEXT NOT NULL CHECK (gate IN ('phase','spec','risky','merge','budget','stuck','role','question','proposal','dependency','scenario_change')),
   title TEXT NOT NULL,
   task_id TEXT,
   agent_id TEXT,
@@ -516,6 +516,23 @@ CREATE TABLE IF NOT EXISTS scenario_set (
   exempt TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL,
   PRIMARY KEY (project_id, item_id)
+);
+
+-- A wanted change of scenarios of an earlier item (schema 44, flow/scenario_change.py).
+CREATE TABLE IF NOT EXISTS scenario_change (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  code_task TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  scenarios TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  source TEXT,
+  quote TEXT,
+  decider TEXT,
+  status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','withdrawn','merged')),
+  approval_id TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, id)
 );
 
 -- Operator command store (schema 29). Only the operator writes it (commands.py); agent text from the repo becomes a

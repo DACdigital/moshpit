@@ -29,7 +29,7 @@ from moshpit.safe_read import write_bytes_under
 
 log = logging.getLogger(__name__)
 
-GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency")
+GATES = ("phase", "spec", "risky", "merge", "budget", "stuck", "role", "question", "proposal", "dependency", "scenario_change")
 ANSWERABLE = ("stuck", "question")
 OUTCOMES = {"approve": "approved", "reject": "rejected", "answer": "answered", "withdraw": "withdrawn"}
 
@@ -629,7 +629,7 @@ def human_only(gate: str, payload: dict, autonomous: bool = False) -> bool:
         return classify(payload["kind"]).to_human
     if gate == "role":  # a prompt change the lead may not decide (routing.settle_prompt), or a role that needs a person
         return bool((payload.get("prompt") or {}).get("human") or (payload.get("new_role") or {}).get("why_person"))
-    return (gate == "dependency" or (gate == "proposal" and bool(payload.get("for_person"))) or (gate == "question" and bool(payload.get("blocking")))
+    return (gate in ("dependency", "scenario_change") or (gate == "proposal" and bool(payload.get("for_person"))) or (gate == "question" and bool(payload.get("blocking")))
             or (gate == "phase" and bool(payload.get("override") or payload.get("lead_rounds")))
             or (gate == "merge" and (any(payload.get(k) for k in MERGE_HUMAN_KEYS
                                          if not (autonomous and k in LEAD_WHEN_AUTONOMOUS))

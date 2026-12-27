@@ -22,7 +22,7 @@ import anyio
 from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline, waiver
+from moshpit.flow import acceptance, advisor, attach, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, earlier, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, plan_scope, po, replan, retry, reviewed, scenario_change, sources, stall, start_queue, takeover, testline, waiver
 from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
@@ -261,6 +261,7 @@ class FlowService:
         self.auto_review, self.max_test_failures, self.check_timeout = auto_review, max_test_failures, check_timeout
         self.earlier_limit_s: float = earlier.LIMIT_S  # for the earlier items of one merge check together
         self.wait_run_s, self.poll_s, self.max_tries = wait_run_s, poll_s, max_tries
+        self.scenario_changes = False  # on once an ordered change can be carried out: a test task and one merge
         self.feasibility_delay_s = feasibility_delay_s  # wait after the last saved screen before the architect checks it
         self.fetch_wait_s = fetch_wait_s  # Discovery waits this long at most for the source fetcher
         self._feas: dict[tuple[str, int], asyncio.Task] = {}
@@ -3548,6 +3549,25 @@ class FlowService:
         if why := stops.blocked(c, pid, task_id=tid, agent_id=tid, lead=False, person=False, handoff=False):
             raise GateError(409, *why)
 
+    def order_scenario_change(self, c, pid: str, tid: str, item: str, scenarios, reason: str, source: str | None,
+                              quote: str | None, *, agent_id: str | None = None) -> dict:
+        """An order to change scenarios of an earlier item (flow/scenario_change.py), by the lead `agent_id` or by the
+        person (None). A person is asked when the order alone does not decide it."""
+        if not self.scenario_changes:
+            raise GateError(409, "NOT_AVAILABLE", "changing a scenario of an earlier item is not available yet")
+        db.begin_write(c)
+        row = scenario_change.order(c, self.project(c, pid), tid, item, scenarios, reason, source, quote,
+                                    actor_type="agent" if agent_id else "human", actor_id=agent_id or self.actor)
+        if row["status"] == "proposed":
+            payload = {"change_id": row["id"], "code_task": tid, "earlier_item": item} | {
+                k: row[k] for k in ("changes", "reason", "source", "quote", "source_problem")}
+            gate = self._raise_gate(c, pid, scenario_change.GATE, f"Change scenarios of {item} for {tid}",
+                                    agent_id=agent_id, payload=payload)
+            row["approval_id"] = gate["approval"]["id"]
+            scenario_change.asked(c, pid, row["id"], row["approval_id"])
+        c.commit()
+        return row
+
     def waive_scenarios(self, c, pid: str, tid: str, item: str, scenarios: list[str], note: str) -> dict:
         """A person's waiver for one merge of the task, see waiver.grant."""
         db.begin_write(c)
@@ -4066,7 +4086,7 @@ class FlowService:
             raise GateError(422, "ANSWER_REQUIRED", "an answer is required")
         d = self._add_decision(c, p, old["question"], answer.strip(), by="human", asked_by=old["asked_by"],
                    approval_id=old["approval_id"], context=old["context"], note=note, replaces=did)
-        audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note}, actor_id=self.actor)
+        audit.record(c, pid, "overrode decision", "decision", did, {"new": d["id"], "note": note, "answer": d["answer"]}, actor_id=self.actor)
         if asked := c.execute("SELECT agent_id FROM approval WHERE project_id = ? AND id = ?",
                               (pid, old["approval_id"] or "")).fetchone():  # only a person comes here
             self._person_answer_lifts(c, p, asked["agent_id"], self.actor,
@@ -4634,6 +4654,8 @@ class FlowService:
         return fx
 
     def _gate_effects(self, c, a: dict) -> dict:
+        if a["gate"] == scenario_change.GATE:
+            return scenario_change.decided(c, a)
         if a["gate"] == "question" and a["status"] in ("answered", "rejected"):
             return self.question_decided(c, a)
         if a["gate"] == "proposal" and a["status"] in ("approved", "rejected"):
@@ -4704,6 +4726,11 @@ class FlowService:
         p = self.project(c, pid)
         if a["gate"] == "phase":
             phase = a["payload"].get("phase_id")
+            if phase == "discovery":  # what was signed, kept by moshpit: a later amendment is not it
+                audit.record(c, pid, scenario_change.SIGNED, "discovery", pid,
+                             {"brief": discovery.read_sections(p["repo_path"], "brief"), "kind": a["decider_kind"]},
+                             actor_type="moshpit", actor_id="moshpit")
+                c.commit()
             if phase == "design":
                 try:  # the gate is decided; say the file was not updated instead of failing the decide
                     with self._step_guard(c, pid, a, "accepted", "the accepted design file was not updated",

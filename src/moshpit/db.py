@@ -15,7 +15,7 @@ from pathlib import Path
 
 from moshpit.safe_read import read_text_safe
 
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 _ULID_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -366,8 +366,9 @@ def _widen_checks(conn: sqlite3.Connection, schema: str) -> None:
     """SQLite cannot change a CHECK, so a table is rebuilt from schema.sql when its CHECK lacks a marker. Rows are kept.
     v4 added the gate types question and proposal (approval, gate_rule). v5 adds the decider and actor type `mcp`
     (approval, audit_event). v8 adds the gate type dependency (D-29). v16 adds the approval status withdrawn.
-    v21 adds the advisor trigger kind phase. The audit triggers are created again by the caller (schema.sql)."""
-    wanted = {"approval": ("'question'", "'mcp'", "'dependency'", "'withdrawn'"), "gate_rule": ("'question'", "'dependency'"),
+    v21 adds the advisor trigger kind phase, v44 the gate type scenario_change. The audit triggers are created again by the caller (schema.sql)."""
+    wanted = {"approval": ("'question'", "'mcp'", "'dependency'", "'withdrawn'", "'scenario_change'"),
+              "gate_rule": ("'question'", "'dependency'", "'scenario_change'"),
               "audit_event": ("'mcp'",), "scenario_set": ("'waived'",), "advisor_trigger": ("'phase'",)}
     for table, markers in wanted.items():
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()[0]
