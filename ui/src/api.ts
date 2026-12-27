@@ -266,6 +266,7 @@ export interface Check { id: string; ok: boolean; detail?: string; warning?: boo
 export interface DesignScreen { id: string; title: string; png_url: string; phone_png_url?: string; html_url?: string; [k: string]: unknown }
 export interface DesignVersion {
   version: number; accepted: boolean; created_at: string; screens: DesignScreen[]; comments_open: number; comments_total: number
+  dead_links?: { from: string; to: string }[]  // the current version only
   feasibility?: { verdict: string; notes: string } | null
 }
 export interface Design { current: number | null; accepted: number | null; versions: DesignVersion[]; start_refused: string | null }

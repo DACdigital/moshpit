@@ -108,6 +108,12 @@ def test_one_task_that_replaces_two_takes_the_place_of_the_first_named(conn, pro
     assert titles(conn) == ["a", "c2", "e"]
 
 
+def test_a_replacement_named_by_a_task_the_plan_already_has_keeps_the_order(conn, project):
+    write(conn, project, ("M1", ("R-1", "a"), ("R-2", "b", "c")))
+    write(conn, project, ("M1", ("R-1", "a"), ("R-2", f"b<{tid(conn, 'c')}", "c2")))  # b is not new: it keeps its place
+    assert titles(conn) == ["a", "b", "c2"]
+
+
 def test_a_plan_after_a_task_was_made_outside_a_plan(conn, project):
     write(conn, project, ("M1", ("R-1", "a")))
     loose(conn)
