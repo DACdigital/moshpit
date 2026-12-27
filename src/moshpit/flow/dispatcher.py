@@ -327,13 +327,25 @@ class Dispatcher:
         started, waiting = [], [r for r in plan_ if r["reason"]]
         with self.flow.conn() as c:  # once per pass: the state covers every item
             replanning = self.flow.replan_state(c, pid)
+        mgr = self.flow.get_mgr()
+        decided, waits = {r["task_id"]: r for r in plan_}, mgr.folder_waits
         for row in plan_:
             if not row["agent_id"]:
+                continue
+            if waits != mgr.folder_waits:  # a start waited for its setup command, maybe for minutes: decide again
+                waits = mgr.folder_waits
+                with self.flow.conn() as c:
+                    decided = {r["task_id"]: r for r in self.evaluate(c, pid)}
+                    replanning = self.flow.replan_state(c, pid)
+            now = decided.get(row["task_id"])
+            if now and not now["agent_id"]:
+                row["reason"] = now["reason"]
+                waiting.append(row)
                 continue
             with self.flow.conn() as c:  # a manual start since evaluate() may have taken the task
                 still = c.execute("SELECT status, item_id FROM task WHERE project_id = ? AND id = ?",
                                   (pid, row["task_id"])).fetchone()
-            if not still or still["status"] != "ready":
+            if not now or not still or still["status"] != "ready":
                 continue
             if replanning and still["item_id"] in replanning["items"]:  # the planner is about to rewrite it
                 row["reason"] = f"its item is being replanned for {replanning['proposal']}"
@@ -341,17 +353,17 @@ class Dispatcher:
                 continue
             try:
                 with stops.decision(kills):
-                    run = await self.flow.get_mgr().start_run(pid, row["agent_id"], row["task_id"], actor_id=ACTOR)
+                    run = await self.flow.get_mgr().start_run(pid, now["agent_id"], row["task_id"], actor_id=ACTOR)
             except Exception as e:  # a refused start waits for the next pass
                 row["reason"] = f"start refused: {getattr(e, 'message', e)}"
                 waiting.append(row)
                 continue
             st.reasons.pop(row["task_id"], None)
-            entry = {"at": db.now(), "task_id": row["task_id"], "agent_id": row["agent_id"], "run_id": run["id"]}
+            entry = {"at": db.now(), "task_id": row["task_id"], "agent_id": now["agent_id"], "run_id": run["id"]}
             st.history = [entry, *st.history][:HISTORY]
             with self.flow.conn() as c:
                 audit.record(c, pid, "dispatched", "task", row["task_id"],
-                             {"agent": row["agent_id"], "run": run["id"],
+                             {"agent": now["agent_id"], "run": run["id"],
                               "checks": ["ready", "no plan hold", "no open gate", "no owns overlap", "under WIP",
                                          "free agent of the role"]},
                              actor_type="moshpit", actor_id=ACTOR)

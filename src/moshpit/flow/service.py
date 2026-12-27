@@ -3139,6 +3139,8 @@ class FlowService:
                 payload["tests_with"] = acc_spec["tests"]
                 if beside := acceptance.outside_tests(p["repo_path"], main_sha, acc_spec["tests"]["commit"]):
                     payload["tests_outside"] = beside
+            if t["item_id"] and (lines := acceptance.unchecked(c, p, t["item_id"])):
+                payload["unchecked"] = lines
             setup = self._steers_tests(p, t, main_sha, head_sha)
             if setup:  # named, not blocked
                 payload["test_setup"] = setup
