@@ -48,7 +48,7 @@ def waiting_task(f):
     with service.conn() as c:
         service.release_waiting_builders(c, "demo", "R-1")
     f.until(lambda: f.sql("SELECT 1 FROM audit_event WHERE project_id = 'demo' AND object_type = 'task'"
-                          " AND object_id = ? AND action = 'auto merge request failed'"
+                          " AND object_id = ? AND action = 'auto merge request waits'"
                           " AND detail LIKE ?", tid, "%NO_ACCEPTANCE%"), "the wait to be recorded")
     return tid, service
 
