@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { Md } from '../lib/md'
 import { useStickToBottom } from '../useStickToBottom'
 import { isOpenQuestion } from './Questions'
@@ -156,17 +156,17 @@ function ChallengeNote({ title, c }: { title: string; c?: Challenge | string | n
 
 export default function Discovery() {
   const { pid, detail, tick } = useProject()
-  const nav = useNavigate()
   const d = useAsync(() => api.discovery(pid!), [pid], tick)
   const m = useAsync(() => api.discoveryMessages(pid!), [pid], tick)
   const c = useAsync(() => api.discoveryChecks(pid!), [pid], tick)
+  const waiting = useAsync(() => api.approvals(pid!, 'open'), [pid], tick)
   const kinds = useAsync(() => api.sources(pid!), [pid])
   const [tab, setTab] = useState<Tab>('brief')
   const [text, setText] = useState('')
   const [to, setTo] = useState<'both' | 'analyst' | 'architect'>('both')
   const [signAsk, setSignAsk] = useState(false)
   const [backAsk, setBackAsk] = useState(false)
-  const send = useAction(), sign = useAction(), attach = useAction(), back = useAction()
+  const send = useAction(), sign = useAction(), attach = useAction(), back = useAction(), approve = useAction()
   const file = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const sending = useRef(false)
@@ -183,7 +183,7 @@ export default function Discovery() {
 
   const disc: Disc | null = d.data
   const stage = disc?.stage ?? 'not_started'
-  const reload = () => { d.reload(); m.reload(); c.reload() }
+  const reload = () => { d.reload(); m.reload(); c.reload(); waiting.reload() }
   const sendMsg = async () => {
     if (sending.current) return  // a send is in flight. A ref, not send.busy: two presses in one tick can beat the state update
     const t = text.trim(); if (!t) return
@@ -207,7 +207,10 @@ export default function Discovery() {
   const afterDiscovery = ordered[ordered.findIndex((p) => p.id === 'discovery') + 1]?.name ?? 'the next phase'  // the template decides
   const phaseScreen: Record<string, string> = { design: 'design', build: 'roadmap' }  // where each later phase is worked on
   const doBack = async (note: string) => { setBackAsk(false); if (await back.run(() => api.discoverySendBack(pid, note)) !== undefined) reload() }
-  const doSign = async () => { setSignAsk(false); if (await sign.run(() => api.discoverySign(pid)) !== undefined) nav(`/p/${pid}/approvals`) }
+  const doSign = async () => { setSignAsk(false); if (await sign.run(() => api.discoverySign(pid)) !== undefined) reload() }
+  const gate = waiting.data?.items.find((a) => a.gate === 'phase' && a.payload?.phase_id === 'discovery')  // raised, not yet signed
+  // With the fingerprint of the text on this page. After a refusal the page loads the text that is there now.
+  const doApprove = async () => { await approve.run(() => api.decide(pid, gate!.id, 'approve', undefined, undefined, undefined, disc!.fingerprint)); reload() }
 
   const who = (msg: DiscoveryMessage) => {
     const ag = detail?.agents.find((a) => a.id === msg.agent_id) ?? detail?.agents.find((a) => a.role_id === msg.role)
@@ -222,7 +225,7 @@ export default function Discovery() {
       </PageHead>
       <div className="note" style={{ marginBottom: 14 }} aria-label="Who acts next">{disc?.next.text ?? ''}</div>
       <Guard loading={d.loading && !disc} error={d.error} what="Discovery">
-        <div className="disc">
+        <div className={`disc ${gate?.mode === 'human' ? 'signing' : ''}`}>
           <section className="card chat" aria-label="Discovery chat">
             <div className="log" ref={log} aria-live="polite">
               {!m.data && (m.error
@@ -320,18 +323,22 @@ export default function Discovery() {
                   </>}
                 </div>
                 {stage !== 'not_started' && <button className={`btn ${notBest ? 'btn-go btn-big' : 'btn-line'}`} disabled={back.busy} onClick={() => setBackAsk(true)}><Icon name="undo" />Send back to fix</button>}
-                <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{disc?.verdict?.best === false ? 'Sign anyway' : 'Sign it'}</button>
+                {!gate ? <button className={`btn ${notBest ? 'btn-line' : 'btn-go btn-big'}`} disabled={!bothReady || sign.busy} onClick={() => setSignAsk(true)}><Icon name="pen" />{disc?.verdict?.best === false ? 'Sign anyway' : 'Sign it'}</button>
+                  : gate.mode === 'human' && <button className="btn btn-go btn-big" disabled={!disc?.fingerprint || approve.busy} onClick={doApprove}><Icon name="check" />Approve</button>}
               </div>
               {notBest && <div className="note" style={{ marginTop: 8 }}>The lead says not yet: {disc!.verdict!.summary?.slice(0, 300)} Send it back with what to fix: the analyst and the architect update their documents and challenge each other again.</div>}
               {sign.error && <div style={{ marginTop: 8 }}><ErrorBox error={sign.error} /></div>}
+              {approve.error && <div style={{ marginTop: 8 }}><ErrorBox error={approve.error} /></div>}
               {back.error && <div style={{ marginTop: 8 }}><ErrorBox error={back.error} /></div>}
-              <div className="plain" style={{ marginTop: 6 }}>Signing raises a backstage pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>. Approving it moves the project to {afterDiscovery}.</div>
+              <div className="plain" style={{ marginTop: 6 }}>{!gate ? <>Signing raises a backstage pass. You approve it here, after you read the brief and the architecture. Approving it moves the project to {afterDiscovery}.</>
+                : gate.mode === 'human' ? <>Read the brief and the architecture, then approve. Approving it moves the project to {afterDiscovery}. To reject the pass, open <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>
+                : <>The lead agent is deciding on the pass in <Link to={`/p/${pid}/approvals`}>Approvals</Link>.</>}</div>
             </section>}
           </div>
         </div>
       </Guard>
       {backAsk && <NoteDialog title="Send Discovery back to fix" ok="Send back" required text="Both roles get your note, update their documents and run the challenge again. Nothing is signed." onCancel={() => setBackAsk(false)} onOk={doBack} />}
-      {signAsk && <Confirm title="Sign the brief and architecture?" ok="Raise the pass" text={`This raises the phase approval. ${override ? `It is an override: ${override}. ` : ''}${failing.length ? `${failing.length} check${failing.length > 1 ? 's are' : ' is'} failing — ${failing.map((f) => `${f.id.replace(/_/g, ' ')}${f.detail ? `: ${f.detail}` : ''}`).join('; ')}. ` : ''}You decide on it in Approvals.`} onCancel={() => setSignAsk(false)} onOk={doSign} />}
+      {signAsk && <Confirm title="Sign the brief and architecture?" ok="Raise the pass" text={`This raises the phase approval. ${override ? `It is an override: ${override}. ` : ''}${failing.length ? `${failing.length} check${failing.length > 1 ? 's are' : ' is'} failing — ${failing.map((f) => `${f.id.replace(/_/g, ' ')}${f.detail ? `: ${f.detail}` : ''}`).join('; ')}. ` : ''}You approve it on this page.`} onCancel={() => setSignAsk(false)} onOk={doSign} />}
     </>
   )
 }

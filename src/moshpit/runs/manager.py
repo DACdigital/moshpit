@@ -24,7 +24,7 @@ from typing import AbstractSet, Any, Callable, Iterator, cast
 
 from moshpit import agent_counts, appraisal_store, appraisal_writer, audit, commands, db, gitsafe, models, run_time_store, sandbox, seats, stops, userconfig
 from moshpit import seat as seat_rule
-from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt
+from moshpit.digest import READ_LIMIT, approval_text, cut_words, lead_prompt, signing_print
 from moshpit.marks import from_person, unmark
 from moshpit.events import EventBus, append_run_event
 from moshpit.flow import evidence as task_evidence
@@ -532,6 +532,8 @@ class _Live:
     planned: bool = False  # it saved a plan once, so a turn without one must not leave it idle for good
     ending: bool = False  # that end has begun: the run takes no more messages
     asks: dict[str, asyncio.Task] = field(default_factory=dict)
+    # the Discovery documents this run read with approval_read: by approval, (fingerprint, characters read so far)
+    reading: dict[str, tuple[dict[str, str], int]] = field(default_factory=dict)
     po_wait: set[str] = field(default_factory=set)  # open blocking PO questions: the run waits for the answer
     kind_asked: set[str] = field(default_factory=set)  # questions handed back once for a kind (questions.needs_kind)
     filed_batch: dict[str, int] = field(default_factory=dict)  # batch questions filed by this run, never dropped
@@ -3927,6 +3929,7 @@ class _Tools:
         self._lead_only()
         with self.m._db() as c:
             try:
+                now = signing_print(c, self.lv.project_id, approval_id)  # first: a write after it refuses the signature
                 text = approval_text(c, self.lv.project_id, approval_id)
             except KeyError:
                 raise ValueError(f"no approval {approval_id} in this project") from None
@@ -3934,6 +3937,12 @@ class _Tools:
         if start >= len(text):
             raise ValueError(f"{approval_id} ends at {len(text)} characters")
         part, end = text[start:start + READ_LIMIT], start + READ_LIMIT
+        if now is not None:  # only parts read in order, of one text, add up to a read of it
+            had = self.lv.reading.get(approval_id)
+            if start == 0:
+                self.lv.reading[approval_id] = (now, end)
+            elif had and had[0] == now and start <= had[1]:
+                self.lv.reading[approval_id] = (now, max(had[1], end))
         if end < len(text):
             part += f"\n({len(text) - end} more characters: moshpit_approval_read({approval_id}, offset={end}))"
         return part
@@ -4208,9 +4217,14 @@ class _Tools:
         if decision not in ("approve", "reject"):
             raise ValueError("decision must be approve or reject")
         self._lead_only()
+        read, upto = self.lv.reading.get(approval_id, (None, 0))
+        if read is not None:
+            with self.m._db() as c:
+                if upto < len(approval_text(c, self.lv.project_id, approval_id)):
+                    read = None  # not read to the end
         out = await self.m.gate.decide(approval_id, decision, reason, self.lv.agent_id,
                                        project_id=self.lv.project_id, inside_scope=inside_scope,
-                                       to_person=to_person)
+                                       to_person=to_person, seen=read)
         return json.dumps(out)
 
     async def escalate(self, approval_id: str, recommendation: str) -> str:

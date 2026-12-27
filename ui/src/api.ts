@@ -251,6 +251,7 @@ export interface SourceInfo {
   chars?: number; path?: string
 }
 export interface Discovery {
+  fingerprint?: Record<string, string>  // of the brief and the architecture as this answer shows them
   stage: string; next: { actor: string; text: string; can_act: boolean }; signed?: { by?: string | null; kind?: string | null; at?: string | null } | null; project_type?: string[]; brief: DocBlock; architecture: DocBlock; estimate: Estimate | null
   challenge?: { ba_on_architecture?: Challenge | string; architect_on_brief?: Challenge | string } | null
   verdict?: { best?: boolean; summary?: string; tradeoffs?: string[] } | null
@@ -329,8 +330,8 @@ export const api = {
     post<unknown>(`${P(pid)}/decisions/${encodeURIComponent(did)}/override`, { answer, note: note || '' }),
   advisor: (pid: string) => get<AdvisorState>(`${P(pid)}/advisor`),
   askAdvisor: (pid: string, note?: string) => post<unknown>(`${P(pid)}/advisor`, { note: note || '' }),
-  decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer' | 'withdraw', note?: string, answer?: unknown, covers?: string) =>
-    post<Approval & { stopped?: string }>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}) })
+  decide: (pid: string, aid: string, outcome: 'approve' | 'reject' | 'answer' | 'withdraw', note?: string, answer?: unknown, covers?: string, seen?: Record<string, string>) =>
+    post<Approval & { stopped?: string }>(`${P(pid)}/approvals/${aid}/decide`, { outcome, note, answer, ...(covers ? { covers } : {}), ...(seen ? { seen } : {}) })
       .then((a) => {
         if (a.stopped) window.dispatchEvent(new CustomEvent(STOPPED_EVENT, { detail: a.stopped }))
         return a

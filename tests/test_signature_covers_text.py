@@ -1,0 +1,164 @@
+"""A signature covers the text its signer read: every way to approve the Discovery gate sends a fingerprint of the
+brief and the architecture, and it is refused when the text is another one now."""
+
+import asyncio
+import sqlite3
+
+from moshpit.flow import discovery
+from moshpit.gates.autonomy import set_autonomy
+from moshpit.gates.errors import GateError
+from tests.test_flow import flow  # noqa: F401
+from tests.waiting import until
+
+NEW = "Card payments too."
+
+
+def open_gate(f, ready=False, autonomy=None):
+    """Fill both documents and raise the Discovery gate; return its id. `ready`: with a ready verdict, so that an
+    agent may decide it too."""
+    service = f.c.app.state.flow
+    if autonomy:
+        with service.conn() as c:
+            set_autonomy(c, service.bus, "demo", autonomy, actor_id="alex")
+    if ready:
+        with service.conn() as c:
+            discovery.set_state(c, service.project(c, "demo"), service.bus, stage="ready",
+                                verdict={"best": True, "summary": "Good.", "tradeoffs": []})
+    for sections in discovery.DOCS.values():
+        for key, (_, required) in sections.items():
+            if required:
+                edit(f, key, f"{key} text")
+    return f.ok(f.post("/discovery/sign"), 201)["approval"]["id"]
+
+
+def edit(f, key, text):
+    f.ok(f.c.put(f.p + f"/discovery/sections/{key}", json={"text": text, "complete": True}))
+
+
+def shown(f):
+    return f.get("/discovery").json()["fingerprint"]
+
+
+def approve(f, aid, **body):
+    return f.post(f"/approvals/{aid}/decide", {"outcome": "approve", **body})
+
+
+def refusal(response):
+    assert response.status_code == 409, response.text
+    return response.json()["error"]
+
+
+def status(f, aid):
+    return f.get(f"/approvals/{aid}").json()["status"]
+
+
+def refused_by_mcp(m, **call):
+    error, said = m.call("decide", **call)
+    assert error, said
+    return said
+
+
+def test_no_fingerprint_is_no_signature(flow):
+    aid = open_gate(flow)
+
+    error = refusal(approve(flow, aid))
+
+    assert error["code"] == "NOT_READ" and "Discovery page" in error["message"]
+    assert status(flow, aid) == "open"
+
+
+def test_text_changed_after_the_read_is_named_and_not_signed(flow):
+    aid = open_gate(flow)
+    seen = shown(flow)
+    edit(flow, "scope", NEW)
+    edit(flow, "costs", "Hosting only.")  # a section that had no text
+
+    error = refusal(approve(flow, aid, seen=seen))
+
+    assert error["code"] == "TEXT_CHANGED"
+    assert "The text changed since you opened it. Read it again." in error["message"]
+    assert "Scope" in error["message"] and "Non-personnel costs" in error["message"] and "Goal" not in error["message"]
+    assert status(flow, aid) == "open"
+    flow.ok(approve(flow, aid, seen=shown(flow)))
+    assert status(flow, aid) == "approved"
+
+
+def test_reject_and_withdraw_need_no_fingerprint(flow):
+    aid = open_gate(flow)
+
+    flow.ok(flow.post(f"/approvals/{aid}/decide", {"outcome": "withdraw"}))
+
+    assert status(flow, aid) == "withdrawn"
+
+
+def test_no_writer_gets_in_between_the_check_and_the_signature(flow, monkeypatch):
+    aid = open_gate(flow)
+    seen = shown(flow)
+    looked, real = [], discovery.changed_since
+    path = flow.sql("PRAGMA database_list")[0]["file"]
+
+    def watched(repo, read):
+        other = sqlite3.connect(path, timeout=0)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            looked.append("another writer got in")
+        except sqlite3.OperationalError:
+            looked.append("locked")
+        finally:
+            other.close()
+        return real(repo, read)
+
+    monkeypatch.setattr(discovery, "changed_since", watched)
+    flow.ok(approve(flow, aid, seen=seen))
+
+    assert looked == ["locked"]
+
+
+def test_the_lead_signs_only_the_text_it_read(flow):
+    """An autonomous project: the lead reads the gate whole, then decides, with no person."""
+    said = {}
+    aid = open_gate(flow, ready=True, autonomy="autonomous")
+    assert flow.get(f"/approvals/{aid}").json()["mode"] == "lead"
+
+    async def decide(tools, step):
+        try:
+            said[step] = await tools.decide(aid, "approve", "all checks pass")
+        except GateError as e:
+            said[step] = e.code, e.message
+
+    async def lead(client, text, tools):
+        if "Sign?" not in text:
+            return
+        await decide(tools, "unread")
+        await tools.approval_read(aid)
+        await asyncio.to_thread(edit, flow, "scope", NEW)  # off the loop the request runs on
+        await decide(tools, "stale")
+        said["read"] = await tools.approval_read(aid)
+        await decide(tools, "again")
+
+    flow.script.on["lead"] = lead
+    flow.c.portal.call(flow.c.app.state.runs.start_lead, "demo", "Sign?")
+    until(lambda: "again" in said, "the lead's calls", observe=lambda: said)
+
+    assert said["unread"][0] == "NOT_READ" and f"moshpit_approval_read({aid})" in said["unread"][1]
+    assert said["stale"][0] == "TEXT_CHANGED" and "Scope" in said["stale"][1]
+    assert "goal text" in said["read"] and NEW in said["read"]
+    assert status(flow, aid) == "approved"
+
+
+def test_the_control_api_signs_with_the_fingerprint_of_what_it_returned(flow):
+    from tests.test_control_mcp import Mcp
+
+    aid = open_gate(flow, ready=True)
+    flow.ok(flow.c.put(flow.p + "/mcp-can-decide", json={"mcp_can_decide": True}))
+    m = Mcp(flow)
+    got = m.ok("get_approval", project_id="demo", approval_id=aid)
+    call = dict(project_id="demo", approval_id=aid, outcome="approve", reason="checked")
+    assert "get_approval" in refused_by_mcp(m, **call)
+    edit(flow, "scope", NEW)
+    assert "Scope" in refused_by_mcp(m, **call, seen=got["seen"])
+    again = m.ok("get_approval", project_id="demo", approval_id=aid)
+    assert NEW in again["documents"]
+    m.ok("decide", **call, seen=again["seen"])
+
+    assert status(flow, aid) == "approved"

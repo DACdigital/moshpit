@@ -788,9 +788,11 @@ class FlowService:
         st = discovery.state(c, p)
         mgr = self.get_mgr()
         lead = mgr.lead_runs(pid)
+        docs = {d: discovery.get_doc(c, p, d) for d in discovery.DOCS}
         return {
-            "stage": st["stage"], "project_type": st["project_type"],
-            "brief": discovery.get_doc(c, p, "brief"), "architecture": discovery.get_doc(c, p, "architecture"),
+            "stage": st["stage"], "project_type": st["project_type"], **docs,
+            # of exactly the text above: the page sends it back when the person signs
+            "fingerprint": discovery.print_of({s["section"]: s["text"] for d in docs.values() for s in d["sections"]}),
             "estimate": discovery.estimate_view(c, p), "challenge": discovery.read_challenge(p["repo_path"]),
             "verdict": st["verdict"], "next": self.discovery_next(c, pid), "signed": self.discovery_signed(c, pid),
             "material": discovery.list_material(p["repo_path"]),

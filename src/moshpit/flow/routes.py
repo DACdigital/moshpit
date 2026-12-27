@@ -231,6 +231,7 @@ async def retry_source(pid: str, sid: str, request: Request):
 def edit_section(pid: str, key: str, body: SectionEdit, request: Request, c: sqlite3.Connection = Conn):
     """The human edits a section of the brief or the architecture, or overrides its completeness flag."""
     p = _proj(request, c, pid)
+    db.begin_write(c)  # not between a signer's check of the text and the signature
     return discovery.update_section(c, request.app.state.bus, p, key, body.text, body.complete,
                                     actor_type="human", actor_id=request.app.state.actor)
 

@@ -223,7 +223,31 @@ def approval_text(conn: sqlite3.Connection, project_id: str, approval_id: str) -
 
         out += [f"Open comment on {c['screen']}: {json.dumps(c['text'], ensure_ascii=False)}"
                 for c in design.list_comments(conn, project_id, payload["version"], "open")]
-    return unmark("\n".join(out + [f"File: {path}" for path in _files(conn, a, payload)]))
+    out += [f"File: {path}" for path in _files(conn, a, payload)]
+    if _signs_documents(a["gate"], payload):  # the signer reads what the signature covers
+        from moshpit.flow import discovery  # lazy: the flow imports this module
+
+        out.append(discovery.documents_text(conn, _project(conn, project_id)))
+    return unmark("\n".join(out))
+
+
+def _signs_documents(gate: str, payload: dict) -> bool:
+    return gate == "phase" and payload.get("phase_id") == "discovery"
+
+
+def _project(conn: sqlite3.Connection, project_id: str) -> dict:
+    return dict(conn.execute("SELECT * FROM project WHERE id = ?", (project_id,)).fetchone())
+
+
+def signing_print(conn: sqlite3.Connection, project_id: str, approval_id: str) -> dict[str, str] | None:
+    """The fingerprint of the documents an approval of this would sign; None when it signs none."""
+    a = conn.execute("SELECT gate, payload FROM approval WHERE project_id = ? AND id = ?",
+                     (project_id, approval_id)).fetchone()
+    if not a or not _signs_documents(a["gate"], json.loads(a["payload"] or "{}")):
+        return None
+    from moshpit.flow import discovery  # lazy: the flow imports this module
+
+    return discovery.fingerprint(_project(conn, project_id)["repo_path"])
 
 
 _COVERED_PREFIX = re.compile(r"^covered by D-\d+ \(")  # the exact prefix of the covered note the system writes
