@@ -2,10 +2,11 @@
 import pytest
 
 from tests.flow_env import make_api
+from tests.task_helpers import create_task
 from moshpit import audit
 from moshpit.events import EventBus
 from moshpit.flow import po
-from moshpit.gates import approvals, cover, tasks
+from moshpit.gates import approvals, cover
 from moshpit.gates.engine import match_action
 from moshpit.shellwords import command_strings, simple_commands, strip_heredocs
 from moshpit.sync import sync_project
@@ -160,8 +161,8 @@ def test_a_covered_note_keeps_the_answer_whole_and_cuts_only_a_long_question(con
 def test_a_covered_merge_gate_is_approved_and_cites_the_decision(conn, proj):
     bus = EventBus()
     _recorded(conn, po.add(conn, dict(proj), "Merge T-2?", "Yes", kind="gate", by="human", covers="merge T-2"))
-    tasks.create_task(conn, "demo", "earlier task", actor_id="t")  # the cover names T-2, so the task counter must reach 2
-    tid = tasks.create_task(conn, "demo", "the covered task", actor_id="t")
+    create_task(conn, "demo", "earlier task", actor_id="t")  # the cover names T-2, so the task counter must reach 2
+    tid = create_task(conn, "demo", "the covered task", actor_id="t")
     assert tid == "T-2"
     res = approvals.raise_gate(conn, bus, "demo", "merge", "Merge T-2", role="frontend-dev", task_id=tid)
     a = res.approval

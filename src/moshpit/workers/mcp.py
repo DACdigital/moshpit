@@ -130,14 +130,6 @@ ALL_NAMES = ["status", "ask", "ask_po", "handoff", "done", "html_text", "add_dep
              "source_save", "source_failed", "propose", "advisor_report", "task_cancel", "propose_prompt", "ask_batch", "review_write"]
 
 
-def tool_names(lead: bool, role_id: str | None = None) -> list[str]:
-    if role_id == appraisal_writer.ROLE:
-        return [appraisal_writer.REPORT_TOOL]
-    names = ["status", "ask"] + ([] if role_id in NO_PO else ["ask_po"]) + ["handoff", "done", "html_text"] + (LEAD_TOOLS if lead else [])
-    return [f"moshpit_{n}" for n in names + ROLE_TOOLS.get(role_id or "", [])
-            + ([] if role_id in NO_PROMPT else ["propose_prompt"]) + ([] if role_id in NO_PO else ["ask_batch"])]
-
-
 def build_server(tools: RunTools, lead: bool = False, role_id: str | None = None):
     """Return an SDK MCP server config named `moshpit`. Tools show up as mcp__moshpit__<name>."""
     return create_sdk_mcp_server("moshpit", tools=build_tools(tools, lead, role_id))

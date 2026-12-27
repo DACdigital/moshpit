@@ -8,7 +8,7 @@ import pytest
 
 from moshpit.digest import build_digest
 from moshpit.flow import team_findings
-from moshpit.workers.mcp import build_tools, tool_names
+from moshpit.workers.mcp import build_tools
 from tests.flow_env import BAD_ADD, PLAN, commit_in
 from tests.test_stuck_review import build_flow  # noqa: F401  (a fixture)
 from tests.test_team_findings_read import add, commit, store  # noqa: F401  (store is a fixture)
@@ -122,7 +122,6 @@ class Fake:
 @pytest.mark.parametrize("lead, on, offered", [(True, True, TOOLS), (True, False, set()), (False, True, set())])
 def test_the_tools_are_the_leads_and_only_when_on(lead, on, offered):
     assert TOOLS & {t.name for t in build_tools(Fake(on), lead=lead)} == offered
-    assert TOOLS <= set(tool_names(True)) and not TOOLS & set(tool_names(False))
 
 
 @pytest.fixture

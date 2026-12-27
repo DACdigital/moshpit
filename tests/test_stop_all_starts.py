@@ -17,7 +17,7 @@ from moshpit.flow.service import FlowService
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import HANDOFF_PROMPT, RunError
 from moshpit.workers.base import AuthStatus
-from moshpit.workers.mcp import build_tools, tool_names
+from moshpit.workers.mcp import build_tools
 from tests.command_store import set_command
 from tests.fakes import init_msg, result_msg
 from tests.run_env import Env
@@ -396,8 +396,8 @@ def test_only_the_lead_gets_the_tool_that_starts_a_set_aside_task():
             asked.append(task_id)
             return "ok"
 
-    assert "moshpit_task_restart" in tool_names(True, "lead")
-    assert "moshpit_task_restart" not in tool_names(False, "backend-dev")
+    assert "moshpit_task_restart" in {t.name for t in build_tools(Tools(), True, "lead")}
+    assert "moshpit_task_restart" not in {t.name for t in build_tools(Tools(), False, "backend-dev")}
     tool = {t.name: t for t in build_tools(Tools(), True, "lead")}["moshpit_task_restart"]
     asyncio.run(tool.handler({"task_id": "T-1"}))
     assert asked == ["T-1"]

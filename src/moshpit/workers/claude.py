@@ -50,12 +50,10 @@ from moshpit.shellwords import (MAX_COMMAND, CommandTooLong, covered_parts, is_c
 from moshpit.workers.mcp import ALL_NAMES
 from moshpit.workers import connectors, runspace
 from moshpit.worktree import review_key
-from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, PATH_UNCHECKABLE, TOO_MANY_PATHS, build_classes,
-                                      command_shape, listed_only, read_only_bash, resolved_denied, rule_allows,
-                                      rule_pattern_match, uses_cd)
+from moshpit.workers.readonly import (HOME_MARK, OUTSIDE_DENY, build_classes, command_shape, listed_only,
+                                      read_only_bash, resolved_denied, rule_allows, rule_pattern_match, uses_cd)
 from moshpit.workers.base import (
     AuthStatus,
-    Capabilities,
     Decision,
     RunHandle,
     RunSpec,
@@ -682,9 +680,6 @@ def _remote_git_args(args: list[str]) -> bool:
 
 COMMAND_TOO_LONG_DENY = (f"Command is longer than {MAX_COMMAND} characters (the limit). "
                          "Write the script to a file and run the file.")
-# Every reason `bash_reads_denied` can return. The hook passes it to the agent unchanged.
-READ_DENY_REASONS = (OUTSIDE_DENY, TOO_MANY_PATHS, PATH_UNCHECKABLE, CONTROL_CHAR_DENY, NEEDS_PARSER_DENY,
-                     COMMAND_TOO_LONG_DENY)
 
 
 def bash_uses_remote(command: str) -> bool:
@@ -888,10 +883,6 @@ class ClaudeAdapter:
         self._sessions: dict[str, _Session] = {}
         self._held: dict[str, runspace.Space] = {}  # by folder: a run whose processes could not be ended
         self.version = cli_version
-
-    def capabilities(self) -> Capabilities:
-        return Capabilities(plan_mode=True, permission_requests=True, questions=True, resume=True,
-                            interrupt=True, usage_cost=True, rate_limit_events=True, seats=True)
 
     async def check(self, seat: Seat | None) -> AuthStatus:
         """`auth status` of the CLI that the runs use, with the seat's config dir. Never reads the token."""

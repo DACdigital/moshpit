@@ -11,7 +11,7 @@ from moshpit.flow import po
 from moshpit.gates import approvals, questions
 from moshpit.sync import sync_project
 from moshpit.template import write_template
-from moshpit.workers.mcp import tool_names
+from moshpit.workers.mcp import build_tools
 from tests.flow_env import GOOD_ADD, commit_in
 
 DEV = "A-05"
@@ -88,9 +88,9 @@ def test_a_good_batch_is_cleaned_and_keeps_its_order():
 
 def test_the_tool_is_the_last_one_for_every_role_but_the_fetcher():
     for role in (None, "analyst", "architect", "backend-dev", "planner"):
-        assert tool_names(False, role)[-1] == "moshpit_ask_batch"
-        assert tool_names(True, role)[-1] == "moshpit_ask_batch"
-    assert "moshpit_ask_batch" not in tool_names(False, "fetcher")
+        assert [t.name for t in build_tools(None, False, role)][-1] == "moshpit_ask_batch"
+        assert [t.name for t in build_tools(None, True, role)][-1] == "moshpit_ask_batch"
+    assert "moshpit_ask_batch" not in [t.name for t in build_tools(None, False, "fetcher")]
 
 
 # ---- numbering and all-or-nothing, on the database ----

@@ -12,7 +12,7 @@ import pytest
 from moshpit.runs.manager import build_prompt
 from moshpit.workers.base import RunSpec, Seat, SessionRef
 from moshpit.workers.claude import ClaudeAdapter, ClaudeSDKClient, stage_wrapper
-from moshpit.workers.mcp import build_server, tool_names
+from moshpit.workers.mcp import build_server, build_tools
 from tests.fake_claude_api import Call, serve
 from tests.test_worker_mcp import Recorder
 from tests.sandbox_seam import without_bash_sandbox
@@ -170,4 +170,4 @@ def test_the_first_request_names_the_moshpit_tools(top, role_id, role):
     server = build_server(Recorder(), role_id=role_id)
     bodies = converse(top, ["go"], moshpit_server=server, **role)
     first = json.dumps(next(b for b in bodies if b.get("tools")))
-    assert [n for n in tool_names(False, role_id) if f"mcp__moshpit__{n}" not in first] == []
+    assert [n for n in (t.name for t in build_tools(Recorder(), False, role_id)) if f"mcp__moshpit__{n}" not in first] == []

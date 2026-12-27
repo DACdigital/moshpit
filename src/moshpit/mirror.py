@@ -101,7 +101,6 @@ MESSAGES = {
 _RUNNER = ((gitsafe.SshPathRefused, "bad_path"), (gitsafe.KeyFileRefused, "bad_key"),
            (gitsafe.HostKeyNotTrusted, "host_key"), (gitsafe.GitTooOld, "git_too_old"),
            (gitsafe.RunnerError, "git_failed"))
-CATEGORIES = tuple(MESSAGES)
 
 log = logging.getLogger(__name__)
 

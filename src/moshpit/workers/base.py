@@ -92,18 +92,6 @@ class SessionRef:
 
 
 @dataclass
-class Capabilities:
-    plan_mode: bool
-    permission_requests: bool
-    questions: bool
-    resume: bool
-    interrupt: bool
-    usage_cost: bool
-    rate_limit_events: bool
-    seats: bool
-
-
-@dataclass
 class AuthStatus:
     ok: bool
     method: str | None = None
@@ -133,7 +121,6 @@ class WorkerEvent:
 class WorkerAdapter(Protocol):
     name: str
 
-    def capabilities(self) -> Capabilities: ...
     async def check(self, seat: Seat | None) -> AuthStatus: ...
     async def start(self, spec: RunSpec) -> RunHandle: ...
     async def resume(self, ref: SessionRef, spec: RunSpec) -> RunHandle: ...

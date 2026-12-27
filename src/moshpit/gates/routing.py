@@ -44,11 +44,6 @@ def classify(kind: object) -> Route:
     return Route(True, NOT_CLASSIFIED)
 
 
-def human_reason(kind: object) -> str | None:
-    """Why this question needs the human, or None when an agent seat may answer it."""
-    return classify(kind).reason
-
-
 def known_kind(kind: object) -> str | None:
     """The kind as it is stored: one of the known kinds, or None. Other input is never kept."""
     return kind if isinstance(kind, str) and (kind in AGENT_KINDS or kind in OWNER_RESERVED) else None

@@ -11,7 +11,7 @@ from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError
 from moshpit.sync import sync_project
 from moshpit.workers.claude import ClaudeAdapter
-from moshpit.workers.mcp import build_tools, tool_names
+from moshpit.workers.mcp import build_tools
 from tests.fakes import FakeSDK
 from tests.test_claude_adapter import collect, spec
 from tests.test_po import PLAN2
@@ -62,13 +62,11 @@ def ended(f, run_id):
 
 @pytest.mark.parametrize("lead", [False, True])
 def test_the_writer_is_offered_only_the_report_tool(lead):
-    assert tool_names(lead, "appraiser") == ["moshpit_review_write"]
     assert [t.name for t in build_tools(Recorder(), lead, "appraiser")] == ["moshpit_review_write"]
 
 
 def test_no_other_role_is_offered_the_report_tool():
     for lead, role in [(True, "lead"), *((False, r) for r in ("advisor", "reviewer", "backend-dev", None))]:
-        assert "moshpit_review_write" not in tool_names(lead, role)
         assert "moshpit_review_write" not in [t.name for t in build_tools(Recorder(), lead, role)]
 
 

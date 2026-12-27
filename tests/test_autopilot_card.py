@@ -4,8 +4,9 @@ import pytest
 
 from moshpit import audit
 from moshpit.flow import next_action
-from moshpit.gates import approvals, tasks
+from moshpit.gates import approvals
 from tests.autopilot_world import SWITCH, decide, design_gate, design_project, screen
+from tests.task_helpers import create_task
 from tests.test_approvals import set_rules
 
 OFFERS = {"start_design", "review_design", "plan"}
@@ -93,7 +94,7 @@ def test_after_planning_was_given_up_the_card_is_about_the_tasks_again(conn, bus
     monkeypatch.setattr("moshpit.flow.buildstart.setup_text", lambda c, pid: None)
     conn.execute("UPDATE project SET current_phase = 'build' WHERE id = 'demo'")
     gave_up(conn, "planning", reason="the planner failed 3 times")
-    tasks.create_task(conn, "demo", "A task", actor_id="alex")
+    create_task(conn, "demo", "A task", actor_id="alex")
     conn.execute("UPDATE task SET status = 'ready' WHERE project_id = 'demo'")
     conn.commit()
     assert card(conn)["action"]["kind"] == "dispatch"

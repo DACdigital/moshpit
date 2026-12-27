@@ -10,7 +10,7 @@ import pytest
 from moshpit import db
 from moshpit.db import new_uid
 from moshpit.gates import approvals, tasks
-from moshpit.workers.mcp import LEAD_TOOLS, build_tools, tool_names
+from moshpit.workers.mcp import LEAD_TOOLS, build_tools
 from tests.command_store import clear, set_command
 from tests.flow_env import GOOD_ADD, PLAN, builder
 from tests.waiting import hold_open
@@ -406,9 +406,8 @@ def test_the_cap_counts_per_task(f, stepless):
 
 def test_the_lead_tool_is_a_lead_tool_with_a_task_id_and_nothing_else():
     assert "retry_review" in LEAD_TOOLS
-    assert "moshpit_retry_review" in tool_names(True, "lead")
     for role in ("analyst", "architect", "designer", "planner", "reviewer", "backend-dev", "devops", None):
-        assert "moshpit_retry_review" not in tool_names(False, role)
+        assert "moshpit_retry_review" not in {t.name for t in build_tools(_Rec(), False, role)}
     by_name = {t.name: t for t in build_tools(_Rec(), True, "lead")}
     schema = by_name["moshpit_retry_review"].input_schema
     props = schema["properties"] if "properties" in schema else schema

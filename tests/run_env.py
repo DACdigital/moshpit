@@ -4,7 +4,6 @@ import asyncio
 
 from moshpit import db
 from moshpit.events import EventBus
-from moshpit.gates import tasks as gate_tasks
 from moshpit.runs import manager as manager_mod
 from moshpit.runs.manager import RunManager
 from moshpit.sync import sync_project
@@ -12,6 +11,7 @@ from moshpit.template import write_template
 from moshpit.workers.base import AuthStatus, Decision
 from moshpit.workers.claude import ClaudeAdapter
 from tests.fakes import FakeSDK
+from tests.task_helpers import create_task
 from tests.waiting import until_async
 
 
@@ -84,7 +84,7 @@ class Env:
         self.conn.close()
 
     def task(self, title="Add add()", status="ready", n=None):
-        tid = gate_tasks.create_task(self.conn, "demo", title, actor_id="t")
+        tid = create_task(self.conn, "demo", title, actor_id="t")
         self.conn.execute("UPDATE task SET status = ?, description = 'tiny' WHERE project_id='demo' AND id=?",
                           (status, tid))
         self.conn.commit()

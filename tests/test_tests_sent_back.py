@@ -12,7 +12,7 @@ from moshpit import stops
 from moshpit.flow import acceptance, next_action
 from moshpit.gates import tasks
 from moshpit.gates.errors import GateError
-from moshpit.workers.mcp import build_tools, tool_names
+from moshpit.workers.mcp import build_tools
 from tests.flow_env import GOOD_ADD, builder, commit_in
 from tests.raised_gates import open_gate
 from tests.test_acceptance import acc, approve_all, to_scenario_gate, waive, writes_tests  # noqa: F401 - acc is a fixture
@@ -448,8 +448,6 @@ def test_the_lead_cannot_send_back(f, why, code, monkeypatch):
 
 
 def test_only_the_lead_has_the_tool_and_it_passes_the_task_and_the_reason():
-    assert "moshpit_tests_send_back" in tool_names(True, "lead")
-    assert "moshpit_tests_send_back" not in tool_names(False, "test-agent")
     calls = []
 
     class Tools:
@@ -458,6 +456,7 @@ def test_only_the_lead_has_the_tool_and_it_passes_the_task_and_the_reason():
         async def tests_send_back(self, task_id, reason):
             calls.append((task_id, reason))
             return "ok"
+    assert "moshpit_tests_send_back" not in {t.name for t in build_tools(Tools(), False, "test-agent")}
     tool = {t.name: t for t in build_tools(Tools(), True, "lead")}["moshpit_tests_send_back"]
     asyncio.run(tool.handler({"task_id": "T-2", "reason": "wrong"}))
     assert calls == [("T-2", "wrong")]

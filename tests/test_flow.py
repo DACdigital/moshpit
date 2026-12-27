@@ -1161,7 +1161,7 @@ def test_stored_advisory_review_row_still_reads_and_is_labelled(build_flow):
     reviews = f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], "review")
     assert reviews[0]["verdict"] == "approve"
     assert reviews[0]["findings"] == [{"severity": "advisory", "file": "add.py", "line": 1, "text": "shared module"}]
-    inline = forge.inline_comments(reviews[0])  # the finding has a file and a line: it is an inline comment
+    inline, _ = forge.split_findings(reviews[0])  # the finding has a file and a line: it is an inline comment
     assert inline and inline[0]["body"].startswith("**Advisory.**")
 
 
