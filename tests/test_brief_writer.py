@@ -1,10 +1,12 @@
 """The writer of an accepted change: several sections of the signed documents, one commit, refused when stale."""
 
 import sqlite3
+import threading
 
 import pytest
 
 from moshpit.flow import discovery
+from moshpit.flow.gitio import REPO_LOCK
 from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.conftest import run_git
@@ -165,6 +167,7 @@ def test_a_commit_that_fails_leaves_both_documents_as_they_were(signed):
     lock.unlink()
     assert e.value.code == "NOT_SAVED"
     assert str(f.repo) not in e.value.message
+    assert e.value.message.count("saving ") == 1
     assert texts(f) == before
     assert git(f, "status", "--porcelain", "--", ".moshpit/discovery") == ""
 
@@ -183,14 +186,24 @@ def test_no_other_writer_gets_in_between_the_check_and_the_write(signed, monkeyp
             seen.append("locked")
         finally:
             other.close()
+        thread = threading.Thread(target=try_the_repo)
+        thread.start()
+        thread.join(timeout=10)
         return check(*args, **kwargs)
+
+    def try_the_repo():
+        if REPO_LOCK.acquire(blocking=False):
+            REPO_LOCK.release()
+            seen.append("the repo was free")
+        else:
+            seen.append("repo held")
 
     aid = proposal(f)
     monkeypatch.setattr(discovery, "changed_since", watched)
 
     apply(f, aid)
 
-    assert seen == ["locked"]
+    assert seen == ["locked", "repo held"]
 
 
 def test_a_link_in_place_of_a_document_is_not_read_or_written(signed, tmp_path):
@@ -207,3 +220,31 @@ def test_a_link_in_place_of_a_document_is_not_read_or_written(signed, tmp_path):
 
     assert e.value.code == "DISCOVERY_FILE_UNREADABLE"
     assert outside.read_text() == before and brief.is_symlink()
+
+
+def test_a_caller_that_has_already_written_can_apply(signed):
+    f = signed
+    aid, service = proposal(f), f.c.app.state.flow
+    with service.conn() as c:
+        c.execute("UPDATE project SET name = name WHERE id = 'demo'")
+
+        discovery.apply_brief_changes(c, service.bus, service.project(c, "demo"), CHANGES,
+                                      discovery.print_of(texts(f)), aid, actor_type="human", actor_id="alex")
+
+    assert texts(f)["scope"] == CHANGES["scope"]
+
+
+def test_the_same_call_ends_the_work_after_a_stop_behind_the_commit(signed):
+    f = signed
+    aid, seen = proposal(f), discovery.print_of(texts(f))
+    changes = {**CHANGES, "scope": "Card payments too.\r\nNotes in /home/someone/notes.txt\n"}
+    f.sql("CREATE TRIGGER stop BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'stop'); END")
+    with pytest.raises(sqlite3.DatabaseError):
+        apply(f, aid, changes=changes, seen=seen)
+    f.sql("DROP TRIGGER stop")
+    written = texts(f), history(f)
+
+    assert apply(f, aid, changes=changes, seen=seen) is None
+
+    assert (texts(f), history(f)) == written
+    assert len(f.sql("SELECT 1 FROM audit_event WHERE action = 'applied brief changes'")) == 1
