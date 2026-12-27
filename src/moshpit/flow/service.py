@@ -4341,7 +4341,7 @@ class FlowService:
         newer = []
         for r in c.execute("SELECT DISTINCT a.id FROM audit_event e JOIN approval a ON a.project_id = e.project_id AND"
                            " a.id = json_extract(e.detail, '$.approval') WHERE e.project_id = ? AND e.action ="
-                           " 'recorded decision' AND a.gate IN ('question', 'stuck')", (pid,)).fetchall():
+                           " 'recorded decision'", (pid,)).fetchall():
             newer += [x for x in replan.answers(c, p, approvals.get(c, pid, r["id"]))
                       if x["person"] and x["at"] > approved]
         if not newer:

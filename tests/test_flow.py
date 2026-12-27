@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import db
-from moshpit.flow import discovery, render
+from moshpit import audit, db
+from moshpit.flow import discovery, po, render
+from moshpit.gates import approvals
 from moshpit.gates.errors import GateError
 from tests.decide_failures import (audit_of_decision_fails, check_left_clean, committed, counter_insert_fails,
                                    counter_update_fails, db_commit_fails, failure_rows, no_lock_left, recorded_rows,
@@ -2109,3 +2110,52 @@ def test_a_decision_from_before_the_spec_was_approved_is_not_shown_as_newer(buil
     f = build_flow
     asked_and_answered(f, "Which sum?", "return 4")
     assert NEWER not in review_prompt_after(f, lambda f: None)
+
+
+def approve_as_person(f, gate, item_id=None, note=""):
+    """The audit rows of a gate of `gate` that a person decided, without the flow's effects."""
+    flow = f.c.app.state.flow
+    with flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        aid = approvals.raise_gate(c, flow.bus, "demo", gate, "x", payload={"item_id": item_id}).approval["id"]
+        c.execute("UPDATE approval SET status = 'approved', decider_kind = 'human' WHERE project_id = 'demo' AND id = ?",
+                  (aid,))
+        audit.record(c, "demo", "approved approval", "approval", aid, {})
+        if note:
+            d = po.add(c, project, "Signing the gate: notes", note, by="human", approval_id=aid)
+            audit.record(c, "demo", "recorded decision", "decision", d["id"], {"approval": aid})
+        c.commit()
+
+
+def test_a_task_without_a_roadmap_item_is_reviewed_with_no_newer_decisions(build_flow):
+    def between(f):
+        asked_and_answered(f, "Which sum?", "return 4")
+        with f.c.app.state.flow.conn() as c:
+            c.execute("UPDATE task SET item_id = NULL WHERE project_id = 'demo'")
+            c.commit()
+
+    assert NEWER not in review_prompt_after(build_flow, between)
+
+
+def test_only_the_newest_of_many_decisions_are_shown_to_the_reviewer(build_flow, monkeypatch):
+    monkeypatch.setattr("moshpit.flow.service.NEWER_SHOWN", 1)
+
+    def between(f):
+        asked_and_answered(f, "Which sum?", "return 4")
+        asked_and_answered(f, "Which name?", "plus")
+
+    text = review_prompt_after(build_flow, between)
+    said = text[text.index(NEWER):].split("does not count.")[0]
+    assert "Which name?" in said and "Which sum?" not in said
+
+
+def test_another_items_later_spec_does_not_hide_a_newer_decision(build_flow):
+    def between(f):
+        asked_and_answered(f, "Which sum?", "return 4")
+        approve_as_person(f, "spec", item_id="R-99")
+
+    assert NEWER in review_prompt_after(build_flow, between)
+
+
+def test_a_note_at_an_approval_is_not_listed_as_an_answer(build_flow):
+    assert NEWER not in review_prompt_after(build_flow, lambda f: approve_as_person(f, "proposal", note="small steps"))
