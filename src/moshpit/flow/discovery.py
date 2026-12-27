@@ -5,11 +5,12 @@ challenge.md, verdict.md, material/. Flags and the stage live in the tables brie
 This module has no agent logic; flow/service.py drives the stages and talks to the agents.
 """
 
+import hashlib
 import json
 import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import yaml
@@ -119,6 +120,8 @@ def _saving(repo: Path, name: str) -> Iterator[None]:
             yield
         except Exception as e:
             restore_file(repo, path, old)  # never raises
+            if getattr(e, "code", None) == "NOT_SAVED":  # a second file saved inside this one has said it
+                raise
             raise GateError(409, "NOT_SAVED", f"saving {name} failed: {clean_error(e, repo)}") from None
 
 
@@ -206,6 +209,30 @@ def _write_doc(repo: Path, doc: str, sections: dict[str, str]) -> None:
     _write(repo, f"{doc}.md", scrub_paths("\n".join(parts)))
 
 
+def _check_text(doc: str, text: str) -> None:
+    """A new section text. A line that reads as another section's heading would rewrite that section, unseen."""
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_SECTION_CHARS:
+        raise GateError(422, "BAD_SECTION_TEXT", f"text must not be empty or longer than {MAX_SECTION_CHARS} characters")
+    titles = {t for t, _ in DOCS[doc].values()}
+    for line in text.strip().splitlines():  # the same lines and headings as read_sections
+        m = re.match(r"^## (.+?)\s*$", line)
+        if m and m.group(1) in titles:
+            raise GateError(422, "BAD_SECTION_TEXT", f"text must not hold the line '## {m.group(1)}': "
+                            "it is the heading of a section")
+
+
+def _note_section(conn: sqlite3.Connection, pid: str, section: str, complete: bool | None = None) -> bool:
+    """The row of a written section; returns its completeness flag. None keeps the stored flag, decided inside the
+    statement."""
+    ts, given = db.now(), None if complete is None else int(complete)
+    conn.execute(
+        "INSERT INTO brief_section (project_id, section, doc, uid, complete, updated_at, created_at)"
+        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id, section) DO UPDATE SET complete = COALESCE(?, complete),"
+        " updated_at = excluded.updated_at", (pid, section, DOC_OF[section], db.new_uid(), given or 0, ts, ts, given))
+    return bool(conn.execute("SELECT complete FROM brief_section WHERE project_id = ? AND section = ?",
+                             (pid, section)).fetchone()["complete"])
+
+
 def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, text: str | None = None,
                    complete: bool | None = None, *, actor_type: str, actor_id: str, doc: str | None = None) -> dict:
     """Write a section (text), set its completeness flag, or both. `doc` limits the keys an agent may use."""
@@ -215,8 +242,8 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
     doc = DOC_OF[section]
     if text is None and complete is None:
         raise GateError(422, "NOTHING_TO_UPDATE", "give text, complete, or both")
-    if text is not None and (not text.strip() or len(text) > MAX_SECTION_CHARS):
-        raise GateError(422, "BAD_SECTION_TEXT", f"text must not be empty or longer than {MAX_SECTION_CHARS} characters")
+    if text is not None:
+        _check_text(doc, text)
     pid, repo = project["id"], Path(project["repo_path"])
     title = DOCS[doc][section][0]
     commit = None
@@ -231,20 +258,64 @@ def update_section(conn: sqlite3.Connection, bus, project: dict, section: str, t
                 commit = commit_paths(repo, [rel(f"{doc}.md")], f"Update {doc}: {title}")
     if not sections.get(section):
         raise GateError(409, "SECTION_EMPTY", f"section '{section}' has no text yet")
-    ts = db.now()
-    given = None if complete is None else int(complete)  # None keeps the stored flag, decided inside the statement
-    conn.execute(
-        "INSERT INTO brief_section (project_id, section, doc, uid, complete, updated_at, created_at)"
-        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id, section) DO UPDATE SET complete = COALESCE(?, complete),"
-        " updated_at = excluded.updated_at", (pid, section, doc, db.new_uid(), given or 0, ts, ts, given))
-    flag = conn.execute("SELECT complete FROM brief_section WHERE project_id = ? AND section = ?",
-                        (pid, section)).fetchone()["complete"]
+    done = _note_section(conn, pid, section, complete)
     audit.record(conn, pid, "updated discovery section", doc, section,
-                 {"complete": bool(flag), "text_changed": text is not None, "commit": commit},
+                 {"complete": done, "text_changed": text is not None, "commit": commit},
                  actor_type=actor_type, actor_id=actor_id)
     conn.commit()
-    publish(bus, pid, "discovery", stage=state(conn, project)["stage"], section=section, doc=doc, complete=bool(flag))
+    publish(bus, pid, "discovery", stage=state(conn, project)["stage"], section=section, doc=doc, complete=done)
     return get_doc(conn, project, doc)
+
+
+def _as_read(text: str) -> str:
+    """What read_sections gives back for a section written with `text`."""
+    return "\n".join(scrub_paths(text.strip()).splitlines())
+
+
+def apply_brief_changes(conn: sqlite3.Connection, bus, project: dict, changes: dict[str, str], seen: dict[str, str],
+                        source: str, *, actor_type: str, actor_id: str) -> str | None:
+    """Write the section texts of an accepted proposal into the signed documents, in one commit (its id; None when
+    every text was there already). `changes` is {section: new text}, `seen` the fingerprint (print_of) of what the
+    signer read. All or nothing: refused when one of these sections has another text now than the one seen or the
+    new one, so the same call can end a write that stopped half-way. Commits `conn`."""
+    if not changes:
+        raise GateError(422, "NOTHING_TO_UPDATE", "give at least one section")
+    for section, text in changes.items():
+        if section not in DOC_OF:
+            raise GateError(422, "UNKNOWN_SECTION", f"unknown section '{section}'; use one of {', '.join(DOC_OF)}")
+        _check_text(DOC_OF[section], text)
+    pid, repo = project["id"], Path(project["repo_path"])
+    if not conn.in_transaction:
+        db.begin_write(conn)  # the approval and the documents stay as they are until the write is noted
+    if not conn.execute("SELECT 1 FROM approval WHERE project_id = ? AND id = ? AND gate = 'proposal'"
+                        " AND status = 'approved'", (pid, source)).fetchone():
+        raise GateError(409, "PROPOSAL_NOT_APPROVED", f"{source} is not an approved proposal")
+    docs = [d for d, sections in DOCS.items() if changes.keys() & sections.keys()]
+    with REPO_LOCK:
+        try:
+            texts = {d: read_sections(repo, d) for d in docs}
+            pending = [s for s, t in changes.items() if texts[DOC_OF[s]].get(s) != _as_read(t)]
+            stale = changed_since(repo, seen, pending)
+        except (OSError, ReadError):
+            raise GateError(422, "DISCOVERY_FILE_UNREADABLE", "the brief or the architecture cannot be read") from None
+        if stale:
+            raise GateError(409, "TEXT_CHANGED", f"the text changed since it was read: {', '.join(stale)}")
+        for section, text in changes.items():
+            texts[DOC_OF[section]][section] = text.strip()
+        with ExitStack() as saving:  # both files are saved, or both come back
+            for doc in docs:
+                saving.enter_context(_saving(repo, f"{doc}.md"))
+                _write_doc(repo, doc, texts[doc])
+            titles = ", ".join(DOCS[DOC_OF[s]][s][0] for s in changes)
+            commit = commit_paths(repo, [rel(f"{d}.md") for d in docs], f"Apply {source}: {titles}")
+    done = {section: _note_section(conn, pid, section) for section in changes}
+    audit.record(conn, pid, "applied brief changes", "approval", source,
+                 {"sections": list(changes), "commit": commit}, actor_type=actor_type, actor_id=actor_id)
+    conn.commit()
+    for section, complete in done.items():
+        publish(bus, pid, "discovery", stage=state(conn, project)["stage"], section=section, doc=DOC_OF[section],
+                complete=complete)
+    return commit
 
 
 def get_doc(conn: sqlite3.Connection, project: dict, doc: str) -> dict:
@@ -257,6 +328,23 @@ def get_doc(conn: sqlite3.Connection, project: dict, doc: str) -> dict:
     req = [i for i in items if i["required"]]
     return {"doc": doc, "sections": items, "required_total": len(req),
             "required_complete": sum(1 for i in req if i["complete"] and i["text"])}
+
+
+def print_of(texts: dict[str, str]) -> dict[str, str]:
+    """The fingerprint of what a reader of the documents saw: one hash for each section that has text."""
+    return {k: hashlib.sha256(v.encode()).hexdigest() for k, v in texts.items() if v}
+
+
+def fingerprint(repo: Path | str) -> dict[str, str]:
+    """The fingerprint of the brief and the architecture as they are now."""
+    return print_of({k: v for doc in DOCS for k, v in read_sections(repo, doc).items()})
+
+
+def changed_since(repo: Path | str, seen: dict[str, str], keys: list[str] | None = None) -> list[str]:
+    """The titles of the sections whose text is another one than the reader of `seen` saw; `keys` limits the look."""
+    now = fingerprint(repo)
+    return [title for doc in DOCS.values() for key, (title, _) in doc.items()
+            if (keys is None or key in keys) and now.get(key) != seen.get(key)]
 
 
 def missing_required(conn: sqlite3.Connection, project: dict, doc: str) -> list[str]:
