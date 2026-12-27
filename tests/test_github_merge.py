@@ -175,6 +175,78 @@ def test_nothing_is_claimed_or_merged(m, change, outcome, why):
     assert not m.merge_calls() and m.log() == [] and dict(m.row()) == {"status": "review", "forge_state": "pr_ready"}
 
 
+def sql(m, statement):
+    with m.app.flow.conn() as c:
+        c.execute(statement)
+        c.commit()
+
+
+def test_a_forge_section_that_nobody_approved_makes_no_call(m):
+    from tests.test_open_pr import FORGE, configure
+
+    configure(m.app.data, "demo", m.app.key, forge={**FORGE, "approved": None})
+    assert m.step() == github_merge.Step("wait", "off") and m.calls == []
+
+
+@pytest.mark.parametrize(("statement", "outcome", "why"), [
+    ("UPDATE task SET status = 'building'", "stop", "not_in_review"),
+    ("UPDATE task SET pr_number = NULL", "wait", "no_pull_request")], ids=["at its builder", "no pull request"])
+def test_a_task_that_has_nothing_to_merge_makes_no_call(m, statement, outcome, why):
+    sql(m, statement)
+    assert m.step() == github_merge.Step(outcome, why) and m.calls == []
+
+
+@pytest.mark.parametrize("took", [None, {"outcome": "refused"}, {"outcome": "failed"}], ids=["off", "refused", "failed"])
+def test_without_githubs_main_nothing_is_read_or_merged(m, took):
+    with m.app.flow.conn() as c:
+        got = github_merge.step(c, m.app.flow.project(c, "demo"), m.tid, bus=m.app.flow.bus, memory=github_merge.Memory(),
+                                runner=m, actor_type="human", actor_id="owner", auto_review=True, take_main=lambda: took)
+    assert got == github_merge.Step("wait", "main") and m.calls == []
+
+
+def test_a_posted_review_that_asked_for_changes_does_not_count(m):
+    sql(m, "INSERT INTO review (project_id, uid, task_id, verdict, created_at) SELECT project_id, 'old', task_id,"
+           " 'changes', '2000-01-01' FROM review_post")
+    sql(m, "UPDATE review SET rowid = -1 WHERE uid = 'old'")  # older than the approving one
+    sql(m, "INSERT INTO review_post (project_id, review_uid, task_id, pr, github_review_id, created_at)"
+           " SELECT project_id, 'old', task_id, pr, 5, created_at FROM review_post LIMIT 1")
+    m.reviews[0]["id"] = 5
+    assert m.step() == github_merge.Step("wait", "review")
+
+
+@pytest.mark.parametrize("change", ["status = 'building'", "forge_state = 'pr_open'"], ids=["rework", "draft again"])
+def test_a_task_that_changes_during_the_reads_is_not_claimed(m, change):
+    m.step()
+    m.before["pull"] = lambda: sql(m, f"UPDATE task SET {change}")
+    assert m.step(later=120) == github_merge.Step("wait", "changed") and m.log() == [] and not m.merge_calls()
+
+
+def test_a_stop_while_the_merge_call_runs_leaves_the_claim_for_later(m):
+    def stop():
+        with m.app.flow.conn() as c:
+            stops.stop_work(c, "demo", m.tid)
+            c.commit()
+
+    m.step()
+    m.before["merge"] = stop
+    assert m.step(later=120) == github_merge.Step("held", "stopped")
+    assert dict(m.row()) == {"status": "review", "forge_state": "merging"} and len(m.merge_calls()) == 1
+
+
+def test_a_task_sent_back_while_the_merge_call_runs_is_not_done(m):
+    m.step()
+    m.before["merge"] = lambda: sql(m, "UPDATE task SET status = 'building'")
+    assert m.step(later=120) == github_merge.Step("stop", "not_in_review") and m.row()["status"] == "building"
+
+
+def test_a_claimed_commit_that_is_not_what_github_merged_stops(m):
+    m.merge_answer = "gh: Bad gateway (HTTP 502)"
+    m.merge_now()
+    m.merge()
+    m.pull["head"] = {"sha": "b" * 40}
+    assert m.step() == github_merge.Step("stop", "head_moved") and m.row()["forge_state"] == "merging"
+
+
 def test_checks_that_change_start_the_quiet_time_again(m):
     m.step()
     m.runs.append(said() | {"id": 2, "name": "late"})
@@ -260,6 +332,7 @@ def test_a_claimed_pull_request_that_somebody_closed_stops(m):
     m.merge_answer = "gh: Bad gateway (HTTP 502)"
     m.merge_now()
     m.pull["state"] = "closed"
+    m.reviews.clear()  # closed is said at once, not after the rest was read again
     assert m.step() == github_merge.Step("stop", "closed") and m.row()["forge_state"] == "pr_ready"
 
 

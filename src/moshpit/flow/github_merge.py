@@ -76,7 +76,6 @@ def step(conn: sqlite3.Connection, project: dict, tid: str, *, bus: EventBus, me
             raise forge.Stopped
 
     try:
-        ask()
         host = forge_merge.GitHubMerge(mode.config.owner_repo, mode.config.token(), forge.asked_first(runner, ask),
                                        mode.config.data_dir)
         run = _Run(conn, bus, project, tid, host, memory, take_main,
@@ -165,7 +164,7 @@ def _merge(run: _Run) -> Step:
         _release(run, claim, "stopped")  # the call was not sent
         raise
     except forge.ForgeError as e:
-        if e.status in _REFUSED and not e.rate_limited:
+        if e.status in _REFUSED:
             _release(run, claim, "refused", str(e))
             return Step("stop", "refused")
         return Step("wait", "no_answer")
