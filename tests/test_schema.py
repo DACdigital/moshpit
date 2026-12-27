@@ -105,8 +105,8 @@ FORGE_COLUMNS = {"pr_number": "INTEGER", "pr_url": "TEXT", "forge_state": "TEXT"
                  "forge_claimed_at": "TEXT"}
 
 
-def test_schema_version_is_43():
-    assert db.SCHEMA_VERSION == 43
+def test_schema_version_is_44():
+    assert db.SCHEMA_VERSION == 44
 
 
 def test_v39_database_gets_the_merge_way_and_its_tasks_merge_here(tmp_path):
@@ -184,6 +184,26 @@ def test_v20_database_gets_the_forge_columns_and_keeps_its_tasks(tmp_path):
     assert c.execute("SELECT MAX(version) v FROM schema_version").fetchone()["v"] == db.SCHEMA_VERSION
 
 
+def test_v43_database_takes_a_scenario_change_gate_and_rule(tmp_path):
+    path = tmp_path / "db" / "v43.db"
+    db.init_db(path)
+    conn = db.connect(path)
+    for table in ("approval", "gate_rule"):  # put back the v43 CHECK
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
+        conn.executescript(f"DROP TABLE {table}; " + sql.replace(",'scenario_change')", ")") + ";")
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version VALUES (43)")
+    conn.commit()
+    conn.close()
+    db.init_db(path)
+    c = db.connect(path)
+    c.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
+    c.execute("INSERT INTO approval (project_id, id, uid, gate, title, configured_mode, mode, created_at)"
+              " VALUES ('p', 'AP-1', 'a1', 'scenario_change', 'x', 'human', 'human', 't')")
+    c.execute("INSERT INTO gate_rule (project_id, uid, gate, mode, level, created_at)"
+              " VALUES ('p', 'g1', 'scenario_change', 'human', 4, 't')")
+
+
 def test_v3_database_gets_the_question_and_proposal_gates(tmp_path):
     path = tmp_path / "db" / "v3.db"
     db.init_db(path)
@@ -192,7 +212,7 @@ def test_v3_database_gets_the_question_and_proposal_gates(tmp_path):
     for table in ("approval", "gate_rule"):  # put back the v3 CHECK
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
         conn.executescript(f"DROP TABLE {table}; " + sql.replace("'phase','spec','risky','merge','budget','stuck','role',"
-                                                                  "'question','proposal','dependency')", old) + ";")
+                                                                  "'question','proposal','dependency','scenario_change')", old) + ";")
     conn.execute("DROP TABLE advisor_trigger")
     conn.execute("DELETE FROM schema_version")
     conn.execute("INSERT INTO schema_version VALUES (3)")
