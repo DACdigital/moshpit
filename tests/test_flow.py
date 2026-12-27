@@ -20,7 +20,6 @@ from tests.decide_failures import (audit_of_decision_fails, check_left_clean, co
                                    refuse_commit_and_break_branch, refuse_commit_of)
 from tests.flow_env import BAD_ADD, GOOD_ADD, MOCKUP, PLAN, Flow, builder, commit_in, make_api, noop
 from tests.raised_gates import approve_review
-from tests.test_late_answers import replace_as_an_older_moshpit_did
 from tests.waiting import until
 
 
@@ -2160,6 +2159,16 @@ def test_another_items_later_spec_does_not_hide_a_newer_decision(build_flow):
 
 def test_a_note_at_an_approval_is_not_listed_as_an_answer(build_flow):
     assert NEWER not in review_prompt_after(build_flow, lambda f: approve_as_person(f, "proposal", note="small steps"))
+
+
+def replace_as_an_older_moshpit_did(f, answer):
+    """An override whose audit row has no text: the entry is in the file only."""
+    old = f.get("/decisions").json()["items"][0]
+    with f.c.app.state.flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        new = po.add(c, project, old["question"], answer, by="human", approval_id=old["approval_id"], replaces=old["id"])
+        audit.record(c, "demo", "overrode decision", "decision", old["id"], {"new": new["id"], "note": ""})
+        c.commit()
 
 
 def test_a_replacement_saved_without_its_text_is_not_listed_from_the_file(build_flow):
