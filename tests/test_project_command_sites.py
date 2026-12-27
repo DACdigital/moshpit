@@ -23,7 +23,7 @@ class Recorder:
         self.calls = []
         self.result = sandbox.RunResult(returncode, stdout, stderr)
 
-    def __call__(self, cmd, **kw):
+    def __call__(self, cmd, *rest, **kw):
         self.calls.append((cmd, kw))
         return self.result
 
@@ -133,6 +133,7 @@ def test_mobile_check_routes_through_the_runner(tmp_path, rec, monkeypatch):
     monkeypatch.setattr(mobilecheck, "find_chrome", lambda: "/usr/bin/chrome-fake")
     spec = {"start": ["stored-start", "{port}"], "config": {"url": "http://127.0.0.1:{port}/"},
             "viewports": ["phone"], "warnings": []}
+    monkeypatch.setattr(sandbox, "run_beside", rec)  # the mobile check: the app beside its check
     mobilecheck.run_project(spec, tmp_path, repo=tmp_path / "proj", timeout=20)
     assert rec.kinds() == ["mobile"] and "stored-start" in str(rec.calls[0])
     assert rec.repos() == [tmp_path / "proj"]

@@ -4,7 +4,6 @@ the owner/repo shape and the deploy key path."""
 import json
 import os
 import re
-from pathlib import Path
 
 import pytest
 
@@ -239,13 +238,15 @@ def test_an_absolute_push_key_is_accepted(tmp_path, key):
     assert problem is None
 
 
-def test_the_deny_list_does_not_resolve_a_relative_key_against_the_cwd(conn, tmp_path, monkeypatch):
+def test_the_deny_list_hides_a_relative_key_wherever_it_could_be_meant(tmp_path, monkeypatch):
     import yaml
 
     from moshpit.runs.manager import _deploy_keys
-    conn.execute("INSERT INTO project (id, uid, name, repo_path, created_at) VALUES ('p', 'u', 'P', '/r', 't')")
-    conn.commit()
-    (tmp_path / "integrations.yaml").write_text(yaml.safe_dump({"p": {"push": {"remote": "git@github.com:o/r.git", "key": "keys/deploy"}}}))
-    monkeypatch.chdir(tmp_path)
-    assert _deploy_keys(conn, tmp_path) == []
-    assert Path("keys/deploy").resolve() not in _deploy_keys(conn, tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "integrations.yaml").write_text(yaml.safe_dump({"p": {"push": {"remote": "git@github.com:o/r.git", "key": "keys/deploy"}}}))
+    for base in ("data", "cwd"):
+        (tmp_path / base / "keys").mkdir(parents=True)
+        (tmp_path / base / "keys" / "deploy").write_text("x")
+    monkeypatch.chdir(tmp_path / "cwd")
+    hidden = _deploy_keys(None, tmp_path / "data")
+    assert {(tmp_path / b / "keys" / "deploy").resolve() for b in ("data", "cwd")} <= set(hidden)

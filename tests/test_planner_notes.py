@@ -8,10 +8,17 @@ from moshpit import stops
 from tests.test_acceptance import acc  # noqa: F401  (acc is a fixture)
 from tests.flow_env import PLAN
 from tests.test_idle_runs import actions, ended, runs_of
-from tests.waiting import hold_open
+from tests.waiting import WAIT_S, hold_open
 
 
-BATCH = [{"question": "Which colour?", "why": "An invented toy.", "suggested_answer": "Red"}]
+@pytest.fixture(autouse=True)
+def shorter_waits(monkeypatch):
+    """A third of the usual limit. Each wait here ends in a second or two on working code. On broken code every test of
+    the file waits to its limit, and with the usual one the file runs too long to say which tests failed."""
+    monkeypatch.setattr("tests.waiting.WAIT_S", WAIT_S / 3)
+
+
+BATCH = [{"question": "Which colour?", "why": "An invented toy.", "suggested_answer": "Red", "kind": "legal"}]
 
 
 def open_questions(f):
@@ -29,7 +36,7 @@ def asking_planner(f, way):
             if way == "batch":
                 await tools.ask_batch(BATCH)
             else:
-                await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", False)
+                await tools.ask_po("Which colour?", "An invented toy.", ["Red", "Blue"], "Red", False, "legal")
         await tools.plan_write(PLAN)
     f.script.on["planner"] = planner
     f.ok(f.post("/planning/start"), 201)
@@ -66,7 +73,7 @@ def held_slot(f):
     release = threading.Event()
 
     async def holder(client, text, tools):
-        await hold_open(release)
+        await hold_open(release, WAIT_S)  # the full limit: the slot must outlast the shorter waits
     f.script.on["advisor"] = holder
     with f.c.app.state.flow.conn() as c:
         c.execute("UPDATE project SET max_parallel_agents = 1 WHERE id = 'demo'")

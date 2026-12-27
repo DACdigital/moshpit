@@ -3,14 +3,12 @@
 Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and installs chromium)."""
 
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import pytest
 
 from tests.ui_demo import DEMO_ID, seed_demo
-from tests.waiting import until
+from tests.ui_server import serve
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 PHONE = {"width": 390, "height": 844}
@@ -22,11 +20,9 @@ PLANTED = "<img src=x onerror=alert(1)> sk-FAKE0000000000"
 def base(tmp_path):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
+    from moshpit import db
     from moshpit.api import create_app
     from moshpit.sync import sync_project
-    from moshpit import db
 
     path, repo = tmp_path / "m.db", tmp_path / "repo"
     seed_demo(path, repo)
@@ -37,17 +33,8 @@ def base(tmp_path):
         sync_project(conn, repo)
     finally:
         conn.close()
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(path, ui_dist=DIST), host="127.0.0.1", port=port,
-                                           log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started", observe=lambda: f"started={server.started}")
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=10)
+    with serve(create_app(path, ui_dist=DIST), join_timeout=10) as base:
+        yield base
 
 
 @pytest.fixture(scope="module")

@@ -3,6 +3,7 @@
 import os
 import re
 import sqlite3
+from dataclasses import asdict
 from typing import BinaryIO, Iterator, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -11,7 +12,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
-from moshpit.flow import acceptance, autopilot, design, discovery, plan, sources
+from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, session_import, sources
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
 from moshpit.flow.mockup_server import MOCKUP_CSP
@@ -157,6 +158,17 @@ def override_decision(pid: str, did: str, body: Override, request: Request, c: s
     return _flow(request).override_decision(c, pid, did, body.answer, body.note)
 
 
+@router.get("/discovery/sessions")
+def list_sessions(pid: str, request: Request, c: sqlite3.Connection = Conn):
+    """The person's Claude Code sessions of this project that can be imported: metadata only, never content.
+    Errors: FOREIGN_HOST, FOREIGN_ORIGIN (the request does not come from moshpit's own page)."""
+    refused = refuse_unless_operator_ui(request)
+    if refused:
+        return refused
+    p = _proj(request, c, pid)
+    return {"items": [asdict(s) for s in session_import.listed_sessions(c, p)]}
+
+
 @router.get("/discovery/sources")
 def list_sources(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Sources with status (pending, fetched, failed), who added them and when they were fetched."""
@@ -180,7 +192,7 @@ async def add_source(pid: str, body: NewSource, request: Request):
     info = flow.add_source(pid, body.kind, body.ref, body.note, body.text if body.kind == "text" else None)
     out = {"source": info, "fetch": None}
     if info["status"] == "pending" and body.fetch:
-        out["fetch"] = await flow.fetch_sources(pid)
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -191,7 +203,9 @@ async def add_links(pid: str, body: PastedLinks, request: Request):
     in the project are skipped. One fetcher run reads them all."""
     flow = _flow(request)
     out = flow.add_links(pid, body.text, body.note)
-    out["fetch"] = await flow.fetch_sources(pid) if out["added"] and body.fetch else None
+    out["fetch"] = None
+    if out["added"] and body.fetch:
+        out.update(await flow.fetch_saved(pid))
     return out
 
 
@@ -268,7 +282,7 @@ def discovery_messages(pid: str, request: Request, c: sqlite3.Connection = Conn)
 
 @router.post("/discovery/messages", status_code=202, dependencies=PERSON)
 async def post_discovery_message(pid: str, body: ChatMessage, request: Request):
-    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces)
+    return await _flow(request).discovery_message(pid, body.text, body.to, body.replaces, person=True)
 
 
 @router.get("/discovery/checks")
@@ -295,8 +309,16 @@ def send_back_discovery(pid: str, body: SendBack, request: Request, c: sqlite3.C
 @router.get("/next")
 def next_action(pid: str, request: Request, c: sqlite3.Connection = Conn):
     """Your move: the one thing the human should do next in this project."""
-    _proj(request, c, pid)
-    return next_mod.compute(c, pid, request.app.state.runs)
+    p = _proj(request, c, pid)
+    return next_mod.compute(c, pid, request.app.state.runs) | {"github_main": github_main.ahead(c, p)}
+
+
+@router.post("/github-main/look")
+async def look_at_github(pid: str, request: Request):
+    """Look at GitHub's main now and answer with the result. It starts no work, so it does not lift a stop."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
+    return await _flow(request).look_at_github_now(pid)
 
 
 # Design -------------------------------------------------------------------------------------
@@ -310,7 +332,8 @@ async def start_design(pid: str, request: Request):
 
 @router.get("/design")
 def get_design(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    return design.get_design(c, _proj(request, c, pid))
+    return {**design.get_design(c, _proj(request, c, pid)),
+            "start_refused": _flow(request).design_start_refused(c, pid)}
 
 
 @router.get("/design/v{version}/{name}")
@@ -508,14 +531,16 @@ def merge_now(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn
 
 @router.get("/acceptance")
 def acceptance_list(pid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals, warning}]}.
+    """Outcome review. {enabled, items: [{item_id, status, uncovered, no_criteria, totals, warning,
+    test_task_id, test_task_status}]}.
     status: writing | review | approved | skipped. totals: {pass, fail, not_run}, counted over the scenarios."""
     p = _proj(request, c, pid)
     data_dir = request.app.state.runs.data_dir
     items = [acceptance.item_view(c, data_dir, pid, r["item_id"]) for r in
              c.execute("SELECT item_id FROM scenario_set WHERE project_id = ? ORDER BY item_id", (pid,))]
     return {"enabled": acceptance.settings(p)["on"],
-            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals", "warning")} for i in items]}
+            "items": [{k: i[k] for k in ("item_id", "status", "uncovered", "no_criteria", "totals", "warning",
+                                        "test_task_id", "test_task_status")} for i in items]}
 
 
 @router.get("/acceptance/items/{item}")
@@ -551,7 +576,9 @@ class Waive(BaseModel):
 def acceptance_waive(pid: str, item: str, body: Waive, request: Request, c: sqlite3.Connection = Conn):
     """The PO waives the acceptance check of an item, with a note (required). Sets the set to `waived`, records a PO
     decision "Acceptance waived for <item>: <note>" and lets the builder tasks waiting for the tests go on.
-    Returns {item_id, status: "waived", decision}."""
+    Returns {item_id, status: "waived", decision}. Only from moshpit's own UI: a person."""
+    if refused := refuse_unless_operator_ui(request):
+        return refused
     _proj(request, c, pid)
     return _flow(request).waive_acceptance(c, pid, item, body.note)
 
@@ -626,6 +653,7 @@ def install(app: FastAPI, dispatch_auto: bool = False, **flow_kw) -> FlowService
     if gate is not None and hasattr(gate, "flow"):
         gate.flow = flow  # lead decisions trigger the same flow effects as human ones
     app.include_router(router)
+    app.router.on_startup.append(flow.mark_lead_silent_at_boot)
     app.router.on_startup.append(flow.start_watch)
     app.router.on_startup.append(flow.start_queue_at_boot)  # starts a stopped server left in the queue
     app.router.on_startup.append(flow.tell_lead_of_boot_stuck)  # tasks the restart marked stuck

@@ -21,6 +21,7 @@ Limits: a Kill pressed when the push already runs does not take it back; a branc
 last look and the push is made again; after a push that failed moshpit asks the server if it has the commit, but a server
 that takes it later, or a crash of moshpit, leaves a push that moshpit does not know of until the next one."""
 
+import json
 import logging
 import sqlite3
 import threading
@@ -47,7 +48,8 @@ PUSHABLE = ("building", "review", "stuck")  # a done or cancelled task may have 
 class _Stop(Exception):
     """The push ends here. `text` is for the person: fixed words, never git's output, a URL or a host path."""
 
-    def __init__(self, outcome: str, code: str, text: str):
+    def __init__(self, outcome: str, code: str, text: str, server_main: str | None = None):
+        self.server_main = server_main  # for a push that found or left the commit on the server
         super().__init__(text)
         self.outcome, self.code, self.text = outcome, code, text
 
@@ -73,11 +75,13 @@ def _autonomous(conn: sqlite3.Connection, pid: str) -> bool:
     return row is not None and row["autonomy"] == "autonomous"
 
 
-def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch: str) -> _Settings | None:
+def _settings(conn: sqlite3.Connection, data_dir: Path | None, pid: str, branch: str, *,
+              if_autonomous: bool = False) -> _Settings | None:
     """What integrations.yaml and the project's mode say about this push now; None when it is off. On by default with no
-    server set is off too: `_missing` tells the person."""
+    server set is off too: `_missing` tells the person. `if_autonomous`: what they would say in autonomous mode; only for
+    a text, no push asks that."""
     cfg = config.section(data_dir, pid, "push") or {}
-    auto = _autonomous(conn, pid)
+    auto = if_autonomous or _autonomous(conn, pid)
     flag, entries = cfg.get("task_branches"), cfg.get("branches")
     if flag is None:
         flag = bool(auto and cfg.get("remote") and cfg.get("key"))
@@ -141,7 +145,7 @@ _MIRROR = {
 def _mirror_stop(e: mirror.MirrorUnavailable) -> _Stop:
     if isinstance(e, mirror_remote.RemoteFailed):
         return _Stop("failed", "REMOTE_FAILED", _failed("the call to the server failed", e))
-    return _Stop(*_MIRROR.get(e.category, ("refused", "MIRROR_UNAVAILABLE", mirror.MESSAGES[e.category])))
+    return _Stop(*_MIRROR.get(e.category, ("refused", "MIRROR_UNAVAILABLE", e.message)))
 
 
 def _failed(what: str, e: mirror_remote.RemoteFailed) -> str:
@@ -183,8 +187,8 @@ def _server_has(at: tuple[Path, str, str], net: dict, ref: str, sha: str) -> boo
 
 
 def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sha: str, data_dir: Path | None,
-          stopping: threading.Event | None = None) -> str:
-    """The text of a push that worked. Everything else is a `_Stop` or a MirrorUnavailable."""
+          stopping: threading.Event | None = None) -> tuple[str, str]:
+    """The text of a push that worked, and the server's main. Everything else is a `_Stop` or a MirrorUnavailable."""
     pid, branch = project["id"], f"task/{task_id}"
     settings = _settings(conn, data_dir, pid, branch)
     if settings is None or data_dir is None:
@@ -210,7 +214,7 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
         there = mirror_remote.ls_remote(*at, **net).get(ref)
         if there == sha:
             mirror_remote.set_pushed(*at, remote=settings.remote, ref=ref, sha=sha)
-            raise _Stop("skipped", "NO_NEW_COMMITS", "the server already has this commit")
+            raise _Stop("skipped", "NO_NEW_COMMITS", "the server already has this commit", server.sha)
         if there is None and mirror_remote.pushed_sha(*at, remote=settings.remote, ref=ref):
             raise _Stop("refused", "BRANCH_DELETED", (
                 f"the branch {branch} was deleted on the server, so moshpit does not push it again. Its commits are "
@@ -235,7 +239,7 @@ def _push(conn: sqlite3.Connection, project: dict, task_id: str, run_id: str, sh
             mirror_remote.set_pushed(*at, remote=settings.remote, ref=ref, sha=sha)
         except mirror.MirrorUnavailable as e:  # the push itself worked
             text = f"{text} moshpit could not note this push: {mirror.MESSAGES[e.category]}.".strip()
-    return text
+    return text, server.sha
 
 
 def _told_before(conn: sqlite3.Connection, pid: str, task_id: str, code: str, text: str) -> bool:
@@ -268,7 +272,8 @@ def _tell(conn: sqlite3.Connection, pid: str, task_id: str, run_id: str, sha: st
             first = not _told_before(conn, pid, task_id, code, text)
             if first or text != KILLED:
                 audit.record(conn, pid, ACTION, "task", task_id,
-                             {"task": task_id, "run": run_id, "commit": sha, "outcome": outcome, "code": code, "text": text},
+                             {"task": task_id, "run": run_id, "commit": sha, "outcome": outcome, "code": code, "text": text,
+                              **({"server_main": end.server_main} if end.server_main else {})},
                              actor_type="moshpit", actor_id="moshpit")
             conn.commit()
         except Exception as e:  # the push outcome stands; only the row is missing
@@ -330,10 +335,11 @@ def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     return out
 
 
-def is_on(conn: sqlite3.Connection, pid: str) -> bool:
-    """The project is in autonomous mode and its settings let task branches out."""
+def is_on(conn: sqlite3.Connection, pid: str, *, if_autonomous: bool = False) -> bool:
+    """The project is in autonomous mode and its settings let task branches out. `if_autonomous`: as in `_settings`."""
     try:
-        return _autonomous(conn, pid) and _settings(conn, config.data_dir_of(conn), pid, "task/any") is not None
+        return (if_autonomous or _autonomous(conn, pid)) and _settings(
+            conn, config.data_dir_of(conn), pid, "task/any", if_autonomous=if_autonomous) is not None
     except (_Stop, config.ConfigError):
         return False
 
@@ -368,6 +374,14 @@ def adds_nothing(conn: sqlite3.Connection, project: dict, task: dict, sha: str, 
                                               start=task["base_commit"], sha=sha)
     except (_Stop, config.ConfigError, mirror.MirrorUnavailable):
         return False
+
+
+def server_main(conn: sqlite3.Connection, pid: str, task_id: str, sha: str) -> str | None:
+    """The server's main at the last push of the task, when that push brought `sha` there. None when it is not known."""
+    row = conn.execute("SELECT detail FROM audit_event WHERE project_id = ? AND action = ? AND object_id = ?"
+                       " ORDER BY id DESC LIMIT 1", (pid, ACTION, task_id)).fetchone()
+    last = json.loads(row["detail"]) if row else {}
+    return last.get("server_main") if last.get("commit") == sha else None
 
 
 def not_pushed(conn: sqlite3.Connection, pid: str) -> list[dict]:
@@ -460,7 +474,8 @@ def push_task_branch(conn: sqlite3.Connection, project: dict, task_id: str, *, r
                 "text": "a database transaction is open; nothing was pushed"}
     try:
         with sandbox.stoppable(stopping or threading.Event()):
-            end = _Stop("ok", "OK", _push(conn, project, task_id, run_id, sha, config.data_dir_of(conn), stopping))
+            text, main = _push(conn, project, task_id, run_id, sha, config.data_dir_of(conn), stopping)
+            end = _Stop("ok", "OK", text, main)
     except Exception as e:
         end = _end(e)
     if stopping and stopping.is_set() and end.outcome in ("refused", "failed"):

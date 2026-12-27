@@ -4,6 +4,7 @@
 import ast
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -735,3 +736,25 @@ def test_a_lock_left_on_the_holding_ref_does_not_block_the_import_of_main(data, 
     lock.write_text("")
     assert imp(data, clone) == run_git(clone, "rev-parse", "HEAD")
     assert not lock.exists() and ref(made, HOLDING) == run_git(clone, "rev-parse", "HEAD")
+
+
+def test_an_import_does_not_start_while_a_push_key_is_unknown(data, made, clone, monkeypatch):
+    (data / "integrations.yaml").write_text("other: {push: oops}\n")
+    monkeypatch.setattr(gitsafe.sandbox, "available", lambda: (True, ""))
+    sha = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    with pytest.raises(gitsafe.SandboxUnavailable) as e:
+        _direct(made, clone, sha, data)
+
+    assert "other.push must be a mapping" in str(e.value)
+
+
+def test_the_import_says_which_push_key_it_waits_for(data, made, clone, monkeypatch):
+    (data / "integrations.yaml").write_text("other: {push: oops}\n")
+    monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
+
+    with pytest.raises(mirror.MirrorUnavailable) as e:
+        imp(data, clone)
+
+    assert e.value.category == "push_keys" and "other.push must be a mapping" in str(e.value)
+    assert str(data) not in str(e.value)

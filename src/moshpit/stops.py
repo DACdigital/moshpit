@@ -24,6 +24,7 @@ VIA = "stop"  # the `via` of the transition that sets a task aside
 
 _person: ContextVar[list | None] = ContextVar("moshpit_person", default=None)
 _decision: ContextVar[list | None] = ContextVar("moshpit_decision", default=None)
+_own: ContextVar[bool] = ContextVar("moshpit_own", default=False)
 
 
 @contextmanager
@@ -42,16 +43,33 @@ def by_person():
 @contextmanager
 def by_moshpit():
     """Starts made inside are moshpit's own, also when a person's request is what led here."""
-    token = _person.set(None)
+    token, own_token = _person.set(None), _own.set(True)
     try:
         yield
     finally:
         _person.reset(token)
+        _own.reset(own_token)
+
+
+@contextmanager
+def as_own():
+    """For a background step that may also run inside a person's request: a person's mark still wins."""
+    token = _own.set(True)
+    try:
+        yield
+    finally:
+        _own.reset(token)
 
 
 def asked() -> bool:
     mark = _person.get()
     return bool(mark and mark[0])
+
+
+def own() -> bool:
+    """moshpit starts this by itself and nobody waits for the answer: a background step, the dispatcher. A call with
+    no mark is taken as asked for."""
+    return _own.get() and not asked()
 
 
 @contextmanager
@@ -72,6 +90,7 @@ def dated_task(coro, kills: int) -> asyncio.Task:
     mark = [kills, True]
     context = copy_context()
     context.run(_decision.set, mark)
+    context.run(_own.set, True)
     task = asyncio.create_task(coro, context=context)
     task.add_done_callback(lambda _: mark.__setitem__(1, False))
     return task

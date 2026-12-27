@@ -27,10 +27,12 @@ FIXED_TOOL_CALLS = {  # (file, the one enclosing function): why it is not a proj
     ("upload_pack_wrapper.py", "main"): "the sandbox command of the mirror import, built by gitsafe.fetch_import",
 }
 FIXED_PROGRAMS = {"git"}
-# The runner's own low-level starters: only the mobile check and render drivers (which run inside the sandbox) may
-# use one.
-RUNNER_INTERNALS = {"moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
-RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
+# The runner's own low-level starters: only the mobile check and render drivers may use one (the render driver runs
+# inside the sandbox, the mobile check driver starts two).
+RUNNER_INTERNALS = {"moshpit.sandbox.run_beside", "moshpit.sandbox.spawn_group", "moshpit.sandbox._run_group", "moshpit.sandbox.run_host_group"}
+RUNNER_INTERNAL_ALLOWED = {("flow/mobilecheck.py", "run_project", "moshpit.sandbox.run_beside"),
+                           ("flow/mobilecheck.py", "drive", "moshpit.sandbox.spawn_group"),
+                           ("flow/mobilecheck.py", "drive", "moshpit.sandbox.run_host_group"),
                            ("flow/render_driver.py", "drive", "moshpit.sandbox.spawn_group"),
                            ("gitsafe.py", "_spawn", "moshpit.sandbox.run_host_group"),
                            # the agent CLI's own `--version` and `auth status`, on the host as the run itself starts it
@@ -314,3 +316,13 @@ def test_the_guard_lets_the_allowed_ones_through():
     assert violations(hints, "x.py") == []  # a type hint starts nothing
     own = "def _run_group(c): ...\n_run_group(1)\n"
     assert violations(own, "flow/acceptance.py") == []  # a function of the file itself, not the runner's
+
+
+def test_only_run_beside_leaves_a_sandbox_in_the_network_it_was_started_in():
+    found = []
+    for p in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(p.read_text())
+        parents = _parents(tree)
+        found += [(p.relative_to(SRC).as_posix(), _enclosing(n, parents)) for n in ast.walk(tree)
+                  if isinstance(n, ast.keyword) and n.arg == "own_network"]
+    assert set(found) == {(RUNNER, "run_beside"), (RUNNER, "build_bwrap")}  # build_bwrap only hands it on

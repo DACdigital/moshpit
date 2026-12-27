@@ -18,7 +18,8 @@ DEV = "A-05"
 
 
 def item(**over):
-    return {"question": "Which database?", "why": "It decides the schema.", "suggested_answer": "SQLite", **over}
+    return {"question": "Which database?", "why": "It decides the schema.", "suggested_answer": "SQLite", "kind": "legal",
+            **over}
 
 
 # ---- validation: one table, every check names the item and the field, never the input ----

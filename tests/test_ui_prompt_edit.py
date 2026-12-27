@@ -5,8 +5,6 @@ Skipped when playwright, a browser or ui/dist is missing (CI builds the UI and i
 
 import re
 import shutil
-import socket
-import threading
 from pathlib import Path
 
 import httpx
@@ -17,11 +15,15 @@ from moshpit.runs.manager import RunManager
 from tests.conftest import run_git
 from tests.fakes import FakeSDK
 from tests.run_env import FakeGate, OkAdapter
+from tests.ui_server import serve
 from tests.waiting import until
 
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
 SIZES = [{"width": 390, "height": 844}, {"width": 1280, "height": 900}]
 ROLE_FILE = ".moshpit/roles/backend-dev.md"
+# The editor's one GET of a prompt view (ui/src/api.ts promptPath). The `/preview` POST ends in another segment.
+# The save PUT has this same path, but none is sent while the editor opens.
+PROMPT_VIEW = re.compile(r"/v1/projects/demo/prompts/(role|agent)/[^/?]+$")
 
 
 class Site:
@@ -49,8 +51,6 @@ class Site:
 def site(tmp_path, repo, monkeypatch):
     if not (DIST / "index.html").exists():
         pytest.skip("ui/dist is not built (cd ui && npm run build)")
-    import uvicorn
-
     from moshpit.api import create_app
 
     monkeypatch.setattr(manager_mod, "build_server",
@@ -59,24 +59,16 @@ def site(tmp_path, repo, monkeypatch):
     app.state.runs = RunManager(app.state.db_path, app.state.bus, OkAdapter(sdk), FakeGate(), tmp_path / "data",
                                 auth_check=False, idle_nudge=False)
     app.state.runs.flow = app.state.flow
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    until(lambda: server.started, "the test server started")
-    site = Site(f"http://127.0.0.1:{port}", repo, sdk)
-    site.app = app
-    assert site.http.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
-    # a second agent of the role: each run in a test has its own agent, and both get the role text
-    r = site.http.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Second Sue"})
-    assert r.status_code == 201, r.text
-    site.second = r.json()["id"]
-    yield site
-    site.http.close()
-    server.should_exit = True
-    t.join(timeout=10)
+    with serve(app, join_timeout=10) as base:
+        site = Site(base, repo, sdk)
+        site.app = app
+        assert site.http.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}).status_code == 201
+        # a second agent of the role: each run in a test has its own agent, and both get the role text
+        r = site.http.post("/v1/projects/demo/agents", json={"role": "backend-dev", "stage_name": "Second Sue"})
+        assert r.status_code == 201, r.text
+        site.second = r.json()["id"]
+        yield site
+        site.http.close()
 
 
 @pytest.fixture(scope="module")
@@ -102,10 +94,18 @@ def page(browser, request):
 
 
 def open_editor(page, site, button="Edit the role text"):
+    """Open the prompt editor and wait for the text it shows.
+
+    The editor draws `<Loading/>` until its GET of the prompt view comes back, and the notice, the text field, the
+    difference and the versions are all drawn from that one answer. Waiting for the response is what lets every
+    assertion after this call read an answer that is there; watching for the notice instead only measures how long
+    the server took to answer it."""
     page.goto(f"{site.url}/#/p/demo/crew")
     page.locator(".crewgrid .card", has_text="A-05").click(position={"x": 30, "y": 30})
     dialog = page.get_by_role("dialog")
-    dialog.get_by_role("button", name=button).click()
+    with page.expect_response(PROMPT_VIEW) as loaded:
+        dialog.get_by_role("button", name=button).click()
+    loaded.value.finished()  # the whole answer, not only the bytes that arrived first
     return dialog
 
 

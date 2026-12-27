@@ -47,6 +47,7 @@ def context(event, leg, results=None, one_job=None, docs_only=""):
     return {"github.event_name": event, "github.base_ref": base, "matrix.git": leg,
             "needs.pick-tests.outputs.one_job": one_job, "needs.pick-tests.outputs.files": "",
             "needs.pick-tests.outputs.picked": "", "needs.pick-tests.outputs.docs_only": docs_only,
+            "needs.queue-run.outputs.green": "",
             "github.event.merge_group.base_sha": "queue-base", "github.event.pull_request.base.ref": base,
             **{f"needs.{job}.result": result for job, result in results.items()}}
 
@@ -76,7 +77,7 @@ def test_the_git_matrix_runs_in_the_queue_and_on_main_only(event, git_matrix):
 
 
 def test_the_gate_waits_for_every_job_it_reads():
-    assert JOBS["git-matrix"]["needs"] == ["pick-tests", "git-matrix-part"]
+    assert JOBS["git-matrix"]["needs"] == ["pick-tests", "git-matrix-part", "queue-run"]
 
 
 @pytest.mark.parametrize("leg", ["2.43", "latest"])
@@ -121,6 +122,12 @@ def test_each_required_check_name_belongs_to_its_gate_and_to_no_other_job():
             assert [job_id for name, job_id in every if name == required] == [gate]
 
 
+@pytest.mark.parametrize(("job_id", "name"), [("pytest-part", "pytest part"), ("git-matrix-part", "git matrix part")])
+def test_a_part_job_has_a_name_that_needs_no_evaluation(job_id, name):
+    # GitHub does not evaluate the name of a job it skips; it adds the matrix values to a running one itself
+    assert JOBS[job_id]["name"] == name
+
+
 def test_a_stacked_pull_request_has_none_of_the_required_check_names_and_no_git_matrix():
     # moved to main, it then waits for a run of its own: a skipped or missing check must not count as passed
     every = [name for job_id in JOBS for name in names_of(job_id, "stacked")]
@@ -142,10 +149,10 @@ def test_the_number_of_parts_follows_the_choice_and_the_check_expects_the_same(e
 
 def test_a_skipped_or_red_pick_job_does_not_skip_the_tests():
     job = JOBS["pytest-part"]
-    assert job["needs"] == ["pick-tests"]
+    assert job["needs"] == ["pick-tests", "queue-run"]
     for said in ("", "false"):  # no answer is not "only docs"
         assert expr(job["if"], context("pull_request", None, docs_only=said))
-    assert JOBS["pytest"]["needs"] == ["pick-tests", "pytest-part"]  # it reads the parts number and the summary line
+    assert JOBS["pytest"]["needs"] == ["pick-tests", "pytest-part", "queue-run"]  # it reads the parts number and the summary line
 
 
 @pytest.mark.parametrize(("event", "picked_files", "ran"), [
@@ -334,7 +341,7 @@ def test_the_run_step_hands_the_picked_files_to_the_test_script(tmp_path, files,
                    env={"PATH": "/usr/bin:/bin", "FILES": files, "PART": "1", "PARTS": "1", "RUNNER_TEMP": str(tmp_path)})
 
     args = (tmp_path / "args").read_text().splitlines()
-    assert args[:args.index("-rs")] == expected
+    assert args[:args.index("-rfEs")] == expected
 
 
 @pytest.mark.parametrize(("picked", "said"), [("selected tests only: 3 of 10 test files",) * 2, ("", "all tests")],
