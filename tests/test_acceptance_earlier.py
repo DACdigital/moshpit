@@ -292,3 +292,15 @@ def test_a_task_of_no_item_waits_for_a_command_the_earlier_items_need(two_items)
     [offer] = [p for p in f.ok(f.get("/commands", headers=UI))["proposals"] if p["name"] == "test"]
     f.ok(f.post("/commands/adopt", {"name": "test", "sha256": offer["sha256"]}, headers=UI))
     f.until(lambda: [a for a in f.approvals("merge") if a["task_id"] == "T-1"], "the merge gate of T-1")
+
+
+def test_the_home_card_asks_for_a_command_once_a_task_needs_the_earlier_items(two_items):
+    f = two_items
+    with f.c.app.state.flow.conn() as c:
+        set_command(c, "test", "make test")
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        assert acceptance.command_wait(c, project) is None  # R-0 is done and no task is in review
+        c.execute("UPDATE task SET status = 'review' WHERE id = 'T-90' OR id = 'T-91'")
+        c.execute("UPDATE task SET status = 'done' WHERE id = 'T-90'")
+        assert "make test" in (acceptance.command_wait(c, project) or "")
+        c.rollback()
