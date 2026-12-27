@@ -108,6 +108,8 @@ def test_the_dialog_cannot_be_closed_while_it_saves(browser, served):  # noqa: F
     assert page.url.endswith("#/p/demo")
     page.keyboard.press("Escape")  # once the save has ended it closes again
     dialog(page).wait_for(state="detached")
+    add_note(page)
+    assert box(page).input_value() == "Not to be lost"  # the press on Cancel did not drop it either
     close_page(page)
 
 
