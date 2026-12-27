@@ -2,7 +2,8 @@
 repo files through merged work, so they must not be able to change where code is pushed.
 
 The file is read at use time, so a change needs no restart. A missing file, project or key means the
-feature is off, except review_posting, which is on unless switched off (see review_posting_enabled),
+feature is off, except review_posting and team_findings, which are on unless switched off (see
+review_posting_enabled and team_findings_enabled),
 and push.task_branches, which is on in autonomous mode once push.remote and push.key are set (see task_push)."""
 
 import os
@@ -253,6 +254,24 @@ def review_posting_enabled(data_dir: Path | str | None, project_id: str) -> bool
     if not isinstance(enabled, bool):
         raise ConfigError(f"{where}.enabled must be true or false")
     return enabled
+
+
+def team_findings_enabled(data_dir: Path | str | None, project_id: str) -> bool:
+    """Whether builders leave and get shared findings: on when the file, the project or `team_findings` is missing
+    or empty, and with `{enabled: true}`. Any other value is off, also a misspelt key. Raises ConfigError for a file
+    that cannot be read."""
+    found, doc = _read(data_dir, only=project_id)
+    if not found or doc is None:
+        return True
+    if not isinstance(doc, dict):
+        return False
+    proj = doc.get(project_id)
+    if proj is None:
+        return True
+    if not isinstance(proj, dict):
+        return False
+    val = proj.get("team_findings")
+    return val is None or isinstance(val, dict) and set(val) <= {"enabled"} and val.get("enabled", True) is True
 
 
 def section(data_dir: Path | str | None, project_id: str, key: str) -> dict | None:

@@ -5,6 +5,7 @@ import { useAsync, useInterval, useProjectEvents } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Confirm, Empty, ErrorBox, Guard, Loading, PageHead, Time, useAction } from '../ui'
+import { ShownFindings } from './Findings'
 
 export default function Runs() {
   const { pid, detail, tick } = useProject()
@@ -230,6 +231,7 @@ function line(e: RunEvent): string {
       if (ev === 'message_withdrawn') return `queued message ${p.id} dropped: ${p.why === 'redirect' ? 'the redirect failed, send it again' : 'the agent already has it'}`
       if (ev === 'messages_undelivered') return `run ended with ${((p.messages as unknown[]) ?? []).length} undelivered message(s)`
       if (ev === 'message_carried') return `queued message(s) carried to the next session (${((p.ids as string[]) ?? []).join(', ')})`
+      if (ev === 'team_findings_shown') return `shared findings shown to the builder: ${((p.ids as string[]) ?? []).join(', ')}`
       return JSON.stringify(p).slice(0, 400)
     }
     case 'permission_request':
@@ -433,6 +435,7 @@ export function RunView() {
                 <div className="ctxmeter" role="progressbar" aria-valuenow={ctx ?? 0} aria-valuemin={0} aria-valuemax={100}><i className={(ctx ?? 0) > 80 ? 'hot' : ''} style={{ width: `${ctx ?? 0}%` }} /></div>
                 <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>How full the agent's memory is. Near the top it hands off to a fresh session.</p>
               </div>
+              <ShownFindings pid={pid} events={events} />
             </div>
           </div>
         )}
