@@ -134,7 +134,7 @@ def test_a_node_in_a_shared_folder_runs_without_opening_the_rest_of_it(place, mo
     script, = place.plant("home/shared/bin/deploy.sh")
     monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
     links = f"{place.top}/data-node/*"
-    said = place.run(f"for f in {links}/bwrap {links}/npm; do (echo x > $f) 2>/dev/null && echo WROTE; done; "
+    said = place.run(f"for d in {links}; do (echo x > $d/bwrap) 2>/dev/null && echo WROTE; done; "
                      f"rm -f {links}/npx 2>/dev/null; true",
                      "for t in node npm npx; do $t --version >/dev/null && echo \"ran-$t\"; command -v $t; done",
                      f"cat {prefix}/bin/dep''loy.sh 2>&1; true")

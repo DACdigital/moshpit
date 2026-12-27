@@ -175,7 +175,8 @@ def test_a_plain_node_folder_with_a_linked_library_lists_nothing(home, monkeypat
 
 @pytest.mark.parametrize("there", [None, "an earlier start", "an old link", "a link for the folder",
                                    "a file for the folder", "a folder others can open", "no modules open",
-                                   "a place the run cannot read", "no place for the folder"])
+                                   "a place the run cannot read", "no place for the folder",
+                                   "a folder for a link"])
 def test_the_npm_links_of_a_run_are_made_in_a_folder_of_moshpit(home, tmp_path, there):
     node = str(tool(home / "node" / "bin" / "node", "x"))
     modules, root, elsewhere = str(home / "node" / "lib" / "node_modules"), tmp_path / "links", tmp_path / "elsewhere"
@@ -195,6 +196,10 @@ def test_the_npm_links_of_a_run_are_made_in_a_folder_of_moshpit(home, tmp_path, 
     elif there == "a folder others can open":
         root.mkdir()
         root.chmod(0o755)
+    elif there == "a folder for a link":
+        made = Path(start()[1][0])
+        (made / "npm").unlink()
+        (made / "npm").mkdir()
     elif there in ("an earlier start", "an old link"):
         made = Path(start()[1][0])
         if there == "an old link":
@@ -204,6 +209,7 @@ def test_the_npm_links_of_a_run_are_made_in_a_folder_of_moshpit(home, tmp_path, 
     assert str(home / "node" / "bin") in path and not list(elsewhere.iterdir())
     if there not in (None, "an earlier start", "an old link"):
         assert not opened and len(path) == 2, path
+        assert not list(root.rglob(".*"))  # no half-made link is left behind
         return
     made, = opened
     assert made in path and Path(made).parent == root and os.readlink(f"{made}/npx") == f"{modules}/npm/bin/npx-cli.js"
