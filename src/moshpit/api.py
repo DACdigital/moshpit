@@ -24,12 +24,13 @@ from moshpit.command_routes import router as command_router
 from moshpit.compare import install as install_compare_routes
 from moshpit.events import EventBus, event_stream
 from moshpit.flow import next_action
+from moshpit.finding_routes import router as finding_router
 from moshpit.fs_routes import install as install_fs_routes
 from moshpit.host_guard import HostOriginGuard
 from moshpit.pathguard import FsError, check_dir
 from moshpit.safe_read import ReadError, unlink_under, write_new_under
 from moshpit.flow import sources as sources_mod
-from moshpit.flow.gitio import clean_error, commit_paths
+from moshpit.flow.gitio import clean_error, commit_paths, restore_file, snapshot
 from moshpit.flow.roadmap_view import router as roadmap_view_router
 from moshpit.flow.routes import install as install_flow_routes
 from moshpit.privacy import neutral_actor, scrub_paths
@@ -306,7 +307,7 @@ def overview_data(app: FastAPI, conn: sqlite3.Connection) -> dict:
                     "agents_total": total, "next": nxt["action"], "waiting_on": nxt.get("waiting_on"),
                     "stopped": mgr.stopped_line(p["id"]) or silent_give_up_line(conn, p["id"], mgr)})
     q = mgr.overview_queue()
-    return {"projects": out, "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
+    return {"projects": out, "settings_problem": mgr.keys_problem(), "meter": mgr.meter(), "queue": {"cap": q["cap"], "running": q["running"],
                                                             "queued": len(q["queued"]), "split": q["split"]},
             "sandbox": sandbox_status(), "disk": mgr.disk_status(), "version": moshpit.__version__}
 
@@ -368,6 +369,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
     app.include_router(roadmap_view_router)
     app.include_router(command_router)
     app.include_router(prompt_router)
+    app.include_router(finding_router)
     install_compare_routes(app)
     install_time_routes(app)
     install_fs_routes(app)
@@ -455,6 +457,7 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
         flow = getattr(app.state, "flow", None)
         if flow:  # a sync can add or activate agents, or drop an unaccepted seat owner: what waited can go now
             flow.dispatch_resumed()
+            flow.release_command_waiting(pid)  # it may have dropped what merge requests waited for
         return project_detail(conn, pid, app.state.runs.data_dir, app.state.runs)
 
     @app.get("/v1/projects/{pid}/agents")
@@ -512,12 +515,25 @@ def create_app(db_path: Path | str | None = None, lead_auto: bool = False,
                 number += 1
             except ReadError:  # a link or a file in place of a folder
                 raise ApiError(422, "AGENT_NOT_SAVED", "agents is a link or cannot be written") from None
+        rel = f".moshpit/agents/{aid}.md"
         try:
             sync_project(conn, repo, actor_id=app.state.actor)
+            commit = commit_paths(repo, [rel], f"Add agent {aid} ({stage})")
         except LoadError as e:
             unlink_under(repo, (".moshpit", "agents"), f"{aid}.md")
             raise ApiError(422, "INVALID_DEFINITION", "the .moshpit files are invalid", e.problems)
-        commit = commit_paths(repo, [f".moshpit/agents/{aid}.md"], f"Add agent {aid} ({stage})")
+        except Exception:  # no agent without its committed file: take the file away, then the row the sync made
+            try:
+                if conn.execute("SELECT 1 FROM task WHERE project_id = ? AND agent_id = ? UNION ALL "
+                                "SELECT 1 FROM run WHERE project_id = ? AND agent_id = ?", (pid, aid) * 2).fetchone():
+                    log.warning("agent %s was not committed but already has work: it is kept", aid)
+                else:
+                    if snapshot(repo, rel) == text.encode():  # what somebody else put there meanwhile stays
+                        restore_file(repo, rel, None)
+                    sync_project(conn, repo, actor_id=app.state.actor)
+            except Exception:  # the first error is the one to tell
+                log.exception("agent %s was not committed and could not be taken back", aid)
+            raise
         audit.record(conn, pid, "created agent", "agent", aid,
                      {"stage_name": stage, "role": body.role, "commit": commit}, actor_id=app.state.actor)
         conn.commit()

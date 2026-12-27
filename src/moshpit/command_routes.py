@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from moshpit import commands, db
+from moshpit.flow import testline
 from moshpit.flow.discovery import publish
 from moshpit.fs_routes import refuse_unless_operator_ui
 
@@ -26,6 +27,12 @@ class Remove(BaseModel):
 class Adopt(BaseModel):
     name: str
     sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")  # of the proposal text the operator was shown
+    unasked: bool = False  # the page said that builders then run the command without asking
+    line: str | None = None
+
+
+class Unasked(BaseModel):
+    line: str  # the command the operator was shown
 
 
 def _error(status: int, code: str, message: str, hint: str = "") -> JSONResponse:
@@ -75,9 +82,50 @@ def _change(pid: str, name: str, request: Request,
 
 @router.post("/adopt", response_model=None)
 def adopt(pid: str, body: Adopt, request: Request) -> dict | JSONResponse:
-    return _change(pid, body.name, request, lambda conn: {
-        "name": body.name, "value" if body.name in commands.SETTINGS else "argv":
-        commands.adopt(conn, pid, body.name, body.sha256, by=request.app.state.actor)})
+    """Accept the waiting proposal. `line` is what the person typed in place of the architect's command."""
+    flow = request.app.state.flow
+
+    def change(conn: sqlite3.Connection) -> dict:
+        by = request.app.state.actor
+        sha256 = body.sha256
+        if body.name == "test" and testline.named(conn, pid, sha256) is not None:  # its line goes on main first
+            sha256 = testline.commit_it(conn, flow.project(conn, pid), sha256, body.line, by)
+        value = commands.adopt(conn, pid, body.name, sha256, by=by, unasked=body.unasked)
+        return {"name": body.name, "value" if body.name in commands.SETTINGS else "argv": value}
+
+    out = _change(pid, body.name, request, change)
+    if not isinstance(out, JSONResponse) and body.name in ("acceptance", "test"):
+        if body.name == "test":
+            flow.test_command_accepted(pid)
+        flow.release_command_waiting(pid)
+    return out
+
+
+@router.post("/unasked", response_model=None)
+def unasked(pid: str, body: Unasked, request: Request) -> dict | JSONResponse:
+    """Let builders run the accepted test command without asking."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.allow_unasked(conn, pid, body.line, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
+
+
+@router.post("/asking", response_model=None)
+def asking(pid: str, body: Unasked, request: Request) -> dict | JSONResponse:
+    """Go on asking before a builder runs the accepted test command: it is not offered again."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.keep_asking(conn, pid, body.line, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
+
+
+@router.post("/ask-each-time", response_model=None)
+def ask_each_time(pid: str, request: Request) -> dict | JSONResponse:
+    """Take back that builders run the accepted test command without asking. It stays accepted."""
+    def change(conn: sqlite3.Connection) -> dict:
+        commands.ask_each_time(conn, pid, by=request.app.state.actor)
+        return {"name": "test"}
+    return _change(pid, "test", request, change)
 
 
 @router.post("/remove", response_model=None)

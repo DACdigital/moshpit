@@ -66,13 +66,16 @@ export type Autonomy = 'supervised' | 'autonomous'
 export interface PhaseInfo { id: string; name: string; fun?: string; status?: 'done' | 'active' | 'todo' | string }
 export interface Progress { done: number; total: number; label?: string }
 export interface NextAction {
-  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean
+  kind: string; title: string; detail?: string; screen: string | null; count?: number; primary: string | null; item?: string; retry_task?: string; replan?: boolean; retry_item?: string; waive_item?: string
+  do?: 'plan' | 'dispatch' | 'sync' | 'spec_gate'  // what the card's button does itself
+  also?: { do: 'plan'; primary: string }  // a second button
 }
 export interface StalledTask { id: string; title: string; status: string; minutes: number; hint: string }
 export interface Next {
   phase: string; phases: PhaseInfo[]; progress: Progress; action: NextAction; waiting_on?: string
   stalled?: StalledTask[]
   not_pushed?: { id: string; title: string; text: string }[]  // the last push of the task branch did not happen
+  pr_note?: string | null  // supervised, and autonomous mode would open pull requests
   github_main?: { ahead: number | null; looked?: boolean } | null  // null: the project is not on GitHub
 }
 export interface OverviewProject {
@@ -87,7 +90,7 @@ export interface MeterWindow { utilization?: number; resets_at?: number | string
 export interface MeterSeat { seat: string; five_hour?: MeterWindow | number | null; seven_day?: MeterWindow | number | null; paused_until?: number | null; updated_at?: number | string | null; source?: string; age_s?: number | null; stale?: boolean; restored?: boolean; metering?: boolean; polled_at?: number | null; poll_error?: string | null; stale_after_s?: number }
 export interface SandboxStatus { ok: boolean; missing: string[]; notes?: string[]; message: string | null }
 export interface Overview {
-  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus; version?: string
+  projects: OverviewProject[]; meter?: MeterSeat[]; queue?: { cap: number | null; running: number; split?: { project_id: string; running: number; of: number; share: number }[] }; sandbox?: SandboxStatus; version?: string; settings_problem?: string | null
 }
 export interface ProjectRow { id: string; name: string; repo_path: string; current_phase: string; synced_commit?: string }
 
@@ -146,6 +149,7 @@ export interface TimeStats {
   })[]
   previous: { crew: TimeFigures } | null
 }
+export interface TaskTimes { state: 'merged' | 'open' | 'end_unknown' | 'no_data'; started: string | null; merged: string | null; parts: Record<string, number> | null }
 export interface Task { id: string; title: string; status: string; agent_id?: string | null; role_id?: string | null; phase_id: string }
 
 export interface Approval {
@@ -192,9 +196,24 @@ export type RoadmapView = {
 }
 export type ReorderBody = { kind: 'milestone' | 'item'; id: string; position: number; reason: string }
 
+export interface OrderRow {
+  id: string; title: string; place: number; functionality: string; milestone: string
+  lane: RoadmapPhase['lane'] | ''; state: 'being built' | 'review' | 'stuck' | 'ready' | 'waiting'; why: string; running: boolean
+}
+export interface OrderList { version: number; tasks: OrderRow[] }
+export type TaskMove = { task: string; before: string | null; version: number; both: boolean; reason: string }
+
+/** What the builder of a task said it ran, checked against the run log. */
+export interface TaskEvidence {
+  error?: string
+  summary?: string
+  no_pictures?: boolean
+  no_runtime_change?: string
+  scenarios?: { title: string; command: string; result: string; note: string; output: string; marks: string[] }[]
+}
 export interface AcceptanceItem {
   item_id: string; status: string; path?: string | null; uncovered: number[]; no_criteria: boolean; note?: string | null
-  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null; warning?: string | null
+  approval_id?: string | null; test_task_id?: string | null; test_task_status?: string | null; warning?: string | null; merge_waits?: boolean
   totals: { pass: number; fail: number; not_run: number }; scenarios?: ScenarioView[]
 }
 export interface SpecReviewItem {
@@ -211,7 +230,7 @@ export interface AdvisorState {
 export interface AdvisorReport { read: Record<string, string>; checklist: Record<string, string>; summary: string; proposals: number; at: string; agent_id: string }
 export interface AuditEvent { id: number; ts: string; actor_type: string; actor_id: string; action: string; object_type: string; object_id: string; detail: Record<string, any> }
 
-export interface RunSummary { id: string; agent_id: string; status: string; state?: string; silent?: string | null; mode?: string; context_used?: number | null; context_tokens?: number | null; context_window?: number | null; context_label?: string | null; context_age_s?: number | null; started_at?: string; ended_at?: string | null; position?: number; exit_reason?: string | null; calls?: number; tokens_in?: number; tokens_out?: number; avg_context?: number; max_context?: number; tokens_per_s?: number | null }
+export interface RunSummary { task_id?: string | null; id: string; agent_id: string; status: string; state?: string; silent?: string | null; mode?: string; context_used?: number | null; context_tokens?: number | null; context_window?: number | null; context_label?: string | null; context_age_s?: number | null; started_at?: string; ended_at?: string | null; position?: number; exit_reason?: string | null; calls?: number; tokens_in?: number; tokens_out?: number; avg_context?: number; max_context?: number; tokens_per_s?: number | null }
 export interface RunEvent { seq: number; ts: string; kind: string; payload: Record<string, any>; run_id?: string; project_id?: string }
 export interface RunDetail extends RunSummary { events: RunEvent[]; cost_estimate_usd_micro?: number; context_peak?: number | null; context_peak_tokens?: number | null; context_peak_label?: string | null }
 
@@ -261,7 +280,14 @@ export type RoleUsage = {
   roles: { role: string; models: string[]; runs: number; calls: number; input: number; output: number; cache_read: number; cache_write: number; avg_context: number; max_context: number; share: number }[]
 }
 
+export type Finding = {
+  id: string; task_id: string; fact: string; checked: string; files: string[]; created_at: string
+  state: 'active' | 'not merged' | 'stale' | 'not checked' | 'dropped'; reason: string | null; dropped_by: string | null
+}
+
 export const api = {
+  findings: (pid: string, ids: string[] = []) => get<{ on: boolean; findings: Finding[]; total: number }>(`${P(pid)}/findings?${ids.map((id) => `id=${encodeURIComponent(id)}`).join('&')}`),
+  dropFinding: (pid: string, id: string, reason: string) => post<{ id: string }>(`${P(pid)}/findings/${id}/drop`, { reason }),
   health: () => get<{ status: string; sandbox?: SandboxStatus }>('/v1/health'),
   overview: () => get<Overview>('/v1/overview'),
   projects: () => get<{ items: ProjectRow[] }>('/v1/projects'),
@@ -280,10 +306,13 @@ export const api = {
   markItemDone: (pid: string, item: string, note: string) =>
     post<unknown>(`${P(pid)}/roadmap/item/${encodeURIComponent(item)}/done`, { note }),
   mergeTask: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/merge`, {}),
+  waiveAcceptance: (pid: string, item: string, note: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/waive`, { note }),
   retryScenarios: (pid: string, item: string) => post<unknown>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}/retry`, {}),
   retryReview: (pid: string, tid: string) => post<unknown>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/retry-review`, {}),
   roadmapView: (pid: string) => get<RoadmapView>(`${P(pid)}/roadmap/view`),
   reorderRoadmap: (pid: string, b: ReorderBody) => put<{ decision: string; order: string[]; warnings: string[] }>(`${P(pid)}/roadmap/order`, b),
+  taskOrder: (pid: string) => get<OrderList>(`${P(pid)}/roadmap/order`),
+  moveTask: (pid: string, b: TaskMove) => post<{ order: string[]; version: number; moved: string[] }>(`${P(pid)}/roadmap/order/move`, b),
   meter: () => get<{ seats: MeterSeat[] }>('/v1/usage/meter'),
   queue: () => get<{ cap: number | null; running: number; default_max_agents?: number }>('/v1/queue'),
 
@@ -305,8 +334,11 @@ export const api = {
       }),
   commands: (pid: string) => get<Commands>(`${P(pid)}/commands`),
   /** `sha256` is of the proposal text shown to the operator: any other is refused. */
-  adoptCommand: (pid: string, name: string, sha256: string) =>
-    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256 }),
+  adoptCommand: (pid: string, name: string, sha256: string, unasked = false, line?: string) =>
+    post<{ name: string; argv?: string[]; value?: SettingValue }>(`${P(pid)}/commands/adopt`, { name, sha256, unasked, line }),
+  keepAsking: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/asking`, { line }),
+  askEachTime: (pid: string) => post<{ name: string }>(`${P(pid)}/commands/ask-each-time`),
+  allowUnasked: (pid: string, line: string) => post<{ name: string }>(`${P(pid)}/commands/unasked`, { line }),
   removeCommand: (pid: string, name: string) => post<{ name: string }>(`${P(pid)}/commands/remove`, { name }),
   startLead: (pid: string) => post<{ run_id: string; started: boolean; state: string; reason: string | null }>(`${P(pid)}/lead`),
   /** Kill the amps: stop every run and drop every queued start, in every project. */
@@ -314,7 +346,7 @@ export const api = {
   acceptance: (pid: string) => get<{ enabled: boolean; items: AcceptanceItem[] }>(`${P(pid)}/acceptance`),
   acceptanceItem: (pid: string, item: string) => get<AcceptanceItem>(`${P(pid)}/acceptance/items/${encodeURIComponent(item)}`),
   acceptanceTask: (pid: string, tid: string) =>
-    get<AcceptanceItem & { task: { id: string; title: string; status: string; role_id: string; item_id: string }; done_summary?: string | null }>(`${P(pid)}/acceptance/tasks/${encodeURIComponent(tid)}`),
+    get<AcceptanceItem & { task: { id: string; title: string; status: string; role_id: string; item_id: string }; done_summary?: string | null; evidence?: TaskEvidence | null }>(`${P(pid)}/acceptance/tasks/${encodeURIComponent(tid)}`),
   specReview: (pid: string) => get<{ items: SpecReviewItem[] }>(`${P(pid)}/spec-review`),
   reverse: (pid: string, aid: string, note?: string) => post<Approval>(`${P(pid)}/approvals/${aid}/reverse`, { note }),
   takeOver: (pid: string, aid: string) => post<Approval>(`${P(pid)}/approvals/${aid}/take-over`),
@@ -325,6 +357,7 @@ export const api = {
     get<{ items: AuditEvent[]; nextCursor: number | null }>(`${P(pid)}/audit${q({ cursor, limit })}`),
   compare: (pid: string, role?: string) => get<Compare>(`${P(pid)}/compare${q({ role })}`),
   time: (pid: string, filters: { period: TimePeriod; role?: string; model?: string }) => get<TimeStats>(`${P(pid)}/time${q(filters)}`),
+  taskTime: (pid: string, tid: string) => get<TaskTimes>(`${P(pid)}/tasks/${encodeURIComponent(tid)}/time`),
   tasks: (pid: string, status?: string) => get<{ items: Task[] }>(`${P(pid)}/tasks${q({ status })}`),
 
   usageRoles: (pid: string, since?: string) => get<RoleUsage>(`${P(pid)}/usage/roles${q({ since })}`),
@@ -366,7 +399,9 @@ export const api = {
   designApprove: (pid: string, version?: number) => post<unknown>(`${P(pid)}/design/approve`, { version }),
 
   planningStart: (pid: string) => post<unknown>(`${P(pid)}/planning/start`),
-  dispatch: (pid: string) => post<unknown>(`${P(pid)}/build/dispatch`),
+  dispatch: (pid: string) => post<{ started: unknown[]; waiting: { task_id: string; code: string; reason: string }[] }>(`${P(pid)}/build/dispatch`),
+  syncProject: (pid: string) => post<unknown>(`${P(pid)}/sync`),
+  askForSpec: (pid: string, item: string) => post<{ outcome: 'pending' | 'approved' | 'denied' }>(`${P(pid)}/specs/${encodeURIComponent(item)}/ask`),
   dispatcher: (pid: string) => get<Dispatcher>(`${P(pid)}/build/dispatcher`),
   dispatcherPass: (pid: string) => post<{ started: unknown[] }>(`${P(pid)}/build/dispatcher/pass`),
   dispatcherPause: (pid: string, reason: string) => post<unknown>(`${P(pid)}/build/dispatcher/pause`, { reason }),
@@ -378,8 +413,8 @@ export const api = {
 /** A policy setting of project.yaml: the hosts agent Bash may reach, or a user id. A command has an argv instead. */
 export type SettingValue = string[] | string
 export type Commands = {
-  proposals: { name: string; text: string; sha256: string; argv: string[] | null; shell: boolean; value: SettingValue | null; current: SettingValue | null; problem: string | null; source_file: string | null; source_commit: string | null; reason: string }[]
-  accepted: { name: string; argv: string[] | null; value: SettingValue | null; set_by: string; set_at: string; dropped: boolean }[]
+  proposals: { name: string; text: string; sha256: string; argv: string[] | null; shell: boolean; value: SettingValue | null; current: SettingValue | null; problem: string | null; source_file: string | null; source_commit: string | null; reason: string; may_unask?: boolean }[]
+  accepted: { name: string; argv: string[] | null; value: SettingValue | null; set_by: string; set_at: string; dropped: boolean; unasked?: boolean; offer?: string | null }[]
   skipped: { name: string; text: string; code: string; reason: string }[]
 }
 

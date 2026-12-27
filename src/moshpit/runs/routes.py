@@ -89,7 +89,7 @@ def list_runs_data(mgr: RunManager, pid: str, status: str | None = None, limit: 
     queued = [{"id": q["run_id"], "agent_id": q["agent_id"], "status": "queued", "state": "queued",
                "position": q["position"], "context_age_s": None} for q in mgr.queued() if q.get("project_id", pid) == pid]
     with mgr._db() as c:
-        sql, args = ("SELECT id, agent_id, mode, status, context_used, context_tokens, context_window,"
+        sql, args = ("SELECT id, agent_id, task_id, mode, status, context_used, context_tokens, context_window,"
                      " started_at, ended_at, exit_reason, tokens_per_s"
                      " FROM run WHERE project_id = ?"), [pid]
         if status:

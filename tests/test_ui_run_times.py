@@ -27,28 +27,35 @@ NOWLINE = ".nowline"
 DUR = re.compile(r"^(\d+s|\d+m( \d+s)?|\dh \dm)$")  # the duration format: "45s", "5m", "5m 5s", "1h 2m"
 
 
-def _ts(seconds_ago: int) -> str:
-    """An ISO timestamp `seconds_ago` before now, in the same format the database writes."""
-    stamp = datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=seconds_ago)
+def _ts(seconds_ago: int, base: datetime.datetime | None = None) -> str:
+    """An ISO timestamp `seconds_ago` before now, in the same format the database writes. `base` fixes the clock:
+    every seeded timestamp then derives from one reading of it, so the gap between two of them is exactly the
+    difference of their offsets. Two readings taken one after another can fall on two sides of a whole second, and
+    the truncated gap between them comes out a second off."""
+    now = base if base is not None else datetime.datetime.now(datetime.UTC)
+    stamp = now - datetime.timedelta(seconds=seconds_ago)
     return stamp.isoformat(timespec="seconds")
 
 
-def _add_run(conn, agent, rid: str, started_s: int, status: str, ended_s: int | None = None) -> None:
+def _add_run(conn, agent, rid: str, started_s: int, status: str, ended_s: int | None = None,
+             base: datetime.datetime | None = None) -> None:
     conn.execute("INSERT INTO run (project_id, id, uid, agent_id, mode, status, started_at, ended_at, created_at)"
                  " VALUES (?,?,?,?,?,?,?,?,?)",
-                 (DEMO_ID, rid, db.new_uid(), agent, "plan", status, _ts(started_s),
-                  _ts(ended_s) if ended_s is not None else None, _ts(started_s)))
+                 (DEMO_ID, rid, db.new_uid(), agent, "plan", status, _ts(started_s, base),
+                  _ts(ended_s, base) if ended_s is not None else None, _ts(started_s, base)))
 
 
-def _add_event(conn, rid: str, seq: int, kind: str, payload: dict, seconds_ago: int, ts: str | None = None) -> None:
-    stamp = ts if ts is not None else _ts(seconds_ago)
+def _add_event(conn, rid: str, seq: int, kind: str, payload: dict, seconds_ago: int, ts: str | None = None,
+               base: datetime.datetime | None = None) -> None:
+    stamp = ts if ts is not None else _ts(seconds_ago, base)
     conn.execute("INSERT INTO run_event (project_id, run_id, seq, uid, ts, kind, payload, created_at)"
                  " VALUES (?,?,?,?,?,?,?,?)",
-                 (DEMO_ID, rid, seq, db.new_uid(), stamp, kind, json.dumps(payload), _ts(seconds_ago)))
+                 (DEMO_ID, rid, seq, db.new_uid(), stamp, kind, json.dumps(payload), _ts(seconds_ago, base)))
 
 
 def _seed_runs(conn, agent) -> None:
-    """Eight runs with fixed timestamps, so the durations between steps are exact numbers a test can assert.
+    """Eight runs with fixed timestamps, so the durations between steps are exact numbers a test can assert. One
+    reading of the clock seeds them all, so a gap stays exact however the seed runs against the wall clock.
 
     R-times is live: 24 short steps 5 s apart, then a step that took 5 m 5 s (over five minutes, warned about),
     then a tool call, its result and the current step, which started 65 s ago.
@@ -62,42 +69,46 @@ def _seed_runs(conn, agent) -> None:
     the four plumbing kinds, so a phone test can measure every label.
     R-labels is live with the three labels that can outgrow the column: tool_call, tool_result and
     permission_request."""
-    _add_run(conn, agent, "R-times", 600, "running")
+    base = datetime.datetime.now(datetime.UTC)  # the one reading every seeded timestamp derives from
+    _add_run(conn, agent, "R-times", 600, "running", base=base)
     for i in range(1, 25):
-        _add_event(conn, "R-times", i, "assistant", {"text": f"Earlier message {i}"}, 540 - 5 * (i - 1))
-    _add_event(conn, "R-times", 25, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 120)
-    _add_event(conn, "R-times", 26, "tool_result", {"text": "all tests passed"}, 115)
-    _add_event(conn, "R-times", 27, "assistant", {"text": "Writing the report"}, 65)
-    _add_run(conn, agent, "R-slow", 700, "running")
-    _add_event(conn, "R-slow", 1, "assistant", {"text": "Stuck on something long"}, 400)
-    _add_run(conn, agent, "R-records", 700, "running")
-    _add_event(conn, "R-records", 1, "assistant", {"text": "Stuck on something long"}, 400)
-    _add_event(conn, "R-records", 2, "usage", {"context_used": 0.42}, 100)
-    _add_event(conn, "R-records", 3, "rate_limit", {"status": "allowed"}, 60)
-    _add_event(conn, "R-records", 4, "system", {"event": "message_queued", "id": "M-1", "text": "please hurry"}, 30)
-    _add_event(conn, "R-records", 5, "turn_end", {"reason": "tool_use"}, 20)
-    _add_run(conn, agent, "R-done", 900, "finished", ended_s=650)
-    _add_event(conn, "R-done", 1, "assistant", {"text": "Working on it"}, 800)
-    _add_event(conn, "R-done", 2, "assistant", {"text": "Done for today"}, 700)
-    _add_run(conn, agent, "R-broken", 300, "running")
-    _add_event(conn, "R-broken", 1, "assistant", {"text": "First step"}, 100)
-    _add_event(conn, "R-broken", 2, "assistant", {"text": "A broken timestamp"}, 0, ts="not-a-date")
-    _add_event(conn, "R-broken", 3, "assistant", {"text": "x" * 195 + "TAIL"}, -60)
-    _add_run(conn, agent, "R-empty", 30, "running")
-    _add_run(conn, agent, "R-kinds", 300, "running")
-    _add_event(conn, "R-kinds", 1, "question", {"question": "Which report should it write first?"}, 250)
-    _add_event(conn, "R-kinds", 2, "error", {"message": "the model dropped the connection"}, 200)
-    _add_event(conn, "R-kinds", 3, "usage", {"context_used": 0.42}, 150)
-    _add_event(conn, "R-kinds", 4, "rate_limit", {"status": "allowed"}, 100)
-    _add_event(conn, "R-kinds", 5, "system", {"event": "message_queued", "id": "M-9", "text": "please hurry"}, 50)
-    _add_event(conn, "R-kinds", 6, "turn_end", {"reason": "tool_use"}, 20)
-    _add_run(conn, agent, "R-labels", 300, "running")
-    _add_event(conn, "R-labels", 1, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 250)
-    _add_event(conn, "R-labels", 2, "tool_result", {"text": "all tests passed"}, 200)
+        _add_event(conn, "R-times", i, "assistant", {"text": f"Earlier message {i}"}, 540 - 5 * (i - 1), base=base)
+    _add_event(conn, "R-times", 25, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 120, base=base)
+    _add_event(conn, "R-times", 26, "tool_result", {"text": "all tests passed"}, 115, base=base)
+    _add_event(conn, "R-times", 27, "assistant", {"text": "Writing the report"}, 65, base=base)
+    _add_run(conn, agent, "R-slow", 700, "running", base=base)
+    _add_event(conn, "R-slow", 1, "assistant", {"text": "Stuck on something long"}, 400, base=base)
+    _add_run(conn, agent, "R-records", 700, "running", base=base)
+    _add_event(conn, "R-records", 1, "assistant", {"text": "Stuck on something long"}, 400, base=base)
+    _add_event(conn, "R-records", 2, "usage", {"context_used": 0.42}, 100, base=base)
+    _add_event(conn, "R-records", 3, "rate_limit", {"status": "allowed"}, 60, base=base)
+    _add_event(conn, "R-records", 4, "system",
+               {"event": "message_queued", "id": "M-1", "text": "please hurry"}, 30, base=base)
+    _add_event(conn, "R-records", 5, "turn_end", {"reason": "tool_use"}, 20, base=base)
+    _add_run(conn, agent, "R-done", 900, "finished", ended_s=650, base=base)
+    _add_event(conn, "R-done", 1, "assistant", {"text": "Working on it"}, 800, base=base)
+    _add_event(conn, "R-done", 2, "assistant", {"text": "Done for today"}, 700, base=base)
+    _add_run(conn, agent, "R-broken", 300, "running", base=base)
+    _add_event(conn, "R-broken", 1, "assistant", {"text": "First step"}, 100, base=base)
+    _add_event(conn, "R-broken", 2, "assistant", {"text": "A broken timestamp"}, 0, ts="not-a-date", base=base)
+    _add_event(conn, "R-broken", 3, "assistant", {"text": "x" * 195 + "TAIL"}, -60, base=base)
+    _add_run(conn, agent, "R-empty", 30, "running", base=base)
+    _add_run(conn, agent, "R-kinds", 300, "running", base=base)
+    _add_event(conn, "R-kinds", 1, "question", {"question": "Which report should it write first?"}, 250, base=base)
+    _add_event(conn, "R-kinds", 2, "error", {"message": "the model dropped the connection"}, 200, base=base)
+    _add_event(conn, "R-kinds", 3, "usage", {"context_used": 0.42}, 150, base=base)
+    _add_event(conn, "R-kinds", 4, "rate_limit", {"status": "allowed"}, 100, base=base)
+    _add_event(conn, "R-kinds", 5, "system",
+               {"event": "message_queued", "id": "M-9", "text": "please hurry"}, 50, base=base)
+    _add_event(conn, "R-kinds", 6, "turn_end", {"reason": "tool_use"}, 20, base=base)
+    _add_run(conn, agent, "R-labels", 300, "running", base=base)
+    _add_event(conn, "R-labels", 1, "tool_call", {"name": "bash", "input": {"command": "npm test"}}, 250, base=base)
+    _add_event(conn, "R-labels", 2, "tool_result", {"text": "all tests passed"}, 200, base=base)
     _add_event(conn, "R-labels", 3, "permission_request",
-               {"tool": "write_file", "path": "src/report.md", "reason": "outside the sandbox"}, 100)
+               {"tool": "write_file", "path": "src/report.md", "reason": "outside the sandbox"}, 100, base=base)
     # a result whose call never arrived keeps its own row, so the tool_result label is measured too
-    _add_event(conn, "R-labels", 4, "tool_result", {"id": "tu_x", "text": "a result with no call of its own"}, 50)
+    _add_event(conn, "R-labels", 4, "tool_result",
+               {"id": "tu_x", "text": "a result with no call of its own"}, 50, base=base)
 
 
 @pytest.fixture
@@ -360,6 +371,7 @@ def test_a_held_run_shows_its_state_instead_of_a_working_warning(run_server, bro
         assert "warn" not in (now.get_attribute("class") or ""), f"a {state} run gets no amber warning"
         assert "Stuck on something long" in (now.text_content() or ""), "the last step is still shown"
     finally:
+        close_page(page)
         ctx.close()
 
 
@@ -398,7 +410,9 @@ def test_a_run_that_answers_slowly_still_loads_and_still_refreshes(run_server, b
     page.route(re.compile(r".*/v1/projects/[^/]+/runs/R-slow$"), slow)
     try:
         page.goto(f"{run_server}/#/p/{DEMO_ID}/runs/R-slow")
-        page.locator(".spin").wait_for(timeout=2000)  # the loading state shows while the first answer is held
+        # the run page's loading state shows while the first answer is held; scoped to it because the page wait
+        # keeps its own hidden "Loading the project" spinner in the DOM meanwhile
+        page.locator(".spin", has_text="Tuning up").wait_for(timeout=2000)
         page.locator(f"{RUNLOG} .ev").first.wait_for(timeout=12000)  # then the log shows: no poll killed the request
         mode["marker"] = True
         page.locator(f"{RUNLOG} .ev", has_text="the refreshed marker").wait_for(timeout=20000)

@@ -441,3 +441,15 @@ def test_a_task_cancelled_between_the_two_steps_keeps_its_branch_and_no_old_tip(
     w.take(bus=Bus(lambda: task(w, "cancelled")))
 
     assert w.ref("refs/heads/task/t1") == old and w.ref(f"refs/moshpit/replaced/t1/{old}") == ""
+
+
+def test_a_take_over_says_which_push_key_it_waits_for(w, monkeypatch):
+    w.data.mkdir(exist_ok=True)
+    (w.data / "integrations.yaml").write_text("other: {push: oops}\n")
+    monkeypatch.setattr(sandbox, "available", lambda: (True, ""))
+
+    with pytest.raises(takeover.TakeoverRefused) as e:
+        w.take()
+
+    assert e.value.category == "push_keys" and "other.push must be a mapping" in e.value.message
+    assert str(w.data) not in e.value.message

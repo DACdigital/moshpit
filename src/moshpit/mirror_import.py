@@ -50,11 +50,15 @@ def _claimed_head(repo: Path | str, branch: str, data_dir: Path | str, missing: 
 
 
 @contextmanager
-def _clone_refusals() -> Iterator[None]:
+def _clone_refusals(data_dir: Path | str) -> Iterator[None]:
     """The runner's refusals of the clone, as import categories."""
     try:
         yield
     except gitsafe.SandboxUnavailable:  # also how the runner reports a repo the sandbox will not bind
+        try:
+            sandbox.secret_paths(Path(data_dir))
+        except sandbox.SecretsUnknown as e:
+            raise ImportRefused("push_keys", e.message) from None
         raise ImportRefused("agent_repo" if sandbox.available()[0] else "no_sandbox") from None
     except gitsafe.AgentRepoRefused:
         raise ImportRefused("agent_repo") from None
@@ -110,7 +114,7 @@ def import_main(data_dir: Path | str, pid: str, main_branch: str, *, repo_path: 
         held = _value(m, HOLDING)
         if held:
             return held
-        with _clone_refusals():
+        with _clone_refusals(data_dir):
             sha = _claimed_head(repo_path, main_branch, data_dir, "no_branch")
             with _fetched(m, repo_path, sha, "main", data_dir, timeout):
                 if gitsafe.run_mirror(m, "update-ref", HOLDING, sha, _NONE).returncode != 0:
@@ -134,7 +138,7 @@ def task_head(data_dir: Path | str, task_id: str, *, repo_path: Path | str) -> s
     """The commit of the clone's `task/<task_id>` now. Takes no lock and does not touch the mirror."""
     if not isinstance(task_id, str) or not _TASK_ID.match(task_id):
         raise ImportRefused("bad_task_id")
-    with _clone_refusals():
+    with _clone_refusals(data_dir):
         return _claimed_head(repo_path, f"task/{task_id}", data_dir, "no_task_branch")
 
 
@@ -160,7 +164,7 @@ def import_task(data_dir: Path | str, pid: str, task_id: str, main_branch: str, 
         old = _value(m, ref)
         if sha and old and gitsafe.run_mirror(m, "merge-base", "--is-ancestor", sha, old).returncode == 0:
             return sha
-        with _clone_refusals():
+        with _clone_refusals(data_dir):
             sha = sha or _claimed_head(repo_path, branch, data_dir, "no_task_branch")
             with _fetched(m, repo_path, sha, task_id, data_dir, timeout):
                 _check_descends(m, old, main, sha)

@@ -5,6 +5,7 @@ import { useAsync, useInterval, useProjectEvents } from '../hooks'
 import { Avatar, Icon, RoleTag, specFor, stateOf } from '../lib/avatar'
 import { useProject } from '../Shell'
 import { Confirm, Empty, ErrorBox, Guard, Loading, PageHead, Time, useAction } from '../ui'
+import { ShownFindings } from './Findings'
 
 export default function Runs() {
   const { pid, detail, tick } = useProject()
@@ -31,7 +32,8 @@ export default function Runs() {
                   const state = r.state || r.status
                   return (
                     <tr key={r.id}>
-                      <td><Link to={`/p/${pid}/runs/${encodeURIComponent(r.id)}`}><code>{r.id}</code></Link></td>
+                      <td><Link to={`/p/${pid}/runs/${encodeURIComponent(r.id)}`}><code>{r.id}</code></Link>
+                        {r.task_id && <div><Link to={`/p/${pid}/outcomes?task=${encodeURIComponent(r.task_id)}`}>{r.task_id}</Link></div>}</td>
                       <td><div className="row">{ag && <Avatar spec={specFor(role, ag)} size={28} />}<span>{ag?.stage_name ?? r.agent_id}</span>{role && <RoleTag role={role} />}</div></td>
                       <td><span className={`pill ${state === 'running' ? 'cyan' : state === 'failed' ? 'bad' : state === 'queued' || state === 'stale' ? 'warn' : ''}`}>{state}{r.position ? ` #${r.position}` : ''}</span>{r.silent && <div className="muted" style={{ fontSize: 12 }}>{r.silent}</div>}</td>
                       <td>{r.mode ?? ''}</td>
@@ -229,8 +231,13 @@ function line(e: RunEvent): string {
       if (ev === 'message_withdrawn') return `queued message ${p.id} dropped: ${p.why === 'redirect' ? 'the redirect failed, send it again' : 'the agent already has it'}`
       if (ev === 'messages_undelivered') return `run ended with ${((p.messages as unknown[]) ?? []).length} undelivered message(s)`
       if (ev === 'message_carried') return `queued message(s) carried to the next session (${((p.ids as string[]) ?? []).join(', ')})`
+      if (ev === 'team_findings_shown') return `shared findings shown to the builder: ${((p.ids as string[]) ?? []).join(', ')}`
       return JSON.stringify(p).slice(0, 400)
     }
+    case 'permission_request':
+      if (p.asked_by) return `${p.input?.command}: the accepted test command, asked because of ${p.asked_by}`
+      if (!p.accepted_test) return JSON.stringify(p).slice(0, 400)
+      return `${p.input?.command}: ran without a card, it is the accepted test command`
     case 'turn_end': return `turn ended${p.reason ? `: ${p.reason}` : ''}`
     case 'usage': return `usage ${p.context_used != null ? `context ${ctxPct(Number(p.context_used))}%` : JSON.stringify(p)}`.slice(0, 200)
     default: return JSON.stringify(p).slice(0, 400)
@@ -428,6 +435,7 @@ export function RunView() {
                 <div className="ctxmeter" role="progressbar" aria-valuenow={ctx ?? 0} aria-valuemin={0} aria-valuemax={100}><i className={(ctx ?? 0) > 80 ? 'hot' : ''} style={{ width: `${ctx ?? 0}%` }} /></div>
                 <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>How full the agent's memory is. Near the top it hands off to a fresh session.</p>
               </div>
+              <ShownFindings pid={pid} events={events} />
             </div>
           </div>
         )}

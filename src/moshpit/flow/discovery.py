@@ -133,19 +133,25 @@ def settings(repo: Path | str) -> DiscoveryDef:
         return DiscoveryDef()
 
 
+def _row(conn: sqlite3.Connection, project: dict) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM discovery WHERE project_id = ?", (project["id"],)).fetchone()
+
+
 def ensure_row(conn: sqlite3.Connection, project: dict) -> None:
-    # Read first: an INSERT, even an ignored one, opens a write transaction that holds the database lock until
-    # the connection commits or closes. GET requests call this.
-    if conn.execute("SELECT 1 FROM discovery WHERE project_id = ?", (project["id"],)).fetchone():
+    """For a writer only: an INSERT, even an ignored one, holds the database lock until commit or close."""
+    if _row(conn, project):
         return
     conn.execute("INSERT OR IGNORE INTO discovery (project_id, project_type, updated_at) VALUES (?,?,?)",
                  (project["id"], dump_stored(settings(project["repo_path"]).type), db.now()))
 
 
 def state(conn: sqlite3.Connection, project: dict) -> dict:
-    ensure_row(conn, project)
-    r = conn.execute("SELECT * FROM discovery WHERE project_id = ?", (project["id"],)).fetchone()
-    d = dict(r)
+    """Reads only. A project without a row (an older database) reads as one where Discovery has not started."""
+    r = _row(conn, project)
+    d = dict(r) if r else {
+        "project_id": project["id"], "stage": "not_started", "verdict": None, "updated_at": None,
+        "project_type": dump_stored(settings(project["repo_path"]).type), "ba_ready": 0, "architect_ready": 0,
+        "ba_challenged": 0, "architect_challenged": 0, "lead_silent": 0}
     d["project_type"] = parse_stored(d["project_type"])
     d["verdict"] = json.loads(d["verdict"]) if d["verdict"] else None
     for k in ("ba_ready", "architect_ready", "ba_challenged", "architect_challenged", "lead_silent"):
@@ -726,21 +732,32 @@ def read_bank(repo: Path | str | None = None) -> list[dict]:
     return (yaml.safe_load(text) or {}).get("types", [])
 
 
-def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
-    """The question groups of one role for the project's types, as prompt text. Several types give the union:
-    a group of the same name is merged, and a question that two types share is asked once."""
+def _role_groups(repo: Path | str | None, ptypes: list[str] | str, role: str) -> tuple[list[dict], dict[str, list[str]]]:
+    """The project's types in its bank, and one role's question groups in them. Several types give the union:
+    a group of the same name is merged, and a question that two types share is in it once."""
     bank = read_bank(repo)
     ids = as_list(ptypes) if ptypes else list(DEFAULT_TYPES)
     found = [t for i in ids if (t := next((x for x in bank if x["id"] == i), None))]
     if not found:
         found = [t for t in bank if t["id"] == "generic"][:1]
-    if not found:
-        return ""
     groups: dict[str, list[str]] = {}
     for t in found:
         for g in t.get(role, []):
             seen = groups.setdefault(g["group"], [])
             seen.extend(q for q in g["questions"] if q not in seen)
+    return found, groups
+
+
+def group_names(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
+    """What one role covers, in the words of the project's bank; "" when the bank gives it no group."""
+    return ", ".join(" ".join(str(n).split())[:40] for n in _role_groups(repo, ptypes, role)[1])
+
+
+def bank_text(repo: Path | str | None, ptypes: list[str] | str, role: str) -> str:
+    """The question groups of one role for the project's types, as prompt text."""
+    found, groups = _role_groups(repo, ptypes, role)
+    if not found:
+        return ""
     if len(found) == 1:
         head = f"Question bank for project type '{found[0]['id']}' ({found[0]['name']}), your groups:"
     else:
