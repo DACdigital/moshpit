@@ -5,13 +5,16 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from claude_agent_sdk import ResultMessage
 
 from moshpit.flow.gitio import REPO_LOCK
 from moshpit.sessions.locate import encode_cwd
+from tests.fakes import init_msg
 from tests.flow_env import make_api
 
 A = "11111111-1111-4111-8111-111111111111"
@@ -256,6 +259,83 @@ def test_a_note_that_cannot_be_written_fails_and_the_next_session_goes_on(api, r
     post(f, [A, B])
     assert states(f) == [(A, "failed", "the import of this session failed"),
                          (B, "failed", "the import of this session failed")]
+
+
+def test_a_key_in_the_title_of_a_session_keeps_its_note_out(api, repo):
+    f = api
+    write_session(f.store, repo, A, extra=[{"type": "custom-title", "customTitle": f"use {FAKE_KEY}"}])
+    writes(f, "a clean note")
+    post(f, [A])
+    assert states(f) == [(A, "failed", "the note holds what looks like a key, so it is not saved")]
+    assert notes(f) == []
+
+
+def test_an_error_that_quotes_the_session_is_not_logged(api, repo, caplog, monkeypatch):
+    f = api
+    write_session(f.store, repo, A, "PRIVATE-SAID-TEXT")
+
+    async def start(pid, agent, prompt, **kw):  # whatever fails may quote what it was given
+        raise OSError(f"cannot take {prompt}")
+
+    monkeypatch.setattr(f.c.app.state.runs, "start_phase_run", start)
+    with caplog.at_level(logging.DEBUG):
+        post(f, [A])
+        assert states(f) == [(A, "failed", "the import of this session failed")]
+    assert "OSError" in caplog.text and "PRIVATE-SAID" not in caplog.text
+
+
+def test_a_turn_that_fails_says_the_session_may_be_too_long(api, repo):
+    f = api
+    write_session(f.store, repo, A)
+
+    async def behaviour(client, text):  # what the CLI gives for a prompt over the context window
+        yield init_msg()
+        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, num_turns=1, session_id="s",
+                            is_error=True, result="Prompt is too long", total_cost_usd=0.0,
+                            usage={"input_tokens": 0, "output_tokens": 0})
+
+    f.sdk.behavior = behaviour
+    post(f, [A])
+    assert states(f) == [(A, "failed", "the note run failed: the session may be too long for one run")]
+
+
+@pytest.mark.parametrize("entry", ["written by hand", "a folder used again"])
+def test_a_folder_the_repo_only_lists_as_a_worktree_is_not_the_project(api, repo, tmp_path, entry):
+    f = api
+    other = tmp_path / "beside"
+    if entry == "written by hand":
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        record = repo / ".git" / "worktrees" / "x"
+        record.mkdir(parents=True)
+        (record / "gitdir").write_text(f"{other}/.git\n")
+        (record / "commondir").write_text("../..\n")
+        (record / "HEAD").write_text("ref: refs/heads/main\n")
+    else:
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(other)], check=True)
+        shutil.rmtree(other)
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+    listing = subprocess.run(["git", "-C", str(repo), "worktree", "list"], capture_output=True, text=True, check=True)
+    assert str(other) in listing.stdout  # git still names it
+    write_session(f.store, other, A, cwd=str(other))
+    writes(f)
+    assert listed_ids(f) == []
+    assert post(f, [A]).status_code == 404 and f.seen == []
+
+
+def test_a_session_of_a_removed_worktree_inside_the_repo_stays_listed(api, repo):
+    f = api
+    tree = repo / ".worktrees" / "gone"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(tree)], check=True)
+    shutil.rmtree(tree)
+    write_session(f.store, tree, A, cwd=str(tree))
+    writes(f)
+    assert listed_ids(f) == [A]
+    post(f, [A])
+    assert states(f) == [(A, "done", None)]
+
+
+def listed_ids(f):
+    return [s["id"] for s in f.get("/discovery/sessions", headers=OWN).json()["items"]]
 
 
 def test_a_busy_analyst_is_not_interrupted(api, repo):
