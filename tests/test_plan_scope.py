@@ -179,6 +179,13 @@ def test_an_id_used_elsewhere_is_not_a_new_item(finished):
     refused(finished, doc, "OUT_OF_SCOPE", Scope(new_in=frozenset({"M2"})))
 
 
+@pytest.mark.parametrize("scope", [None, SCOPE], ids=["wide", "scoped"])
+def test_an_id_that_is_not_text_is_refused_not_a_crash(finished, scope):
+    doc = only(("M2", item("R-2")))
+    doc["milestones"][0]["id"] = ["M2"]
+    refused(finished, doc, "BAD_PLAN" if scope is None else "OUT_OF_SCOPE", scope)
+
+
 def test_an_id_sent_twice_is_refused(finished):
     refused(finished, only(("M2", item("R-2"), item("R-2"))), "BAD_PLAN", SCOPE)
 

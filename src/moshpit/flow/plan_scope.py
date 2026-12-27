@@ -154,10 +154,10 @@ def merge(conn: sqlite3.Connection, pid: str, plan: dict, scope: Scope | None, *
         return item
 
     if scope is None:  # the planner's order; a closed milestone as it was, at its old place when it was left out
-        out = [{**by_m[m["id"]], "items": [keep(i) for i in by_m[m["id"]]["items"]]} if m.get("id") in closed else m
+        out = [{**by_m[mid], "items": [keep(i) for i in by_m[mid]["items"]]} if (mid := str(m.get("id"))) in closed else m
                for m in sent]
         for at, om in enumerate(old):
-            if om["closed"] and om["id"] not in {m.get("id") for m in out}:
+            if om["closed"] and om["id"] not in {str(m.get("id")) for m in out}:
                 out.insert(at, {**om, "items": [keep(i) for i in om["items"]]})
         return {**plan, "milestones": out}, kept, closed
     by_sent = {str(m.get("id")): m for m in sent}
