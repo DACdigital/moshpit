@@ -9,7 +9,8 @@ from moshpit import db
 from moshpit.cli import main
 from tests.conftest import run_git
 
-REFUSAL = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"DETACHED = "no branch is checked out (detached HEAD); check out a branch, then try again"
+REFUSAL = "moshpit init needs a repo with at least one commit on a branch; make a first commit, then run init again"
+DETACHED = "no branch is checked out (detached HEAD); check out a branch, then try again"
 COMMIT = ("-c", "user.name=x", "-c", "user.email=x@example.com")
 
 
