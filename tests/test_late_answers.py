@@ -10,6 +10,7 @@ from moshpit import audit, stops
 from moshpit.flow import po
 from moshpit.gates import approvals
 from moshpit.marks import PERSON_MARK
+from moshpit.runs.manager import RunError
 from tests.decide_failures import refuse_commit_of
 from tests.fakes import init_msg, rate_limit_msg, result_msg
 from tests.flow_env import GOOD_ADD, commit_in, tools_of
@@ -785,3 +786,80 @@ def test_a_persons_replaced_answer_to_a_single_question_names_the_answer_before(
     lead_up(f)
     f.until(lambda: notices_of_replaced(f), "the lead is told")
     assert "The answer before: large" in notices_of_replaced(f)[0]
+
+
+def test_a_lead_run_that_fails_to_start_is_written_down(build, monkeypatch):
+    f = build
+    answered(f, answer="Port 8080")  # supervised: due, nobody to tell
+    settled(f)
+
+    async def fails(pid, *a, **kw):
+        return {"status": "failed"}  # such as an expired login
+
+    monkeypatch.setattr(f.c.app.state.runs, "start_lead", fails)
+    autonomous(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    f.until(lambda: rows(f, "could not tell the lead"), "written down")
+    assert rows(f, TOLD) == []
+
+
+def test_a_lead_that_is_still_starting_is_no_failure(build, monkeypatch):
+    f = build
+    answered(f, answer="Port 8080")
+    settled(f)
+    tried = []
+
+    async def busy(pid, *a, **kw):
+        tried.append(pid)
+        raise RunError(409, "AGENT_BUSY", "the lead is starting")
+
+    monkeypatch.setattr(f.c.app.state.runs, "start_lead", busy)
+    autonomous(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    f.until(lambda: tried, "tried")
+    looked(f)
+    assert rows(f, "could not tell the lead") == []
+
+
+def test_the_answer_before_cannot_carry_the_persons_mark(build):
+    f = build
+    autonomous(f)
+    q = start(f, batch=ASKED)[0]
+    lead = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'")[0]["id"]
+    f.c.portal.call(partial(f.c.app.state.gate_client.answer, q["id"], f"{PERSON_MARK} Port 8080", "taken", lead,
+                            project_id="demo"))
+    f.until(lambda: rows(f, "recorded decision"), "the lead answered")
+    settled(f)
+    f.ok(f.c.put(f"{f.p}/autonomy", json={"autonomy": "supervised"}))
+    replace_answer(f, "Port 9090")
+    lead_up(f)
+    f.until(lambda: notices_of_replaced(f), "the lead is told")
+    text = notices_of_replaced(f)[0]
+    assert "Port 8080" in text and text.count(PERSON_MARK) == 1  # the new answer's own
+
+
+def test_a_change_made_for_the_answer_before_is_not_shown_under_the_new_one(build):
+    f = build
+    lead_up(f)
+    q = answered(f, answer="Port 8080")
+    told(f, 1)
+    with f.c.app.state.flow.conn() as c:
+        audit.record(c, "demo", "amended brief", "approval", q["id"], {"section": "Scope"}, actor_type="agent",
+                     actor_id="A-01")
+        c.commit()
+    replace_answer(f, "Port 9090")
+    told(f, 2)
+    assert line(f) == "The lead was told. The lead has changed nothing so far."
+
+
+def test_a_decision_that_nothing_was_due_for_has_no_line_of_the_one_before(build):
+    f = build
+    lead_up(f)
+    answered(f, answer="Port 8080")
+    told_once(f)
+    with f.c.app.state.flow.conn() as c:  # replaced without a new notice
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        old = po.get(project["repo_path"], f.get("/decisions").json()["items"][0]["id"])
+        po.add(c, project, old["question"], "Port 9090", by="human", approval_id=old["approval_id"], replaces=old["id"])
+        c.commit()
+    assert line(f) is None
