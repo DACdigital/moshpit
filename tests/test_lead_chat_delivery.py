@@ -2,12 +2,14 @@
 
 import re
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from moshpit import db, stops
-from moshpit.flow import lead_chat
+from moshpit.flow import chat_delivery, lead_chat
 from moshpit.marks import PERSON_MARK
+from moshpit.runs.manager import RunError
 from tests.fakes import FakeClient
 from tests.flow_env import make_api
 from tests.waiting import hold_open
@@ -297,8 +299,11 @@ def test_a_turn_that_is_told_of_twice_counts_once(api, database):
     given_to(database, "A-01.9", mid)
     flow = api.c.app.state.flow
 
-    for _ in range(2):  # the manager runs its turn end again when the database was busy
-        api.c.portal.call(flow.on_lead_turn_end, "demo", "A-01.9", 3, set())
+    def told_twice() -> None:  # the manager runs its turn end again when the database was busy
+        for _ in range(2):
+            flow.on_lead_turn_end("demo", "A-01.9", 3, set())
+
+    api.c.portal.call(told_twice)  # both before the follow up of the first can run
     settled(api)
 
     assert not mine(api, mid)["no_answer"]
@@ -333,3 +338,88 @@ def test_an_agent_that_is_not_the_lead_cannot_answer(api, database):
 
     api.until(lambda: refused)
     assert [m["who"] for m in read(api)] == ["person"]
+
+
+class Refusing:
+    """A run manager whose lead refuses the first `times` sends, as a run that is ending does."""
+
+    def __init__(self, data_dir, live: bool = True, times: int = 1, code: str = "RUN_NOT_ACTIVE"):
+        self.data_dir, self.live, self.times, self.code, self.sent, self.started = data_dir, live, times, code, [], 0
+
+    def lead_runs(self, pid):
+        return [(pid, "A-01.7")] if self.live else []
+
+    def lead_agents(self, pid):
+        return {"A-01"}
+
+    def queued(self, pid):
+        return [] if self.live else [{"agent_id": "A-01", "run_id": "A-01.7"}]
+
+    async def start_lead(self, *a, **kw):
+        self.started += 1
+        raise RunError(409, "AGENT_BUSY", "a lead waits already")
+
+    async def send_message(self, pid, run_id, text, **kw):
+        if self.times:
+            self.times -= 1
+            conn = db.connect(self.data_dir / "db" / "api.db")
+            self.during = lead_chat.newest(conn, pid)[0]["state"]
+            conn.close()
+            raise RunError(409, self.code, "no")
+        self.sent.append(text)
+
+
+def delivery_with(api, tmp_path, mgr):
+    """What chat_delivery needs of the flow, with `mgr` as the run manager."""
+    flow = api.c.app.state.flow
+    return SimpleNamespace(get_mgr=lambda: mgr, conn=flow.conn, bus=flow.bus, chat_locks={}, max_tries=5, poll_s=0.0)
+
+
+def test_a_send_the_lead_refuses_as_it_ends_is_tried_again(api, database, tmp_path):
+    stopped_lead(database)
+    mid = say(api, "one")
+    settled(api)
+    mgr = Refusing(tmp_path)
+
+    api.c.portal.call(chat_delivery.deliver, delivery_with(api, tmp_path, mgr), "demo")
+
+    assert len(mgr.sent) == 1 and mine(api, mid)["run_id"] == "A-01.7"
+
+
+def test_a_message_whose_send_failed_is_saved_again(api, database, tmp_path):
+    stopped_lead(database)
+    mid = say(api, "one")
+    settled(api)
+    mgr = Refusing(tmp_path, code="NO_SUCH_THING")
+
+    with pytest.raises(RunError):
+        api.c.portal.call(chat_delivery.deliver, delivery_with(api, tmp_path, mgr), "demo")
+
+    assert mgr.during == "with_lead"
+    assert (mine(api, mid)["state"], mine(api, mid)["run_id"]) == ("saved", None)
+
+
+def test_while_a_lead_waits_for_a_place_no_second_one_is_asked_for(api, database, tmp_path):
+    stopped_lead(database)
+    mid = say(api, "one")
+    settled(api)
+    mgr = Refusing(tmp_path, live=False)
+
+    api.c.portal.call(chat_delivery.deliver, delivery_with(api, tmp_path, mgr), "demo")
+
+    assert mgr.started == 0 and mine(api, mid)["state"] == "saved"
+
+
+def test_a_message_the_lead_left_alone_twice_is_not_sent_to_the_next_lead(api):
+    silent = Lead(api, reply=None)
+    mid = say(api, "How far are we?")
+    api.until(lambda: len(silent.chat_texts()) == 2 and mine(api, mid)["no_answer"])
+    api.ok(api.post(f"/runs/{lead_runs(api)[0]['id']}/stop"), 202)
+    api.until(lambda: lead_runs(api)[0]["status"] != "running")
+
+    lead = Lead(api)
+    new = api.ok(api.post("/lead"), 201)["run_id"]
+    api.until(lambda: idle(api, new))
+    settled(api)
+
+    assert lead.chat_texts() == [] and mine(api, mid)["no_answer"]
