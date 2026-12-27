@@ -347,13 +347,18 @@ def _probe_clean_shell(shell: str) -> None:
                            "/bin/bash is an unchanged GNU bash")
 
 
-def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
-    """The shell for CLAUDE_CODE_SHELL of a read-only role: a fresh staged copy of clean_shell.sh, checked and probed,
-    or this raises. It lives beside the folder `stage_wrapper` was given for it (the server: ~/.moshpit), not in it,
-    because the sandbox denies that folder to a run."""
+def _beside_data(name: str) -> Path:
+    """<data dir>-<name>, beside the folder `stage_wrapper` was given for it (the server: ~/.moshpit), not in it, because
+    the sandbox denies that folder to a run."""
     wrapper = Path(cli_wrapper())
     data = Path((_staged or {}).get("shell_beside") or wrapper.parent.parent).resolve()
-    d = data.parent / f"{data.name}-shell"
+    return data.parent / f"{data.name}-{name}"
+
+
+def clean_shell(deny_read: tuple[str, ...] = ()) -> str:
+    """The shell for CLAUDE_CODE_SHELL of a read-only role: a fresh staged copy of clean_shell.sh, checked and probed,
+    or this raises. It lives beside the data dir (`_beside_data`)."""
+    d = _beside_data("shell")
     try:
         staged = _install(SHELL_WRAPPER, d, "bash", "clean shell")  # the CLI wants "bash" in the path
         shell = staged["path"]
@@ -1096,7 +1101,8 @@ class ClaudeAdapter:
         if socat := shutil.which("socat", path=path):  # it also runs inside the sandbox, for the network
             readable.append(os.path.realpath(socat))
         run_env["PATH"], names = project_sandbox.run_path(
-            run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo)
+            run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo,
+            str(_beside_data("node")))
         readable += names
         sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
                                  "denyRead": ["/", *beside, *spec.closed_roots]}

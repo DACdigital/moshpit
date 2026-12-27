@@ -144,18 +144,98 @@ def test_uv_and_uvx_are_listed_as_single_files(home, monkeypatch):
 
 
 @pytest.mark.parametrize(("folder", "listed"), [
-    (".nvm/versions/node/v20.1.0", True),
-    (".asdf/installs/nodejs/20.1.0", True),
-    (".local", False),       # node unpacked into a folder that holds other things
-    ("", False),
-    ("tools/v20.1-old", False),
-    ("work/2024", False),    # a plain number is not a version
+    (".nvm/versions/node/v20.1.0", "version"),
+    (".asdf/installs/nodejs/20.1.0", "version"),
+    ("tools/node-lts", "plain"),
+    ("tools/v20.1-old", "plain"),
+    ("work/2024", "plain"),  # a plain number is not a version
+    (".local", "plain"),     # holds other things too: only node itself and its modules
+    ("", "none"),            # the install folder would be the home
 ])
-def test_only_a_folder_of_one_node_version_is_listed(home, monkeypatch, folder, listed):
+def test_what_of_a_node_install_is_listed(home, monkeypatch, folder, listed):
     prefix = home / folder
     on_path(monkeypatch, node_install(prefix))
-    got = [p for p in sandbox.toolchain_ro() if p in (prefix, prefix / "bin", prefix / "lib")]
-    assert got == ([prefix / "bin", prefix / "lib"] if listed else [])
+    whole = [prefix, prefix / "bin", prefix / "bin" / "node", prefix / "lib", prefix / "lib" / "node_modules"]
+    got = [p for p in sandbox.toolchain_ro() if p in whole]
+    assert got == {"version": [prefix / "bin", prefix / "lib"],
+                   "plain": [prefix / "bin" / "node", prefix / "lib" / "node_modules"], "none": []}[listed]
+
+
+@pytest.mark.parametrize("linked", ["lib", "lib/node_modules"])
+def test_a_plain_node_folder_with_a_linked_library_lists_nothing(home, monkeypatch, linked):
+    prefix = home / "node"
+    tool(prefix / "bin" / "node", "x")
+    (home / "Documents" / "node_modules" / "npm").mkdir(parents=True)
+    (home / "Documents" / "npm").mkdir()
+    (prefix / linked).parent.mkdir(exist_ok=True)
+    (prefix / linked).symlink_to(home / "Documents")
+    on_path(monkeypatch, prefix / "bin")
+    assert not [p for p in sandbox.toolchain_ro() if p.is_relative_to(prefix)]
+
+
+@pytest.mark.parametrize("there", [None, "an earlier start", "an old link", "a link for the folder",
+                                   "a file for the folder", "a folder others can open", "no modules open",
+                                   "a place the run cannot read", "no place for the folder",
+                                   "a folder for a link"])
+def test_the_npm_links_of_a_run_are_made_in_a_folder_of_moshpit(home, tmp_path, there):
+    node = str(tool(home / "node" / "bin" / "node", "x"))
+    modules, root, elsewhere = str(home / "node" / "lib" / "node_modules"), tmp_path / "links", tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    if there == "no place for the folder":
+        root = tmp_path / "missing" / "links"
+
+    def start():
+        listed = [node] if there == "no modules open" else [node, modules]
+        deny = [str(tmp_path)] if there == "a place the run cannot read" else []
+        path, opened = sandbox.run_path(str(home / "node" / "bin"), listed, deny, links=str(root))
+        return path.split(":"), opened
+    if there == "a link for the folder":
+        root.symlink_to(elsewhere)
+    elif there == "a file for the folder":
+        root.write_text("x")
+    elif there == "a folder others can open":
+        root.mkdir()
+        root.chmod(0o755)
+    elif there == "a folder for a link":
+        made = Path(start()[1][0])
+        (made / "npm").unlink()
+        (made / "npm").mkdir()
+    elif there in ("an earlier start", "an old link"):
+        made = Path(start()[1][0])
+        if there == "an old link":
+            (made / "npx").unlink()
+            (made / "npx").symlink_to(elsewhere)
+    path, opened = start()
+    assert str(home / "node" / "bin") in path and not list(elsewhere.iterdir())
+    if there not in (None, "an earlier start", "an old link"):
+        assert not opened and len(path) == 2, path
+        assert not list(root.rglob(".*"))  # no half-made link is left behind
+        return
+    made, = opened
+    assert made in path and Path(made).parent == root and os.readlink(f"{made}/npx") == f"{modules}/npm/bin/npx-cli.js"
+    assert sorted(os.listdir(made)) == ["npm", "npx"]
+
+
+def test_a_node_in_a_plain_folder_without_npm_lists_nothing(home, monkeypatch):
+    prefix = home / "scripts"
+    tool(prefix / "bin" / "node", "x")
+    (prefix / "lib" / "node_modules").mkdir(parents=True)
+    on_path(monkeypatch, prefix / "bin")
+    assert not [p for p in sandbox.toolchain_ro() if p.is_relative_to(prefix)]
+
+
+@real_bwrap
+def test_a_project_command_runs_npm_of_a_node_in_a_plain_folder(world, monkeypatch):
+    prefix = world.home / "tools" / "node-lts"
+    node_install(prefix)
+    tool(prefix / "lib" / "other", SECRET)
+    bindir = world.home / ".local" / "bin"  # the usual links: the install folder itself is not on the PATH
+    bindir.mkdir(parents=True)
+    (bindir / "node").symlink_to(prefix / "bin" / "node")
+    (bindir / "npm").symlink_to(prefix / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js")
+    on_path(monkeypatch, bindir)
+    r = world.run(f"node; npm; cat '{prefix}/etc/npmrc' '{prefix}/lib/other' 2>&1; true")
+    assert r.stdout.split()[:2] == ["fake-node", "fake-npm"] and SECRET not in r.output, r.output
 
 
 def test_a_node_that_is_not_in_a_bin_folder_is_not_listed(home, monkeypatch):
