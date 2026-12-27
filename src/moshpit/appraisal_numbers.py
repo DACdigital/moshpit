@@ -108,10 +108,11 @@ def _findings(stored: str) -> list[dict]:
 
 
 def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> list[dict]:
-    """The mistakes and the good work of the period, oldest first. Each entry: id (stable), good, agent_id, task_id,
-    at (seconds), text and link (a path of the UI)."""
+    """The mistakes and the good work of the period, oldest first. Each entry: id (stable), good, agent_id, role_id,
+    task_id, at (seconds), text and link (a path of the UI). Nothing of an agent that is now the writer."""
     since = since or 0
     tasks = _tasks(c, pid)
+    roles = dict(c.execute("SELECT id, role_id FROM agent WHERE project_id = ?", (pid,)).fetchall())
     root = f"/p/{quote(pid)}"
     out: list[dict] = []
 
@@ -159,4 +160,5 @@ def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> 
     for tid, rows in results.items():
         if tid in finished and all(r["outcome"] == "pass" for r in rows):
             add(f"green:{tid}", True, tid, finished[tid], f"done with every check green: {tasks[tid]['title']}")
-    return sorted(out, key=lambda e: e["at"])
+    out = [{**e, "role_id": roles.get(e["agent_id"])} for e in out]
+    return sorted((e for e in out if e["role_id"] != appraisal_writer.ROLE), key=lambda e: e["at"])

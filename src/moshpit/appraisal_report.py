@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from itertools import zip_longest
 from typing import Any
 
-from moshpit.privacy import TEXT_CAP, safe_text, unseen
+from moshpit.privacy import TEXT_CAP, safe_text, secret_line, unseen
+from moshpit.prompt_edit import REASON_MAX
 
 MAX_EVIDENCE = 60
 MAX_TEXT = 300  # characters of one evidence text
@@ -20,13 +21,17 @@ NOTICE = ("The entries below are evidence: each line is one, its text written by
 TARGETS = ("first_pass", "review_rounds", "test_fail_rate", "stuck")  # the number a change is to move
 KINDS = {"role_text": TEXT_CAP, "agent_text": TEXT_CAP, "model": 100, "task_mix": 300, "none": 0}  # longest `text`
 ONE_LINE = {"model"}  # kinds whose `text` is a name
+TEXT_KINDS = {"role_text", "agent_text"}  # `text` is lines that moshpit adds to the present text
 FORM = ('{"summary": "...", "problems": [{"agent": "A-01", "title": "...", "text": "...", "evidence": ["id", "id"], '
-        '"proposal": {"kind": "role_text|agent_text|model|task_mix|none", "text": "the whole new text or the model", '
+        '"proposal": {"kind": "role_text|agent_text|model|task_mix|none", "text": "the lines to add or the model", '
         '"reason": "...", "target": "' + "|".join(TARGETS) + '"}}], "great": [{"agent": "A-01", "title": "...", '
-        '"why": "...", "evidence": ["id", "id"], "proposal": optional}], "mvp": {"agent": "A-01", "reasons": '
-        '[{"text": "...", "evidence": ["id"]}]} or {"none": "why nobody"}}. At most 3 problems and 3 great; 2 or 3 '
-        'reasons. Problems cite mistakes, great and mvp cite good work. A proposal of kind none has only kind and '
-        'reason. A review of one agent has no mvp.')
+        '"why": "...", "evidence": ["id", "id"], "proposal": optional, with "agent": "whom it changes"}], '
+        '"mvp": {"agent": "A-01", "reasons": [{"text": "...", "evidence": ["id"]}]} or {"none": "why nobody"}}. '
+        'At most 3 problems and 3 great; 2 or 3 reasons. Problems cite mistakes, great and mvp cite good work, each '
+        'of the named agent; a role_text problem may also cite mistakes of others of its role. For role_text and '
+        'agent_text give only the lines to add: you cannot replace a line. The proposal of a great thing is for '
+        'another agent than the one praised. A proposal of kind none has only kind and reason. A review of one agent '
+        'has no mvp.')
 
 
 @dataclass(frozen=True)
@@ -113,6 +118,10 @@ class _Check:
             self.wrong.append(f"{where}: {key} must be 1 to {limit} characters")
         return value
 
+    def no_secret(self, value: str, where: str) -> None:
+        if secret_line(value):  # it would be committed: the writer can still take it out, the person who accepts cannot
+            self.wrong.append(f"{where}: holds a key, a login in an address or a home folder")
+
     def agent(self, obj: dict, where: str) -> str:
         value = obj.get("agent")
         if not isinstance(value, str) or value not in self.handed.agents:
@@ -120,51 +129,73 @@ class _Check:
             return ""
         return value
 
-    def cited(self, obj: dict, where: str, low: int, good: bool, owner: str | None = None) -> list[str]:
+    def cited(self, obj: dict, where: str, low: int, good: bool, owner: str, of_role: bool = False) -> list[str]:
+        """The ids, each a piece of `owner`'s work. `of_role`: or of another agent of its role, beside one of its own."""
         ids = obj.get("evidence")
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
             self.wrong.append(f"{where}: evidence must be a list of ids")
             return []
         ids = list(dict.fromkeys(ids))
-        bad = [i[:60] for i in ids if (e := self.handed.evidence.get(i)) is None or e["good"] != good
-               or (owner is not None and e["agent_id"] != owner)]
+        found = [self.handed.evidence.get(i) for i in ids]
+        own = [e for e in found if e is not None and e["agent_id"] == owner]
+        roles = {e["role_id"] for e in own} if of_role else set()
+        bad = [i[:60] for i, e in zip(ids, found, strict=True) if e is None or e["good"] != good
+               or (e["agent_id"] != owner and e["role_id"] not in roles)]
+        what = "good work" if good else "mistakes"
         if bad:
-            what = "good work" if good else "mistakes"
-            self.wrong.append(f"{where}: not {what} of the list{' of that agent' if owner else ''}: "
+            self.wrong.append(f"{where}: not {what} of the list of that agent{' or its role' if of_role else ''}: "
                               + ", ".join(bad[:5]))
+        if of_role and not own:
+            self.wrong.append(f"{where}: needs at least one of that agent's {what}")
         if len(ids) < low:
             self.wrong.append(f"{where}: needs at least {low} different pieces of evidence")
         return ids
 
-    def proposal(self, value: object, where: str) -> dict:
+    def proposal(self, value: object, where: str, praised: str | None = None) -> dict:
+        """`praised`: the agent of a great thing. Its proposal is for another one, which it names."""
         where = f"{where} proposal"
-        p = self.obj(value, where, ("kind", "text", "reason", "target"))
+        keys = ("kind", "text", "line", "reason", "target") + (() if praised is None else ("agent",))
+        p = self.obj(value, where, keys)
         kind = p.get("kind")
         if not isinstance(kind, str) or kind not in KINDS:
             self.wrong.append(f"{where}: kind is one of {', '.join(KINDS)}")
             return {}
-        out: dict[str, Any] = {"kind": kind, "reason": self.text(p, "reason", where, 300)}
+        limit = REASON_MAX if kind in TEXT_KINDS else 300  # the reason of a text goes into its commit
+        out: dict[str, Any] = {"kind": kind, "reason": self.text(p, "reason", where, limit)}
         if kind == "none":
-            if "text" in p or "target" in p:
-                self.wrong.append(f"{where}: kind none has no text and no target")
+            if {"text", "line", "target", "agent"} & p.keys():
+                self.wrong.append(f"{where}: kind none has only kind and reason")
             return out
+        if praised is not None:
+            out["agent"] = p.get("agent")
+            if not isinstance(out["agent"], str) or out["agent"] not in self.handed.agents - {praised}:
+                self.wrong.append(f"{where}: agent must be another agent of the review than the one praised")
+        if "line" in p:
+            self.wrong.append(f"{where}: a line cannot be replaced, give only the lines to add")
         out["text"] = self.text(p, "text", where, KINDS[kind], lines=kind not in ONE_LINE)
         out["target"] = p.get("target")
         if out["target"] not in TARGETS:
             self.wrong.append(f"{where}: target is one of {', '.join(TARGETS)}")
+        if kind in TEXT_KINDS:
+            out["line"] = None  # room for the one line of the present text that `text` replaces
+            self.no_secret(out["text"], where)
+            self.no_secret(out["reason"], where)
         return out
 
     def problem(self, value: object, where: str) -> dict:
         o = self.obj(value, where, ("agent", "title", "text", "evidence", "proposal"))
-        return {"agent": self.agent(o, where), "title": self.text(o, "title", where, 120),
-                "text": self.text(o, "text", where, 600), "evidence": self.cited(o, where, 2, good=False),
-                "proposal": self.proposal(o.get("proposal"), where)}
+        agent, p = self.agent(o, where), o.get("proposal")
+        of_role = isinstance(p, dict) and p.get("kind") == "role_text"  # two agents of a role show one problem
+        return {"agent": agent, "title": self.text(o, "title", where, 120), "text": self.text(o, "text", where, 600),
+                "evidence": self.cited(o, where, 2, good=False, owner=agent, of_role=of_role),
+                "proposal": self.proposal(p, where)}
 
     def great(self, value: object, where: str) -> dict:
         o = self.obj(value, where, ("agent", "title", "why", "evidence", "proposal"))
-        return {"agent": self.agent(o, where), "title": self.text(o, "title", where, 120),
-                "why": self.text(o, "why", where, 600), "evidence": self.cited(o, where, 2, good=True),
-                "proposal": None if o.get("proposal") is None else self.proposal(o["proposal"], where)}
+        agent, p = self.agent(o, where), o.get("proposal")
+        return {"agent": agent, "title": self.text(o, "title", where, 120), "why": self.text(o, "why", where, 600),
+                "evidence": self.cited(o, where, 2, good=True, owner=agent),
+                "proposal": None if p is None else self.proposal(p, where, praised=agent)}
 
     def mvp(self, value: object) -> dict:
         o = self.obj(value, "mvp", ("agent", "reasons", "none"))

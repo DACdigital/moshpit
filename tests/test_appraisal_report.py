@@ -133,7 +133,7 @@ REFUSED = {
     "no reason": (changed(("problems", 0, "proposal", "reason"), ""), "reason"),
     "no target": (changed(("problems", 0, "proposal", "target"), ...), "target"),
     "own target value": (changed(("problems", 0, "proposal", "value"), 0.5), "value"),
-    "text on kind none": (changed(("problems", 0, "proposal"), {"kind": "none", "reason": "r", "text": "t"}), "text"),
+    "text on kind none": (changed(("problems", 0, "proposal"), {"kind": "none", "reason": "r", "text": "t"}), "only kind"),
     "no mvp": (changed(("mvp",), ...), "mvp"),
     "mvp and none": (changed(("mvp",), {**REPORT["mvp"], "none": "x"}), "none"),
     "mvp outside": (changed(("mvp", "agent"), "A-99"), "agent"),
@@ -145,6 +145,8 @@ REFUSED = {
     "problem from nobody's work": (changed(("problems", 0, "evidence"), ["m1", "s1"]), "s1"),
     "great from another's work": (changed(("great", 0, "evidence"), ["g1", "g3"]), "g3"),
     "text kind replacing a line": (changed(("problems", 0, "proposal", "line"), "Be brief."), "add"),
+    "agent on a great proposal of kind none": (
+        changed(("great", 0, "proposal"), {"kind": "none", "reason": "r", "agent": "A-06"}), "only kind"),
     "long reason for a text": (changed(("problems", 0, "proposal", "reason"), "a" * 201), "1 to 200"),
     "key in the new lines": (changed(("problems", 0, "proposal", "text"), "Use https://bot:fake@example.test/x"),
                              "login"),
