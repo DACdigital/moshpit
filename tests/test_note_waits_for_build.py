@@ -156,6 +156,7 @@ def test_a_replan_note_about_a_running_item_reaches_the_planner_again_after_the_
 
 def refused(running):
     f = running.f
+    f.c.portal.call(f.c.app.state.flow.drain_start_queue)  # as after any other run ends, during the planner's turn
     f.ok(f.post("/build/dispatch"))
     f.ok(f.post("/build/dispatcher/pass"))
     assert f.task(running.ids["C"])["status"] == "ready"
