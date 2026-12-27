@@ -45,7 +45,7 @@ def offered(conn: sqlite3.Connection, project: dict, tid: str) -> list[dict]:
         head = branch_sha(project["repo_path"], t["branch"])
     except GateError:  # no branch to read
         return []
-    if last["head"] != head:
+    if last.get("head") != head:  # no refused check, or of another commit
         return []
     gone = waived(conn, project["id"], tid, head)
     named: dict[str, set[str]] = {}

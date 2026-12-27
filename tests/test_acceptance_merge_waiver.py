@@ -139,3 +139,18 @@ def test_a_missing_branch_offers_nothing(two_items):  # noqa: F811
     f.git("update-ref", "-d", "refs/heads/task/T-1")
     with f.c.app.state.flow.conn() as c:
         assert waiver.offered(c, project, "T-1") == []  # no branch: nothing to offer, and /next still answers
+
+
+def test_the_stuck_card_offers_nothing_once_nothing_is_left_to_waive(two_items):  # noqa: F811
+    f = two_items
+    red_on_main(f)
+    merge_r1(f, RED_MAIN + "# R-1\n")
+    with f.c.app.state.flow.conn() as c:  # the review step stopped on it
+        c.execute("UPDATE approval SET status = 'withdrawn' WHERE status = 'open'")
+        c.commit()
+    f.c.portal.call(f.c.app.state.flow.review_step_failed, "demo", "T-1", "ACCEPTANCE_RED_ON_MAIN", "R-0 S1 is red")
+    action = f.get("/next").json()["action"]
+    assert action["retry_task"] == "T-1" and action["waivable"] == [{"item": "R-0", "scenarios": ["S1"]}]
+    f.ok(waive(f), 201)
+    action = f.get("/next").json()["action"]
+    assert action["retry_task"] == "T-1" and "waivable" not in action
