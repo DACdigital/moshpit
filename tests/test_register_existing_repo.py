@@ -143,7 +143,12 @@ def _definition_uncommitted(repo):
     write_template(repo, "Todo", "todo", commit=False, main_branch="master")
 
 
-@pytest.mark.parametrize("prepare", [_detached, _definition_removed, _definition_uncommitted])
+def _definition_dead_link(repo):
+    (repo / ".moshpit").symlink_to("nowhere")
+
+
+@pytest.mark.parametrize("prepare", [_detached, _definition_removed, _definition_uncommitted,
+                                     _definition_dead_link])
 def test_a_refused_registration_writes_no_git_config(client, old, prepare):
     prepare(old)
     config = (old / ".git" / "config").read_bytes()
@@ -172,3 +177,34 @@ def test_a_linked_gitignore_stays_as_it_is_and_is_not_committed(client, old):
     head = run_git(old, "rev-parse", "HEAD")
     assert register(client, old).status_code == 201
     assert ".gitignore" not in committed(old, head) and (old / ".gitignore").is_symlink()
+
+
+@pytest.mark.usefixtures("repo_hooks_run")
+def test_committing_what_the_message_names_leaves_nothing_behind(client, old, tmp_path, capsys):
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+    (hooks / "pre-commit").chmod(0o755)
+    run_git(old, "config", "core.hooksPath", str(hooks))
+    said = (".moshpit/ and .gitignore were written but not committed; commit them yourself, "
+            "or remove .moshpit/ and run init again")
+    for attempt in ("first", "retry"):
+        r = register(client, old)
+        assert r.status_code == 409 and r.json()["error"]["message"] == said, (attempt, r.text)
+    capsys.readouterr()
+    assert main(["init", str(old), "--db", str(tmp_path / "cli.db")]) == 1
+    assert capsys.readouterr().err == f"error: {said}\n"
+    run_git(old, "config", "--unset", "core.hooksPath")
+    run_git(old, "add", ".moshpit", ".gitignore")
+    run_git(old, "commit", "-q", "-m", "what the message names")
+    assert register(client, old).status_code == 201
+    assert run_git(old, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["free config", "locked config"])
+def test_a_committed_definition_registers_and_gets_the_identity_when_it_can(client, old, locked):
+    write_template(old, "Todo", "todo", main_branch="master")
+    if locked:
+        (old / ".git" / "config.lock").write_text("")
+    assert register(client, old).status_code == 201
+    assert ("name = todo-po" in (old / ".git" / "config").read_text()) is not locked
