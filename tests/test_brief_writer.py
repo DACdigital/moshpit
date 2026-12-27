@@ -37,7 +37,7 @@ def texts(f) -> dict:
 
 
 def git(f, *args) -> str:
-    return run_git(f.repo, *args).stdout.strip()
+    return run_git(f.repo, *args).strip()
 
 
 def history(f) -> str:
@@ -111,9 +111,9 @@ def test_a_proposal_that_is_not_accepted_writes_nothing(signed, status):
 def test_only_an_accepted_proposal_of_this_project_is_a_source(signed):
     f = signed
     gate = f.sql("SELECT id FROM approval WHERE gate = 'phase'")[0]["id"]
+    aid = proposal(f)
     with f.c.app.state.flow.conn() as c:
         copy_row(c, "project", "id = 'demo'", id="other", uid="other-uid")
-        aid = proposal(f)
         copy_row(c, "approval", f"project_id = 'demo' AND id = '{aid}'", project_id="other", id="AP-77", uid="other-77")
         c.commit()
 
@@ -191,3 +191,19 @@ def test_no_other_writer_gets_in_between_the_check_and_the_write(signed, monkeyp
     apply(f, aid)
 
     assert seen == ["locked"]
+
+
+def test_a_link_in_place_of_a_document_is_not_read_or_written(signed, tmp_path):
+    f = signed
+    aid, seen = proposal(f), discovery.print_of(texts(f))
+    brief, outside = f.repo / ".moshpit" / "discovery" / "brief.md", tmp_path / "outside.md"
+    outside.write_text(brief.read_text())
+    brief.unlink()
+    brief.symlink_to(outside)
+    before = outside.read_text()
+
+    with pytest.raises(GateError) as e:
+        apply(f, aid, seen=seen)
+
+    assert e.value.code == "DISCOVERY_FILE_UNREADABLE"
+    assert outside.read_text() == before and brief.is_symlink()
