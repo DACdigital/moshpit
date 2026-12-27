@@ -45,7 +45,8 @@ def test_a_task_held_while_setup_runs_is_not_started(waiting_setup, held, starts
     started_ids = [x["task_id"] for x in r["started"]]
     assert tasks[held] not in started_ids
     assert all(tasks[i] in started_ids for i in starts)
-    assert tasks[held] in [w["task_id"] for w in r["waiting"]]
+    said = {w["task_id"]: w["reason"] for w in r["waiting"]}[tasks[held]]
+    assert said.endswith(": not yet") if held else "changed while its start was prepared" in said
 
 
 def test_a_later_task_whose_item_is_replanned_while_setup_runs_is_not_started(waiting_setup, monkeypatch):
