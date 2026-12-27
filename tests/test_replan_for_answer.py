@@ -555,6 +555,8 @@ def test_send_and_assign_refuse_a_task_held_for_a_replan_and_the_card_does_not_c
         assert refusal.status_code == 409 and refusal.json()["error"]["code"] == "TASK_HELD"
         assert aid in refusal.json()["error"]["message"]
     assert "ready task" not in card(f)["title"]
+    waits = {w["task_id"]: w["reason"] for w in f.get("/build/dispatcher").json()["waiting"]}
+    assert aid in waits[held]  # the person reads why it waits
     release.set()
     building.set()
 
