@@ -130,7 +130,8 @@ def test_inventory_reads_manifests_and_ci_steps(tmp_path):
         "odd/package.json": '{"scripts": [1], "dependencies": "x"}',
         "Makefile": "all:\n",
         ".github/workflows/ci.yml": "jobs:\n  unit:\n    env:\n      CI_DB_URL: " + FAKE + "\n    steps:\n"
-                                    "      - uses: actions/checkout@v4\n      - run: |\n          uv sync\n"
+                                    "      - uses: actions/checkout@v4\n      - uses: a/pinned@" + "1" * 40 + "\n"
+                                    "      - run: |\n          # a comment\n          uv sync\n"
                                     f"          PASSWORD={FAKE} make test\n",
         ".gitlab-ci.yml": "build:\n  variables:\n    GL_NAME: " + FAKE + "\n  script:\n    - cargo build\n",
         ".github/workflows/bad.yml": "a: [",
@@ -143,6 +144,7 @@ def test_inventory_reads_manifests_and_ci_steps(tmp_path):
     for line in ("job unit", "uses actions/checkout@v4", "uv sync", "job build", "cargo build",
                  ".github/workflows/bad.yml: cannot be parsed"):
         assert line in ci, line
+    assert "uses a/pinned\n" in ci and "a comment" not in ci
     names = _section(text, "Environment variable names")
     assert "CI_DB_URL" in names and "GL_NAME" in names
     assert FAKE not in text
@@ -183,4 +185,34 @@ def test_inventory_comes_in_parts_and_says_what_it_left_out(tmp_path):
     assert len(parts) == MAX_PARTS and all(len(p) <= PART_CHARS for p in parts)
     shown = sum(p.count("n" * 180) for p in parts)
     assert 0 < shown < 2000
-    assert parts[-1].splitlines()[-1] == f"... {2000 - shown + 1} more lines not listed"  # and `a`, after the folder
+    assert parts[-1].splitlines()[-1] == f"... {2000 - shown} more lines not listed"  # `a` sorts before the folder
+
+
+def test_inventory_does_not_parse_links_or_huge_files_and_cuts_long_lines(tmp_path):
+    (tmp_path / "outside.json").write_text(json.dumps({"scripts": {"x": "OUTSIDE"}}))
+    repo = _repo(tmp_path / "r", {
+        "big/package.json": json.dumps({"scripts": {"x": "BIG", "pad": "p " * 120_000}}),
+        "long/package.json": json.dumps({"scripts": {"x": "w " * 1000}})})
+    (repo / "package.json").symlink_to(tmp_path / "outside.json")
+    _git(repo, "add", "package.json")
+    _git(repo, "commit", "-qm", "link")
+    manifests = _section(_all(repo), "Manifests")
+    assert "OUTSIDE" not in manifests and "BIG" not in manifests
+    assert "big/package.json: too large, not read" in manifests
+    assert max(map(len, manifests.splitlines())) == 300
+
+
+def test_reading_starts_no_program_of_the_repository_and_ignores_its_output_settings(tmp_path):
+    repo = _repo(tmp_path / "r", {"a.py": 'os.getenv("SEEN_NAME")\n'})
+    marker = tmp_path / "ran"
+    program = tmp_path / "program.sh"
+    program.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    program.chmod(0o755)
+    for key, value in (("core.fsmonitor", str(program)), ("diff.external", str(program)), ("grep.column", "true"),
+                       ("grep.lineNumber", "true"), ("color.ui", "always")):
+        _git(repo, "config", key, value)
+    _write(repo, {"a.py": 'os.getenv("SEEN_NAME")\n# edited\n'})
+    assert read_state(repo)["changed"] == ["a.py"]
+    text = _all(repo)
+    assert "SEEN_NAME (a.py)" in text and "a.py (1)" in text and "\x1b" not in text
+    assert not marker.exists()
