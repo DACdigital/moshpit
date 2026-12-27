@@ -1089,7 +1089,8 @@ class ClaudeAdapter:
         if socat := shutil.which("socat", path=path):  # it also runs inside the sandbox, for the network
             readable.append(os.path.realpath(socat))
         run_env["PATH"], names = project_sandbox.run_path(
-            run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo)
+            run_env.get("PATH") or os.environ.get("PATH") or os.defpath, readable, spec.deny_read, spec.repo,
+            spec.scratch)
         readable += names
         sandbox["filesystem"] = {"allowWrite": own, "allowRead": readable,
                                  "denyRead": ["/", *beside, *spec.closed_roots]}

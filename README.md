@@ -85,7 +85,7 @@ Agent Bash reads only:
 - the system folders: `/usr`, `/opt`, `/etc`, `/bin`, `/sbin` and `/lib*`
 - the run's worktree and the repo's `.git`, or the main checkout for a run without a task
 - the run's temporary folder and uv cache
-- `uv` and `uvx`, uv's Python builds, the Playwright browsers and the active Node.js (`bin` and `lib` of a folder named after its version, as nvm makes them)
+- `uv` and `uvx`, uv's Python builds, the Playwright browsers and the active Node.js (`bin` and `lib` of a folder named after its version, as nvm makes them; of a Node.js in another folder only the program `node` and `lib/node_modules`, never the home folder itself, and `npm` and `npx` start through links in the run's temporary folder)
 - the folders and files you add in the user config (`MOSHPIT_CONFIG`), for tools moshpit does not know:
 
   ```yaml
