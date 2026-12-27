@@ -11,6 +11,7 @@ from tests import command_store
 from tests.flow_env import make_api
 from tests.test_ui_mobile import DIST, browser  # noqa: F401  (the browser fixture)
 from tests.ui_server import serve
+from tests.waiting import WAIT_S
 
 PID = "demo"
 HOME = "<html><head><title>home screen</title></head><body><a href='cart.html'>To the cart</a></body></html>"
@@ -32,7 +33,8 @@ def app(tmp_path, repo, monkeypatch):
             await tools.design_write("home", HOME, "Home")
             await tools.design_write("cart", CART, "Cart")
 
-    with serve(client.app) as base, httpx.Client(base_url=base) as http:
+    # httpx gives up after 5 s by default; a request that starts agent runs can take longer on a loaded machine
+    with serve(client.app) as base, httpx.Client(base_url=base, timeout=WAIT_S) as http:
         http.app, f.c = client.app, http
         f.ok(http.post("/v1/projects", json={"name": "Demo", "repo_path": str(repo)}), 201)
         with client.app.state.flow.conn() as c:
