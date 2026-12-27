@@ -10,6 +10,7 @@ from moshpit import audit, stops
 from moshpit.flow import po
 from moshpit.gates import approvals
 from moshpit.marks import PERSON_MARK
+from moshpit.runs.manager import RunError
 from tests.decide_failures import refuse_commit_of
 from tests.fakes import init_msg, rate_limit_msg, result_msg
 from tests.flow_env import GOOD_ADD, commit_in, tools_of
@@ -723,3 +724,36 @@ def test_a_persons_replaced_answer_to_a_single_question_names_the_answer_before(
     lead_up(f)
     f.until(lambda: notices_of_replaced(f), "the lead is told")
     assert "The answer before: large" in notices_of_replaced(f)[0]
+
+
+def test_a_lead_run_that_fails_to_start_is_written_down(build, monkeypatch):
+    f = build
+    answered(f, answer="Port 8080")  # supervised: due, nobody to tell
+    settled(f)
+
+    async def fails(pid, *a, **kw):
+        return {"status": "failed"}  # such as an expired login
+
+    monkeypatch.setattr(f.c.app.state.runs, "start_lead", fails)
+    autonomous(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    f.until(lambda: rows(f, "could not tell the lead"), "written down")
+    assert rows(f, TOLD) == []
+
+
+def test_a_lead_that_is_still_starting_is_no_failure(build, monkeypatch):
+    f = build
+    answered(f, answer="Port 8080")
+    settled(f)
+    tried = []
+
+    async def busy(pid, *a, **kw):
+        tried.append(pid)
+        raise RunError(409, "AGENT_BUSY", "the lead is starting")
+
+    monkeypatch.setattr(f.c.app.state.runs, "start_lead", busy)
+    autonomous(f)
+    f.c.portal.call(f.c.app.state.flow.tell_lead_late_answers)
+    f.until(lambda: tried, "tried")
+    looked(f)
+    assert rows(f, "could not tell the lead") == []
