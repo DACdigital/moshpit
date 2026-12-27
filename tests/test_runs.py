@@ -1715,6 +1715,9 @@ def test_the_flow_is_told_of_a_run_end_even_when_the_end_handling_raises(env):
         def _take_over(self, *a):  # a launch of a task run asks for it
             pass
 
+        def builder_starts(self, *a):  # a start of a task run tells it
+            pass
+
         def on_run_end(self):
             self.ends += 1
 
@@ -1739,6 +1742,9 @@ def test_both_run_end_hooks_run_when_an_earlier_end_step_raises(env):
         reviews, ends = 0, 0
 
         def _take_over(self, *a):
+            pass
+
+        def builder_starts(self, *a):
             pass
 
         def on_review_run_ended(self, pid, tid, run_id, reason):
