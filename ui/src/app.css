@@ -281,6 +281,7 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .chat.lead { max-width: 900px; }
 .chat.lead .c-in { display: flex; gap: 10px; align-items: flex-end; }
 .chat.lead .c-in textarea { flex: 1; }
+.chat.lead .rlb .band { color: inherit; }  /* not the colour of a card's text: this is a panel */
 .chat .looked { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
 .sticky { position: sticky; top: 78px; }
 .doc .sec { padding: 10px 0; border-bottom: 1px dashed var(--seam-soft); }
