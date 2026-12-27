@@ -6,7 +6,8 @@ from functools import partial
 import pytest
 from claude_agent_sdk import ResultMessage
 
-from moshpit import stops
+from moshpit import audit, stops
+from moshpit.flow import po
 from moshpit.marks import PERSON_MARK
 from tests.decide_failures import refuse_commit_of
 from tests.fakes import init_msg, rate_limit_msg, result_msg
@@ -518,14 +519,21 @@ def test_a_replacement_is_told_as_the_person_gave_it_not_as_the_file_has_it_now(
     assert f"{PERSON_MARK} Port 9090" in notices(f)[0] and "drop the login" not in notices(f)[0]
 
 
+def replace_as_an_older_moshpit_did(f, answer):
+    """An override whose audit row has no text: the entry is in the file only."""
+    old = f.until(lambda: f.get("/decisions").json()["items"], "the decision")[0]
+    with f.c.app.state.flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        new = po.add(c, project, old["question"], answer, by="human", replaces=old["id"])
+        audit.record(c, "demo", "overrode decision", "decision", old["id"], {"new": new["id"], "note": ""})
+        c.commit()
+
+
 def test_a_replacement_recorded_without_its_text_is_told_from_the_file_and_says_so(build):
     f = build
     answered(f, answer="Port 8080")
-    replace_answer(f, "Port 9090")
     settled(f)
-    with f.c.app.state.flow.conn() as c:  # the row as an older moshpit wrote it
-        c.execute("UPDATE audit_event SET detail = json_remove(detail, '$.answer') WHERE action = 'overrode decision'")
-        c.commit()
+    replace_as_an_older_moshpit_did(f, "Port 9090")
     lead_up(f)
     told_once(f)
     assert "The person's answer: Port 9090 (as .moshpit/decisions.md has it)" in notices(f)[0]
