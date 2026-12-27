@@ -1,5 +1,6 @@
 """An answer that comes late and differs from the suggestion: the lead is told once, and decides what changes."""
 
+import asyncio
 import threading
 from functools import partial
 
@@ -8,6 +9,7 @@ from claude_agent_sdk import ResultMessage
 
 from moshpit import audit, stops
 from moshpit.flow import po
+from moshpit.gates import approvals
 from moshpit.marks import PERSON_MARK
 from moshpit.runs.manager import RunError
 from tests.decide_failures import refuse_commit_of
@@ -603,3 +605,51 @@ def test_a_lead_that_is_still_starting_is_no_failure(build, monkeypatch):
     f.until(lambda: tried, "tried")
     looked(f)
     assert rows(f, "could not tell the lead") == []
+
+
+def test_the_decision_message_names_a_person_only_when_a_person_decided(build):
+    f = build
+    lead_up(f)
+    answered(f, answer="Port 8080")
+    settled(f)
+    with f.c.app.state.flow.conn() as c:  # not a person's answer
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        f.c.app.state.flow._add_decision(c, project, "Which size?", "small", by="lead (autonomous)")
+        c.commit()
+    f.c.portal.call(partial(asyncio.sleep, 0))
+    f.until(lambda: [t for _, t in f.script.calls if "Which size?" in t], "told")
+    assert all("a decision of the person" not in t for _, t in f.script.calls if "Which size?" in t)
+
+
+def test_in_discovery_the_asking_run_is_not_told_its_own_decision_again(flow):
+    f = flow
+
+    async def asks(client, text, tools):
+        if not getattr(client, "asked", False):
+            client.asked = True
+            await tools.ask_batch(ASKED)
+
+    f.script.on["analyst"] = asks
+    f.ok(f.post("/discovery/messages", {"text": "Start.", "to": "analyst"}), 202)
+    q = f.until(lambda: [a for a in f.approvals("stuck") if a["payload"].get("number")], "asked")[0]
+    f.ok(f.decide(q["id"], "answer", answer="Port 8080"))
+    f.until(lambda: any(role == "analyst" and "Port 8080" in t for role, t in f.script.calls), "the asker has it")
+    settled(f)
+    assert not [t for _, t in f.script.calls if "New decision" in t]
+
+
+def test_the_agent_of_a_gate_without_a_run_is_not_told_its_own_decision(build):
+    f = build
+    lead_up(f)
+    settled(f)
+    flow = f.c.app.state.flow
+    lead = f.sql("SELECT id FROM agent WHERE project_id = 'demo' AND role_id = 'lead'")[0]["id"]
+    with flow.conn() as c:
+        project = dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())
+        aid = approvals.raise_gate(c, flow.bus, "demo", "proposal", "a change", agent_id=lead, payload={}).approval["id"]
+        flow._add_decision(c, project, "Which size?", "small", by="human", approval_id=aid)
+        flow._add_decision(c, project, "Which colour?", "blue", by="human")  # everyone is told of this one
+        c.commit()
+    f.c.portal.call(partial(asyncio.sleep, 0))
+    f.until(lambda: [t for _, t in f.script.calls if "Which colour?" in t], "told")
+    assert not [t for _, t in f.script.calls if "Which size?" in t]
