@@ -15,7 +15,7 @@ A replaced decision gets `- Replaced by: D-5`.
 
 import logging
 import re
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -144,7 +144,8 @@ def _write(repo: Path | str, items: list[dict], message: str | None) -> None:
     folder, name = FILE.split("/")
     data = text.encode()
     # With a commit, write and commit are one step: a failed commit puts the earlier file back.
-    with restoring(repo, [FILE]) if message is not None else nullcontext({}) as wrote:
+    step: AbstractContextManager[dict] = restoring(repo, [FILE]) if message is not None else nullcontext({})
+    with step as wrote:
         try:
             write_bytes_under(repo, (folder,), name, data)
         except ReadError:  # a link or a file in place of the folder
