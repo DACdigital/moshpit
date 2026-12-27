@@ -76,7 +76,7 @@ if [ -L /etc/apparmor.d/disable/bwrap-userns-restrict ]; then sudo rm /etc/appar
 
 The database is `~/.moshpit/moshpit.db`. Change it with `MOSHPIT_DB` or `--db`. Its folder is the data dir: `integrations.yaml`, `read-programs.json`, handoff notes, test logs and evidence are there too. Agents and project commands cannot read it, or `~/.moshpit`.
 
-Each agent run gets its own temporary folder (`TMPDIR`) under `~/.moshpit-scratch`, wherever the database is. moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep your home folder's path short. The shell of a read-only role is kept in `~/.moshpit-shell`, which stays.
+Each agent run gets its own temporary folder (`TMPDIR`) under `~/.moshpit-scratch`, wherever the database is. moshpit deletes it when the run ends, and deletes leftovers at start. The Bash sandbox needs a short path here: a run fails to start when the folder's path is over 72 bytes, so keep your home folder's path short. The shell of a read-only role is kept in `~/.moshpit-shell`, which stays; so does `~/.moshpit-node`.
 
 The runs of one task share one uv cache under `~/.moshpit-uv-cache`, which moshpit sets as `UV_CACHE_DIR`; another task cannot reach it, and a run without a task has its cache in its temporary folder. A task's cache goes when the task is merged or cancelled. Above 5 GB for one task, or 10 GB for all, moshpit removes caches of tasks with no live run, the least recently used first. A server whose database is not in `~/.moshpit` marks its caches with a tag of its data folder; each server removes and counts only its own, so the two limits hold per server. A server that is never started again leaves its caches behind, up to 10 GB. `ls ~/.moshpit-uv-cache` lists them: `task-<tag>-...` belongs to the server whose data folder gives that tag (`printf %s /full/path/of/the/folder | sha256sum | cut -c1-6`), a name without a tag to the server in `~/.moshpit`. Once that server is gone for good, delete its folders by hand.
 
@@ -85,7 +85,7 @@ Agent Bash reads only:
 - the system folders: `/usr`, `/opt`, `/etc`, `/bin`, `/sbin` and `/lib*`
 - the run's worktree and the repo's `.git`, or the main checkout for a run without a task
 - the run's temporary folder and uv cache
-- `uv` and `uvx`, uv's Python builds, the Playwright browsers and the active Node.js (`bin` and `lib` of a folder named after its version, as nvm makes them)
+- `uv` and `uvx`, uv's Python builds, the Playwright browsers and the active Node.js (`bin` and `lib` of a folder named after its version, as nvm makes them; of a Node.js in another folder only the program `node` and `lib/node_modules`, never the home folder itself, and `npm` and `npx` start through links in `~/.moshpit-node`, which a run can only read)
 - the folders and files you add in the user config (`MOSHPIT_CONFIG`), for tools moshpit does not know:
 
   ```yaml
