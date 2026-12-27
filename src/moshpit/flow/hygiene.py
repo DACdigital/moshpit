@@ -58,32 +58,44 @@ def _changed_files(repo: str, base: str, branch: str, *options: str) -> list[str
     return [f for f in out.split("\0") if f]
 
 
+def changed_files(repo: str, base: str, branch: str) -> list[str]:
+    """The files the branch changes against base."""
+    return _changed_files(repo, base, branch)
+
+
 def shown(text: str) -> str:
     """Text an agent wrote, for a message or a prompt: a character that does not print (a line break, a terminal code,
     a change of writing direction) becomes its escape."""
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
 
 
-def _project_hygiene(project: dict, key: str) -> object:
-    """`hygiene.<key>` of the project's .moshpit/project.yaml, else None."""
+def _project_yaml(project: dict, *keys: str) -> object:
+    """A value of the project's .moshpit/project.yaml, else None."""
     try:
         data = yaml.safe_load(read_text_safe(Path(project["repo_path"]) / ".moshpit" / "project.yaml")) or {}
-        return (data.get("hygiene") or {}).get(key)
+        for key in keys[:-1]:
+            data = data.get(key) or {}
+        return data.get(keys[-1])
     except (OSError, ValueError, yaml.YAMLError, RecursionError, AttributeError, KeyError, TypeError):
         # ValueError: not UTF-8. RecursionError: nested too deep
         return None
 
 
+def task_evidence_on(project: dict) -> bool:
+    """Must a builder report what it ran on moshpit_done (`task_evidence` in .moshpit/project.yaml)?"""
+    return _project_yaml(project, "task_evidence") is True
+
+
 def ai_attribution_on(project: dict) -> bool:
     """May the workers' commits carry AI attribution? Only when the project says so (`hygiene.ai_attribution`), and
     never while the rule that blocks it is on."""
-    return _project_hygiene(project, "ai_attribution") is True and not attribution_rule_on(project)
+    return _project_yaml(project, "hygiene", "ai_attribution") is True and not attribution_rule_on(project)
 
 
 def attribution_rule_on(project: dict) -> bool:
     """The no-AI-attribution rule: the project's `hygiene.no_ai_attribution` in .moshpit/project.yaml wins, else the
     user config, else off."""
-    value = _project_hygiene(project, "no_ai_attribution")
+    value = _project_yaml(project, "hygiene", "no_ai_attribution")
     if isinstance(value, bool):
         return value
     return userconfig.no_ai_attribution()

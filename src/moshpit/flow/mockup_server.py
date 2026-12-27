@@ -18,9 +18,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# One policy for mockups, for the UI route and for the render: no network, no frames, no access to the origin.
+# The policy of the render: no network, no frames, no access to the origin.
 MOCKUP_CSP = ("sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; "
               "script-src 'unsafe-inline'; img-src data:; font-src data:")
+# The policy of the UI route, where a person opens a mockup: the same, and no script runs.
+PAGE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
 REQUEST_TIMEOUT_S = 10
 HOST = "127.0.0.1"
 MOCKUP_HOST = "mockup.invalid"

@@ -145,6 +145,7 @@ class ProjectDef(Strict):
     acceptance: bool = True
     acceptance_command: str | None = None
     acceptance_viewports: list[str] | None = None
+    task_evidence: bool | None = None  # builders report what they ran
     mobile_check: MobileCheck | None = None
     mobile: MobileSettings | None = None
     # Hosts that sandboxed agent Bash may reach. None: moshpit default (package registries and GitHub).
@@ -463,6 +464,18 @@ def role_from_text(name: str, text: str) -> RoleDef:
     if problems or role is None:
         raise LoadError(problems)
     return role
+
+
+def agent_from_text(name: str, text: str) -> AgentDef:
+    """An agent file from a text, checked as `load_definition` checks it. Raises LoadError."""
+    meta, prompt = _front_matter(name, text)
+    problems: list[str] = []
+    agent = _parse(AgentDef, name, {**meta, "prompt_additions": prompt}, problems)
+    if agent and agent.id != Path(name).stem:
+        problems.append(f"{name}: id '{agent.id}' must match the file name")
+    if problems or agent is None:
+        raise LoadError(problems)
+    return agent
 
 
 def _fmt(name: str, e: ValidationError) -> list[str]:

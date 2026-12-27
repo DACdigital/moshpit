@@ -19,10 +19,11 @@ from typing import Any, Callable, cast
 
 import anyio
 
-from moshpit import audit, commands, db, prompt_edit, stops
+from moshpit import audit, commands, db, prompt_edit, role_edit, stops
 from moshpit.events import append_run_event
 from moshpit.flow.dispatcher import Dispatcher
-from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import acceptance, advisor, autopilot, buildstart, checks, codemap, deps, design, discovery, discovery_next, forge_flow, github_main, hygiene, merge, merge_guard, mobilecheck, order, plan, po, replan, retry, reviewed, sources, stall, start_queue, takeover, testline
+from moshpit.flow import evidence as task_evidence
 from moshpit.flow.discovery import publish
 from moshpit.flow.gitio import FileKept, branch_sha, clean_error, git, restore_file, snapshot
 from moshpit.workers import runspace
@@ -65,7 +66,7 @@ PO_SKIPPED = "skipped"  # _start_po: the item was skipped, nothing started
 ON_WAY = ("start challenge", "start verdict", "open fix round", "send message", "send reminder", "_reject_notice")
 VERDICT_ASKS = 3  # times the lead is asked for a Discovery verdict before the person has to act
 MOBILE_NOTE = "The mobile check passed, but it runs the task's own code. Look at the pages yourself."
-PLANNER_NOTE = "planner_note"  # held_step rows: [project, text] or [project, text, the run that carries it]
+PLANNER_NOTE = stall.PLANNER_NOTE
 NOTE_STARTS = 3  # refused or failed planner starts for kept notes before only a running planner gets them
 DEFAULT_ROLE = plan.DEFAULT_ROLE
 EXCEPTION_KINDS = ("scope", "spec", "hours")
@@ -236,6 +237,7 @@ class FlowService:
         self.stall_passes = 0  # how many stalled passes ran: server start and the end of the last live run
         self.inflight: dict[tuple[str, str], int] = {}  # (project, task) -> flow steps that move it on (a count, not a set)
         self.auto_merge_request = True  # an approving review asks for the merge gate by itself
+        self.merge_on_github = False  # merging by the pull request is not finished, so off
         # project -> the host of its pull requests, or None; tests inject a fake (no gh, no network)
         self.forge_for: Callable[[dict, str], forge.Forge | None] = self._default_forge_for
         self.pr_runner = forge.default_runner  # runs `gh` and `glab`; tests inject a fake
@@ -1616,13 +1618,19 @@ class FlowService:
         finally:
             self._build_notices.discard(key)
 
-    async def start_planning(self, pid: str, note: str | None = None) -> dict:
+    async def start_planning(self, pid: str, note: str | None = None, *, to_open: bool = False) -> dict:
         """Start the planner with the full context: brief, architecture, estimate, design, roles, and every current
         task. A replan the PO asks for passes its note: every planner start goes through here."""
         with self.conn() as c:
             p = self.project(c, pid)
             self.require_phase(p, "build")
-            if not autopilot.planned(c, pid) and self.get_mgr().role_busy(pid, "planner", or_idle=True):
+            mgr = self.get_mgr()
+            open_run = self.live_run(pid, "planner") if to_open else None
+            lv = mgr.live[pid, open_run] if open_run else None
+            if lv and (lv.po_wait or lv.asks):  # no new prompt past its question; the code says where that is listed
+                raise GateError(409, "PLANNER_ASKS_PO" if lv.po_wait else "PLANNER_ASKS", "the planner waits for an answer")
+            handed = open_run if open_run and not mgr.turn_active(pid, open_run) else None
+            if not handed and not autopilot.planned(c, pid) and mgr.role_busy(pid, "planner", or_idle=True):
                 raise GateError(409, "AGENT_BUSY", "a planner is already at work")  # also with a second planner agent
             self.check_build_start(c, pid)
             try:
@@ -1666,7 +1674,11 @@ class FlowService:
                 prompt += ["", "The PO asks for this replan. Change only what it asks; keep every other item, task, "
                            "owns list and spec as it is. Name every roadmap item you change by its exact id."
                            if current else "Also for this plan:", note.strip()]
-        run = await self._start(pid, "planner", "\n".join(prompt))
+        if handed:  # a person's start: its run is still open
+            await mgr.send_message(pid, handed, "\n".join(prompt), person=stops.asked())  # a refusal reaches them as it is
+            run = {"id": handed}
+        else:
+            run = await self._start(pid, "planner", "\n".join(prompt))
         if stops.asked():
             self._uncounted.pop(pid, None)  # the tries count anew
             with self.conn() as c:
@@ -1742,14 +1754,14 @@ class FlowService:
         with self.conn() as c:
             self.project(c, pid)
             self.check_build_start(c, pid)
-            ready = [r["id"] for r in c.execute("SELECT id FROM task WHERE project_id = ? AND status = 'ready' ORDER BY rowid", (pid,))]
+            ready = [r["id"] for r in c.execute(f"SELECT id FROM task WHERE project_id = ? AND status = 'ready' ORDER BY {order.TOP_FIRST}", (pid,))]
         started, waiting = [], []
         for tid in ready:
             try:
                 run = await self.assign(pid, tid)
                 started.append({"task_id": tid, "run_id": run["id"], "agent_id": run["agent_id"]})
             except GateError as e:
-                waiting.append({"task_id": tid, "code": e.code})
+                waiting.append({"task_id": tid, "code": e.code, "reason": e.message})
         return {"started": started, "waiting": waiting}
 
     # review: checks then reviewer ------------------------------------------------------------
@@ -1845,11 +1857,38 @@ class FlowService:
         def work() -> dict | None:
             with self.conn() as c:
                 try:
-                    out = forge_flow.ready_at_gate(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid))
+                    out = forge_flow.ready_at_gate(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid),
+                                                   reopened=self.merge_on_github)
                 except forge.Stopped:
                     self._refuse_held(True)
                 return tasks.get(c, pid, tid) if out else None
         async with self._push_locks[pid]:  # one at a time, and after a push that opens the pull request
+            task = await asyncio.to_thread(work)
+        if task:
+            tasks.publish_task(self.bus, pid, task)
+
+    def builder_starts(self, c, project: dict, tid: str) -> None:
+        """A run that works on the task was just started, inside the caller's transaction."""
+        if not self.merge_on_github:
+            return
+        task = tasks.get(c, project["id"], tid)
+        if task["status"] != "building":
+            return
+        if forge_flow.gets_pr(c, project):  # never taken back: the settings can change while the task is built
+            c.execute("UPDATE task SET merges_on_github = 1 WHERE project_id = ? AND id = ?", (project["id"], tid))
+        # rework; at pr_open a "ready" call can still be running, so draft_again looks again after it
+        if task["pr_number"] and task["forge_state"] in ("pr_open", "pr_ready"):
+            self._later(self.draft_again, project["id"], tid)
+
+    async def draft_again(self, pid: str, tid: str) -> None:
+        def work() -> dict | None:
+            with self.conn() as c:
+                try:
+                    out = forge_flow.draft_again(c, self.project(c, pid), tid, runner=self._run_unless_stopped(pid, tid))
+                except forge.Stopped:
+                    return None  # the task is at pr_open already: the next gate takes it out of draft, which is fine
+                return tasks.get(c, pid, tid) if out else None
+        async with self._push_locks[pid]:  # one at a time with the other calls for this pull request
             task = await asyncio.to_thread(work)
         if task:
             tasks.publish_task(self.bus, pid, task)
@@ -2738,13 +2777,15 @@ class FlowService:
             last = acceptance.is_test_task(c, p, t)
             setup = self._steers_tests(p, t, main_sha, head_sha)
             desc = (t["description"] or "").split("\n\nSpec: ")[0].strip()
+            built = task_evidence.view(c, p, t)
             siblings = [f"{s['id']} ({s['title']}): {(s['description'] or '').split(chr(10))[0][:160]}" for s in c.execute(
                 "SELECT id, title, description FROM task WHERE project_id = ? AND item_id = ? AND id != ?"
                 " AND status != 'cancelled' ORDER BY rowid", (pid, t["item_id"], tid))] if t["item_id"] else []
         main_map = codemap.code_map(p["repo_path"], main_sha)
         prompt = (f"Review task {tid}: {t['title']}\nCommit {head_sha} (the task branch) against {main_sha} "
                   f"(the {p['main_branch']} branch). "
-                  f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n\n"
+                  f"See the diff with `git diff {main_sha}...{head_sha}`.\n{spec}Checks: {summary}.\n"
+                  f"{task_evidence.for_reviewer(built)}\n"
                   + ("The tests are not run on this branch: they need the code, and run at its merge check after "
                      "the code is merged. Judge them by reading them against the approved scenarios, never against "
                      "the code: a test that asks for something else than its scenario is blocking. That they fail now "
@@ -3113,6 +3154,7 @@ class FlowService:
                 payload["gates_changed"] = shown
                 payload["note"] = f"This change edits gate rules: {', '.join(shown)}"
             payload |= config  # and so is a change of what the agents are told or may run
+            payload |= task_evidence.card(c, p, t)
             payload |= reviewed.changes_since(c, p, tid, main_sha, head_sha)
             if not c.in_transaction:  # the row of a warning has opened one
                 db.begin_write(c)
@@ -3653,6 +3695,7 @@ class FlowService:
                 payload["tests_outside"] = beside
         if setup := self._steers_tests(p, t, main_sha, head_sha):
             payload["test_setup"] = setup
+        payload |= task_evidence.card(c, p, t)
         # The git reads above hold no DB lock. The check for an open gate and the insert are one write transaction:
         # a second caller waits here, then sees the first one's gate.
         if not c.in_transaction:
@@ -3746,7 +3789,8 @@ class FlowService:
     def _merge(self, c, pid: str, tid: str) -> dict:
         try:
             r = merge.merge_task(c, self.bus, self.project(c, pid), tasks.get(c, pid, tid),
-                                 actor_type="human", actor_id=self.actor, auto_review=self.auto_review)
+                                 actor_type="human", actor_id=self.actor, auto_review=self.auto_review,
+                                 merge_on_github=self.merge_on_github)
         except merge.NewGateNeeded as moved:  # nothing was merged: a new gate shows what the branch is now
             if moved.commit != branch_sha(self.project(c, pid)["repo_path"], tasks.get(c, pid, tid)["branch"]):
                 self._later(self._auto_merge_request, pid, tid)  # checks the new commit first, if none ran on it
@@ -4194,6 +4238,22 @@ class FlowService:
                                        run_id=run_id, prompt=prompt)
         return cast(dict, res.approval)
 
+    def propose_role(self, pid: str, agent_id: str, run_id: str | None, definition: dict) -> dict:
+        """The lead proposes a new or changed role. The `role` gate decides; returns the approval."""
+        with self.conn() as c:
+            db.begin_write(c)  # the checks and the new gate are one step
+            new = role_edit.proposal(c, pid, agent_id, definition, self.get_mgr().data_dir)
+            known = c.execute("SELECT id FROM approval WHERE project_id = ? AND gate = 'role' AND status = 'open'"
+                              " AND json_extract(payload, '$.new_role.id') = ?", (pid, new["id"])).fetchone()
+            if known:
+                raise GateError(409, "DUPLICATE_GATE", f"{known['id']} already proposes this role; wait for its decision")
+            res = approvals.raise_gate(c, self.bus, pid, "role", f"{'Change' if new['base'] else 'New'} role: {new['id']}",
+                                       agent_id=agent_id, run_id=run_id, new_role=new)
+        if not res.approval:  # an autonomous project, and no rule says who approves what the lead proposes
+            raise GateError(403, "ROLE_REFUSED", f"not proposed: {res.decision.reason}. The person in charge can set "
+                                                 "the role gate to auto, or add the role file.")
+        return res.approval
+
     def request_dependency(self, pid: str, agent_id: str, run_id: str, task_id: str, package: str, version: str,
                            reason: str, dev: bool) -> dict:
         """D-29: an agent asks for a Python package. Always the human; moshpit installs it on approval."""
@@ -4439,6 +4499,13 @@ class FlowService:
                             + (" It counts from the next run." if a["status"] == "approved" else "")
                             + (f" {note}" if note else ""))
             return {"prompt": a["status"]}
+        if approvals.is_role_change(a) and a["status"] in ("approved", "rejected"):
+            if a.get("run_id"):
+                note = (a["decision_note"] or "").strip()
+                self._later(self.get_mgr().deliver, a["project_id"], a["run_id"],
+                            f"{a['id']}: the role {a['payload']['new_role']['id']} was {a['status']}."
+                            + (f" {note}" if note else ""))
+            return {"role": a["status"]}
         if a["gate"] == "merge" and a["payload"].get("github_main"):  # a yes: take it; a no: the page says so
             if a["status"] in ("approved", "rejected"):
                 self._later(self._look_after_a_decision, a["project_id"])

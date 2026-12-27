@@ -13,9 +13,10 @@ from starlette.types import Receive, Scope, Send
 
 from moshpit import audit, db, stops
 from moshpit.flow import acceptance, autopilot, design, discovery, github_main, plan, session_import, sources
+from moshpit.flow import evidence as task_evidence
 from moshpit.flow import next_action as next_mod
 from moshpit.flow.gitio import REPO_LOCK, commit_paths, restore_file
-from moshpit.flow.mockup_server import MOCKUP_CSP
+from moshpit.flow.mockup_server import PAGE_CSP
 from moshpit.flow.service import FlowService
 from moshpit.fs_routes import refuse_unless_operator_ui
 from moshpit.gates import tasks
@@ -342,7 +343,7 @@ def design_file(pid: str, version: int, name: str, request: Request, c: sqlite3.
     content = design.read_asset(p, version, name)
     headers = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
     if name.endswith(".html"):  # mockups are untrusted: no network, no access to this origin
-        headers["Content-Security-Policy"] = MOCKUP_CSP
+        headers["Content-Security-Policy"] = PAGE_CSP
     return Response(content, media_type="text/html" if name.endswith(".html") else "image/png", headers=headers)
 
 
@@ -401,7 +402,11 @@ async def start_planning(pid: str, request: Request, body: PlanNote | None = Non
     """Start the planner. A replan passes the PO's note; the planner gets the full context either way."""
     flow = _flow(request)
     async with autopilot.lock(flow, pid):
-        return await flow.start_planning(pid, note=body.note if body else None)
+        run = await flow.start_planning(pid, note=body.note if body else None, to_open=True)
+        with flow.conn() as c:
+            autopilot.clear(c, pid, "planning")  # a person took the step again
+            c.commit()
+        return run
 
 
 @router.put("/roadmap/{kind}/{target}/after")
@@ -434,6 +439,13 @@ def get_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = C
     if not row:
         raise GateError(404, "SPEC_NOT_FOUND", f"no spec for item '{item_id}'")
     return dict(row)
+
+
+@router.post("/specs/{item_id}/ask", status_code=201, dependencies=PERSON)
+def ask_for_spec(pid: str, item_id: str, request: Request, c: sqlite3.Connection = Conn):
+    """Put a draft spec that blocks tasks, with no approval open for it, on the Spec review page."""
+    _proj(request, c, pid)
+    return plan.ask_for_draft(c, _flow(request).bus, pid, item_id, request.app.state.actor, request.app.state.runs)
 
 
 @router.post("/build/dispatch", dependencies=PERSON)
@@ -558,14 +570,15 @@ def acceptance_item(pid: str, item: str, request: Request, c: sqlite3.Connection
 
 @router.get("/acceptance/tasks/{tid}")
 def acceptance_task(pid: str, tid: str, request: Request, c: sqlite3.Connection = Conn):
-    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, ...item view},
-    where each scenario shows only runs made for this task (not-run when there is none)."""
-    _proj(request, c, pid)
+    """Same as the item view, for one task: {task: {id, title, status, role_id, item_id}, done_summary, evidence, ...item
+    view}, where each scenario shows only runs made for this task (not-run when there is none). `evidence` is what the
+    builder said it ran, checked against the run log, or null."""
+    project = _proj(request, c, pid)
     t = tasks.get(c, pid, tid)
     view = acceptance.item_view(c, request.app.state.runs.data_dir, pid, t["item_id"], tid) if t["item_id"] else {
         "item_id": None, "status": "none", "scenarios": [], "uncovered": [], "totals": {"pass": 0, "fail": 0, "not_run": 0}}
     return {"task": {k: t[k] for k in ("id", "title", "status", "role_id", "item_id")},
-            "done_summary": acceptance.done_summary(c, pid, tid), **view}
+            "done_summary": acceptance.done_summary(c, pid, tid), "evidence": task_evidence.view(c, project, t), **view}
 
 
 class Waive(BaseModel):

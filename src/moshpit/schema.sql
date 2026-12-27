@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS project (
   budget_cap TEXT,
   synced_commit TEXT,
   gates_uncommitted INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  order_version INTEGER NOT NULL DEFAULT 0  -- moves of a task in the one order; a move names the one it read (schema 39)
 );
 
 CREATE TABLE IF NOT EXISTS counter (
@@ -158,6 +159,8 @@ CREATE TABLE IF NOT EXISTS task (
   forge_state TEXT,
   forge_error TEXT,
   forge_claimed_at TEXT,
+  place INTEGER,  -- where an open task stands in the one order, 1 at the top; NULL: last (schema 38)
+  merges_on_github INTEGER NOT NULL DEFAULT 0,  -- set at a build start; such a task is never merged locally
   PRIMARY KEY (project_id, id)
 );
 
@@ -597,4 +600,45 @@ CREATE TABLE IF NOT EXISTS run_time (
   ended INTEGER NOT NULL,
   kind TEXT NOT NULL,
   PRIMARY KEY (project_id, run_id, started)
+);
+
+-- Reviews of the crew (schema 41). numbers, report and evidence are JSON snapshots, so an old review stays readable.
+-- since and until are seconds since 1970; no since: everything. report: the writer's checked report without its
+-- proposals, which are rows below. evidence: the cleaned excerpts the writer saw, and the agents it could name.
+CREATE TABLE IF NOT EXISTS appraisal (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  id TEXT NOT NULL,
+  uid TEXT NOT NULL UNIQUE,
+  subject TEXT NOT NULL,  -- 'crew' or an agent id
+  period TEXT NOT NULL,
+  since INTEGER,
+  until INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('running','done','too_few','failed')),
+  run_id TEXT,  -- NULL: no run started
+  started_by TEXT NOT NULL,
+  numbers TEXT NOT NULL,
+  report TEXT,
+  evidence TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  ended_at TEXT,
+  PRIMARY KEY (project_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS appraisal_proposal (
+  project_id TEXT NOT NULL REFERENCES project(id),
+  appraisal_id TEXT NOT NULL,
+  section TEXT NOT NULL CHECK (section IN ('problems','great')),
+  item INTEGER NOT NULL,  -- its place in that list of the report
+  agent TEXT NOT NULL,  -- whom the change is for
+  kind TEXT NOT NULL,
+  text TEXT,  -- the lines to add, or the model
+  line TEXT,  -- the line of the present text that `text` replaces; not used yet
+  reason TEXT NOT NULL,
+  target TEXT,  -- the number the change is to move, and its value at the review
+  target_value REAL,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','accepted','rejected')),
+  approval_id TEXT,
+  decided_by TEXT,
+  applied_at TEXT,
+  PRIMARY KEY (project_id, appraisal_id, section, item)
 );
