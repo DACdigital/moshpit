@@ -127,8 +127,8 @@ def test_a_note_that_names_no_item_is_taken_to_mean_the_running_one_too(running)
     f.ok(f.post("/planning/start", {"note": "Nothing more for now."}), 201)
     running.settle()
     running.end_build()
-    running.settle()
-    assert len([p for p in running.prompts if "Nothing more for now." in p]) == 2
+    given = lambda: len([p for p in running.prompts if "Nothing more for now." in p])  # noqa: E731
+    f.until(lambda: given() == 2, "the note comes again")
 
 
 def test_a_replan_note_about_a_running_item_reaches_the_planner_again_after_the_build(running):

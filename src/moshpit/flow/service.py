@@ -3554,22 +3554,22 @@ class FlowService:
             c.commit()  # at once: a dispatch that comes next must see that the item waits; no caller commits
             self._later(self.deliver_planner_notes, pid)
         else:
-            self._later(self._to_planner, pid, text, item)
+            self._later(self._to_planner, pid, text)
         return {"sent_to_planner": item}
 
     async def _stop_spec_rounds(self, pid: str, reason: str) -> None:
         autopilot.give_up(self, pid, "spec_review", reason, 0)
 
-    async def _to_planner(self, pid: str, text: str, item: str | None = None) -> None:
+    async def _to_planner(self, pid: str, text: str) -> None:
         """Keep a note or an answer for the planner, then try to deliver it. It stays in the database until a planner
         has it."""
         with self.conn() as c:
-            self._keep_note(c, pid, text, item)
+            stops.keep(c, pid, PLANNER_NOTE, [pid, text])
             c.commit()
         await self.deliver_planner_notes(pid)
 
     @staticmethod
-    def _keep_note(c, pid: str, text: str, item: str | None) -> None:
+    def _keep_note(c, pid: str, text: str, item: str) -> None:
         """A note about an item with work running waits for it: the planner could not change the item now."""
         if item in stall.running_items(c, pid):
             stops.keep(c, pid, ITEM_NOTE, [pid, text, item])
