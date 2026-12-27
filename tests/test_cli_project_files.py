@@ -14,6 +14,7 @@ from moshpit.workers import claude
 from moshpit.workers.base import Decision, RunSpec, Seat
 from moshpit.workers.claude import ClaudeAdapter, resolve_cli, stage_wrapper
 from tests import fake_model
+from tests.sandbox_seam import without_bash_sandbox
 
 
 def _hook(mark):
@@ -54,18 +55,10 @@ def _loaded(tmp_path, change=None):
         p.write_text(text(marks[name]))
     (work / "sub" / "plain.txt").write_text("plain")
 
-    def start(options):
-        """The run has no Bash tool, so its CLI sandbox goes off: the test then needs no bubblewrap and no socat on the
-        machine (conftest `_sandbox_tools`: tests do not depend on them) and the CLI starts on every machine. moshpit
-        starts its real runs with the sandbox on and fails closed without the tools; `sandbox_settings` has tests of its
-        own. Which files the CLI loads does not depend on the sandbox."""
-        options = dataclasses.replace(options, sandbox={**options.sandbox, "enabled": False})
-        return ClaudeSDKClient(change(options) if change else options)
-
     async def go(url, short):
         env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "fake-key", "TMPDIR": short,
                "CLAUDE_CODE_TMPDIR": short, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
-        adapter = ClaudeAdapter(start)
+        adapter = ClaudeAdapter(lambda options: ClaudeSDKClient(change(options) if change else options))
         handle = await adapter.start(RunSpec(
             run_id="r", agent_id="a", workdir=str(work), system_append="", model="haiku", mode="build", prompt="go",
             allowed_tools=["Read", "Skill", "Task"], seat=Seat("test", str(config)), env=env))
@@ -89,6 +82,9 @@ def _loaded(tmp_path, change=None):
 @pytest.fixture(autouse=True)
 def _real_cli(monkeypatch):
     monkeypatch.setattr(claude, "resolve_cli", resolve_cli)  # the suite points it at a fake path
+    # The fake model calls no Bash tool, so the CLI sandbox goes off: the test then needs no bubblewrap and no socat
+    # on the machine, and which files the CLI loads does not depend on it.
+    without_bash_sandbox(monkeypatch)
 
 
 def test_an_agent_start_loads_no_project_file_by_itself(tmp_path):
