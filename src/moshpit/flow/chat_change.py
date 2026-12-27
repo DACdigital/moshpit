@@ -3,6 +3,8 @@ against the database and makes the card's lines from its own data, so a card can
 there. The same check is meant to run again when a person accepts. No caller yet."""
 
 import difflib
+import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import NoReturn
@@ -72,6 +74,31 @@ def _cut_note(states: list[str]) -> str:
     return ", ".join(parts)
 
 
+def _refusal(ms: list[dict]) -> str | None:
+    """Why a plan with these waits and files would be refused, or would never run."""
+    try:
+        plan.check_waits(ms)
+    except GateError as e:
+        return e.message
+    if loop := plan.waits_in_a_loop(ms):
+        return f"{', '.join(sorted(loop))} would wait for each other"
+    return None
+
+
+def _as_plan(conn: sqlite3.Connection, pid: str, road: list[dict], order: dict[str, list[str]],
+             cut: set[str], changed: set[str]) -> list[dict]:
+    """The roadmap with its items where `order` puts them, shaped as a plan. A changed item has no tasks here: the
+    planner writes them anew."""
+    after = {i["id"]: i["after"] for m in road for i in m["items"]}
+    tasks: dict[str, list[dict]] = {}
+    for t in conn.execute("SELECT item_id, title, owns FROM task WHERE project_id = ? AND status != 'cancelled'"
+                          " ORDER BY rowid", (pid,)):
+        tasks.setdefault(t["item_id"], []).append({"title": t["title"], "owns": json.loads(t["owns"] or "[]")})
+    return [{"id": m["id"], "after": m["after"],
+             "items": [{"id": i, "after": [x for x in after[i] if x not in cut],
+                        "tasks": [] if i in changed else tasks.get(i, [])} for i in order[m["id"]]]} for m in road]
+
+
 def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
     """The card's lines by milestone, what stays untouched, and the work that goes on."""
     road = plan.get_roadmap(conn, pid)["milestones"]
@@ -84,6 +111,7 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
     named: set[str] = set()
     cut: set[str] = set()
     changed: set[str] = set()
+    moves: list[tuple[dict, str, str, int]] = []  # line, item, its milestone and place before
 
     def open_milestone(mid: str) -> str:
         if mid not in order:
@@ -133,17 +161,34 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
             if mid == old and c["place"] == now:
                 _bad(f"moved: {iid} is at place {now} already")
             order[mid].insert(c["place"] - 1, iid)
-            note = (f"from place {was} to place {c['place']}" if mid == old
-                    else f"from {old} to {mid}, place {c['place']}")
+            note = ""  # written below: a later move may shift this one
         lines[mid].append({"kind": kind, "item": iid, "title": item["title"], "note": note})
+        if kind == "moved":
+            moves.append((lines[mid][-1], iid, old, was))
 
     for m in road:
-        for waiter, after in [(m["id"], m["after"]), *((i["id"], i["after"]) for i in m["items"])]:
-            if waiter not in cut | changed and (gone := [x for x in after if x in cut]):
-                _bad(f"{waiter} waits for {', '.join(gone)}: cut or change it too")
+        if gone := [x for x in m["after"] if x in cut]:
+            _bad(f"milestone {m['id']} waits for {', '.join(gone)}, and a card cannot change that: keep "
+                 f"{', '.join(gone)}")
+        for i in m["items"]:
+            if i["id"] not in cut | changed and (gone := [x for x in i["after"] if x in cut]):
+                _bad(f"{i['id']} waits for {', '.join(gone)}: cut or change it too")
     total = len(items) - len(cut) + sum(c["kind"] == "new" for c in changes)
     if changes and not 1 <= total <= plan.MAX_ITEMS:
         _bad(f"the roadmap keeps 1 to {plan.MAX_ITEMS} items")
+
+    if moves:
+        start = {m["id"]: [i["id"] for i in m["items"]] for m in road}
+        if order == {mid: [i for i in ids if i not in cut] for mid, ids in start.items()}:
+            _bad("moved: the moves leave every item where it is")
+        for line, iid, old, was in moves:
+            mid = next(m for m, ids in order.items() if iid in ids)
+            place = order[mid].index(iid) + 1
+            line["note"] = (f"from {old} to {mid}, place {place}" if mid != old else
+                            f"from place {was} to place {place}" if place != was else f"place {place}")
+        refusal = _refusal(_as_plan(conn, pid, road, order, cut, changed))
+        if refusal and not _refusal(_as_plan(conn, pid, road, start, set(), changed)):
+            _bad(f"after these moves: {refusal}")
 
     rank = {"new": 0, "changed": 1, "moved": 2, "cut": 3}
     shown = [{"id": mid, "name": names[mid], "lines": sorted(ls, key=lambda ln: rank[ln["kind"]])}
@@ -152,6 +197,16 @@ def _roadmap(conn: sqlite3.Connection, pid: str, changes: list[dict]) -> dict:
     running = [t["id"] for _, item in items.values() for t in item["tasks"] if t["status"] in RUNNING]
     return {"milestones": shown, "running": running,
             "untouched": {"milestones": len(road) - len(touched), "items": len(items) - len(named)}}
+
+
+def _line_diff(was: str, new: str) -> list[dict]:
+    """The lines that go and come. Whole lines only: a comparison of characters takes minutes on a long list."""
+    a, b = ([ln.rstrip() for ln in t.splitlines() if ln.strip()] for t in (was, new))
+    out: list[dict] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes():
+        if tag != "equal":
+            out += [{"kind": "out", "text": ln} for ln in a[i1:i2]] + [{"kind": "new", "text": ln} for ln in b[j1:j2]]
+    return out
 
 
 def _brief(project: dict, brief: dict) -> list[dict]:
@@ -168,8 +223,12 @@ def _brief(project: dict, brief: dict) -> list[dict]:
         except (OSError, ReadError):
             raise GateError(422, "DISCOVERY_FILE_UNREADABLE", f"{doc}.md cannot be read") from None
         new = "\n".join(scrub_paths(text.strip()).splitlines())
-        diff = difflib.ndiff(*([ln.strip() for ln in t.splitlines() if ln.strip()] for t in (was, new)))
-        lines = [{"kind": "new" if d[0] == "+" else "out", "text": d[2:]} for d in diff if d[0] in "+-"]
+        headings = {title for title, _ in discovery.DOCS[doc].values()}
+        for ln in new.splitlines():  # read_sections would take the rest as that section's text
+            m = re.match(r"^## (.+?)\s*$", ln)
+            if m and m.group(1) in headings:
+                _bad(f"{section}: the text must not hold the line '## {m.group(1)}', the heading of a section")
+        lines = _line_diff(was, new)
         if not lines:
             _bad(f"{section}: the text does not change")
         out.append({"section": section, "title": discovery.DOCS[doc][section][0], "was": was, "text": new,

@@ -237,13 +237,24 @@ def test_a_move_that_leaves_shared_files_without_an_order_is_refused(conn, card)
     conn.commit()
     e = refused(card, moved("R-9", 1, milestone="M2"))
     assert e.code == "BAD_CHANGE" and "R-6-0.py" in e.message
-    assert card(moved("R-9", 1, milestone="M2"), changed("R-9"))["changes"]  # the planner writes R-9 anew
+    assert card(moved("R-9", 1, milestone="M2"), changed("R-6"))["changes"]  # the planner writes R-6 anew
 
 
 def test_files_that_were_shared_without_an_order_before_do_not_block_a_move(conn, card):
     conn.execute("UPDATE task SET owns = '[\"R-6-0.py\"]' WHERE item_id = 'R-9'")
     conn.commit()
     assert card(moved())["changes"]
+
+
+def test_a_cancelled_task_shares_no_files(conn, card):
+    conn.execute("UPDATE task SET owns = '[\"R-6-0.py\"]', status = 'cancelled' WHERE item_id = 'R-9'")
+    _after(conn, "milestone", "M3", "R-6")
+    assert card(moved("R-9", 1, milestone="M2"))["changes"]
+
+
+def test_a_cut_item_that_a_changed_one_names_does_not_stop_a_move(conn, card):
+    _after(conn, "roadmap_item", "R-9", "R-8")
+    assert card(cut("R-8"), changed("R-9"), moved("R-2", 1))["changes"]
 
 
 def test_two_moves_are_shown_as_the_places_they_end_at(card):
@@ -254,6 +265,7 @@ def test_two_moves_are_shown_as_the_places_they_end_at(card):
 
 def test_moves_that_end_where_they_began_are_refused(card):
     assert refused(card, moved("R-8", 1), moved("R-6", 1), moved("R-7", 2)).code == "BAD_CHANGE"
+    assert refused(card, cut("R-6"), moved("R-8", 1), moved("R-7", 1)).code == "BAD_CHANGE"
 
 
 @pytest.mark.parametrize("text", ["A list can be shared.\n## Out of scope\nPrinting is out.",
@@ -261,6 +273,10 @@ def test_moves_that_end_where_they_began_are_refused(card):
 def test_a_brief_text_with_the_heading_of_a_section_is_refused(card, text):
     e = refused(card, brief={"scope": text})
     assert e.code == "BAD_CHANGE" and "heading" in e.message
+
+
+def test_spaces_at_the_end_of_a_line_are_no_change(card):
+    assert refused(card, brief={"scope": SCOPE.replace("\n", "  \n")}).code == "BAD_CHANGE"
 
 
 def test_another_heading_in_a_brief_text_is_fine(card):

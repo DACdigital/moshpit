@@ -157,12 +157,23 @@ def _check(plan: dict, roles: dict[str, str]) -> None:
                 t["owns"] = tasks.clean_owns(owns)  # the one cleaning rule of the task API: two spellings of a path are one path
     if not n_items or n_items > MAX_ITEMS:
         raise GateError(422, "BAD_PLAN", f"the plan needs 1 to {MAX_ITEMS} items")
+    check_waits(ms)
+
+
+def check_waits(ms: list[dict]) -> None:
+    """What waits for what, and which files two tasks share, in milestones shaped as a plan."""
+    items = {str(it.get("id")) for m in ms for it in m.get("items") or []}
     for m in ms:
         own = {str(it.get("id")) for it in m.get("items") or []}
-        _check_after(m.get("after"), seen_i, own, f"milestone {m['id']}")
+        _check_after(m.get("after"), items, own, f"milestone {m['id']}")
         for it in m.get("items") or []:
-            _check_after(it.get("after"), seen_i, {str(it["id"])}, f"item {it['id']}")
+            _check_after(it.get("after"), items, {str(it["id"])}, f"item {it['id']}")
     _check_owners(ms)
+
+
+def waits_in_a_loop(ms: list[dict]) -> set[str]:
+    """Items that wait for themselves through other items: none of them would ever start."""
+    return {iid for iid, seen in _waits_for(ms).items() if iid in seen}
 
 
 def _norm(path: str) -> str:
