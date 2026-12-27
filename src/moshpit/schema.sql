@@ -652,7 +652,10 @@ CREATE TABLE IF NOT EXISTS chat_message (
   text TEXT NOT NULL,
   created_at TEXT NOT NULL,
   reply_to TEXT REFERENCES chat_message(id),
-  state TEXT CHECK (state IN ('saved','with_lead','answered'))
+  state TEXT CHECK (state IN ('saved','with_lead','answered')),
+  run_id TEXT,  -- the lead run that has it (schema 44)
+  asks INTEGER NOT NULL DEFAULT 0,  -- turns of that run that ended with it and no answer
+  numbers TEXT  -- under an answer of the lead: the state moshpit counted then, as JSON
 );
 CREATE INDEX IF NOT EXISTS chat_message_project ON chat_message (project_id);
 
@@ -662,7 +665,7 @@ CREATE TABLE IF NOT EXISTS server_gap (
   ended TEXT NOT NULL
 );
 
--- The person's feedback notes (schema 44). Deleting keeps the row; taken_* say which planner start got the words.
+-- The person's feedback notes (schema 46). Deleting keeps the row; taken_* say which planner start got the words.
 CREATE TABLE IF NOT EXISTS feedback_note (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES project(id),
