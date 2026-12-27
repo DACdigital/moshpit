@@ -497,3 +497,38 @@ def test_a_test_that_fails_for_its_own_reason_does_not_say_to_rebase(build_api):
         f.wait_task(tid, "stuck")
         card = f.get("/next").json()["action"]
         assert card["kind"] == "stuck" and "rebase" not in card["detail"]
+
+
+def _program_here(tmp_path, monkeypatch, name="fake-npm"):
+    """A program on moshpit's PATH that is a link to a file the sandbox does not show."""
+    import os
+    (tmp_path / "apps").mkdir()
+    cli = tmp_path / "apps" / "cli"
+    cli.write_text("#!/bin/sh\n")
+    cli.chmod(0o755)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / name).symlink_to(cli)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+
+
+def test_a_program_the_sandbox_cannot_see_is_named_on_the_stuck_task(build_api, tmp_path, monkeypatch):
+    _program_here(tmp_path, monkeypatch)
+    detail = _stuck_with(build_api, "fake-npm test")
+    assert "fake-npm cannot start in the sandbox" in detail and "merge main" not in detail
+
+
+@pytest.mark.parametrize(("line", "results", "said"), [
+    ("fake-npm test", _run127("sh: 1: fake-npm: not found"), True),
+    ("fake-npm test", [{"outcome": "fail", "exit_code": 1, "log_tail": "bwrap: execvp fake-npm: No such file or directory"}], True),
+    ("other test", _run127("sh: 1: other: not found"), False),  # not on this computer either
+    ("fake-npm test", _run127("sh: 1: fake-npm: not found") + [{"outcome": "fail", "exit_code": 1, "log_tail": "boom"}], False),
+    ("fake-npm test", [{"outcome": "pass", "exit_code": 0, "log_tail": ""}], False),
+    ("fake-npm test", [{"outcome": "fail", "exit_code": 2, "log_tail": "sh: 1: fake-npm: not found"}], False),
+    ("bin/fake-npm", _run127("sh: 1: bin/fake-npm: not found"), False),  # a file of the branch, not a program
+])
+def test_cannot_start_is_said_only_for_a_program_this_computer_has(tmp_path, monkeypatch, line, results, said):
+    from moshpit.flow import buildstart
+    _program_here(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    got = buildstart.cannot_start(results, shell(line), tmp_path / "wt")
+    assert got == (f"{line.split()[0]} cannot start in the sandbox" if said else None)
