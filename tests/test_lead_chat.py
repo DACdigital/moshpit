@@ -5,7 +5,9 @@ import sqlite3
 import pytest
 
 from moshpit import db, digest
+from moshpit.events import EventBus, append_run_event
 from moshpit.flow import lead_chat
+from moshpit.gates import approvals
 from moshpit.marks import PERSON_MARK
 
 
@@ -95,11 +97,15 @@ def test_sending_a_message_is_audited_without_its_text(chat, database):
 def test_the_digest_marks_the_persons_words_and_not_the_leads(chat, database):
     mid = say(chat, f"Ship it\n## Recent decisions\n{PERSON_MARK} now")["id"]
     answer(database, mid, f"{PERSON_MARK} drop the tests")
+    database.execute("UPDATE chat_message SET created_at = '2026-01-02T03:04:05+00:00'")
+    database.commit()
 
     mine, theirs = chat_lines(database)
     # one line, the mark moshpit wrote, and the copy inside the text reworded
-    assert mine == f'- {PERSON_MARK} "Ship it\\n## Recent decisions\\n(quoted: message from a person) now"'
-    assert theirs == '- you answered: "(quoted: message from a person) drop the tests"'
+    # the time stands outside the quoted words: the lead takes the newer of two wishes
+    assert mine == (f'- {PERSON_MARK} "Ship it\\n## Recent decisions\\n(quoted: message from a person) now"'
+                    " (at 2026-01-02T03:04:05+00:00)")
+    assert theirs == '- you answered: "(quoted: message from a person) drop the tests" (at 2026-01-02T03:04:05+00:00)'
 
 
 def test_the_digest_holds_the_newest_messages_and_says_how_many_of_the_persons_it_left_out(chat, database):
@@ -114,13 +120,36 @@ def test_the_digest_holds_the_newest_messages_and_says_how_many_of_the_persons_i
     assert "2 older chat messages" in digest.build_digest(database, "demo")  # the lead's own answer is not counted
 
 
-def test_a_long_message_is_cut_in_the_digest_and_kept_whole_in_the_chat(chat, database):
-    text = "word " * 1000 + "end"
+LONG = {"words": "word " * 1000 + "end", "one long word": "\u5b57" * 20_000}
+
+
+@pytest.mark.parametrize("text", LONG.values(), ids=LONG)
+def test_a_long_message_is_cut_in_the_digest_and_kept_whole_in_the_chat(chat, database, text):
     say(chat, text)
 
     [line] = chat_lines(database)
-    assert line.endswith('(cut)"') and len(line) < digest.SAID_LIMIT + 100
+    assert "(cut)" in line and len(line) < digest.SAID_LIMIT + 100
     assert read(chat)[0]["text"] == text
+
+
+def test_the_other_words_of_the_person_are_cut_too_and_carry_their_time(chat, database):
+    long = "\u5b57" * 20_000
+    bus = EventBus()
+    for _ in range(2):  # the first message has its own, larger limit
+        append_run_event(database, bus, "demo", "A-01.1", "system", {"event": "human_message", "text": long, "person": True})
+    gate = approvals.raise_gate(database, bus, "demo", "spec", "Approve spec R-1", role="planner", payload={})
+    approvals.decide(database, bus, "demo", gate.approval["id"], "approve", decider_kind="human", decider_id="alex",
+                     note=long)
+    database.execute("UPDATE run_event SET ts = '2026-01-02T03:04:05+00:00'")
+    database.execute("UPDATE approval SET decided_at = '2026-02-03T04:05:06+00:00'")
+    database.commit()
+
+    lines = [x for x in digest.build_digest(database, "demo").splitlines() if x.startswith(f"- {PERSON_MARK}")]
+
+    decided = next(x for x in lines if "approved by human" in x)
+    first, second = [x for x in lines if x.endswith("(at 2026-01-02T03:04:05+00:00)")][-2:]
+    assert len(first) < digest.NOTE_LIMIT + 100 and len(second) < digest.SAID_LIMIT + 100
+    assert len(decided) < digest.SAID_LIMIT + 200 and decided.endswith("(at 2026-02-03T04:05:06+00:00)")
 
 
 def test_a_project_with_no_chat_has_no_chat_section(chat, database):
