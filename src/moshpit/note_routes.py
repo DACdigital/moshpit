@@ -1,6 +1,7 @@
 """GET /v1/notes and POST /v1/projects/{pid}/notes."""
 
 import sqlite3
+from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -25,7 +26,7 @@ class NewNote(BaseModel):
         return v.strip()
 
 
-def _conn(request: Request):
+def _conn(request: Request) -> Iterator[sqlite3.Connection]:
     c = db.connect(request.app.state.db_path)
     try:
         yield c
