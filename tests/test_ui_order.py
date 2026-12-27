@@ -6,20 +6,21 @@ from pathlib import Path
 
 import pytest
 
-from moshpit import db
-from moshpit.flow import order_move
-from tests.test_task_order_move import planned, tid, titles  # noqa: F401  (planned is a fixture)
-from tests.test_ui_next_actor import browser  # noqa: F401  (the browser fixture)
-from tests.ui_server import serve
-
 DIST = Path(__file__).resolve().parents[1] / "ui" / "dist"
+# Before the imports: with no built UI the whole file skips, on a source that does not have these pages too.
+if not (DIST / "index.html").exists():
+    pytest.skip("ui/dist is not built (cd ui && npm run build)", allow_module_level=True)
+
+from moshpit import db  # noqa: E402
+from moshpit.flow import order_move  # noqa: E402
+from tests.test_task_order_move import planned, tid, titles  # noqa: E402,F401  (planned is a fixture)
+from tests.test_ui_next_actor import browser  # noqa: E402,F401  (the browser fixture)
+from tests.ui_server import serve  # noqa: E402
 
 
 @pytest.fixture
 def site(planned):  # noqa: F811
     """(flow, db path, open(width) -> the order page)."""
-    if not (DIST / "index.html").exists():
-        pytest.skip("ui/dist is not built (cd ui && npm run build)")
     from moshpit.api import create_app
 
     with planned.c.app.state.flow.conn() as c:
