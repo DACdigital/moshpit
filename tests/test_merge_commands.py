@@ -471,8 +471,9 @@ def test_the_home_card_says_what_acceptance_waits_for(conn, repo):
 
 @pytest.mark.parametrize("action", ["auto merge request waits", "auto merge request failed"])  # the second: older rows
 def test_a_task_that_waits_for_a_command_is_found_by_its_row(conn, action):
-    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, role_id, status, created_by, created_at)"
-                 " VALUES ('demo', 'T-1', 'u1', 'build', 'Feature', 'backend-dev', 'review', 'po', 'now')")
+    conn.execute("INSERT INTO task (project_id, id, uid, phase_id, title, role_id, status, branch, created_by,"
+                 " created_at) VALUES ('demo', 'T-1', 'u1', 'build', 'Feature', 'backend-dev', 'review', 'task/T-1',"
+                 " 'po', 'now')")
     audit.record(conn, "demo", action, "task", "T-1", {"code": "NO_ACCEPTANCE_COMMAND"}, actor_type="moshpit")
     assert acceptance.waiting_tasks(conn, "demo") == ["T-1"]
 
