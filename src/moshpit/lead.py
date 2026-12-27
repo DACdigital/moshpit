@@ -49,19 +49,32 @@ STILL_OPEN = "Still open, you have not decided it. "
 
 SILENT_GAVE_UP = ("The lead stopped: it showed no sign of life again and again, so moshpit did not start it again. "
                   "Press Start the lead on the project page.")
+CRASHED_GAVE_UP = ("The lead stopped: its run failed again and again, so moshpit did not start it again. "
+                   "Press Start the lead on the project page.")
 
 
-def silent_give_up_line(conn: sqlite3.Connection, project_id: str) -> str | None:
-    """What to tell the person while moshpit has given up on a silent lead and no lead run came after, else None."""
+def silent_give_up_line(conn: sqlite3.Connection, project_id: str, mgr: RunManager | None = None) -> str | None:
+    """`give_up_line` for a silent lead only: nothing starts such a lead again but a person."""
+    line = give_up_line(conn, project_id, mgr)
+    return line if line == SILENT_GAVE_UP else None
+
+
+def give_up_line(conn: sqlite3.Connection, project_id: str, mgr: RunManager | None = None) -> str | None:
+    """What to tell the person while moshpit has given up restarting the lead and no lead run came after, else None.
+    With `mgr`, a lead start that still waits ends the give-up too."""
+    if mgr is not None and mgr.lead_coming(project_id):
+        return None
     r = conn.execute("SELECT object_id, detail FROM audit_event WHERE project_id = ? AND action = 'gave up restarting lead'"
                      " ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
-    if not r or json.loads(r["detail"]).get("reason") != "silent":
+    if not r:
         return None
     later = conn.execute("SELECT 1 FROM run r JOIN agent a ON a.project_id = r.project_id AND a.id = r.agent_id"
                          " JOIN project p ON p.id = r.project_id WHERE r.project_id = ? AND a.role_id = p.lead_role"
                          " AND r.rowid > (SELECT rowid FROM run WHERE project_id = r.project_id AND id = ?)",
                          (project_id, r["object_id"])).fetchone()
-    return None if later else SILENT_GAVE_UP
+    if later:
+        return None
+    return SILENT_GAVE_UP if json.loads(r["detail"]).get("reason") == "silent" else CRASHED_GAVE_UP
 
 
 class LeadAgent:
@@ -186,6 +199,18 @@ class LeadAgent:
             self.escalate_run_ended(project_id, dropped=True)  # no lead will come: the person has its questions
             return None
 
+    def _held_by_silence(self, project_id: str) -> bool:
+        """With no live lead: moshpit gave up on a silent one, so only a person's act starts the next. The questions go
+        to the person now, as after any give-up; other approvals stay the lead's until the answer timeout."""
+        conn = db.connect(self.db_path)
+        try:
+            held = not stops.asked() and silent_give_up_line(conn, project_id, self.get_mgr()) is not None
+        finally:
+            conn.close()
+        if held:
+            self.escalate_run_ended(project_id, dropped=True)
+        return held
+
     # approvals -------------------------------------------------------------------------------
 
     async def start(self) -> None:
@@ -227,7 +252,7 @@ class LeadAgent:
         """An approval now waits for the lead. Message the running lead, or start one (its digest lists it)."""
         mgr = self.get_mgr()
         if not mgr.lead_runs(project_id):
-            if not self.auto_start:
+            if not self.auto_start or self._held_by_silence(project_id):
                 return
             await self._ensure_unasked(project_id)
             return
@@ -250,7 +275,7 @@ class LeadAgent:
             runs = mgr.lead_runs(project_id)
             if not runs:  # the lead ended: a fresh one gets the digest, which lists what is open
                 self._pending[project_id].clear()
-                if self.auto_start:
+                if self.auto_start and not self._held_by_silence(project_id):
                     await self._ensure_unasked(project_id)
                 return
             text = "\n\n".join(self._pending[project_id])

@@ -267,6 +267,7 @@ time { text-transform: none; }  /* "19 Dec 22:41", also inside the uppercase hea
 .msg > div { min-width: 0; }
 .msg .who .when { font-weight: 400; white-space: nowrap; overflow-wrap: normal; }
 .msg .who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; overflow-wrap: anywhere; margin-bottom: 4px; font: 700 12px/1.1 var(--cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
+.rlb .band { color: inherit; }  /* every host surface sets its own text colour: the band takes the row colour, ink on the light passes and light on the dark panels */
 .msg.me .who { justify-content: flex-end; }
 .delivery { margin-top: 4px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; text-align: right; }
 .delivery .muted, .delivery .lost { font-size: 13px; }
@@ -414,7 +415,7 @@ pre.diff .del { color: var(--danger); }
   .side-scrim { display: block; position: fixed; inset: 0; z-index: 90; background: rgba(5,4,8,.6); }
   .main { min-width: 0; }
 
-  .top { position: static; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
+  .top { position: relative; flex-wrap: wrap; gap: 8px; padding: 10px 14px; }  /* relative keeps the ::after seam attached */
   .top > .chip { flex-shrink: 0; min-width: 0; max-width: 100%; }
   .top .ttl { order: 1; flex: 1 1 calc(100% - 60px); min-width: 0; font-size: 22px; max-width: none; }
   .top .menu-btn { order: 0; }
@@ -514,3 +515,4 @@ details.scn summary { cursor: pointer; min-height: 44px; display: flex; align-it
 .timeview { display: grid; gap: 18px; }
 .timeview td.num { white-space: nowrap; }
 .timeview table.t td.inner { padding-left: 24px; }
+.timeview table.t[aria-label^="By "] { display: table; }  /* short enough for a phone; as blocks their rows end at different widths */

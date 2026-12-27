@@ -295,16 +295,11 @@ def require_checkout(repo: str, main: str) -> None:
                             f"`git {what} --abort`")
 
 
-def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str, auto_review: bool) -> dict:
-    """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
-    pid, repo, tid = project["id"], project["repo_path"], task["id"]
-    if task["status"] != "review":
-        raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {task['status']}, not in review")
-    latest = conn.execute("SELECT id, status FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
-                          " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
-    if not latest or latest["status"] != "approved":
-        raise GateError(409, "GATE_REQUIRED", f"task {tid} needs an approved merge gate")
-    approval = approvals.get(conn, pid, latest["id"])
+def approved_to_merge(conn, project: dict, task: dict, approval: dict, *, actor_type: str, actor_id: str,
+                      auto_review: bool) -> tuple[str, bool]:
+    """The rules of a merge that hold for both ways of merging: (the commit to merge, the project keeps merged branches).
+    Call it in a DB write transaction and under REPO_LOCK."""
+    repo, tid = project["repo_path"], task["id"]
     main = project["main_branch"]
     require_checkout(repo, main)
     # Read the opt-out from main BEFORE the merge, so a task cannot switch it on for itself (review of #17).
@@ -312,13 +307,34 @@ def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_
         keep = keep_branches(conn, project, actor_type, actor_id)
     except Exception:
         keep = False
-    require_review(conn, pid, tid, auto_review=auto_review)
+    require_review(conn, project["id"], tid, auto_review=auto_review)
     sha = _approved_commit(repo, main, task, approval, project["worktree_dir"])
     _require_checks(conn, project, task, sha)
     changed = acceptance.tests_changed(conn, project, task, approval["payload"].get("tests_with"))
     if changed:
         raise GateError(409, "TESTS_CHANGED", f"task {tid}: {changed}. Nothing was merged; ask for the merge again "
                         "after their review")
+    return sha, keep
+
+
+def approved_gate(conn, pid: str, tid: str) -> dict:
+    """The task's latest merge gate, which must be approved."""
+    latest = conn.execute("SELECT id, status FROM approval WHERE project_id = ? AND task_id = ? AND gate = 'merge'"
+                          " ORDER BY rowid DESC LIMIT 1", (pid, tid)).fetchone()
+    if not latest or latest["status"] != "approved":
+        raise GateError(409, "GATE_REQUIRED", f"task {tid} needs an approved merge gate")
+    return approvals.get(conn, pid, latest["id"])
+
+
+def _merge_task(conn, bus, project: dict, task: dict, *, actor_type: str, actor_id: str, auto_review: bool) -> dict:
+    """The part under both locks: checks, git merge, the DB write, the worktree. Ends with a commit."""
+    pid, repo, tid = project["id"], project["repo_path"], task["id"]
+    if task["status"] != "review":
+        raise GateError(409, "NOT_IN_REVIEW", f"task {tid} is {task['status']}, not in review")
+    approval = approved_gate(conn, pid, tid)
+    main = project["main_branch"]
+    sha, keep = approved_to_merge(conn, project, task, approval, actor_type=actor_type, actor_id=actor_id,
+                                  auto_review=auto_review)
     seen = merge_guard.check(repo, branch_sha(repo, main), sha, project["worktree_dir"], tid)
     if seen.conflict:  # never started, so there is nothing to undo
         _stuck(conn, bus, pid, tid, seen.files, seen.reason)
