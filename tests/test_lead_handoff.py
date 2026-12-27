@@ -1099,7 +1099,9 @@ def test_a_message_during_the_overlap_does_not_start_a_second_switch(env, monkey
         gate.set()
         await task
         await env.settle()
-        await env.until(lambda: env.mgr.lead_runs("demo") == [("demo", "A-01.2")])
+        await env.until(lambda: env.mgr.lead_runs("demo") == [("demo", "A-01.2")]
+                        and env.run("A-01.1")["status"] != "running")
+        await env.settle()  # a second switch would have started its client by now
         seen["live"] = env.mgr.lead_runs("demo")
         seen["clients"] = len(env.sdk.clients)
         await env.mgr.stop_all()
@@ -1191,7 +1193,9 @@ def test_a_stop_during_the_overlap_stops_the_new_lead_too(env, monkeypatch):
         gate.set()
         await task
         await env.settle()
-        await env.until(lambda: env.mgr.lead_runs("demo") == [])
+        await env.until(lambda: env.run("A-01.1")["status"] != "running"
+                        and env.run("A-01.2")["status"] != "running" and env.mgr.lead_runs("demo") == [])
+        await env.settle()
         seen["live"] = env.mgr.lead_runs("demo")
         seen["clients"] = len(env.sdk.clients)
 
@@ -1211,7 +1215,9 @@ def test_a_kill_all_during_the_overlap_stops_the_new_lead_too(env, monkeypatch):
         gate.set()
         await task
         await env.settle()
-        await env.until(lambda: env.mgr.lead_runs("demo") == [])
+        await env.until(lambda: env.run("A-01.1")["status"] != "running"
+                        and env.run("A-01.2")["status"] != "running" and env.mgr.lead_runs("demo") == [])
+        await env.settle()
         seen["live"] = env.mgr.lead_runs("demo")
 
     asyncio.run(go())
@@ -1282,6 +1288,7 @@ def test_a_new_lead_that_crashes_while_the_old_one_is_live_keeps_the_old_lead(en
         await env.settle()
         await env.until(lambda: env.mgr.lead_runs("demo") == [("demo", "A-01.1")]
                         and env.run("A-01.2")["status"] != "running")
+        await env.settle()  # a wrong replacement would have started by now
         seen["live"] = env.mgr.lead_runs("demo")
         seen["clients"] = len(env.sdk.clients)
         seen["agent"] = env.q("SELECT status FROM agent WHERE project_id = 'demo' AND id = 'A-01'")[0]["status"]
@@ -1532,7 +1539,9 @@ def test_a_new_lead_that_crashes_while_the_old_one_stops_calls_the_exit_hook_onc
         await t
         await env.until(lambda: env.mgr.lead_runs("demo") not in ([], [("demo", "A-01.1")]))
         await env.settle()
-        await env.until(lambda: env.q("SELECT 1 FROM audit_event WHERE action = 'restarted lead'"))
+        await env.until(lambda: env.q("SELECT 1 FROM audit_event WHERE action = 'restarted lead'")
+                        and env.run("A-01.1")["status"] != "running")
+        await env.settle()  # the old run's end has had its chance to call the hook again
         seen["calls"] = calls
         seen["restarts"] = len(lead._restarts["demo"])
         await env.mgr.stop_all()
@@ -1703,8 +1712,8 @@ def test_message_ids_are_unique_per_lead_agent_across_a_take_back(env):
 
         await env.mgr.handoff_now("demo", "A-01.1", lambda: "note", on_switch)
         await env.settle()
-        await env.until(lambda: len(env.q("SELECT payload FROM run_event WHERE kind = 'system'"
-                                           " AND payload LIKE '%message_queued%'")) >= 2)
+        # both messages are queued inside on_switch already: wait for the take-back to send them on
+        await env.until(lambda: not env.mgr.outbox("demo", "A-01.1"))
         rows = env.q("SELECT payload FROM run_event WHERE kind = 'system' AND payload LIKE '%message_queued%'")
         seen["ids"] = [json.loads(r["payload"])["id"] for r in rows]
         await env.mgr.stop_all()
@@ -2717,6 +2726,7 @@ def test_a_stop_after_the_fresh_run_is_live_and_then_its_stream_raises_stays_int
         await merged(lead, 3)
         await env.settle()
         await env.until(lambda: env.run("A-01.2")["status"] != "running")
+        await env.settle()  # a hook task made by the run's end would have run by now
         seen["fresh"], seen["agent"] = env.run("A-01.2"), env.agent("A-01")
         await env.mgr.stop_all()
 
