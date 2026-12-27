@@ -1751,6 +1751,8 @@ class RunManager:
                 if getattr(e, "code", None) == stops.STOPPED:  # cut off by a stop: as one still queued, not a failure
                     self._set_agent(nxt.project_id, nxt.agent_id, status="paused", step=None)
                     self._ready_again(nxt)
+                    if nxt.lead:
+                        self._chat_given_back(nxt.project_id, nxt.run_id)
                     continue
                 if getattr(e, "code", None) == stops.HELD:  # held since: it waits again
                     self.queue.append(nxt)
@@ -2060,6 +2062,7 @@ class RunManager:
             stuck = None if self._overlaps(e) else self._stick_task(c, e.project_id, e.task_id, e.agent_id, message)
             c.commit()
         if e.lead:
+            self._chat_given_back(e.project_id, e.run_id)
             self._lead_gone(e.project_id)
         self._publish_task(e.project_id, stuck)
         self._tell_lead_stuck(e.project_id, stuck, message)
@@ -2879,10 +2882,7 @@ class RunManager:
                 except Exception:  # noqa: BLE001
                     log.exception("moshpit: the push hook for run %s failed", live.run_id)
             if live.lead and not live.shadow and self.flow:
-                try:
-                    self.flow.on_lead_run_ended(live.project_id, live.run_id)
-                except Exception:  # noqa: BLE001
-                    log.exception("moshpit: the chat hook for lead run %s failed", live.run_id)
+                self._chat_given_back(live.project_id, live.run_id)
             on_end = getattr(self.flow, "on_run_end", None)  # a start refused as busy may go now
             if on_end:
                 try:
@@ -3029,6 +3029,15 @@ class RunManager:
                                                    "messages": [{"id": m["id"], "text": m["text"]} for m in left]})
             self._restarting.pop("lead-exit:" + run_id, None)
             self._lead_gone(live.project_id)
+
+    def _chat_given_back(self, pid: str, run_id: str) -> None:
+        """A lead run ended, or left the queue without running: its unanswered chat messages are with nobody now."""
+        if not self.flow:
+            return
+        try:
+            self.flow.on_lead_run_ended(pid, run_id)
+        except Exception:  # noqa: BLE001
+            log.exception("moshpit: the chat hook for lead run %s failed", run_id)
 
     def _lead_gone(self, pid: str, *, stopped: bool = False, dropped: bool = False) -> None:
         """Tell the hook that the project has no lead, live or queued, after a lead run ended or was dropped from
@@ -3440,6 +3449,7 @@ class RunManager:
                     self._ready_again(q)
                     self._no_review(q)
                     if q.lead:
+                        self._chat_given_back(pid, run_id)
                         self._lead_gone(pid, stopped=True, dropped=True)
                 return
             if e := next((e for e in self._starting.values() if (e.project_id, e.run_id) == (pid, run_id)), None):
@@ -3542,6 +3552,8 @@ class RunManager:
         self.queue.clear()
         for e in queued:
             self._set_agent(e.project_id, e.agent_id, status="paused", step=None)
+            if e.lead:
+                self._chat_given_back(e.project_id, e.run_id)
         for pid in {e.project_id for e in queued if e.lead}:  # a live lead's own end says it for its project
             self._lead_gone(pid, stopped=True, dropped=True)
         stopped = []
