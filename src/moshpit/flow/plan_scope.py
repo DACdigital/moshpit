@@ -32,12 +32,13 @@ def _current(conn: sqlite3.Connection, pid: str, item_done: Callable[[sqlite3.Co
         items = []
         for it in conn.execute("SELECT * FROM roadmap_item WHERE project_id = ? AND milestone_id = ? ORDER BY position",
                                (pid, m["id"])).fetchall():
-            rows = conn.execute("SELECT title, owns, status FROM task WHERE project_id = ? AND item_id = ? ORDER BY rowid",
+            rows = conn.execute("SELECT title, owns, status, covers FROM task WHERE project_id = ? AND item_id = ? ORDER BY rowid",
                                 (pid, it["id"])).fetchall()
-            ts = [{"title": t["title"], "owns": json.loads(t["owns"] or "[]"), "status": t["status"]} for t in rows]
+            ts = [{"title": t["title"], "owns": json.loads(t["owns"] or "[]"), "status": t["status"],
+                   "covers": json.loads(t["covers"] or "[]")} for t in rows]
             items.append({"id": it["id"], "title": it["title"], "spec": specs.get(it["id"]),
                           "after": json.loads(it["after_items"] or "[]"), "human_done": bool(it["human_done"]),
-                          "tasks": ts})
+                          "tasks": ts, "criteria_names": json.loads(it["criteria_names"] or "{}")})
         out.append({"id": m["id"], "name": m["name"], "after": json.loads(m["after_items"] or "[]"), "items": items,
                     "closed": bool(items) and all(item_done(conn, pid, i["id"]) for i in items)})
     return out
