@@ -3063,3 +3063,30 @@ def test_a_message_that_cannot_be_sent_at_the_resume_of_a_cut_turn_scrubs_and_cu
     (err,) = seen["errors"]
     assert err["kind"] == "message_send"
     assert err["message"].startswith("broke at <path>: xx xx") and len(err["message"]) == 300
+
+
+def test_a_message_the_dead_lead_never_saw_counts_as_delivered_by_the_next_one(env, monkeypatch):
+    Crew(env)
+    seen = {}
+
+    async def go():
+        lead = la(env, auto_start=True)
+        lead.restart_base_s = 0.0
+        env.mgr.lead_exit_hook = lead.on_lead_exit
+        await lead.ensure("demo")
+        await env.until(lambda: not env.mgr.live[("demo", "A-01.1")].turn_active)
+        release = hold_handoff_stop(monkeypatch, env)
+        t = asyncio.create_task(env.mgr.handoff_now("demo", "A-01.1", lambda: "note"))
+        await env.until(lambda: ("demo", "A-01.2") in env.mgr.live and env.mgr.live[("demo", "A-01.1")].stopping)
+        await env.mgr.send_message("demo", "A-01.1", "ORPHAN", "r1")
+        await crash_run(env, "A-01.2")
+        await env.until(lambda: ("demo", "A-01.2") not in env.mgr.live)
+        release.set()
+        await t
+        await env.until(lambda: ("demo", "A-01.3") in env.mgr.live)
+        await env.until(lambda: any(e.get("event") == "chat_delivered" for e in env.events("A-01.3", "system")))
+        seen["chat"] = [e["chat"] for e in env.events("A-01.3", "system") if e.get("event") == "chat_delivered"]
+        await env.mgr.stop_all()
+
+    asyncio.run(go())
+    assert seen["chat"] == [["r1"]]
