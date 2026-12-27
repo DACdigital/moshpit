@@ -244,18 +244,19 @@ def merged_with_main(project: dict, task: dict, *, test: list[str] | None, timeo
                 failed = {"ok": False, "reason": "acceptance_fail", "item": acceptance_spec["item"],
                           "scenarios": own["scenarios"], "log_tail": own["log_tail"][-LOG_TAIL:], **extra}
         broken, broken_log = [], ""
-        for spec in (earlier or []) if data_dir else []:
-            for args in (("reset", "-q", "--hard", alone), ("clean", "-qffd"), ("clean", "-qffdx", "--", "tests")):
-                r = git(*args, cwd=wt)
-                if r.returncode != 0:
-                    return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
-            a = acceptance.run(project, spec, wt, data_dir, task_id=task["id"], commit=alone, timeout=timeout)
-            if not a["ok"]:
-                titles = {s["id"]: s.get("title", "") for s in spec["scenarios"]}
-                bad = [s | {"title": titles[s["id"]]} for s in a["scenarios"] if s["outcome"] != "pass"]
-                # every scenario passed and the command failed all the same: no scenario to name, and no pass either
-                broken.append({"item": spec["item"], "scenarios": bad})
-                broken_log += a["log_tail"]
+        if data_dir:
+            for spec in earlier or []:
+                for args in (("reset", "-q", "--hard", alone), ("clean", "-qffd"), ("clean", "-qffdx", "--", "tests")):
+                    r = git(*args, cwd=wt)
+                    if r.returncode != 0:
+                        return {"ok": False, "reason": "error", "log_tail": (r.stdout + r.stderr)[-LOG_TAIL:]}
+                a = acceptance.run(project, spec, wt, data_dir, task_id=task["id"], commit=alone, timeout=timeout)
+                if not a["ok"]:
+                    titles = {s["id"]: s.get("title", "") for s in spec["scenarios"]}
+                    bad = [s | {"title": titles[s["id"]]} for s in a["scenarios"] if s["outcome"] != "pass"]
+                    # every scenario passed and the command failed all the same: no scenario to name, and no pass either
+                    broken.append({"item": spec["item"], "scenarios": bad})
+                    broken_log += a["log_tail"]
         if failed:
             return failed | ({"earlier": broken} if broken else {})
         if broken:
