@@ -30,6 +30,7 @@ def test_the_line_is_on_the_project_page_and_on_the_merge_card(serve, browser, w
         page.goto(f"{url}/#/p/{DEMO_ID}")
         card = page.get_by_role("article", name="Merge: Merge the sum").get_by_role("note").filter(has_text=LINE)
         card.wait_for()  # the home page shows the merge card too, under the project's own line
+        page.wait_for_function("t => [...document.querySelectorAll('[role=note]')].filter(n => n.textContent.includes(t)).length === 2", arg=LINE)
         assert page.get_by_role("note").filter(has_text=SPEC).get_by_role("link").count() == 0
         page.get_by_role("note").filter(has_text=LINE).first.get_by_role("link", name="Add an agent").click()
         page.wait_for_url(f"**/p/{DEMO_ID}/crew")
