@@ -28,7 +28,7 @@ def project(tmp_path):
     finally:
         conn.close()
     with serve(create_app(path, ui_dist=DIST), join_timeout=10) as base:
-        yield f"{base}/p/{DEMO_ID}"
+        yield f"{base}/#/p/{DEMO_ID}"
 
 
 def test_a_person_reads_a_finding_and_drops_it(browser, project):  # noqa: F811
