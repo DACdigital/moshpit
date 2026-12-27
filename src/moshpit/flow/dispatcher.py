@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from moshpit import audit, commands, db, models, seat, stops
-from moshpit.flow import plan
+from moshpit.flow import order, plan
 from moshpit.gates.errors import GateError
 from moshpit.runs.manager import RunError, local_target, resolve_setup
 
@@ -141,7 +141,7 @@ class Dispatcher:
     # rules -------------------------------------------------------------------------------------
 
     def evaluate(self, c, pid: str) -> list[dict]:
-        """Each ready task, oldest first, with the agent it would get or the reason it waits."""
+        """Each ready task, in the one order (flow.order), with the agent it would get or the reason it waits."""
         paused, holds = self._paused(c, pid), self._holds(c, pid)
         mgr = self.flow.get_mgr()
         proj = c.execute("SELECT max_parallel_agents FROM project WHERE id = ?", (pid,)).fetchone()
@@ -157,7 +157,7 @@ class Dispatcher:
         taken: set[str] = set()
         out = []
         for t in [dict(r) for r in c.execute(
-                "SELECT * FROM task WHERE project_id = ? AND status = 'ready' ORDER BY rowid", (pid,))]:
+                f"SELECT * FROM task WHERE project_id = ? AND status = 'ready' ORDER BY {order.TOP_FIRST}", (pid,))]:
             row = {"task_id": t["id"], "item_id": t["item_id"], "role": t["role_id"], "agent_id": None, "reason": None}
             out.append(row)
             if paused:

@@ -20,6 +20,10 @@ LINK = "[x](javascript:window.hacked=1)"
 HOSTILE = f"{IMG} {LINK}"
 
 
+# every link of the page but its own two view tabs: text of a draft must never add one
+DRAFT_LINKS = "main.content a:not(nav.views a)"
+
+
 def item(i, title=None, **kw):
     title = title or f"Item {i}"
     return {"id": i, "title": title, "size": "M", "exit_check": f"{title} works", "after": [], "epics": [], **kw}
@@ -231,7 +235,7 @@ def test_hostile_text_in_every_field_stays_text(app, browser):  # noqa: F811
     page.get_by_role("button", name="List", exact=True).click()
     assert "<script>window.hacked=1</script>" in page.locator(".dg-list").inner_text()
     assert page.evaluate("window.hacked") is None
-    assert page.locator("main.content img, main.content script, main.content a").count() == 0
+    assert page.locator(f"main.content img, main.content script, {DRAFT_LINKS}").count() == 0
     assert page.locator("svg a, svg script, svg foreignObject").count() == 0
     page.close()
 
@@ -251,7 +255,7 @@ def test_an_epics_value_is_never_a_link(app, browser, value):  # noqa: F811
     page.goto(f"{base}/#/p/{DEMO_ID}/roadmap")
     page.locator(".dg-node[data-draft-id='I2']").click()
     assert value in page.locator(".dg-detail").inner_text()
-    assert page.locator("main.content a").count() == 0
+    assert page.locator(DRAFT_LINKS).count() == 0
     assert page.evaluate("window.hacked") is None
     close_page(page)
 
