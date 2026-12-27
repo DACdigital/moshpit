@@ -175,15 +175,35 @@ def test_both_boxes_are_off_the_host_network(start, wt):
 
 # hidden paths ----------------------------------------------------------------------------------------
 
-def test_a_hidden_file_in_a_read_only_tree_is_empty_in_the_box_that_hides_it(start, wt, tmp_path):
+def test_a_hidden_file_in_the_working_folder_cannot_be_read_and_the_rest_can(start, wt):
+    (wt / "secret").write_text("s")
+    start(["sh", "-c", "echo $(cat secret || echo closed) $(cat source.txt) > part; mv part seen; exec sleep 600"],
+          app_hide=[wt / "secret"])
+    until((wt / "seen").exists, "the app to look")
+    assert (wt / "seen").read_text().split() == ["closed", "project"]
+
+
+def test_a_hidden_file_below_a_folder_of_etc_cannot_be_read_in_either_box(start, wt):
+    secret = next(p for p in sorted(Path("/etc").glob("*/*"))
+                  if not p.is_symlink() and not p.parent.is_symlink() and p.is_file() and os.access(p, os.R_OK)
+                  and p.stat().st_size)
+    pair = start(["sh", "-c", 'cat "$0" > /dev/null; echo $? > part; mv part seen; exec sleep 600', str(secret)],
+                 app_hide=[secret], browser_hide=[secret])
+    until((wt / "seen").exists, "the app to look")
+    assert (wt / "seen").read_text().strip() == "1"
+    assert ask(pair, f"len(open({str(secret)!r}, 'rb').read())") == "error PermissionError"
+
+
+@pytest.mark.parametrize("box", ["app", "browser"])
+def test_a_named_tree_that_holds_a_hidden_path_is_refused(wt, tmp_path, box):
     tree = tmp_path / "tree"
     tree.mkdir()
     (tree / "secret").write_text("s")
-    pair = start(["sh", "-c", f"cat {tree / 'secret'} | wc -c > part; mv part seen; exec sleep 600"],
-                 app_ro=[tree], app_hide=[tree / "secret"], browser_ro=[tree])
-    until((wt / "seen").exists, "the app to look")
-    assert (wt / "seen").read_text().strip() == "0"
-    assert ask(pair, f"open({str(tree / 'secret')!r}).read()") == "s"  # the other box did not hide it
+    (tree / "other").write_text("o")
+    with nothing_new_left_open(), pytest.raises(sandbox.BesideError) as e:
+        sandbox.start_beside(SLEEPS, ANSWERS, cwd=wt, kind="mobile",
+                             **{f"{box}_ro": [tree], f"{box}_hide": [tree / "secret"]})
+    assert e.value.reason == sandbox.BIND_REFUSED
 
 
 @pytest.mark.parametrize("box", ["app", "browser"])
@@ -275,23 +295,33 @@ def test_when_close_says_it_ended_nothing_of_the_pair_is_left(start, wt, tmp_pat
             use()
 
 
-def _alive(pid: int) -> bool:
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in ("Z", "X")
-    except OSError:
-        return False
-
-
-def test_close_returns_only_after_the_last_of_many_processes(start, wt):
-    """Enough processes that the kernel needs a while to end them all. The app gives up its output first, so no pipe
-    of the pair shows when they are gone."""
-    pair = start(["sh", "-c", "exec >/dev/null 2>&1; i=0; while [ $i -lt 400 ]; do sleep 600 & i=$((i+1)); done; "
-                              "touch ready; exec sleep 600"])
-    until((wt / "ready").exists, "the processes to start")
-    pids = _working_in(wt.resolve())
-    assert len(pids) > 400
+def test_close_waits_until_the_first_process_is_seen_to_have_ended(start, monkeypatch):
+    """No test can make the kernel slow to end a process, so here the process never seems to end."""
+    pair = start()
+    with monkeypatch.context() as m:
+        m.setattr(sandbox, "_started_at", lambda pid: pair._since)
+        assert pair.close(wait=0.3) is False and not pair.ended
     assert pair.close() is True
-    assert [pid for pid in reversed(pids) if _alive(pid)] == []
+
+
+def test_close_signals_no_group_of_a_launcher_that_was_reaped(start, monkeypatch):
+    """Its number may belong to another process by then."""
+    pair = start(browser=["true"])
+    until(lambda: pair._proc.returncode is not None, "the launcher to be reaped")
+    signalled = []
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: signalled.append(pid))
+    assert pair.close() is True
+    assert signalled == []
+
+
+def test_a_reply_taken_back_by_the_box_does_not_hold_the_read_past_its_limit(start, monkeypatch):
+    """The box can read its own reply away between "something is there" and the read. Stood in for here: "there"
+    once, with nothing in the pipe, and a line only well after the limit."""
+    pair = start(browser=["sh", "-c", "sleep 5; echo late; exec sleep 600"])
+    real, answers = pair._ready, iter([True])
+    monkeypatch.setattr(pair, "_ready", lambda *a: next(answers, None) or real(*a))
+    with pytest.raises(sandbox.BesideError, match="no reply in time"):
+        pair.read_line(100, timeout=1)
 
 
 def test_close_does_not_say_ended_before_it_has_seen_the_end(start):
