@@ -59,7 +59,7 @@ R0_WANTS_NO = R0_TESTS.replace("import add\n", "import add, pathlib\nassert not 
 
 async def approves_all_files(client, text, tools):
     """Approves; a file outside the task's own folder needs its own finding."""
-    named = [f for f in ("add.py", "fix.py", "tests/acceptance/R-0/test_add.py") if f in text]
+    named = [f for f in ("add.py", "fix.py", "other.py", "tests/acceptance/R-0/test_add.py") if f in text]
     await tools.review_report("approve", "ok", [{"severity": "nit", "file": f, "text": "read"} for f in named])
 
 
@@ -303,4 +303,46 @@ def test_the_home_card_asks_for_a_command_once_a_task_needs_the_earlier_items(tw
         c.execute("UPDATE task SET status = 'review' WHERE id = 'T-90' OR id = 'T-91'")
         c.execute("UPDATE task SET status = 'done' WHERE id = 'T-90'")
         assert "make test" in (acceptance.command_wait(c, project) or "")
+        c.rollback()
+
+
+def test_an_older_earlier_test_brought_back_through_a_second_merge_base_is_refused(two_items, monkeypatch):
+    f = two_items
+    strict = (f.repo / "tests" / "acceptance" / "R-0" / "test_add.py").read_text()
+    test = "tests/acceptance/R-0/test_add.py"
+    commit_in(f.repo, {test: LOOSENED}, "the old, weak test")
+    f.git("checkout", "-qb", "sibling")
+    f.git("checkout", "-q", "main")
+    commit_in(f.repo, {test: strict}, "the test as it is now")
+    f.git("checkout", "-q", "sibling")
+    with monkeypatch.context() as m:  # newer than main's commit: git then compares with this merge base
+        m.setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00")
+        commit_in(f.repo, {"other.py": ""}, "sibling work")
+    f.git("checkout", "-q", "main")
+
+    async def brings_it_back(client, text, tools):
+        if text.startswith("Task"):
+            run_git(client.options.cwd, "merge", "-q", "--no-edit", "sibling")
+            commit_in(client.options.cwd, {test: LOOSENED, "add.py": BREAKS})
+            await tools.done("implemented", [])
+
+    f.script.on["backend-dev"] = brings_it_back
+    f.ok(f.decide(to_scenario_gate(f)["id"]))
+    for tid in ("T-1", "T-2"):
+        f.ok(f.post(f"/tasks/{tid}/assign"), 201)
+        f.wait_task(tid, "review")
+        f.until(lambda: f.get(f"/tasks/{tid}/checks").json()["reviews"], f"review of {tid}")
+    f.git("merge", "-q", "--no-ff", "--no-edit", "sibling")
+    r = f.post("/tasks/T-1/merge-request")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "MERGE_HYGIENE", r.text
+    assert test in r.json()["error"]["message"] and not f.approvals("merge")
+
+
+def test_an_item_with_no_scenarios_asks_for_no_command(two_items):
+    f = two_items
+    with f.c.app.state.flow.conn() as c:
+        set_command(c, "test", "make test")
+        c.execute("UPDATE scenario_set SET scenarios = '[]'")
+        c.execute("UPDATE task SET status = 'review' WHERE id = 'T-91'")
+        assert acceptance.command_wait(c, dict(c.execute("SELECT * FROM project WHERE id = 'demo'").fetchone())) is None
         c.rollback()
