@@ -1520,6 +1520,7 @@ class FlowService:
             if not open_c and not (note or "").strip():
                 raise GateError(422, "NO_FEEDBACK", "pin at least one open comment or give a note")
             new = await asyncio.to_thread(self._next_version, pid)
+            self.require_phase(self.project(c, pid), "design")  # a card approved during the copy stands: start nothing
             self._withdraw_design_cards(c, pid, new)  # only now: a copy that fails leaves the person their card
             feedback = design.feedback_text(open_c, note)
             text = (f"The human asks for changes to v{cur}. Version v{new} is a copy of it; change the screens with "

@@ -135,6 +135,26 @@ def test_a_change_request_whose_new_version_is_not_committed_keeps_the_card(flow
     assert f.get("/design").json()["accepted"] == 1
 
 
+def test_a_card_approved_while_the_screens_are_copied_starts_no_designer(flow, monkeypatch):
+    """Its screens would be refused in Build: the run would cost money and the change would be lost unsaid."""
+    f = flow
+    feasibility_asked(f)
+    old = raise_design_gate(f)
+    copy = service(f)._next_version
+
+    def approved_meanwhile(pid, **kw):  # held at the one point between the copy and the designer's start
+        new = copy(pid, **kw)
+        approve_as_agent(f, old)
+        return new
+
+    monkeypatch.setattr(service(f), "_next_version", approved_meanwhile)
+    before = len(f.sql("SELECT 1 FROM run"))
+    r = f.post("/design/request-changes", {"note": "bigger"})
+    assert r.json()["error"]["code"] == "WRONG_PHASE", r.text
+    assert len(f.sql("SELECT 1 FROM run")) == before and f.get("/design").json()["accepted"] == 1
+    assert not f.sql("SELECT 1 FROM audit_event WHERE action = 'requested design changes'")
+
+
 def test_a_gate_raised_while_a_screen_is_written_first_closes_the_version(flow):
     """Somebody else holds the write lock and raises the gate: the writer waits, then sees it."""
     f = flow
