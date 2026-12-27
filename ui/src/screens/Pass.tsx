@@ -112,6 +112,9 @@ export function PassCard({ a, d, pid, onDone, readOnly }: { a: Approval; d: Proj
         </div>
         <div className="t">{a.title}</div>
         {summary(a) && <p className="detail">{summary(a)}</p>}
+        {a.gate === 'merge' && a.task_id && a.payload?.evidence && (
+          <p className="detail">Builder's report: {String(a.payload.evidence)}. <Link to={`/p/${pid}/outcomes?task=${encodeURIComponent(a.task_id)}`}>Read the report</Link></p>
+        )}
         {a.gate === 'stuck' && a.payload?.recommendation && <p className="detail">Agent suggests: {String(a.payload.recommendation)}</p>}
         {notices.map((m) => <div key={m} className="note warn-note" role="alert">{m}</div>)}
         {prompt && <PromptChange a={a} d={d} />}
