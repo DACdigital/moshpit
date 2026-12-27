@@ -22,51 +22,59 @@ export function RoadmapViews({ pid, on }: { pid: string; on: 'timeline' | 'order
 }
 
 /** A move that is being asked about: from a place number (`place`), or one the server refused (`waits`). */
-type Ask = { task: string; before: string | null; place?: boolean; waits?: string[] }
+type Ask = { task: string; before: string | null; key: string; place?: boolean; waits?: string[] }
 
 /** One order for all open tasks. A person moves a task; it cannot go above one it waits for without taking it along. */
 export default function OrderView() {
   const { pid, tick } = useProject()
   const q = useAsync(() => (pid ? api.taskOrder(pid) : Promise.resolve({ version: 0, tasks: [] })), [pid], tick)
   const [ask, setAsk] = useState<Ask | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [outdated, setOutdated] = useState<number | null>(null) // the version a move made old; rows of it are still shown
   const [done, setDone] = useState<string | null>(null)
   const [stale, setStale] = useState<string | null>(null)
   const [err, setErr] = useState<unknown>(null)
   const [drag, setDrag] = useState<string | null>(null)
   const back = useRef<string | null>(null) // the control to focus again once the rows have moved
   const list = useRef<HTMLOListElement>(null)
+  const busy = sending || (outdated !== null && q.data?.version === outdated)
+  const focus = (key: string) => list.current?.querySelector<HTMLButtonElement>(`[data-key="${key}"]`)?.focus()
   useEffect(() => {
-    if (!back.current) return
-    list.current?.querySelector<HTMLButtonElement>(`[data-key="${back.current}"]`)?.focus()
+    if (busy || !back.current) return
+    focus(back.current)
     back.current = null
-  }, [q.data])
+  }, [q.data, busy])
   if (!pid) return <Navigate to="/" replace />
   const tasks = q.data?.tasks ?? []
   const ids = tasks.map((t) => t.id)
 
   const send = async (m: Omit<TaskMove, 'version'>, asked: Ask, key: string) => {
     if (!q.data) return
-    setBusy(true); setErr(null); setDone(null); setStale(null)
+    setSending(true); setErr(null); setDone(null); setStale(null)
     try {
       const r = await api.moveTask(pid, { ...m, version: q.data.version })
       setAsk(null)
       setDone(`${m.task} is now at place ${r.order.indexOf(m.task) + 1}.`)
       back.current = key
+      setOutdated(q.data.version)
       q.reload()
     } catch (e) {
       const code = e instanceof ApiError ? e.code : ''
       if (code === 'WAITS_FOR') setAsk({ ...asked, before: m.before, waits: (e as ApiError).details })
       else {
         setAsk(null)
-        if (code === 'ORDER_CHANGED') setStale((e as ApiError).message.split(' since ')[0])
-        else setErr(e)
+        if (code === 'ORDER_CHANGED') {
+          setStale((e as ApiError).message.split(' since ')[0])
+          setOutdated(q.data.version)
+        } else setErr(e)
         q.reload()
       }
-    } finally { setBusy(false) }
+    } finally { setSending(false) }
   }
   const move = (task: string, before: string | null, key: string) =>
-    send({ task, before, both: false, reason: '' }, { task, before }, key)
+    send({ task, before, both: false, reason: '' }, { task, before, key }, key)
+
+  const cancel = () => { if (ask) focus(ask.key); setAsk(null) }
 
   return (
     <>
@@ -84,7 +92,7 @@ export default function OrderView() {
             <ol className="order" ref={list}>
               {tasks.map((t, i) => (
                 <li key={t.id} className={`o-row${ask?.task === t.id ? ' asked' : ''}`} draggable={ask?.task !== t.id}
-                  onDragStart={() => setDrag(t.id)} onDragOver={(e) => e.preventDefault()}
+                  onDragStart={(e) => { e.dataTransfer.setData('text/plain', t.id); setDrag(t.id) }} onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault()
                     const from = drag ? ids.indexOf(drag) : -1
@@ -93,7 +101,7 @@ export default function OrderView() {
                   }}>
                   <button type="button" className="prio" data-key={`place:${t.id}`} disabled={busy}
                     aria-label={`Place ${t.place} of ${t.id}: move to another place`}
-                    onClick={() => { setAsk({ task: t.id, before: null, place: true }); setErr(null) }}><span>{t.place}</span></button>
+                    onClick={() => { setAsk({ task: t.id, before: null, key: `place:${t.id}`, place: true }); setErr(null) }}><span>{t.place}</span></button>
                   <div className="o-issue">
                     <span><b>{t.id}</b> <span className="o-title">{t.title}</span></span>
                     <span className="o-sub">
@@ -111,7 +119,7 @@ export default function OrderView() {
                       disabled={busy || i === tasks.length - 1} onClick={() => move(t.id, ids[i + 2] ?? null, `down:${t.id}`)}>&#8595;</button>
                   </span>
                   {ask?.task === t.id && <AskForm key={ask.place ? 'place' : 'both'} ask={ask} ids={ids} busy={busy}
-                    cancel={() => setAsk(null)}
+                    cancel={cancel}
                     move={(before, both, reason) => send({ task: t.id, before, both, reason }, ask, `place:${t.id}`)} />}
                 </li>
               ))}
@@ -158,17 +166,19 @@ function AskForm({ ask, ids, busy, cancel, move }: {
 
 /** Why the move was refused, and where the tasks would stand if they moved together. */
 function Waits({ ask, ids }: { ask: Ask; ids: string[] }) {
-  const others = ask.waits ?? []
-  const up = ids.indexOf(others[0]) < ids.indexOf(ask.task)
-  const block = up ? [...others, ask.task] : [ask.task, ...others]
+  // the server says who waits for whom ("needs:T-1", "needed_by:T-3"): the places on screen may contradict a wait
+  const of = (kind: string) => (ask.waits ?? []).filter((w) => w.startsWith(`${kind}:`)).map((w) => w.slice(kind.length + 1))
+  const needs = of('needs')
+  const neededBy = of('needed_by')
+  const block = [...needs, ask.task, ...neededBy]
+  const up = !!ask.before && ids.indexOf(ask.before) < ids.indexOf(ask.task)
   const rest = ids.filter((id) => !block.includes(id))
   const first = (ask.before ? ids.slice(0, ids.indexOf(ask.before)).filter((id) => !block.includes(id)).length : rest.length) + 1
   const last = first + block.length - 1
-  const names = others.join(', ')
   return (
     <p role="alert">
-      <b>{up ? `${ask.task} cannot stand above ${names}, which it waits for.`
-        : `${ask.task} cannot stand below ${names}, which ${others.length > 1 ? 'wait' : 'waits'} for it.`}</b><br />
+      {needs.length > 0 && <><b>{ask.task} cannot stand above {needs.join(', ')}, which it waits for.</b><br /></>}
+      {neededBy.length > 0 && <><b>{ask.task} cannot stand below {neededBy.join(', ')}, which {neededBy.length > 1 ? 'wait' : 'waits'} for it.</b><br /></>}
       Move {block.length === 2 ? 'both' : 'them all'} {up ? 'up' : 'down'}, to places {first} {block.length === 2 ? 'and' : 'to'} {last}? {block[0]} goes first.
     </p>
   )

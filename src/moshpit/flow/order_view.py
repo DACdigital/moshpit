@@ -26,8 +26,10 @@ def build(c: sqlite3.Connection, pid: str, lanes: dict[str, str], reasons: dict[
         "SELECT t.id, t.title, t.status, i.title AS functionality, m.id AS mid, m.name AS milestone FROM task t"
         " LEFT JOIN roadmap_item i ON i.project_id = t.project_id AND i.id = t.item_id LEFT JOIN milestone m"
         " ON m.project_id = i.project_id AND m.id = i.milestone_id WHERE t.project_id = ?", (pid,))}
-    asked = {r[0] for r in c.execute("SELECT task_id FROM approval WHERE project_id = ? AND gate = 'spec'"
-                                     " AND status = 'open'", (pid,))}
+    asked: set[str] = set()  # a changed spec has one gate that holds several tasks; its task_id is the first only
+    for r in c.execute("SELECT task_id, payload FROM approval WHERE project_id = ? AND gate = 'spec'"
+                       " AND status = 'open'", (pid,)):
+        asked.update([r["task_id"], *(json.loads(r["payload"] or "{}").get("held_tasks") or [])])
     out = []
     for place, tid in enumerate(ids, 1):
         row = rows[tid]

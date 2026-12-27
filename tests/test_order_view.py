@@ -1,5 +1,7 @@
 """What the order page reads: the open tasks top first, each with its state and why it cannot start yet."""
 
+import json
+
 from moshpit.gates import tasks
 from tests.test_task_order_move import move, planned, tid  # noqa: F401  (planned is a fixture)
 
@@ -54,6 +56,18 @@ def test_a_task_that_waits_for_its_spec_says_so(planned):
                   (c.execute("SELECT id FROM task WHERE title = 'page'").fetchone()[0],))
         c.commit()
     assert (rows(planned)["page"]["state"], rows(planned)["page"]["why"]) == ("waiting", "its spec waits for approval")
+
+
+def test_every_task_that_a_spec_gate_holds_says_so(planned):
+    set_status(planned, "page", "spec")
+    set_status(planned, "index", "spec")
+    with planned.c.app.state.flow.conn() as c:  # one changed spec: one gate, whose task_id is the first task only
+        ids = [c.execute("SELECT id FROM task WHERE title = ?", (t,)).fetchone()[0] for t in ("page", "index")]
+        c.execute("UPDATE approval SET status = 'open', payload = ? WHERE gate = 'spec' AND task_id = ?",
+                  (json.dumps({"held_tasks": ids}), ids[0]))
+        c.execute("UPDATE approval SET status = 'approved' WHERE gate = 'spec' AND task_id = ?", (ids[1],))
+        c.commit()
+    assert rows(planned)["index"]["why"] == rows(planned)["page"]["why"] == "its spec waits for approval"
 
 
 def test_tasks_in_a_loop_say_that_they_cannot_start(planned):

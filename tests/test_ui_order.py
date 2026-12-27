@@ -84,6 +84,7 @@ def test_a_move_above_what_it_waits_for_asks_to_move_both(site, page):
     click(page, "Move")
     ask = page.get_by_role("dialog", name="Move to place")
     ask.get_by_text("Move both down, to places 4 and 5?").wait_for()
+    assert page.get_by_role("spinbutton").bounding_box()["width"] <= 100
     ask.get_by_label("Why (optional)").fill("later is fine")
     click(page, "Move both")
     shows(page, "runbook", "page", "index", "add", "hint")
@@ -109,7 +110,7 @@ def test_a_move_after_somebody_elses_move_is_not_made(site, page):
     click(page, f"Move {tid(f, 'page')} up")
     note = page.get_by_role("status")
     note.get_by_text("Somebody else moved a task.").wait_for()
-    note.get_by_text(f"ola moved {tid(f, 'page')}").wait_for()
+    note.get_by_text(f"ola moved {tid(f, 'page')} to place 1 while this page was open.").wait_for()
     shows(page, "page", "runbook", "add", "hint", "index")
 
 
@@ -136,3 +137,60 @@ def test_the_page_fits_a_phone_and_the_two_views_are_linked(site, page):
     page.get_by_role("heading", name="Proof").wait_for()
     page.get_by_role("link", name="Order").click()
     shows(page, "runbook", "add", "hint", "page", "index")
+
+
+def test_the_buttons_stay_off_until_the_moved_list_is_there(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    held = []
+    page.route("**/roadmap/order", lambda route: held.append(route))  # the page's reads, not its moves
+    up = page.get_by_role("button", name=f"Move {tid(f, 'page')} up", exact=True)
+    up.click()
+    page.get_by_role("status").get_by_text("is now at place 3.").wait_for()
+    assert up.is_disabled()  # the rows still show the old order: a second press would name the old version
+    for route in held:  # a read that arrives meanwhile is appended and released too
+        route.continue_()
+    page.unroute("**/roadmap/order")
+    up.click()
+    shows(page, "runbook", "page", "add", "hint", "index")
+    assert not page.get_by_text("Somebody else moved a task.").count()
+
+
+def test_move_both_names_who_waits_when_the_order_already_contradicts_a_wait(site, page):
+    f, path, url = site
+    conn = db.connect(path)
+    for place, title in enumerate(("add", "page", "runbook", "hint", "index"), 1):
+        conn.execute("UPDATE task SET place = ? WHERE title = ?", (place, title))
+    conn.commit()
+    conn.close()
+    page.goto(url)
+    click(page, f"Place 1 of {tid(f, 'add')}: move to another place")
+    page.get_by_role("spinbutton").fill("2")
+    click(page, "Move")
+    ask = page.get_by_role("dialog", name="Move to place")
+    ask.get_by_text(f"{tid(f, 'add')} cannot stand above {tid(f, 'runbook')}, which it waits for.").wait_for()
+    ask.get_by_text(f"{tid(f, 'runbook')} goes first.").wait_for()
+    assert not ask.get_by_text("cannot stand below").count()
+
+
+def test_a_task_can_be_dragged_onto_another(site, page):
+    f, _, url = site
+    page.goto(url)
+    shows(page, "runbook", "add", "hint", "page", "index")
+    rows(page).nth(3).drag_to(rows(page).nth(1))
+    shows(page, "runbook", "page", "add", "hint", "index")
+
+
+@pytest.mark.parametrize("leave", ["Cancel", "Escape"])
+def test_the_focus_goes_back_to_the_button_that_asked(site, page, leave):
+    f, _, url = site
+    page.goto(url)
+    for opener in (f"Move {tid(f, 'add')} up", f"Place 2 of {tid(f, 'add')}: move to another place"):
+        click(page, opener)
+        if opener.startswith("Move"):
+            page.get_by_role("alertdialog", name="Move both").wait_for()
+        else:
+            page.get_by_role("dialog", name="Move to place").wait_for()
+        click(page, "Cancel") if leave == "Cancel" else page.keyboard.press("Escape")
+        page.wait_for_function("(name) => document.activeElement?.getAttribute('aria-label') === name", arg=opener)
