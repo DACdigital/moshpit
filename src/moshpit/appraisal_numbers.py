@@ -3,6 +3,7 @@
 Definitions, for a period [since, until) in seconds since 1970; no `since`: everything, with no period before:
 - A task belongs to its builder, task.agent_id. A done task belongs to the period in which it was marked done.
 - tasks_done and median_task_seconds: those tasks, and the builder's agent time on each, also before the period.
+  The median is over the tasks that have recorded time.
 - review_rounds and first_pass: the tasks whose first review is in the period (see time_api).
 - test_runs and test_fail_rate: results of the period, skipped ones left out. stuck: stuck gates raised in the period,
   without questions.
@@ -35,13 +36,14 @@ def _within(ts: str, since: int, until: int) -> bool:
 def _tasks(c: sqlite3.Connection, pid: str) -> dict[str, sqlite3.Row]:
     """Every task that has a builder."""
     return {r["id"]: r for r in c.execute(
-        "SELECT id, agent_id, owns, item_id, title FROM task WHERE project_id = ? AND agent_id IS NOT NULL ORDER BY id",
+        "SELECT id, agent_id, owns, title FROM task WHERE project_id = ? AND agent_id IS NOT NULL ORDER BY id",
         (pid,))}
 
 
 def _per_task(c: sqlite3.Connection, pid: str, tids: list[str], seconds: dict[str, int],
               since: int, until: int) -> dict:
-    return {"tasks_done": len(tids), "median_task_seconds": median(seconds.get(t, 0) for t in tids) if tids else None,
+    timed = [seconds[t] for t in tids if t in seconds]
+    return {"tasks_done": len(tids), "median_task_seconds": median(timed) if timed else None,
             **time_api._reviews(c, pid, set(tids), since, until)}
 
 
@@ -112,14 +114,10 @@ def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> 
     root = f"/p/{quote(pid)}"
     out: list[dict] = []
 
-    def work(tid: str) -> str:
-        item = tasks[tid]["item_id"]
-        return f"{root}/outcomes/{quote(item, safe='')}" if item else f"{root}/runs"
-
     def add(eid: str, good: bool, tid: str, ts: int, text: str, link: str | None = None) -> None:
         if since <= ts < until:
             out.append({"id": eid, "good": good, "agent_id": tasks[tid]["agent_id"], "task_id": tid, "at": ts,
-                        "text": text, "link": link or work(tid)})
+                        "text": text, "link": link or f"{root}/outcomes?task={quote(tid, safe='')}"})
 
     first: set[str] = set()
     for r in c.execute("SELECT uid, task_id, run_id, verdict, summary, findings, created_at FROM review"
@@ -133,7 +131,7 @@ def evidence(c: sqlite3.Connection, pid: str, since: int | None, until: int) -> 
         if r["verdict"] != "changes":
             continue
         link = f"{root}/runs/{quote(r['run_id'])}" if r["run_id"] else None
-        blocking = [(n, f) for n, f in enumerate(_findings(r["findings"])) if f.get("severity") != "nit"]
+        blocking = [(n, f) for n, f in enumerate(_findings(r["findings"])) if f.get("severity") not in ("nit", "advisory")]
         for n, f in blocking:
             where = ":".join(str(f[k]) for k in ("file", "line") if f.get(k))
             add(f"finding:{r['uid']}:{n}", False, tid, ts, ": ".join(x for x in (where, f.get("text")) if x), link)
