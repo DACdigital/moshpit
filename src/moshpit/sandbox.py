@@ -5,8 +5,9 @@ command from moshpit's stored project config (or committed main), never from the
 A guard test (tests/test_project_command_guard.py) fails when another module runs `shell=True` or a project command.
 """
 
-import errno
 import contextlib
+import errno
+import hashlib
 import logging
 import os
 import re
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -896,9 +898,10 @@ def _in_tool_config(p: Path) -> bool:
 def toolchain_ro() -> list[Path]:
     """The one list of tool paths for every sandbox, read-only, besides the system dirs: the python builds that uv
     manages (a project's .venv/bin/python links into them), the Playwright browsers, `uv` and `uvx` as single files
-    (their folder can hold anything), and the active node: `bin` and `lib` (npm) of its version folder. A node in a
-    folder that is not named after a version is left out: that folder can hold other things too. So is a `lib` that
-    is a link, and a tool under agent or tool config.
+    (their folder can hold anything), and the active node: `bin` and `lib` (npm) of its version folder. A folder that
+    is not named after a version can hold other things too: of it only the file `bin/node` and `lib/node_modules` are
+    listed, when npm is there and the folder is not HOME or above it. A `lib` or `node_modules` that is a link is left out, and so
+    is a tool under agent or tool config.
     The names are fixed; only the operator's PATH says where uv and node are. Other caches and tools are the call
     site's own `ro`."""
     home = Path.home()
@@ -909,11 +912,18 @@ def toolchain_ro() -> list[Path]:
     found = {name: exe for name, exe in found.items() if not _in_tool_config(exe)}
     node = found.pop("node", None)
     out.extend(found.values())
-    if node and node.parent.name == "bin" and _NODE_VERSION.fullmatch(node.parent.parent.name):
+    if not node or node.parent.name != "bin":
+        return out
+    install = node.parent.parent
+    lib = install / "lib"
+    modules = lib / "node_modules"
+    if _NODE_VERSION.fullmatch(install.name):
         out.append(node.parent)
-        lib = node.parent.parent / "lib"
         if not lib.is_symlink():
             out.append(lib)
+    elif not (home.resolve().is_relative_to(install) or lib.is_symlink() or modules.is_symlink()) and (
+            modules / "npm").is_dir():
+        out += [node, modules]
     return out
 
 
@@ -976,19 +986,58 @@ def operator_read_paths(paths: Sequence[str], deny: Sequence[str], repo: str | N
     return [str(p) for p in out]
 
 
-def run_path(path: str, readable: Sequence[str], deny: Sequence[str], repo: str | None = None) -> tuple[str, list[str]]:
-    """The PATH for the Bash of an agent run, and the link names to open with it. A tool is opened where it really is, and
-    a link on the way there does not exist in the sandbox: so each entry is its real folder, and the real folder of node
-    comes before the one node was found in. `uv`, `uvx` and `socat` may be links to a file with another name: their own
-    name is opened too (it shows only that file), unless it is in a `deny` path or the main checkout `repo`."""
+def _npm_links(root: str, modules: str, closed: Sequence[Path]) -> str | None:
+    """A folder under `root` with the links `npm` and `npx` into the npm of `modules`, one for each Node install.
+    `root` is moshpit's own: no run can write it, because it is on the PATH of the CLI too, which is not sandboxed.
+    None when the run could not read the folder, or it cannot be had as a folder of this user alone."""
+    folder = os.path.join(root, hashlib.sha256(os.fsencode(modules)).hexdigest()[:16])
+    if _inside(Path(folder), closed):
+        return None
+    try:
+        for d in (root, folder):
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(d, 0o700)
+            if os.lstat(d).st_mode != stat.S_IFDIR | 0o700:  # a real folder, for this user alone
+                return None
+        for name in ("npm", "npx"):
+            new = os.path.join(folder, f".{name}.{uuid.uuid4().hex}")  # renamed over an old link in one step
+            os.symlink(os.path.join(modules, "npm", "bin", f"{name}-cli.js"), new)
+            try:
+                os.replace(new, os.path.join(folder, name))
+            except OSError:
+                os.unlink(new)
+                raise
+    except OSError:
+        return None
+    return folder
+
+
+def run_path(path: str, readable: Sequence[str], deny: Sequence[str], repo: str | None = None,
+             links: str | None = None) -> tuple[str, list[str]]:
+    """The PATH for the Bash of an agent run, and what else to open with it: link names and the folder of npm links.
+    A tool is opened where it really is, and a link on the way there does not exist in the sandbox: so each entry is
+    its real folder, and the real folder of node comes before the one node was found in. `uv`, `uvx` and `socat` may be
+    links to a file with another name: their own name is opened too (it shows only that file), unless it is in a `deny`
+    path or the main checkout `repo`. A node listed as a file has no `npm` beside it in the sandbox, and a link opened
+    by name is a plain file there, which npm cannot start from: so real links to npm are made in a folder under
+    `links`, which is opened and on the PATH."""
     closed = names_and_targets([Path(d) for d in deny]) + ([Path(os.path.realpath(repo))] if repo else [])
     entries = [os.path.realpath(d) if d.startswith("/") else d for d in path.split(":")]
     found = {name: exe for name in ("node", "uv", "uvx", "socat")
              if (exe := shutil.which(name, path=":".join(d for d in entries if d.startswith("/"))))}
-    if (node := found.pop("node", None)) and (folder := os.path.dirname(os.path.realpath(node))) in readable:
-        entries.insert(entries.index(os.path.dirname(node)), folder)
-    return ":".join(entries), [exe for exe in found.values() if os.path.islink(exe) and os.path.realpath(exe) in readable
-                               and not _inside(Path(exe), closed)]
+    made = None
+    if node := found.pop("node", None):
+        real = os.path.realpath(node)
+        folder, at = os.path.dirname(real), entries.index(os.path.dirname(node))
+        if folder in readable:
+            entries.insert(at, folder)
+        elif real in readable:  # only node itself is open there
+            modules = os.path.join(os.path.dirname(folder), "lib", "node_modules")
+            made = _npm_links(links, modules, closed) if links and modules in readable else None
+            entries[at:at] = [p for p in (made, folder) if p]
+    names = [exe for exe in found.values() if os.path.islink(exe) and os.path.realpath(exe) in readable
+             and not _inside(Path(exe), closed)]
+    return ":".join(entries), [*names, made] if made else names
 
 
 def python_runtime() -> list[Path]:

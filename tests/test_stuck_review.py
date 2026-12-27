@@ -180,7 +180,7 @@ def test_the_table_lists_every_card_kind_next_action_can_return():
 
 
 # cards of the home screen whose button does the thing itself: kind -> what it does
-DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan", "setup": "sync", "draft_spec": "spec_gate"}
+DOES = {"plan": "plan", "dispatch": "dispatch", "idle": "plan_more", "setup": "sync", "draft_spec": "spec_gate"}
 
 
 def assert_the_card_can_be_acted_on(act):
