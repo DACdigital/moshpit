@@ -518,8 +518,9 @@ def test_fetching_and_updating_share_one_time_limit(pair, tmp_path, monkeypatch)
     origin, clone = pair
     _commit(origin, "two")
     _slow_ssh(clone, tmp_path, monkeypatch, origin)
-    _counting_git(tmp_path, monkeypatch, 'case "$*" in *update-ref*) sleep 4;; esac\n')
-    assert fetched_state(clone, timeout=6)["fetch_problem"].endswith("could not be updated here")
+    _counting_git(tmp_path, monkeypatch, 'case "$*" in *update-ref*) sleep 10;; esac\n')
+    # the fetch takes 4 of the 12 seconds: 8 to spare on a slow machine, and 8 are too few for the update
+    assert fetched_state(clone, timeout=12)["fetch_problem"].endswith("could not be updated here")
 
 
 def test_a_single_branch_clone_gets_only_what_it_tracks(pair, tmp_path):
