@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from moshpit import audit, db, gitsafe, mirror, mirror_import, mirror_remote, push_scan, sandbox, stops
+from moshpit.gates.errors import GateError
 from moshpit.integrations import config
 from moshpit.integrations.push import HOST_NOT_CONFIRMED, LFS_PROJECT, NEEDS_MIRROR, branch_allowed
 
@@ -304,6 +305,16 @@ def _refusal(check: Callable[[], object]) -> str:
     return ""
 
 
+def _has_git_remote(conn: sqlite3.Connection, pid: str) -> bool:
+    """True also when the project's repo cannot be read: the setup is then named, not hidden."""
+    repo = conn.execute("SELECT repo_path FROM project WHERE id = ?", (pid,)).fetchone()["repo_path"]
+    try:
+        r = gitsafe.run(repo, "remote")
+    except (OSError, ValueError, GateError):
+        return True
+    return r.returncode != 0 or bool(r.stdout.strip())
+
+
 def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     """What an autonomous project still needs before a task branch can be pushed. Empty in another mode, and when the
     person switched the push off. Raises ConfigError. No network call and no wait for a lock: the project
@@ -314,6 +325,8 @@ def _missing(conn: sqlite3.Connection, data_dir: Path, pid: str) -> list[str]:
     if cfg.get("task_branches") is False:
         return []
     _check_keys(cfg, pid)
+    if cfg.get("task_branches") is None and not cfg.get("remote") and not _has_git_remote(conn, pid):
+        return []  # work that stays on this computer: there is nothing to push to, and nobody asked for it
     out, remote = [], str(cfg.get("remote") or "")
     no_remote = _refusal(lambda: mirror_remote.remote_host(remote))
     if no_remote:

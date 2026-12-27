@@ -23,7 +23,7 @@ def env(tmp_path, repo, monkeypatch):
 
 def test_status_ok_when_the_tools_are_there(monkeypatch):
     monkeypatch.setattr(claude, "sandbox_missing", lambda: [])
-    notes = ["sandboxed network not available yet: setup commands and package installs do not run"]
+    notes = ["sandboxed network not available yet: package installs do not run"]
     assert claude.sandbox_status() == {"ok": True, "missing": [], "notes": notes, "message": None}
 
 

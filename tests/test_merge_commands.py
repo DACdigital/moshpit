@@ -3,6 +3,7 @@
 import ast
 import copy
 import json
+import os
 import re
 import shutil
 import threading
@@ -463,6 +464,9 @@ def test_the_home_card_says_what_acceptance_waits_for(conn, repo):
     sync_project(conn, repo)
     set_command(conn, "test", "pytest -q")
     assert next_action.compute(conn, "demo")["action"]["kind"] != "setup"
+    conn.execute("DELETE FROM project_command WHERE project_id = 'demo' AND name = 'test'")
+    card = next_action.compute(conn, "demo")["action"]  # no test command at all: that is not a check to waive
+    assert card["kind"] == "setup" and "waive_item" not in card
 
 
 def test_a_task_that_did_not_wait_for_a_command_is_not_asked_again(f, ran):
@@ -700,3 +704,43 @@ def test_a_pause_during_the_merge_check_keeps_an_automatic_merge_back(f, ran, mo
 def test_the_card_names_a_shell_line_as_the_person_wrote_it():
     assert 'your test command "make lint && make test" is not' in acceptance.no_command(["sh", "-c", "make lint && make test"])
     assert 'your test command "make test" is not' in acceptance.no_command(["make", "test"])
+
+
+def test_the_card_of_an_npm_project_lets_a_person_merge_without_the_check(f, ran, tmp_path, monkeypatch):
+    """moshpit cannot run acceptance tests with `npm test`. The card says so and takes a waive with a note."""
+    npm = tmp_path / "bin" / "npm"  # a stand-in: not every machine has an npm that the sandbox opens
+    npm.parent.mkdir()
+    npm.write_text("#!/bin/sh\nexit 0\n")
+    npm.chmod(0o755)
+    monkeypatch.setenv("PATH", str(npm.parent), prepend=os.pathsep)
+    commit_in(f.repo, {"package.json": json.dumps({"scripts": {"test": "exit 0"}})}, "npm project")
+    operator_accepts(f, {"test": "npm test"})
+    f.script.on["reviewer"] = approve_all
+    f.script.on["backend-dev"] = builder({"ui/add.py": GOOD_ADD})
+    f.script.on["test-agent"] = writes_tests({"S1": "pass", "S2": "pass"})
+    f.plan_and_approve_specs(UI_PLAN)
+    f.ok(f.decide(f.until(lambda: scenario_gates(f), "the scenarios gate")[0]["id"]))
+    f.ok(f.post("/tasks/T-1/assign"), 201)
+    f.wait_task("T-1", "review")
+    f.until(lambda: f.get("/tasks/T-1/checks").json()["reviews"], "the review of T-1")
+    card = f.get("/next").json()["action"]
+    assert (card["title"], card["waive_item"]) == ("Build cannot check its work yet", "R-1")
+    f.ok(f.c.post(f"{f.p}/acceptance/items/R-1/waive", json={"note": "no browser tests here"}, headers=UI), 201)
+    assert "waive_item" not in f.get("/next").json()["action"]
+    gate = f.ok(f.post("/tasks/T-1/merge-request"), 201)["approval"]
+    f.ok(f.decide(gate["id"]))
+    f.wait_task("T-1", "done")
+    [row] = f.sql("SELECT actor_type, object_id, detail FROM audit_event WHERE action = 'waived acceptance'")
+    assert (row["actor_type"], row["object_id"]) == ("human", "R-1") and "no browser tests here" in row["detail"]
+
+
+def test_the_item_with_a_task_in_review_is_the_one_to_waive_first(conn, repo):
+    write_template(repo, "Demo")
+    sync_project(conn, repo)
+    for item, tid, status in (("R-1", "T-1", "ready"), ("R-2", "T-2", "review")):
+        conn.execute("INSERT INTO scenario_set (project_id, item_id, status, test_task_id, updated_at)"
+                     " VALUES ('demo', ?, 'approved', 'T-9', 'now')", (item,))
+        conn.execute("INSERT INTO task (project_id, id, uid, item_id, phase_id, title, role_id, status, branch, created_by,"
+                     " created_at) VALUES ('demo', ?, ?, ?, 'build', 'Feature', 'backend-dev', ?, ?, 'po', 'now')",
+                     (tid, tid, item, status, f"task/{tid}"))
+    assert acceptance.items_to_check(conn, "demo") == ["R-2", "R-1"]
