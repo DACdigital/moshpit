@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from moshpit.flow.gitio import REPO_LOCK
 from moshpit.sessions.locate import encode_cwd
 from tests.flow_env import make_api
 
@@ -208,6 +209,51 @@ def test_one_import_at_a_time_and_a_stop_ends_it(api, repo):
     assert [(i["id"], i["state"], i["reason"]) for i in finished(f)] == [
         (A, "failed", "the import was stopped"), (B, "failed", "the import was stopped")]
     assert len(f.seen) == 1 and notes(f) == []
+
+
+def test_kill_the_amps_ends_an_import_between_two_sessions(api, repo):
+    f = api
+    write_session(f.store, repo, A)
+    write_session(f.store, repo, B)
+    mgr = f.c.app.state.runs
+    release = asyncio.Event()
+
+    async def script(client, text, tools):
+        f.seen.append(text)
+        await release.wait()
+        await tools.done("a note", [])
+
+    f.script.on["note-writer"] = script
+    post(f, [A, B])
+    f.until(lambda: f.seen, "the first run started")
+    with REPO_LOCK:  # the first note cannot be saved yet, so the import is between two sessions
+        f.c.portal.call(release.set)
+        f.until(lambda: not mgr.live, "the first run ended")
+        f.c.portal.call(mgr.kill_all)
+    assert states(f) == [(A, "done", None), (B, "failed", "the import was stopped")]
+    assert len(f.seen) == 1
+
+
+def test_a_home_path_in_a_note_is_hidden_and_the_note_is_saved(api, repo):
+    f = api
+    write_session(f.store, repo, A)
+    writes(f, f"The file is {Path.home()}/work/notes.txt")
+    post(f, [A])
+    assert states(f) == [(A, "done", None)]
+    assert "~/work/notes.txt" in content(f, notes(f)[0]["id"])
+
+
+def test_a_note_that_cannot_be_written_fails_and_the_next_session_goes_on(api, repo, tmp_path):
+    f = api
+    write_session(f.store, repo, A, "PRIVATE-SAID-TEXT")
+    write_session(f.store, repo, B)
+    folder = repo / ".moshpit" / "discovery" / "sources"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.symlink_to(tmp_path)  # nothing is written through a link
+    writes(f)
+    post(f, [A, B])
+    assert states(f) == [(A, "failed", "the import of this session failed"),
+                         (B, "failed", "the import of this session failed")]
 
 
 def test_a_busy_analyst_is_not_interrupted(api, repo):
