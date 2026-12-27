@@ -60,7 +60,21 @@ def _criteria(conn: sqlite3.Connection, pid: str, item: dict, scenarios: list[di
     return out
 
 
-def _tasks(conn: sqlite3.Connection, pid: str, live: list[dict]) -> list[dict]:
+def _times(conn: sqlite3.Connection, pid: str) -> dict[str, dict[str, str]]:
+    """Task -> when it was first built and when it was last done, from the audit log. A task from before the log
+    has neither."""
+    out: dict[str, dict[str, str]] = {}
+    for r in conn.execute("SELECT object_id, ts, detail FROM audit_event WHERE project_id = ? AND object_type = 'task'"
+                          " AND action = 'changed task status' ORDER BY ts, rowid", (pid,)):
+        to = json.loads(r["detail"] or "{}").get("to")
+        if to == "building":
+            out.setdefault(r["object_id"], {}).setdefault("started_at", r["ts"])
+        elif to == "done":
+            out.setdefault(r["object_id"], {})["ended_at"] = r["ts"]
+    return out
+
+
+def _tasks(conn: sqlite3.Connection, pid: str, live: list[dict], times: dict[str, dict[str, str]]) -> list[dict]:
     """The tasks in plan order, each with the earlier tasks of the item it waits for because they own the same files.
     Only direct waits: one that another wait already implies is left out."""
     owns = {r["id"]: json.loads(r["owns"] or "[]")
@@ -72,16 +86,18 @@ def _tasks(conn: sqlite3.Connection, pid: str, live: list[dict]) -> list[dict]:
         before[t["id"]] = set(waits).union(*(before[e] for e in waits))
         implied = set().union(*(before[e] for e in waits))
         out.append({"id": t["id"], "title": t["title"], "status": t["status"], "covers": t["covers"],
-                    "waits_for": [e for e in waits if e not in implied]})
+                    "waits_for": [e for e in waits if e not in implied],
+                    "started_at": times.get(t["id"], {}).get("started_at"),
+                    "ended_at": times.get(t["id"], {}).get("ended_at") if t["status"] == "done" else None})
     return out
 
 
-def _item(conn, data_dir: Path | str, pid: str, it: dict, priority: int, looped: set[str]) -> dict:
+def _item(conn, data_dir: Path | str, pid: str, it: dict, priority: int, looped: set[str], times: dict) -> dict:
     accepted = acceptance.item_view(conn, data_dir, pid, it["id"])
     sc = accepted["totals"]
     live = [t for t in it["tasks"] if t["status"] != "cancelled"]
     return {"id": it["id"], "title": it["title"], "priority": priority, "status": it["status"],
-            "criteria": _criteria(conn, pid, it, accepted["scenarios"]), "tasks": _tasks(conn, pid, live),
+            "criteria": _criteria(conn, pid, it, accepted["scenarios"]), "tasks": _tasks(conn, pid, live, times),
             "in_loop": it["id"] in looped and bool(it["held_by"]),
             "after": it["after"], "human_step": it["human_done"], "blocked_by": _blockers(conn, pid, it),
             "tasks_done": sum(t["status"] == "done" for t in live), "tasks_total": len(live),
@@ -92,8 +108,9 @@ def build(conn: sqlite3.Connection, data_dir: Path | str, pid: str) -> dict:
     phases, open_n = [], 0
     milestones = plan.get_roadmap(conn, pid)["milestones"]
     looped = plan.in_a_loop(milestones)
+    times = _times(conn, pid)
     for position, m in enumerate(milestones, 1):
-        items = [_item(conn, data_dir, pid, it, n, looped) for n, it in enumerate(m["items"], 1)]
+        items = [_item(conn, data_dir, pid, it, n, looped, times) for n, it in enumerate(m["items"], 1)]
         done_n = sum(i["tasks_done"] + i["scenarios"]["pass"] for i in items)
         total_n = sum(i["tasks_total"] + sum(i["scenarios"].values()) for i in items)
         if m["status"] == "done":

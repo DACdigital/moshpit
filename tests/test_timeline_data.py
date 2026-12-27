@@ -88,3 +88,29 @@ def test_a_blocking_question_names_its_task(planned):
 def test_the_view_says_whether_acceptance_runs(planned, text, on):
     (planned.repo / ".moshpit/project.yaml").write_text(text)
     assert view(planned)["acceptance_on"] is on
+
+
+def test_a_task_comes_with_when_its_work_started_and_ended(planned):
+    tid = items(planned)["R-3"]["tasks"][0]["id"]
+    assert items(planned)["R-3"]["tasks"][0]["started_at"] is None
+    for ts, to in (("2026-01-01T10:00:00Z", "building"), ("2026-01-01T11:00:00Z", "done"),
+                   ("2026-01-02T10:00:00Z", "building"), ("2026-01-02T12:00:00Z", "done")):  # reopened once
+        moved(planned, tid, ts, to)
+    sql(planned, "UPDATE task SET status = 'done' WHERE id = ?", tid)
+    t = items(planned)["R-3"]["tasks"][0]
+    assert (t["started_at"], t["ended_at"]) == ("2026-01-01T10:00:00Z", "2026-01-02T12:00:00Z")
+
+
+def test_a_reopened_task_that_is_not_done_has_no_end(planned):
+    tid = items(planned)["R-3"]["tasks"][0]["id"]
+    moved(planned, tid, "2026-01-01T10:00:00Z", "building")
+    moved(planned, tid, "2026-01-01T11:00:00Z", "done")
+    sql(planned, "UPDATE task SET status = 'building' WHERE id = ?", tid)
+    t = items(planned)["R-3"]["tasks"][0]
+    assert (t["started_at"], t["ended_at"]) == ("2026-01-01T10:00:00Z", None)
+
+
+def moved(f, tid, ts, to):
+    sql(f, "INSERT INTO audit_event (uid, project_id, ts, actor_type, actor_id, action, object_type, object_id,"
+           " detail, created_at) VALUES (?, 'demo', ?, 'moshpit', 'm', 'changed task status', 'task', ?, ?, ?)",
+        f"{tid}{ts}", ts, tid, json.dumps({"to": to}), ts)
