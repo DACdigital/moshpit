@@ -763,6 +763,30 @@ def should_run(conn, project: dict, task: dict) -> dict | None:
     return spec | {"extra": extra, "tests": tests}
 
 
+def earlier_items(conn, project: dict, task: dict, main_sha: str) -> list[dict]:
+    """The specs (as `should_run` gives them) of the other items whose acceptance tests are on main: the merge check of
+    every code and test task runs them too, so later work cannot break them unseen. An item counts when its scenarios
+    are approved, code of it was merged and `main_sha` holds its tests."""
+    st = settings(project)
+    if not st["on"] or not (is_builder(task) or is_test_task(conn, project, task)):
+        return []
+    pid = project["id"]
+    out = []
+    for r in conn.execute("SELECT s.item_id FROM scenario_set s WHERE s.project_id = ? AND s.status = 'approved' AND"
+                          " EXISTS (SELECT 1 FROM task t WHERE t.project_id = s.project_id AND t.item_id = s.item_id AND"
+                          " t.status = 'done' AND COALESCE(t.role_id, 'backend-dev') NOT IN ('po-agent', 'test-agent'))"
+                          " ORDER BY s.item_id", (pid,)).fetchall():
+        item = r["item_id"]
+        if item == task.get("item_id"):
+            continue
+        s = get_set(conn, pid, item)
+        folder = f"{main_sha}:tests/acceptance/{item}"
+        if s and s["scenarios"] and gitsafe.run(project["repo_path"], "cat-file", "-e", folder).returncode == 0:
+            out.append({"item": item, "offers_command": st["offers_command"], "scenarios": s["scenarios"], "pid": pid,
+                        "viewports": st["viewports"], "earlier": True})
+    return out
+
+
 # running ----------------------------------------------------------------------------------------
 
 def _stamp() -> str:
@@ -793,7 +817,9 @@ def _read_junit(path: Path) -> list[dict]:
 def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *, task_id: str, commit: str | None,
         timeout: int) -> dict:
     """Run the acceptance command in `worktree`, store per-scenario results and evidence, prune old runs.
-    Returns {ok, scenarios: [{id, outcome, message}], log_tail}. Blocking."""
+    Returns {ok, scenarios: [{id, outcome, message}], log_tail}. Blocking.
+    The runs of an earlier item (`spec["earlier"]`) are kept apart: they check a branch that is not merged, so they are
+    not the item's own result."""
     item, pid = spec["item"], spec["pid"]
     stamp = _stamp()
     # Outside the data dir: the sandbox hides that, and the command needs to write its results and evidence here.
@@ -862,11 +888,12 @@ def run(project: dict, spec: dict, worktree: Path | str, data_dir: Path | str, *
     ok = code == 0 and not problem and all(f["outcome"] == "pass" for f in found)
     try:
         Path(data_dir).mkdir(parents=True, exist_ok=True)  # the operator's folder, the root of the evidence writes
-        _ingest(data_dir, pid, item, tmp, found, stamp, task_id, commit)
+        kept = "earlier" if spec.get("earlier") else "evidence"
+        _ingest(data_dir, pid, item, tmp, found, stamp, task_id, commit, kept)
     finally:  # a copy that fails leaves no evidence behind in the temp folder
         shutil.rmtree(tmp, ignore_errors=True)
     for f in found:
-        prune(data_dir, ("evidence", pid, item, f["id"]))  # as evidence_root
+        prune(data_dir, (kept, pid, item, f["id"]))  # "evidence": as evidence_root
     return {"ok": ok, "scenarios": found, "log_tail": text[-LOG_TAIL:], "exit_code": code}
 
 
@@ -917,11 +944,11 @@ def _copy_regular(src: Path, data_dir: Path | str, parts: tuple[str, ...], name:
 
 
 def _ingest(data_dir: Path | str, pid: str, item: str, tmp: Path, found: list[dict], stamp: str, task_id: str,
-            commit: str | None) -> None:
+            commit: str | None, kept: str) -> None:
     files = _evidence_files(tmp / "out")
     ids = [f["id"] for f in found]
     for f in found:
-        parts = ("evidence", pid, item, f["id"], stamp)  # as evidence_root
+        parts = (kept, pid, item, f["id"], stamp)  # "evidence": as evidence_root
         dest = Path(data_dir).joinpath(*parts)
         for p in files:
             if scenario_of(ids, str(p.relative_to(tmp / "out")), path=True) != f["id"]:

@@ -148,6 +148,17 @@ def _failed_scenarios(m: dict) -> str:
     return "; ".join(f"{x['id']}: {x['message'] or x['outcome']}" for x in m.get("scenarios") or [] if x["outcome"] != "pass")
 
 
+def _failed_earlier(m: dict) -> str:
+    """The scenarios of earlier items that did not pass, by item, id and title."""
+    out = []
+    for e in m["earlier"]:
+        out += [f'{e["item"]} {s["id"]} "{s["title"]}" ({"not run: " if s["outcome"] == "not-run" else ""}'
+                f'{s["message"] or s["outcome"]})' for s in e["scenarios"]]
+        if not e["scenarios"]:
+            out.append(f"{e['item']} (its test command failed)")
+    return "; ".join(out)
+
+
 def _not_all_checked(m: dict) -> bool:
     """The acceptance run failed only because a scenario has no test that ran: nothing for a builder to fix."""
     failed = [x for x in m.get("scenarios") or [] if x["outcome"] != "pass"]
@@ -171,7 +182,7 @@ class _TestsJustMerged(Exception):
 
 def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     """`tests`: the unmerged test branch the check took in ({task, commit}); the builder must leave it alone."""
-    if tests and m["reason"] in ("tests_fail", "acceptance_fail"):
+    if tests and m["reason"] in ("tests_fail", "acceptance_fail", "earlier_fail"):
         return (merge_check_message(m, main) + f" The check took in the acceptance tests of task {tests['task']}, which "
                 f"are not on {main} yet: do not merge task/{tests['task']} into your branch.")
     if m["reason"] == "conflict":
@@ -184,6 +195,12 @@ def merge_check_message(m: dict, main: str, tests: dict | None = None) -> str:
     if m["reason"] == "acceptance_missing":
         return (f"the acceptance tests of {m['item']} are not in the merged tree (tests/acceptance/{m['item']}/ is "
                 "missing), although their task is done. Ask for the tests again or waive the acceptance of the item.")
+    if m["reason"] == "earlier_fail":
+        folders = ", ".join(f"tests/acceptance/{e['item']}/" for e in m["earlier"])
+        return (f"acceptance scenarios of items that are already on {main} do not pass when the branch is merged with "
+                f"the current {main}: {_failed_earlier(m)}. Their tests are in {folders} and you must not change them; "
+                "change your work so that they pass again. If the behaviour is meant to change, ask the lead. If main "
+                f"changed, merge it into your branch first (`git merge {main}`; never fetch or pull, do not rebase).")
     if m["reason"] == "acceptance_fail":
         bad = _failed_scenarios(m)
         if _not_all_checked(m):
@@ -3085,10 +3102,11 @@ class FlowService:
             open_gate = self._gate_of_commit(c, pid, tid, head_sha)  # the other request may have just raised it
             if open_gate:
                 return {"outcome": "pending", "approval": open_gate}
-            run = checks.merge_commands(c, p, t, acc_spec)
+            run = checks.merge_commands(c, p, t, acc_spec, acceptance.earlier_items(c, p, t, main_sha))
             merged = checks.merged_with_main(p, t, **run, timeout=self.check_timeout, data_dir=self.get_mgr().data_dir,
                                              main_sha=main_sha, head_sha=head_sha)  # the pinned commits
-            tested = merged["ok"] or merged["reason"] in ("tests_fail", "acceptance_fail", "acceptance_missing")
+            tested = merged["ok"] or merged["reason"] in ("tests_fail", "acceptance_fail", "acceptance_missing",
+                                                          "earlier_fail")
             if last and tested:
                 outcome = "pass" if merged["ok"] else "fail"
                 checks.store_result(c, self.bus, p, t, self.get_mgr().data_dir, kind="tests", cmd=run["test"],
@@ -3117,7 +3135,7 @@ class FlowService:
                                            tests=tests["task"])
                 if last and not fault and merged["reason"] != "conflict":  # the tests are never fitted to the code
                     raise MergeCheckFailed("MERGE_CHECK", text, tid, "its check on the merged code failed: "
-                                           f"{_failed_scenarios(merged) or merged['reason']}. If the code is wrong, add a "
+                                           f"{_failed_earlier(merged) if merged['reason'] == 'earlier_fail' else _failed_scenarios(merged) or merged['reason']}. If the code is wrong, add a "
                                            "code task to the item: it is checked with these tests, and they are "
                                            "asked for again when it is merged", stops="tests_red", tests=tid)
                 if last:
